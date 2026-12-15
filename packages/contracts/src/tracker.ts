@@ -312,6 +312,8 @@ export interface TrackerReplyChange {
   currentStatusSource?: TrackerStatusSource;
   outcome: string;
   automatic: boolean;
+  /** True when the person explicitly assigned an unattributed reply to this role. */
+  assigned?: boolean;
   /** Which check made the change. Changes recorded before boards were checked are "mailbox". */
   source?: TrackerReplySource;
 }
@@ -476,6 +478,16 @@ export const ReplyCheckPossibleMatchSchema = z.object({
   /** Null for a reply recorded before checks kept what it reported. */
   outcome: ReplyCheckOutcomeSchema.nullable(),
   title: z.string().nullable(),
+  /** Safe paraphrased summary kept for the update; never raw email text. */
+  summary: z.string().nullable().optional(),
+  /** When the reply arrived, omitted/null when arrival time was unknown. */
+  occurredAt: z.string().nullable().optional(),
+  /** Set to "day" when only the calendar day of arrival was known. */
+  occurredAtPrecision: TrackerEventAtPrecisionSchema.optional(),
+  /** Scheduled interview or assessment/offer due date when present. */
+  dueAt: z.string().nullable().optional(),
+  /** Interview location or meeting link when present. */
+  place: z.string().nullable().optional(),
   foundAt: z.string(),
   roles: z.array(z.object({
     jobId: JobIdSchema,

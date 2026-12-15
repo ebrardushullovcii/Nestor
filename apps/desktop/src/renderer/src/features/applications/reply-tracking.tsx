@@ -5,6 +5,7 @@ import {
   type ReplyCheckState,
   type TrackerReplyChange,
   type TrackerReplySource,
+  type TrackerStatus,
 } from "@nestor/contracts";
 import { ChevronDown, MailCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,6 +13,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 
 import { AutomaticReplyChecks, useAutomaticReplyChecks } from "./automatic-reply-checks";
 
@@ -19,6 +22,24 @@ const time = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
+
+const dayOnly = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+});
+
+type SettledMatch = {
+  match: ReplyCheckPossibleMatch;
+  action: "assigned" | "dismissed" | "already_settled";
+  role?: { jobId: number; company: string; title: string };
+  alreadyMatched?: boolean;
+  undoId: number | null;
+  minHeight?: number;
+  seenRemoved?: boolean;
+};
+
+type PossibleMatchEntry =
+  | { kind: "active"; match: ReplyCheckPossibleMatch }
+  | ({ kind: "settled" } & SettledMatch);
 
 function describe(change: TrackerReplyChange) {
   if (change.statusBefore !== change.statusAfter)
@@ -65,8 +86,11 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [matchError, setMatchError] = useState("");
-  // Settled replies leave at once, before the status read catches up.
-  const [settled, setSettled] = useState<readonly number[]>([]);
+  // Settled replies stay as inert confirmation rows in place for this dialog
+  // session so lower cards and Assign buttons never snap upward under the cursor.
+  const [settled, setSettled] = useState<Record<number, SettledMatch>>({});
+  const [sessionOrder, setSessionOrder] = useState<number[]>([]);
+  const cardRefs = useRef(new Map<number, HTMLLIElement>());
   const revision = useRef(0);
   const session = useRef(0);
   const refresh = useCallback(async () => {
@@ -87,7 +111,9 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       setError("");
       setNotice("");
       setMatchError("");
-      setSettled([]);
+      setSettled({});
+      setSessionOrder([]);
+      cardRefs.current.clear();
       setBusy(false);
       setShowLoading(false);
       return;
@@ -102,6 +128,45 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       stop();
     };
   }, [open, refresh]);
+
+  useEffect(() => {
+    if (!open) return;
+    const liveIds = new Set((possibleMatches ?? []).map((match) => match.id));
+    setSettled((current) => {
+      let changed = false;
+      const next: Record<number, SettledMatch> = {};
+      for (const [key, entry] of Object.entries(current)) {
+        const id = Number(key);
+        if (!liveIds.has(id)) {
+          if (!entry.seenRemoved) {
+            next[id] = { ...entry, seenRemoved: true };
+            changed = true;
+          } else {
+            next[id] = entry;
+          }
+          continue;
+        }
+        // If an Undo outside this dialog restored the match after it left
+        // possibleMatches, clear its settled placeholder so it becomes active.
+        if (entry.seenRemoved) {
+          changed = true;
+          continue;
+        }
+        next[id] = entry;
+      }
+      return changed ? next : current;
+    });
+  }, [open, possibleMatches]);
+
+  useEffect(() => {
+    if (!open) return;
+    const liveIds = (possibleMatches ?? []).map((match) => match.id);
+    setSessionOrder((prev) => {
+      const seen = new Set(prev);
+      const added = liveIds.filter((id) => !seen.has(id));
+      return added.length ? [...prev, ...added] : prev;
+    });
+  }, [open, possibleMatches]);
 
   async function undo(change: TrackerReplyChange) {
     const started = session.current;
@@ -122,6 +187,18 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
             (row) => row.jobId !== change.jobId || row.undoId !== change.undoId,
           ) ?? null,
         );
+        setSettled((current) => {
+          let removed = false;
+          const next: Record<number, SettledMatch> = {};
+          for (const [key, entry] of Object.entries(current)) {
+            if (entry.undoId === change.undoId) {
+              removed = true;
+              continue;
+            }
+            next[Number(key)] = entry;
+          }
+          return removed ? next : current;
+        });
       }
       setNotice(
         changed
@@ -141,6 +218,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   async function settle(match: ReplyCheckPossibleMatch, jobId: number | null) {
     const started = session.current;
     const role = match.roles.find((entry) => entry.jobId === jobId);
+    const minHeight = cardRefs.current.get(match.id)?.offsetHeight;
     setBusy(true);
     setNotice("");
     setMatchError("");
@@ -150,7 +228,21 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
         jobId,
       });
       if (started !== session.current) return;
-      setSettled((ids) => [...ids, match.id]);
+      setSettled((current) => ({
+        ...current,
+        [match.id]: {
+          match,
+          action: !result.resolved
+            ? "already_settled"
+            : role
+              ? "assigned"
+              : "dismissed",
+          ...(role ? { role } : {}),
+          ...(role && result.resolved && !result.update ? { alreadyMatched: true } : {}),
+          undoId: result.undoId,
+          ...(minHeight ? { minHeight } : {}),
+        },
+      }));
       setNotice(
         !result.resolved
           ? "That reply was already settled."
@@ -169,12 +261,36 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       if (started === session.current) setBusy(false);
     }
   }
-  const matches = possibleMatches?.filter((match) => !settled.includes(match.id));
+  const liveById = new Map((possibleMatches ?? []).map((match) => [match.id, match]));
+  const orderedIds: number[] = [];
+  const seenIds = new Set<number>();
+  for (const id of sessionOrder) {
+    if (id in settled || liveById.has(id)) {
+      orderedIds.push(id);
+      seenIds.add(id);
+    }
+  }
+  for (const match of possibleMatches ?? []) {
+    if (!seenIds.has(match.id)) {
+      orderedIds.push(match.id);
+      seenIds.add(match.id);
+    }
+  }
+  const matchEntries: PossibleMatchEntry[] = orderedIds.map((id) => {
+    const settledEntry = settled[id];
+    if (settledEntry) return { kind: "settled", ...settledEntry };
+    return { kind: "active", match: liveById.get(id)! };
+  });
+  const registerCard = useCallback((id: number, node: HTMLLIElement | null) => {
+    if (node) cardRefs.current.set(id, node);
+    else cardRefs.current.delete(id);
+  }, []);
   const matchList = (
     <PossibleMatches
-      groups={matches}
+      entries={matchEntries}
       busy={busy}
       error={matchError}
+      onRegisterCard={registerCard}
       onSettle={(match, jobId) => void settle(match, jobId)}
     />
   );
@@ -257,7 +373,13 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
                 {currentStatus(change)}
               </p>
               <p className="text-xs text-foreground-muted">
-                {change.source === "board" ? "Job board" : "Mailbox"} · {change.automatic ? "Automatic check" : "Manual check"} · {time.format(Date.parse(change.at))}
+                {change.source === "board" ? "Job board" : "Mailbox"} ·{" "}
+                {change.assigned
+                  ? "Assigned by you"
+                  : change.automatic
+                    ? "Automatic check"
+                    : "Manual check"}{" "}
+                · {time.format(Date.parse(change.at))}
               </p>
             </div>
             <Button
@@ -278,7 +400,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   );
   return (
     <Dialog className="h-[40rem]" open={open && (ready || showLoading)} onClose={onClose} title="Reply tracking">
-    <div className="grid gap-5 text-sm">
+    <div className="grid gap-5 pb-4 text-sm">
       {review === "mailbox" ? matchList : null}
       {review ? history : null}
       <div className={review ? "grid gap-5 border-t border-(--surface-panel-border) pt-4" : "grid gap-5"}>
@@ -310,31 +432,113 @@ const OUTCOME_LABEL: Record<ReplyCheckOutcome, string> = {
   rejected: "Rejection",
 };
 
-function PossibleMatches({ groups, busy, error, onSettle }: {
-  groups: ReplyCheckState["possibleMatches"];
+const OUTCOME_TARGET_STATUS: Record<ReplyCheckOutcome, TrackerStatus> = {
+  replied: "replied",
+  assessment: "assessment",
+  interview: "interview",
+  interview_rescheduled: "interview",
+  offer: "offer",
+  rejected: "rejected",
+};
+
+const OUTCOME_BADGE_TONE: Record<ReplyCheckOutcome, BadgeTone> = {
+  replied: "neutral",
+  assessment: "active",
+  interview: "active",
+  interview_rescheduled: "active",
+  offer: "positive",
+  rejected: "critical",
+};
+
+function formatPossibleMatchMeta(match: ReplyCheckPossibleMatch): string {
+  const parts: string[] = [];
+  if (match.occurredAt) {
+    const parsed = Date.parse(match.occurredAt);
+    if (Number.isFinite(parsed)) {
+      parts.push(
+        `Received ${match.occurredAtPrecision === "day" ? dayOnly.format(parsed) : time.format(parsed)}`,
+      );
+    }
+  }
+  if (match.dueAt) {
+    const parsed = Date.parse(match.dueAt);
+    if (Number.isFinite(parsed)) {
+      const label =
+        match.outcome === "interview" || match.outcome === "interview_rescheduled"
+          ? "Scheduled"
+          : "Due";
+      parts.push(`${label} ${time.format(parsed)}`);
+    }
+  }
+  if (match.place) {
+    parts.push(match.place);
+  }
+  parts.push(`Found ${time.format(Date.parse(match.foundAt))}`);
+  return parts.join(" · ");
+}
+
+function PossibleMatches({ entries, busy, error, onRegisterCard, onSettle }: {
+  entries: readonly PossibleMatchEntry[];
   busy: boolean;
   error: string;
+  onRegisterCard: (id: number, node: HTMLLIElement | null) => void;
   onSettle: (match: ReplyCheckPossibleMatch, jobId: number | null) => void;
 }) {
-  if (!groups?.length && !error) return null;
-  const count = groups?.length ?? 0;
+  if (!entries.length && !error) return null;
+  const activeCount = entries.filter((entry) => entry.kind === "active").length;
+  const totalCount = entries.length;
   return (
     <section className="grid gap-2 border-t border-(--surface-panel-border) pt-4">
       <h3 className="font-medium">Replies that could match more than one role</h3>
-      {count ? (
+      {activeCount ? (
         <p className="text-foreground-soft">
-          Nestor couldn’t tell which role {count === 1 ? "this reply was" : "these replies were"} about
-          {" "}and left {count === 1 ? "it" : "them"} out of your updates. Assign each to its role, or dismiss it.
+          {activeCount === 1
+            ? "Nestor couldn’t tell which role this reply was about and left it out of your updates. Assign it to its role, or dismiss it."
+            : "Nestor couldn’t tell which role these replies were about and left them out of your updates. Assign each to its role, or dismiss them."}
         </p>
       ) : null}
       {error ? <p role="alert" className="text-destructive">{error}</p> : null}
       <ol className="grid gap-3 empty:hidden">
-        {groups?.map((match, index) => {
+        {entries.map((entry, index) => {
+          if (entry.kind === "settled") {
+            return (
+              <li
+                key={entry.match.id}
+                className="flex flex-col justify-center gap-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-secondary/40 px-3 py-2.5 text-foreground-soft break-words"
+                data-settled-match={entry.action}
+                style={entry.minHeight ? { minHeight: `${entry.minHeight}px` } : undefined}
+              >
+                <p className="font-medium text-foreground">
+                  {entry.action === "assigned" && entry.role
+                    ? entry.alreadyMatched
+                      ? `Settled · ${entry.role.company} · ${entry.role.title} already showed it`
+                      : `Assigned to ${entry.role.company} · ${entry.role.title}`
+                    : entry.action === "dismissed"
+                      ? "Dismissed"
+                      : "Already settled"}
+                </p>
+                {entry.action === "assigned" && !entry.alreadyMatched ? (
+                  <p className="text-xs text-foreground-muted">
+                    You can undo this under Application changes.
+                  </p>
+                ) : entry.action === "dismissed" ? (
+                  <p className="text-xs text-foreground-muted">
+                    Later checks won’t list this reply again.
+                  </p>
+                ) : null}
+              </li>
+            );
+          }
+          const { match } = entry;
           const label = match.title ?? (match.outcome ? OUTCOME_LABEL[match.outcome] : null);
-          const heading = count > 1 ? `Reply ${index + 1}` : "Reply";
+          const heading = totalCount > 1 ? `Reply ${index + 1}` : "Reply";
           const name = `${heading.toLowerCase()}${label ? `, ${label}` : ""}`;
           return (
-            <li key={match.id} className="grid gap-1.5 break-words">
+            <li
+              key={match.id}
+              ref={(node) => onRegisterCard(match.id, node)}
+              className="grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3 break-words"
+            >
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <p className="font-medium">
                   {heading}{label ? ` · ${label}` : ""}
@@ -350,11 +554,23 @@ function PossibleMatches({ groups, busy, error, onSettle }: {
                   Dismiss
                 </Button>
               </div>
-              {match.outcome ? null : (
+              {match.outcome ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge tone={OUTCOME_BADGE_TONE[match.outcome]}>
+                    {OUTCOME_LABEL[match.outcome]}
+                  </StatusBadge>
+                  <span className="text-xs text-foreground-muted">
+                    → {TRACKER_STATUS_LABEL[OUTCOME_TARGET_STATUS[match.outcome]]}
+                  </span>
+                </div>
+              ) : (
                 <p className="text-xs text-foreground-muted">
                   Found before Nestor kept what replies said. Check your inbox, log it on the right application, then dismiss it here.
                 </p>
               )}
+              {match.summary ? (
+                <p className="text-foreground-soft">{match.summary}</p>
+              ) : null}
               <ul className="grid gap-1">
                 {match.roles.map(({ jobId, title, company }) => (
                   <li key={jobId} className="flex items-center justify-between gap-3">
@@ -373,7 +589,7 @@ function PossibleMatches({ groups, busy, error, onSettle }: {
                   </li>
                 ))}
               </ul>
-              <p className="text-xs text-foreground-muted">Found {time.format(Date.parse(match.foundAt))}</p>
+              <p className="text-xs text-foreground-muted">{formatPossibleMatchMeta(match)}</p>
             </li>
           );
         })}

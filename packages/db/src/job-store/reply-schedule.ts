@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS tracker_reply_changes (
   outcome TEXT NOT NULL,
   automatic INTEGER NOT NULL,
   source TEXT NOT NULL DEFAULT 'mailbox' CHECK (source IN ('mailbox', 'board')),
+  assigned INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (undo_id, job_id)
 ) WITHOUT ROWID;
 `;

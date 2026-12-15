@@ -507,7 +507,7 @@ describe("createReplyCheckService", () => {
     expect(tracker.getRow(first)?.status).toBe("applied");
     expect(tracker.getRow(second)?.status).toBe("interview");
     expect(await run("list_reply_changes", {})).toMatchObject([
-      { undoId: assigned.undoId, jobId: second, automatic: false },
+      { undoId: assigned.undoId, jobId: second, automatic: false, assigned: true },
     ]);
     expect(await run("resolve_possible_match", { id: closed!.id, jobId: null }))
       .toEqual({ resolved: true, update: null, undoId: null, undoCount: 0 });
@@ -519,11 +519,16 @@ describe("createReplyCheckService", () => {
     expect(again.changesToReview).toEqual({ count: 1, through: assigned.undoId });
     expect(tracker.getRow(first)?.status).toBe("applied");
 
-    // Undo reverts the assigned role, and the message stays settled.
+    // Undo reverts the assigned role AND restores the ambiguous reply so it can be reassigned or dismissed.
     expect((await run("undo_tracker_change", { undoId: assigned.undoId!, jobId: second })).changed)
       .toBeGreaterThan(0);
     expect(tracker.getRow(second)?.status).toBe("applied");
     expect(service.getStatus().changesToReview).toBeUndefined();
+    const [restored] = service.getStatus().possibleMatches!;
+    expect(restored).toMatchObject({ outcome: "interview", title: "Interview invitation", summary: "Paraphrased update." });
+    expect(await run("resolve_possible_match", { id: restored!.id, jobId: null }))
+      .toEqual({ resolved: true, update: null, undoId: null, undoCount: 0 });
+    expect(service.getStatus().possibleMatches).toBeUndefined();
 
     // A later quiet check keeps a reply still waiting and an unreviewed change.
     tracker.recordAmbiguousReplies({ items: [reply("Private subject three", "replied")], now });

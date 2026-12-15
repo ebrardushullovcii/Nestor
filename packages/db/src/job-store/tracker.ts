@@ -46,10 +46,12 @@ import {
   applyReplyFindings,
   eligibleApplicationsForReplyCheck,
   isReplyMessageProcessed,
+  readAssignedPossibleMatchUndo,
   readReplyCheckMemory,
   readReplyCheckState,
   recordAmbiguousReplies,
   resolvePossibleMatch,
+  restoreAssignedPossibleMatch,
   reviewReplyChanges,
   saveReplyCheckMemory,
   saveReplyCheckState,
@@ -351,17 +353,18 @@ export function createTrackerStore(store: JobStore) {
       return sql(
         `SELECT c.undo_id AS undoId, c.job_id AS jobId, u.at, j.title, j.company,
                 c.status_before AS statusBefore, c.status_after AS statusAfter,
-                c.outcome, c.automatic = 1 AS automatic, c.source,
-                t.status, t.status_source, t.status_reply_source
+                c.outcome, c.automatic = 1 AS automatic, c.assigned = 1 AS assigned,
+                c.source, t.status, t.status_source, t.status_reply_source
          FROM tracker_reply_changes c
          JOIN tracker_undo u ON c.undo_id = u.id
          JOIN jobs j ON c.job_id = j.id
          LEFT JOIN tracker t ON t.job_id = c.job_id
          ORDER BY c.undo_id DESC, c.job_id DESC`,
-      ).all().map(({ status, status_source, status_reply_source, ...row }) => ({
+      ).all().map(({ status, status_source, status_reply_source, assigned, ...row }) => ({
         ...row,
         at: toIso(row.at as number),
         automatic: row.automatic === 1,
+        ...(assigned === 1 ? { assigned: true } : {}),
         ...(status === null ? {} : {
           currentStatus: status,
           currentStatusSource: trackerStatusSource(
@@ -386,10 +389,19 @@ export function createTrackerStore(store: JobStore) {
               .filter((jobId): jobId is number => typeof jobId === "number"),
           ),
         ];
+        // Read before undo.undo deletes the tracker_undo row (ON DELETE CASCADE).
+        const assignedUndo = readAssignedPossibleMatchUndo(store, id);
         const result = undo.undo(id, onlyJobId);
         if (onlyJobId !== undefined) {
           sql("DELETE FROM tracker_reply_changes WHERE undo_id = ? AND job_id = ?")
             .run(id, onlyJobId);
+        }
+        if (
+          result.changed > 0 &&
+          assignedUndo &&
+          (onlyJobId === undefined || affectedJobIds.includes(onlyJobId))
+        ) {
+          restoreAssignedPossibleMatch(store, assignedUndo);
         }
         if (result.changed > 0 && affectedJobIds.length > 0) {
           invalidateEmployerFitsForJobs(onlyJobId === undefined ? affectedJobIds : [onlyJobId]);

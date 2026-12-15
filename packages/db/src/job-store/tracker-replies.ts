@@ -422,7 +422,8 @@ export function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
 
 function possibleMatches(store: JobStore): ReplyCheckPossibleMatch[] {
   const rows = store.sql(
-    `SELECT a.id, a.outcome, a.title AS reply_title, a.recorded_at,
+    `SELECT a.id, a.outcome, a.title AS reply_title, a.summary, a.at,
+            a.at_precision, a.due_at, a.place, a.recorded_at,
             j.id AS jobId, j.title, j.company
      FROM tracker_reply_ambiguous a
      JOIN tracker_reply_candidates c ON c.message_index = a.id
@@ -432,17 +433,40 @@ function possibleMatches(store: JobStore): ReplyCheckPossibleMatch[] {
     id: number;
     outcome: ReplyCheckOutcome | null;
     reply_title: string | null;
+    summary: string | null;
+    at: number | null;
+    at_precision: TrackerEventAtPrecision | null;
+    due_at: number | null;
+    place: string | null;
     recorded_at: number;
     jobId: number;
     title: string;
     company: string;
   }>;
   const groups = new Map<number, ReplyCheckPossibleMatch>();
-  for (const { id, outcome, reply_title, recorded_at, ...role } of rows) {
+  for (const {
+    id,
+    outcome,
+    reply_title,
+    summary,
+    at,
+    at_precision,
+    due_at,
+    place,
+    recorded_at,
+    ...role
+  } of rows) {
     const group = groups.get(id) ?? {
       id,
       outcome,
       title: reply_title,
+      summary,
+      occurredAt: at !== null && at_precision !== "unknown" ? toIso(at) : null,
+      ...(at !== null && at_precision === "day"
+        ? { occurredAtPrecision: "day" as const }
+        : {}),
+      dueAt: due_at === null ? null : toIso(due_at),
+      place,
       foundAt: toIso(recorded_at),
       roles: [],
     };
@@ -721,6 +745,7 @@ export function applyReplyFindings(
   return store.transaction(() => {
     const change = undo.begin();
     const updatesByJob = new Map<number, ReplyCheckUpdateSummary>();
+    const assignedJobIds = new Set<number>();
     let addedEvents = 0;
     let updatedEvents = 0;
 
@@ -1080,6 +1105,9 @@ export function applyReplyFindings(
         statusAfter = targetStatus;
       }
 
+      if (finding.assigned) {
+        assignedJobIds.add(finding.jobId);
+      }
       const existingSummary = updatesByJob.get(finding.jobId);
       if (existingSummary) {
         existingSummary.statusAfter = statusAfter;
@@ -1105,13 +1133,19 @@ export function applyReplyFindings(
     if (receipt.undoId !== null) {
       const record = sql(
         `INSERT INTO tracker_reply_changes
-         (undo_id, job_id, status_before, status_after, outcome, automatic, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (undo_id, job_id, status_before, status_after, outcome, automatic, source, assigned)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const update of updatesByJob.values()) {
         record.run(
-          receipt.undoId, update.jobId, update.statusBefore,
-          update.statusAfter, update.outcome, input.automatic ? 1 : 0, source,
+          receipt.undoId,
+          update.jobId,
+          update.statusBefore,
+          update.statusAfter,
+          update.outcome,
+          input.automatic ? 1 : 0,
+          source,
+          assignedJobIds.has(update.jobId) ? 1 : 0,
         );
       }
     }
@@ -1141,6 +1175,7 @@ const ASSIGNED_TITLE: Record<ReplyCheckOutcome, string> = {
 
 type StoredAmbiguousRow = {
   id: number;
+  recorded_at: number;
   outcome: ReplyCheckOutcome | null;
   title: string | null;
   summary: string | null;
@@ -1150,6 +1185,123 @@ type StoredAmbiguousRow = {
   due_at: number | null;
   place: string | null;
 };
+
+export type StoredAssignedPossibleMatchUndo = {
+  undo_id: number;
+  ambiguous_id: number;
+  recorded_at: number;
+  outcome: ReplyCheckOutcome;
+  title: string | null;
+  summary: string | null;
+  at: number | null;
+  at_precision: TrackerEventAtPrecision | null;
+  at_day: string | null;
+  due_at: number | null;
+  place: string | null;
+  candidates_json: string;
+};
+
+export function readAssignedPossibleMatchUndo(
+  store: JobStore,
+  undoId: number,
+): StoredAssignedPossibleMatchUndo | null {
+  return (
+    (store
+      .sql("SELECT * FROM tracker_reply_assigned_undo WHERE undo_id = ?")
+      .get(undoId) as StoredAssignedPossibleMatchUndo | undefined) ?? null
+  );
+}
+
+/**
+ * Restores an ambiguous reply when the person undoes assigning it to a role,
+ * clearing its candidate dedupe fingerprints so they can assign it to another
+ * candidate role or dismiss it.
+ */
+export function restoreAssignedPossibleMatch(
+  store: JobStore,
+  snapshot: StoredAssignedPossibleMatchUndo,
+): boolean {
+  const { sql } = store;
+  const candidates = JSON.parse(snapshot.candidates_json) as Array<{
+    jobId: number;
+    fingerprint: string | null;
+  }>;
+  const fingerprints = [
+    ...new Set(
+      candidates
+        .map((candidate) => candidate.fingerprint)
+        .filter((fp): fp is string => typeof fp === "string" && fp.length > 0),
+    ),
+  ];
+  if (fingerprints.length > 0) {
+    sql(
+      "DELETE FROM tracker_reply_dedupe WHERE fingerprint IN (SELECT value FROM json_each(?))",
+    ).run(JSON.stringify(fingerprints));
+  }
+  sql("DELETE FROM tracker_reply_assigned_undo WHERE undo_id = ?").run(
+    snapshot.undo_id,
+  );
+  const liveCandidates = candidates.filter((candidate) =>
+    Boolean(sql("SELECT 1 FROM tracker WHERE job_id = ?").get(candidate.jobId)),
+  );
+  if (liveCandidates.length === 0) return false;
+  if (
+    fingerprints.length > 0 &&
+    sql(
+      `SELECT 1 FROM tracker_reply_candidates
+       WHERE fingerprint IN (SELECT value FROM json_each(?)) LIMIT 1`,
+    ).get(JSON.stringify(fingerprints))
+  ) {
+    return false;
+  }
+  const idInUse = Boolean(
+    sql("SELECT 1 FROM tracker_reply_ambiguous WHERE id = ?").get(
+      snapshot.ambiguous_id,
+    ),
+  );
+  const restoredId = idInUse
+    ? Number(
+        sql(
+          `INSERT INTO tracker_reply_ambiguous
+             (recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          snapshot.recorded_at,
+          snapshot.outcome,
+          snapshot.title,
+          snapshot.summary,
+          snapshot.at,
+          snapshot.at_precision,
+          snapshot.at_day,
+          snapshot.due_at,
+          snapshot.place,
+        ).lastInsertRowid,
+      )
+    : (sql(
+        `INSERT INTO tracker_reply_ambiguous
+           (id, recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        snapshot.ambiguous_id,
+        snapshot.recorded_at,
+        snapshot.outcome,
+        snapshot.title,
+        snapshot.summary,
+        snapshot.at,
+        snapshot.at_precision,
+        snapshot.at_day,
+        snapshot.due_at,
+        snapshot.place,
+      ),
+      snapshot.ambiguous_id);
+  const insertCandidate = sql(
+    "INSERT OR IGNORE INTO tracker_reply_candidates (message_index, job_id, fingerprint) VALUES (?, ?, ?)",
+  );
+  for (const candidate of liveCandidates) {
+    insertCandidate.run(restoredId, candidate.jobId, candidate.fingerprint);
+  }
+  return true;
+}
 
 /**
  * Keeps replies a check could not attribute to one role until the person
@@ -1321,6 +1473,32 @@ export function resolvePossibleMatch(
           },
         }],
       });
+      if (applied.undoId !== null) {
+        sql(
+          `INSERT INTO tracker_reply_assigned_undo (
+             undo_id, ambiguous_id, recorded_at, outcome, title, summary,
+             at, at_precision, at_day, due_at, place, candidates_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          applied.undoId,
+          item.id,
+          item.recorded_at,
+          item.outcome,
+          item.title,
+          item.summary,
+          item.at,
+          item.at_precision,
+          item.at_day,
+          item.due_at,
+          item.place,
+          JSON.stringify(
+            candidates.map((candidate) => ({
+              jobId: candidate.job_id,
+              fingerprint: candidate.fingerprint,
+            })),
+          ),
+        );
+      }
     }
     // The person settled it, so the other roles must not receive it later.
     const dismiss = sql(

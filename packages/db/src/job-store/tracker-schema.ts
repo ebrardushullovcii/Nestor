@@ -149,6 +149,26 @@ INSERT OR IGNORE INTO tracker_reply_ambiguous (id, recorded_at)
     COALESCE((SELECT finished_at FROM tracker_reply_checks WHERE id = 1), 0)
   FROM tracker_reply_candidates;
 
+-- Safe snapshot of an ambiguous reply assigned by the person, tied to its
+-- tracker_undo entry so Undo can restore the ambiguous reply and clear its
+-- candidate dedupe fingerprints. Stores only the already-safe paraphrased
+-- fields and opaque candidate fingerprints; never raw email text, subjects,
+-- senders or the reader's explanation.
+CREATE TABLE IF NOT EXISTS tracker_reply_assigned_undo (
+  undo_id INTEGER PRIMARY KEY REFERENCES tracker_undo (id) ON DELETE CASCADE,
+  ambiguous_id INTEGER NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('replied', 'assessment', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
+  title TEXT,
+  summary TEXT,
+  at INTEGER,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  at_day TEXT,
+  due_at INTEGER,
+  place TEXT,
+  candidates_json TEXT NOT NULL
+);
+
 -- Opaque SHA-256 fingerprints processed by reply checking so repeats and restarts never duplicate:
 -- mailbox messages, and job-board statuses (keyed apart, on the role and outcome only).
 CREATE TABLE IF NOT EXISTS tracker_reply_dedupe (

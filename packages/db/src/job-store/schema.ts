@@ -491,6 +491,11 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "reviewed_through",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  {
+    table: "tracker_reply_changes",
+    column: "assigned",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
 ];
 
 const JOBS = `

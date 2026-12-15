@@ -213,7 +213,7 @@ it("assigns a reply to one of its roles or dismisses it from Review changes, wit
     if (name === "list_reply_changes") return Promise.resolve(rows.slice());
     if (name === "resolve_possible_match" && input.jobId === 31) {
       rows.push({
-        undoId: 12, jobId: 31, company: "G2i", title: "Frontend", automatic: false, source: "mailbox",
+        undoId: 12, jobId: 31, company: "G2i", title: "Frontend", automatic: false, assigned: true, source: "mailbox",
         statusBefore: "applied", statusAfter: "interview", outcome: "interview", at: "2026-12-15T12:00:00Z",
       });
       notify();
@@ -244,34 +244,144 @@ it("assigns a reply to one of its roles or dismisses it from Review changes, wit
     { jobId: 31, title: "Frontend", company: "G2i" },
   ];
   const possibleMatches = [
-    { id: 4, outcome: "interview" as const, title: "Interview invitation", foundAt: "2026-12-15T11:00:00Z", roles },
-    { id: 5, outcome: "rejected" as const, title: null, foundAt: "2026-12-15T11:00:00Z", roles },
+    {
+      id: 4, outcome: "interview" as const, title: "Interview invitation",
+      summary: "Invited to a 45-minute technical screen.",
+      occurredAt: "2026-12-15T10:30:00Z",
+      dueAt: "2026-12-17T14:00:00Z",
+      place: "Google Meet",
+      foundAt: "2026-12-15T11:00:00Z", roles,
+    },
+    {
+      id: 5, outcome: "rejected" as const, title: null,
+      summary: "The team moved forward with other candidates.",
+      occurredAt: "2026-12-15T10:45:00Z",
+      dueAt: null,
+      place: null,
+      foundAt: "2026-12-15T11:00:00Z", roles,
+    },
   ];
   const ui = render(<ReplyTracking review adjacent={false} open updates={0} possibleMatches={possibleMatches} />);
   await screen.findByText("Replies that could match more than one role");
+  expect(screen.getByText(
+    "Nestor couldn’t tell which role these replies were about and left them out of your updates. Assign each to its role, or dismiss them.",
+  )).toBeTruthy();
   expect(screen.getByText("Reply 1 · Interview invitation")).toBeTruthy();
   expect(screen.getByText("Reply 2 · Rejection")).toBeTruthy();
+  expect(screen.getByText("→ Interview")).toBeTruthy();
+  expect(screen.getByText("→ Rejected")).toBeTruthy();
+  expect(screen.getByText("Invited to a 45-minute technical screen.")).toBeTruthy();
+  expect(screen.getByText(/Google Meet/)).toBeTruthy();
   expect(screen.getAllByRole("button", { name: /^Assign / })).toHaveLength(4);
 
   fireEvent.click(screen.getByRole("button", { name: "Assign reply 1, Interview invitation to G2i, Frontend" }));
   await screen.findByText(/Recorded the reply on G2i · Frontend\. You can undo it/);
   expect(run).toHaveBeenCalledWith("resolve_possible_match", { id: 4, jobId: 31 });
-  // It leaves the list at once; the other reply stays.
-  expect(screen.queryByText(/Interview invitation/)).toBeNull();
+  // Reply 1 stays in place as an inert confirmation row (no layout shift / no active buttons)
+  // while Reply 2 stays in slot 2.
+  const settledAssigned = document.querySelector("[data-settled-match='assigned']");
+  expect(settledAssigned).not.toBeNull();
+  expect(settledAssigned?.textContent).toContain("Assigned to G2i · Frontend");
+  expect(settledAssigned?.querySelectorAll("button")).toHaveLength(0);
   expect(screen.getAllByRole("button", { name: /^Assign / })).toHaveLength(2);
+  expect(screen.getByText("Reply 2 · Rejection")).toBeTruthy();
+  expect(screen.getByText(
+    "Nestor couldn’t tell which role this reply was about and left it out of your updates. Assign it to its role, or dismiss it.",
+  )).toBeTruthy();
+  // Attribution labels the assignment accurately as "Assigned by you", never "Manual check".
+  expect(screen.getByText(/Mailbox · Assigned by you/)).toBeTruthy();
+  expect(screen.queryByText(/Manual check/)).toBeNull();
   const undo = await screen.findByRole("button", { name: "Undo Applied → Interview for G2i, Frontend" });
 
-  expect(screen.getByText("Reply · Rejection")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss reply, Rejection" }));
+  // Simulate parent status refresh removing Reply 1 from possibleMatches:
+  // the inert settled placeholder stays in slot 1 during this dialog session.
+  ui.rerender(<ReplyTracking review adjacent={false} open updates={1} possibleMatches={[possibleMatches[1]!]} />);
+  expect(document.querySelector("[data-settled-match='assigned']")).not.toBeNull();
+  expect(screen.getByText("Reply 2 · Rejection")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss reply 2, Rejection" }));
   await screen.findByText(/Dismissed the reply\. Later checks won’t list it again\./);
   expect(run).toHaveBeenCalledWith("resolve_possible_match", { id: 5, jobId: null });
-  expect(screen.queryByText("Replies that could match more than one role")).toBeNull();
+  expect(document.querySelector("[data-settled-match='dismissed']")?.textContent).toContain("Dismissed");
+  expect(screen.queryAllByRole("button", { name: /^Assign / })).toHaveLength(0);
   // The status read that follows no longer lists either reply.
   ui.rerender(<ReplyTracking review adjacent={false} open updates={1} possibleMatches={undefined} />);
 
+  // Undoing the assigned update clears its settled placeholder so the restored reply reappears cleanly.
   fireEvent.click(undo);
   await screen.findByText(/Undid the update for G2i · Frontend\./);
   expect(screen.queryByRole("button", { name: /^Undo / })).toBeNull();
+  expect(document.querySelector("[data-settled-match='assigned']")).toBeNull();
+  ui.rerender(<ReplyTracking review adjacent={false} open updates={0} possibleMatches={[possibleMatches[0]!]} />);
+  expect(screen.getByRole("button", { name: "Assign reply 1, Interview invitation to G2i, Backend" })).toBeTruthy();
+
+  // Closing and reopening clears session settled placeholders (the dismissed row is gone).
+  ui.rerender(<ReplyTracking review adjacent={false} open={false} updates={0} possibleMatches={[possibleMatches[0]!]} />);
+  ui.rerender(<ReplyTracking review adjacent={false} open updates={0} possibleMatches={[possibleMatches[0]!]} />);
+  await screen.findByRole("button", { name: "Assign reply, Interview invitation to G2i, Backend" });
+  expect(document.querySelector("[data-settled-match]")).toBeNull();
+});
+
+it("renders decision context badges, safe metadata, singular copy, attribution labels, and bottom scroll padding", async () => {
+  const schedule = vi.fn().mockResolvedValue({ enabled: false });
+  vi.stubGlobal("nestor", {
+    tracker: {
+      run: vi.fn().mockResolvedValue([
+        {
+          undoId: 21, jobId: 50, company: "OrderYOYO", title: "Backend Engineer",
+          automatic: false, source: "mailbox", statusBefore: "applied", statusAfter: "replied",
+          outcome: "replied", at: "2026-12-15T12:00:00Z",
+        },
+        {
+          undoId: 22, jobId: 51, company: "Datafold", title: "Platform Engineer",
+          automatic: false, assigned: true, source: "mailbox", statusBefore: "applied", statusAfter: "rejected",
+          outcome: "rejected", at: "2026-12-15T12:15:00Z",
+        },
+      ]),
+      replySchedule: schedule,
+      boardSchedule: schedule,
+    },
+    jobs: { onChange: () => () => {} },
+  });
+  render(
+    <ReplyTracking
+      review
+      adjacent={false}
+      open
+      updates={2}
+      possibleMatches={[{
+        id: 9,
+        outcome: "rejected",
+        title: "Application update",
+        summary: "Position filled by another candidate.",
+        occurredAt: "2026-12-13T12:00:00Z",
+        occurredAtPrecision: "day",
+        dueAt: null,
+        place: null,
+        foundAt: "2026-12-15T11:00:00Z",
+        roles: [
+          { jobId: 60, company: "Datafold", title: "Senior Engineer" },
+          { jobId: 61, company: "Datafold", title: "Staff Engineer" },
+        ],
+      }]}
+    />,
+  );
+  await screen.findByText("Reply · Application update");
+  // Singular copy for 1 waiting reply.
+  expect(screen.getByText(
+    "Nestor couldn’t tell which role this reply was about and left it out of your updates. Assign it to its role, or dismiss it.",
+  )).toBeTruthy();
+  // Outcome badge and target status transition stay visible even when title is present.
+  expect(screen.getByText("Rejection")).toBeTruthy();
+  expect(screen.getByText("→ Rejected")).toBeTruthy();
+  expect(screen.getByText("Position filled by another candidate.")).toBeTruthy();
+  expect(screen.getByText(/Received .* · Found /)).toBeTruthy();
+  // Attribution distinguishes regular Manual check vs Assigned by you.
+  expect(screen.getByText(/Mailbox · Manual check/)).toBeTruthy();
+  expect(screen.getByText(/Mailbox · Assigned by you/)).toBeTruthy();
+  // Dialog body content has bottom padding so the last row is never clipped.
+  const body = document.querySelector("[data-slot='dialog-body'] > div");
+  expect(body?.className).toContain("pb-4");
 });
 
 it("offers only Dismiss for a reply kept before Nestor stored what it said, and reports a failed assignment", async () => {

@@ -169,6 +169,10 @@ describe("tracker reply updates", () => {
       id: expect.any(Number) as number,
       outcome: "rejected",
       title: "Application update",
+      summary: "A short paraphrase.",
+      occurredAt: iso(now - HOUR),
+      dueAt: null,
+      place: null,
       foundAt: iso(now),
       roles: ids.map((jobId, i) => ({
         jobId, company: "Northwind 1", title: `Software Engineer ${i + 1}`,
@@ -236,8 +240,14 @@ describe("tracker reply updates", () => {
     });
     expect(tracker.events(first).filter((event) => event.kind !== "status")).toEqual([]);
     expect(tracker.replyChanges()).toMatchObject([{
-      undoId: assigned.undoId, jobId: second, automatic: false, source: "mailbox",
+      undoId: assigned.undoId, jobId: second, automatic: false, assigned: true, source: "mailbox",
     }]);
+    const assignedUndoStored = JSON.stringify(
+      store.sql("SELECT * FROM tracker_reply_assigned_undo").all(),
+    );
+    expect(assignedUndoStored).not.toContain("Private subject");
+    expect(assignedUndoStored).not.toContain("recruiting.example.test");
+    expect(assignedUndoStored).not.toContain("Private reason");
     expect(tracker.replyCheckStatus().possibleMatches).toBeUndefined();
     expect(tracker.replyCheckStatus().changesToReview).toEqual({ count: 1, through: assigned.undoId });
     // Settling twice changes nothing.
@@ -268,13 +278,191 @@ describe("tracker reply updates", () => {
     });
     expect(repeat.updatedApplications).toBe(0);
 
-    // Undo reverts the chosen role like any reply update.
+    // Undo reverts the mis-assigned role, restores the ambiguous reply, and clears
+    // candidate dedupe so the person can immediately assign it to the right sibling role.
     expect(again.undoChange(assigned.undoId!, second)).toMatchObject({ changed: expect.any(Number) as number, skipped: 0 });
     expect(again.getRow(second)?.status).toBe("applied");
     expect(again.events(second)).toEqual([]);
     expect(again.replyChanges()).toEqual([]);
     expect(again.replyCheckStatus().changesToReview).toBeUndefined();
-    expect(again.recordAmbiguousReplies({ items: [ambiguous(ids, "interview")], now: now + 2 * DAY })).toEqual([]);
+    expect(reopened.sql("SELECT * FROM tracker_reply_assigned_undo").all()).toEqual([]);
+    const restoredMatches = again.replyCheckStatus().possibleMatches!;
+    expect(restoredMatches).toHaveLength(1);
+    expect(restoredMatches[0]).toMatchObject({
+      outcome: "interview",
+      title: "Application update",
+      summary: "A short paraphrase.",
+      occurredAt: iso(now - HOUR),
+      dueAt: iso(now + 2 * DAY),
+      place: "Zoom",
+      roles: ids.map((jobId, i) => ({
+        jobId, company: "G2i", title: `Software Engineer ${i + 1}`,
+      })),
+    });
+    for (const jobId of ids) {
+      expect(again.isReplyMessageProcessed({
+        jobId, outcome: "interview", receivedAt: iso(now - HOUR), dueAt: iso(now + 2 * DAY),
+        messageRef: privateRef,
+      })).toBe(false);
+    }
+    // A repeat check while restored does not duplicate the waiting ambiguous card.
+    expect(again.recordAmbiguousReplies({ items: [ambiguous(ids, "interview")], now: now + 2 * DAY })).toHaveLength(1);
+    expect(again.replyCheckStatus().possibleMatches).toHaveLength(1);
+    // Re-assigning the restored card to sibling role `first` succeeds cleanly.
+    const reassigned = again.resolvePossibleMatch(restoredMatches[0]!.id, first, now + 2 * DAY);
+    expect(reassigned).toMatchObject({
+      resolved: true,
+      update: { jobId: first, statusBefore: "applied", statusAfter: "interview" },
+    });
+    expect(again.getRow(first)?.status).toBe("interview");
+    expect(again.getRow(second)?.status).toBe("applied");
+    expect(again.replyCheckStatus().possibleMatches).toBeUndefined();
+    expect(again.replyChanges()).toMatchObject([{
+      undoId: reassigned.undoId, jobId: first, automatic: false, assigned: true, source: "mailbox",
+    }]);
+  });
+
+  it("restores a mis-assigned reply without ID collision even after a newer reply took its old ID, and permanent Dismiss still dedupes", () => {
+    const { tracker, ids, now, store } = seedTrackedApps([
+      makeJob(1, { company: "Datafold" }),
+      makeJob(2, { company: "Datafold" }),
+    ]);
+    const [first, second] = ids as [number, number];
+    tracker.recordAmbiguousReplies({ items: [ambiguous(ids, "rejected")], now });
+    const [original] = tracker.replyCheckStatus().possibleMatches!;
+    const assigned = tracker.resolvePossibleMatch(original!.id, first, now);
+    expect(assigned.undoId).not.toBeNull();
+    // Table is now empty; inserting another ambiguous reply can reuse original.id.
+    const secondReply: ReplyCheckAmbiguous = {
+      ...ambiguous(ids, "interview"),
+      title: "Panel invite",
+      messageRef: { ...privateRef, subjectKey: "Different private subject" },
+    };
+    tracker.recordAmbiguousReplies({ items: [secondReply], now: now + HOUR });
+    const [newer] = tracker.replyCheckStatus().possibleMatches!;
+    expect(newer!.id).toBe(original!.id);
+
+    // Undoing the first assignment restores it under a fresh ID without colliding with `newer`.
+    expect(tracker.undoChange(assigned.undoId!)).toMatchObject({ skipped: 0 });
+    expect(tracker.getRow(first)?.status).toBe("applied");
+    const waiting = tracker.replyCheckStatus().possibleMatches!;
+    expect(waiting).toHaveLength(2);
+    const restored = waiting.find((entry) => entry.outcome === "rejected")!;
+    expect(restored.id).not.toBe(newer!.id);
+    expect(restored.roles.map((r) => r.jobId)).toEqual([first, second]);
+
+    // Dismissing the restored reply permanently suppresses it across later checks.
+    expect(tracker.resolvePossibleMatch(restored.id, null, now + 2 * HOUR)).toEqual({
+      resolved: true, update: null, undoId: null, undoCount: 0,
+    });
+    expect(tracker.replyCheckStatus().possibleMatches?.map((m) => m.id)).toEqual([newer!.id]);
+    expect(tracker.recordAmbiguousReplies({ items: [ambiguous(ids, "rejected")], now: now + DAY })).toEqual([]);
+    const stored = JSON.stringify({
+      ambiguous: store.sql("SELECT * FROM tracker_reply_ambiguous").all(),
+      assignedUndo: store.sql("SELECT * FROM tracker_reply_assigned_undo").all(),
+      dedupe: store.sql("SELECT * FROM tracker_reply_dedupe").all(),
+    });
+    expect(stored).not.toContain("Private subject");
+    expect(stored).not.toContain("Different private subject");
+    expect(stored).not.toContain("recruiting.example.test");
+    expect(stored).not.toContain("Private reason");
+  });
+
+  it("exposes day-only precision and omits unknown arrival timestamps on possibleMatches", () => {
+    const { tracker, ids, now } = seedTrackedApps([
+      makeJob(1, { company: "OrderYOYO" }),
+      makeJob(2, { company: "OrderYOYO" }),
+    ]);
+    tracker.recordAmbiguousReplies({
+      now,
+      timeZone: "UTC",
+      items: [
+        {
+          ...ambiguous(ids, "assessment"),
+          receivedAt: null,
+          dueAt: iso(now + 3 * DAY),
+          place: "HackerRank",
+          messageRef: {
+            messageDate: "2026-12-13",
+            senderHint: "orderyoyo.example",
+            subjectKey: "Coding test",
+          },
+        },
+        {
+          ...ambiguous(ids, "replied"),
+          receivedAt: null,
+          dueAt: null,
+          place: null,
+          messageRef: {
+            messageDate: "recently",
+            senderHint: "orderyoyo.example",
+            subjectKey: "Follow up",
+          },
+        },
+      ],
+    });
+    const [dayOnlyMatch, unknownMatch] = tracker.replyCheckStatus().possibleMatches!;
+    expect(dayOnlyMatch).toMatchObject({
+      outcome: "assessment",
+      occurredAt: "2026-12-13T12:00:00.000Z",
+      occurredAtPrecision: "day",
+      dueAt: iso(now + 3 * DAY),
+      place: "HackerRank",
+    });
+    expect(unknownMatch).toMatchObject({
+      outcome: "replied",
+      occurredAt: null,
+    });
+    expect(unknownMatch).not.toHaveProperty("occurredAtPrecision");
+  });
+
+  it("upgrades a 9c8715f38 database cleanly with integrity_check ok and supports assigned attribution + undo restore", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "reply-council-upgrade-"));
+    dirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const seeded = seedTrackedApps(
+      [makeJob(1, { company: "tem" }), makeJob(2, { company: "tem" })],
+      { filePath: dbPath },
+    );
+    const { now, ids } = seeded;
+    const [first, second] = ids as [number, number];
+    seeded.tracker.applyReplyFindings({
+      now,
+      automatic: false,
+      findings: [finding({ jobId: first, outcome: "replied", title: "Recruiter reply", receivedAt: iso(now - HOUR) })],
+    });
+    seeded.store.close();
+    stores.splice(stores.indexOf(seeded.store), 1);
+
+    // Shape DB exactly as commit 9c8715f38 left it.
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      DROP TABLE tracker_reply_assigned_undo;
+      ALTER TABLE tracker_reply_changes DROP COLUMN assigned;
+    `);
+    legacy.close();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    expect(reopened.sql("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(reopened.sql("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+
+    const tracker = createTrackerStore(reopened);
+    // Pre-existing manual check stays non-assigned.
+    expect(tracker.replyChanges()).toHaveLength(1);
+    expect(tracker.replyChanges()[0]).not.toHaveProperty("assigned");
+
+    // New ambiguous reply assign -> Undo -> reassign works cleanly on the upgraded file.
+    tracker.recordAmbiguousReplies({ items: [ambiguous(ids, "interview")], now });
+    const [match] = tracker.replyCheckStatus().possibleMatches!;
+    const assigned = tracker.resolvePossibleMatch(match!.id, second, now);
+    expect(tracker.replyChanges()[0]).toMatchObject({
+      undoId: assigned.undoId, jobId: second, automatic: false, assigned: true,
+    });
+    expect(tracker.undoChange(assigned.undoId!, second).changed).toBeGreaterThan(0);
+    const [restored] = tracker.replyCheckStatus().possibleMatches!;
+    expect(restored).toMatchObject({ outcome: "interview", title: "Application update" });
+    expect(reopened.sql("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
   });
 
   it("dismisses an unattributed reply so later checks never list it again", () => {
