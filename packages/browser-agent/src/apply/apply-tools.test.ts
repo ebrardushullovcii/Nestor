@@ -911,6 +911,30 @@ test("finish keeps onPage for the person's own page step and eligibility facts i
   expect(applicantFact?.description).toContain(
     "Never use internal field or record names such as preferredRelocationRegions",
   );
+  expect(applicantFact?.description).toContain("applicantLocationRequirements");
+  expect(applicantFact?.description).toContain(
+    'Never write a subjectless fragment like "lives in Kosovo"',
+  );
+
+  const requirement =
+    properties.eligibilityConflictConfirmation?.properties?.requirement;
+  expect(requirement?.description).toContain("applicantLocationRequirements");
+
+  // Explanations/summaries (finish.reason) must also avoid raw JSON-LD / schema
+  // keys and never promise a question-only pause tab stays open in RAM.
+  const reason = properties.reason;
+  expect(reason?.description).toContain("applicantLocationRequirements");
+  expect(reason?.description).toContain(
+    "For a question-only or eligibility-choice pause with no onPage step, do not say the browser tab was left open",
+  );
+  expect(reason?.description).toContain(
+    "closes the tab on settle, then reopens and continues automatically once the person answers",
+  );
+  expect(forPerson?.description).toContain("applicantLocationRequirements");
+  expect(forPerson?.description).toContain(
+    "closes the tab on settle, and reopens and continues automatically once they answer",
+  );
+
   const pickers = getApplyToolDefinitions().find(
     ({ function: definition }) => definition.name === "inspect_pickers",
   );

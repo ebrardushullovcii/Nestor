@@ -411,3 +411,120 @@ it("offers only Dismiss for a reply kept before Nestor stored what it said, and 
   expect(screen.getAllByRole("button", { name: /^Assign reply 2/ })).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Dismiss reply 1" })).toBeTruthy();
 });
+
+it("keeps undone Application changes rows and dismissed ambiguous replies in-place with preserved height and inert settled cards until reopened", async () => {
+  const rows = [
+    {
+      undoId: 31, jobId: 70, company: "Atlas", title: "Senior Engineer",
+      automatic: true, source: "mailbox", statusBefore: "applied", statusAfter: "rejected",
+      outcome: "rejected", at: "2026-12-15T12:00:00Z",
+    },
+    {
+      undoId: 32, jobId: 71, company: "Cloudinary", title: "Platform Engineer",
+      automatic: true, source: "mailbox", statusBefore: "applied", statusAfter: "rejected",
+      outcome: "rejected", at: "2026-12-15T12:05:00Z",
+    },
+  ];
+  const run = vi.fn((name: string, input: { id?: number; jobId?: number | null; undoId?: number }) => {
+    if (name === "list_reply_changes") return Promise.resolve(rows.slice());
+    if (name === "resolve_possible_match" && input.jobId === null) {
+      return Promise.resolve({ resolved: true, update: null, undoId: null, undoCount: 0 });
+    }
+    if (name === "undo_tracker_change") {
+      const idx = rows.findIndex((row) => row.undoId === input.undoId && row.jobId === input.jobId);
+      if (idx >= 0) rows.splice(idx, 1);
+      return Promise.resolve({ changed: 1, skipped: 0 });
+    }
+    throw new Error(`Unexpected call ${name}`);
+  });
+  const schedule = vi.fn().mockResolvedValue({ enabled: false });
+  vi.stubGlobal("nestor", {
+    tracker: { run, replySchedule: schedule, boardSchedule: schedule },
+    jobs: { onChange: () => () => {} },
+  });
+  const roles = [
+    { jobId: 80, company: "Vanta", title: "Frontend Engineer" },
+    { jobId: 81, company: "Vanta", title: "Backend Engineer" },
+  ];
+  const possibleMatches = [
+    {
+      id: 10, outcome: "interview" as const, title: "Interview invitation",
+      summary: "Recruiter wants to schedule an intro call.",
+      occurredAt: "2026-12-15T10:00:00Z", dueAt: null, place: null,
+      foundAt: "2026-12-15T11:00:00Z", roles,
+    },
+    {
+      id: 11, outcome: "rejected" as const, title: "Application update",
+      summary: "Role closed.",
+      occurredAt: "2026-12-15T10:15:00Z", dueAt: null, place: null,
+      foundAt: "2026-12-15T11:00:00Z", roles,
+    },
+  ];
+
+  const ui = render(
+    <ReplyTracking review adjacent={false} open updates={2} possibleMatches={possibleMatches} />,
+  );
+  await screen.findByRole("button", { name: "Undo Applied → Rejected for Atlas, Senior Engineer" });
+
+  // Give both the top ambiguous reply card and the top change row measurable heights.
+  const matchList = document.querySelector("ol")!;
+  const firstMatchRow = matchList.children[0] as HTMLLIElement;
+  Object.defineProperty(firstMatchRow, "offsetHeight", { configurable: true, value: 254 });
+
+  const changesList = document.querySelector("section > ul")!;
+  const firstChangeRow = changesList.children[0] as HTMLLIElement;
+  Object.defineProperty(firstChangeRow, "offsetHeight", { configurable: true, value: 84 });
+
+  // Dismissing Reply 1 holds its 254px slot as an inert confirmation card; Reply 2 stays in slot 1.
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss reply 1, Interview invitation" }));
+  await waitFor(() => expect(document.querySelector("[data-settled-match='dismissed']")).not.toBeNull());
+  const settledMatch = matchList.children[0] as HTMLLIElement;
+  expect(settledMatch.getAttribute("data-settled-match")).toBe("dismissed");
+  expect(settledMatch.style.minHeight).toBe("254px");
+  expect(settledMatch.querySelectorAll("button")).toHaveLength(0);
+  expect(settledMatch.textContent).toContain("Dismissed · Interview invitation");
+  expect(matchList.children[1]?.textContent).toContain("Reply 2 · Application update");
+
+  // Parent refresh removing Reply 1 still keeps the inert placeholder in slot 0.
+  ui.rerender(
+    <ReplyTracking review adjacent={false} open updates={2} possibleMatches={[possibleMatches[1]!]} />,
+  );
+  expect(matchList.children[0]?.getAttribute("data-settled-match")).toBe("dismissed");
+  expect(matchList.children[1]?.textContent).toContain("Reply 2 · Application update");
+
+  // Undoing Atlas holds slot 0 at 84px as an inert settled row; Cloudinary stays in slot 1 (no button slide).
+  fireEvent.click(
+    screen.getByRole("button", { name: "Undo Applied → Rejected for Atlas, Senior Engineer" }),
+  );
+  await waitFor(() => expect(document.querySelector("[data-settled-change='undone']")).not.toBeNull());
+  const settledChange = changesList.children[0] as HTMLLIElement;
+  expect(settledChange.getAttribute("data-settled-change")).toBe("undone");
+  expect(settledChange.style.minHeight).toBe("84px");
+  expect(settledChange.querySelectorAll("button")).toHaveLength(0);
+  expect(settledChange.textContent).toContain("Undone · Atlas · Senior Engineer");
+  expect(settledChange.textContent).toContain("Applied → Rejected reverted");
+
+  const secondChange = changesList.children[1] as HTMLLIElement;
+  expect(secondChange.textContent).toContain("Cloudinary · Platform Engineer");
+  expect(
+    screen.getByRole("button", { name: "Undo Applied → Rejected for Cloudinary, Platform Engineer" }),
+  ).toBeTruthy();
+
+  // Status notice sits after the change list so showing or clearing it never shifts rows above.
+  const statusNotice = screen.getByText(/Undid the update for Atlas · Senior Engineer\./);
+  expect(statusNotice.getAttribute("role")).toBe("status");
+  expect(
+    changesList.compareDocumentPosition(statusNotice) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+
+  // Closing and reopening clears both settled placeholders cleanly.
+  ui.rerender(
+    <ReplyTracking review adjacent={false} open={false} updates={1} possibleMatches={[possibleMatches[1]!]} />,
+  );
+  ui.rerender(
+    <ReplyTracking review adjacent={false} open updates={1} possibleMatches={[possibleMatches[1]!]} />,
+  );
+  await screen.findByRole("button", { name: "Undo Applied → Rejected for Cloudinary, Platform Engineer" });
+  expect(document.querySelector("[data-settled-match]")).toBeNull();
+  expect(document.querySelector("[data-settled-change]")).toBeNull();
+});

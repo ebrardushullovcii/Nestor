@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   CandidateWorkEligibilitySchema,
   cleanFormQuestionPrompt,
+  formatEligibilityConflictConfirmPrompt,
   normalizeFormQuestionPrompt,
 } from "@nestor/contracts";
 import {
@@ -450,4 +451,37 @@ test("describeFormQuestion honors profileTarget workEligibility.requiresVisaSpon
   expect(de1.key).toBe(de2.key);
   expect(de1.key).not.toBe(gb.key);
   expect(emea.key).not.toBe(usRemote.key);
+});
+
+test("eligibility conflict confirmation prompt formats complete human sentences without em-dash splices", () => {
+  const prompt = formatEligibilityConflictConfirmPrompt({
+    requirement: "UK work permit required; no sponsorship offered",
+    applicantFact: "You live in Kosovo and do not hold a UK work permit.",
+  });
+  expect(prompt).toBe(
+    "UK work permit required; no sponsorship offered. Your profile shows you live in Kosovo and do not hold a UK work permit. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+  // Persisting through cleanFormQuestionPrompt must keep clean sentences, never " — " splices.
+  expect(cleanFormQuestionPrompt(prompt)).toBe(prompt);
+  expect(cleanFormQuestionPrompt(prompt)).not.toContain(" — ");
+
+  // Already-framed profile sentence does not duplicate "Your profile shows".
+  expect(
+    formatEligibilityConflictConfirmPrompt({
+      requirement: "Must live in the UK.\nNo visa sponsorship is offered.",
+      applicantFact:
+        "Your profile shows you live in Kosovo and do not hold a UK work permit.",
+    }),
+  ).toBe(
+    "Must live in the UK. No visa sponsorship is offered. Your profile shows you live in Kosovo and do not hold a UK work permit. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+
+  // Requirement-only prompt (e.g. pre-Apply verification) stays a complete sentence.
+  const withoutFact = formatEligibilityConflictConfirmPrompt({
+    requirement: "This posting requires residence in Germany",
+  });
+  expect(withoutFact).toBe(
+    "This posting requires residence in Germany. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+  expect(cleanFormQuestionPrompt(withoutFact)).toBe(withoutFact);
 });

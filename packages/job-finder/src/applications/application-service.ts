@@ -5181,7 +5181,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               eligibilityConflict: conflict,
               detail:
                 sanitizedResult.detail?.trim() ||
-                `${conflict.requirement} (${conflict.applicantFact})`,
+                [conflict.requirement, conflict.applicantFact]
+                  .map((part) => {
+                    const trimmed = part.replace(/\s+/gu, " ").trim();
+                    if (!trimmed) return "";
+                    return /[.!?]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
+                  })
+                  .filter(Boolean)
+                  .join(" "),
             },
           },
           { reuseAnswers: false, degradeOnConflict: true },

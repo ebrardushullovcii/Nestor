@@ -15379,6 +15379,15 @@ it("an eligibility choice alone parks in Needs you as a choice card and its wait
       eligibilityConflictConfirmKey(row.id),
     ),
   ).toBe(true);
+  const storedConfirm = f.applications.needsYou
+    .list()
+    .rows.find(
+      (task) => task.key === eligibilityConflictConfirmKey(row.id),
+    );
+  expect(storedConfirm?.prompt).toBe(
+    "Must hold the right to work in Sweden. No Swedish work permit on the profile. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+  expect(storedConfirm?.prompt).not.toContain(" — ");
   expect(f.applications.needsYou.accessForApplication(row.id)).toEqual([]);
   expect(call.canReclaimWaitingPage?.(pausedResult)).toBe(true);
 });
