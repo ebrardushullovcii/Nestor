@@ -875,3 +875,46 @@ test("finish tool accepts structured Needs you fact links on ref and refs items 
   );
   expect(invalidScope.ok).toBe(false);
 });
+
+// Batch 3 (Ensono #729): a self-note "Leave the Ensono form open; after you
+// confirm … I will complete the picker and submit" became an on-page step,
+// and the eligibility card quoted preferredRelocationRegions to the person.
+test("finish keeps onPage for the person's own page step and eligibility facts in plain words", () => {
+  const finish = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const properties = finish?.function.parameters.properties as Record<
+    string,
+    {
+      description?: string;
+      properties?: Record<string, { description?: string }>;
+      items?: { oneOf?: Array<{ properties?: Record<string, { description?: string }> }> };
+    }
+  >;
+  const forPerson = properties.forPerson;
+  expect(forPerson?.description).toContain(
+    "Never add an onPage item to keep the tab open, to wait for the person's answers or eligibility choice, or to say what Nestor will do afterwards",
+  );
+  const onPage = forPerson?.items?.oneOf?.find((entry) => entry.properties?.onPage)
+    ?.properties?.onPage;
+  expect(onPage?.description).toContain(
+    "A step the person must perform on the web page themselves",
+  );
+  expect(onPage?.description).toContain(
+    "Never a note to keep the tab open or a description of what Nestor will do after the person answers.",
+  );
+  const applicantFact =
+    properties.eligibilityConflictConfirmation?.properties?.applicantFact;
+  expect(applicantFact?.description).toContain(
+    "in the plain everyday words the person would use",
+  );
+  expect(applicantFact?.description).toContain(
+    "Never use internal field or record names such as preferredRelocationRegions",
+  );
+  const pickers = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "inspect_pickers",
+  );
+  expect(pickers?.function.description).toContain(
+    "search again with the common English or ASCII spelling and with the country name before asking the person",
+  );
+});

@@ -50,6 +50,20 @@ function hasLiveSiteBlocker(result: ApplyExecutionResult): boolean {
   );
 }
 
+/**
+ * Paused only on Needs you answers or an eligibility choice: no step on the
+ * page, no send. The person answers in Needs you and the form refills on
+ * resume, so its page closes as soon as it can be reclaimed safely.
+ */
+function isQuestionOnlyWait(result: ApplyExecutionResult): boolean {
+  return (
+    result.state === "paused" &&
+    result.outcome === null &&
+    result.submittedAt === null &&
+    !hasLiveSiteBlocker(result)
+  );
+}
+
 // Do not pin the whole execution input (artifacts, tools and callbacks)
 // for the lifetime of a waiting page. Only a live check needs the result.
 function waitingPageReclaimCheck(
@@ -916,7 +930,10 @@ export function withEmbeddedBrowserActivity(
                   key,
                   waitingPageReclaimCheck(input, result),
                 );
-                if (!browser.markPreparedForm(key)) {
+                const marked = isQuestionOnlyWait(result)
+                  ? browser.markPreparedForm(key, { questionOnly: true })
+                  : browser.markPreparedForm(key);
+                if (!marked) {
                   applicationSources.delete(key);
                   applicationReclaimChecks.delete(key);
                 }

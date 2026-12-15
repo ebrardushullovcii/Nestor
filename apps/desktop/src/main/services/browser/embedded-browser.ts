@@ -638,6 +638,12 @@ export class EmbeddedBrowser {
   private readonly releasedOwnedTabs = new Set<string>();
   private readonly preparedForms = new Map<string, number>();
   private readonly preparedFormMarkedAt = new Map<string, number>();
+  // Forms paused only on Needs you answers or an eligibility choice. The
+  // person acts in Needs you, not on the page, and the form refills on
+  // resume, so these never hold a kept-open slot (EverAI #726 and Netguru
+  // #728 stayed open for minutes beside active work). Opening one moves it
+  // back under the kept-open count.
+  private readonly questionOnlyForms = new Set<string>();
   private preparedFormOrder = 0;
   private liveWaitingLimit = MAX_LIVE_WAITING_FORMS;
   // A durable save or exact refill can still be in progress. Suppress
@@ -867,11 +873,16 @@ export class EmbeddedBrowser {
     return retryAfter !== undefined && Date.now() <= retryAfter;
   }
 
-  markPreparedForm(owner: string): boolean {
+  markPreparedForm(
+    owner: string,
+    options: { questionOnly?: boolean } = {},
+  ): boolean {
     const tabs = this.ownedTabs.get(owner);
     if (!tabs?.size) return false;
     this.preparedForms.set(owner, this.nextPreparedFormOrder());
     this.preparedFormMarkedAt.set(owner, Date.now());
+    if (options.questionOnly) this.questionOnlyForms.add(owner);
+    else this.questionOnlyForms.delete(owner);
     for (const id of tabs) {
       this.finishedTabs.delete(id);
       const page = this.pageMap.get(id);
@@ -902,12 +913,13 @@ export class EmbeddedBrowser {
     // One more live page than the limit closes the oldest that has settled.
     // While active automation runs, keep a small burst buffer so short waves
     // do not contend on exact refill checks, while capping longer batches so
-    // excess waiting tabs never pile up into memory spikes.
+    // excess waiting tabs never pile up into memory spikes. A question-only
+    // form is past the limit as soon as it settles.
     const activeCap =
       this.operations.size === 0
         ? this.liveWaitingLimit
         : this.liveWaitingLimit + this.activeWaitingHeadroom();
-    if (this.liveWaitingForms().length > activeCap)
+    if (this.waitingFormsBeyond(activeCap).size > 0)
       void this.runReduceWaitingFormMemory(false, {
         deferExcessWhileActive: true,
       }).catch(() => undefined);
@@ -919,6 +931,25 @@ export class EmbeddedBrowser {
       const tabs = this.ownedTabs.get(owner);
       return Boolean(tabs?.size) && !this.reclaimedTabs.has(tabs!);
     });
+  }
+
+  /**
+   * Live waiting forms past the kept-open count. The most recent `limit`
+   * forms that still wait on the page stay; a page that could not close still
+   * holds its slot, so it never makes a more recent one close. Question-only
+   * forms never hold a slot.
+   */
+  private waitingFormsBeyond(limit: number): Set<string> {
+    const live = this.liveWaitingForms().sort(
+      (a, b) =>
+        (this.preparedForms.get(b) ?? 0) - (this.preparedForms.get(a) ?? 0),
+    );
+    const kept = new Set(
+      live
+        .filter((owner) => !this.questionOnlyForms.has(owner))
+        .slice(0, Math.max(0, limit)),
+    );
+    return new Set(live.filter((owner) => !kept.has(owner)));
   }
 
   private canDiscardPreparedForm(owner: string): boolean {
@@ -1042,6 +1073,7 @@ export class EmbeddedBrowser {
     this.ownedTabs.set(nextKey, next);
     this.ownedTabs.delete(previousKey);
     this.preparedForms.delete(previousKey);
+    this.questionOnlyForms.delete(previousKey);
     for (const id of next) this.schedulePreparedFormSyncForTab(id);
   }
 
@@ -1054,6 +1086,7 @@ export class EmbeddedBrowser {
     const tabs = this.ownedTabs.get(owner);
     this.ownedTabs.delete(owner);
     this.preparedForms.delete(owner);
+    this.questionOnlyForms.delete(owner);
     this.discardedFormLabels.delete(owner);
     for (const id of tabs ?? []) {
       if (options.finished) {
@@ -2064,20 +2097,13 @@ export class EmbeddedBrowser {
         ? this.liveWaitingLimit + this.activeWaitingHeadroom()
         : this.liveWaitingLimit;
       return new Set(
-        this.liveWaitingForms()
-          .sort(
-            (a, b) =>
-              (this.preparedForms.get(b) ?? 0) -
-              (this.preparedForms.get(a) ?? 0),
-          )
-          .slice(effectiveLimit)
-          .filter(
-            (owner) =>
-              // A held page alone is no reason to collect every hidden
-              // renderer's heap after each operation.
-              this.canDiscardPreparedForm(owner) &&
-              !this.isReclaimDeferred(owner),
-          ),
+        [...this.waitingFormsBeyond(effectiveLimit)].filter(
+          (owner) =>
+            // A held page alone is no reason to collect every hidden
+            // renderer's heap after each operation.
+            this.canDiscardPreparedForm(owner) &&
+            !this.isReclaimDeferred(owner),
+        ),
       );
     };
     const tooManyForms = () => beyondLimit().size > 0;
@@ -2115,7 +2141,7 @@ export class EmbeddedBrowser {
         (a, b) =>
           (this.preparedForms.get(b) ?? 0) - (this.preparedForms.get(a) ?? 0),
       );
-      const excess = new Set(ordered.slice(effectiveLimit));
+      const excess = this.waitingFormsBeyond(effectiveLimit);
       const now = Date.now();
       let soonest: number | null = null;
       for (const owner of ordered) {
@@ -2280,8 +2306,9 @@ export class EmbeddedBrowser {
     const nearTabLimit =
       this.openTabCount() + reservedTabs >= MAX_TOTAL_TABS - 2;
     const activeWaitingOverflow =
-      this.liveWaitingForms().length >
-      this.liveWaitingLimit + this.activeWaitingHeadroom();
+      this.waitingFormsBeyond(
+        this.liveWaitingLimit + this.activeWaitingHeadroom(),
+      ).size > 0;
     if (
       nearTabLimit ||
       activeWaitingOverflow ||
@@ -2660,6 +2687,7 @@ export class EmbeddedBrowser {
           this.ownedTabs.delete(owner);
           this.preparedForms.delete(owner);
           this.preparedFormMarkedAt.delete(owner);
+          this.questionOnlyForms.delete(owner);
           this.applicationTabsClosed?.(owner);
         }
       }
@@ -2753,10 +2781,13 @@ export class EmbeddedBrowser {
     this.activeTabId = id;
     if (this.viewport?.visible)
       this.closeIdleFinishedTabs({ keepActive: true });
-    // Opening a waiting form makes it one of the most recent, kept live.
+    // Opening a waiting form makes it one of the most recent, kept live,
+    // including a question-only form the person chose to look at.
     for (const [owner, tabs] of this.ownedTabs)
-      if (tabs.has(id) && this.preparedForms.has(owner))
+      if (tabs.has(id) && this.preparedForms.has(owner)) {
         this.preparedForms.set(owner, this.nextPreparedFormOrder());
+        this.questionOnlyForms.delete(owner);
+      }
     this.layout();
     this.emit();
     if (previousTabId && previousTabId !== id)
@@ -3506,8 +3537,9 @@ export class EmbeddedBrowser {
       if (this.operations.size > 0) {
         if (
           this.openTabCount() >= MAX_TOTAL_TABS - 2 ||
-          this.liveWaitingForms().length >
-            this.liveWaitingLimit + this.activeWaitingHeadroom() ||
+          this.waitingFormsBeyond(
+            this.liveWaitingLimit + this.activeWaitingHeadroom(),
+          ).size > 0 ||
           (this.hasWaitingFormTabs() &&
             (this.lastMemorySampleAt === 0 ||
               Date.now() - this.lastMemorySampleAt >
@@ -3522,7 +3554,7 @@ export class EmbeddedBrowser {
             deferExcessWhileActive: true,
           }).catch(() => undefined);
         else if (
-          this.liveWaitingForms().length > this.liveWaitingLimit ||
+          this.waitingFormsBeyond(this.liveWaitingLimit).size > 0 ||
           this.hasWaitingFormTabs()
         )
           this.scheduleIdleMemoryCleanup();
@@ -3878,6 +3910,7 @@ export class EmbeddedBrowser {
       this.heldTabs.clear();
       this.ownedTabs.clear();
       this.preparedForms.clear();
+      this.questionOnlyForms.clear();
       for (const timer of this.preparedFormSyncTimers.values())
         clearTimeout(timer);
       this.preparedFormSyncTimers.clear();

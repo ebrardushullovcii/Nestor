@@ -116,6 +116,62 @@ export function isTelemetryRequestUrl(
   );
 }
 
+const SEGMENT_SPEC_CALLS = new Set([
+  "track",
+  "page",
+  "identify",
+  "screen",
+  "group",
+  "alias",
+]);
+
+/**
+ * An event in an open analytics wire format, read from the payload itself: a
+ * Snowplow self-describing envelope (`{"schema":"iglu:…","data":[…]}`) or a
+ * Segment-spec call (track, page, identify, screen, group or alias, alone or
+ * in a `batch`) that carries an anonymousId or messageId. Sites send these to
+ * their own subdomains, so the host alone cannot tell them from a form send
+ * (Wellfound's RudderStack `/v1/track` and Greenhouse's Snowplow `/tp2` were
+ * both recorded as the application's final submit).
+ */
+export function isAnalyticsEventBody(
+  bodyText: string | null | undefined,
+): boolean {
+  if (!bodyText) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    return false;
+  const record = parsed as Record<string, unknown>;
+  if (
+    typeof record.schema === "string" &&
+    record.schema.startsWith("iglu:") &&
+    "data" in record
+  )
+    return true;
+  const isSpecCall = (value: unknown): boolean => {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return false;
+    const call = value as Record<string, unknown>;
+    return (
+      typeof call.type === "string" &&
+      SEGMENT_SPEC_CALLS.has(call.type) &&
+      (typeof call.anonymousId === "string" ||
+        typeof call.messageId === "string")
+    );
+  };
+  return (
+    isSpecCall(record) ||
+    (Array.isArray(record.batch) &&
+      record.batch.length > 0 &&
+      record.batch.every(isSpecCall))
+  );
+}
+
 /**
  * A GraphQL document whose every operation is a query. Mutations and
  * subscriptions, batched or not, are never reads.

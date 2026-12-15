@@ -223,6 +223,96 @@ describe("withEmbeddedBrowserActivity", () => {
     },
   );
 
+  // Live Batch 3 (EverAI #726, Netguru #728): a form waiting only on Needs
+  // you answers or an eligibility choice is marked so its page closes as soon
+  // as it can be reclaimed; Ready forms and live site steps are not.
+  test.each([
+    { state: "paused", blocker: "missing_candidate_answer", questionOnly: true },
+    { state: "paused", blocker: null, questionOnly: true },
+    { state: "paused", blocker: "requires_manual_review", questionOnly: false },
+    { state: "paused", blocker: "site_login_required", questionOnly: false },
+    { state: "ready", blocker: null, questionOnly: false },
+  ] as const)(
+    "a $state page with blocker $blocker is marked question-only: $questionOnly",
+    async ({ state, blocker, questionOnly }) => {
+      const base = createStubBrowserSessionRuntime({
+        sessions: [],
+        catalog: [],
+      });
+      const result = ApplyExecutionResultSchema.parse({
+        state,
+        summary: "Filled what the profile answers",
+        detail: "Filled what the profile answers",
+        submittedAt: null,
+        outcome: null,
+        questions: [],
+        blocker: blocker
+          ? {
+              code: blocker,
+              userActionKind: null,
+              summary: "Waiting",
+              detail: "Waiting",
+              questionIds: [],
+              sourceDebugEvidenceRefIds: [],
+              url: "https://site.test/apply",
+            }
+          : null,
+        consentDecisions: [],
+        replay: {
+          sourceInstructionArtifactId: null,
+          sourceDebugEvidenceRefIds: [],
+          lastUrl: "https://site.test/apply",
+          checkpointUrls: [],
+        },
+        checkpoints: [],
+        visualEvidence: [],
+        visualObservationSets: [],
+        visualCheckpoints: [],
+        nextActionLabel: "Answer in Needs you",
+      });
+      const markPreparedForm = vi.fn(() => true);
+      const browser: Pick<
+        EmbeddedBrowser,
+        | "runAutomation"
+        | "setApplicationTabLabel"
+        | "markFinishedTabs"
+        | "markPreparedForm"
+        | "requestAttention"
+      > = {
+        runAutomation: (_label, _signal, work) =>
+          work(new AbortController().signal, vi.fn(), vi.fn(), () =>
+            Promise.resolve(["native-tab"]),
+          ),
+        setApplicationTabLabel: vi.fn(),
+        markFinishedTabs: vi.fn(),
+        markPreparedForm,
+        requestAttention: vi.fn(),
+      };
+      const wrapped = withEmbeddedBrowserActivity(
+        {
+          ...base,
+          executeApplicationFlow: () => Promise.resolve(result),
+        },
+        browser as EmbeddedBrowser,
+      );
+      await wrapped.executeApplicationFlow("target_site", {
+        applicationPageBindingKey: "waiting-attempt",
+        job: { title: "Synthetic role", company: "Synthetic", location: "" },
+      } as unknown as Parameters<
+        BrowserSessionRuntime["executeApplicationFlow"]
+      >[1]);
+      if (questionOnly)
+        expect(markPreparedForm).toHaveBeenCalledExactlyOnceWith(
+          "waiting-attempt",
+          { questionOnly: true },
+        );
+      else
+        expect(markPreparedForm).toHaveBeenCalledExactlyOnceWith(
+          "waiting-attempt",
+        );
+    },
+  );
+
   test.each([
     { state: "failed", retain: true, live: true, kept: true },
     { state: "failed", retain: true, live: false, kept: false },

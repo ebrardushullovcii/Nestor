@@ -17,7 +17,11 @@ export interface SpeedLevelLimits {
   searchPages: number;
   /** Applications prepared at once, never two on the same site. */
   applyAtOnce: number;
-  /** Ready and Needs-you pages kept open; older ones close and refill on Open. */
+  /**
+   * Ready pages and pages waiting on a step on the site kept open; older ones
+   * close and refill on Open. A page waiting only on Needs you answers closes
+   * once it can be refilled, since the person answers in Needs you.
+   */
   waitingPages: number;
   /** Fit batches sent to the AI at once; network-bound, so no memory cost and the same at every level. */
   fitRequests: number;

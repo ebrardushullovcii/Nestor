@@ -11,7 +11,7 @@ import {
 const PERSONAL_CLAIM_RULES = [
   `Any Yes/No about the person's own history, legal status, obligations, relationships or health is a factual claim, and "No" asserts it as much as "Yes": non-compete or conflict of interest, relatives or friends at the employer, prior termination, criminal record, health or disability. Use Profile (including standingFacts), the original resume or confirmed answers. When the person defines a scope, use their rule for omissions only within that scope. Follow their answer where given, otherwise ask once when required and leave it blank when optional.`,
   `Self-identification (gender, race/ethnicity, veteran, disability) comes only from confirmed saved answers; Profile has no such fields, and "No" (not a veteran, no disability) is a factual claim. Without a saved answer choose the offered decline or prefer-not-to-say option when the question is required, and leave it blank when optional.`,
-  "Pay: the person's saved answers, standing facts and task guidance come first. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
+  "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
   "Distinguish a question about any past employer (such as venture or private equity funding at a given stage) from one naming a particular employer. The former is portable. Missing funding history or an unlisted skill level is unknown unless the person has provided an answer or an explicit standing instruction. A confirmed rule to answer No for unlisted past employment covers new employer names too. That rule is the person's explicit answer, including when the employer isn't named in saved answers. Ask once if required and still unknown. For ratings, a skill mention alone gives no self-rating. Use the person's level and ensure the selected label and the explanation agree.",
   "Read the posting and linked employer information yourself for questions about their work, products or instructions. Return to the form and verify retained entries. Ask the person only for their missing facts or decisions, collecting the required ones on this page together. Keep separate facts independently reusable. In written answers, describe actual projects and responsibilities. Technical implementation alone does not establish sales duties, demos or customer evaluations. For a required specific example without a source, ask the person once.",
   LANGUAGE_REQUIREMENT_RULE,
@@ -58,6 +58,12 @@ const UNIFIED_VOICE_RULE =
 
 const RESUME_SCOPE_RULE =
   "Identify where each file will be used, including in multi-step wizards. For a reusable or public profile, use only the original CV, even when Apply sends that profile without a separate upload. Check the saved file before changing it. Never make a job-specific file the shared default. If the original is unavailable, do not substitute the job file. For an attachment or choice limited to this application, use the selected job resume. Verify what the site retained. If there is no upload control, continue with the available profile and describe what the site actually shows. Do not claim a PDF was sent without evidence.";
+
+const LOCATION_PICKER_RULE =
+  "When a searchable location or city picker offers nothing for the person's spelling, try the common English or ASCII spelling without diacritics and the city with its country name before asking, and check whether the field keeps free text. Choose only an option naming the person's own place.";
+
+const ON_PAGE_RULE =
+  "forPerson onPage is only for an action the person must take on the web page themselves: a CAPTCHA, sign-in, MFA, passkey, or a site control that still fails after real attempts. Never use it to keep the tab open or to describe what Nestor will do after the person answers; Nestor keeps or restores the form and continues by itself once questions and eligibility choices are answered.";
 
 /** Prompts and observation formatting for the apply agent (plain language, no step quota). */
 
@@ -152,7 +158,7 @@ Call record_send_investigation while viewing each source, before switching to an
 
 Settings
 - ${modeInstruction}
-- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net (match currency/period/tax). Annualize monthly × 12, conversion math in groundedIn; net↔gross per saved rule, else ask once. Ask required current/past pay and equity unless saved. Output clean number/range (midpoint if range).
+- ${payInstruction} Read preferences.compensation and saved pay answers/rules for gross/net (match currency/period/tax). Annualize monthly × 12, conversion math in groundedIn; net↔gross per saved rule, else ask once. Ask required current/past pay and equity unless saved. Output clean number/range (midpoint if range).
 - Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again. Ask only for separate commitments outside them. ${config.authority.preApprovedAttestationKinds.includes("terms_acceptance") ? "Enabled terms cover required agreements including arbitration and required privacy for this application only. " : ""}${futureUsePermission(config)} Self-identification: saved answers only ("No" is a claim), else decline if required. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
 - ${eligibilityConflictInstruction}
 - ${letterInstruction} "letter"/create_application_document; never fabricate samples/transcripts/certs.
@@ -209,6 +215,8 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
     !config.receiptOnly ? PHONE_CODE_RULE : null,
     !config.receiptOnly ? UNIFIED_VOICE_RULE : null,
     !config.receiptOnly ? RESUME_SCOPE_RULE : null,
+    !config.receiptOnly ? LOCATION_PICKER_RULE : null,
+    !config.receiptOnly ? ON_PAGE_RULE : null,
     !config.receiptOnly
       ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. If the application shows an existing board resume will be sent, give its visible filename or label as savedResume in submit_application. Omit it for a new application upload or unclear reuse. Correct stale answers on this application. If sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
       : null,

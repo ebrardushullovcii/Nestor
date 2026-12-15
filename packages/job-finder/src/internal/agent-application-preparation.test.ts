@@ -1050,6 +1050,68 @@ describe("agent application preparation seam", () => {
     expect(result.questions).toHaveLength(0);
     expect(result.blocker).toBeNull();
     expect(result.nextActionLabel).toBe("Confirm in Needs you");
+    // Batch 3 (Ensono #729, Sotant #730): the run's own account stays the
+    // summary; the checkpoint names the choice.
+    expect(result.summary).toBe(
+      "The posting requires Swedish work authorization; the form accepts an honest No.",
+    );
+    expect(result.checkpoints.at(-1)?.label).toBe(
+      "Confirm applying despite eligibility requirement",
+    );
+  });
+
+  test("an on-page step beside open questions keeps their ids on the blocker", async () => {
+    // Batch 3 (Ensono #729): a self-note step beside the eligibility choice
+    // and the location question emptied questionIds on the blocker.
+    const result = await runAgentApplicationPreparation({
+      session: session("Apply for the role. Where are you based?"),
+      executionInput: executionInput(),
+      llmClient: {
+        chatWithTools: () =>
+          Promise.resolve({
+            toolCalls: [
+              {
+                id: "ask_and_step",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason:
+                      "Filled the form; the city picker needs the person's location and the site check needs them on the page.",
+                    eligibilityConflictConfirmation: {
+                      kind: "residence",
+                      requirement: "Must live in Poland.",
+                      applicantFact: "Lives in Kosovo.",
+                    },
+                    needsPerson: true,
+                    forPerson: [
+                      "Which city should the location field show?",
+                      {
+                        onPage: "other",
+                        instructions:
+                          "Finish the site's own check on the open page.",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+      startedAt: "2026-09-14T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-09-14T10:05:00.000Z"),
+    });
+
+    expect(result.state).toBe("paused");
+    expect(result.questions).toHaveLength(1);
+    expect(result.blocker?.code).toBe("requires_manual_review");
+    expect(result.blocker?.questionIds).toEqual(
+      result.questions.map((question) => question.id),
+    );
+    expect(result.summary).toBe(
+      "Filled the form; the city picker needs the person's location and the site check needs them on the page.",
+    );
   });
 
   test("an eligibility choice beside a missing fact keeps the question blocker", async () => {
