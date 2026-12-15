@@ -321,4 +321,244 @@ describe("pipeline active-feed lastSeenAt evidence and counter consistency (Item
       true,
     );
   });
+
+  it("enriches only screened postings, records verified_open_at on live HTML 200, retires Fit-confirmed 404s, and makes zero destination fetches for rejected junk cards", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const settings = JobSearchSettingsSchema.parse({ postedWithin: "any" });
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "agg-1",
+      label: "EU Remote Jobs",
+      startingUrl: "https://aggregator.example.test/jobs",
+    });
+    const search = store.searches.start(settings, 1);
+    const source = sourceWork(target, false);
+    createSearchSourcesStore(store).plan(search.id, target, false);
+
+    const context: JobSearchContext = {
+      profile: CandidateProfileSchema.parse({
+        id: "synthetic",
+        firstName: "Robin",
+        lastName: "Ashford",
+        fullName: "Robin Ashford",
+        headline: "Senior Software Engineer",
+        summary: null,
+        currentLocation: "Germany",
+        yearsExperience: 7,
+        baseResume: {
+          id: "r1",
+          fileName: "resume.txt",
+          uploadedAt: "2026-12-01T00:00:00.000Z",
+        },
+      }),
+      searchPreferences: JobSearchPreferencesSchema.parse({
+        targetRoles: ["Senior Software Engineer"],
+        locations: ["Remote"],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      }),
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    };
+
+    const liveDest = "https://careers.evri.test/jobs/senior-eng-1";
+    const deadDest = "https://acme.breezy.test/p/closed-2";
+    const blockedDest = "https://waf.employer.test/jobs/blocked-3";
+    const junkDest = "https://junk.employer.test/jobs/rejected-4";
+
+    const readPage = vi.fn<ReadDiscoveryPostingPage>((url) => {
+      if (url === liveDest) {
+        return Promise.resolve({
+          finalUrl: liveDest,
+          html: `<html><body><main><h1>Senior Engineer</h1><p>Remote UK with occasional travel to Morley HQ. Build TypeScript services.</p></main></body></html>`,
+        });
+      }
+      if (url === deadDest) {
+        return Promise.reject(new DiscoveryPageReadError(404, deadDest));
+      }
+      if (url === blockedDest) {
+        return Promise.reject(new DiscoveryPageReadError(403, blockedDest));
+      }
+      throw new Error(`Unexpected destination fetch: ${url}`);
+    });
+
+    const cards: ListingCard[] = [
+      {
+        url: "https://aggregator.example.test/jobs/live-1",
+        title: "Senior Engineer",
+        text: "Senior Engineer\nEvri\nRemote",
+        cardFingerprint: "fp-1",
+        sourceId: target.id,
+        sourceLabel: target.label,
+      },
+      {
+        url: "https://aggregator.example.test/jobs/dead-2",
+        title: "Backend Engineer",
+        text: "Backend Engineer\nAcme\nRemote",
+        cardFingerprint: "fp-2",
+        sourceId: target.id,
+        sourceLabel: target.label,
+      },
+      {
+        url: "https://aggregator.example.test/jobs/blocked-3",
+        title: "Platform Engineer",
+        text: "Platform Engineer\nWafCo\nRemote",
+        cardFingerprint: "fp-3",
+        sourceId: target.id,
+        sourceLabel: target.label,
+      },
+      {
+        url: "https://aggregator.example.test/jobs/junk-4",
+        title: "Account Executive",
+        text: "Account Executive\nJunkCo\nSales",
+        cardFingerprint: "fp-4",
+        sourceId: target.id,
+        sourceLabel: target.label,
+      },
+    ];
+
+    const destByCardUrl: Record<string, string> = {
+      [cards[0]!.url]: liveDest,
+      [cards[1]!.url]: deadDest,
+      [cards[2]!.url]: blockedDest,
+      [cards[3]!.url]: junkDest,
+    };
+
+    const deps: JobSearchRunnerDeps = {
+      store,
+      readContext: () => Promise.resolve(context),
+      engine: {
+        collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
+        screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards: batch }) => {
+          const related = batch.filter((c) => !c.url.endsWith("junk-4"));
+          const seen = batch
+            .filter((c) => c.url.endsWith("junk-4"))
+            .map((c) => ({
+              url: c.url,
+              cardFingerprint: c.cardFingerprint,
+              roleGoalsKey: "goals",
+              verdict: "unrelated" as const,
+            }));
+          return Promise.resolve({ related, seen, skipped: 0 });
+        }),
+        readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards: batch, signal }) =>
+          followBoardApplyLinks(
+            {
+              jobs: batch.map((c) => ({
+                ...boardListing(c.url, destByCardUrl[c.url] ?? null),
+                title: c.title,
+                sourceId: c.sourceId,
+                sourceLabel: c.sourceLabel,
+              })),
+              failures: [],
+            },
+            readPage,
+            signal,
+          ),
+        ),
+        fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(({ jobs: batch }) =>
+          Promise.resolve(
+            batch.map((job) =>
+              job.facts.atsAvailabilityEvidence?.reason === "http_not_found"
+                ? {
+                    id: job.id,
+                    score: 0,
+                    closed: true,
+                    summary: "Employer destination returned HTTP 404.",
+                    short: "Closed; HTTP 404",
+                    reasons: [],
+                    gaps: ["Closed"],
+                  }
+                : {
+                    id: job.id,
+                    score: 72,
+                    summary: "Open posting.",
+                    short: "Good match",
+                    reasons: ["Matching stack"],
+                    gaps: [],
+                  },
+            ),
+          ),
+        ),
+      },
+    };
+
+    const controller = new AbortController();
+    controllers.push(controller);
+    const fits = createFitQueue(
+      deps,
+      context,
+      controller.signal,
+      2,
+      () => {},
+      () => {},
+      settings,
+    );
+    const pipeline = createSearchPipeline({
+      deps,
+      context,
+      searchId: search.id,
+      settings,
+      signal: controller.signal,
+      fits,
+      sources: new Map([[target.id, source]]),
+      write: () => {},
+      settled: () => {},
+      count: () => {},
+      needsAccess: () => {},
+      browser: () => {},
+    });
+
+    await pipeline.start();
+    await pipeline.accept(source, cards);
+    await pipeline.drain();
+    await fits.drain();
+
+    // Zero destination HTTP fetches for the rejected junk card.
+    const fetchedUrls = readPage.mock.calls.map(([url]) => url);
+    expect(fetchedUrls).not.toContain(junkDest);
+    expect(fetchedUrls.sort()).toEqual([blockedDest, deadDest, liveDest].sort());
+
+    const rowFor = (url: string) =>
+      store
+        .sql(
+          "SELECT id, stage, hide_owner AS hideOwner, verified_open_at AS verifiedOpenAt FROM jobs WHERE url = ?",
+        )
+        .get(url) as
+        | {
+            id: number;
+            stage: string;
+            hideOwner: string | null;
+            verifiedOpenAt: number | null;
+          }
+        | undefined;
+
+    // Live HTML 200 -> employerPosting attached + verified_open_at recorded.
+    const liveRow = rowFor(cards[0]!.url)!;
+    expect(liveRow.stage).toBe("found");
+    expect(liveRow.verifiedOpenAt).toEqual(expect.any(Number));
+    const liveDetail = store.getJob(liveRow.id)!;
+    expect(liveDetail.facts.employerPosting?.pageUrl).toBe(liveDest);
+    expect(liveDetail.description).toContain("occasional travel to Morley HQ");
+
+    // Non-API 404 -> atsAvailabilityEvidence persisted, Fit emits closed:true and retires it.
+    const deadRow = rowFor(cards[1]!.url)!;
+    expect(deadRow.stage).toBe("hidden");
+    expect(deadRow.hideOwner).toBe("closed_listing");
+    expect(deadRow.verifiedOpenAt).toBeNull();
+    const deadDetail = store.getJob(deadRow.id)!;
+    expect(deadDetail.facts.atsAvailabilityEvidence).toMatchObject({
+      reason: "http_not_found",
+      status: 404,
+    });
+
+    // Non-API 403 -> gracefully unverified, stays open in Found, verified_open_at stays null.
+    const blockedRow = rowFor(cards[2]!.url)!;
+    expect(blockedRow.stage).toBe("found");
+    expect(blockedRow.verifiedOpenAt).toBeNull();
+
+    // Rejected junk card -> never saved at all.
+    expect(rowFor(cards[3]!.url)).toBeUndefined();
+  });
 });

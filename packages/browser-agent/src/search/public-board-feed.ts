@@ -9,6 +9,19 @@ import {
 import { publicationDate } from "./posting-date";
 import { htmlToPlainText } from "./listing-detail-extraction";
 import {
+  EMPLOYER_DESTINATION_HTML_TIMEOUT_MS,
+  readEmployerDestinationHtml,
+  type EmployerDestinationHtmlHints,
+  type EmployerDestinationHtmlPosting,
+  type EmployerDestinationHtmlProbeResult,
+} from "./employer-destination-html";
+export {
+  EMPLOYER_DESTINATION_HTML_TIMEOUT_MS,
+  type EmployerDestinationHtmlHints,
+  type EmployerDestinationHtmlPosting,
+  type EmployerDestinationHtmlProbeResult,
+};
+import {
   atsProviderForAtsFeedUrl,
   collectAtsFeed,
   hasAtsPostingDetailAdapter,
@@ -1054,6 +1067,29 @@ export async function readStructuredAtsPosting(
 ): Promise<StructuredAtsPosting | null> {
   const probed = await probeStructuredAtsPosting(input, url, hints);
   return probed.status === "found" ? probed.posting : null;
+}
+
+/**
+ * Probes an external non-API employer destination URL via plain HTTP and
+ * extracts factual employer-page text, JSON-LD JobPosting metadata, HTTP
+ * 404/410 unavailability, or generic careers-index redirects.
+ */
+export function probeEmployerDestinationHtml(
+  input: ListingSearchReader,
+  url: string,
+  hints?: EmployerDestinationHtmlHints,
+): Promise<EmployerDestinationHtmlProbeResult> {
+  return readEmployerDestinationHtml(
+    input,
+    url,
+    {
+      atsProviderForUrl,
+      hasStructuredAtsPostingAdapter,
+      isProviderBrandName,
+      probeStructuredAtsPosting,
+    },
+    hints,
+  );
 }
 
 function extractEmployerFromTitle(rawTitle: string): string {

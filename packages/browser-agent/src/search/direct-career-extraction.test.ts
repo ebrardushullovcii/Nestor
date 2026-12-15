@@ -13,6 +13,7 @@ import { fitResponseSchema, fitSchema } from "./listing-fit-response";
 import { readInventoryHtml } from "./listing-html";
 import {
   collectPublicFeed,
+  probeEmployerDestinationHtml,
   probeStructuredAtsPosting,
 } from "./public-board-feed";
 import { verifyStructuredAtsPosting } from "./structured-posting-verification";
@@ -700,5 +701,117 @@ describe("fit model facts and structured verifier past-deadline closure (Items 7
       reason:
         "applicationDeadline 2026-11-30 is strictly before today 2026-12-14.",
     });
+  });
+
+  test("probeEmployerDestinationHtml extracts JSON-LD + header/body text, handles 404/410, generic redirects, vanity ATS redirects, and fails gracefully on 403/Cloudflare", async () => {
+    const customUrl = "https://careers.evri.test/jobs/platform-eng-9";
+    const vanityUrl = "https://careers.vanity.test/apply/99";
+    const ghUrl = "https://boards.greenhouse.io/vanity/jobs/99";
+    const ghApi = "https://boards-api.greenhouse.io/v1/boards/vanity/jobs/99";
+
+    const readPage = vi.fn<ReadDiscoveryPostingPage>((url) => {
+      if (url === customUrl) {
+        return Promise.resolve({
+          finalUrl: customUrl,
+          html: `<html><head><script type="application/ld+json">${JSON.stringify({
+            "@type": "JobPosting",
+            title: "Platform Engineer",
+            hiringOrganization: { name: "Evri" },
+            datePosted: "2026-11-20",
+            validThrough: "2027-02-01",
+            jobLocationType: "TELECOMMUTE",
+            applicantLocationRequirements: { "@type": "Country", name: "United Kingdom" },
+            description: "<p>Run cloud infrastructure.</p>",
+          })}</script></head><body><main><header><h1>Platform Engineer</h1><p>Occasional travel to Morley, UK required.</p></header><p>Run cloud infrastructure with Terraform.</p></main></body></html>`,
+        });
+      }
+      if (url === vanityUrl) {
+        return Promise.resolve({ finalUrl: ghUrl, html: "<html><body>GH</body></html>" });
+      }
+      if (url === ghApi) {
+        return Promise.resolve({
+          finalUrl: ghApi,
+          html: JSON.stringify({
+            id: 99,
+            title: "Vanity Engineer",
+            company_name: "Vanity",
+            location: { name: "Remote" },
+            content: "<p>Direct structured ATS description.</p>",
+          }),
+        });
+      }
+      if (url === "https://gone.test/jobs/1") {
+        return Promise.reject(new DiscoveryPageReadError(410, url));
+      }
+      if (url === "https://redirect.test/jobs/1") {
+        return Promise.resolve({ finalUrl: "https://redirect.test/careers", html: "<html><body>Careers</body></html>" });
+      }
+      if (url === "https://cf.test/jobs/1") {
+        return Promise.resolve({
+          finalUrl: url,
+          html: '<html><head><title>Security</title></head><body><div id="cf-chl-widget">Please verify</div></body></html>',
+        });
+      }
+      return Promise.reject(new DiscoveryPageReadError(403, url));
+    });
+
+    const found = await probeEmployerDestinationHtml(
+      { readPage },
+      customUrl,
+      { expectedTitle: "Platform Engineer" },
+    );
+    expect(found.status).toBe("found");
+    if (found.status === "found") {
+      expect(found.posting).toMatchObject({
+        title: "Platform Engineer",
+        company: "Evri",
+        postedAt: "2026-11-20T00:00:00.000Z",
+        workModes: ["remote"],
+        jobLocations: ["Remote (United Kingdom)"],
+        metadata: {
+          jobLocationType: "TELECOMMUTE",
+          validThrough: "2027-02-01T00:00:00.000Z",
+          applicantLocationRequirements: {
+            "@type": "Country",
+            name: "United Kingdom",
+          },
+        },
+      });
+      expect(found.posting.description).toContain("Occasional travel to Morley, UK required.");
+    }
+
+    const vanity = await probeEmployerDestinationHtml({ readPage }, vanityUrl);
+    expect(vanity.status).toBe("structured_found");
+    if (vanity.status === "structured_found") {
+      expect(vanity.posting.provider).toBe("greenhouse");
+      expect(vanity.posting.title).toBe("Vanity Engineer");
+    }
+
+    const gone = await probeEmployerDestinationHtml({ readPage }, "https://gone.test/jobs/1");
+    expect(gone).toMatchObject({
+      status: "unavailable",
+      evidence: {
+        provider: "employer_page",
+        reason: "http_not_found",
+        status: 410,
+      },
+    });
+
+    const redirected = await probeEmployerDestinationHtml(
+      { readPage },
+      "https://redirect.test/jobs/1",
+      { isGenericUrl: (u) => u.endsWith("/careers") },
+    );
+    expect(redirected).toMatchObject({
+      status: "redirected_generic",
+      requestedUrl: "https://redirect.test/jobs/1",
+      landedUrl: "https://redirect.test/careers",
+    });
+
+    const cf = await probeEmployerDestinationHtml({ readPage }, "https://cf.test/jobs/1");
+    expect(cf).toMatchObject({ status: "unverified", reason: "bot_check" });
+
+    const forbidden = await probeEmployerDestinationHtml({ readPage }, "https://waf.test/jobs/1");
+    expect(forbidden).toMatchObject({ status: "unverified", reason: "error", httpStatus: 403 });
   });
 });

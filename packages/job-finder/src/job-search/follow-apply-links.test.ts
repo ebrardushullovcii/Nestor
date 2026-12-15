@@ -216,7 +216,7 @@ it("does not promote a company office to a vacancy location", async () => {
   });
 });
 
-it("does not fetch whole boards, unrelated sites or the listing itself, and keeps the mirror on failure", async () => {
+it("does not fetch whole boards or the listing itself, records 404 availability on external destinations, and keeps the mirror on failure", async () => {
   const direct = "https://boards.greenhouse.io/sample/jobs/123";
   const jobs = [
     listing("https://board.test/jobs/1", "https://jobs.ashbyhq.com/sample/123"),
@@ -224,15 +224,42 @@ it("does not fetch whole boards, unrelated sites or the listing itself, and keep
     listing(direct, direct),
     listing("https://board.test/jobs/3", direct),
   ];
-  const readPage = vi.fn<ReadDiscoveryPostingPage>(() =>
-    Promise.reject(new DiscoveryPageReadError(404)),
+  const readPage = vi.fn<ReadDiscoveryPostingPage>((url) =>
+    Promise.reject(new DiscoveryPageReadError(404, url)),
   );
   const result = await followBoardApplyLinks(
     { jobs, failures: [] },
     readPage,
     undefined,
   );
-  expect(result.jobs.slice(0, 3)).toEqual(jobs.slice(0, 3));
+  // The listing itself is never re-fetched.
+  expect(result.jobs[2]).toEqual(jobs[2]);
+  // Non-API and board_list destinations fetch only their single posting URL
+  // (never whole boards) and attach http_not_found availability evidence.
+  expect(result.jobs[0]).toMatchObject({
+    ...jobs[0],
+    facts: {
+      fullListingRead: true,
+      atsAvailabilityEvidence: {
+        provider: "ashby",
+        requestedUrl: "https://jobs.ashbyhq.com/sample/123",
+        reason: "http_not_found",
+        status: 404,
+      },
+    },
+  });
+  expect(result.jobs[1]).toMatchObject({
+    ...jobs[1],
+    facts: {
+      fullListingRead: true,
+      atsAvailabilityEvidence: {
+        provider: "employer_page",
+        requestedUrl: "https://employer.test/careers/2",
+        reason: "http_not_found",
+        status: 404,
+      },
+    },
+  });
   expect(result.jobs[3]).toMatchObject({
     ...jobs[3],
     facts: {
@@ -245,10 +272,17 @@ it("does not fetch whole boards, unrelated sites or the listing itself, and keep
       },
     },
   });
-  expect(readPage).toHaveBeenCalledTimes(1);
-  expect(readPage.mock.calls[0]?.[0]).toBe(
-    "https://boards-api.greenhouse.io/v1/boards/sample/jobs/123",
+  expect(readPage.mock.calls.map(([url]) => url).sort()).toEqual(
+    [
+      "https://boards-api.greenhouse.io/v1/boards/sample/jobs/123",
+      "https://employer.test/careers/2",
+      "https://jobs.ashbyhq.com/sample/123",
+    ].sort(),
   );
+  // Never fetches Ashby's full board-list API.
+  expect(
+    readPage.mock.calls.some(([url]) => url.includes("api.ashbyhq.com")),
+  ).toBe(false);
 });
 
 it("stores the employer page a board's own apply link redirects to, following each link once", async () => {
@@ -259,11 +293,14 @@ it("stores the employer page a board's own apply link redirects to, following ea
       "https://www.nomads.test/remote-development-jobs",
   };
   const readPage = vi.fn<ReadDiscoveryPostingPage>((url, options) => {
-    expect(options.landingOnly).toBe(true);
-    const finalUrl = landings[url];
-    return finalUrl
-      ? Promise.resolve({ html: "", finalUrl })
-      : Promise.reject(new DiscoveryPageReadError(403));
+    if (url.startsWith("https://www.nomads.test/")) {
+      expect(options.landingOnly).toBe(true);
+      const finalUrl = landings[url];
+      return finalUrl
+        ? Promise.resolve({ html: "", finalUrl })
+        : Promise.reject(new DiscoveryPageReadError(403));
+    }
+    return Promise.reject(new DiscoveryPageReadError(403, url));
   });
   const jobs = [
     listing(
@@ -294,7 +331,11 @@ it("stores the employer page a board's own apply link redirects to, following ea
     readPage,
     undefined,
   );
-  expect(readPage).toHaveBeenCalledTimes(3);
+  // 3 distinct board redirect lookups + 2 deduplicated external employer HTML probes.
+  expect(
+    readPage.mock.calls.filter(([, options]) => options.landingOnly).length,
+  ).toBe(3);
+  expect(readPage).toHaveBeenCalledTimes(5);
   expect(
     result.jobs.map((job) => [job.applyUrl, job.facts?.applyLinkFollowedUrl]),
   ).toEqual([
@@ -319,4 +360,296 @@ it("stores the employer page a board's own apply link redirects to, following ea
   ]);
   expect(result.jobs[0]?.facts?.fullListingRead).toBe(true);
   expect(result.jobs[3]?.facts?.fullListingRead).toBe(true);
+});
+
+it("reads non-API custom employer HTML 200 with hidden travel/location requirement and JSON-LD metadata for Fit", async () => {
+  const employerUrl = "https://careers.evri.test/jobs/senior-engineer-42";
+  const employerHtml = `<!doctype html>
+    <html>
+      <head>
+        <title>Senior Software Engineer - Evri</title>
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "JobPosting",
+            "title": "Senior Software Engineer",
+            "hiringOrganization": { "@type": "Organization", "name": "Evri" },
+            "datePosted": "2026-12-01",
+            "validThrough": "2027-01-31",
+            "jobLocationType": "TELECOMMUTE",
+            "jobLocation": {
+              "@type": "Place",
+              "address": {
+                "addressLocality": "Morley",
+                "addressRegion": "West Yorkshire",
+                "addressCountry": "GB"
+              }
+            },
+            "applicantLocationRequirements": {
+              "@type": "Country",
+              "name": "United Kingdom"
+            },
+            "description": "<p>Build distributed delivery tracking APIs in TypeScript.</p>"
+          }
+        </script>
+      </head>
+      <body>
+        <nav><a href="/">Home</a><a href="/careers">Careers</a></nav>
+        <main>
+          <header>
+            <h1>Senior Software Engineer</h1>
+            <p>Remote (UK) — Occasional travel to our Morley, UK office is required.</p>
+          </header>
+          <article>
+            <p>Build distributed delivery tracking APIs in TypeScript and Node.js.</p>
+          </article>
+        </main>
+        <footer>Copyright 2026 Evri</footer>
+      </body>
+    </html>`;
+  const readPage = vi.fn<ReadDiscoveryPostingPage>((url) =>
+    Promise.resolve({ finalUrl: url, html: employerHtml }),
+  );
+  const job = {
+    ...listing("https://aggregator.test/jobs/evri-42", employerUrl),
+    company: "Evri",
+    location: "Remote",
+    postedAt: "2026-12-10T00:00:00.000Z",
+    description: "Board copy: Remote Senior Software Engineer.",
+  };
+
+  const { jobs, closed } = await followBoardApplyLinks(
+    { jobs: [job], failures: [] },
+    readPage,
+    undefined,
+  );
+
+  expect(closed).toBeUndefined();
+  expect(readPage).toHaveBeenCalledTimes(1);
+  expect(readPage.mock.calls[0]?.[0]).toBe(employerUrl);
+  expect(readPage.mock.calls[0]?.[1]?.idleTimeoutMs).toBeGreaterThan(0);
+  const enriched = jobs[0]!;
+  expect(enriched.hiddenReason).toBeUndefined();
+  expect(enriched.postedAt).toBe("2026-12-01T00:00:00.000Z");
+  expect(enriched.description).toContain("Board copy: Remote Senior Software Engineer.");
+  expect(enriched.description).toContain("Linked employer posting (Senior Software Engineer):");
+  expect(enriched.description).toContain("Occasional travel to our Morley, UK office is required.");
+  expect(enriched.description).not.toContain("Copyright 2026 Evri");
+  expect(enriched.facts?.employerPosting).toMatchObject({
+    pageUrl: employerUrl,
+    title: "Senior Software Engineer",
+    company: "Evri",
+    workModes: ["remote"],
+    postedAt: "2026-12-01T00:00:00.000Z",
+    jobLocations: [
+      "Morley, West Yorkshire, United Kingdom",
+      "Applicant location requirements: United Kingdom",
+    ],
+    metadata: {
+      jobLocationType: "TELECOMMUTE",
+      validThrough: "2027-01-31T00:00:00.000Z",
+      jobLocation: {
+        "@type": "Place",
+        address: {
+          addressLocality: "Morley",
+          addressRegion: "West Yorkshire",
+          addressCountry: "GB",
+        },
+      },
+      applicantLocationRequirements: {
+        "@type": "Country",
+        name: "United Kingdom",
+      },
+    },
+  });
+  expect(enriched.facts?.sourcePostingDates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        sourceKind: "employer_direct",
+        url: employerUrl,
+        postedAt: "2026-12-01T00:00:00.000Z",
+      }),
+      expect.objectContaining({
+        sourceKind: "board",
+        url: job.url,
+        postedAt: "2026-12-10T00:00:00.000Z",
+      }),
+    ]),
+  );
+});
+
+it("attaches http_not_found availability evidence for non-API employer HTML 404/410 and off-site redirect 404 without auto-closing", async () => {
+  const url404 = "https://acme.breezy.test/p/closed-404";
+  const url410 = "https://acme.recruitee.test/o/gone-410";
+  const boardGo404 = "https://board.test/go/evri-dead";
+  const landed404 = "https://careers.evri.test/jobs/expired-99";
+  const readPage = vi.fn<ReadDiscoveryPostingPage>((url) => {
+    if (url === url404) {
+      return Promise.reject(new DiscoveryPageReadError(404, url404));
+    }
+    if (url === url410) {
+      return Promise.reject(new DiscoveryPageReadError(410, url410));
+    }
+    if (url === boardGo404) {
+      return Promise.reject(new DiscoveryPageReadError(404, landed404));
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  });
+
+  const result = await followBoardApplyLinks(
+    {
+      jobs: [
+        listing("https://board.test/jobs/1", url404),
+        listing("https://board.test/jobs/2", url410),
+        listing("https://board.test/jobs/3", boardGo404),
+      ],
+      failures: [],
+    },
+    readPage,
+    undefined,
+  );
+
+  expect(result.closed).toBeUndefined();
+  expect(readPage).toHaveBeenCalledTimes(3);
+  expect(result.jobs[0]?.hiddenReason).toBeUndefined();
+  expect(result.jobs[0]?.facts?.employerPosting).toBeUndefined();
+  expect(result.jobs[0]?.facts?.atsAvailabilityEvidence).toMatchObject({
+    provider: "employer_page",
+    requestedUrl: url404,
+    observedUrl: url404,
+    reason: "http_not_found",
+    status: 404,
+  });
+  expect(result.jobs[1]?.facts?.atsAvailabilityEvidence).toMatchObject({
+    provider: "employer_page",
+    requestedUrl: url410,
+    observedUrl: url410,
+    reason: "http_not_found",
+    status: 410,
+  });
+  expect(result.jobs[2]?.applyUrl).toBe(landed404);
+  expect(result.jobs[2]?.facts?.applyLinkFollowedUrl).toBe(boardGo404);
+  expect(result.jobs[2]?.facts?.atsAvailabilityEvidence).toMatchObject({
+    provider: "employer_page",
+    requestedUrl: landed404,
+    observedUrl: landed404,
+    reason: "http_not_found",
+    status: 404,
+  });
+});
+
+it("preserves applyLinkRedirectEvidence without clobbering applyUrl when a non-API employer URL redirects to generic /careers or /jobs", async () => {
+  const employerUrl = "https://careers.acme.test/jobs/senior-engineer-555";
+  const genericCareers = "https://careers.acme.test/careers?ref=aggregator";
+  const readPage = vi.fn<ReadDiscoveryPostingPage>(() =>
+    Promise.resolve({
+      finalUrl: genericCareers,
+      html: "<html><body><h1>Careers at Acme</h1><p>Explore all open roles.</p></body></html>",
+    }),
+  );
+
+  const result = await followBoardApplyLinks(
+    {
+      jobs: [listing("https://board.test/jobs/555", employerUrl)],
+      failures: [],
+    },
+    readPage,
+    undefined,
+  );
+
+  expect(result.closed).toBeUndefined();
+  expect(result.jobs[0]?.applyUrl).toBe(employerUrl);
+  expect(result.jobs[0]?.facts?.employerPosting).toBeUndefined();
+  expect(result.jobs[0]?.facts?.atsAvailabilityEvidence).toBeUndefined();
+  expect(result.jobs[0]?.facts?.applyLinkRedirectEvidence).toMatchObject({
+    requestedUrl: employerUrl,
+    landedUrl: genericCareers,
+    differentHost: false,
+    genericOrNonPosting: true,
+  });
+});
+
+it("fails gracefully without false closure on 403, Cloudflare challenge, sign-in wall, empty JS shell, and timeout", async () => {
+  const url403 = "https://waf.employer.test/jobs/1";
+  const urlCloudflare = "https://cf.employer.test/jobs/2";
+  const urlTimeout = "https://slow.employer.test/jobs/3";
+  const urlShell = "https://spa.employer.test/jobs/4";
+  const urlLogin = "https://auth.employer.test/jobs/5";
+
+  const readPage = vi.fn<ReadDiscoveryPostingPage>((url) => {
+    if (url === url403) return Promise.reject(new DiscoveryPageReadError(403, url));
+    if (url === urlCloudflare) {
+      return Promise.resolve({
+        finalUrl: url,
+        html: "<html><head><title>Just a moment...</title></head><body><p>Checking your browser before accessing the site.</p></body></html>",
+      });
+    }
+    if (url === urlTimeout) {
+      return Promise.reject(new Error("Request timed out after 8000ms"));
+    }
+    if (url === urlShell) {
+      return Promise.resolve({
+        finalUrl: url,
+        html: '<html><head><title>Careers</title></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>',
+      });
+    }
+    if (url === urlLogin) {
+      return Promise.resolve({
+        finalUrl: url,
+        html: '<html><body><h1>Sign in</h1><form><input type="email"/><input type="password"/></form></body></html>',
+      });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  });
+
+  const jobs = [
+    listing("https://board.test/jobs/1", url403),
+    listing("https://board.test/jobs/2", urlCloudflare),
+    listing("https://board.test/jobs/3", urlTimeout),
+    listing("https://board.test/jobs/4", urlShell),
+    listing("https://board.test/jobs/5", urlLogin),
+  ];
+
+  const result = await followBoardApplyLinks(
+    { jobs, failures: [] },
+    readPage,
+    undefined,
+  );
+
+  expect(result.closed).toBeUndefined();
+  expect(readPage).toHaveBeenCalledTimes(5);
+  for (const [index, job] of result.jobs.entries()) {
+    expect(job.hiddenReason).toBeUndefined();
+    expect(job.facts?.employerPosting).toBeUndefined();
+    expect(job.facts?.atsAvailabilityEvidence).toBeUndefined();
+    expect(job.facts?.applyLinkRedirectEvidence).toBeUndefined();
+    expect(job.applyUrl).toBe(jobs[index]?.applyUrl);
+  }
+});
+
+it("skips destination HTTP fetches for partial reads, closed listings, generic /careers links, and mailto links", async () => {
+  const readPage = vi.fn<ReadDiscoveryPostingPage>(() => {
+    throw new Error("Should not fetch skipped destinations");
+  });
+  const jobs: FoundJob[] = [
+    {
+      ...listing("https://board.test/jobs/1", "https://employer.test/jobs/1"),
+      facts: { fullListingRead: false },
+    },
+    {
+      ...listing("https://board.test/jobs/2", "https://employer.test/jobs/2"),
+      hiddenReason: "Closed: this vacancy is no longer accepting applications.",
+    },
+    listing("https://board.test/jobs/3", "https://employer.test/careers"),
+    listing("https://board.test/jobs/4", "mailto:jobs@employer.test"),
+  ];
+
+  const result = await followBoardApplyLinks(
+    { jobs, failures: [] },
+    readPage,
+    undefined,
+  );
+
+  expect(readPage).not.toHaveBeenCalled();
+  expect(result.jobs).toEqual(jobs);
 });
