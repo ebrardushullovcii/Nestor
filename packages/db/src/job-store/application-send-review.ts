@@ -33,6 +33,8 @@ export function isOwnApplicationAttemptLineage(
 
 export interface SendReview {
   id: number;
+  /** The application's state: only an `uncertain` one is still open work. */
+  state: string;
   receipt: SubmissionOutcomeRecord | null;
   others: SubmissionOutcomeRecord[];
   uncertainCount: number;
@@ -151,6 +153,7 @@ export function applicationSendReviews(sql: Statements) {
     if (receipt || uncertainCount)
       reviews.set(row.id, {
         id: row.id,
+        state: row.state,
         receipt,
         uncertainCount,
         others: all.filter((r) => r !== receipt),
@@ -160,7 +163,14 @@ export function applicationSendReviews(sql: Statements) {
   return reviews;
 }
 
-/** One action per application, even when several presses need checking. */
+/**
+ * One action per application, even when several presses need checking.
+ * Only applications still waiting on their send's outcome (`uncertain`) are
+ * open work: a stopped or failed one was settled as work, and asking about it
+ * again made Needs you count sends Home and Applications' Unconfirmed filter
+ * no longer did (6 against 3). Its uncertain press stays in its send history
+ * and in duplicate checks; only the prompt goes.
+ */
 export function reviewQueue(sql: Statements) {
   const reviews = applicationSendReviews(sql);
   if (!reviews.size) return "[]";
@@ -172,7 +182,12 @@ export function reviewQueue(sql: Statements) {
       .map((row) => Number(row.application_id)),
   );
   const ids = [...reviews.values()]
-    .filter((review) => review.uncertainCount > 0 && !pending.has(review.id))
+    .filter(
+      (review) =>
+        review.state === "uncertain" &&
+        review.uncertainCount > 0 &&
+        !pending.has(review.id),
+    )
     .map((review) => review.id);
   return JSON.stringify(ids);
 }

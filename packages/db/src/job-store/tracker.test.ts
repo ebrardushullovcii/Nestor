@@ -207,58 +207,61 @@ describe("applications tracker", () => {
     }
     save(3, record(3, "stale", "press"));
     save(4, record(4, "current", "press"));
-    expect(tracker.counts()).toMatchObject({ needs_you: 4, not_sent: 1 });
+    // Only the application still waiting on its send's outcome is open
+    // work, as Home and Applications' Unconfirmed filter count it. The
+    // stopped, closed and blocked ones were settled as work: their uncertain
+    // presses stay in their send history, not in Needs you.
+    expect(tracker.counts()).toMatchObject({ needs_you: 1, not_sent: 4 });
     const checked = record(3, "stale", "checked", false);
-    expect(tracker.counts()).toMatchObject({ needs_you: 3, not_sent: 2 });
+    expect(tracker.counts()).toMatchObject({ needs_you: 1, not_sent: 4 });
     for (const key of siblings) record(2, key, "undo");
 
     const filters = { statuses: ["needs_you" as const] };
     const active = tracker.list(filters);
     expect(active).toMatchObject({
-      total: 4,
-      counts: { needs_you: 4, not_sent: 1, applying: 0 },
+      total: 1,
+      counts: { needs_you: 1, not_sent: 4, applying: 0 },
     });
+    expect(active.rows).toMatchObject([
+      { id: ids[4], work: "uncertain", status: "applying", attemptedAt: at },
+    ]);
+    expect(tracker.selectedIds({ filter: filters, except: [] })).toEqual([
+      ids[4],
+    ]);
+    expect(tracker.list({ ...filters, text: "Northfield" }).total).toBe(1);
     expect(
-      active.rows.every(
-        (r) => r.work === "uncertain" && r.status === "applying",
-      ),
-    ).toBe(true);
-    expect(active.rows.every((row) => row.attemptedAt === at)).toBe(true);
-    expect(tracker.selectedIds({ filter: filters, except: [] })).toEqual(
-      expect.arrayContaining(active.rows.map((r) => r.id)),
-    );
-    expect(tracker.list({ ...filters, text: "Northfield" }).total).toBe(4);
-    expect(tracker.list({ statuses: ["not_sent"] }).rows).toMatchObject([
-      { id: ids[3], work: "stopped" },
-    ]);
+      tracker
+        .list({ statuses: ["not_sent"] })
+        .rows.map((row) => row.id)
+        .sort(),
+    ).toEqual(ids.slice(0, 4).sort());
     expect(apps.getSubmissionReceipt(rows[3]!.id)).toEqual(checked);
-    expect(apps.needsYou.counts().applicationActions).toBe(4);
-    const first = apps.listApplications({ state: "uncertain", limit: 2 });
-    const second = apps.listApplications({
-      state: "uncertain",
-      limit: 2,
-      cursor: first.nextCursor,
-    });
-    const actions = [...first.rows, ...second.rows];
-    expect(actions.map((row) => row.uncertainSendCount).sort()).toEqual([
-      1, 1, 1, 3,
-    ]);
+    expect(apps.needsYou.counts().applicationActions).toBe(1);
+    expect(
+      apps
+        .listApplications({ state: "uncertain" })
+        .rows.map((row) => [row.id, row.uncertainSendCount]),
+    ).toEqual([[rows[4]!.id, 1]]);
+    // History intact: the stopped ones still carry their unconfirmed presses.
+    expect(apps.getSendReview(rows[0]!.id)?.uncertainCount).toBe(1);
+    expect(apps.getSendReview(rows[1]!.id)?.uncertainCount).toBe(1);
     const closed = rows[2]!;
     expect(apps.getApplication(closed.id)).toMatchObject({
       state: "closed",
       attempt: 2,
     });
     const review = apps.getSendReview(closed.id)!;
+    expect(review.uncertainCount).toBe(3);
     expect([review.receipt!, ...review.others].map((r) => r.id).sort()).toEqual(
       ["out_fourth_failed", "out_one_undo", "out_three_undo", "out_two_undo"],
     );
     expect(apps.canResolveUncertainSend(closed.id, review.receipt!)).toBe(true);
     tracker.setArchived([closed.jobId], true);
-    expect(tracker.counts().needs_you).toBe(3);
-    expect(apps.needsYou.counts().applicationActions).toBe(3);
-    expect(apps.listApplications({ state: "uncertain" }).rows).toHaveLength(3);
-    expect(tracker.list({ archived: true, ...filters }).rows).toMatchObject([
-      { id: closed.jobId, work: "uncertain" },
+    expect(tracker.counts().needs_you).toBe(1);
+    expect(apps.needsYou.counts().applicationActions).toBe(1);
+    expect(apps.listApplications({ state: "uncertain" }).rows).toHaveLength(1);
+    expect(tracker.list({ archived: true }).rows).toMatchObject([
+      { id: closed.jobId },
     ]);
     const guards = createSendGuards(store);
     for (const key of siblings) {

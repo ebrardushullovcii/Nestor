@@ -78,11 +78,23 @@ export function JobPosting(props: {
   const form = recordedFormUrl ? URL.parse(recordedFormUrl) : null;
   const isHiddenForm = (url: string) =>
     hideFormLinks && isRecordedEmployerForm(url, form);
-  const sightings =
-    job.sightings.length > 0
-      ? job.sightings
-      : [{ sourceLabel: job.sourceLabel, url: job.url }];
   const listingUrl = job.url;
+  // "Posted on" names boards: a board that listed the job at two addresses
+  // (a re-post, a slug change) is named once, by the address that opens.
+  const byBoard = new Map<string, { sourceLabel: string; url: string }>();
+  for (const sighting of job.sightings) {
+    const kept = byBoard.get(sighting.sourceLabel);
+    if (
+      !kept ||
+      (isHiddenForm(kept.url) && !isHiddenForm(sighting.url)) ||
+      (sighting.url === listingUrl && !isHiddenForm(sighting.url))
+    )
+      byBoard.set(sighting.sourceLabel, sighting);
+  }
+  const sightings =
+    byBoard.size > 0
+      ? [...byBoard.values()]
+      : [{ sourceLabel: job.sourceLabel, url: job.url }];
   const applyUrl =
     job.applyUrl &&
     isWebPageUrl(job.applyUrl) &&

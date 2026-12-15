@@ -336,23 +336,37 @@ export function SettingsScreen(props: {
   const hasUnsavedBar = dirtySections.length > 0;
   useEffect(() => {
     const bar = unsavedBarRef.current;
-    if (!bar || typeof ResizeObserver === "undefined") {
+    if (!bar) {
       return;
     }
-    const observer = new ResizeObserver(() => {
-      const height = bar.getBoundingClientRect().height;
-      // Unmeasured layouts (jsdom) report 0px; keep the wrap-aware floor so
-      // the last card can always be scrolled clear of the sticky bar.
-      if (height <= 0) {
-        return;
-      }
-      rootRef.current?.style.setProperty(
-        SETTINGS_UNSAVED_BAR_CLEARANCE_VARIABLE,
-        `${Math.ceil(height) + SETTINGS_UNSAVED_BAR_BOTTOM_GAP_PX}px`,
-      );
-    });
-    observer.observe(bar);
-    return () => observer.disconnect();
+    // Anything the browser scrolls into view (a focused control, a find, a
+    // Tab press) stops above the bar instead of under it: the inline
+    // Discard came to rest behind the bar and could not be clicked.
+    const root = rootRef.current;
+    const scroller = root ? scrollParentOf(root) : null;
+    const clearance = (px: number) => {
+      root?.style.setProperty(SETTINGS_UNSAVED_BAR_CLEARANCE_VARIABLE, `${px}px`);
+      if (scroller) scroller.style.scrollPaddingBottom = `${px}px`;
+    };
+    clearance(SETTINGS_UNSAVED_BAR_CLEARANCE_FALLBACK_PX);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            const height = bar.getBoundingClientRect().height;
+            // Unmeasured layouts (jsdom) report 0px; keep the wrap-aware
+            // floor so the last card can always be scrolled clear of the
+            // sticky bar.
+            if (height <= 0) {
+              return;
+            }
+            clearance(Math.ceil(height) + SETTINGS_UNSAVED_BAR_BOTTOM_GAP_PX);
+          });
+    observer?.observe(bar);
+    return () => {
+      observer?.disconnect();
+      if (scroller) scroller.style.scrollPaddingBottom = "";
+    };
   }, [hasUnsavedBar]);
 
   const handleSectionAnchorClick = (event: MouseEvent<HTMLAnchorElement>) => {

@@ -16,6 +16,7 @@ import {
   type AiProviderDraft,
 } from "./settings-ai-provider-form";
 import { SettingsAiSpendSummary } from "./settings-ai-spend-summary";
+import { sentInLastThirtyDays } from "@renderer/features/home/home-sent";
 
 function normalizeStageOverrides(
   overrides: AiStageOverrides,
@@ -105,8 +106,9 @@ export function SettingsAiProviderSection() {
   apiKeyInputRef.current = apiKeyInput;
 
   const [usage, setUsage] = useState<AiUsageSummary | null>(null);
-  const [applicationsSubmitted30d, setApplicationsSubmitted30d] = useState(0);
-  const [applicationsStarted30d, setApplicationsStarted30d] = useState(0);
+  const [applicationsSent30d, setApplicationsSent30d] = useState<
+    number | null
+  >(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
 
@@ -115,28 +117,23 @@ export function SettingsAiProviderSection() {
     setUsageLoading(true);
     setUsageError(null);
     try {
-      const [summary, yieldMetrics] = await Promise.all([
+      // The denominator is Home's own 30-day sent count: one per tracked
+      // job sent in the window. Summing per-site yields counted a job once
+      // for every site that listed it, and counted application records
+      // rather than sent jobs (399 here beside Home's 336).
+      const homeBridge = window.nestor?.home;
+      const [summary, home] = await Promise.all([
         aiBridge.getUsageSummary({ windowDays: 30 }),
-        typeof aiBridge.getSiteYieldMetrics === "function"
+        typeof homeBridge?.summary === "function"
           ? Promise.resolve(
-              aiBridge.getSiteYieldMetrics({ windowDays: 30 }),
+              homeBridge.summary({
+                utcOffsetMinutes: -new Date().getTimezoneOffset(),
+              }),
             ).catch(() => null)
           : Promise.resolve(null),
       ]);
       setUsage(summary);
-      if (yieldMetrics?.bySiteId) {
-        let submitted = 0;
-        let started = 0;
-        for (const site of Object.values(yieldMetrics.bySiteId)) {
-          submitted += site.applicationsSubmitted;
-          started += site.applicationsStarted;
-        }
-        setApplicationsSubmitted30d(submitted);
-        setApplicationsStarted30d(started);
-      } else {
-        setApplicationsSubmitted30d(0);
-        setApplicationsStarted30d(0);
-      }
+      setApplicationsSent30d(home ? sentInLastThirtyDays(home.recent) : null);
     } catch (reason) {
       setUsageError(
         reason instanceof Error ? reason.message : "Could not load AI usage.",
@@ -482,8 +479,7 @@ export function SettingsAiProviderSection() {
         loading={usageLoading}
         error={usageError}
         onRefresh={() => void loadUsage()}
-        applicationsSubmitted30d={applicationsSubmitted30d}
-        applicationsStarted30d={applicationsStarted30d}
+        applicationsSent30d={applicationsSent30d}
         providerQuota={testResult?.providerQuota ?? null}
         testingConnection={testing}
         onCheckLiveQuota={draft ? () => void handleTestConnection() : undefined}

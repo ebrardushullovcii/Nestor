@@ -105,6 +105,7 @@ import { BoardCheckNotice } from "./board-check-notice";
 import { ReplyCheckNotice } from "./reply-check-notice";
 import { useReplyCheck } from "./use-reply-check";
 import { savedFileToast } from "@renderer/features/job-finder/lib/saved-file-toast";
+import { useLockedFrameUnscrolled } from "./use-locked-frame-unscrolled";
 
 type Layout = "list" | "board";
 type Density = "compact" | "comfortable";
@@ -227,6 +228,8 @@ export function ApplicationsScreen() {
     window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   }, [prefs]);
 
+  const headerRef = useRef<HTMLDivElement>(null);
+  useLockedFrameUnscrolled(headerRef);
   const sideLoadedRef = useRef(false);
   const sideDirtyRef = useRef(false);
   const onShownSideChangeRef = useRef<(() => void) | null>(null);
@@ -949,7 +952,7 @@ export function ApplicationsScreen() {
       lockContentHeight
       lockStacked={prefs.layout !== "board"}
       topContent={
-        <div className="flex min-w-0 flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3" ref={headerRef}>
           {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={

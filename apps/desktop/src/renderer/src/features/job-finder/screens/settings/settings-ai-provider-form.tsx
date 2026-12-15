@@ -395,7 +395,10 @@ export function SettingsAiProviderForm({
         onChange={(stageOverrides) => onDraftChange({ stageOverrides })}
       />
 
-      <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-(--surface-panel-border) pt-3">
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-2 border-t border-(--surface-panel-border) pt-3"
+        data-settings-commit-row=""
+      >
         <Button
           size="sm"
           disabled={

@@ -122,6 +122,60 @@ test("900 sites stay paged; finding, editing and switching one never loads or sa
   ).toBe(true);
 });
 
+test("another page or search replaces the rows without leaving the last ones folding away as blank strips", async () => {
+  // With motion on, rows that leave a list fold away in place. Another page
+  // of sites is another list: none of its predecessors may linger.
+  vi.stubGlobal(
+    "matchMedia",
+    (query: string) =>
+      ({
+        matches: false,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList,
+  );
+  try {
+    const sites = createJobSitesStore(store);
+    sites.add({
+      text: Array.from(
+        { length: 134 },
+        (_, index) =>
+          `https://board-${String(index).padStart(3, "0")}.example.test/jobs`,
+      ).join("\n"),
+    });
+    const { container } = render(<ProfileJobSourcesTab {...props} />);
+    const shown = () =>
+      [...container.querySelectorAll("[data-list-row-id]")].map((row) => ({
+        id: row.getAttribute("data-list-row-id"),
+        exiting: row.hasAttribute("data-exiting"),
+      }));
+    await waitFor(() => expect(shown()).toHaveLength(25));
+    const firstPage = shown().map((row) => row.id);
+    for (const step of [
+      () => fireEvent.click(screen.getByRole("button", { name: "Next sites" })),
+      () =>
+        fireEvent.click(
+          screen.getByRole("button", { name: "Previous sites" }),
+        ),
+      () =>
+        fireEvent.change(screen.getByRole("textbox", { name: "Find a site" }), {
+          target: { value: "board-1" },
+        }),
+    ]) {
+      const before = shown().map((row) => row.id).join();
+      step();
+      await waitFor(() =>
+        expect(shown().map((row) => row.id).join()).not.toBe(before),
+      );
+      expect(shown().filter((row) => row.exiting)).toEqual([]);
+    }
+    expect(firstPage).toHaveLength(25);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 test("verified sites show a Site Check badge in both the list row and detail header with non-overlapping full-width form layout", async () => {
   const sites = createJobSitesStore(store);
   sites.add({

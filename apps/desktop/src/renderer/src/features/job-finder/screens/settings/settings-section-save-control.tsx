@@ -74,7 +74,10 @@ export function SettingsSectionSaveControl({
   }
 
   return (
-    <div className="grid min-w-0 max-w-full justify-items-end gap-1.5">
+    <div
+      className="grid min-w-0 max-w-full justify-items-end gap-1.5"
+      data-settings-commit-row=""
+    >
       {/* Once saved, the confirmation alone stands; a greyed button beside
           it said nothing more. */}
       {hasSaved && !isOutstanding ? null : (
