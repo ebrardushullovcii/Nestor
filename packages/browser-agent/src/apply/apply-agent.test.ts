@@ -20931,9 +20931,99 @@ test("fill_fields reuses the fresh post-write observation between consecutive en
   const result = await runApplyAgent(input, client);
   expect(result.outcome).toBe("prepared");
   expect(values).toEqual({ c0: "Robin", c1: "Ashford", c2: "Austin" });
-  // Initial page read (1) + entry 0 pre-write observe (1) + 3 post-write observes (3) = 5,
-  // avoiding the 2 redundant back-to-back pre-write observes on entries 1 and 2 (which made 7).
-  expect(observe).toHaveBeenCalledTimes(5);
+  // Initial page read (1) + entry 0 pre-batch observe (1) + 1 post-batch flush observe (1) = 3,
+  // avoiding both pre-write and intermediate post-write full-page observes across the batch.
+  expect(observe).toHaveBeenCalledTimes(3);
+});
+
+test("beforeModelTurn preserves prefix KV cache when only unrelated-employer history changes mid-run", async () => {
+  const source = page({
+    url: "https://apply.example.test/jobs/cache-stable",
+    controls: [{ ...nameControl(), index: 0, value: "" }],
+  });
+  let historyCall = 0;
+  const baseApp = {
+    source: "applications" as const,
+    id: 101,
+    jobId: 1001,
+    company: "Unrelated Corp",
+    title: "Other Role",
+    location: "Remote",
+    mode: "autonomous_submit" as const,
+    state: "running" as const,
+    attempt: 1,
+    queuedAt: "2026-12-15T04:19:00.000Z",
+    updatedAt: "2026-12-15T04:20:00.000Z",
+    submittedAt: null,
+    url: "https://other.example.test/jobs/1001",
+    applyUrl: "https://other.example.test/jobs/1001",
+    error: null,
+    submissionOutcome: null,
+  };
+  const input = config(source);
+  input.readApplicationHistory = () => {
+    historyCall += 1;
+    return Promise.resolve({
+      history: {
+        applications: [
+          {
+            ...baseApp,
+            // Unrelated company settles between Turn 1 and Turn 2.
+            state: historyCall === 1 ? ("running" as const) : ("submitted" as const),
+            updatedAt:
+              historyCall === 1
+                ? "2026-12-15T04:20:00.000Z"
+                : "2026-12-15T04:21:00.000Z",
+          },
+        ],
+        tracker: [],
+      },
+      priorSiteSendOutcomes: [],
+      openNeedsYouQuestions: [],
+    });
+  };
+  const turnPrefixes: string[] = [];
+  const client: LLMClient = {
+    chatWithTools: (messages) => {
+      turnPrefixes.push(
+        JSON.stringify(messages.slice(0, 6).map((m) => m.content)),
+      );
+      if (turnPrefixes.length === 1) {
+        return Promise.resolve({
+          content: "",
+          appendOnlyHistory: true,
+          toolCalls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: {
+                name: "type",
+                arguments: JSON.stringify({ ref: "c0", text: "Robin Ashford" }),
+              },
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        content: "",
+        appendOnlyHistory: true,
+        toolCalls: [
+          {
+            id: "call_2",
+            type: "function",
+            function: {
+              name: "finish",
+              arguments: JSON.stringify({ reason: "Done", forPerson: [] }),
+            },
+          },
+        ],
+      });
+    },
+  };
+  await runApplyAgent(input, client);
+  expect(historyCall).toBeGreaterThanOrEqual(2);
+  expect(turnPrefixes).toHaveLength(2);
+  expect(turnPrefixes[1]).toBe(turnPrefixes[0]);
 });
 
 test("preserves record_send_investigation evidence, last safe primary page, and auxiliary mailbox check when primary tab lands on chrome-error://", async () => {
