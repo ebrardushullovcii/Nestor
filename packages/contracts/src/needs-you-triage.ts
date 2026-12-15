@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   NeedsYouAnswerScopeSchema,
   NeedsYouKindSchema,
+  NeedsYouPriorDecisionSchema,
   NeedsYouTaskSchema,
   WorkbenchDraftSchema,
   type WorkbenchDraft,
@@ -74,6 +75,8 @@ export const NeedsYouTriageItemSchema = z.object({
   companies: z.array(z.string()),
   applications: z.array(WaitingApplicationSchema),
   versions: z.array(QuestionVersionSchema).optional(),
+  /** Answers given earlier for one role only to this question, newest first. */
+  priorDecisions: z.array(NeedsYouPriorDecisionSchema).optional(),
   /** Waiting applications that also wait on other open items. */
   alsoWaiting: z.array(NeedsYouAlsoWaitingSchema).optional(),
   /** Every waiting posting is closed, or nothing live waits on it. */
@@ -111,6 +114,8 @@ export const NeedsYouAnswerGroupSchema = z.object({
   companies: z.array(z.string()),
   applications: z.array(WaitingApplicationSchema),
   versions: z.array(QuestionVersionSchema).optional(),
+  /** Answers given earlier for one role only to this question, newest first. */
+  priorDecisions: z.array(NeedsYouPriorDecisionSchema).optional(),
   /** The waiting applications this answer alone does not continue, with what else each waits on. */
   alsoWaiting: z.array(NeedsYouAlsoWaitingSchema).optional(),
   /** What the scope pill starts on. */

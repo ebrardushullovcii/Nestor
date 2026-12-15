@@ -849,6 +849,9 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   earlierQuestionAnswers?:
     | readonly {
         priorRole?: { company: string; title: string };
+        /** The person kept this answer to priorRole alone. It is dated
+         * context for this role, never consent the person gave here. */
+        scope?: "one_role_only";
         /** Pass as storedFactId when this answer is used on the form. */
         storedFactId?: string;
         prompt: string;

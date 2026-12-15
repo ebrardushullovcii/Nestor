@@ -1163,3 +1163,74 @@ it("lets work history at a listed subsidiary confirm prior employment while a mi
   expect(message).toContain("separate from past applications and interviews");
   expect(message).toContain("Never infer No from a missing record");
 });
+
+it("gives Apply an earlier one-role decision as dated context, never as consent for this role", () => {
+  const oneRole = {
+    scope: "one_role_only" as const,
+    priorRole: { company: "Acme Corp", title: "Full Stack Engineer" },
+    prompt: "How do you feel about joining as an independent contractor?",
+    answer: "I'd like to learn more about the contractor conditions, I might consider it.",
+    options: [
+      "I'd like to work as an independent contractor.",
+      "I'd like to learn more about the contractor conditions, I might consider it.",
+      "I'd only proceed for roles under an employment contract.",
+    ],
+    siteOrigin: "https://acme.example",
+    country: "",
+    savedAt: 1_796_071_244_844,
+  };
+  const message = applicationResumeFactsMessage(
+    { sources: makeSources([]), earlierQuestionAnswers: [oneRole] },
+    "Which of the three contractor options matches how you want to proceed?",
+  );
+  // The exact original scope reaches the model with the person's choice.
+  expect(message).toContain('"scope":"one_role_only"');
+  expect(message).toContain(
+    '"priorRole":{"company":"Acme Corp","title":"Full Stack Engineer"}',
+  );
+  expect(message).toContain('"savedAt":1796071244844');
+  expect(message).toContain(JSON.stringify(oneRole.answer));
+  expect(message).toContain(
+    "never assume it for this role's offer, contract, commitment or employer terms",
+  );
+  expect(message).toContain(
+    "Reuse one directly only when it states a confirmed general fact about the person",
+  );
+  expect(message).toContain(
+    "quote that earlier choice with its role and date in forPerson",
+  );
+  // Nothing to cite as an employer answer: it is not offered for reuse.
+  expect(message).not.toContain("In fill_fields put storedFactId inside");
+});
+
+it("lets a confirmed personal fact saved on one site hold on every site, while employer-bound answers stay put", () => {
+  const sources = makeSources([]);
+  sources.reusableAnswers = [
+    {
+      id: "form_answer_22",
+      kind: "other",
+      label: "Pronouns",
+      question: "What are your pronouns?",
+      answer: "he/him",
+      context: {
+        scope: "site",
+        siteOrigin: "https://jobs.board-one.example.test",
+        givenBy: "person",
+      },
+      roleFamilies: [],
+      proofEntryIds: [],
+    },
+  ];
+  const { savedAnswers } = applicationModelFactsMessages(sources, false);
+  expect(savedAnswers).toContain(
+    "A confirmed site answer that states a general fact about the person (pronouns, spoken languages, current salary, background, criminal or bankruptcy declarations, skills or experience) holds on every site and employer despite its earlier siteOrigin.",
+  );
+  expect(savedAnswers).toContain(
+    "An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site.",
+  );
+  expect(savedAnswers).toContain(
+    "An interview or personal connection with one employer says nothing about a different employer on the same platform.",
+  );
+  expect(savedAnswers).not.toContain("Site answers retain their recorded siteOrigin.");
+  expect(savedAnswers).toContain('"siteOrigin":"https://jobs.board-one.example.test"');
+});

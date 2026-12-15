@@ -46,6 +46,7 @@ import { CopyButton } from "@renderer/features/job-finder/components/copy-button
 import { HOLD_MS } from "@renderer/features/job-lists/use-store-list";
 import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
+import { PriorDecisions } from "./prior-decisions";
 import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
 import {
@@ -1048,20 +1049,35 @@ export function TaskPane(props: {
                   ) : null}
                 </div>
               ) : (
-                <AnswerField
-                  disabled={busy || needsRole}
-                  labelHidden
-                  onChange={(answer) =>
-                    edit({
-                      answer,
-                      ...(details.applications.length > 1 && role
-                        ? roleDraft
-                        : {}),
-                    })
-                  }
-                  question={task}
-                  value={draft.answer}
-                />
+                <>
+                  <PriorDecisions
+                    decisions={details.priorDecisions}
+                    disabled={busy || needsRole}
+                    onUse={(answer) =>
+                      edit({
+                        answer,
+                        ...(details.applications.length > 1 && role
+                          ? roleDraft
+                          : {}),
+                      })
+                    }
+                    question={task}
+                  />
+                  <AnswerField
+                    disabled={busy || needsRole}
+                    labelHidden
+                    onChange={(answer) =>
+                      edit({
+                        answer,
+                        ...(details.applications.length > 1 && role
+                          ? roleDraft
+                          : {}),
+                      })
+                    }
+                    question={task}
+                    value={draft.answer}
+                  />
+                </>
               )}
               {task.input !== "file" &&
               draft.workbench &&

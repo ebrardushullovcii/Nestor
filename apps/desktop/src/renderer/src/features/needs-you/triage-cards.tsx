@@ -23,6 +23,7 @@ import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { describeError } from "./task-pane";
 import { InlineAnswer } from "./inline-answer";
+import { PriorDecisions } from "./prior-decisions";
 import { QuestionVersions } from "./question-versions";
 import { useWorkbenchDraft } from "./use-workbench-draft";
 import {
@@ -275,6 +276,9 @@ export function AnswerCard(props: {
       : null;
   });
   const instant = savesOnClick(lead);
+  // An earlier answer the person chose to fill in waits for their own Save,
+  // even on a card whose choices otherwise save on click.
+  const [prefilled, setPrefilled] = useState(false);
   const roles = useRolePicker(
     group.applications,
     busy,
@@ -379,6 +383,15 @@ export function AnswerCard(props: {
             ) : null}
           </div>
           {!value.trim() && props.relatedReview}
+          <PriorDecisions
+            decisions={group.priorDecisions}
+            disabled={busy}
+            onUse={(answer) => {
+              setPrefilled(true);
+              draft.change(answer, scope === "global", roles.ids, target);
+            }}
+            question={lead}
+          />
           <QuestionVersions
             item={group}
             task={lead}
@@ -407,7 +420,7 @@ export function AnswerCard(props: {
             value={value}
           />
         </div>
-        {instant && !recheck ? null : (
+        {instant && !recheck && !prefilled ? null : (
           <Button
             aria-label={recheck ? "Save for recheck" : "Save answer"}
             disabled={disabled || !value.trim()}
@@ -547,6 +560,8 @@ export function WriteCard(props: {
   const upload = task.input === "file";
   const onPage = pagePress || upload;
   const instant = !onPage && savesOnClick(task);
+  // As on an answer card: a filled-in earlier answer waits for Save.
+  const [prefilled, setPrefilled] = useState(false);
   const [working, setWorking] = useState<"open" | "file" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileName =
@@ -684,6 +699,17 @@ export function WriteCard(props: {
             </p>
           ) : null}
           {!value.trim() && props.relatedReview}
+          {!confirmation && !onPage ? (
+            <PriorDecisions
+              decisions={props.item.priorDecisions}
+              disabled={props.busy || !!working || draft.saving}
+              onUse={(answer) => {
+                setPrefilled(true);
+                draft.change(answer, false, roles.ids, null);
+              }}
+              question={task}
+            />
+          ) : null}
           <QuestionVersions
             item={props.item}
             task={task}
@@ -787,7 +813,7 @@ export function WriteCard(props: {
               value={value}
             />
           </div>
-          {instant ? null : (
+          {instant && !prefilled ? null : (
             <Button
               disabled={disabled || !value.trim()}
               onClick={() => save(value)}
