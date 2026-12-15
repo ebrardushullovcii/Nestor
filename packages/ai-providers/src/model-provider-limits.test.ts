@@ -669,3 +669,102 @@ test("code-only GoUsageLimitError fails fast, short per-minute usage limit retri
   expect(JSON.parse(rpmDiagJson)).not.toHaveProperty("errorCode");
   warn.mockRestore();
 });
+
+test("repeated Retry-After: 0 and past HTTP-date Retry-After fall back to exponential backoff after the first retry", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    let failing = true;
+    const timestamps: number[] = [];
+    const start = Date.now();
+    const fetchImpl = vi.fn(() => {
+      timestamps.push(Date.now() - start);
+      if (failing && timestamps.length < 20) {
+        return Promise.resolve(
+          json({ error: { message: "overloaded" } }, 503, {
+            "Retry-After":
+              timestamps.length % 2 === 1
+                ? "0"
+                : "Thu, 01 Jan 1970 00:00:00 GMT",
+          }),
+        );
+      }
+      return Promise.resolve(complete());
+    });
+    const pending = performModelRequest({
+      ...input,
+      retryBaseDelayMs: 1_000,
+      retryMaxDelayMs: 20_000,
+      fetchImpl,
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    // Attempt 0 retries once immediately (0ms), then exponential backoff paces
+    // attempts 2..4 at 2s, 6s, 14s (attempt 5 is at 30s).
+    expect(timestamps).toEqual([0, 0, 2_000, 6_000, 14_000]);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await pending).choices?.[0]?.message?.content).toBe("Complete");
+    expect(timestamps).toEqual([0, 0, 2_000, 6_000, 14_000, 30_000]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("concurrent callers on 429/503/network outages serialize probes and advance monotonic route backoff", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    for (const mode of ["429", "503", "network"] as const) {
+      let failing = true;
+      const start = Date.now();
+      const failureTimes: number[] = [];
+      const fetchImpl = vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (failing) {
+          failureTimes.push(Date.now() - start);
+          if (mode === "network") throw new TypeError("fetch failed");
+          return json(
+            { error: { message: mode === "429" ? "slow down" : "unavailable" } },
+            Number(mode),
+          );
+        }
+        return complete();
+      });
+      const routeInput = {
+        ...input,
+        url: `https://concurrent-${mode}.example.test/v1/chat/completions`,
+        retryBaseDelayMs: 1_000,
+        retryMaxDelayMs: 20_000,
+        fetchImpl,
+      };
+      const calls = [
+        performModelRequest(routeInput),
+        performModelRequest(routeInput),
+        performModelRequest(routeInput),
+      ];
+      // 30s outage: 3 already-in-flight failures in wave 0, then 1 serialized
+      // probe per monotonic backoff interval (1s, 2s, 4s, 8s -> 4 probes; next
+      // probe is at +16s = ~31s).
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(failureTimes).toHaveLength(7);
+      const probeGaps = failureTimes
+        .slice(3)
+        .map((time, index) => time - failureTimes[index + 2]!);
+      expect(probeGaps[0]).toBeGreaterThanOrEqual(1_000);
+      expect(probeGaps[1]).toBeGreaterThanOrEqual(2_000);
+      expect(probeGaps[2]).toBeGreaterThanOrEqual(4_000);
+      expect(probeGaps[3]).toBeGreaterThanOrEqual(8_000);
+
+      failing = false;
+      await vi.advanceTimersByTimeAsync(20_000);
+      const results = await Promise.all(calls);
+      expect(results.map((r) => r.choices?.[0]?.message?.content)).toEqual([
+        "Complete",
+        "Complete",
+        "Complete",
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  } finally {
+    vi.restoreAllMocks();
+  }
+});

@@ -489,7 +489,12 @@ export function computeRetryDelayMs(input: {
   random?: () => number;
 }): number {
   const random = input.random ?? Math.random;
-  if (input.retryAfterMs != null) return Math.max(0, input.retryAfterMs);
+  if (
+    input.retryAfterMs != null &&
+    (input.retryAfterMs > 0 || input.attempt === 0)
+  ) {
+    return Math.max(0, input.retryAfterMs);
+  }
   const exponential = Math.min(
     input.maxDelayMs,
     input.baseDelayMs === 0 ? 0 : input.baseDelayMs * 2 ** input.attempt,
@@ -1125,6 +1130,7 @@ interface ProviderRoute {
   reportedLimit: number;
   generation: number;
   successes: number;
+  consecutiveFailures: number;
   slotWaiters: Set<() => void>;
 }
 
@@ -1154,6 +1160,7 @@ function providerRoute(
       reportedLimit: Infinity,
       generation: 0,
       successes: 0,
+      consecutiveFailures: 0,
       slotWaiters: new Set(),
     };
     routes.set(key, route);
@@ -1161,22 +1168,24 @@ function providerRoute(
   return route;
 }
 
-function noteRateLimit(
+function noteRouteFailure(
   route: ProviderRoute,
-  error: ModelRequestHttpError,
   generation: number,
+  rateLimitError?: ModelRequestHttpError,
 ): void {
-  const advertised = Number(
-    /concurrency limit for this model \(current limit:\s*(\d+)\)/iu.exec(
-      error.message,
-    )?.[1],
-  );
-  if (Number.isSafeInteger(advertised) && advertised > 0) {
-    route.reportedLimit = advertised;
-    route.capacity = Math.min(route.capacity, advertised);
+  if (rateLimitError) {
+    const advertised = Number(
+      /concurrency limit for this model \(current limit:\s*(\d+)\)/iu.exec(
+        rateLimitError.message,
+      )?.[1],
+    );
+    if (Number.isSafeInteger(advertised) && advertised > 0) {
+      route.reportedLimit = advertised;
+      route.capacity = Math.min(route.capacity, advertised);
+    }
   }
-  // Several in-flight requests can report the same saturation. Back off
-  // once for that group, leaving work queued for the next available slot.
+  // Several in-flight requests can report the same saturation or outage.
+  // Back off once for that group, leaving peers queued behind a recovery probe.
   if (generation !== route.generation) return;
   route.capacity = Math.max(
     1,
@@ -1184,6 +1193,7 @@ function noteRateLimit(
   );
   route.generation++;
   route.successes = 0;
+  route.consecutiveFailures++;
 }
 
 function releaseProviderSlot(
@@ -1192,6 +1202,9 @@ function releaseProviderSlot(
   succeeded: boolean,
 ): void {
   route.active--;
+  if (succeeded) {
+    route.consecutiveFailures = 0;
+  }
   if (
     succeeded &&
     generation === route.generation &&
@@ -1785,31 +1798,42 @@ async function performModelRequestAttempts(
       if (!retry) {
         throw toError(normalized);
       }
+      const isRouteFailure =
+        retry.reason === "http_status" ||
+        retry.reason === "transient_message" ||
+        retry.reason === "incomplete_stream" ||
+        retry.reason === "network";
+      const routeAttempt = isRouteFailure
+        ? generation === route.generation
+          ? route.consecutiveFailures
+          : Math.max(0, route.consecutiveFailures - 1)
+        : 0;
+      const backoffAttempt = Math.max(
+        initialBackoffAttempt + attempt,
+        routeAttempt,
+      );
       const delayMs = computeRetryDelayMs({
-        attempt: initialBackoffAttempt + attempt,
+        attempt: backoffAttempt,
         baseDelayMs,
         maxDelayMs,
         retryAfterMs: retry.retryAfterMs,
       });
       retryAt = Date.now() + delayMs;
-      if (
-        retry.reason === "http_status" ||
-        retry.reason === "transient_message"
-      ) {
+      if (isRouteFailure) {
         route.retryAt = Math.max(route.retryAt, retryAt);
-        if (
+        const rateLimitError =
           normalized instanceof ModelRequestHttpError &&
           normalized.status === 429
-        ) {
-          rateLimitedOnThisCall = true;
-          noteRateLimit(route, normalized, generation);
-        }
+            ? normalized
+            : undefined;
+        if (rateLimitError) rateLimitedOnThisCall = true;
+        noteRouteFailure(route, generation, rateLimitError);
       }
       if (yieldControl?.shouldYield()) {
         throw new ModelRequestYieldedError(
           Math.max(retryAt, route.retryAt),
           rateLimitedOnThisCall,
-          initialBackoffAttempt + attempt + 1,
+          backoffAttempt + 1,
         );
       }
       emit({
