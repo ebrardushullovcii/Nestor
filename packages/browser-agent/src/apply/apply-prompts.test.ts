@@ -12,6 +12,7 @@ import { observedCommittedCallingCode } from "./phone-answer";
 import { buildApplyFormObservation } from "./page-hands";
 import { applicationResumeFactsMessage } from "./model-facts";
 import { LANGUAGE_REQUIREMENT_RULE } from "../shared-eligibility";
+import { describeBrowserPermissions } from "../browser-permission-policy";
 import type { ApplyAgentConfig } from "./types";
 
 function promptConfig(
@@ -1577,5 +1578,31 @@ describe("createApplySystemPrompt", () => {
     expect(rendered).toContain(
       "- https://widgets.embed.example.test (cross-origin, 500x400, 0 readable controls, 0 readable actions)",
     );
+  });
+
+  it("clarifies notice/duration unit conversion, never fabricating a day for YYYY-MM-DD, 1-attempt visual CAPTCHA handoff, and own_browser tab close", () => {
+    const system = createApplySystemPrompt(promptConfig("autonomous_submit"));
+    const task = createApplyUserPrompt(taskConfig("autonomous_submit"));
+    expect(system).toContain("Start dates: 0d=today (convert units)");
+    expect(system).not.toContain("keep tab, finish needsPerson:true, onPage: own_browser");
+    expect(task).toContain("30 days or 4 weeks vs 1 month");
+    expect(task).toContain("convert cleanly instead of hesitating or asking");
+    expect(task).toContain("exact date fields (YYYY-MM-DD)");
+    expect(task).toContain("never fabricate a day of the month—ask once instead");
+    expect(task).toContain("Attempt solving a visual CAPTCHA genuinely once");
+    expect(task).toContain("spawns a second repeating image grid");
+    expect(task).toContain("For own_browser handoffs, Nestor closes the blocked tab on settle");
+    expect(task).toContain("never say the posting, form, or tab was left open");
+    const policy = describeBrowserPermissions({
+      browserPermissions: {
+        solveCaptchas: true,
+        signIn: true,
+        googleSignIn: true,
+        createAccounts: true,
+      },
+    });
+    expect(policy).toContain("make one genuine attempt at a visual challenge");
+    expect(policy).toContain("spawns a second repeating image grid");
+    expect(policy).toContain("stop immediately and hand off cleanly");
   });
 });

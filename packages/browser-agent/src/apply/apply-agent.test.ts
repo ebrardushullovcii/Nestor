@@ -21688,3 +21688,149 @@ test("waits for an emailed code on the mailbox tab and switches back to the form
   expect(waits).toEqual([{ ms: 8000, url: mailUrl }]);
   expect(switchTab).toHaveBeenCalledOnce();
 });
+
+test("preserves monotonic historyChars and frozen opening history blocks when unrelated applications cross a block boundary and URL advances mid-run", async () => {
+  const overviewUrl = "https://apply.workable.com/uni-systems/j/B78254C576";
+  const applyFormUrl = "https://apply.workable.com/uni-systems/j/B78254C576/apply/";
+  let currentUrl = overviewUrl;
+  let historyCall = 0;
+
+  const makeUnrelatedApp = (index: number) => ({
+    source: "applications" as const,
+    id: 100 + index,
+    jobId: 1000 + index,
+    company: `Other Employer ${index}`,
+    title: `Role ${index} with detailed description text`,
+    location: "Remote",
+    mode: "autonomous_submit" as const,
+    state: "needs_you" as const,
+    attempt: 1,
+    queuedAt: `2026-12-15T10:${String(index).padStart(2, "0")}:00.000Z`,
+    updatedAt: `2026-12-15T10:${String(index).padStart(2, "0")}:30.000Z`,
+    submittedAt: null,
+    url: `https://other-${index}.example.test/jobs/${index}`,
+    applyUrl: `https://other-${index}.example.test/jobs/${index}/apply`,
+    error: null,
+    submissionOutcome: null,
+  });
+
+  // 23 unrelated apps = 2 complete blocks (16) + 1 partial block (7).
+  // Adding a 24th unrelated app crosses HISTORY_ROWS_PER_BLOCK = 8 (3*8 = 24),
+  // which previously shifted completeHistory and dropped 7 rows from partialHistory.
+  const baseApps = Array.from({ length: 23 }, (_, i) => makeUnrelatedApp(i + 1));
+
+  const source = page({
+    url: overviewUrl,
+    controls: [{ ...nameControl(), index: 0, value: "" }],
+  });
+  const input = config(source);
+  input.application.startingUrl = overviewUrl;
+  input.hands.observe = () =>
+    Promise.resolve(
+      buildApplyFormObservation(
+        page({
+          url: currentUrl,
+          controls: [{ ...nameControl(), index: 0, value: "" }],
+        }),
+        "2026-12-15T14:21:00.000Z",
+      ),
+    );
+  input.readApplicationHistory = () => {
+    historyCall += 1;
+    // Turn 1..2: 23 unrelated apps, no open questions.
+    // Turn 3 (after URL moves to /apply/): 24th unrelated app queued + sibling opens a Needs you card.
+    const apps =
+      historyCall >= 3 ? [...baseApps, makeUnrelatedApp(24)] : baseApps;
+    const openNeedsYouQuestions =
+      historyCall >= 3
+        ? [
+            {
+              id: 346,
+              prompt: "Polish language level?",
+              input: "text" as const,
+              multiple: false,
+              options: [],
+              answerScope: "global" as const,
+              siteOrigin: "https://jobs.lever.co",
+              country: "PL",
+              applications: [
+                { id: 736, jobId: 9344, company: "XTB", title: "Lead" },
+              ],
+            },
+          ]
+        : [];
+    return Promise.resolve({
+      history: { applications: apps, tracker: [] },
+      priorSiteSendOutcomes: [],
+      openNeedsYouQuestions,
+    });
+  };
+
+  const capturedTurns: Array<{ prefix: string[]; totalChars: number }> = [];
+  const client: LLMClient = {
+    chatWithTools: (messages) => {
+      // system(0), owner(1), completeBlock1(2), completeBlock2(3), partialBlock(4)
+      capturedTurns.push({
+        prefix: messages.slice(0, 5).map((m) => String(m.content)),
+        totalChars: JSON.stringify(messages).length,
+      });
+      const turn = capturedTurns.length;
+      if (turn === 1) {
+        currentUrl = applyFormUrl;
+        return Promise.resolve({
+          content: "",
+          appendOnlyHistory: true,
+          toolCalls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "observe", arguments: "{}" },
+            },
+          ],
+        });
+      }
+      if (turn === 2) {
+        return Promise.resolve({
+          content: "",
+          appendOnlyHistory: true,
+          toolCalls: [
+            {
+              id: "call_2",
+              type: "function",
+              function: {
+                name: "type",
+                arguments: JSON.stringify({ ref: "c0", text: "Robin Ashford" }),
+              },
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        content: "",
+        appendOnlyHistory: true,
+        toolCalls: [
+          {
+            id: "call_3",
+            type: "function",
+            function: {
+              name: "finish",
+              arguments: JSON.stringify({ reason: "Done", forPerson: [] }),
+            },
+          },
+        ],
+      });
+    },
+  };
+
+  const result = await runApplyAgent(input, client);
+  expect(capturedTurns).toHaveLength(3);
+  // Turn 1 -> Turn 2 (URL moved /job -> /apply/ with no matching sibling): opening prefix untouched.
+  expect(capturedTurns[1]?.prefix).toEqual(capturedTurns[0]?.prefix);
+  // Turn 2 -> Turn 3 (24th unrelated app crossed 8-row block boundary + sibling opened Needs you):
+  // owner, completeHistory blocks, and partialHistory remain 100% byte-identical and historyChars never shrinks.
+  expect(capturedTurns[2]?.prefix).toEqual(capturedTurns[0]?.prefix);
+  const requestChars = (result.timing?.requests ?? []).map((r) => r.historyChars);
+  expect(requestChars).toHaveLength(3);
+  expect(requestChars[1]).toBeGreaterThanOrEqual(requestChars[0] ?? 0);
+  expect(requestChars[2]).toBeGreaterThanOrEqual(requestChars[1] ?? 0);
+});

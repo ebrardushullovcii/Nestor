@@ -5705,6 +5705,9 @@ async function runApplyAgentPrivate(
     const applicationFactsForTurn = (
       currentSnapshot = snapshot,
       currentFormUrl = formUrl,
+      frozenUnrelatedHistory?: ReturnType<
+        typeof applicationModelFactsMessages
+      >["unrelatedHistoryPrefix"],
     ) => {
       const outcomes = currentSnapshot?.priorSiteSendOutcomes;
       const openQuestions =
@@ -5718,6 +5721,7 @@ async function runApplyAgentPrivate(
         openQuestions,
         runConfig.application.startingUrl,
         currentFormUrl,
+        frozenUnrelatedHistory,
       );
       const priorSiteSends = priorSiteSendMessages(
         outcomes?.length ? { origin, outcomes } : undefined,
@@ -5725,13 +5729,13 @@ async function runApplyAgentPrivate(
       const completeHistoryEnd = facts.completeHistory.at(-1);
       return {
         openQuestions,
-        // Ignore unrelated-employer updates from concurrent workers so the
-        // provider KV prefix cache stays intact when nothing relevant to this
-        // employer, posting, origin, form URL, or open questions changed.
+        unrelatedHistoryPrefix: facts.unrelatedHistoryPrefix,
+        // Ignore unrelated-employer updates and URL changes that do not alter
+        // employer/posting/send/question facts so the provider KV prefix cache
+        // stays intact and unrelated history blocks never shift or shrink mid-run.
         relevantFingerprint: JSON.stringify([
           facts.relevantFingerprint,
           priorSiteSends,
-          currentFormUrl ?? null,
         ]),
         stableLeadBreakpoints: [
           facts.owner,
@@ -5833,7 +5837,11 @@ async function runApplyAgentPrivate(
           if (next !== snapshot || formUrl !== url) {
             snapshot = next;
             formUrl = url;
-            const fresh = applicationFactsForTurn(next, url);
+            const fresh = applicationFactsForTurn(
+              next,
+              url,
+              openingFacts.unrelatedHistoryPrefix,
+            );
             if (fresh.relevantFingerprint !== turnFacts.relevantFingerprint) {
               // Link validation must see exactly the questions shown on this turn.
               runConfig.openNeedsYouQuestions = fresh.openQuestions;

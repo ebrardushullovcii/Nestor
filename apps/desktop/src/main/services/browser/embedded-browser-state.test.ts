@@ -3556,3 +3556,38 @@ test("closePage detaches WebContentsView from host, detaches debugger, and close
     waitForBeforeUnload: false,
   });
 });
+
+test("kept-open human handoff tab preserves per-tab attention across concurrent runAutomation and other tab notices and retainedApplicationTab prefers it", async () => {
+  const { browser, state } = makeBrowser();
+  state.ownedTabs.set("application_741_attempt_1", new Set(["prepared", "working"]));
+  const captchaAttention = {
+    kind: "challenge",
+    title: "This page needs a human",
+    detail: "Complete the hCaptcha on Imnoo and press Send.",
+  } as const;
+  const otherAttention = {
+    kind: "sign_in",
+    title: "Sign in to continue: Other ATS",
+    detail: "Sign in on the other tab.",
+  } as const;
+
+  browser.requestAttention(captchaAttention, "prepared");
+  // Another concurrent tab requesting attention must not overwrite the kept handoff tab.
+  browser.requestAttention(otherAttention, "failed");
+  // Starting unrelated background automation must not wipe per-tab handoff attention.
+  await browser.runAutomation("Checking replies", undefined, () =>
+    Promise.resolve(undefined),
+  );
+
+  expect(browser.retainedApplicationTab("application_741_attempt_1")).toBe("prepared");
+  expect(browser.focusRetainedApplicationPage("application_741_attempt_1")).toBe(true);
+  expect(browser.getState().activeTabId).toBe("prepared");
+  expect(browser.getState().phase).toBe("needs_you");
+  expect(browser.getState().attention).toEqual(captchaAttention);
+
+  // Switching to the other tab shows its own notice, and switching back restores the CAPTCHA notice.
+  await browser.command({ type: "select_tab", tabId: "failed" });
+  expect(browser.getState().attention).toEqual(otherAttention);
+  await browser.command({ type: "select_tab", tabId: "prepared" });
+  expect(browser.getState().attention).toEqual(captchaAttention);
+});
