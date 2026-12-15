@@ -510,7 +510,7 @@ export function RecommendedSourcesCard({
                       </button>
                       {isObservedExampleStale(example.posted) && (
                         <span
-                          className="inline-flex shrink-0 items-center rounded-full border border-(--control-border) bg-(--surface-panel) px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted"
+                          className="inline-flex shrink-0 items-center rounded-full border border-(--control-border) bg-(--surface-panel) px-1.5 py-0.5 text-xs leading-4 font-medium text-foreground-muted"
                           data-example-stale
                         >
                           Older than 30d

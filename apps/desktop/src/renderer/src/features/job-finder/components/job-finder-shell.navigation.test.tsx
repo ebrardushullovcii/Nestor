@@ -520,6 +520,19 @@ describe("JobFinderShell one navigation model", () => {
     expect(shortlisted.className).toContain("justify-center");
     expect(shortlisted.className).not.toContain("pt-0.5");
     expect(shortlisted.querySelector("[data-rail-count]")).toBeNull();
+
+    // Inset the 2px keyboard focus ring inside each sidebar button so tabbing
+    // onto an adjacent row never overlaps the active pill or its leading bar.
+    for (const name of [
+      "Home",
+      "Profile",
+      "Find jobs",
+      "Settings",
+      "Keyboard shortcuts",
+    ]) {
+      expect(rail(name).className).toContain("focus-ring");
+      expect(rail(name).className).toContain("focus-visible:-outline-offset-2");
+    }
   });
 
   it("hides zero counts and keeps inventory and attention apart", () => {

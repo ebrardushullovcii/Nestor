@@ -509,9 +509,9 @@ export class EmbeddedBrowser {
    * app when that window is not focused: a navigation committing, a popup,
    * a full-page screenshot, emulated focus. Every one of them switched the
    * user out of whatever full-screen app they were in. A hidden
-   * non-activating panel window is immune to all of them, so while a run is
-   * going and the app window is not focused the pages live there. Background
-   * tabs also live there so the main window only hosts the displayed page.
+   * non-activating panel window is immune to all of them, so whenever the app
+   * window is not focused the pages live there. Background tabs also live
+   * there so the main window only hosts the displayed page.
    */
   private getBackstage({ width, height }: ViewRect): BaseWindow {
     if (!this.backstage || this.backstage.isDestroyed()) {
@@ -2974,12 +2974,11 @@ export class EmbeddedBrowser {
       : null;
     if (bounds && isUsableViewRect(bounds)) this.lastUsableViewport = bounds;
     const useBackstage = process.platform === "darwin";
-    // Once a run moves pages away from an unfocused app on macOS, keep its
-    // pages there until focus returns. They can keep navigating after it ends.
-    this.backstageUntilFocus =
-      useBackstage &&
-      !window.isFocused() &&
-      (this.backstageUntilFocus || this.operations.size > 0);
+    // On macOS, keep embedded pages in the hidden non-activating backstage
+    // panel whenever the app window is unfocused (active run or idle open
+    // drawer) so page focus or navigation cannot pull macOS out of another
+    // app or fullscreen space. `window.on("focus")` re-runs layout() to restore.
+    this.backstageUntilFocus = useBackstage && !window.isFocused();
     const visibleBounds =
       !this.closed &&
       !this.closing &&

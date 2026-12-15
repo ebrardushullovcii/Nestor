@@ -249,7 +249,7 @@ export const SHELL_SIDEBAR_CLASS =
  * page, so the row being left never keeps a fading tint beside the new page.
  */
 export const SHELL_SIDEBAR_ROW_CLASS =
-  "job-finder-sidebar-row relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none focus-ring";
+  "job-finder-sidebar-row relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none focus-ring focus-visible:-outline-offset-2";
 /**
  * An icon-only rail item (Home, Profile, Settings, the shortcuts and fold
  * controls): the expanded row's 36px height with the icon centred, so its
@@ -274,7 +274,7 @@ export const SHELL_SIDEBAR_ROW_COLLAPSED_WITH_FIGURE_CLASS = "pt-0.5";
 // The keyboard-shortcuts reference is one small square beside Settings at the
 // foot of the sidebar: it opens a dialog, so it is not a destination row.
 export const SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS =
-  "inline-flex size-9 shrink-0 items-center justify-center rounded-(--radius-button) text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring";
+  "inline-flex size-9 shrink-0 items-center justify-center rounded-(--radius-button) text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring focus-visible:-outline-offset-2";
 /**
  * Only the hover wash eases in (the transition is declared on `:hover`, so a
  * row the pointer is not on changes at once). Pointer-down is the press

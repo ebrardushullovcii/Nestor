@@ -508,6 +508,51 @@ describe("embedded browser tab state", () => {
     expect(main.children.size).toBe(0);
   });
 
+  test("on macOS an idle open drawer moves to backstage on blur and re-attaches on focus", async () => {
+    stubPlatform("darwin");
+    const { browser, main, views } = makeBrowserWithViews();
+    const backstage = makeViewHost();
+    let focused = true;
+    const listeners = new Map<string, Array<() => void>>();
+    const emit = (event: string) => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const hostWindow = {
+      ...main,
+      isFocused: () => focused,
+      on: (event: string, listener: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(listener);
+        listeners.set(event, list);
+      },
+    };
+    Object.assign(browser, { backstage, window: null });
+    browser.attachWindow(hostWindow as unknown as Parameters<typeof browser.attachWindow>[0]);
+
+    const viewport = { x: 100, y: 140, width: 960, height: 580 };
+    await browser.command({ type: "open" });
+    browser.setViewport({ ...viewport, visible: true });
+    expect([...hostWindow.children]).toEqual([views[0]]);
+    expect(views[0]?.bounds).toEqual(viewport);
+
+    // Idle (no active automation operations): switching away to another macOS
+    // app or native fullscreen blurs the window and must park every embedded
+    // view in the hidden non-activating backstage panel.
+    focused = false;
+    emit("blur");
+    expect(hostWindow.children.size).toBe(0);
+    expect(backstage.children.size).toBe(3);
+    expect(backstage.children.has(views[0]!)).toBe(true);
+
+    // Returning focus to Nestor smoothly re-attaches the active view to the main window.
+    focused = true;
+    emit("focus");
+    expect([...hostWindow.children]).toEqual([views[0]]);
+    expect(views[0]?.bounds).toEqual(viewport);
+    expect(views[0]?.visible).toBe(true);
+    expect(backstage.children.has(views[0]!)).toBe(false);
+  });
+
   test.each(["win32", "linux"] as const)(
     "on %s inactive tabs stay attached with usable bounds and only the panel tab is visible",
     async (platform) => {
