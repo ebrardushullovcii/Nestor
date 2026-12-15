@@ -556,6 +556,47 @@ it("a challenge handed to the person after an unconfirmed non-waiting send commi
   expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
 });
 
+// Batch 10 (Crosslake #708, Lever): Submit only opened an hCaptcha and no
+// request reached the employer. Recorded as not sent, the CAPTCHA handoff
+// reaches Needs you on the open form; the uncertain case above stays uncertain.
+it("a CAPTCHA that held the Send press before any employer request reaches Needs you as captcha on its open form", async () => {
+  const f = await setup(1);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  preparation.blocker = {
+    code: "security_challenge",
+    requiresPerson: true,
+    summary: "Submit opened an hCaptcha on the application.",
+    detail: "Solve the security check on the open application, then press Check again.",
+    nextActionLabel: "Open the application",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "hcaptcha-held-send",
+      outcome: "failed",
+      evidence:
+        "Submit opened an hCaptcha on the still-open form; no request reached the employer.",
+      pageUrl: "https://replica.test/apply",
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
+  );
+  expect(f.applications.needsYou.list().rows).toMatchObject([
+    { kind: "captcha" },
+  ]);
+  expect(f.applications.getSubmissionReceipt(row.id)?.outcome).toBe(
+    "not_submitted",
+  );
+  expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
+});
+
 it("a handed-off application whose send the site did not take can be retried", async () => {
   const f = await setup(1);
   f.deps.authorityRepository = createSendGuards(f.jobs);

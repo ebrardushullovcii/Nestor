@@ -372,7 +372,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "wait",
         description:
-          "Wait for a page that is still settling, then look again. Use it sparingly.",
+          "Wait for a page that is still settling, then look again. Use it sparingly. While an emailed verification code has not arrived yet, stay on the mailbox tab and wait 5000 to 10000 between inbox checks instead of switching back and forth between tabs.",
         parameters: {
           type: "object",
           properties: {
@@ -399,7 +399,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "submit_application",
         description:
-          "Use this for every final application send—including a webmail/Gmail compose Send button in an auxiliary tab—never send an application with click or press_key (such as Ctrl+Enter or Cmd+Enter). First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable pre-send intent and presses the Send control once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts and record the observed outcome with record_send_outcome.",
+          "Use this for every final application send—including a webmail/Gmail compose Send button in an auxiliary tab—never send an application with click or press_key (such as Ctrl+Enter or Cmd+Enter). First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable pre-send intent and presses the Send control once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts and record the observed outcome with record_send_outcome. A press that only opened a CAPTCHA or other challenge on the still-open form, with no request reaching the employer's site, has not sent the application: record it failed, then solve the challenge or hand it off with onPage: captcha.",
         parameters: {
           type: "object",
           properties: {
