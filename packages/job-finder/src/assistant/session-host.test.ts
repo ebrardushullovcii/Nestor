@@ -2505,4 +2505,396 @@ describe("assistant session host", () => {
     expect(settledView.activity).toBeNull();
     expect(stoppedIds).toEqual([]);
   });
+
+  it("clears background watch activity immediately when watched applications settle to needs_you or any terminal state, without duplicate handoff notices or cards", async () => {
+    const apps: Record<
+      number,
+      {
+        id: number;
+        jobId: number;
+        title: string;
+        company: string;
+        state: string;
+        attempt: number;
+        updatedAt: string;
+        needs: Array<{ id: number; kind: string; prompt: string; options: string[] }>;
+      }
+    > = {
+      755: {
+        id: 755,
+        jobId: 6187,
+        title: "Staff Product Engineer",
+        company: "Parloa",
+        state: "running",
+        attempt: 1,
+        updatedAt: "2026-12-15T16:38:00.000Z",
+        needs: [],
+      },
+      756: {
+        id: 756,
+        jobId: 9353,
+        title: "Senior Software Engineer",
+        company: "Aras Corporation",
+        state: "running",
+        attempt: 1,
+        updatedAt: "2026-12-15T16:38:00.000Z",
+        needs: [],
+      },
+    };
+    const publishedEvents: Array<{ conversationId: string; sequence: number; payload: { type: string; activity?: unknown } }> = [];
+    let callNum = 0;
+    const { host, ports } = setup({
+      watchIntervalMs: 60_000,
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: (messages) => {
+            const last = messages.filter((m) => m.role === "user").at(-1)!.content;
+            if (!last.includes("[Job Finder, not the person]")) {
+              return Promise.resolve({ content: "Started Parloa and Aras." });
+            }
+            callNum += 1;
+            if (callNum === 1) {
+              return Promise.resolve({
+                toolCalls: [
+                  {
+                    id: "ask_aras",
+                    type: "function" as const,
+                    function: {
+                      name: "ask_person",
+                      arguments: JSON.stringify({
+                        question: "Aras Corporation requires Poland eligibility. Apply anyway?",
+                        options: [
+                          "Apply anyway (this job)",
+                          "Always apply to jobs I pick",
+                          "Skip this job",
+                        ],
+                        needsYouRequestId: "361",
+                      }),
+                    },
+                  },
+                ],
+              });
+            }
+            return Promise.resolve({
+              toolCalls: [
+                {
+                  id: "ask_both",
+                  type: "function" as const,
+                  function: {
+                    name: "ask_person",
+                    arguments: JSON.stringify({
+                      questions: [
+                        {
+                          question: "Parloa requires Berlin/London eligibility. Apply anyway?",
+                          options: [
+                            "Apply anyway (this job)",
+                            "Always apply to jobs I pick",
+                            "Skip this job",
+                          ],
+                          needsYouRequestId: "360",
+                        },
+                        // Duplicate of already-open Aras card must be deduplicated.
+                        {
+                          question: "Aras Corporation requires Poland eligibility. Apply anyway?",
+                          options: [
+                            "Apply anyway (this job)",
+                            "Always apply to jobs I pick",
+                            "Skip this job",
+                          ],
+                          needsYouRequestId: "361",
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            });
+          },
+        }),
+      },
+    });
+    const origPublish = (
+      host as unknown as { options: { publish: (e: unknown) => void } }
+    ).options.publish;
+    (
+      host as unknown as { options: { publish: (e: unknown) => void } }
+    ).options.publish = (event: unknown) => {
+      publishedEvents.push(
+        event as (typeof publishedEvents)[number],
+      );
+      origPublish(event);
+    };
+    const baseRead = ports.readCommand;
+    ports.readCommand = ((name: string, input: unknown) => {
+      if (name === "get_application_details") {
+        const app = apps[(input as { id: number }).id];
+        return Promise.resolve(
+          app
+            ? {
+                application: {
+                  id: app.id,
+                  jobId: app.jobId,
+                  title: app.title,
+                  company: app.company,
+                  location: "Remote",
+                  state: app.state,
+                  receiptCheckPending: false,
+                  attempt: app.attempt,
+                  mode: "autonomous_submit",
+                  queuedAt: "2026-12-15T16:37:00.000Z",
+                  updatedAt: app.updatedAt,
+                  submittedAt: null,
+                  error: null,
+                },
+                summary: null,
+                detail: null,
+                reviewCard: null,
+                receipt: null,
+                resumeFileName: null,
+              }
+            : null,
+        );
+      }
+      if (name === "application_needs") {
+        const app = apps[(input as { id: number }).id];
+        return Promise.resolve(app?.needs ?? []);
+      }
+      if (name === "get_need") {
+        const needId = (input as { id: number }).id;
+        const found = Object.values(apps)
+          .flatMap((app) => app.needs)
+          .find((need) => need.id === needId);
+        return Promise.resolve(found ? { task: found, applications: [] } : null);
+      }
+      return baseRead(name as never, input as never);
+    }) as typeof ports.readCommand;
+
+    const sent = await sendAndWait(host, "Apply to Parloa and Aras");
+    const watchFn = (
+      host as unknown as {
+        watch: (input: {
+          conversationId: string;
+          run: { kind: "apply_run"; id: string; jobIds: string[] };
+          note: string;
+          sourceMessageId: string | null;
+          turnId: string;
+        }) => Promise<void>;
+      }
+    ).watch.bind(host);
+    await watchFn({
+      conversationId: sent.conversationId,
+      run: { kind: "apply_run", id: "755", jobIds: ["6187"] },
+      note: "The application the person asked for",
+      sourceMessageId: sent.message.id,
+      turnId: sent.turnId ?? "turn_1",
+    });
+    await watchFn({
+      conversationId: sent.conversationId,
+      run: { kind: "apply_run", id: "756", jobIds: ["9353"] },
+      note: "The application the person asked for",
+      sourceMessageId: sent.message.id,
+      turnId: sent.turnId ?? "turn_1",
+    });
+
+    // While both run, live activity shows Parloa running.
+    await host.checkWatches();
+    const whileRunning = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(whileRunning.activity).toMatchObject({
+      toolName: "watch_run",
+      label: "Staff Product Engineer at Parloa: running",
+    });
+
+    // Aras settles to needs_you while Parloa still runs.
+    apps[756]!.state = "needs_you";
+    apps[756]!.needs = [
+      {
+        id: 361,
+        kind: "question",
+        prompt: "Aras requires Poland eligibility. Apply anyway?",
+        options: [
+          "Apply anyway (this job)",
+          "Always apply to jobs I pick",
+          "Skip this job",
+        ],
+      },
+    ];
+    await host.checkWatches();
+    await waitFor(
+      () => host.readConversation({ conversationId: sent.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.some((m) =>
+          m.parts.some(
+            (p) => p.type === "question" && p.needsYouRequestId === "361",
+          ),
+        ),
+    );
+    // Parloa is still running so live activity stays on Parloa.
+    const afterFirstSettled = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(afterFirstSettled.activity).toMatchObject({
+      toolName: "watch_run",
+      label: "Staff Product Engineer at Parloa: running",
+    });
+
+    // Now Parloa settles to needs_you too -> activity MUST clear to null immediately!
+    apps[755]!.state = "needs_you";
+    apps[755]!.needs = [
+      {
+        id: 360,
+        kind: "question",
+        prompt: "Parloa requires Berlin/London eligibility. Apply anyway?",
+        options: [
+          "Apply anyway (this job)",
+          "Always apply to jobs I pick",
+          "Skip this job",
+        ],
+      },
+    ];
+    await host.checkWatches();
+    await waitFor(
+      () => host.readConversation({ conversationId: sent.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.some((m) =>
+          m.parts.some(
+            (p) => p.type === "question" && p.needsYouRequestId === "360",
+          ),
+        ),
+    );
+
+    // Zero stuck spinner immediately after settlement AND across follow-up polls.
+    const afterBothSettled = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(afterBothSettled.activity).toBeNull();
+    await host.checkWatches();
+    const afterRecheck = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(afterRecheck.activity).toBeNull();
+    expect(
+      publishedEvents.some(
+        (e) =>
+          e.conversationId === sent.conversationId &&
+          e.payload.type === "activity" &&
+          e.payload.activity === null,
+      ),
+    ).toBe(true);
+
+    // No duplicate verbatim handoff notices above question cards.
+    const handoffNotices = afterBothSettled.messages.filter((m) =>
+      m.parts.some(
+        (p) =>
+          p.type === "notice" &&
+          p.kind === "continued" &&
+          p.text.includes("waiting on the person"),
+      ),
+    );
+    expect(handoffNotices).toHaveLength(0);
+
+    // Exactly ONE card for Aras (361) and ONE card for Parloa (360), each with inline options.
+    const allQuestions = afterBothSettled.messages.flatMap((m) =>
+      m.parts.filter(
+        (p): p is Extract<(typeof m.parts)[number], { type: "question" }> =>
+          p.type === "question",
+      ),
+    );
+    expect(allQuestions.map((q) => q.needsYouRequestId)).toEqual(["361", "360"]);
+    expect(allQuestions[0]!.options).toEqual([
+      "Apply anyway (this job)",
+      "Always apply to jobs I pick",
+      "Skip this job",
+    ]);
+    expect(allQuestions[1]!.options).toEqual([
+      "Apply anyway (this job)",
+      "Always apply to jobs I pick",
+      "Skip this job",
+    ]);
+  });
+
+  it("emits separate inline action cards for two waiting roles in one ask_person turn and deduplicates repeated requests", async () => {
+    const { host } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: () =>
+            Promise.resolve({
+              toolCalls: [
+                {
+                  id: "ask_multi",
+                  type: "function" as const,
+                  function: {
+                    name: "ask_person",
+                    arguments: JSON.stringify({
+                      questions: [
+                        {
+                          question: "Parloa requires Berlin/London eligibility. Apply anyway?",
+                          options: ["Apply anyway (this job)", "Always apply to jobs I pick", "Skip this job"],
+                          needsYouRequestId: "360",
+                        },
+                        {
+                          question: "Parloa duplicate should collapse",
+                          options: ["Apply anyway (this job)"],
+                          needsYouRequestId: "360",
+                        },
+                        {
+                          question: "Aras Corporation requires Poland eligibility. Apply anyway?",
+                          options: ["Apply anyway (this job)", "Always apply to jobs I pick", "Skip this job"],
+                          needsYouRequestId: "361",
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+        }),
+      },
+    });
+    const sent = await sendAndWait(host, "Check my waiting roles");
+    const view = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    const questions = reply(view.messages).parts.filter(
+      (p): p is Extract<AssistantMessage["parts"][number], { type: "question" }> =>
+        p.type === "question",
+    );
+    expect(questions).toHaveLength(2);
+    expect(questions.map((q) => q.needsYouRequestId)).toEqual(["360", "361"]);
+    expect(questions.every((q) => q.options.length === 3)).toBe(true);
+  });
+
+  it("publishes a live-only conversation_updated event on selectConversation so mounted sidebars sync immediately", async () => {
+    const published: Array<{ conversationId: string; sequence: number; payload: { type: string } }> = [];
+    const { host, repository } = setup();
+    (
+      host as unknown as { options: { publish: (e: unknown) => void } }
+    ).options.publish = (event: unknown) => {
+      published.push(event as (typeof published)[number]);
+    };
+    const first = await host.createConversation();
+    const second = await host.createConversation();
+    const seqBefore = await repository.getLastSequence(first.id);
+    published.length = 0;
+
+    await host.selectConversation(first.id);
+    expect(await repository.getCurrentConversationId()).toBe(first.id);
+    expect(await repository.getLastSequence(first.id)).toBe(seqBefore);
+    expect(published).toEqual([
+      expect.objectContaining({
+        conversationId: first.id,
+        sequence: 0,
+        payload: {
+          type: "conversation_updated",
+          conversation: expect.objectContaining({ id: first.id }) as unknown,
+        },
+      }),
+    ]);
+    expect(second.id).not.toBe(first.id);
+  });
 });

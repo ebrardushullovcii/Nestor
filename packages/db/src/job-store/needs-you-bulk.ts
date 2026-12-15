@@ -514,12 +514,193 @@ const perApplicationTask = (task: Pick<Task, "prompt" | "answer_key">) =>
   perApplicationPrompt(task.prompt) ||
   isEligibilityConflictConfirmKey(task.answer_key);
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function normalizePromptTokens(text: string): string {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+const UNSTATED_COMPANY_NAMES = new Set([
+  "company not stated",
+  "company not stated on card",
+  "unknown",
+]);
+
+/**
+ * Employer identity key for prompt bleed detection. Uses `strictEmployerKey`
+ * when available and falls back to the full normalized company name when
+ * suffix-stripping alone would drop a real multi-word employer name like
+ * "BE Associates" (whose first word is only 2 characters).
+ */
+function promptEmployerKey(company: string): string | null {
+  const strict = strictEmployerKey(company);
+  if (strict) return strict;
+  const normalized = normalizePromptTokens(company);
+  if (!normalized || UNSTATED_COMPANY_NAMES.has(normalized)) return null;
+  const tokens = normalized.split(" ").filter(Boolean);
+  if (tokens.length === 1 && normalized.length < 4) return null;
+  if (normalized.length < 4) return null;
+  return normalized;
+}
+
+/**
+ * True when a question prompt explicitly mentions `company` by name.
+ * Requires a key of at least 4 characters (or 2+ words) matched on whole-word
+ * boundaries so short common words never collide.
+ */
+export function promptNamesEmployer(prompt: string, company: string): boolean {
+  const key = promptEmployerKey(company);
+  if (!key) return false;
+  const tokens = key.split(" ").filter(Boolean);
+  if (tokens.length === 1 && key.length < 4) return false;
+  const normalizedPrompt = normalizePromptTokens(prompt);
+  if (!normalizedPrompt) return false;
+  return new RegExp(`(?:^| )${escapeRegExp(key)}(?: |$)`, "u").test(
+    normalizedPrompt,
+  );
+}
+
+function namedEmployersInPrompt(
+  prompt: string,
+  companies: readonly string[],
+): { keys: Set<string>; companies: string[] } {
+  const keys = new Set<string>();
+  const matched: string[] = [];
+  for (const company of companies) {
+    const trimmed = company.trim();
+    if (!trimmed || !promptNamesEmployer(prompt, trimmed)) continue;
+    const key = promptEmployerKey(trimmed);
+    if (key) keys.add(key);
+    if (!matched.includes(trimmed)) matched.push(trimmed);
+  }
+  return { keys, companies: matched };
+}
+
+function generalizeEmployerNamedPrompt(
+  prompt: string,
+  leakedCompanies: readonly string[],
+  replacement: string,
+): string {
+  let result = prompt;
+  for (const company of leakedCompanies) {
+    const trimmed = company.trim();
+    if (!trimmed) continue;
+    const rawExact = escapeRegExp(trimmed);
+    const strict = promptEmployerKey(trimmed);
+    const strictPattern = strict
+      ? strict
+          .split(" ")
+          .filter(Boolean)
+          .map(escapeRegExp)
+          .join("[\\s.,&/-]+")
+      : null;
+    const candidates = [
+      rawExact,
+      ...(strictPattern && strictPattern !== rawExact ? [strictPattern] : []),
+    ];
+    for (const candidate of candidates) {
+      const pattern = new RegExp(
+        `(?<![\\p{L}\\p{N}])(?:${candidate})(?:'s|’s)?(?![\\p{L}\\p{N}])`,
+        "giu",
+      );
+      result = result.replace(pattern, (match) => {
+        const possessive = /(?:'s|’s)$/iu.test(match);
+        if (!possessive) return replacement;
+        return replacement === "these employers"
+          ? "these employers'"
+          : `${replacement}'s`;
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Ensures a prompt displayed for `targetCompanies` never leaks another
+ * employer's name from `linkedCompanies`. Prefers an employer-neutral field
+ * prompt when available, otherwise generalizes the leaked employer name.
+ */
+function sanitizePromptForCompanies(
+  prompt: string,
+  linkedCompanies: readonly string[],
+  targetCompanies: readonly string[],
+  fallbackPrompts: readonly (string | null | undefined)[] = [],
+): string {
+  if (!linkedCompanies.length) return prompt;
+  const targetKeys = new Set(
+    targetCompanies
+      .map((company) => promptEmployerKey(company))
+      .filter((key): key is string => Boolean(key)),
+  );
+  const leaked = linkedCompanies.filter((company) => {
+    if (!promptNamesEmployer(prompt, company)) return false;
+    const key = promptEmployerKey(company);
+    if (!key) return false;
+    return !(targetKeys.size === 1 && targetKeys.has(key));
+  });
+  if (leaked.length === 0) return prompt;
+  const allKnownCompanies = [...new Set([...linkedCompanies, ...targetCompanies])];
+  for (const candidate of fallbackPrompts) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    const candidateLeaks = allKnownCompanies.some((company) => {
+      if (!promptNamesEmployer(trimmed, company)) return false;
+      const key = promptEmployerKey(company);
+      return !(key && targetKeys.size === 1 && targetKeys.has(key));
+    });
+    if (!candidateLeaks) return trimmed;
+  }
+  return generalizeEmployerNamedPrompt(
+    prompt,
+    leaked,
+    targetKeys.size > 1 ? "these employers" : "this employer",
+  );
+}
+
+function taskLinkedCompanies(
+  store: Pick<JobStore, "sql">,
+  taskIds?: readonly number[],
+): Map<number, string[]> {
+  const rows = store
+    .sql(
+      `SELECT DISTINCT n.task_id, j.company
+       FROM application_needs_you n
+       JOIN applications a ON a.id = n.application_id
+       JOIN jobs j ON j.id = a.job_id
+       JOIN needs_you t ON t.id = n.task_id
+       WHERE t.resolved_at IS NULL
+         ${taskIds ? "AND n.task_id IN (SELECT value FROM json_each(?))" : ""}
+       ORDER BY n.task_id, a.id`,
+    )
+    .all(...(taskIds ? [JSON.stringify(taskIds)] : [])) as Array<{
+    task_id: number;
+    company: string;
+  }>;
+  const byTask = new Map<number, string[]>();
+  for (const row of rows) {
+    const company = row.company.trim();
+    if (!company) continue;
+    const list = byTask.get(row.task_id) ?? [];
+    if (!list.includes(company)) list.push(company);
+    byTask.set(row.task_id, list);
+  }
+  return byTask;
+}
+
 /**
  * The Workbench's answer cards over the open items. Reusable questions join
  * when the model linked them, or when they ask in the same words with the
  * same kind of control. Choice lists may differ: an answer resolves each
  * member whose own options include it, and a member whose options do not
  * stays open for its form's model. Every other item is a card of its own.
+ * Questions whose prompt explicitly names an employer stay isolated from
+ * unrelated employers.
  * `open` holds the reusable question ids; `cards` may include parked members.
  */
 function answerCards(
@@ -527,6 +708,7 @@ function answerCards(
   /** A non-empty draft answer: the person is editing this question. */
   hasDraft: (id: number) => boolean,
   deps: Pick<NeedsYouBulkDeps, "toTask" | "inputOf">,
+  companiesByTask: ReadonlyMap<number, readonly string[]>,
 ) {
   const parent = new Map<number, number>();
   const find = (id: number): number => {
@@ -556,25 +738,54 @@ function answerCards(
     else union(first, id);
   };
   const countryById = new Map<number, string>();
+  const employerScopeById = new Map<number, string>();
+  const soleEmployerById = new Map<number, string | null>();
   for (const task of reusable) {
     countryById.set(task.id, effectiveCountryScope(task, deps.toTask(task)));
+    const linked = companiesByTask.get(task.id) ?? [];
+    const strictKeys = new Set(
+      linked
+        .map((company) => promptEmployerKey(company))
+        .filter((key): key is string => Boolean(key)),
+    );
+    soleEmployerById.set(
+      task.id,
+      strictKeys.size === 1 ? ([...strictKeys][0] ?? null) : null,
+    );
+    const named = namedEmployersInPrompt(task.prompt, linked);
+    employerScopeById.set(
+      task.id,
+      named.keys.size > 0 ? `|emp:${[...named.keys].sort().join(",")}` : "",
+    );
   }
+  const employerScopeCompatible = (leftId: number, rightId: number): boolean => {
+    const leftScope = employerScopeById.get(leftId) ?? "";
+    const rightScope = employerScopeById.get(rightId) ?? "";
+    if (!leftScope && !rightScope) return true;
+    if (leftScope === rightScope) return true;
+    const leftSole = soleEmployerById.get(leftId);
+    const rightSole = soleEmployerById.get(rightId);
+    return Boolean(leftSole && rightSole && leftSole === rightSole);
+  };
   for (const task of reusable) {
     find(task.id);
     const country = countryById.get(task.id)!;
-    if (task.fact_key) join(`fact|${country}|${task.fact_key}`, task.id);
+    const empScope = employerScopeById.get(task.id) ?? "";
+    if (task.fact_key)
+      join(`fact|${country}${empScope}|${task.fact_key}`, task.id);
     if (task.profile_target)
-      join(`profile|${country}|${task.profile_target}`, task.id);
+      join(`profile|${country}${empScope}|${task.profile_target}`, task.id);
     if (task.same_as_task_id) {
       if (
         open.has(task.same_as_task_id) &&
-        countryById.get(task.same_as_task_id) === country
+        countryById.get(task.same_as_task_id) === country &&
+        employerScopeCompatible(task.id, task.same_as_task_id)
       )
         union(task.id, task.same_as_task_id);
-      join(`sameAs|${country}|${task.same_as_task_id}`, task.id);
+      join(`sameAs|${country}${empScope}|${task.same_as_task_id}`, task.id);
     }
     join(
-      `prompt|${country}|${deps.inputOf(task)}|${normalizeFormQuestionPrompt(task.prompt)}`,
+      `prompt|${country}${empScope}|${deps.inputOf(task)}|${normalizeFormQuestionPrompt(task.prompt)}`,
       task.id,
     );
   }
@@ -623,10 +834,12 @@ export function readNeedsYouWorkload(store: JobStore): {
       .filter((row) => row.answer.trim())
       .map((row) => Number(row.task_id)),
   );
+  const companiesByTask = taskLinkedCompanies(store);
   const { open, cards: groups } = answerCards(
     tasks,
     (id) => drafted.has(id),
     { toTask, inputOf },
+    companiesByTask,
   );
   let cards = 0;
   let questionCards = 0;
@@ -750,11 +963,17 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       tasks.set(row.id, row);
     }
     if (!tasks.size) return [];
+    const companiesByTask = taskLinkedCompanies(store, [...tasks.keys()]);
     const rows: WaitingQuestion[] = [];
     for (const link of openLinks([...tasks.keys()], true)) {
       if (!isLive(link)) continue;
       const source = tasks.get(link.task_id)!;
-      const prompt = link.field_prompt ?? source.prompt;
+      const rawPrompt = link.field_prompt ?? source.prompt;
+      const prompt = sanitizePromptForCompanies(
+        rawPrompt,
+        companiesByTask.get(source.id) ?? [],
+        [link.company],
+      );
       const last = rows.at(-1);
       if (
         last?.taskId === source.id &&
@@ -936,6 +1155,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         .map((row) => [Number(row.task_id), readNeedsYouDraft(row)] as const),
     );
     const links = openLinks(undefined, true);
+    const companiesByTask = taskLinkedCompanies(store);
     // Forms that will read the person's facts again before asking them.
     const due = applicationsDueForRecheck(store);
     const linksByTask = new Map<number, Link[]>();
@@ -987,7 +1207,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       }>();
       for (const field of fields) {
         const task = taskById.get(field.task_id)!;
-        const prompt = field.field_prompt ?? task.prompt;
+        const prompt = sanitizePromptForCompanies(
+          field.field_prompt ?? task.prompt,
+          companiesByTask.get(task.id) ?? [],
+          [field.company],
+        );
         const choices = field.field_options ?? task.options_json;
         if (fields.length === 1 && prompt === lead.prompt && choices === lead.options_json) return {};
         const key = JSON.stringify([prompt, choices]);
@@ -1007,18 +1231,32 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       };
     };
     /** What else each waiting application still needs once `ids` are answered. */
+    const companyByApplication = new Map(
+      links.map((link) => [link.application_id, link.company] as const),
+    );
     const alsoWaitingOn = (
       waiting: Iterable<number>,
       ids: ReadonlySet<number>,
     ): NeedsYouAlsoWaiting[] =>
       [...new Set(waiting)].flatMap((applicationId) => {
+        const appCompany = companyByApplication.get(applicationId);
         const items = [...(openByApplication.get(applicationId) ?? [])]
           .filter((id) => !ids.has(id))
           .sort((a, b) => a - b)
           .flatMap((id) => {
             const other = taskById.get(id);
             return other
-              ? [{ id, kind: other.kind, prompt: other.prompt }]
+              ? [
+                  {
+                    id,
+                    kind: other.kind,
+                    prompt: sanitizePromptForCompanies(
+                      other.prompt,
+                      companiesByTask.get(other.id) ?? [],
+                      appCompany ? [appCompany] : [],
+                    ),
+                  },
+                ]
               : [];
           });
         return items.length ? [{ applicationId, items }] : [];
@@ -1070,9 +1308,20 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         task.input !== "file" &&
         waitingIds.size > 0 &&
         [...waitingIds].every((id) => due.has(id));
+      const liveCompanies = rankCompanies(live.length ? live : all);
+      const displayPrompt = sanitizePromptForCompanies(
+        task.prompt,
+        companiesByTask.get(task.id) ?? [],
+        liveCompanies,
+        live.map((link) => link.field_prompt),
+      );
+      const displayTask =
+        displayPrompt === task.prompt
+          ? task
+          : { ...task, prompt: displayPrompt };
       return {
-        task: withEligibilityChoice(deps.toTask(task), choices),
-        ...questionVersions(task, live),
+        task: withEligibilityChoice(deps.toTask(displayTask), choices),
+        ...questionVersions(displayTask, live),
         ...priorFor([task.id]),
         ...(drafts.has(task.id) ? { draft: drafts.get(task.id) } : {}),
         ...(accessCheck ? { accessCheck } : {}),
@@ -1080,7 +1329,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         ...(failedChecks.length ? { failedChecks } : {}),
         bucket,
         waiting: waitingIds.size,
-        companies: rankCompanies(live.length ? live : all),
+        companies: liveCompanies,
         applications: waitingApplications(live),
         ...(alsoWaiting.length ? { alsoWaiting } : {}),
         closed: closedItem([task.id]),
@@ -1092,6 +1341,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       tasks,
       (id) => !!drafts.get(id)?.answer.trim(),
       deps,
+      companiesByTask,
     );
 
     const parked: NeedsYouTriageItem[] = [];
@@ -1146,25 +1396,50 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       // Only the asking model says a fact is the person's everywhere (its
       // scope, canonical fact or Profile field). Wording, choices or how many
       // companies ask never do: an unlabeled answer starts on its employer.
+      // An employer-named prompt waiting on that employer also defaults to
+      // employer scope so employer-specific framing does not leak globally.
+      const cardCompanies = rankCompanies(live);
+      const allCardLinkedCompanies = [
+        ...new Set(
+          active.flatMap((m) => companiesByTask.get(m.id) ?? []),
+        ),
+      ];
+      const headDisplayPrompt = sanitizePromptForCompanies(
+        head.prompt,
+        allCardLinkedCompanies,
+        cardCompanies,
+        [
+          ...live.map((link) => link.field_prompt),
+          ...active.slice(1).map((m) => m.prompt),
+        ],
+      );
+      const displayHead =
+        headDisplayPrompt === head.prompt
+          ? head
+          : { ...head, prompt: headDisplayPrompt };
+      const headNamesSingleEmployer =
+        namedEmployersInPrompt(headDisplayPrompt, allCardLinkedCompanies).keys
+          .size > 0;
       const declared = active.find((m) => m.answer_scope)?.answer_scope as
         | NeedsYouAnswerScope
         | undefined;
-      const suggestedScope: NeedsYouAnswerScope =
-        declared ??
-        (profileTarget || active.some((m) => m.fact_key)
-          ? "global"
-          : "employer");
+      const suggestedScope: NeedsYouAnswerScope = headNamesSingleEmployer
+        ? "employer"
+        : (declared ??
+          (profileTarget || active.some((m) => m.fact_key)
+            ? "global"
+            : "employer"));
       const askedBy = liveLinks([head.id])[0]?.company;
       answerOnce.push({
         key: `group:${head.id}`,
         taskIds: active.map((m) => m.id),
-        lead: deps.toTask(head),
-        ...questionVersions(head, live),
+        lead: deps.toTask(displayHead),
+        ...questionVersions(displayHead, live),
         ...priorFor(active.map((m) => m.id)),
         ...(drafts.has(head.id) ? { draft: drafts.get(head.id) } : {}),
         unlocks,
         waiting: waiting.size,
-        companies: rankCompanies(live),
+        companies: cardCompanies,
         applications: waitingApplications(live),
         ...(alsoWaiting.length ? { alsoWaiting } : {}),
         suggestedScope,
@@ -1315,7 +1590,14 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       "scope = 'profile' AND owner = '1' AND field = ?",
       [STANDING_FACTS],
     );
-    const baseQuestion = cleanFormQuestionPrompt(lead.prompt) || lead.prompt;
+    const linkedCompanies = taskLinkedCompanies(store, [lead.id]).get(lead.id) ?? [];
+    const safeLeadPrompt = sanitizePromptForCompanies(
+      lead.prompt,
+      linkedCompanies,
+      [],
+    );
+    const baseQuestion =
+      cleanFormQuestionPrompt(safeLeadPrompt) || safeLeadPrompt;
     const country =
       deps.toTask(lead).askReason?.eligibilityContext?.country || lead.country;
     const question =
@@ -1391,13 +1673,14 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
 
   /**
    * Open questions the model linked to the same fact as any of `ids`, for
-   * the same country: a work permit for one country never answers another's.
+   * the same country: a work permit for one country never answers another's,
+   * and an employer-named prompt never cross-links onto an unrelated employer.
    */
   function linkedQuestions(
     ids: readonly number[],
     purpose: "answer" | "recheck",
   ): Task[] {
-    return sql(`WITH RECURSIVE
+    const candidates = sql(`WITH RECURSIVE
       open AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
         WHERE t.kind = 'question' AND t.input <> 'file'
           ${purpose === "answer" ? `AND ${SHARED_ANSWER_TARGET}` : ""}
@@ -1422,6 +1705,54 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       WHERE o.id IN (SELECT id FROM reached)
         AND o.id NOT IN (SELECT id FROM seed)
       ORDER BY o.id`).all(JSON.stringify(ids)) as Task[];
+    if (!candidates.length) return [];
+    const allIds = [...new Set([...ids, ...candidates.map((t) => t.id)])];
+    const companiesByTask = taskLinkedCompanies(store, allIds);
+    const seedTasks = ids
+      .map((id) => deps.get(id))
+      .filter((task): task is Task => Boolean(task));
+    const seedEmployerKeys = new Set(
+      ids.flatMap((id) =>
+        (companiesByTask.get(id) ?? [])
+          .map((company) => promptEmployerKey(company))
+          .filter((key): key is string => Boolean(key)),
+      ),
+    );
+    const seedNamedKeys = new Set(
+      seedTasks.flatMap((task) => [
+        ...namedEmployersInPrompt(task.prompt, companiesByTask.get(task.id) ?? [])
+          .keys,
+      ]),
+    );
+    return candidates.filter((candidate) => {
+      const candidateCompanies = companiesByTask.get(candidate.id) ?? [];
+      const candidateEmployerKeys = new Set(
+        candidateCompanies
+          .map((company) => promptEmployerKey(company))
+          .filter((key): key is string => Boolean(key)),
+      );
+      const candidateNamed = namedEmployersInPrompt(
+        candidate.prompt,
+        candidateCompanies,
+      );
+      if (seedNamedKeys.size > 0) {
+        if (
+          candidateEmployerKeys.size === 0 ||
+          [...candidateEmployerKeys].some((key) => !seedNamedKeys.has(key))
+        ) {
+          return false;
+        }
+      }
+      if (candidateNamed.keys.size > 0) {
+        if (
+          seedEmployerKeys.size === 0 ||
+          [...seedEmployerKeys].some((key) => !candidateNamed.keys.has(key))
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
   }
 
   // A shared task stays open with its original ID and draft. Only the
@@ -2116,14 +2447,27 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             country,
           });
         }
-      for (const task of keys.values())
+      const reusableCompanies = taskLinkedCompanies(
+        store,
+        [...keys.values()].map((task) => task.id),
+      );
+      for (const task of keys.values()) {
+        const parsed = deps.toTask(task);
+        const safePrompt = sanitizePromptForCompanies(
+          parsed.prompt,
+          reusableCompanies.get(task.id) ?? [],
+          [],
+        );
         writeReusableAnswer(
           entry,
           task.answer_key,
           task.country,
-          deps.toTask(task),
+          safePrompt === parsed.prompt
+            ? parsed
+            : { ...parsed, prompt: safePrompt },
           fitted.get(task.id)!,
         );
+      }
       // The person's answer is a new fact for every waiting form, including
       // ones that ask it in other words or with other choices. Each form's
       // model reads it again and decides; Undo withdraws it the same way.
@@ -2317,8 +2661,17 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       [STANDING_FACTS],
     );
     const lines = new Map<string, string>();
+    const companiesByTask = taskLinkedCompanies(
+      store,
+      tasks.map((task) => task.id),
+    );
     for (const task of tasks) {
-      const question = cleanFormQuestionPrompt(task.prompt) || task.prompt;
+      const safePrompt = sanitizePromptForCompanies(
+        task.prompt,
+        companiesByTask.get(task.id) ?? [],
+        [],
+      );
+      const question = cleanFormQuestionPrompt(safePrompt) || safePrompt;
       const head = `${DECLINED_FACT_PREFIX} "${question}"`;
       lines.set(head, `${head}. ${DECLINED_FACT_RULE}`);
     }

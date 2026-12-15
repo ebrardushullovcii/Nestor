@@ -2310,4 +2310,20 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
     });
     expect(data.boards[1]?.activeFeedVerified).toBeUndefined();
   });
+
+  it("instructs translating probe camelCase keys into plain human language in prompt and tool descriptions", async () => {
+    const { ASSISTANT_SYSTEM_PROMPT } = await import("../prompt");
+    const { recommendJobSourcesTool } = await import("./recommend-job-sources");
+
+    for (const text of [
+      ASSISTANT_SYSTEM_PROMPT,
+      probeJobSourcesTool.description,
+      recommendJobSourcesTool.description,
+    ]) {
+      expect(text).toContain("active direct ATS feed");
+      expect(text).toContain("posted in the last 30 days");
+      expect(text).toContain("older than 30 days");
+      expect(text).toMatch(/never.*camelCase|never.*JSON property names/iu);
+    }
+  });
 });

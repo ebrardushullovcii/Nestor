@@ -896,50 +896,50 @@ export function ResumeDiffPanel(props: {
                             hasDiffSection &&
                             editorKeyForProposal(item) !== null;
                           return (
-                            <span
-                              key={item.fieldId}
-                              className="inline-flex items-center gap-1"
-                            >
-                              {idx > 0 ? (
-                                <span
-                                  aria-hidden
-                                  className="text-foreground-muted"
-                                >
-                                  ·
-                                </span>
-                              ) : null}
-                              {hasDiffSection ? (
-                                <button
-                                  className="rounded px-1 py-0.5 text-left font-medium text-foreground-soft underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
-                                  data-jump-to-field={item.fieldId}
-                                  onClick={() => jumpToProposal(item, false)}
-                                  title="Jump to this item below"
-                                  type="button"
-                                >
-                                  {item.label}
-                                </button>
-                              ) : (
-                                <span className="font-medium">{item.label}</span>
-                              )}
-                              {canInlineEdit && !disabled ? (
-                                <button
-                                  aria-label={`Edit ${item.label}`}
-                                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs text-foreground-muted hover:bg-muted hover:text-foreground"
-                                  data-edit-proposal={item.fieldId}
-                                  onClick={() => jumpToProposal(item, true)}
-                                  title="Jump to and edit this item"
-                                  type="button"
-                                >
-                                  <Pencil className="size-2.5" aria-hidden />
-                                  Edit
-                                </button>
-                              ) : null}
-                              {item.edited ? (
-                                <span className="font-normal text-foreground-muted">
-                                  (edited)
-                                </span>
-                              ) : null}
-                            </span>
+                              <span
+                                key={item.fieldId}
+                                className="inline-flex max-w-full items-center gap-1"
+                              >
+                                {idx > 0 ? (
+                                  <span
+                                    aria-hidden
+                                    className="shrink-0 text-foreground-muted"
+                                  >
+                                    ·
+                                  </span>
+                                ) : null}
+                                {hasDiffSection ? (
+                                  <button
+                                    className="min-w-0 rounded px-1 py-0.5 text-left font-medium text-foreground-soft underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
+                                    data-jump-to-field={item.fieldId}
+                                    onClick={() => jumpToProposal(item, false)}
+                                    title="Jump to this item below"
+                                    type="button"
+                                  >
+                                    {item.label}
+                                  </button>
+                                ) : (
+                                  <span className="min-w-0 font-medium">{item.label}</span>
+                                )}
+                                {canInlineEdit && !disabled ? (
+                                  <button
+                                    aria-label={`Edit ${item.label}`}
+                                    className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap [overflow-wrap:normal] rounded px-1 py-0.5 text-xs text-foreground-muted hover:bg-muted hover:text-foreground"
+                                    data-edit-proposal={item.fieldId}
+                                    onClick={() => jumpToProposal(item, true)}
+                                    title="Jump to and edit this item"
+                                    type="button"
+                                  >
+                                    <Pencil className="size-2.5 shrink-0" aria-hidden />
+                                    Edit
+                                  </button>
+                                ) : null}
+                                {item.edited ? (
+                                  <span className="shrink-0 whitespace-nowrap font-normal text-foreground-muted">
+                                    (edited)
+                                  </span>
+                                ) : null}
+                              </span>
                           );
                         })}
                       </div>
@@ -1041,7 +1041,7 @@ export function ResumeDiffPanel(props: {
               <div className="flex items-center gap-1">
                 <button
                   aria-label="Edit headline"
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
                   disabled={disabled}
                   onClick={() =>
                     setEditingKey((current) =>
@@ -1111,7 +1111,7 @@ export function ResumeDiffPanel(props: {
               <div className="flex items-center gap-1">
                 <button
                   aria-label="Edit summary"
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
                   disabled={disabled}
                   onClick={() =>
                     setEditingKey((current) =>
@@ -1245,7 +1245,7 @@ export function ResumeDiffPanel(props: {
                       <div className="flex items-center gap-1">
                         <button
                           aria-label={`Edit role summary for ${group.title}`}
-                          className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] rounded px-1 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
                           disabled={disabled}
                           onClick={() => {
                             const key = `entry-summary:${group.entryId}`;
@@ -1364,7 +1364,7 @@ export function ResumeDiffPanel(props: {
                             <>
                               <button
                                 aria-label="Edit bullet"
-                                className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] rounded px-1 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
                                 disabled={disabled}
                                 onClick={() =>
                                   setEditingKey((current) =>

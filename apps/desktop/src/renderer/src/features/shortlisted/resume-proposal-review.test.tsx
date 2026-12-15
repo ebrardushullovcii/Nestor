@@ -678,6 +678,8 @@ describe("Aggressive proposal review presentation, skill notes, and untracked dr
       '[data-edit-proposal="summary:text"]',
     );
     expect(editSummaryFromIndex).toBeTruthy();
+    expect(editSummaryFromIndex?.className).toContain("whitespace-nowrap");
+    expect(editSummaryFromIndex?.className).toContain("shrink-0");
     fireEvent.click(editSummaryFromIndex!);
 
     const inlineEditor = screen.getByRole<HTMLTextAreaElement>("textbox", {

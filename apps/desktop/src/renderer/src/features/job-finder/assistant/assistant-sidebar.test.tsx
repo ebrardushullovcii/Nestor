@@ -54,9 +54,11 @@ function fakeBridge(
         currentConversationId: conversations[0]?.id ?? null,
       }),
     ),
-    readConversation: vi.fn(() =>
+    readConversation: vi.fn((input?: { conversationId?: string }) =>
       Promise.resolve({
-        conversation,
+        conversation:
+          conversations.find((item) => item.id === input?.conversationId) ??
+          conversation,
         messages: [] as AssistantMessage[],
         hasOlderMessages: false,
         activeTurn: null,
@@ -761,5 +763,197 @@ describe("following the latest", () => {
       document.querySelector("[data-assistant-background-watch]"),
     ).not.toBeNull();
     expect(document.querySelector("[data-assistant-stop]")).toBeNull();
+  });
+
+  it("clears background watch spinner immediately on activity:null, deduplicates waiting cards, and renders separate inline controls per role", async () => {
+    let receive: ((event: unknown) => void) | null = null;
+    const bridge = fakeBridge(() => Promise.reject(new Error("unused")));
+    bridge.onEvent = vi.fn((listener: (event: unknown) => void) => {
+      receive = listener;
+      return () => undefined;
+    });
+    bridge.readConversation = vi.fn().mockResolvedValue({
+      conversation,
+      messages: [
+        AssistantMessageSchema.parse({
+          id: "m_batch",
+          conversationId: "conv_1",
+          role: "assistant",
+          origin: "host",
+          createdAt: "2026-12-15T16:38:00.000Z",
+          parts: [
+            {
+              type: "question",
+              questionId: "q_parloa_1",
+              prompt: "Parloa Staff Product Engineer: Apply anyway?",
+              options: [
+                "Apply anyway (this job)",
+                "Always apply to jobs I pick",
+                "Skip this job",
+              ],
+              status: "open",
+              answer: null,
+              needsYouRequestId: "360",
+            },
+            {
+              type: "question",
+              questionId: "q_parloa_dup",
+              prompt: "Parloa Staff Product Engineer: Apply anyway?",
+              options: [
+                "Apply anyway (this job)",
+                "Always apply to jobs I pick",
+                "Skip this job",
+              ],
+              status: "open",
+              answer: null,
+              needsYouRequestId: "360",
+            },
+            {
+              type: "question",
+              questionId: "q_aras",
+              prompt: "Aras Corporation Senior Software Engineer: Apply anyway?",
+              options: [
+                "Apply anyway (this job)",
+                "Always apply to jobs I pick",
+                "Skip this job",
+              ],
+              status: "open",
+              answer: null,
+              needsYouRequestId: "361",
+            },
+          ],
+        }),
+      ],
+      hasOlderMessages: false,
+      activeTurn: null,
+      activity: {
+        label: "Staff Product Engineer at Parloa: running",
+        toolName: "watch_run",
+        startedAt: "2026-12-15T16:37:00.000Z",
+      },
+      draftText: null,
+      plans: [],
+      lastSequence: 5,
+      pendingMessageIds: [],
+    });
+
+    await renderSidebar(bridge);
+    await screen.findByText("Staff Product Engineer at Parloa: running");
+    expect(
+      document.querySelector("[data-assistant-background-watch]"),
+    ).not.toBeNull();
+
+    // Parloa duplicate collapsed; both Parloa and Aras render with their own action controls.
+    const cards = document.querySelectorAll("[data-assistant-question]");
+    expect(cards).toHaveLength(2);
+    expect(
+      within(cards[0] as HTMLElement).getByRole("button", {
+        name: "Apply anyway (this job)",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(cards[1] as HTMLElement).getByRole("button", {
+        name: "Apply anyway (this job)",
+      }),
+    ).toBeTruthy();
+    expect(cards[1]?.textContent).toContain("Aras Corporation");
+
+    // Watch settles -> activity clears immediately with zero stuck spinner.
+    act(() => {
+      receive?.({
+        conversationId: "conv_1",
+        sequence: 6,
+        turnId: null,
+        at: "2026-12-15T16:39:00.000Z",
+        payload: { type: "activity", activity: null },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-assistant-background-watch]"),
+      ).toBeNull();
+      expect(document.querySelector("[data-assistant-activity]")).toBeNull();
+    });
+  });
+
+  it("immediately reloads and updates header when selectConversation switches threads externally via IPC", async () => {
+    const convA = AssistantConversationSchema.parse({
+      id: "conv_a",
+      title: "Hide job #1523 (Payhawk) from my jobs...",
+      status: "active",
+      source: "assistant",
+      createdAt: "2026-12-15T16:20:00.000Z",
+      updatedAt: "2026-12-15T16:20:00.000Z",
+    });
+    const convB = AssistantConversationSchema.parse({
+      id: "conv_b",
+      title: "Research fresh remote job sites",
+      status: "active",
+      source: "assistant",
+      createdAt: "2026-12-15T16:25:00.000Z",
+      updatedAt: "2026-12-15T16:25:00.000Z",
+    });
+    let receive: ((event: unknown) => void) | null = null;
+    const bridge = fakeBridge(
+      () => Promise.reject(new Error("unused")),
+      null,
+      [convA],
+    );
+    bridge.onEvent = vi.fn((listener: (event: unknown) => void) => {
+      receive = listener;
+      return () => undefined;
+    });
+    bridge.readConversation = vi.fn((input?: { conversationId?: string }) => {
+      const conversationId = input?.conversationId ?? "conv_a";
+      return Promise.resolve({
+        conversation: conversationId === "conv_b" ? convB : convA,
+        messages: [
+          AssistantMessageSchema.parse({
+            id: `msg_${conversationId}`,
+            conversationId,
+            role: "assistant",
+            origin: "host",
+            createdAt: "2026-12-15T16:25:01.000Z",
+            parts: [
+              {
+                type: "text",
+                text:
+                  conversationId === "conv_b"
+                    ? "Recommended 2 active direct ATS feeds."
+                    : "Undid hiding Payhawk.",
+              },
+            ],
+          }),
+        ],
+        hasOlderMessages: false,
+        activeTurn: null,
+        activity: null,
+        draftText: null,
+        plans: [],
+        lastSequence: 1,
+        pendingMessageIds: [],
+      });
+    });
+
+    await renderSidebar(bridge);
+    await screen.findByText("Hide job #1523 (Payhawk) from my jobs...");
+    await screen.findByText("Undid hiding Payhawk.");
+
+    // Programmatic selectConversation("conv_b") emits sequence:0 conversation_updated.
+    act(() => {
+      receive?.({
+        conversationId: "conv_b",
+        sequence: 0,
+        turnId: null,
+        at: "2026-12-15T16:25:02.000Z",
+        payload: { type: "conversation_updated", conversation: convB },
+      });
+    });
+
+    await screen.findByText("Research fresh remote job sites");
+    await screen.findByText("Recommended 2 active direct ATS feeds.");
+    expect(
+      screen.queryByText("Hide job #1523 (Payhawk) from my jobs..."),
+    ).toBeNull();
   });
 });

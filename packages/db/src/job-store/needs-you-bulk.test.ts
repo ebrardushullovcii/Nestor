@@ -2546,3 +2546,134 @@ it("preserves the full question history when six employers share one fact", () =
   });
   expect(readSavedApplicationAnswers(store.jobs)[0]?.context?.askedBy).toHaveLength(6);
 });
+
+it("keeps employer-named open questions isolated from unrelated employers and generalizes shared cards without employer-name bleed", () => {
+  const store = open();
+  const { applications, jobs } = store;
+  const [beApp1, beApp2, intuitionApp] = running(store, [
+    "BE Associates",
+    "BE Associates",
+    "Intuition Machines",
+  ]);
+
+  // 1. Separate tasks sharing factKey / sameAsTaskId where one prompt explicitly
+  // names "BE Associates" must NOT merge onto unrelated "Intuition Machines",
+  // while two roles at "BE Associates" still group cleanly together.
+  const beTask1 = ask(applications, beApp1!, {
+    key: "python_years_be_1",
+    prompt:
+      "How many years of Python experience should BE Associates see? Your record lists Python only as a skill, with no role or project giving dates.",
+    factKey: "python_years",
+  });
+  const beTask2 = ask(applications, beApp2!, {
+    key: "python_years_be_2",
+    prompt: "How many years of Python experience should BE Associates see?",
+    factKey: "python_years",
+  });
+  const intuitionTask = ask(applications, intuitionApp!, {
+    key: "python_years_im",
+    prompt: "How many years of Python experience do you have?",
+    factKey: "python_years",
+    sameAsTaskId: beTask1.id,
+  });
+
+  const triagedSeparate = applications.needsYou.triage();
+  const allSeparatePrompts = [
+    ...triagedSeparate.answerOnce.map((g) => ({
+      taskIds: g.taskIds,
+      companies: g.companies,
+      prompt: g.lead.prompt,
+      suggestedScope: g.suggestedScope,
+    })),
+    ...triagedSeparate.writeUpload.map((item) => ({
+      taskIds: [item.task.id],
+      companies: item.companies,
+      prompt: item.task.prompt,
+      suggestedScope: "employer" as const,
+    })),
+  ];
+  const beCard = allSeparatePrompts.find((c) => c.taskIds.includes(beTask1.id));
+  const imCard = allSeparatePrompts.find((c) =>
+    c.taskIds.includes(intuitionTask.id),
+  );
+  expect(beCard).toBeDefined();
+  expect(imCard).toBeDefined();
+  expect(beCard?.taskIds).toEqual([beTask1.id, beTask2.id]);
+  expect(beCard?.companies).toEqual(["BE Associates"]);
+  expect(beCard?.suggestedScope).toBe("employer");
+  expect(imCard?.taskIds).toEqual([intuitionTask.id]);
+  expect(imCard?.companies).toEqual(["Intuition Machines"]);
+  expect(imCard?.prompt).not.toContain("BE Associates");
+  expect(applications.needsYou.counts()).toMatchObject({ cards: 2 });
+
+  // Globally answering Intuition Machines' Python card must NOT resolve BE Associates' employer-named card.
+  applications.needsYou.answerGroup({
+    taskIds: [intuitionTask.id],
+    answer: "4",
+    answerScope: "global",
+  });
+  const afterImAnswer = applications.needsYou.triage();
+  expect(
+    afterImAnswer.answerOnce.some((g) => g.taskIds.includes(beTask1.id)),
+  ).toBe(true);
+
+  // 2. If an unrelated employer IS directly linked to an existing employer-named
+  // task (e.g. via existingQuestionId), triage/waitingQuestions/Profile facts
+  // must NEVER leak "BE Associates" onto "Intuition Machines".
+  const [imSharedApp, imNoFallbackApp] = running(store, [
+    "Intuition Machines",
+    "Intuition Machines",
+  ]);
+  ask(applications, imSharedApp!, {
+    key: "python_years_im_shared",
+    prompt: "How many years of solid Python experience do you have?",
+    existingQuestionId: beTask1.id,
+  });
+  const triagedShared = applications.needsYou.triage();
+  const sharedCard = triagedShared.answerOnce.find((g) =>
+    g.taskIds.includes(beTask1.id),
+  );
+  expect(sharedCard).toBeDefined();
+  expect(sharedCard?.companies).toEqual(["BE Associates", "Intuition Machines"]);
+  expect(sharedCard?.lead.prompt).not.toContain("BE Associates");
+  expect(sharedCard?.lead.prompt).toBe(
+    "How many years of solid Python experience do you have?",
+  );
+
+  // Even without a clean field_prompt fallback (when another company was linked
+  // directly onto a task whose prompt names "BE Associates"), waitingQuestions
+  // and global Profile saving generalize "BE Associates" cleanly.
+  jobs
+    .sql(
+      `INSERT INTO application_needs_you (application_id, attempt, field_key, task_id, question_context_json)
+       VALUES (?, ?, 'python_direct', ?, NULL)`,
+    )
+    .run(imNoFallbackApp!.id, imNoFallbackApp!.attempt, beTask2.id);
+  jobs
+    .sql("UPDATE applications SET state = 'needs_you' WHERE id = ?")
+    .run(imNoFallbackApp!.id);
+  const waitingForIm = applications.needsYou
+    .waitingQuestions([beTask2.id])
+    .filter((q) => q.company === "Intuition Machines");
+  expect(waitingForIm).toHaveLength(1);
+  expect(waitingForIm[0]!.prompt).not.toContain("BE Associates");
+  expect(waitingForIm[0]!.prompt).toContain("this employer");
+
+  applications.needsYou.answerGroup({
+    taskIds: [beTask2.id],
+    answer: "4",
+    answerScope: "global",
+  });
+  const standingFacts =
+    createProfileStore(jobs).read().applicationFacts?.standingFacts ?? [];
+  expect(standingFacts.some((line) => line.includes("BE Associates"))).toBe(
+    false,
+  );
+  const savedAnswers = applications.needsYou.listAnswers().rows;
+  expect(
+    savedAnswers.some(
+      (a) =>
+        a.prompt.includes("BE Associates") || a.label.includes("BE Associates"),
+    ),
+  ).toBe(false);
+});

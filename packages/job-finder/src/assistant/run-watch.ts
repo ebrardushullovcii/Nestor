@@ -169,21 +169,51 @@ export async function readRunStatus(
       skipped,
       uncertain,
     };
-    const attention = rows
+    const attentionRows = rows
       .filter(
         (row) =>
           ["needs_you", "failed", "ready"].includes(row.state) ||
           (row.state === "uncertain" && !awaitingReceipt(row)),
       )
-      .slice(0, 25)
-      .map((row) => ({
+      .slice(0, 25);
+    const attentionNeeds =
+      active === 0
+        ? new Map(
+            await Promise.all(
+              attentionRows
+                .filter((row) => row.state === "needs_you")
+                .slice(0, 12)
+                .map(async (row) => {
+                  const needs = await Promise.resolve()
+                    .then(() =>
+                      ports.readCommand("application_needs", { id: row.id }),
+                    )
+                    .catch(() => []);
+                  return [
+                    row.id,
+                    needs.map((need) => ({
+                      id: need.id,
+                      kind: need.kind,
+                      prompt: need.prompt,
+                      options: need.options,
+                    })),
+                  ] as const;
+                }),
+            ),
+          )
+        : null;
+    const attention = attentionRows.map((row) => {
+      const needs = attentionNeeds?.get(row.id);
+      return {
         applicationId: row.id,
         jobId: row.jobId,
         title: row.title,
         company: row.company,
         state: row.state,
         ...(row.error ? { error: row.error } : {}),
-      }));
+        ...(needs && needs.length > 0 ? { needs } : {}),
+      };
+    });
     if (active > 0) {
       const liveActivity = `Applying (${settled}/${total} settled${breakdown ? `: ${breakdown}` : ""}; ${active} running)`;
       let milestone: RunStatus["milestone"];

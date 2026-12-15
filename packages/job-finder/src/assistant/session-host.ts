@@ -331,6 +331,17 @@ export class AssistantSessionHost {
     const conversation = await this.repository.getConversation(conversationId);
     if (!conversation) throw new Error("That conversation no longer exists.");
     await this.repository.setCurrentConversationId(conversationId);
+    // Live-only selection notice (sequence: 0): notifies mounted sidebars to
+    // reload and paint the selected conversation without polluting event replay.
+    await this.emit(
+      conversationId,
+      null,
+      {
+        type: "conversation_updated",
+        conversation,
+      },
+      false,
+    );
   }
 
   saveCardReview(input: AssistantCardReview): Promise<void> {
@@ -1673,25 +1684,59 @@ export class AssistantSessionHost {
           follow,
         });
       },
-      askQuestion: (prompt, options, needsYouRequestId) => {
+      askQuestion: async (prompt, options, needsYouRequestId) => {
+        const cleanOptions = options.slice(0, 8);
+        const normalizedRequestId = needsYouRequestId?.trim() || null;
+        const normalizedPrompt = prompt
+          .replace(/\s+/gu, " ")
+          .trim()
+          .toLowerCase();
+        const optionsSignature = JSON.stringify(cleanOptions);
+        const matchesQuestion = (
+          part: AssistantMessagePart,
+        ): part is Extract<AssistantMessagePart, { type: "question" }> => {
+          if (part.type !== "question" || part.status !== "open") return false;
+          if (
+            normalizedRequestId &&
+            part.needsYouRequestId?.trim() === normalizedRequestId
+          ) {
+            return true;
+          }
+          return (
+            part.prompt.replace(/\s+/gu, " ").trim().toLowerCase() ===
+              normalizedPrompt &&
+            JSON.stringify(part.options) === optionsSignature
+          );
+        };
+        const existingInTurn = live.outputs.parts.find(matchesQuestion);
+        if (existingInTurn) return existingInTurn.questionId;
+        const recent = await this.repository.listMessages(conversationId, {
+          limit: 40,
+        });
+        for (let i = recent.messages.length - 1; i >= 0; i -= 1) {
+          const message = recent.messages[i]!;
+          if (message.role !== "assistant") continue;
+          const existing = message.parts.find(matchesQuestion);
+          if (existing) return existing.questionId;
+        }
         const questionId = this.createId("assistant_question");
         live.outputs.parts.push({
           type: "question",
           questionId,
           prompt,
-          options: options.slice(0, 8),
+          options: cleanOptions,
           status: "open",
           answer: null,
-          needsYouRequestId: needsYouRequestId ?? null,
+          needsYouRequestId: normalizedRequestId,
         });
-        if (needsYouRequestId) {
+        if (normalizedRequestId) {
           this.linkedQuestions.set(`${conversationId}:${questionId}`, {
             conversationId,
             questionId,
-            requestId: needsYouRequestId,
+            requestId: normalizedRequestId,
           });
         }
-        return Promise.resolve(questionId);
+        return questionId;
       },
       reportProgress: async (text) => {
         await this.emit(conversationId, live.turn.id, {
@@ -2060,6 +2105,7 @@ export class AssistantSessionHost {
   private activeWatchActivity(conversationId: string): AssistantActivity | null {
     for (const watch of this.watches.values()) {
       if (watch.conversationId !== conversationId) continue;
+      if (watch.reportedHandoff && !watch.seenWorking) continue;
       if (watch.lastActivityLabel) {
         return {
           label: watch.lastActivityLabel,
@@ -2202,6 +2248,9 @@ export class AssistantSessionHost {
               );
             }
           }
+        } else if (watch.lastActivityLabel !== undefined) {
+          delete watch.lastActivityLabel;
+          await this.clearIdleActivity(watch.conversationId);
         }
         if (status.milestone) {
           watch.emittedMilestones ??= new Set();
@@ -2224,6 +2273,10 @@ export class AssistantSessionHost {
           (!status.pendingHandoffKey &&
             status.resultKey === watch.reportedHandoff.resultKey))
       ) {
+        if (watch.lastActivityLabel !== undefined) {
+          delete watch.lastActivityLabel;
+          await this.clearIdleActivity(watch.conversationId);
+        }
         continue;
       }
       if (
@@ -2243,9 +2296,13 @@ export class AssistantSessionHost {
         };
         watch.seenWorking = false;
         delete watch.resumedAt;
+        delete watch.lastActivityLabel;
         // Saved first, so a restart never reports this step a second time.
         await this.saveWatchRun(watch);
-        await this.continueAfterRun(watch, status.summary, status.details);
+        await this.clearIdleActivity(watch.conversationId);
+        await this.continueAfterRun(watch, status.summary, status.details, {
+          hasPendingHandoff: true,
+        });
         continue;
       }
       this.watches.delete(key);
@@ -2267,6 +2324,7 @@ export class AssistantSessionHost {
     watch: RunWatch,
     summary: string,
     details: unknown,
+    options?: { hasPendingHandoff?: boolean },
   ): Promise<void> {
     const conversation = await this.repository.getConversation(
       watch.conversationId,
@@ -2297,10 +2355,23 @@ export class AssistantSessionHost {
               "; ",
             )}. Carry on with what they ask for the jobs above (for example, send what is prepared and covered by a send instruction) until it is done or a step needs the person; don't ask again for what they already asked.`
         : null;
+    const hasBatchNeedsYou =
+      watch.run.kind === "apply_batch" &&
+      typeof details === "object" &&
+      details !== null &&
+      "counts" in details &&
+      typeof (details as { counts?: { needsYou?: unknown } }).counts
+        ?.needsYou === "number" &&
+      ((details as { counts: { needsYou: number } }).counts.needsYou ?? 0) > 0;
+    const handoffInstruction =
+      options?.hasPendingHandoff || hasBatchNeedsYou
+        ? "Present each waiting role/question with ask_person, passing its exact options and needsYouRequestId. If multiple waiting roles need a decision in this turn, pass all of them in ask_person's questions array so every waiting role gets its own inline action card — never bundle a second waiting role as plain trailing text without action buttons, and never repeat a question card already open earlier in this chat."
+        : null;
     const note = [
       `${watch.note}: ${summary}`,
       details ? `Details: ${JSON.stringify(details).slice(0, 6_000)}` : null,
       instructionLine,
+      handoffInstruction,
       plans.length > 0
         ? "Carry on with the checklist: do the next steps the person already asked for, then report."
         : instructionLine
@@ -2325,12 +2396,14 @@ export class AssistantSessionHost {
     };
     // Kept for the record and for steering, not shown as the person's words.
     await this.repository.upsertMessage(message);
-    await this.appendNotice(
-      watch.conversationId,
-      null,
-      "continued",
-      `${summary}`,
-    );
+    if (!options?.hasPendingHandoff) {
+      await this.appendNotice(
+        watch.conversationId,
+        null,
+        "continued",
+        `${summary}`,
+      );
+    }
     if (this.live.has(watch.conversationId)) {
       await this.repository.addPendingMessage(watch.conversationId, message.id);
       return;

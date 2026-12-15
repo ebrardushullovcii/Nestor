@@ -476,6 +476,28 @@ export function consolidateJobLists(
   return result;
 }
 
+/** Repeated question parts for the same Needs you step or identical prompt+options render once. */
+export function deduplicateQuestionParts(
+  parts: readonly AssistantMessagePart[],
+): AssistantMessagePart[] {
+  const seen = new Set<string>();
+  const result: AssistantMessagePart[] = [];
+  for (const part of parts) {
+    if (part.type !== "question") {
+      result.push(part);
+      continue;
+    }
+    const reqId = part.needsYouRequestId?.trim();
+    const key = reqId
+      ? `req:${reqId}`
+      : `prompt:${part.prompt.replace(/\s+/gu, " ").trim().toLowerCase()}|${JSON.stringify(part.options)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(part);
+  }
+  return result;
+}
+
 export function AssistantMessageParts(props: {
   message: AssistantMessage;
   actions: AssistantPartActions;
@@ -483,7 +505,8 @@ export function AssistantMessageParts(props: {
   const { message } = props;
   return (
     <div className="grid gap-2">
-      {consolidateJobLists(message.parts).map((part, index) => {
+      {deduplicateQuestionParts(consolidateJobLists(message.parts)).map(
+        (part, index) => {
         const key = `${message.id}_${index}`;
         switch (part.type) {
           case "text":

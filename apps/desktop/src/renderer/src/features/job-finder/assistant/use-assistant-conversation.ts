@@ -198,6 +198,7 @@ export function useAssistantConversation(options: {
       if (!bridge || request !== selection.current) return;
       if (!conversationId) {
         cursor.current = 0;
+        selectedId.current = null;
         setState((current) => ({
           ...current,
           conversationId: null,
@@ -220,21 +221,38 @@ export function useAssistantConversation(options: {
         if (request !== selection.current) return;
         restoreCardReviews(view);
         cursor.current = view.lastSequence;
-        setState((current) => ({
-          ...current,
-          conversationId,
-          messages: view.messages,
-          hasOlder: view.hasOlderMessages,
-          activeTurn: view.activeTurn,
-          activity: view.activity,
-          draftText: view.draftText,
-          plans: view.plans,
-          pendingMessageIds: view.pendingMessageIds,
-          progress: [],
-          stall: null,
-          error: null,
-          loading: false,
-        }));
+        selectedId.current = conversationId;
+        setState((current) => {
+          const loaded =
+            view.conversation?.id === conversationId ? view.conversation : null;
+          const exists =
+            loaded !== null &&
+            current.conversations.some((entry) => entry.id === loaded.id);
+          return {
+            ...current,
+            ...(loaded
+              ? {
+                  conversations: exists
+                    ? current.conversations.map((entry) =>
+                        entry.id === loaded.id ? loaded : entry,
+                      )
+                    : [loaded, ...current.conversations],
+                }
+              : {}),
+            conversationId,
+            messages: view.messages,
+            hasOlder: view.hasOlderMessages,
+            activeTurn: view.activeTurn,
+            activity: view.activity,
+            draftText: view.draftText,
+            plans: view.plans,
+            pendingMessageIds: view.pendingMessageIds,
+            progress: [],
+            stall: null,
+            error: null,
+            loading: false,
+          };
+        });
       } catch (error) {
         if (request !== selection.current) return;
         setState((current) => ({
@@ -313,6 +331,20 @@ export function useAssistantConversation(options: {
           );
       }
       if (event.sequence === 0) {
+        // Live-only conversation_updated (sequence 0) is emitted by
+        // selectConversation(id): sync any already-mounted sidebar to the
+        // newly selected thread and reload its transcript and header.
+        if (
+          event.payload.type === "conversation_updated" &&
+          event.conversationId !== selectedId.current &&
+          event.conversationId !== stateRef.current.conversationId
+        ) {
+          const request = ++selection.current;
+          selectedId.current = event.conversationId;
+          setState((current) => applyAssistantEvent(current, event));
+          void loadConversation(event.conversationId, request);
+          return;
+        }
         setState((current) => applyAssistantEvent(current, event));
         return;
       }

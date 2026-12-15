@@ -306,40 +306,89 @@ export const updatePlanTool = defineTool({
   },
 });
 
+const AskPersonItemSchema = z.object({
+  question: z.string().trim().min(1),
+  options: z.array(z.string().trim().min(1)).max(6).default([]),
+  needsYouRequestId: Id.optional(),
+});
+
 export const askPersonTool = defineTool({
   name: "ask_person",
   group: "workspace",
   description:
-    "Ask one question only the person can answer or decide. Offer short options for clear choices. The turn resumes on reply. For a Needs you question pass its requestId as needsYouRequestId so answering there closes this question and notifies you.",
-  parameters: json.object(
-    {
-      question: json.string(),
-      options: json.array(
-        json.string(),
-        "Up to 6 short answers they can pick.",
+    "Ask the person for a decision or fact only they can supply, with short options and optional needsYouRequestId. Pass `questions` when several waiting roles each need an inline card. Pauses the turn until reply.",
+  parameters: json.object({
+    question: json.string(),
+    options: json.array(json.string(), "Up to 6 choices."),
+    needsYouRequestId: json.string("Needs you request id."),
+    questions: json.array(
+      json.object(
+        {
+          question: json.string(),
+          options: json.array(json.string()),
+          needsYouRequestId: json.string(),
+        },
+        ["question"],
       ),
-      needsYouRequestId: json.string(
-        "The Needs you step this question is about, from list_needs_you.",
-      ),
-    },
-    ["question"],
-  ),
-  input: z.object({
-    question: z.string().trim().min(1),
-    options: z.array(z.string().trim().min(1)).max(6).default([]),
-    needsYouRequestId: Id.optional(),
+      "Multiple cards (up to 8).",
+    ),
   }),
+  input: z
+    .object({
+      question: z.string().trim().min(1).optional(),
+      options: z.array(z.string().trim().min(1)).max(6).default([]),
+      needsYouRequestId: Id.optional(),
+      questions: z.array(AskPersonItemSchema).max(8).optional(),
+    })
+    .superRefine((value, ctx) => {
+      if (!value.question && (!value.questions || value.questions.length === 0)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["question"],
+          message: "Provide a question or at least one item in questions.",
+        });
+      }
+    }),
   label: () => "Asking you a question",
   effect: "read",
   async execute(input, { session }) {
-    const questionId = await session.askQuestion(
-      input.question,
-      input.options,
-      input.needsYouRequestId ?? null,
-    );
+    const rawItems = [
+      ...(input.question
+        ? [
+            {
+              question: input.question,
+              options: input.options,
+              needsYouRequestId: input.needsYouRequestId,
+            },
+          ]
+        : []),
+      ...(input.questions ?? []),
+    ];
+    const seen = new Set<string>();
+    const items = rawItems.filter((item) => {
+      const reqId = item.needsYouRequestId?.trim();
+      const key = reqId
+        ? `req:${reqId}`
+        : `prompt:${item.question.replace(/\s+/gu, " ").trim().toLowerCase()}|${JSON.stringify(item.options)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const questionIds: string[] = [];
+    for (const item of items) {
+      const id = await session.askQuestion(
+        item.question,
+        item.options,
+        item.needsYouRequestId ?? null,
+      );
+      if (!questionIds.includes(id)) questionIds.push(id);
+    }
     return {
-      summary: "The question is shown to the person; wait for their answer.",
-      data: { questionId },
+      summary:
+        questionIds.length > 1
+          ? `${questionIds.length} questions are shown to the person; wait for their answer.`
+          : "The question is shown to the person; wait for their answer.",
+      data: { questionId: questionIds[0], questionIds },
       endTurn: { reason: "waiting_for_person" },
     };
   },

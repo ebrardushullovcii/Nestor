@@ -335,3 +335,162 @@ it("tracks apply_queue resume prep until resumes finish writing for Apply", asyn
     needsApprovalJobIds: [203],
   });
 });
+
+it("clears liveActivity across all settled states and includes open needs on settled apply_batch attention rows", async () => {
+  const settledStates = [
+    "submitted",
+    "needs_you",
+    "stopped",
+    "failed",
+    "uncertain",
+    "ready",
+  ] as const;
+  for (const state of settledStates) {
+    const ports = {
+      readCommand: vi.fn((name: string) => {
+        if (name === "application_needs") {
+          return Promise.resolve(
+            state === "needs_you"
+              ? [
+                  {
+                    id: 360,
+                    kind: "question",
+                    prompt: "Apply anyway?",
+                    options: ["Apply anyway (this job)", "Skip this job"],
+                  },
+                ]
+              : [],
+          );
+        }
+        return Promise.resolve(
+          ApplicationDetailsSchema.parse({
+            application: {
+              id: 755,
+              jobId: 6187,
+              title: "Staff Product Engineer",
+              company: "Parloa",
+              location: "Remote",
+              state,
+              receiptCheckPending: false,
+              attempt: 1,
+              mode: "autonomous_submit",
+              queuedAt: "2026-12-15T10:00:00.000Z",
+              updatedAt: "2026-12-15T10:01:00.000Z",
+              submittedAt: null,
+              error: null,
+            },
+            summary: null,
+            detail: null,
+            reviewCard: null,
+            receipt: null,
+            resumeFileName: null,
+          }),
+        );
+      }),
+    } as unknown as AssistantHostPorts;
+    const status = await readRunStatus(ports, {
+      kind: "apply_run",
+      id: "755",
+      jobIds: ["6187"],
+    });
+    expect(status.done).toBe(true);
+    expect(status.liveActivity).toBeUndefined();
+  }
+
+  const batchPorts = {
+    readCommand: vi.fn((name: string, input: { jobIds?: number[]; id?: number }) => {
+      if (name === "applications_for_jobs") {
+        return Promise.resolve([
+          {
+            id: 755,
+            jobId: 6187,
+            title: "Staff Product Engineer",
+            company: "Parloa",
+            location: "Berlin",
+            state: "needs_you",
+            receiptCheckPending: false,
+            attempt: 1,
+            mode: "autonomous_submit",
+            queuedAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:01:00.000Z",
+            submittedAt: null,
+            error: null,
+          },
+          {
+            id: 756,
+            jobId: 9353,
+            title: "Senior Software Engineer",
+            company: "Aras Corporation",
+            location: "Poland",
+            state: "needs_you",
+            receiptCheckPending: false,
+            attempt: 1,
+            mode: "autonomous_submit",
+            queuedAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:01:00.000Z",
+            submittedAt: null,
+            error: null,
+          },
+        ]);
+      }
+      if (name === "application_needs") {
+        return Promise.resolve([
+          {
+            id: input.id === 755 ? 360 : 361,
+            kind: "question",
+            prompt:
+              input.id === 755
+                ? "Parloa requires Berlin eligibility. Apply anyway?"
+                : "Aras requires Poland eligibility. Apply anyway?",
+            options: [
+              "Apply anyway (this job)",
+              "Always apply to jobs I pick",
+              "Skip this job",
+            ],
+          },
+        ]);
+      }
+      throw new Error(name);
+    }),
+  } as unknown as AssistantHostPorts;
+
+  const batchStatus = await readRunStatus(batchPorts, {
+    kind: "apply_batch",
+    id: "batch_2",
+    jobIds: ["6187", "9353"],
+  });
+  expect(batchStatus.done).toBe(true);
+  expect(batchStatus.liveActivity).toBeUndefined();
+  expect(batchStatus.details).toMatchObject({
+    attention: [
+      {
+        applicationId: 755,
+        company: "Parloa",
+        needs: [
+          {
+            id: 360,
+            options: [
+              "Apply anyway (this job)",
+              "Always apply to jobs I pick",
+              "Skip this job",
+            ],
+          },
+        ],
+      },
+      {
+        applicationId: 756,
+        company: "Aras Corporation",
+        needs: [
+          {
+            id: 361,
+            options: [
+              "Apply anyway (this job)",
+              "Always apply to jobs I pick",
+              "Skip this job",
+            ],
+          },
+        ],
+      },
+    ],
+  });
+});
