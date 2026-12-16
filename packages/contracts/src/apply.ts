@@ -46,6 +46,22 @@ export type ApplicationResumeSource = z.infer<
   typeof ApplicationResumeSourceSchema
 >;
 
+const ApplicationResumeSha256Schema = z
+  .string()
+  .regex(
+    /^[a-f0-9]{64}$/i,
+    "Resume SHA-256 must be 64 hexadecimal characters.",
+  );
+
+export const ApplicationResumeDocxArtifactSchema = z.object({
+  fileName: NonEmptyStringSchema,
+  filePath: NonEmptyStringSchema,
+  sha256: ApplicationResumeSha256Schema,
+});
+export type ApplicationResumeDocxArtifact = z.infer<
+  typeof ApplicationResumeDocxArtifactSchema
+>;
+
 export const ApplicationResumeArtifactSchema = z.object({
   id: NonEmptyStringSchema,
   jobId: NonEmptyStringSchema,
@@ -58,14 +74,13 @@ export const ApplicationResumeArtifactSchema = z.object({
   textContent: z.string().nullable().optional(),
   /** Skills listed on the selected resume document, when extracted from structured sections. */
   skills: z.array(NonEmptyStringSchema).optional(),
-  sha256: z
-    .string()
-    .regex(
-      /^[a-f0-9]{64}$/i,
-      "Resume SHA-256 must be 64 hexadecimal characters.",
-    )
-    .nullable()
-    .optional(),
+  sha256: ApplicationResumeSha256Schema.nullable().optional(),
+  /**
+   * Companion Word (.docx) copy representing the exact same resume version as
+   * this PDF artifact (either a rendered Word copy of the same words, or an
+   * immutable copy of the person's uploaded .docx bytes).
+   */
+  docx: ApplicationResumeDocxArtifactSchema.optional(),
   /**
    * When the person approved this resume, or null when Apply took a ready
    * resume they had not approved. Approval is the person's marker, never a
@@ -991,7 +1006,7 @@ export type ApplicationAttachmentReceiptMode = z.infer<
 export const ApplicationAttachmentReceiptSchema = z
   .object({
     mode: ApplicationAttachmentReceiptModeSchema,
-    /** Selected stored resume label when submitting via a stored-profile choice control. */
+    /** Stored résumé selected on the site or shown in the job's submission preview. */
     selectedResumeLabel: NonEmptyStringSchema.optional(),
     /** Whether any file input (`<input type="file">`) was observed on the application route. */
     fileInputObserved: z.boolean().optional(),
@@ -1013,6 +1028,8 @@ export type ApplicationAttachmentReceipt = z.infer<
 export const ApplicationReviewCardSchema = z
   .object({
     siteLabel: NonEmptyStringSchema,
+    /** Contact selected when preparing the form, not proof of the account used. */
+    intendedEmail: NonEmptyStringSchema.optional(),
     pageUrl: UrlStringSchema.nullable().default(null),
     answers: z.array(ApplicationReviewAnswerSchema).default([]),
     /** Fields checked on the live form, including values the person cleared. */

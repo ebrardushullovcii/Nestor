@@ -15,9 +15,20 @@ test("resolveModelContextWindowTokens knows the 1M routes and keeps configured w
     1_048_576,
   );
   expect(resolveModelContextWindowTokens("muse-ember-1.1")).toBe(1_048_576);
+  expect(resolveModelContextWindowTokens("meta/muse-ember-1.1")).toBe(
+    1_048_576,
+  );
+  expect(resolveModelContextWindowTokens("muse-ember-1.0")).toBe(1_048_576);
+  expect(resolveModelContextWindowTokens("muse-spark-1.3")).toBe(1_048_576);
   expect(resolveModelContextWindowTokens("deepseek-v4.1-flash")).toBe(
     1_000_000,
   );
+  expect(resolveModelContextWindowTokens("deepseek-v4.1-flash-fast")).toBe(
+    1_000_000,
+  );
+  expect(
+    resolveModelContextWindowTokens("deepseek/deepseek-v4.1-flash-1214"),
+  ).toBe(1_048_576);
   expect(resolveModelContextWindowTokens("claude-opus-5-5")).toBe(1_000_000);
   expect(resolveModelContextWindowTokens("custom-model")).toBe(196_000);
   expect(resolveModelContextWindowTokens(undefined)).toBe(196_000);

@@ -172,7 +172,7 @@ test("a live Profile fallback revokes only the resume whose printed header chang
   expect(applications.getApplication(unaffected.id)?.state).toBe("running");
 });
 
-test("saved identity fields stay fixed; null header fields still follow Profile", () => {
+test("saved identity fields and intentionally cleared header fields keep the approved PDF after a Profile update", () => {
   const { profile, resumes } = setup();
   const draft = resumes.get(1)!.draft!;
   resumes.setLevel(1, "tailored");
@@ -193,8 +193,13 @@ test("saved identity fields stay fixed; null header fields still follow Profile"
     },
   });
   expect(resumes.get(1)).toEqual(before);
-  profile.patch({ fields: { headline: "A new fallback headline" } });
-  expect(resumes.get(1)?.approvedAt).toBeNull();
+  profile.patch({
+    fields: {
+      headline: "A new fallback headline",
+      currentLocation: "Another city",
+    },
+  });
+  expect(resumes.get(1)).toEqual(before);
 });
 
 test("Profile links affect only live contact fallbacks, not reviewed snapshots", () => {

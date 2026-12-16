@@ -4,6 +4,7 @@ export {
   assistantJobListPage,
   assistantJobCounts,
   readAssistantJobs,
+  assistantJobListResult,
   countAssistantJobs,
   createResumeCommandRunner,
   type RunResumeCommand,

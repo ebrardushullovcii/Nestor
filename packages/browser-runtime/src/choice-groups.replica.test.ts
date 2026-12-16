@@ -371,3 +371,270 @@ test.each([
     await page.close();
   }
 });
+
+test("setToggle clicks the visible associated label when a custom hidden radio input ignores synthetic clicks (Workable pill pattern)", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<style>
+      .pill { display: inline-flex; padding: 8px 16px; border: 1px solid #ccc; cursor: pointer; position: relative; }
+      .pill input[type="radio"] { opacity: 0; position: absolute; width: 0; height: 0; pointer-events: none; }
+    </style>
+    <form>
+      <fieldset>
+        <legend>Is your CV in English?</legend>
+        <label class="pill" id="yes-pill"><input id="cv-yes" type="radio" name="cv_english" value="YES"><span>YES</span></label>
+        <label class="pill" id="no-pill"><input id="cv-no" type="radio" name="cv_english" value="NO"><span>NO</span></label>
+      </fieldset>
+    </form>
+    <script>
+      const input = document.getElementById("cv-yes");
+      const pill = document.getElementById("yes-pill");
+      // Emulate a custom controlled React radio where direct untrusted input.click() is cancelled
+      // and only a trusted click on the visible label commits the checked state.
+      input.addEventListener("click", (event) => {
+        if (!event.isTrusted) event.preventDefault();
+      });
+      pill.addEventListener("click", (event) => {
+        if (event.isTrusted) input.checked = true;
+      });
+    </script>`);
+    const mechanics = createPlaywrightApplyPageMechanics(page);
+    const hands = createApplyPageHands(mechanics);
+    const { controls } = await hands.observe();
+    const yesRadio = controls.find(
+      (control) => control.kind === "radio" && control.label === "YES",
+    );
+    expect(yesRadio).toBeDefined();
+    const res = await mechanics.setToggle(yesRadio!.ref, true);
+    expect(res.ok).toBe(true);
+    expect(
+      await page.evaluate(
+        () => (document.getElementById("cv-yes") as HTMLInputElement).checked,
+      ),
+    ).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
+test("Workable composite div[role=radio] > label > hidden input[type=radio] deduplicates options and fills in one fill_fields batch without pointer fallback", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const testUrl = "https://workable.replica.test/apply/";
+  try {
+    const html = `<style>
+      .spacer { height: 1100px; }
+      fieldset[role="radiogroup"] { display: grid; grid-template-columns: 1fr 1fr; width: 120px; gap: 6px; border: 0; padding: 0; }
+      div[role="radio"] { display: flex; align-items: center; justify-content: center; width: 50px; height: 30px; border: 1px solid #ccc; }
+      div[role="radio"] label { display: flex; align-items: center; justify-content: center; width: 48px; height: 28px; cursor: pointer; position: relative; }
+      div[role="radio"] input[type="radio"] { opacity: 0; position: absolute; width: 13px; height: 13px; left: 0; top: 0; }
+    </style>
+    <form>
+      <label for="first_name">First name</label>
+      <input id="first_name" type="text" required />
+      <label for="email">Email</label>
+      <input id="email" type="email" required />
+      <div class="spacer"></div>
+      <div id="q1_label">Have you ever been employed by UniSystems or Quest Group?</div>
+      <fieldset role="radiogroup" aria-labelledby="q1_label">
+        <div role="radio" id="q1_yes_wrap" aria-checked="false" aria-labelledby="q1_label q1_yes_txt" tabindex="0">
+          <label><input id="q1_yes_in" type="radio" name="QA_1" value="true" aria-hidden="true" tabindex="-1"><div><span id="q1_yes_txt">YES</span></div></label>
+        </div>
+        <div role="radio" id="q1_no_wrap" aria-checked="false" aria-labelledby="q1_label q1_no_txt" tabindex="-1">
+          <label><input id="q1_no_in" type="radio" name="QA_1" value="false" aria-hidden="true" tabindex="-1"><div><span id="q1_no_txt">NO</span></div></label>
+        </div>
+      </fieldset>
+      <div id="q2_label">Do you have an EU Nationality / passport?</div>
+      <fieldset role="radiogroup" aria-labelledby="q2_label">
+        <div role="radio" id="q2_yes_wrap" aria-checked="false" aria-labelledby="q2_label q2_yes_txt" tabindex="0">
+          <label><input id="q2_yes_in" type="radio" name="QA_2" value="true" aria-hidden="true" tabindex="-1"><div><span id="q2_yes_txt">YES</span></div></label>
+        </div>
+        <div role="radio" id="q2_no_wrap" aria-checked="false" aria-labelledby="q2_label q2_no_txt" tabindex="-1">
+          <label><input id="q2_no_in" type="radio" name="QA_2" value="false" aria-hidden="true" tabindex="-1"><div><span id="q2_no_txt">NO</span></div></label>
+        </div>
+      </fieldset>
+    </form>
+    <script>
+      // Reproduce real Workable React behavior:
+      // - clicking the outer div[role=radio] directly does nothing
+      // - clicking the inner <label> or <input> sets aria-checked="true" on div[role=radio]
+      //   while keeping native input.checked === false (React controlled radio pill)
+      for (const fs of document.querySelectorAll("fieldset[role=radiogroup]")) {
+        const wraps = Array.from(fs.querySelectorAll("div[role=radio]"));
+        for (const wrap of wraps) {
+          const label = wrap.querySelector("label");
+          const input = wrap.querySelector("input");
+          input.addEventListener("click", (event) => {
+            event.preventDefault();
+          });
+          label.addEventListener("click", () => {
+            for (const peer of wraps) {
+              peer.setAttribute("aria-checked", peer === wrap ? "true" : "false");
+              peer.querySelector("input").checked = false;
+            }
+          });
+        }
+      }
+    </script>`;
+    await page.route(testUrl, (route) =>
+      route.fulfill({ status: 200, contentType: "text/html", body: html }),
+    );
+    await page.goto(testUrl);
+
+    const mechanics = createPlaywrightApplyPageMechanics(page);
+    const hands = createApplyPageHands(mechanics);
+    const obs = await hands.observe();
+    const visibleRadios = obs.controls.filter(
+      (control) => control.kind === "radio" && control.visible,
+    );
+    expect(visibleRadios).toHaveLength(4);
+    // Hidden mirror <input type="radio" aria-hidden="true"> must not duplicate choices into ['YES', 'YES', 'NO'].
+    for (const radio of visibleRadios) {
+      expect(radio.options).toEqual(["YES", "NO"]);
+    }
+
+    const firstName = obs.controls.find((c) => c.label === "First name")!;
+    const email = obs.controls.find((c) => c.label === "Email")!;
+    const q1No = visibleRadios.find(
+      (c) => c.groupLabel.includes("UniSystems") && c.label === "NO",
+    )!;
+    const q2No = visibleRadios.find(
+      (c) => c.groupLabel.includes("EU Nationality") && c.label === "NO",
+    )!;
+
+    let turn = 0;
+    const result = await runApplyAgent(
+      {
+        hands,
+        authority: {
+          mode: "prepare_only",
+          submitAuthorized: false,
+          preApprovedAttestationKinds: [],
+          salaryDisclosure: "answer_from_profile",
+          allowedOrigins: ["https://workable.replica.test"],
+        },
+        sources: {
+          profile: CandidateProfileSchema.parse({
+            id: "candidate_workable",
+            fullName: "Alex Synthetic",
+            email: "alex@example.test",
+            yearsExperience: 5,
+            baseResume: {
+              id: "resume",
+              fileName: "resume.txt",
+              uploadedAt: "2026-10-01T00:00:00Z",
+            },
+          }),
+          posting: {
+            title: "Full-Stack Software Engineer",
+            company: "Uni Systems",
+            location: "Warsaw",
+            description: "Apply",
+          },
+          resumeText: null,
+          documents: [],
+          reusableAnswers: [],
+        },
+        application: {
+          jobId: "10207",
+          applicationId: "738",
+          startingUrl: testUrl,
+        },
+        siteLabel: "Workable",
+      },
+      {
+        chatWithTools: () => {
+          turn += 1;
+          if (turn === 1) {
+            return Promise.resolve({
+              content: "",
+              appendOnlyHistory: true,
+              toolCalls: [
+                {
+                  id: "call_batch",
+                  type: "function",
+                  function: {
+                    name: "fill_fields",
+                    arguments: JSON.stringify({
+                      fields: [
+                        {
+                          tool: "type",
+                          ref: firstName.ref,
+                          text: "Alex",
+                        },
+                        {
+                          tool: "type",
+                          ref: email.ref,
+                          text: "alex@example.test",
+                        },
+                        {
+                          tool: "set_checkbox",
+                          ref: q1No.ref,
+                          checked: true,
+                        },
+                        {
+                          tool: "set_checkbox",
+                          ref: q2No.ref,
+                          checked: true,
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            });
+          }
+          return Promise.resolve({
+            content: "",
+            appendOnlyHistory: true,
+            toolCalls: [
+              {
+                id: "call_finish",
+                type: "function",
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason: "Filled all fields in one batch.",
+                    forPerson: [],
+                  }),
+                },
+              },
+            ],
+          });
+        },
+      },
+    );
+
+    expect(result.timing?.requests[0]).toMatchObject({
+      fieldsAttempted: 4,
+      fieldsFilled: 4,
+      toolNames: ["fill_fields"],
+      toolStatuses: ["done"],
+    });
+    expect(
+      await page.evaluate(() => ({
+        q1No: document.getElementById("q1_no_wrap")?.getAttribute("aria-checked"),
+        q2No: document.getElementById("q2_no_wrap")?.getAttribute("aria-checked"),
+      })),
+    ).toEqual({ q1No: "true", q2No: "true" });
+
+    // Even targeting the hidden native mirror <input type="radio"> directly reports checked from its ARIA wrapper.
+    const hiddenQ1Yes = obs.controls.find(
+      (c) =>
+        c.kind === "radio" &&
+        !c.visible &&
+        c.groupLabel.includes("UniSystems") &&
+        c.label === "YES",
+    );
+    if (hiddenQ1Yes) {
+      const mirrorRes = await mechanics.setToggle(hiddenQ1Yes.ref, true);
+      expect(mirrorRes.ok).toBe(true);
+      expect(
+        await page.evaluate(() =>
+          document.getElementById("q1_yes_wrap")?.getAttribute("aria-checked"),
+        ),
+      ).toBe("true");
+    }
+  } finally {
+    await page.close();
+  }
+});

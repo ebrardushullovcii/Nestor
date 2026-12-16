@@ -602,3 +602,178 @@ test("enqueue ignores already-scored (fit_stale=0) and view-deferred (fit_stale=
   ).toEqual({ fit_stale: 4 });
   controller.abort();
 });
+
+test("a Fit answer that confirms the vacancy closed retires the Found job; an open answer leaves it in Found", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const closedId = seedJob(store, 90);
+  const openId = seedJob(store, 91);
+  // The fit_batch call carries the model's own `closed` conclusion through
+  // onBatch exactly as the engine returns it.
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(async ({ jobs, onBatch }) => {
+    const fits = jobs.map((job) =>
+      job.id === closedId
+        ? {
+            id: job.id,
+            score: 0,
+            closed: true,
+            summary:
+              "React match, but the employer ATS returned 404 for this posting.",
+            short: "React match; ATS gone",
+            reasons: [],
+            gaps: [],
+          }
+        : {
+            id: job.id,
+            score: 70,
+            closed: false,
+            summary: "Strong match",
+            reasons: [],
+            gaps: [],
+          },
+    );
+    await onBatch?.(fits);
+    return fits;
+  });
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    createFitRequests(controller.signal),
+  );
+  queue.enqueue([closedId, openId], { fresh: true });
+  await queue.drain();
+  expect(fitJobs).toHaveBeenCalled();
+  expect(store.getJob(closedId)).toMatchObject({
+    stage: "hidden",
+    stageNote: "Closed: this vacancy is no longer accepting applications.",
+    fitScore: 0,
+  });
+  expect(
+    store
+      .sql("SELECT hide_owner, closed_from_stage FROM jobs WHERE id = ?")
+      .get(closedId),
+  ).toEqual({ hide_owner: "closed_listing", closed_from_stage: "found" });
+  expect(store.getJob(openId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+    fitScore: 70,
+  });
+  controller.abort();
+});
+
+test("a Fit answer with eligibility.assessment === 'blocked' auto-hides the Found job and restores it cleanly if a later rescore marks it eligible", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  let context = createTestContext();
+  const blockedId = seedJob(store, 92);
+  const eligibleId = seedJob(store, 93);
+  const personHiddenId = seedJob(store, 94);
+  store.setStage([personHiddenId], "hidden");
+
+  let allowGermany = false;
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(async ({ jobs, onBatch }) => {
+    const fits = jobs.map((job) => {
+      if (job.id === blockedId && !allowGermany) {
+        return {
+          id: job.id,
+          score: 14,
+          summary: "Strong match, but requires Germany residence.",
+          short: "Germany residence required",
+          reasons: ["Stack match"],
+          gaps: ["Germany work location"],
+          limit: { kind: "eligibility" as const, countries: ["DE"] },
+          eligibility: {
+            assessment: "blocked" as const,
+            explanation: "Requires physical residence in Germany.",
+            quote: "Must be based in Germany",
+            kind: "country_remote",
+            countries: ["DE"],
+          },
+        };
+      }
+      return {
+        id: job.id,
+        score: 82,
+        summary: "Strong eligible match.",
+        reasons: ["Stack match"],
+        gaps: [],
+        eligibility: {
+          assessment: "compatible" as const,
+          explanation: "Matches your relocation and work authorization.",
+          quote: "Remote in Germany / EU",
+          kind: "broader_remote",
+          countries: ["DE"],
+        },
+      };
+    });
+    await onBatch?.(fits);
+    return fits;
+  });
+
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    createFitRequests(controller.signal),
+  );
+
+  queue.enqueue([blockedId, eligibleId], { fresh: true });
+  await queue.drain();
+
+  expect(store.getJob(blockedId)).toMatchObject({
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: Requires physical residence in Germany.",
+    fitScore: 14,
+  });
+  expect(store.getJob(eligibleId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+    fitScore: 82,
+  });
+  expect(store.stageCounts()).toMatchObject({ found: 1, hidden: 2 });
+
+  // User updates relocation countries -> profile context changes, and rescoring
+  // hidden jobs restores only the ineligible_listing job (never person-hidden).
+  allowGermany = true;
+  context = {
+    ...context,
+    searchPreferences: {
+      ...context.searchPreferences,
+      locations: ["Germany", "Remote"],
+    },
+  };
+  store.syncFitContext("ctx-after-de-relocation", "inputs:de");
+  store.queueSavedJobsRescore("found_and_hidden");
+  queue.enqueue([blockedId, personHiddenId], { fresh: true });
+  await queue.drain();
+
+  expect(store.getJob(blockedId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+    fitScore: 82,
+  });
+  expect(store.getJob(blockedId)?.hideOwner).toBeUndefined();
+  expect(store.getJob(personHiddenId)).toMatchObject({
+    stage: "hidden",
+    hideOwner: "person",
+  });
+  expect(store.stageCounts()).toMatchObject({ found: 2, hidden: 1 });
+  controller.abort();
+});

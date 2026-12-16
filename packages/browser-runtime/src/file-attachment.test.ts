@@ -1,6 +1,6 @@
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { attachFile } from "./file-attachment";
+import { attachFile, readUploadTargetSnapshot } from "./file-attachment";
 
 let browser: Browser;
 const pdf = {
@@ -35,21 +35,47 @@ test.each([".pdf,.doc,.docx", "application/pdf", "application/*", ""])(
   },
 );
 
-test("refuses TXT before firing a file change on a PDF/Word-only input", async () => {
+test("passes the selected file to the site's validator even when the accept hint differs", async () => {
   const page = await browser.newPage();
   await page.setContent(
-    '<input hidden type="file" accept=".pdf,.doc,.docx" onchange="document.body.dataset.changed = 1">',
+    '<input hidden type="file" accept=".pdf,.doc,.docx" onchange="this.setCustomValidity(this.files[0].name)">',
   );
-  await expect(
-    attachFile(page, page.locator("input"), {
-      ...pdf,
-      name: "resume.txt",
-      mimeType: "text/plain",
-    }),
-  ).rejects.toThrow("was not selected");
-  expect(await page.locator("body").getAttribute("data-changed")).toBeNull();
+  await attachFile(page, page.locator("input"), {
+    name: "resume.txt",
+    mimeType: "text/plain",
+    bytes: new TextEncoder().encode("Synthetic document"),
+  });
+  expect(
+    await page
+      .locator("input")
+      .evaluate((node: HTMLInputElement) => node.validationMessage),
+  ).toBe("resume.txt");
   await page.close();
 });
+
+test.each(["hidden", ""])(
+  "the %s native input opens its own chooser without an external trigger",
+  async (visibility) => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form><input ${visibility} type="file" name="resume"
+      onchange="if (!event.isTrusted) this.value = ''"></form>`);
+      await attachFile(page, page.locator("input"), {
+        ...pdf,
+        method: "chooser",
+      });
+      expect(
+        await page
+          .locator("input")
+          .evaluate(async (input: HTMLInputElement) =>
+            input.files?.[0]?.text(),
+          ),
+      ).toBe(new TextDecoder().decode(pdf.bytes));
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test.each(["button", "label", "frame"])(
   "opens the hidden input's own %s chooser",
@@ -95,9 +121,8 @@ test("never presses an implicit form submit as a chooser", async () => {
   await page.setContent(
     '<form onsubmit="event.preventDefault(); document.body.dataset.sent = 1"><div><input hidden type="file" accept=".pdf"><button>Send application</button></div></form>',
   );
-  await expect(
-    attachFile(page, page.locator("input"), { ...pdf, method: "chooser" }),
-  ).rejects.toThrow("no reachable attachment target");
+  await attachFile(page, page.locator("input"), { ...pdf, method: "chooser" });
+  expect(await page.locator("input").inputValue()).toContain(pdf.name);
   expect(await page.locator("body").getAttribute("data-sent")).toBeNull();
   await page.close();
 });
@@ -107,9 +132,8 @@ test("never presses a JavaScript send outside a form as a chooser", async () => 
   await page.setContent(
     '<div><input hidden type="file" accept=".pdf"><button onclick="document.body.dataset.sent = 1">Send application</button></div>',
   );
-  await expect(
-    attachFile(page, page.locator("input"), { ...pdf, method: "chooser" }),
-  ).rejects.toThrow("no reachable attachment target");
+  await attachFile(page, page.locator("input"), { ...pdf, method: "chooser" });
+  expect(await page.locator("input").inputValue()).toContain(pdf.name);
   expect(await page.locator("body").getAttribute("data-sent")).toBeNull();
   await page.close();
 });
@@ -352,4 +376,124 @@ test("drop onto input already holding the same file reports fileStateChanged: fa
     fileStateChanged: false,
   });
   await page.close();
+});
+
+test("readUploadTargetSnapshot uses a single non-waiting read and never stalls if the input detaches between checks", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div>
+        <label for="resume">Attach</label>
+        <input id="resume" type="file" accept=".pdf">
+      </div>
+    `);
+    const baseLocator = page.locator("#resume");
+    // Simulate a Greenhouse-style async handler detaching #resume right after a
+    // count() check: a two-step count() -> evaluate() implementation stalls on
+    // Playwright's default locator auto-wait, whereas evaluateAll() reads atomically.
+    const racyLocator = new Proxy(baseLocator, {
+      get(target, prop, receiver) {
+        if (prop === "count") {
+          return async () => {
+            const count = await target.count();
+            await page.evaluate(() =>
+              document.getElementById("resume")?.remove(),
+            );
+            return count;
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function"
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+
+    const beforeRemove = await readUploadTargetSnapshot(racyLocator, pdf.name);
+    expect(beforeRemove.boxText).toContain("Attach");
+
+    await page.evaluate(() => document.getElementById("resume")?.remove());
+    const afterRemove = await readUploadTargetSnapshot(baseLocator, pdf.name);
+    expect(afterRemove).toEqual({ boxText: null, documentFileMentions: 0 });
+  } finally {
+    await page.close();
+  }
+});
+
+test("drop onto a custom dropzone that unmounts itself on drop finishes immediately without auto-waiting", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div id="zone" data-dropzone>Drop Resume Here</div>
+      <p id="status"></p>
+      <script>
+        const zone = document.getElementById('zone');
+        zone.addEventListener('dragover', (event) => event.preventDefault());
+        zone.addEventListener('drop', (event) => {
+          event.preventDefault();
+          document.getElementById('status').textContent = event.dataTransfer?.files?.[0]?.name ?? '';
+          zone.remove();
+        });
+      </script>
+    `);
+    const outcome = await attachFile(page, page.locator("#zone"), {
+      ...pdf,
+      method: "drop",
+    });
+    expect(outcome).toMatchObject({
+      methodUsed: "drop",
+      dropDefaultPrevented: true,
+      heldInInput: false,
+      targetDisconnected: true,
+    });
+    expect(await page.locator("#status").textContent()).toBe(pdf.name);
+  } finally {
+    await page.close();
+  }
+});
+
+test("drop onto a native input whose handler removes the input finishes immediately without auto-waiting", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div id="zone" data-dropzone>
+        <input id="resume" type="file" accept=".pdf">
+      </div>
+      <p id="status"></p>
+      <script>
+        const zone = document.getElementById('zone');
+        zone.addEventListener('dragover', (event) => event.preventDefault());
+        zone.addEventListener('drop', (event) => {
+          event.preventDefault();
+          document.getElementById('status').textContent = event.dataTransfer?.files?.[0]?.name ?? '';
+          document.getElementById('resume')?.remove();
+        });
+      </script>
+    `);
+    const outcome = await attachFile(page, page.locator("#resume"), {
+      ...pdf,
+      method: "drop",
+    });
+    expect(outcome).toMatchObject({
+      methodUsed: "drop",
+      dropDefaultPrevented: true,
+      heldInInput: false,
+      targetDisconnected: true,
+    });
+    expect(await page.locator("#status").textContent()).toBe(pdf.name);
+  } finally {
+    await page.close();
+  }
+});
+
+test("attachFile rejects immediately when the target locator is already absent", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<form><p>No file input</p></form>`);
+    await expect(
+      attachFile(page, page.locator("#missing-resume"), pdf),
+    ).rejects.toThrow("Stale control; observe again.");
+  } finally {
+    await page.close();
+  }
 });

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ListPane,
   NO_SELECTION,
+  prepareListRowTransition,
   toggleSelection,
   useListKeys,
   type ListSelection,
@@ -166,12 +167,40 @@ it("draws only the rows in view of 2,000, and a J press re-renders at most two",
       ?.getAttribute("tabindex"),
   ).toBe("0");
 
-  // Ticking one row re-renders that row alone (two fit reads).
+  // Ticking one row updates its selection without recomputing row fit content.
   renders.count = 0;
   act(() => {
     fireEvent.keyDown(window, { key: "x" });
   });
-  expect(renders.count).toBe(2);
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Select Designer 2" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(renders.count).toBe(0);
+});
+
+it("keeps a slide running when the store refreshes the same rows or fills the page", () => {
+  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1));
+  const { rerender } = render(<FoundJobs rows={rows} />);
+  const movement = () => rowNamed("Designer 3").getAttribute("data-row-moving");
+  const remaining = rows.slice(1);
+  rerender(<FoundJobs rows={remaining} />);
+  const first = movement();
+  expect(first).toBeTruthy();
+  const refreshed = remaining.map((job) => ({ ...job, fitScore: 81 }));
+  rerender(<FoundJobs rows={refreshed} />);
+  expect(movement()).toBe(first);
+  rerender(<FoundJobs rows={[...refreshed, row(31)]} />);
+  expect(movement()).toBe(first);
+
+  // A second removal still starts a new slide, and sorting ends it.
+  rerender(<FoundJobs rows={[...refreshed.slice(1), row(31)]} />);
+  expect(movement()).toBeTruthy();
+  expect(movement()).not.toBe(first);
+  rerender(<FoundJobs rows={[row(4), row(3), ...refreshed.slice(3), row(31)]} />);
+  expect(movement()).toBeNull();
 });
 
 it("keeps the open row drawn when the person scrolls far from it", () => {
@@ -192,6 +221,14 @@ it("keeps the open row drawn when the person scrolls far from it", () => {
   expect(onVisibleRows.mock.lastCall?.[0].map(({ id }) => id)).toEqual([
     1501, 1502, 1503, 1504, 1505, 1506, 1507,
   ]);
+});
+
+it("shows the employer batch limit beside unresolved eligibility", () => {
+  const job = { ...row(1), eligibilityUnconfirmed: true, employerPacing: { used: 2, limit: 2 } };
+  render(<FoundJobs rows={[job]} />);
+  const item = rowNamed("Designer 1");
+  expect(item.textContent).toContain("Weekly batch limit reached (2/2)");
+  expect(item.textContent).toContain("Eligibility unclear");
 });
 
 it("labels a retained score as earlier and clears that label with the new score", () => {
@@ -235,4 +272,264 @@ it("lays mixed-height rows out at the tallest, so none overlaps the next", () =>
   const list = screen.getByRole("list", { name: "Found jobs" });
   expect(list.style.height).toBe(`${2000 * 100}px`);
   expect(items().length).toBeLessThan(40);
+});
+
+it("skips scrolling when J moves within view, scrolls scrollTop directly past the viewport edge, and slides surviving rows without recomputing fit", () => {
+  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  const initialRows = Array.from({ length: 30 }, (_, i) => row(i + 1));
+  const scrollToSpy = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value: scrollToSpy,
+  });
+
+  function TriageList() {
+    const [listRows, setListRows] = useState<readonly JobRow[]>(initialRows);
+    const [activeId, setActiveId] = useState<number | null>(initialRows[0]!.id);
+    const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
+    const activate = useCallback((id: number) => setActiveId(id), []);
+    const toggle = useCallback(
+      (id: number, shiftKey: boolean) =>
+        setSelection((current) => toggleSelection(current, id, shiftKey, listRows)),
+      [listRows],
+    );
+    const removeFirst = useCallback(() => {
+      setListRows((current) => {
+        const next = current.slice(1);
+        setActiveId(next[0]?.id ?? null);
+        return next;
+      });
+    }, []);
+    useListKeys({
+      rows: listRows,
+      activeId,
+      setActiveId,
+      toggle,
+      selectAll: () => undefined,
+      clearSelection: () => setSelection(NO_SELECTION),
+      actions: { h: removeFirst },
+    });
+    return (
+      <ListPane
+        activeId={activeId}
+        empty={null}
+        hasMore={false}
+        label="Found jobs"
+        loading={false}
+        onLoadMore={() => undefined}
+        onSelectionChange={setSelection}
+        renderRow={(job, state) => (
+          <FindJobsRow
+            {...state}
+            onActivate={activate}
+            onToggle={toggle}
+            row={job}
+          />
+        )}
+        rows={listRows}
+        selectedCount={selection.ids.size}
+        selection={selection}
+        total={listRows.length}
+        totalCapped={false}
+        windowed
+      />
+    );
+  }
+
+  render(<TriageList />);
+  const scroller = document.querySelector<HTMLElement>(
+    "[data-locked-pane-scroll-region]",
+  )!;
+  const firstRowButton = rowNamed("Designer 1").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  firstRowButton.focus();
+  scrollToSpy.mockClear();
+
+  // Moving within the 640px viewport (row 2 ends at 184px <= 640px) neither
+  // calls scrollTo nor changes scrollTop, while moving focus and aria-current.
+  act(() => {
+    fireEvent.keyDown(window, { key: "j" });
+  });
+  expect(scrollToSpy).not.toHaveBeenCalled();
+  expect(scroller.scrollTop).toBe(0);
+  const secondRowButton = rowNamed("Designer 2").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  expect(secondRowButton.getAttribute("aria-current")).toBe("true");
+  expect(document.activeElement).toBe(secondRowButton);
+
+  // Moving past the 640px viewport edge (row 8 ends at 736px > 640px) updates
+  // scrollTop directly without triggering virtualizer.scrollToIndex's scrollTo.
+  for (let step = 0; step < 6; step += 1) {
+    act(() => {
+      fireEvent.keyDown(window, { key: "j" });
+    });
+  }
+  expect(scrollToSpy).not.toHaveBeenCalled();
+  expect(scroller.scrollTop).toBe(8 * 92 - VIEW_HEIGHT);
+  const eighthRowButton = rowNamed("Designer 8").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  expect(eighthRowButton.getAttribute("aria-current")).toBe("true");
+  expect(document.activeElement).toBe(eighthRowButton);
+
+  // Reset to top and remove row 1 via 'h': surviving rows slide via
+  // data-row-moving, and only newly mounted bottom overscan rows compute fit.
+  act(() => {
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+  });
+  renders.count = 0;
+  act(() => {
+    fireEvent.keyDown(window, { key: "h" });
+  });
+  const shifted = rowNamed("Designer 2");
+  expect(shifted.getAttribute("data-row-moving")).toBeTruthy();
+  expect(shifted.style.getPropertyValue("--row-from")).toBe("92px");
+  // At most 1 newly entering bottom overscan row computes fit (2 calls).
+  expect(renders.count).toBeLessThanOrEqual(2);
+});
+
+it("pre-moves focus and roving tabindex before row removal, skips off-screen motion, and keeps lightweight row checkboxes", () => {
+  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  const initialRows = Array.from({ length: 30 }, (_, i) => row(i + 1));
+
+  function TriageWithPreFocus() {
+    const [listRows, setListRows] = useState<readonly JobRow[]>(initialRows);
+    const [activeId, setActiveId] = useState<number | null>(initialRows[0]!.id);
+    const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
+    const activate = useCallback((id: number) => setActiveId(id), []);
+    const toggle = useCallback(
+      (id: number, shiftKey: boolean) =>
+        setSelection((current) => toggleSelection(current, id, shiftKey, listRows)),
+      [listRows],
+    );
+    const removeFirst = useCallback(() => {
+      setListRows((current) => {
+        const next = current.slice(1);
+        prepareListRowTransition(next[0]?.id ?? null, { skipScroll: true });
+        setActiveId(next[0]?.id ?? null);
+        return next;
+      });
+    }, []);
+    useListKeys({
+      rows: listRows,
+      activeId,
+      setActiveId,
+      toggle,
+      selectAll: () => undefined,
+      clearSelection: () => setSelection(NO_SELECTION),
+      actions: { h: removeFirst },
+    });
+    return (
+      <>
+        <button data-testid="outside-btn" type="button">
+          Outside
+        </button>
+        <ListPane
+          activeId={activeId}
+          empty={null}
+          hasMore={false}
+          label="Found jobs"
+          loading={false}
+          onLoadMore={() => undefined}
+          onSelectionChange={setSelection}
+          renderRow={(job, state) => (
+            <FindJobsRow
+              {...state}
+              onActivate={activate}
+              onToggle={toggle}
+              row={job}
+            />
+          )}
+          rows={listRows}
+          selectedCount={selection.ids.size}
+          selection={selection}
+          total={listRows.length}
+          totalCapped={false}
+          windowed
+        />
+      </>
+    );
+  }
+
+  render(<TriageWithPreFocus />);
+  // Lightweight row checkbox avoids hidden form <input> nodes per row.
+  expect(
+    document.querySelectorAll("[data-list-row-check] input").length,
+  ).toBe(0);
+
+  const scrollFrame = document.querySelector<HTMLElement>(
+    "[data-list-scroll-frame]",
+  )!;
+  const firstRowButton = rowNamed("Designer 1").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  firstRowButton.focus();
+
+  // Removing the focused row must keep focus inside the scroll frame throughout
+  // (never dropping focusout with relatedTarget === null).
+  const droppedFocusOuts: FocusEvent[] = [];
+  scrollFrame.addEventListener("focusout", (event) => {
+    if (event.relatedTarget === null) droppedFocusOuts.push(event);
+  });
+
+  act(() => {
+    fireEvent.keyDown(window, { key: "h" });
+  });
+
+  const nextRowButton = rowNamed("Designer 2").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  expect(document.activeElement).toBe(nextRowButton);
+  expect(nextRowButton.getAttribute("tabindex")).toBe("0");
+  expect(droppedFocusOuts).toHaveLength(0);
+
+  // Visible surviving rows animate; off-screen overscan rows (> visible viewport)
+  // do not receive unnecessary CSS slide animations.
+  expect(rowNamed("Designer 2").getAttribute("data-row-moving")).toBeTruthy();
+  const offscreen = rowNamed("Designer 12");
+  expect(offscreen.getAttribute("data-row-moving")).toBeNull();
+
+  // When focus is outside the list, J/K must leave focus where it is.
+  const outside = screen.getByTestId("outside-btn");
+  outside.focus();
+  act(() => {
+    fireEvent.keyDown(window, { key: "j" });
+  });
+  expect(document.activeElement).toBe(outside);
+  expect(
+    rowNamed("Designer 3")
+      .querySelector("[aria-controls]")
+      ?.getAttribute("tabindex"),
+  ).toBe("0");
+});
+
+it("renders a distinct auto-hidden explanation for ineligible_listing rows in Hidden", () => {
+  const ineligibleRow: JobRow = {
+    ...row(1),
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: Requires US work authorization without sponsorship.",
+    fitScore: 15,
+  };
+  const closedRow: JobRow = {
+    ...row(2),
+    stage: "hidden",
+    hideOwner: "closed_listing",
+    stageNote: "Closed: this vacancy is no longer accepting applications.",
+    fitScore: 0,
+  };
+  render(<FoundJobs rows={[ineligibleRow, closedRow]} />);
+  expect(
+    rowNamed("Designer 1").textContent,
+  ).toContain(
+    "Hidden automatically · Not eligible: Requires US work authorization without sponsorship.",
+  );
+  expect(
+    rowNamed("Designer 2").textContent,
+  ).toContain(
+    "Hidden by the search: Closed: this vacancy is no longer accepting applications.",
+  );
 });

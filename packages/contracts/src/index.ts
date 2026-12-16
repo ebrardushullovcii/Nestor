@@ -1,6 +1,7 @@
 export * from "./base";
 export * from "./prepared-application-form";
 export * from "./desktop-browser";
+export * from "./external-browser";
 export * from "./site-icons";
 export * from "./browser-permissions";
 export * from "./apply-form-mechanics";
@@ -92,6 +93,7 @@ export * from "./answer-sheet-cleanup";
 export * from "./employer-needs-you";
 export * from "./model-application-settings";
 export * from "./ai-usage";
+export * from "./ai-access";
 export * from "./ai-settings";
 export * from "./upload-scope";
 export {
@@ -106,12 +108,13 @@ export {
 } from "./ipc-channels";
 export {
   ApplicationAttemptProgressSchema,
-  ApplicationSendInvestigationSchema,
+  ApplicationSendPressSchema,
   ApplicationUploadInvalidationSchema,
   ApplicationUploadReceiptSchema,
   type ApplicationAfterPressObservation,
   type ApplicationAttemptProgress,
   type ApplicationPrePressObservation,
+  type ApplicationSendPress,
   type ApplicationUploadInvalidation,
   type ApplicationUploadReceipt,
   type CandidateApplicationHistory,

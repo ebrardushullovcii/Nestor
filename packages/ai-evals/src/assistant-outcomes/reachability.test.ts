@@ -45,11 +45,20 @@ test("every detailed action mapping names a tool the assistant can discover", as
       {} as never,
     );
     // The menu is what the model sees before asking for an exact schema.
+    // Entries marked callable are already offered with their full schema, so
+    // the menu names them without repeating that description.
     const data = menu.data as {
-      availableTools: { name: string; description: string }[];
+      availableTools: (
+        | { name: string; description: string }
+        | { name: string; callable: true }
+      )[];
     };
     for (const tool of data.availableTools) {
-      expect(tool.description.trim().length, tool.name).toBeGreaterThan(15);
+      const description =
+        "description" in tool
+          ? tool.description
+          : flat.find((entry) => entry.name === tool.name)!.description;
+      expect(description.trim().length, tool.name).toBeGreaterThan(15);
       discovered.add(tool.name);
     }
   }

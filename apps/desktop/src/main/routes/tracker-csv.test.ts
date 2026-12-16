@@ -27,6 +27,15 @@ describe("Applications CSV", () => {
     process.env.TZ = zone;
   });
 
+  it("distinguishes the recording day from a known status day", () => {
+    const [, recorded, known] = trackerCsv([
+      { ...row, statusAtPrecision: "unknown" },
+      { ...row, statusAtPrecision: "day" },
+    ]).split("\r\n");
+    expect(recorded).toContain(",Interview,Recorded 2026-10-26,");
+    expect(known).toContain(",Interview,2026-10-26,");
+  });
+
   it("writes days and appointment times as the person sees them, with the offset", () => {
     const [, line] = trackerCsv([row]).split("\r\n");
     // 23:30 UTC is already the 26th in Berlin; 14:00 UTC is 15:00 there.

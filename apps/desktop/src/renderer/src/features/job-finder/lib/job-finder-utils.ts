@@ -1,3 +1,7 @@
+import {
+  APPLICATION_NOT_SENT_BY_PERSON,
+  isAiProviderAccessMessage,
+} from "@nestor/contracts";
 import type {
   ApplicationAttemptListRow,
   ApplicationEvent,
@@ -263,6 +267,8 @@ export function getAttemptLabel(
     case "cancelled":
       return "Cancelled by you";
     case "failed":
+      if (error === APPLICATION_NOT_SENT_BY_PERSON) return "Not sent";
+      if (isAiProviderAccessMessage(error)) return "Waiting for AI access";
       return "Attempt failed";
     case "submitted":
       return "Submitted";

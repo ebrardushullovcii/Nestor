@@ -1,6 +1,10 @@
 import { describe, expect, test, vi } from "vitest";
 
-import type { AiAccessStatus } from "@nestor/ai-providers";
+import {
+  createJobFinderAiClientFromEnvironment,
+  type AiAccessStatus,
+} from "@nestor/ai-providers";
+import { RESUME_IMPORT_AI_UNAVAILABLE } from "@nestor/contracts";
 import type { AiAccessWatch } from "./internal/ai-access-watch";
 import {
   createAiClient,
@@ -14,6 +18,66 @@ import {
 
 // Synthetic: no real person, service or account.
 const RESUME_TEXT = ["Jamie Rivers", "Staff Frontend Engineer"].join("\n");
+
+describe("resume import uses the configured writing route", () => {
+  test.each(["unconfigured", "missing writing key"])(
+    "%s leaves the saved profile and import history intact on replace and reread",
+    async (configuration) => {
+      const seed = createSeed();
+      const unavailable = createJobFinderAiClientFromEnvironment({});
+      const primary = createAiClient();
+      const { profileWork, repository } = createProfileServiceHarness({
+        seed,
+        aiClient:
+          configuration === "unconfigured"
+            ? unavailable
+            : {
+                ...primary,
+                getStatus: (stage) =>
+                  stage === "writing"
+                    ? unavailable.getStatus(stage)
+                    : primary.getStatus(stage),
+              },
+      });
+      await profileWork.read();
+      const before = await repository.getProfileWithRevision();
+      const latest = await repository.getLatestResumeImportRun();
+      const minutes = "Item Cost\nMeeting minutes\nRoom hire 240";
+      await expect(
+        profileWork.runResumeImport({
+          baseResume: {
+            ...seed.profile.baseResume,
+            id: "meeting_minutes",
+            fileName: "minutes.pdf",
+            textContent: minutes,
+          },
+          documentBundle: createTestBundle({ fullText: minutes }),
+        }),
+      ).rejects.toThrow(RESUME_IMPORT_AI_UNAVAILABLE);
+      await expect(profileWork.analyzeProfileFromResume()).rejects.toThrow(
+        RESUME_IMPORT_AI_UNAVAILABLE,
+      );
+      expect(await repository.getProfileWithRevision()).toEqual(before);
+      expect(await repository.getLatestResumeImportRun()).toEqual(latest);
+    },
+  );
+
+  test("a ready writing override works without a configured primary model", async () => {
+    const primary = createJobFinderAiClientFromEnvironment({});
+    const writer = createAiClient();
+    const { profileWork, repository } = createProfileServiceHarness({
+      aiClient: {
+        ...writer,
+        getStatus: (stage) =>
+          stage === "writing" ? writer.getStatus(stage) : primary.getStatus(stage),
+      },
+    });
+    await profileWork.analyzeProfileFromResume();
+    expect(await repository.getLatestResumeImportRun()).toMatchObject({
+      trigger: "refresh",
+    });
+  });
+});
 
 /** The AI account as the provider leaves it, driven by the test. */
 function scriptedAccess() {

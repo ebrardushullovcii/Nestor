@@ -74,6 +74,22 @@ function composedProfileName(profile: CandidateProfile): string | null {
   );
 }
 
+/** Derive only missing parts. A supplied given or family name can span words. */
+export function deriveResumeNameParts(
+  fullName: string | null,
+  known: { firstName?: string | null; lastName?: string | null } = {},
+) {
+  const parts = fullName?.trim().split(/\s+/u).filter(Boolean) ?? [];
+  const givenCount = known.firstName?.trim().split(/\s+/u).length ?? 1;
+  const familyCount = known.lastName?.trim().split(/\s+/u).length ?? 1;
+  const middle = parts.slice(givenCount, Math.max(0, parts.length - familyCount));
+  return {
+    firstName: known.firstName ?? (parts.length > familyCount || !known.lastName ? parts[0] ?? null : null),
+    middleName: middle.length ? middle.join(" ") : null,
+    lastName: known.lastName ?? (parts.length > givenCount ? parts.at(-1) ?? null : null),
+  };
+}
+
 function isLikelyPersonNamePart(value: string): boolean {
   const trimmed = value.trim();
 
@@ -368,17 +384,13 @@ function currentValueForCandidate(
     case "lastName":
       return profile.lastName;
     case "fullName":
-      return (
-        profile.preferredDisplayName ??
-        profile.fullName ??
-        composedProfileName(profile)
-      );
+      return composedProfileName(profile) ?? clean(profile.fullName) ?? clean(profile.preferredDisplayName);
     case "email":
-      return profile.applicationIdentity.preferredEmail ?? profile.email;
+      return clean(profile.email) ?? clean(profile.applicationIdentity.preferredEmail);
     case "preferredEmail":
       return profile.applicationIdentity.preferredEmail ?? profile.email;
     case "phone":
-      return profile.applicationIdentity.preferredPhone ?? profile.phone;
+      return clean(profile.phone) ?? clean(profile.applicationIdentity.preferredPhone);
     case "preferredPhone":
       return profile.applicationIdentity.preferredPhone ?? profile.phone;
     case "currentLocation":
@@ -452,17 +464,9 @@ export function useResumeSourceNameForProfile(
     return profile;
   }
 
-  const nameParts = sourceFullName.split(/\s+/).filter(Boolean);
-  const firstName = nameParts[0] ?? null;
-  const lastName = nameParts.length > 1 ? (nameParts.at(-1) ?? null) : null;
-  const middleName =
-    nameParts.length > 2 ? nameParts.slice(1, -1).join(" ") : null;
-
   return {
     ...profile,
-    firstName,
-    middleName,
-    lastName,
+    ...deriveResumeNameParts(sourceFullName),
     fullName: sourceFullName,
     preferredDisplayName: null,
     resumeIdentityOwnership: null,
@@ -478,33 +482,11 @@ export function resolveResumeIdentity(
   profile: CandidateProfile,
   sourceCandidates: readonly ResumeImportFieldCandidate[] = [],
 ): ResumeIdentityResolution {
-  // The parts the user edits on Profile win over the imported full name:
-  // fixing "MARCUS BELL" to "Marcus Bell" in Basics used to leave the
-  // resume header shouting, because fullName kept the imported spelling.
+  // Compare whole names. A given name or surname can itself span several
+  // words, so splitting the composed name again loses information.
   const canonicalName = composedProfileName(profile) ?? clean(profile.fullName);
   const identity = resolveResumeContactIdentity(profile);
   const mismatchReasons: string[] = [];
-  const derivedParts = canonicalName?.split(/\s+/).filter(Boolean) ?? [];
-
-  if (
-    profile.firstName &&
-    derivedParts[0] &&
-    comparable(profile.firstName) !== comparable(derivedParts[0])
-  ) {
-    mismatchReasons.push(
-      "The visible first name does not match the resolved resume display name.",
-    );
-  }
-  if (
-    profile.lastName &&
-    derivedParts.length > 1 &&
-    comparable(profile.lastName) !==
-      comparable(derivedParts[derivedParts.length - 1])
-  ) {
-    mismatchReasons.push(
-      "The visible last name does not match the resolved resume display name.",
-    );
-  }
 
   const sourceIdentity = extractCanonicalResumeIdentity(
     profile.baseResume.textContent,
@@ -513,9 +495,8 @@ export function resolveResumeIdentity(
   );
 
   // A fresh placeholder profile is expected to be paired with a newly
-  // imported source. Once a real identity is present, source text must agree
-  // with the same visible identity used for rendering and applications —
-  // unless the person has said in so many words that this document is theirs.
+  // imported source. An original can show either the person's Basics or
+  // their chosen application identity. Rendering still uses their preference.
   const ownership = profile.resumeIdentityOwnership ?? null;
   const ownsSourceName =
     ownership !== null &&
@@ -533,6 +514,7 @@ export function resolveResumeIdentity(
     !ownsSourceName &&
     sourceIdentity.fullName &&
     identity.fullName &&
+    (!canonicalName || !valuesMatch("fullName", sourceIdentity.fullName, canonicalName)) &&
     !valuesMatch("fullName", sourceIdentity.fullName, identity.fullName)
   ) {
     mismatchReasons.push(
@@ -544,6 +526,7 @@ export function resolveResumeIdentity(
     !ownsSourceEmail &&
     sourceIdentity.email &&
     identity.email &&
+    (!profile.email || !valuesMatch("email", sourceIdentity.email, profile.email)) &&
     !valuesMatch("email", sourceIdentity.email, identity.email)
   ) {
     mismatchReasons.push(
@@ -552,6 +535,23 @@ export function resolveResumeIdentity(
   }
 
   return { identity, mismatchReasons };
+}
+
+/** A name mismatch also holds unrelated fields from the same document.
+ * They can still be pending after the name itself was corrected. */
+export function hasDocumentIdentityHold(
+  candidate: ResumeImportFieldCandidate,
+): boolean {
+  return (
+    candidate.resolution === "needs_review" &&
+    Boolean(
+      candidate.resolutionReason?.startsWith(
+        "identity_mismatch_requires_review:",
+      ),
+    ) &&
+    (candidate.target.key === "fullName" ||
+      candidateIdentityValue(candidate) === null)
+  );
 }
 
 /**

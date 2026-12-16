@@ -1,5 +1,6 @@
 import {
   CandidateExperienceSchema,
+  CandidateLanguageSchema,
   createFreshStartCandidateProfile,
   type CandidateProfile,
 } from "@nestor/contracts";
@@ -72,6 +73,22 @@ export function profileFromResumeText(
       );
     }
   }
+  const spokenLanguages: CandidateProfile["spokenLanguages"] = [];
+  for (const line of sections.get("LANGUAGES") ?? []) {
+    const cleaned = line.replace(/^[-•]\s*/u, "").trim();
+    if (!cleaned) continue;
+    const [languagePart, ...rest] = cleaned.split(/\s*[-–—:]\s*/u);
+    const language = languagePart?.trim();
+    if (!language) continue;
+    const proficiency = rest.join(" - ").trim() || null;
+    spokenLanguages.push(
+      CandidateLanguageSchema.parse({
+        id: `${persona}_language_${spokenLanguages.length + 1}`,
+        language,
+        proficiency,
+      }),
+    );
+  }
   const words = name
     .split(/\s+/u)
     .map((word) => word[0] + word.slice(1).toLowerCase());
@@ -97,6 +114,7 @@ export function profileFromResumeText(
       .split(/\s*,\s*/u)
       .filter(Boolean),
     experiences,
+    spokenLanguages,
     baseResume: {
       ...fresh.baseResume,
       id: `resume_${persona}`,

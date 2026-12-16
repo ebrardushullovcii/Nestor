@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApplicationQuestionRecordSchema,
   ApplicationRecordSchema,
@@ -467,5 +467,51 @@ describe("ApplicationDocumentLibrary", () => {
     expect(unlinkedEvidence?.label).toBe(
       "Independent win (unattributed — no employer or project linked)",
     );
+  });
+
+  it("retains full evidence lineage on model-authored documents and emits zero self_limit_hit warnings (ADR 0079)", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const base = createGrounding();
+      const richProfile = {
+        ...base.profile,
+        experiences: Array.from({ length: 6 }, (_, index) => ({
+          ...base.profile.experiences[0]!,
+          id: `exp_rich_${index}`,
+          title: `Staff Engineer ${index}`,
+          companyName: `Company ${index}`,
+          summary: `Delivered platform workflow reliability milestone ${index}.`,
+          achievements: [
+            `Reduced latency by ${10 + index}% across service ${index}.`,
+            `Launched automation pipeline ${index}.`,
+          ],
+        })),
+      };
+
+      const writtenProposal = await library.propose({
+        kind: "cover_letter",
+        writtenContent: "Custom model-authored cover letter grounded in profile.",
+        grounding: {
+          ...base,
+          profile: richProfile,
+        },
+      });
+      expect(writtenProposal.evidence.length).toBeGreaterThan(3);
+
+      await library.propose({
+        kind: "short_response",
+        grounding: {
+          ...base,
+          profile: richProfile,
+        },
+      });
+
+      const selfLimitLogs = warnSpy.mock.calls.filter(([line]) =>
+        String(line).startsWith("[self_limit_hit]"),
+      );
+      expect(selfLimitLogs).toEqual([]);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

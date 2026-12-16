@@ -44,6 +44,8 @@ export type ReadDiscoveryPostingPage = (
     jsonQuery?: Record<string, unknown>;
     /** Only where the address lands after its redirects; the body is not read. */
     landingOnly?: boolean;
+    /** Optional per-request connection idle timeout override in milliseconds. */
+    idleTimeoutMs?: number;
   },
 ) => Promise<{ html: string; finalUrl: string; visibleText?: string }>;
 
@@ -131,6 +133,8 @@ export interface ExtractedListingDetail {
   employmentType: string | null;
   /** ISO timestamp when the record carried a parseable posting date. */
   postedAt: string | null;
+  /** Original datePosted when the record supplied a label instead of an ISO date. */
+  postedAtText?: string;
   validThrough: string | null;
   workModeHints: string[];
   directApplyUrl: string | null;

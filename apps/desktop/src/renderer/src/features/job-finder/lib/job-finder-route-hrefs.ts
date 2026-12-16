@@ -1,3 +1,5 @@
+import type { JobStage } from "@nestor/contracts";
+
 // Router-owned route paths for the Job Finder surfaces. Render them through
 // react-router <Link to> (or navigate()) so every in-app navigation goes
 // through the router and stays guarded by the page controller's dirty-state
@@ -15,6 +17,28 @@ export const JOB_FINDER_ROUTE_PATHS = {
   profileFiles: "/job-finder/profile?section=files",
   settings: "/job-finder/settings",
 } as const;
+
+/** Resolve links from any source using the job's current stage. */
+export function savedJobHref(jobId: number, stage: JobStage): string {
+  if (stage === "applied")
+    return `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${jobId}`;
+  if (stage === "shortlisted" || stage === "resume")
+    return `${JOB_FINDER_ROUTE_PATHS.reviewQueue}?jobId=${jobId}`;
+  return `${JOB_FINDER_ROUTE_PATHS.discovery}?job=${jobId}`;
+}
+
+/** Keep names with historical IDs so the filter still makes sense after Undo. */
+export function sourceReviewHref(
+  sites: readonly { id: number | string; label: string }[],
+): string {
+  const query = new URLSearchParams();
+  if (!sites.length) query.append("source", "");
+  for (const { id, label } of sites) {
+    query.append("source", String(id));
+    query.append("sourceLabel", label);
+  }
+  return `${JOB_FINDER_ROUTE_PATHS.discovery}?${query}`;
+}
 
 /** The file kinds Profile › Files can preselect from a link. */
 export type ProfileFileKindHint =
@@ -58,6 +82,10 @@ export function inferFileKindForQuestion(question: {
   if (/photo|image|headshot|picture/u.test(prompt)) return "image";
   return "other";
 }
+
+/** The Settings group that owns AI provider, key and behavior (ADR 0025). */
+export const SETTINGS_AI_BEHAVIOR_ANCHOR_ID = "settings-ai-behavior";
+export const JOB_FINDER_SETTINGS_AI_HREF = `${JOB_FINDER_ROUTE_PATHS.settings}#${SETTINGS_AI_BEHAVIOR_ANCHOR_ID}`;
 
 /** The Settings group that owns how picky a search is (ADR 0025). */
 export const SETTINGS_AI_JOB_SEARCH_ANCHOR_ID = "settings-ai-job-search";

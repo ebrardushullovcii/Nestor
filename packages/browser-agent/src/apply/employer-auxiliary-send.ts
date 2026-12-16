@@ -81,6 +81,7 @@ export function trackedFrameOrigin(frame: string | undefined): string | null {
  * of the same application are preserved.
  */
 export function buildEmployerAuxiliaryPrePressSnapshot(input: {
+  savedResume?: string | undefined;
   tabState: AuxiliaryTabFormState;
   prePress: ApplyFormObservation;
   submitReviewAttachments: ApplyAgentResult["attachments"];
@@ -177,6 +178,7 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
     ),
   ];
   const attachmentReceipt = buildAttachmentReceipt({
+    savedResume: input.savedResume,
     attachments,
     filled: reviewFilled,
     observation: prePress,

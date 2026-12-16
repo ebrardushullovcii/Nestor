@@ -1,5 +1,11 @@
 import type { JobChange, JobStageCounts } from "@nestor/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
@@ -27,6 +33,18 @@ export type StoreListState<
      * "–", never as 0.
      */
     countsKnown: boolean;
+    /**
+     * The rows, counts and extras are the previous query's, kept drawn
+     * while this query's first page is read (`holdKey`). `loading` is true
+     * meanwhile: nothing here describes the new query yet.
+     */
+    stale: boolean;
+    /**
+     * A held page was let go because the new one took longer than
+     * `HOLD_MS`: whatever stands in for it paints at once, not after a
+     * second wait.
+     */
+    holdExpired: boolean;
   };
 
 export const LIST_PAGE_SIZE = 50;
@@ -34,6 +52,13 @@ export const LIST_PAGE_SIZE = 50;
 const REFRESH_MAX = 200;
 /** Changes arrive in bursts during a search; refetch at most this often. */
 const REFRESH_GAP_MS = 400;
+/**
+ * How long a held page stays up while the next query is read: the
+ * loading placeholder's own wait. A read that usually lands within a frame
+ * never blanks the list; a slow one shows the placeholder, never the old
+ * rows as if they answered the new query.
+ */
+export const HOLD_MS = 120;
 
 const EMPTY_COUNTS: JobStageCounts = {
   found: 0,
@@ -89,14 +114,34 @@ function reuseRows<Row extends { id: number }>(
   return changed ? rows : (before as Row[]);
 }
 
+/** The same list with no page yet: a new query's first read is under way. */
+function clearedPage<State extends StoreListState<unknown, unknown>>(
+  state: State,
+): State {
+  return {
+    ...state,
+    rows: [],
+    nextCursor: null,
+    total: 0,
+    totalCapped: false,
+    loading: true,
+    error: null,
+    stale: false,
+    holdExpired: false,
+  };
+}
+
 /**
  * Any list read from the job store: the first page, more pages as the person
  * scrolls, and a quiet refetch of what is on screen when a `jobs:changed`
  * event touches it. Rows a move takes away leave at once (`removeRows`).
  *
- * `key` names the list's query; a new key starts the list over. `load`
+ * `key` names the list's query; a new key starts the list over, or, with
+ * the same `holdKey`, keeps the shown page up (`stale`) until its own
+ * first page arrives. `load`
  * fetches one page from a cursor. `refreshOn` decides which changes matter
- * (default: any change that names a stage, since the counts move too).
+ * and can request just the tab counts when the rows are unaffected.
+ * An immediate refresh supersedes any queued background change.
  */
 export function useStoreList<
   Row extends { id: number },
@@ -109,22 +154,27 @@ export function useStoreList<
     cursor: string | null;
     limit: number;
   }) => Promise<StoreListPage<Row, Counts> & Extra>;
-  refreshOn?: (change: JobChange) => boolean;
+  refreshOn?: (change: JobChange) => boolean | "counts" | "immediate";
+  loadCounts?: () => Promise<Counts>;
   /** Counts before the first page arrives; job stage counts by default. */
   emptyCounts?: Counts;
   /** Keep the visible rows still while a person edits a detail form. */
   pauseUpdates?: boolean;
+  /** Rows in the first page and each page after it; 50 by default. */
+  pageSize?: number;
+  /**
+   * The list apart from its filters (its tab, its scope). A new `key` with
+   * the same `holdKey` keeps the shown page drawn, marked `stale`, until
+   * the new first page arrives (at most `HOLD_MS`), so changing a filter
+   * never blanks the list for a frame. Without it, a new key starts over.
+   */
+  holdKey?: string | undefined;
 }) {
   const { key } = options;
-  const loadRef = useRef(options.load);
-  loadRef.current = options.load;
-  const refreshOnRef = useRef(options.refreshOn);
-  refreshOnRef.current = options.refreshOn;
-  const paused = useRef(options.pauseUpdates ?? false);
-  paused.current = options.pauseUpdates ?? false;
-  const pendingRefresh = useRef(false);
-
-  const [state, setState] = useState<StoreListState<Row, Counts, Extra>>(() => {
+  type State = StoreListState<Row, Counts, Extra>;
+  type Read = "rows" | "counts" | "more";
+  const latest = useRef(options);
+  const [state, setState] = useState<State>(() => {
     // No page yet, so none of its extra fields.
     const empty: StoreListState<Row, Counts> = {
       rows: [],
@@ -135,159 +185,308 @@ export function useStoreList<
       loading: true,
       error: null,
       countsKnown: false,
+      stale: false,
+      holdExpired: false,
     };
-    return empty as StoreListState<Row, Counts, Extra>;
+    return empty as State;
   });
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const generation = useRef(0);
-  const loadingMore = useRef(false);
+  // A queued read may start before React renders the preceding page. Publish
+  // the cursor and rows together so it always sees the committed prefix.
+  const current = useRef(state);
+  const publish = useCallback((next: State) => {
+    current.current = next;
+    setState(next);
+  }, []);
+  const revision = useRef(0);
+  const loadedKey = useRef<string | null>(null);
+  const dirtyWhileHidden = useRef<"rows" | "counts" | null>(null);
+  const onShownChange = useRef<((change: JobChange) => void) | null>(null);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const endHold = useCallback(() => {
+    if (holdTimer.current !== null) clearTimeout(holdTimer.current);
+    holdTimer.current = null;
+  }, []);
+  useEffect(() => endHold, [endHold]);
+  const reader = useRef<{
+    refresh: () => Promise<void>;
+    loadMore: () => Promise<void>;
+    resume: () => void;
+  } | null>(null);
 
-  const apply = useCallback(
-    (page: StoreListPage<Row, Counts> & Extra, rows: Row[]) =>
-      setState((current): StoreListState<Row, Counts, Extra> => {
-        const next = {
+  // Whether a new key keeps the shown page up: the same list (`holdKey`)
+  // with a page that answered its query, or one already held.
+  const holds = (shown: State) =>
+    options.holdKey !== undefined &&
+    latest.current.holdKey === options.holdKey &&
+    (shown.stale || (!shown.loading && shown.error === null));
+  // The render that brings a new key runs before the effect below: it
+  // already says the rows are not this query's, so nothing reads the held
+  // page (or its counts) as the new query's answer.
+  const keyChanging = latest.current.key !== key;
+  const holdingNow = keyChanging && holds(current.current);
+
+  useLayoutEffect(() => {
+    if (latest.current.key !== key) {
+      revision.current++;
+      loadedKey.current = null;
+      dirtyWhileHidden.current = null;
+      const shown = current.current;
+      const hold = holds(shown);
+      endHold();
+      if (hold) {
+        if (!shown.stale) publish({ ...shown, loading: true, stale: true });
+        holdTimer.current = setTimeout(() => {
+          holdTimer.current = null;
+          if (current.current.stale)
+            publish({ ...clearedPage(current.current), holdExpired: true });
+        }, HOLD_MS);
+      } else {
+        publish(clearedPage(shown));
+      }
+    }
+    latest.current = options;
+  });
+  useEffect(() => {
+    if (!options.pauseUpdates) reader.current?.resume();
+  }, [options.pauseUpdates]);
+
+  // One change subscription for the component's lifetime: forwards directly
+  // while shown, and records only a dirty flag (zero IPC, zero re-renders)
+  // while kept hidden so returning with no changes skips redundant reloads.
+  useEffect(() => {
+    return window.nestor.jobs.onChange((change) => {
+      if (onShownChange.current) {
+        onShownChange.current(change);
+        return;
+      }
+      const scope =
+        latest.current.refreshOn?.(change) ?? change.stages.length > 0;
+      if (!scope) return;
+      if (scope === true || scope === "immediate") {
+        dirtyWhileHidden.current = "rows";
+      } else if (dirtyWhileHidden.current === null) {
+        dirtyWhileHidden.current = "counts";
+      }
+    });
+  }, []);
+
+  // A kept route owns a reader only while visible. A different query gets a
+  // fresh queue and cursor, independent of any obsolete IPC still returning.
+  useEffectWhileKeptRouteShown(() => {
+    let live = true;
+    let pending: "rows" | "counts" | null = null;
+    let more = false;
+    let paging = false;
+    let running: Promise<void> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastChangeRead = 0;
+
+    async function read(kind: Read) {
+      const start = revision.current;
+      const { load, loadCounts } = latest.current;
+      const pageSize = latest.current.pageSize ?? LIST_PAGE_SIZE;
+      const before = current.current;
+      const valid = () => {
+        if (!live || start !== revision.current) return false;
+        if (!latest.current.pauseUpdates) return true;
+        pending = "rows";
+        return false;
+      };
+      try {
+        if (
+          kind === "counts" &&
+          loadCounts &&
+          before.countsKnown &&
+          !before.error
+        ) {
+          const counts = await loadCounts();
+          if (valid() && !same(before.counts, counts))
+            publish({ ...before, counts });
+          return;
+        }
+        const append = kind === "more";
+        const rows = append ? [...before.rows] : [];
+        const seen = new Set(rows.map((row) => row.id));
+        // A held page is another query's: read a first page, not its length.
+        const want = Math.max(pageSize, before.stale ? 0 : before.rows.length);
+        let cursor = append ? before.nextCursor : null;
+        let page: StoreListPage<Row, Counts> & Extra;
+        do {
+          page = await load({
+            cursor,
+            limit: append
+              ? pageSize
+              : Math.min(REFRESH_MAX, want - rows.length),
+          });
+          if (!valid()) return;
+          for (const row of page.rows) {
+            if (!seen.has(row.id)) {
+              seen.add(row.id);
+              rows.push(row);
+            }
+          }
+          cursor = page.rows.length ? page.nextCursor : null;
+        } while (!append && cursor && rows.length < want);
+
+        const next: State = {
           ...page,
-          rows: reuseRows(current.rows, rows),
-          counts: same(current.counts, page.counts)
-            ? current.counts
+          rows: append ? rows : reuseRows(before.rows, rows),
+          counts: same(before.counts, page.counts)
+            ? before.counts
             : page.counts,
           loading: false,
           error: null,
           countsKnown: true,
+          stale: false,
+          holdExpired: false,
         };
-        // A refresh that changed nothing renders nothing.
-        return Object.keys(next).every((key) =>
-          Object.is(
-            next[key as keyof typeof next],
-            current[key as keyof typeof current],
-          ),
+        loadedKey.current = key;
+        endHold();
+        if (
+          Object.keys(next).length !== Object.keys(before).length ||
+          Object.keys(next).some((name) => {
+            const field = name as keyof State;
+            return !Object.is(next[field], before[field]);
+          })
         )
-          ? current
-          : next;
-      }),
+          publish(next);
+      } catch (error) {
+        if (valid()) {
+          endHold();
+          // A held page never stands beside the new query's error.
+          publish({
+            ...(before.stale ? clearedPage(before) : before),
+            loading: false,
+            error: describe(error),
+          });
+        }
+      }
+    }
+
+    // At most one read and one trailing invalidation. A scroll during a
+    // refresh uses its new cursor. A refresh during a scroll keeps that page.
+    function drain(): Promise<void> {
+      if (running) return running;
+      if (!live || latest.current.key !== key || latest.current.pauseUpdates)
+        return Promise.resolve();
+      const kind =
+        more && current.current.nextCursor ? "more" : timer ? null : pending;
+      more = false;
+      if (!kind) return Promise.resolve();
+      paging = kind === "more";
+      if (!paging) {
+        pending = null;
+        if (!current.current.loading) lastChangeRead = Date.now();
+      }
+      running = read(kind).then(() => {
+        running = null;
+        paging = false;
+        return drain();
+      });
+      return running;
+    }
+
+    const refresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      pending = "rows";
+      return drain();
+    };
+    reader.current = {
+      refresh,
+      loadMore: () => {
+        if (
+          !paging &&
+          current.current.nextCursor &&
+          !current.current.stale &&
+          !latest.current.pauseUpdates
+        )
+          more = true;
+        return drain();
+      },
+      resume: () => void drain(),
+    };
+    onShownChange.current = (change) => {
+      const scope =
+        latest.current.refreshOn?.(change) ?? change.stages.length > 0;
+      if (!scope) return;
+      if (scope === "immediate") {
+        if (running && !paging) revision.current++;
+        void refresh();
+        return;
+      }
+      if (pending) {
+        if (scope === true) pending = "rows";
+        return;
+      }
+      pending = scope === true ? "rows" : "counts";
+      if (latest.current.pauseUpdates) return;
+      timer = setTimeout(
+        () => {
+          timer = null;
+          void drain();
+        },
+        Math.max(0, lastChangeRead + REFRESH_GAP_MS - Date.now()),
+      );
+    };
+    const dirty = dirtyWhileHidden.current;
+    dirtyWhileHidden.current = null;
+    if (
+      loadedKey.current !== key ||
+      current.current.error !== null ||
+      dirty === "rows"
+    ) {
+      void refresh();
+    } else if (dirty === "counts") {
+      pending = "counts";
+      void drain();
+    }
+    return () => {
+      live = false;
+      if (running || pending === "rows") dirtyWhileHidden.current = "rows";
+      else if (pending === "counts" && dirtyWhileHidden.current === null)
+        dirtyWhileHidden.current = "counts";
+      onShownChange.current = null;
+      reader.current = null;
+      if (timer) clearTimeout(timer);
+    };
+  }, [key, publish, endHold]);
+
+  const refresh = useCallback(
+    () => reader.current?.refresh() ?? Promise.resolve(),
+    [],
+  );
+  const loadMore = useCallback(
+    () => reader.current?.loadMore() ?? Promise.resolve(),
     [],
   );
 
-  const refresh = useCallback(async () => {
-    if (paused.current) {
-      pendingRefresh.current = true;
-      return;
-    }
-    const current = generation.current;
-    // Everything the person has loaded comes back, in place: a person far
-    // down a long list keeps their rows and their scroll position.
-    const want = Math.max(LIST_PAGE_SIZE, stateRef.current.rows.length);
-    try {
-      const rows: Row[] = [];
-      const seen = new Set<number>();
-      let page: (StoreListPage<Row, Counts> & Extra) | null = null;
-      let cursor: string | null = null;
-      do {
-        page = await loadRef.current({
-          cursor,
-          limit: Math.min(REFRESH_MAX, want - rows.length),
-        });
-        if (current !== generation.current) return;
-        for (const row of page.rows)
-          if (!seen.has(row.id)) {
-            seen.add(row.id);
-            rows.push(row);
-          }
-        cursor = page.rows.length > 0 ? page.nextCursor : null;
-      } while (cursor && rows.length < want);
-      if (paused.current) pendingRefresh.current = true;
-      else apply(page, rows);
-    } catch (error) {
-      if (current === generation.current)
-        setState((s) => ({ ...s, loading: false, error: describe(error) }));
-    }
-    // `key` restarts the list; the loader itself is read from a ref.
-  }, [apply, key]);
-
-  useEffect(() => {
-    if (!options.pauseUpdates && pendingRefresh.current) {
-      pendingRefresh.current = false;
-      void refresh();
-    }
-  }, [options.pauseUpdates, refresh]);
-
-  useEffect(() => {
-    generation.current += 1;
-    setState((s) => ({ ...s, rows: [], loading: true, error: null }));
-    void refresh();
-  }, [refresh]);
-
-  // Listens only while the screen shows: a kept screen hidden behind another
-  // one reads nothing, and reads once when it shows again.
-  const shownWith = useRef<typeof refresh | null>(null);
-  useEffectWhileKeptRouteShown(() => {
-    // A new list (a new `refresh`) is loaded by the effect above.
-    if (shownWith.current === refresh) void refresh();
-    shownWith.current = refresh;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let last = 0;
-    const schedule = () => {
-      if (timer) return;
-      const wait = Math.max(0, last + REFRESH_GAP_MS - Date.now());
-      timer = setTimeout(() => {
-        timer = null;
-        last = Date.now();
-        void refresh();
-      }, wait);
-    };
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      const matters = refreshOnRef.current ?? ((c) => c.stages.length > 0);
-      if (matters(change)) schedule();
-    });
-    return () => {
-      unsubscribe();
-      if (timer) clearTimeout(timer);
-    };
-  }, [refresh]);
-
-  const loadMore = useCallback(async () => {
-    if (paused.current) return;
-    const { nextCursor } = stateRef.current;
-    if (!nextCursor || loadingMore.current) return;
-    loadingMore.current = true;
-    const current = generation.current;
-    try {
-      const page = await loadRef.current({
-        cursor: nextCursor,
-        limit: LIST_PAGE_SIZE,
-      });
-      if (current !== generation.current) return;
-      if (paused.current) {
-        pendingRefresh.current = true;
-        return;
-      }
-      const seen = new Set(stateRef.current.rows.map((row) => row.id));
-      apply(page, [
-        ...stateRef.current.rows,
-        ...page.rows.filter((row) => !seen.has(row.id)),
-      ]);
-    } catch (error) {
-      if (current === generation.current)
-        setState((s) => ({ ...s, error: describe(error) }));
-    } finally {
-      loadingMore.current = false;
-    }
-  }, [apply]);
-
   /** Takes rows out at once after a move; the next refetch confirms it. */
-  const removeRows = useCallback((moved: (id: number) => boolean) => {
-    setState((s) => {
-      const rows = s.rows.filter((row) => !moved(row.id));
-      return {
-        ...s,
+  const removeRows = useCallback(
+    (moved: (id: number) => boolean) => {
+      const before = current.current;
+      const rows = before.rows.filter((row) => !moved(row.id));
+      // An earlier read must not put an optimistically removed row back.
+      // Held rows are another query's: the read for this one goes on, and
+      // the move's own change reads the list again after it.
+      if (!before.stale) revision.current++;
+      publish({
+        ...before,
         rows,
-        total: Math.max(0, s.total - (s.rows.length - rows.length)),
-      };
-    });
-  }, []);
+        total: Math.max(0, before.total - (before.rows.length - rows.length)),
+      });
+    },
+    [publish],
+  );
 
-  return { ...state, loadMore, refresh, removeRows };
+  return {
+    ...state,
+    loading: state.loading || keyChanging,
+    stale: state.stale || holdingNow,
+    loadMore,
+    refresh,
+    removeRows,
+  };
 }
 
 export type StoreList<Row extends { id: number }> = ReturnType<

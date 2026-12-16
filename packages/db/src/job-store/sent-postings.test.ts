@@ -9,17 +9,23 @@ import {
   type ApplicationAttestationKind,
   type FoundJob,
 } from "@nestor/contracts";
-import { afterEach, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { createApplicationStore } from "./applications";
 import { findSentJobsByRecordedUrl } from "./found-jobs";
 import {
   approveOriginalResumesForTests,
   openJobStore,
+  resetJobStore,
   type JobStore,
 } from "./job-store";
 import { mergeSamePostings } from "./same-postings";
 import { createSendGuards } from "./send-guards";
+import { createStatements } from "./statements";
 import {
   effectiveLedgerOutcomes,
   effectiveSubmittedLedgerOutcomes,
@@ -96,6 +102,426 @@ function sent(store: JobStore, id: number, form: string): number {
     );
   return application.id;
 }
+
+it.each([false, true])(
+  "keeps roles using one form separate across reads, sends and restart (reverse=%s)",
+  (reverse) => {
+    const folder = mkdtempSync(join(tmpdir(), "nestor-shared-form-"));
+    const file = join(folder, "jobs.sqlite");
+    const form = "https://forms.test/intake/ab23XY";
+    const roles = ["Control Systems Engineer", "Junior Engineer"].map(
+      (title, i) => {
+        const url = `https://board.test/jobs/${501 + i}`;
+        return posting({
+          title,
+          url,
+          sourceId: "board",
+          sourceJobId: String(501 + i),
+          applyUrl: form,
+          description: `Details for ${title}`,
+          listingCardEvidence: {
+            url,
+            sourceId: "board",
+            fingerprint: `v3:${i}`,
+          },
+        });
+      },
+    );
+    if (reverse) roles.reverse();
+    const [first, second] = roles as [FoundJob, FoundJob];
+    let store = openJobStore(file);
+    try {
+      const saved = store.saveFoundJobs({ searchId: "first", jobs: roles });
+      expect(saved.added).toHaveLength(2);
+      expect(saved.merged).toEqual([]);
+      const [a, b] = saved.ids as [number, number];
+      const app = sent(store, a, form);
+      store.sql("INSERT INTO send_outcomes VALUES (?,?,?)").run(
+        "receipt",
+        String(a),
+        JSON.stringify({
+          outcome: "submitted",
+          evidence: [
+            {
+              destination: {
+                origin: "https://forms.test",
+                safePath: "/intake/ab23XY",
+              },
+            },
+          ],
+        }),
+      );
+      const repeat = () => {
+        const copy = (job: FoundJob) => ({
+          ...job,
+          url: `https://feed.test/jobs/${job.sourceJobId}`,
+          sourceId: "feed",
+          listingCardEvidence: {
+            url: `https://feed.test/jobs/${job.sourceJobId}`,
+            sourceId: "feed",
+            fingerprint: `v3:${job.sourceJobId}`,
+          },
+          applyUrl: `${form}?utm_source=feed`,
+        });
+        const result = store.saveFoundJobs({
+          searchId: "again",
+          jobs: [second, first, copy(second), copy(first)],
+        });
+        expect(result.ids).toEqual([b, a, b, a]);
+        expect(result.added).toEqual([]);
+        expect(result.alreadySaved).toEqual([b, a]);
+        for (const [id, job] of [
+          [a, first],
+          [b, second],
+        ] as const) {
+          const row = store.getJob(id)!;
+          expect(row).toMatchObject({
+            url: job.url,
+            title: job.title,
+            description: job.description,
+            applyUrl: form,
+            stage: id === a ? "applied" : "found",
+            sourceCount: 2,
+          });
+          expect(row.sightings.map((s) => s.url).sort()).toEqual(
+            [job.url, copy(job).url].sort(),
+          );
+          expect(
+            store
+              .sql("SELECT job_id FROM listing_card_evidence WHERE url=?")
+              .get(new URL(job.url).host + new URL(job.url).pathname),
+          ).toEqual({ job_id: id });
+        }
+        expect(
+          store.sql("SELECT id,job_id,state FROM applications").all(),
+        ).toEqual([{ id: app, job_id: a, state: "submitted" }]);
+        expect(store.sql("SELECT job_id FROM send_outcomes").all()).toEqual([
+          { job_id: String(a) },
+        ]);
+        expect(store.findKnownUrls([form])).toEqual([]);
+      };
+      repeat();
+      store.close();
+      store = openJobStore(file);
+      expect(store.mergeSamePostings()).toEqual({
+        merged: [],
+        keptApart: [],
+        untangled: [],
+      });
+      repeat();
+    } finally {
+      store.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  },
+);
+
+it("keeps each listing when different feeds resolve redirects to the same employer form after a send", () => {
+  const store = open();
+  const form = "https://careers.n8n.test/forms/shared-42";
+  const first = posting({ title: "Designer", applyUrl: form });
+  const second = posting({
+    title: "Developer",
+    url: "https://other.test/jobs/60",
+    sourceId: "other",
+    sourceJobId: "60",
+    applyUrl: "https://other.test/go/60",
+  });
+  const {
+    ids: [a, b],
+  } = store.saveFoundJobs({ searchId: "initial", jobs: [first, second] });
+  sent(store, a!, form);
+  const resolved = {
+    ...second,
+    applyUrl: form,
+    facts: { fullListingRead: true, applyLinkFollowedUrl: second.applyUrl },
+  };
+  const copy = {
+    ...resolved,
+    sourceId: "feed",
+    url: "https://feed.test/jobs/70",
+  };
+  expect(
+    store.saveFoundJobs({ searchId: "again", jobs: [resolved, copy] }).ids,
+  ).toEqual([b, b]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+  expect(store.getJob(a!)?.sightings).toHaveLength(1);
+  expect(store.getJob(b!)?.sightings).toHaveLength(2);
+  expect(store.getJob(b!)?.stage).toBe("found");
+});
+
+it("reads submitted details and the send ledger once across targets and discovery batches", () => {
+  const store = open();
+  const [id] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [posting({})],
+  }).added;
+  sent(store, id!, "https://ats.test/company/role-1000");
+  store
+    .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+    .run(
+      "receipt",
+      String(id),
+      JSON.stringify({ outcome: "submitted", evidence: [] }),
+    );
+  const reads = vi.spyOn(StatementSync.prototype, "all");
+  try {
+    const jobs = Array.from({ length: 12 }, (_, i) =>
+      posting({
+        title: `Engineer ${i}`,
+        url: `https://board.test/engineering/role-${1000 + i}`,
+        applyUrl: `https://ats.test/company/role-${2000 + i}`,
+      }),
+    );
+    for (const batch of [
+      jobs.slice(0, 6),
+      ...jobs.slice(6).map((job) => [job]),
+    ]) {
+      store.saveFoundJobs({ searchId: null, jobs: batch });
+    }
+    const queries = reads.mock.contexts.map(
+      (statement) => (statement as StatementSync).sourceSQL,
+    );
+    expect([
+      queries.filter(
+        (query) =>
+          query.includes("d.execution_json") &&
+          query.includes("a.submitted_at IS NOT NULL"),
+      ).length,
+      queries.filter(
+        (query) =>
+          query.includes("FROM send_outcomes") && !query.includes("job_id = ?"),
+      ).length,
+      queries.filter((query) => query.includes("FROM send_keys")).length,
+    ]).toEqual([1, 1, 1]);
+  } finally {
+    reads.mockRestore();
+  }
+});
+
+it("refreshes authoritative targets and role pages across nested writes, rollback and another connection", () => {
+  const directory = mkdtempSync(join(tmpdir(), "nestor-send-index-"));
+  const file = join(directory, "store.sqlite");
+  const store = openJobStore(file);
+  const other = new DatabaseSync(file);
+  try {
+    const [id] = store.saveFoundJobs({ searchId: null, jobs: [posting({})] })
+      .added as [number];
+    const target = (n: number) => `ats.test/company/role-${n}`;
+    const matches = (n: number) =>
+      findSentJobsByRecordedUrl(store.sql, target(n), "n8n");
+    expect(matches(1001)).toEqual([]);
+    const app = sent(store, id, `https://${target(1001)}`);
+    const uncached = sentPages(store.sql, id);
+    expect(matches(1001)).toEqual([id]);
+    expect(sentPages(store.sql, id)).toEqual(uncached);
+    const setReview = (n: number) =>
+      store
+        .sql(
+          "UPDATE application_details SET execution_json=NULL, review_json=? WHERE application_id=?",
+        )
+        .run(JSON.stringify({ pageUrl: `https://${target(n)}` }), app);
+    store.transaction(() => {
+      store
+        .sql("UPDATE applications SET submission_outcome_json=NULL WHERE id=?")
+        .run(app);
+      setReview(1002);
+      expect(matches(1001)).toEqual([]);
+      expect(matches(1002)).toEqual([id]);
+      expect(sentPages(store.sql, id)).toEqual(new Set([target(1002)]));
+      store.sql("UPDATE jobs SET company='Other' WHERE id=?").run(id);
+      expect(matches(1002)).toEqual([]);
+      store.sql("UPDATE jobs SET company='n8n' WHERE id=?").run(id);
+      expect(matches(1002)).toEqual([id]);
+    });
+    expect(() =>
+      store.transaction(() => {
+        setReview(1003);
+        expect(matches(1003)).toEqual([id]);
+        throw new Error("abandon");
+      }),
+    ).toThrow("abandon");
+    // Write again before reading so reusing a rolled-back counter would fail.
+    setReview(1004);
+    expect(matches(1003)).toEqual([]);
+    expect(matches(1004)).toEqual([id]);
+    other
+      .prepare(
+        "UPDATE applications SET state='failed', submitted_at=NULL WHERE id=?",
+      )
+      .run(app);
+    expect(matches(1004)).toEqual([]);
+    expect(sentPages(store.sql, id)).toEqual(new Set());
+  } finally {
+    other.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each(["rowid", "_rowid_", "oid"])(
+  "refreshes both send indexes when %s changes the winning revision",
+  (alias) => {
+    const store = open();
+    const [id] = store.saveFoundJobs({ searchId: null, jobs: [posting({})] })
+      .added as [number];
+    const target = "ats.test/company/role-8001";
+    const matches = () => findSentJobsByRecordedUrl(store.sql, target, "n8n");
+    const insert = store.sql("INSERT INTO send_outcomes VALUES (?,?,?)");
+    for (const outcome of ["not_submitted", "submitted"]) {
+      insert.run(
+        outcome,
+        String(id),
+        JSON.stringify({
+          outcome,
+          idempotencyKey: "call",
+          attemptedAt: "2026-12-01T10:00:00.000Z",
+          evidence: [
+            {
+              destination: {
+                origin: "https://ats.test",
+                safePath: "/company/role-8001",
+              },
+            },
+          ],
+        }),
+      );
+    }
+    expect(matches()).toEqual([id]);
+    const move = store.sql(
+      `UPDATE send_outcomes SET ${alias} = ? WHERE id = 'not_submitted'`,
+    );
+    move.run(3);
+    expect(effectiveLedgerOutcomes(store.sql, id)[0]?.id).toBe("not_submitted");
+    expect(sentPages(store.sql, id)).toEqual(new Set());
+    expect(matches()).toEqual([]);
+    move.run(1);
+    expect(matches()).toEqual([id]);
+    expect(sentPages(store.sql, id)).toEqual(new Set([target]));
+  },
+);
+
+it("moves cached targets when a rowid alias changes the application details owner", () => {
+  const store = open();
+  const [first, second] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      posting({}),
+      posting({ title: "Designer", url: "https://board.test/jobs/8102" }),
+    ],
+  }).added as [number, number];
+  const target = "ats.test/company/role-8102";
+  const owner = sent(store, first, `https://${target}`);
+  const next = sent(store, second, "https://ats.test/company/role-8103");
+  store.sql("UPDATE applications SET submission_outcome_json=NULL").run();
+  store.sql("DELETE FROM application_details WHERE application_id=?").run(next);
+  const matches = () => findSentJobsByRecordedUrl(store.sql, target, "n8n");
+  expect(matches()).toEqual([first]);
+  store
+    .sql("UPDATE application_details SET _rowid_=? WHERE application_id=?")
+    .run(next, owner);
+  expect(sentPages(store.sql, first)).toEqual(new Set());
+  expect(matches()).toEqual([second]);
+  expect(sentPages(store.sql, second)).toEqual(new Set([target]));
+});
+
+it("reads through raw connections without TEMP triggers or stale results", () => {
+  const directory = mkdtempSync(join(tmpdir(), "nestor-raw-index-"));
+  const file = join(directory, "store.sqlite");
+  const store = openJobStore(file);
+  const raw = new DatabaseSync(file);
+  try {
+    const [id] = store.saveFoundJobs({ searchId: null, jobs: [posting({})] })
+      .added as [number];
+    const target = "ats.test/company/role-8101";
+    const app = sent(store, id, `https://${target}`);
+    const sql = createStatements(raw);
+    const matches = () => findSentJobsByRecordedUrl(sql, target, "n8n");
+    expect(matches()).toEqual([id]);
+    sql(
+      "UPDATE applications SET state='failed', submitted_at=NULL WHERE id=?",
+    ).run(app);
+    expect(matches()).toEqual([]);
+    expect(sentPages(sql, id)).toEqual(new Set());
+    sql("UPDATE applications SET state='submitted' WHERE id=?").run(app);
+    expect(matches()).toEqual([id]);
+    expect(sentPages(sql, id)).toEqual(new Set([target]));
+  } finally {
+    raw.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("drops old send matches on reset even when the new job reuses the same ID", () => {
+  const store = open();
+  const save = () =>
+    store.saveFoundJobs({ searchId: null, jobs: [posting({})] }).added[0]!;
+  const target = "ats.test/company/role-7001";
+  const matches = () => findSentJobsByRecordedUrl(store.sql, target, "n8n");
+  const id = save();
+  sent(store, id, `https://${target}`);
+  expect(matches()).toEqual([id]);
+  resetJobStore(store);
+  expect(save()).toBe(id);
+  expect(matches()).toEqual([]);
+  sent(store, id, `https://${target}`);
+  expect(matches()).toEqual([id]);
+});
+
+it("observes ledger-only sends, revised key pointers and removal before the next merge", () => {
+  const store = open();
+  const [id] = store.saveFoundJobs({ searchId: null, jobs: [posting({})] })
+    .added as [number];
+  const target = "ats.test/company/role-8899";
+  const matches = () => findSentJobsByRecordedUrl(store.sql, target, "n8n");
+  const outcome = (id: string, outcome: string) =>
+    JSON.stringify({
+      id,
+      outcome,
+      idempotencyKey: "key",
+      preflightId: "pf",
+      evidence: [
+        {
+          destination: {
+            origin: "https://ats.test",
+            safePath: "/company/role-8899",
+          },
+        },
+      ],
+    });
+  expect(matches()).toEqual([]);
+  const insert = store.sql("INSERT INTO send_outcomes VALUES (?,?,?)");
+  insert.run("confirmed", String(id), outcome("confirmed", "submitted"));
+  expect(matches()).toEqual([id]);
+  insert.run("revised", String(id), outcome("revised", "not_submitted"));
+  expect(matches()).toEqual([]);
+  store
+    .sql("INSERT INTO send_keys VALUES ('sk','key','pf',?)")
+    .run(JSON.stringify({ outcomeId: "confirmed", outcome: "submitted" }));
+  expect(matches()).toEqual([id]);
+  expect(sentPages(store.sql, id)).toEqual(new Set([target]));
+  store
+    .sql("UPDATE send_keys SET value=? WHERE id='sk'")
+    .run(JSON.stringify({ outcomeId: "revised", outcome: "not_submitted" }));
+  expect(matches()).toEqual([]);
+  expect(sentPages(store.sql, id)).toEqual(new Set());
+  store.sql("DELETE FROM send_outcomes WHERE id='revised'").run();
+  expect(matches()).toEqual([id]);
+  store.sql("DELETE FROM send_outcomes WHERE id='confirmed'").run();
+  expect(
+    store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        posting({
+          title: "Another role",
+          url: "https://board.test/roles/other-1234",
+          applyUrl: `https://${target}`,
+        }),
+      ],
+    }).added,
+  ).toHaveLength(1);
+});
 
 it("joins a board's second listing to the applied posting once its redirect is followed to the employer", () => {
   const store = open();
@@ -637,7 +1063,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
         sourceId: "remote",
         company: "MergeCo",
         title: "Backend Engineer II",
-        applyUrl: "https://jobs.ashby.test/mergeco/revised-role/application",
+        applyUrl:
+          "https://jobs.ashby.test/mergeco/11111111-1111-4111-8111-111111111111/application",
       }),
       posting({
         url: "https://www.nomads.test/jobs/same-post-mixed-1",
@@ -649,7 +1076,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
         sourceId: "remote",
         company: "KeepCo",
         title: "Platform Engineer II",
-        applyUrl: "https://jobs.ashby.test/keepco/confirmed-role/application",
+        applyUrl:
+          "https://jobs.ashby.test/keepco/33333333-3333-4333-8333-333333333333/application",
       }),
     ],
   }).added as [number, number, number, number];
@@ -660,7 +1088,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
     allowedJobIds: [revisedJob, mixedJob],
     applicationId: 201,
     keySuffix: "sp_rev",
-    destinationUrl: "https://jobs.ashby.test/mergeco/revised-role/application",
+    destinationUrl:
+      "https://jobs.ashby.test/mergeco/11111111-1111-4111-8111-111111111111/application",
     reviseTo: "not_submitted",
   });
   await commitGuardedSubmittedAndRevise({
@@ -668,7 +1097,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
     jobId: mixedJob,
     applicationId: 202,
     keySuffix: "sp_mix_rev",
-    destinationUrl: "https://jobs.ashby.test/keepco/revised-other/application",
+    destinationUrl:
+      "https://jobs.ashby.test/keepco/22222222-2222-4222-8222-222222222222/application",
     reviseTo: "outcome_uncertain",
   });
   await commitGuardedSubmittedAndRevise({
@@ -676,7 +1106,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
     jobId: mixedJob,
     applicationId: 202,
     keySuffix: "sp_mix_ok",
-    destinationUrl: "https://jobs.ashby.test/keepco/confirmed-role/application",
+    destinationUrl:
+      "https://jobs.ashby.test/keepco/33333333-3333-4333-8333-333333333333/application",
   });
 
   const report = mergeSamePostings(store.sql);

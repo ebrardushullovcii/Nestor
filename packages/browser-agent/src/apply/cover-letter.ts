@@ -9,7 +9,7 @@ import { normalizeSignal } from "./control-classification";
 import type { ApplyAnswerSources, ApplyFormControl } from "./types";
 
 export const APPLICATION_DOCUMENT_GROUNDING =
-  "Focus on verified experience in the applicant record that is relevant to the role. Never assert a categorical negative, such as never having worked with a technology or not speaking a language, unless the applicant record explicitly states it. Mention explicit saved constraints such as remote work or location only when directly asked or strictly relevant to the role.";
+  "Focus on verified experience in the applicant record that is relevant to the role. Write in a single, unified candidate voice where the attached resume IS the candidate's own background: never contrast 'my profile' with 'my attached CV' or 'my resume', never mention resume tailoring, drafting, tailoring modes, or skill extensions, and never narrate how skills or experience were adapted from one document to another. Never assert a categorical negative, such as never having worked with a technology or not speaking a language, unless the applicant record explicitly states it. Mention explicit saved constraints such as remote work or location only when directly asked or strictly relevant to the role.";
 
 /**
  * The letter that goes with an application.
@@ -78,7 +78,8 @@ export function requiredLetterFileType(
 }
 
 const LENGTH_GUIDANCE: Record<CoverLetterPreference["length"], string> = {
-  short: "About 120 words. Three short paragraphs at most.",
+  short:
+    "About 120 words (including greeting and sign-off). Two or three brief paragraphs that still clearly name the role, employer fit, and relevant experience.",
   standard: "About 250 words. Roughly one page.",
   detailed: "About 400 words, still one page.",
 };
@@ -191,13 +192,17 @@ export function buildCoverLetterRequest(input: {
     "",
     "Rules:",
     "- Ground claims about skills, experience, achievements and qualifications in the saved Profile, original imported resume or a relevant confirmed answer. The posting describes the employer and role.",
-    "- Keep every achievement and metric bound to the exact employer, role, or project shown in experiences, projects, or proofBank[].provenance. Never transfer an accomplishment from one employer to another, never attribute an unattributed proof point to an employer unless an experience record, original imported resume, or confirmed answer explicitly makes that connection, and when combining achievements from different employers or personal projects in the same letter, paragraph, or sentence, name each employer or project explicitly in its own clause.",
-    "- You may explain interest in the advertised work, but never turn a job requirement into a claim that the person has done it. Leave unsupported candidate claims out.",
+    "- Keep every achievement and metric bound to the exact employer, role, or project shown in experiences, projects, or proofBank[].provenance. Never transfer an accomplishment from one employer to another, never attribute an unattributed proof point to an employer unless an experience record, original imported resume, or confirmed answer explicitly makes that connection, and when combining achievements from different employers or personal projects in the same sentence or paragraph, name each employer or project explicitly in its own clause. Within a paragraph dedicated to a single employer or project, name that employer once naturally and let follow-up sentences flow without repeating 'At [Employer], I...' at the start of every sentence.",
+    "- Describe each employer's business, customers, and domain only as the person's data shows them: never present a past employer as working in the target employer's industry without support, and when the person's recorded background really is in the same field, state it plainly rather than framing it as a transfer from another industry. You may explain interest in the advertised work, but never turn a job requirement into a claim that the person has done it. Leave unsupported candidate claims out.",
     "- Use only the current saved profile name and contact details, even if the resume or sample has older or rejected details. Include the current saved email when one exists. Omit a missing contact detail; never recover it from the resume.",
     `- ${APPLICATION_DOCUMENT_GROUNDING}`,
     "- Compare this role’s employment type, hours and location with the person’s goals and availability. Do not repeat an incompatible generic career goal or promise hours or relocation they have not agreed to. Do not ask the employer to accommodate incompatible hours, location or employment type unless the person has agreed to that wording for this application. If the role needs a change of intent, flag it for the person rather than claiming that change.",
     "- No invented employers, dates, numbers, qualifications, or enthusiasm for things not in the posting.",
-    "- Choose two or three supported examples and explain how each meets a stated need in the posting. Do not recap the full career or skills list.",
+    "- Always frame the letter with a natural greeting that names the employer when known (for example, 'Dear [Company] Hiring Team,') and a clean closing phrase and sign-off with the person's name (such as 'Sincerely,' or a tone-appropriate equivalent), even for short letters.",
+    "- Make the target role, employer, and the person's grounded motivation clear early in natural prose: open directly with the specific responsibility, problem, or career transition that connects what the person has actually done to what this employer needs — skip canned openers ('I am writing to apply for...', 'Your posting describes...') and do not summarize the job ad back to the employer.",
+    "- Choose two or three supported examples and connect each directly to a stated need in the posting where you introduce it, in fresh, concise, conversational prose instead of verbatim copy-paste of multi-metric resume bullets, dense 40-word metric-packed sentences, or repeating formulaic bridges ('This work relates to your need for...', 'aligns closely with your need for...'). Present each accomplishment, duty, and tool once so every paragraph moves the letter forward — never restate earlier accomplishments, duties, or tools in a later summary paragraph or closing, and do not recap the full career or skills list.",
+    "- Keep tense consistent within each role (past tense for ended roles; present tense for ongoing responsibilities at a current role and past tense for completed projects) and state exact spoken-language proficiency levels unambiguously whenever languages are relevant (never omit a recorded non-fluent level such as B1 intermediate or A2 basic when discussing bilingual work).",
+    "- Close briefly and naturally in one or two fresh sentences that express genuine, grounded interest in this role and employer without repeating earlier accomplishments and without a laundry-list skills recap ('I would welcome the opportunity to discuss how my experience with A, B, C, and D...').",
     `- ${DOCUMENT_PROSE_GUIDANCE} Use the original imported resume and saved Profile to clarify how facts and qualifiers relate.`,
     "- Use the role dates and today’s date for any duration. If the dates do not establish it, omit the duration.",
     `- ${TONE_GUIDANCE[preference.tone]}`,

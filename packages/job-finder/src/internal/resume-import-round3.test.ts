@@ -218,6 +218,48 @@ describe("round-three resume import regressions", () => {
     },
   );
 
+  test("a second read of an identical undated role does not ask to add it again", () => {
+    const role = {
+      title: "Operadora de caixa",
+      companyName: "Supermercado Ribeirinho",
+      startDate: null,
+      endDate: null,
+      isCurrent: false,
+      achievements: [],
+      skills: [],
+    };
+    const fromText = candidate("experience", "record", role, "experience_2");
+    const first = reconcileCandidates(
+      fresh(),
+      seed.searchPreferences,
+      [fromText],
+      bundle,
+      { readByModel: true },
+    );
+    const { profile } = apply(first);
+    expect(profile.experiences).toHaveLength(1);
+    const fromPhoto = (changes: Record<string, string>) =>
+      reconcileCandidates(
+        profile,
+        seed.searchPreferences,
+        [candidate("experience", "record", { ...role, ...changes })],
+        bundle,
+        { readByModel: true },
+      )[0];
+    expect(fromPhoto({})).toMatchObject({
+      resolution: "rejected",
+      resolutionReason: "already_matches_workspace_value",
+    });
+    for (const changes of [
+      { location: "Porto" },
+      { startDate: "2021" },
+      { title: "Gerente" },
+      { summary: "Atendimento ao cliente" },
+    ]) {
+      expect(fromPhoto(changes)?.resolution).toBe("needs_review");
+    }
+  });
+
   test("R3-028 preserves training project research, prototype and testing details", () => {
     const projects = [
       {

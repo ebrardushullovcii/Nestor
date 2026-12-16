@@ -59,6 +59,9 @@ export function createAssistantBridge(ipc: {
         "job-finder:assistant:read-conversation",
         input,
       )) as AssistantConversationView,
+    saveCardReview: async (input) => {
+      await ipc.invoke("job-finder:assistant:save-card-review", input);
+    },
     sendMessage: async (input) =>
       (await ipc.invoke(
         "job-finder:assistant:send-message",

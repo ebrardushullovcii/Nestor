@@ -7,7 +7,12 @@ import { replicaUrl, startReplicaAliases } from "./replicas.ts";
 test("the existing local server serves each site and its application on a distinct loopback host", async () => {
   const server = spawn(
     process.execPath,
-    [path.resolve("apps/desktop/test-fixtures/job-sites/serve.mjs")],
+    [
+      path.resolve(
+        import.meta.dirname,
+        "../../../../apps/desktop/test-fixtures/job-sites/serve.mjs",
+      ),
+    ],
     {
       env: { ...process.env, PORT: "0" },
       stdio: ["ignore", "ignore", "pipe"],

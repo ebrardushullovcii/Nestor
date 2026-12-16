@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { blockedByCheck } from "./bot-check";
+import { collectSource } from "./listing-engine";
 import {
   readCleanPageText,
   readInventoryHtml,
@@ -9,6 +10,130 @@ import {
 
 const source = { id: "board", label: "Board" };
 const url = "https://board.example.test/jobs";
+
+test("keeps the vacancy itself alongside linked recommendations on subsequent pages", async () => {
+  const detail = `${url}/main`;
+  const pages = new Map([
+    [
+      url,
+      `<article><h2><a href="/jobs/first">First role</a></h2>Remote</article>
+      <a rel="next" href="/jobs/main">Next</a>`,
+    ],
+    [
+      detail,
+      `<main><h1>Platform Engineer</h1><h2>Requirements</h2>
+      <p>Maintain the infrastructure powering our regional services and build deployment tools for engineering teams.</p>
+      <a href="/apply">Apply</a>
+      <article><h2><a href="/jobs/other">Data Engineer</a></h2>
+        <p class="company">Another employer</p><p class="location">Berlin</p></article>
+    </main>`,
+    ],
+  ]);
+  const inventory = await collectSource({
+    source: { ...source, url },
+    readPage: (address) =>
+      Promise.resolve({ html: pages.get(address)!, finalUrl: address }),
+  });
+  expect(inventory.pagesRead).toBe(2);
+  expect(inventory.cards.map((c) => c.url).sort()).toEqual([
+    `${url}/first`,
+    detail,
+    `${url}/other`,
+  ]);
+  const primary = inventory.cards.find((c) => c.url === detail);
+  expect(primary?.text).toContain("deployment tools");
+  expect(primary?.text).not.toContain("Another employer");
+  expect(primary?.companyHint).toBeUndefined();
+  expect(primary?.locationHint).toBeUndefined();
+});
+
+test("keeps card requirements and apply actions from turning the index into a vacancy", () => {
+  const html = `<main><h1>Open roles</h1><article><h2><a href="/jobs/7">Platform Engineer</a></h2>
+    <h3>Requirements</h3><p>Maintain the infrastructure powering our regional services and build deployment tools for engineering teams.</p>
+    <a href="/apply">Apply</a></article></main>`;
+  expect(
+    readInventoryHtml(html, url, source).cards.map((card) => card.url),
+  ).toEqual([`${url}/7`]);
+});
+
+test("retains published facts when the same vacancy has a visible card", () => {
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "JobPosting",
+    url: "/jobs/7",
+    title: "Platform Engineer",
+    identifier: { value: "req-7" },
+    applicantLocationRequirements: [{ name: "France" }, { name: "Spain" }],
+  })}</script>
+  <article><h2><a href="/jobs/7">Platform Engineer</a></h2><p>Remote, flexible hours</p></article>`;
+  const { cards } = readInventoryHtml(html, url, source);
+  expect(cards).toHaveLength(1);
+  expect(cards[0]?.text).toContain("flexible hours");
+  expect(cards[0]?.text).toContain("France");
+  expect(cards[0]?.text).toContain("Spain");
+  expect(cards[0]?.sourceJobId).toBe("req-7");
+});
+
+test("keeps distinct work facts from embedded data, JSON-LD and the visible card", () => {
+  const embedded = {
+    title: "Engineer",
+    absolute_url: "/jobs/7",
+    internal_job_id: 7,
+    content: "Build APIs.",
+    location: { name: "London" },
+    remote: false,
+    timeZone: "GMT",
+  };
+  const workFacts = {
+    jobLocation: [{ name: "Paris" }, { name: "Berlin" }],
+    applicantLocationRequirements: { name: "Europe" },
+    jobLocationType: ["TELECOMMUTE", "Hybrid"],
+  };
+  const html = `<script>const jobs = ${JSON.stringify([embedded])};</script>
+    <script type="application/ld+json">${JSON.stringify({
+      "@type": "JobPosting",
+      title: "Engineer",
+      url: "/jobs/7",
+      ...workFacts,
+    })}</script>
+    <article><h2><a href="/jobs/7">Engineer</a></h2>
+    <p class="location">France only</p><p>Monthly travel</p></article>`;
+  const [card] = readInventoryHtml(html, url, source).cards;
+  expect(card?.locationHint).toBe("France only");
+  expect(card?.text).toContain("Monthly travel");
+  expect(card?.text).toContain("Embedded listing: ");
+  expect(card?.text).toContain('"location":{"name":"London"}');
+  expect(card?.text).toContain('"remote":false');
+  expect(card?.text).toContain('"timeZone":"GMT"');
+  expect(card?.text).toContain(
+    `Inventory JobPosting: ${JSON.stringify(workFacts)}`,
+  );
+  expect(card?.text.match(/applicantLocationRequirements/gu)).toHaveLength(1);
+});
+
+test("an embedded record without a body complements the visible card's header and sidebar", () => {
+  const embedded = {
+    title: "Engineer",
+    href: "/jobs/7",
+    internal_job_id: 7,
+    jobLocation: "Remote",
+    jobLocationType: "TELECOMMUTE",
+    applicantLocationRequirements: { name: "Argentina" },
+  };
+  const html = `<script>const jobs = ${JSON.stringify([embedded])};</script>
+    <article><header><h2><a href="/jobs/7">Engineer</a></h2>Argentina only</header>
+      <p>Remote</p><aside>Travel twice a year<dl><dt>Hiring time zone</dt><dd>UTC−3</dd></dl></aside>
+    </article>`;
+  const { cards } = readInventoryHtml(html, url, source);
+  expect(cards).toHaveLength(1);
+  expect(cards[0].text).toContain("Argentina only");
+  expect(cards[0].text).toContain("Travel twice a year");
+  expect(cards[0].text).toContain("Hiring time zone");
+  expect(cards[0].text).toContain("UTC−3");
+  expect(cards[0].text).toContain(
+    'Embedded listing: {"jobLocation":"Remote","applicantLocationRequirements":{"name":"Argentina"},"jobLocationType":"TELECOMMUTE"}',
+  );
+  expect(cards[0].listingText).toBeUndefined();
+});
 
 test("listing text skips site navigation landmarks and keeps the job's requirements", () => {
   const html = `<body><main><article><div role="navigation">Welcome to the board</div>
@@ -352,6 +477,34 @@ test("readInventoryHtml excludes non-contiguous jump-to-last-page pagination lin
   ]);
 });
 
+test("publication markup keeps its authored age and ignores modification and expiry dates", () => {
+  const observedAt = "2026-12-12T08:00:00.000Z";
+  const cards = readInventoryHtml(
+    `<main>
+      <article class="job"><p class="company">Example</p><h2><a href="/jobs/1">API Engineer</a></h2>
+        <time datetime="2026-12-09">Office open day</time>
+        <time itemprop="dateModified" datetime="2026-12-10">Updated</time>
+        <time itemprop="validThrough" datetime="2026-12-30">Deadline</time>
+        <time itemprop="datePosted">Posted One Month Ago</time>
+      </article>
+      <article class="job"><p class="company">Example</p><h2><a href="/jobs/2">Product Engineer</a></h2>
+        <time itemprop="datePosted" datetime="2026-12-11">Yesterday</time>
+      </article></main>`,
+    "https://board.example.test/jobs",
+    { id: "s", label: "Board" },
+    Date.parse(observedAt),
+  ).cards;
+  expect(cards[0]?.postedAt).toBeUndefined();
+  expect(cards).toMatchObject([
+    { postedAtText: "Posted One Month Ago", postedAtObservedAt: observedAt },
+    {
+      postedAt: "2026-12-11T00:00:00.000Z",
+      postedAtText: "Yesterday",
+      postedAtObservedAt: observedAt,
+    },
+  ]);
+});
+
 test("readInventoryHtml parses relative BEM date classes, JSON-LD datePosted, and directoryEntries/cardDirectories", () => {
   const html = `<!doctype html><html><head>
     <script type="application/ld+json">${JSON.stringify({
@@ -390,11 +543,11 @@ test("readInventoryHtml parses relative BEM date classes, JSON-LD datePosted, an
   const eng = parsed.cards.find((c) => c.url.endsWith("/jobs/eng-1"));
   const sup = parsed.cards.find((c) => c.url.endsWith("/jobs/sup-1"));
   const ld = parsed.cards.find((c) => c.url.endsWith("/jobs/ld-1"));
-  expect(eng?.postedAt).toBeTruthy();
-  expect(sup?.postedAt).toBeTruthy();
-  expect(Date.parse(eng!.postedAt!)).toBeGreaterThan(
-    Date.parse(sup!.postedAt!),
-  );
+  expect(eng?.postedAt).toBeUndefined();
+  expect(sup?.postedAt).toBeUndefined();
+  expect(eng?.postedAtText).toBe("4d");
+  expect(sup?.postedAtText).toBe("29d");
+  expect(eng?.postedAtObservedAt).toEqual(expect.any(String));
   expect(ld?.postedAt).toBe("2026-12-06T00:00:00.000Z");
   expect(parsed.directoryEntries).toEqual([
     {
@@ -485,4 +638,34 @@ test("readInventoryHtml gives explicit current page precedence, ignores self-lin
   expect(
     parsedCards.cardDirectories.has("https://board.example.test/jobs/shared"),
   ).toBe(false);
+});
+
+test("a headingless article with a full-card link, title, employer and category keeps one posting", () => {
+  const inventory = readInventoryHtml(
+    `<article><a href="/companies/acme/jobs/cloud"><span>View job</span></a>
+      <a href="/companies/acme/jobs/cloud">Platform Engineer</a>
+      <a href="/companies/acme">Acme</a><a href="/jobs/cloud">Cloud</a>
+      <span>Berlin · €80k</span><time datetime="2026-12-10">6 days ago</time></article>`,
+    url,
+    source,
+  );
+  expect(inventory.cards).toHaveLength(1);
+  expect(inventory.cards[0]).toMatchObject({
+    url: "https://board.example.test/companies/acme/jobs/cloud",
+    title: "Platform Engineer",
+    postedAtText: "6 days ago",
+  });
+  expect(inventory.cards[0]?.text).toContain("Berlin · €80k");
+});
+
+test("multiple distinct posting pairs do not turn a directory into one headingless job", () => {
+  const inventory = readInventoryHtml(
+    `<article><time>Today</time>
+    <a href="/jobs/remote-a">View job</a><a href="/jobs/remote-a">Platform Engineer</a>
+    <a href="/jobs/remote-b">View job</a><a href="/jobs/remote-b">Systems Engineer</a>
+    </article>`,
+    url,
+    source,
+  );
+  expect(inventory.cards).toEqual([]);
 });

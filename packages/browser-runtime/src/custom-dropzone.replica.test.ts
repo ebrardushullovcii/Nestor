@@ -52,6 +52,78 @@ const resumeFile = {
 };
 
 const pages: Record<string, string> = {
+  "/company/demo/publication/posting-1": `<!doctype html>
+    <section><h2>Resume *</h2><resume-field></resume-field></section>
+    <button disabled>Continue</button>
+    <script>
+      const scenario = location.search.slice(1);
+      const root = document.querySelector("resume-field").attachShadow({mode:"open"});
+      root.innerHTML = '<label>Resume<input type="file" required></label><span></span>';
+      const next = document.querySelector("button");
+      root.querySelector("input").onchange = async event => {
+        const input = event.target;
+        const file = input.files[0];
+        const data = new FormData();
+        data.append("file", file);
+        const response = await fetch("/attachment/resume" + location.search, {method:"POST", body:data});
+        input.value = "";
+        root.querySelector("span").textContent = response.ok ? file.name : "Upload failed";
+        next.disabled = false;
+      };
+      next.onclick = () => {
+        const posting = scenario === "other" ? "posting-2" : "posting-1";
+        history.pushState(null, "", "/company/demo/publication/" + posting + "/screening");
+        document.body.replaceChildren();
+        for (const question of ["Can you relocate?", "Do you need sponsorship?"]) {
+          const group = document.createElement("div");
+          group.setAttribute("role", "radiogroup");
+          group.setAttribute("aria-label", question);
+          for (const option of ["Yes", "No"]) {
+            const radio = document.createElement("choice-radio");
+            radio.setAttribute("role", "radio");
+            radio.setAttribute("aria-checked", String(option === (scenario === "other" ? "Yes" : "No")));
+            radio.setAttribute("aria-label", question);
+            const mode = question === "Can you relocate?" ? "closed" : "open";
+            if (mode === "closed") radio.setAttribute("label", option);
+            radio.attachShadow({mode}).innerHTML = "<span>" + option + "</span><span hidden>hidden</span>";
+            group.append(radio);
+          }
+          document.body.append(group);
+        }
+        const send = document.createElement("button");
+        send.textContent = "Submit application";
+        send.onclick = () => document.body.replaceChildren("Submitted");
+        document.body.append(send);
+      };
+    </script>`,
+  "/repair/apply/1": `<!doctype html><title>Upload repair</title>
+    <form method="post" enctype="multipart/form-data">
+      <label>First name<input name="first" value="Unchanged"></label>
+      <div><span>On file: ${resumeFile.name}</span>
+        <label for="resume">Resume</label>
+        <input id="resume" name="resume" type="file" hidden>
+      </div>
+      <button type="button" onclick="document.getElementById('resume').click()">Choose file</button>
+    </form>
+    <script>
+      let changes = 0;
+      document.addEventListener('change', event => {
+        const input = event.target;
+        document.body.dataset.changes = String(++changes);
+        if (changes === 1) {
+          input.value = '';
+          const fresh = document.createElement('input');
+          fresh.type = 'file';
+          fresh.id = fresh.name = 'resume';
+          fresh.hidden = true;
+          input.replaceWith(fresh);
+        } else if (!event.isTrusted) {
+          input.setCustomValidity('Select this document using the file picker');
+        } else {
+          input.setCustomValidity('');
+        }
+      });
+    </script>`,
   "/deferred-dropzone/apply/1": `<!doctype html>
     <title>Custom Dropzone Application</title>
     <h1>Software Engineer application, step 1 of 4</h1>
@@ -254,7 +326,8 @@ beforeAll(async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (
         req.method === "POST" &&
-        url.pathname === "/deferred-dropzone/child/attachments"
+        (url.pathname === "/deferred-dropzone/child/attachments" ||
+          url.pathname === "/attachment/resume")
       ) {
         const chunks: Buffer[] = [];
         for await (const chunk of req as AsyncIterable<Uint8Array>) {
@@ -273,6 +346,21 @@ beforeAll(async () => {
             size: uploaded.size,
             sha256: createHash("sha256").update(buf).digest("hex"),
           });
+        }
+        if (url.pathname === "/attachment/resume") {
+          res.setHeader("content-type", "application/json");
+          if (url.search === "?rejected") {
+            res.statusCode = 422;
+            res.end(JSON.stringify({ error: "Upload failed" }));
+          } else {
+            res.end(
+              JSON.stringify({
+                fileId: "synthetic-resume-123",
+                fileName: resumeFile.name,
+              }),
+            );
+          }
+          return;
         }
         res.statusCode = 201;
         res.setHeader("content-type", "application/json");
@@ -429,6 +517,112 @@ async function openReplica(
   }
   return { context, page, session, url };
 }
+
+test.each([
+  ["accepted", "posting-1", "No", "file_uploaded"],
+  ["rejected", "posting-1", "No", "upload_unconfirmed"],
+  ["other", "posting-2", "Yes", "upload_unconfirmed"],
+])(
+  "screening records shadow radio answers and only the same posting's accepted resume (%s)",
+  async (scenario, posting, answerValue, mode) => {
+    const start = "/company/demo/publication/posting-1";
+    const { context, page, session, url } = await openReplica(
+      start + "?" + scenario,
+      { authorizeSubmit: true },
+    );
+    try {
+      const progress: ApplicationAttemptProgress[] = [];
+      const snapshots: Parameters<
+        NonNullable<ApplyAgentConfig["submitApplication"]>
+      >[1][] = [];
+      const documentId = "document_resume_synthetic";
+      const before = submittedAttachments.length;
+      const observations: Awaited<ReturnType<typeof session.readPage>>[] = [];
+      const screeningUrl =
+        origin + "/company/demo/publication/" + posting + "/screening";
+      const { client } = scriptedModel([
+        { name: "upload", args: { ref: "c0", documentId } },
+        { name: "click", args: { ref: "a0" } },
+        { name: "submit_application", args: { ref: "a1" } },
+      ]);
+      const config = buildAgentConfig(url, session, {
+        intermediateWritesAuthorized: true,
+        saveAttemptProgress: (entry) => progress.push(entry),
+        submitApplication: async ({ actionRef }, snapshot) => {
+          snapshots.push(snapshot);
+          observations.push(await session.readPage());
+          await session.clickElement(actionRef, { applicationSend: true });
+          return {
+            sendCallId: "screening",
+            outcome: "submitted",
+            content: "Submitted",
+          };
+        },
+      });
+      config.authority.mode = "autonomous_submit";
+      config.authority.submitAuthorized = true;
+      const result = await runApplyAgent(config, client);
+      expect(submittedAttachments.slice(before)).toEqual([
+        {
+          fileName: resumeFile.name,
+          size: syntheticPdfBytes.length,
+          sha256: syntheticPdfSha,
+        },
+      ]);
+      expect(snapshots).toHaveLength(1);
+      expect(observations).toMatchObject([
+        {
+          url: screeningUrl,
+          uploads: [
+            {
+              fileName: resumeFile.name,
+              network: scenario === "rejected" ? "rejected" : "accepted",
+            },
+          ],
+        },
+      ]);
+      expect(result.outcome).toBe("submitted");
+      expect(await page.locator("body").innerText()).toBe("Submitted");
+      for (const review of [snapshots[0]!.review, result]) {
+        expect(review.reviewFilled).toMatchObject([
+          {
+            label: "Can you relocate?",
+            answer: { value: answerValue, sourceKind: "observed" },
+          },
+          {
+            label: "Do you need sponsorship?",
+            answer: { value: answerValue, sourceKind: "observed" },
+          },
+        ]);
+        expect(review.reviewAttachments).toMatchObject(
+          mode === "file_uploaded"
+            ? [
+                {
+                  fileName: resumeFile.name,
+                  documentId,
+                  savedSha256: syntheticPdfSha,
+                },
+              ]
+            : [],
+        );
+        expect(review.attachmentReceipt?.mode).toBe(mode);
+      }
+      expect(progress.at(-1)).toMatchObject({
+        pageUrl: screeningUrl,
+        filledValues: [
+          { field: "Can you relocate?", value: answerValue },
+          { field: "Do you need sponsorship?", value: answerValue },
+        ],
+        uploadedFiles:
+          mode === "file_uploaded"
+            ? [{ documentId, pageUrl: origin + start }]
+            : [],
+      });
+    } finally {
+      await context.close();
+    }
+  },
+);
 
 test("deferred custom dropzone unmounts input on upload, evicts in-run on Remove, and posts exact PDF bytes on Submit", async () => {
   // Part 1: upload -> in-run Remove -> finish evicts the receipt in the same run.
@@ -614,6 +808,72 @@ test("deferred custom dropzone unmounts input on upload, evicts in-run on Remove
     ]);
   } finally {
     await submitRun.context.close();
+  }
+}, 30_000);
+
+test("an unchanged saved filename cannot confirm a new PDF; the native picker repairs a redrawn field on the same form", async () => {
+  const { context, page, session, url } = await openReplica("/repair/apply/1");
+  try {
+    const initial = await session.readPage();
+    const original = initial.controls.find((entry) => entry.id === "resume")!;
+    const ref = original.ref ?? `c${original.index}`;
+    const config = buildAgentConfig(url, session);
+    const views: string[] = [];
+    const result = await runApplyAgent(config, {
+      chatWithTools: async (messages) => {
+        views.push(JSON.stringify(messages));
+        const current = (await session.readPage()).controls.find(
+          (entry) => entry.id === "resume",
+        )!;
+        const currentRef = current.ref ?? `c${current.index}`;
+        const finish = views.length === 4;
+        return {
+          toolCalls: [
+            {
+              id: "repair-" + views.length,
+              type: "function",
+              function: {
+                name: finish ? "finish" : "upload",
+                arguments: JSON.stringify(
+                  finish
+                    ? { reason: "Read the retained file." }
+                    : {
+                        ref: currentRef,
+                        documentId: "document_resume_synthetic",
+                        method: views.length === 3 ? "chooser" : "input",
+                      },
+                ),
+              },
+            },
+          ],
+        };
+      },
+    });
+    expect(views).toHaveLength(4);
+    expect(views[1]).toContain(`The page replaced ${ref} with`);
+    expect(views[1]).toContain("filename was already present");
+    expect(views[1]).not.toContain(`Attached ${resumeFile.name} to`);
+    expect(views[2]).toContain("Select this document using the file picker");
+    expect(views[2]).not.toContain(`Attached ${resumeFile.name} to`);
+    expect(views[3]).toContain(
+      "native file input holds the file for submission",
+    );
+    expect(views.join("")).not.toMatch(/nestor-selection-|fakepath/iu);
+    expect(result.reviewAttachments).toMatchObject([
+      { fileName: resumeFile.name, savedSha256: syntheticPdfSha },
+    ]);
+    expect(page.url()).toBe(url);
+    expect(await page.locator("body").getAttribute("data-changes")).toBe("3");
+    expect(await page.locator('[name="first"]').inputValue()).toBe("Unchanged");
+    const sentBytes = await page
+      .locator("form")
+      .evaluate(async (form: HTMLFormElement) => {
+        const file = new FormData(form).get("resume") as File;
+        return Array.from(new Uint8Array(await file.arrayBuffer()));
+      });
+    expect(sentBytes).toEqual([...syntheticPdfBytes]);
+  } finally {
+    await context.close();
   }
 }, 30_000);
 

@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState, type DragEvent } from "react";
 import type {
+  CandidateProfile,
   ProfileSetupReviewActionOptions,
   ProfileSetupState,
   ProfileSetupStep,
@@ -25,7 +26,9 @@ import {
 } from "@renderer/components/ui/card";
 import { ScrollArea } from "@renderer/components/ui/scroll-area";
 import { cn } from "@renderer/lib/cn";
+import { getReviewItemRecordCardId } from "./profile-setup-review-scroll-targets";
 import { profileSetupStepDefinitions } from "./profile-setup-steps";
+import { ProfileSetupImportErrorAlert } from "./profile-setup-import-error-alert";
 import { ResumeImportProgress } from "../resume-import-progress";
 import {
   badgeVariantForSeverity,
@@ -38,8 +41,10 @@ import {
   getReviewItemEditActionLabel,
   getReviewItemEditHint,
   getProfileSetupReviewItemCopy,
+  hasProfileSetupStepReadinessBlocker,
   isFinishBlockingReviewItem,
   isProfileSetupMissingFieldReviewItem,
+  isUnsavedRecordSuggestion,
   isProfileSetupPathStepComplete,
   type ProfileSetupPathStepReadiness,
   type ProfileSetupReviewItemDisplay,
@@ -80,6 +85,8 @@ function getCandidateConflictLabel(
  */
 export function ProfileSetupSummaryCards(props: {
   actionMessage: string | null;
+  importError?: string | null;
+  onDismissImportError?: () => void;
   importDisabledReason?: string | null;
   /** Set when the last import was cut off by the app closing. */
   interruptedImportMessage?: string | null;
@@ -123,14 +130,23 @@ export function ProfileSetupSummaryCards(props: {
       <Card className="min-w-0 overflow-hidden border-(--surface-panel-border) bg-(--surface-panel)">
         <CardHeader className="gap-3 border-b border-border/30 pb-5">
           <CardTitle>Start with the resume you already have.</CardTitle>
-          <CardDescription className="max-w-[70ch]">
-            Job Finder fills in your profile from it and asks only about the
-            gaps. The file stays on this device. The text read from it is sent
-            to Job Finder&apos;s AI to fill in your profile; nothing is sent
-            anywhere else.
+          <CardDescription className="max-w-[90ch]">
+            Job Finder reads your resume and asks only about the gaps.
+            Resume text or scanned pages are sent to Job Finder&apos;s AI to fill in your profile.
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-5 pt-6">
+        <CardContent className="grid gap-4 pt-4">
+          {props.importError &&
+          !props.isImportResumePending &&
+          !(
+            props.interruptedImportMessage &&
+            props.importError.includes(props.interruptedImportMessage)
+          ) ? (
+            <ProfileSetupImportErrorAlert
+              message={props.importError}
+              onDismiss={props.onDismissImportError}
+            />
+          ) : null}
           {props.interruptedImportMessage ? (
             <div
               className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) p-3 text-sm leading-6 text-(--warning-text)"
@@ -255,7 +271,7 @@ export function ProfileSetupSummaryCards(props: {
                 {props.isImportResumePending &&
                 props.resumeImportProgress === null
                   ? "If the file browser does not return, continue here with contact details and target roles."
-                  : "Begin with contact details and target roles; add the rest when it becomes useful."}
+                  : "Start with contact details and target roles. Fill in the rest later."}
               </span>
               {/* Both paths carry a real button face; a text link beside a
                   filled card made the second path read as an afterthought. */}
@@ -286,28 +302,22 @@ export function ProfileSetupSummaryCards(props: {
               scale in the softest text colour, which made the one list that
               explains the whole flow the least legible block on the screen.
               It reads at the body scale in the body colour now. */}
-          <div className="border-t border-(--surface-panel-border) pt-5">
+          <div className="border-t border-(--surface-panel-border) pt-4">
             <p className="text-(length:--text-body) font-semibold text-(--text-headline)">
               What guided setup will ask for
             </p>
             <ul className="mt-2 grid max-w-prose list-disc gap-1 pl-5 text-(length:--text-body) leading-6 text-foreground">
               <li>Your resume, or the same details entered by hand.</li>
               <li>At least one contact method, such as an email address.</li>
-              <li>
-                Where you can work, and whether you would need visa sponsorship:
-                application forms ask both.
-              </li>
-              <li>
-                One public job page for Job Finder to search — for example, a
-                job board you already browse.
-              </li>
+              <li>Where you can work and whether you need visa sponsorship.</li>
+              <li>One public job page for Job Finder to search.</li>
             </ul>
             <p className="mt-3 max-w-[70ch] text-sm leading-6 text-foreground-soft">
               Five short steps, saved as you go. Stop after any step and pick up
               later.
             </p>
           </div>
-          {props.actionMessage ? (
+          {props.actionMessage && props.actionMessage !== props.importError ? (
             <div
               className="rounded-(--radius-field) border border-border/25 bg-background/70 p-4 text-sm text-foreground-soft"
               role="status"
@@ -409,7 +419,8 @@ export function ProfileSetupPathCard(props: {
             !awaitingImportedReview &&
             !hasUnsavedChanges &&
             ((props.profileSetupState.reviewedSteps?.includes(step.id) &&
-              requiredSetupItemCount === 0) ||
+              requiredSetupItemCount === 0 &&
+              !hasProfileSetupStepReadinessBlocker(props.readiness, step.id)) ||
               isProfileSetupPathStepComplete({
                 currentStep: props.currentStep,
                 hasImportedResume: props.hasImportedResume ?? false,
@@ -563,6 +574,11 @@ export function ProfileSetupReviewQueueCard(props: {
     options?: ProfileSetupReviewActionOptions,
   ) => void;
   onEditReviewItem: (item: ProfileSetupReviewItemDisplay) => void;
+  /**
+   * The saved profile. A record suggestion whose target is not in it is a
+   * new record to add, never a saved one to edit or clear.
+   */
+  profile?: CandidateProfile | null;
 }) {
   const [pendingReviewAction, setPendingReviewAction] = useState<{
     action: "confirm" | "dismiss" | "clear_value";
@@ -580,7 +596,7 @@ export function ProfileSetupReviewQueueCard(props: {
   const queueEditHints = Array.from(
     new Set(
       props.items
-        .map((item) => getReviewItemEditHint(item))
+        .map((item) => getReviewItemEditHint(item, props.profile))
         .filter((hint): hint is string => Boolean(hint)),
     ),
   );
@@ -675,7 +691,10 @@ export function ProfileSetupReviewQueueCard(props: {
                   );
                   const itemCopy = getProfileSetupReviewItemCopy(item);
                   const savedValue = props.getSavedValue?.(item);
-                  const editActionLabel = getReviewItemEditActionLabel(item);
+                  const editActionLabel = getReviewItemEditActionLabel(
+                    item,
+                    props.profile,
+                  );
                   const linkedCandidate = item.sourceCandidateId
                     ? (resumeImportCandidateById.get(item.sourceCandidateId) ??
                       null)
@@ -857,6 +876,11 @@ export function ProfileSetupReviewQueueCard(props: {
                       {item.status === "pending" ? (
                         <div className="mt-3 flex flex-wrap gap-2">
                           <Button
+                            aria-controls={
+                              isUnsavedRecordSuggestion(item, props.profile)
+                                ? undefined
+                                : (getReviewItemRecordCardId(item) ?? undefined)
+                            }
                             aria-label={`${editActionLabel} ${itemCopy.label}`}
                             disabled={Boolean(props.actionsDisabledReason)}
                             onClick={() => props.onEditReviewItem(item)}
@@ -887,7 +911,7 @@ export function ProfileSetupReviewQueueCard(props: {
                           {/* A field that was never set has nothing to clear;
                             offering "Clear current value" there reads as a
                             third mystery button. */}
-                          {canClearReviewItem(item) &&
+                          {savedValue && canClearReviewItem(item, props.profile) &&
                           !isProfileSetupMissingFieldReviewItem(item) ? (
                             <Button
                               disabled={

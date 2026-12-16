@@ -1146,4 +1146,153 @@ describe("buildDeterministicResumeProfileExtraction", () => {
     expect(extraction.targetRoles).toEqual(["Senior Software Engineer"]);
     expect(extraction.targetRoles.length).toBeLessThanOrEqual(3);
   });
+
+  test("groups inline and standalone skill categories without dropping first items or prefixes", () => {
+    const inlineExtraction = buildDeterministicResumeProfileExtraction(
+      {
+        existingProfile: createProfile(),
+        existingSearchPreferences: createPreferences(),
+        resumeText: [
+          "Elena Vasquez",
+          "Senior Full-Stack Engineer",
+          "Email: elena@synthetic.test • +49 30 5550192 • Location: Munich, Bavaria, Germany • github.com/elenavasquez",
+          "SKILLS",
+          "Languages: TypeScript, Python, Go",
+          "Frameworks: React, Next.js, FastAPI",
+          "Tools & Cloud: Docker, Kubernetes, PostgreSQL, AWS",
+          "Soft Skills: Technical mentorship, Stakeholder communication, Systems thinking",
+        ].join("\n"),
+      },
+      "deterministic",
+      "Test provider",
+      { preserveExistingValues: false },
+    );
+
+    expect(inlineExtraction.currentLocation).toBe("Munich, Bavaria, Germany");
+    expect(inlineExtraction.skillGroups.languagesAndFrameworks).toEqual([
+      "TypeScript",
+      "Python",
+      "Go",
+      "React",
+      "Next.js",
+      "FastAPI",
+    ]);
+    expect(inlineExtraction.skillGroups.tools).toEqual([
+      "Docker",
+      "Kubernetes",
+      "PostgreSQL",
+      "AWS",
+    ]);
+    expect(inlineExtraction.skillGroups.softSkills).toEqual([
+      "Technical mentorship",
+      "Stakeholder communication",
+      "Systems thinking",
+    ]);
+    expect(inlineExtraction.skills).not.toContain("Tools & Cloud: Docker");
+
+    const standaloneExtraction = buildDeterministicResumeProfileExtraction(
+      {
+        existingProfile: createProfile(),
+        existingSearchPreferences: createPreferences(),
+        resumeText: [
+          "Devon Brooks",
+          "Backend Platform Engineer",
+          "SKILLS",
+          "Languages",
+          "Go, TypeScript, SQL",
+          "Tools",
+          "Docker, Kafka, PostgreSQL",
+          "Soft Skills",
+          "Collaboration, Incident communication, Stakeholder alignment Mentoring",
+        ].join("\n"),
+      },
+      "deterministic",
+      "Test provider",
+      { preserveExistingValues: false },
+    );
+
+    expect(standaloneExtraction.skillGroups.languagesAndFrameworks).toEqual([
+      "Go",
+      "TypeScript",
+      "SQL",
+    ]);
+    expect(standaloneExtraction.skillGroups.tools).toEqual([
+      "Docker",
+      "Kafka",
+      "PostgreSQL",
+    ]);
+    expect(standaloneExtraction.skillGroups.softSkills).toEqual([
+      "Collaboration",
+      "Incident communication",
+      "Stakeholder alignment",
+      "Mentoring",
+    ]);
+  });
+
+  test("parses multi-job tenure headers, dot/to/Ongoing dates, separate internships, and school-first education", () => {
+    const extraction = buildDeterministicResumeProfileExtraction(
+      {
+        existingProfile: createProfile(),
+        existingSearchPreferences: createPreferences(),
+        resumeText: [
+          "Nadia Kowalski | Zurich, Switzerland | nadia@synthetic.test | +41 44 555 0140",
+          "Staff Data Engineer",
+          "WORK EXPERIENCE",
+          "Helvetia Data AG — Zurich, Switzerland (2020 – Present)",
+          "Lead Data Engineer (Jan. 2022 – Ongoing)",
+          "- Architected multi-tenant telemetry ingestion handling 1.2B daily events.",
+          "Data Engineer (03/2020 to 12/2021)",
+          "- Automated dbt schema validation and cut warehouse compute spend by 28%.",
+          "Bavaria Digital Systems — Munich, Germany",
+          "Software Developer | 06.2019 – 02.2020",
+          "- Implemented OAuth2 single sign-on and automated Playwright regression suites.",
+          "INTERNSHIPS",
+          "Alpine Analytics — Basel, Switzerland",
+          "Data Science Intern",
+          "06/2018 – 12/2018",
+          "- Built demand forecasting prototypes in Python and SQL.",
+          "EDUCATION",
+          "ETH Zurich — M.Sc. in Data Science, 2020",
+        ].join("\n"),
+      },
+      "deterministic",
+      "Test provider",
+      { preserveExistingValues: false },
+    );
+
+    expect(extraction.currentLocation).toBe("Zurich, Switzerland");
+    expect(extraction.experiences).toHaveLength(4);
+    expect(extraction.experiences[0]).toMatchObject({
+      companyName: "Helvetia Data AG",
+      title: "Lead Data Engineer",
+      location: "Zurich, Switzerland",
+      isCurrent: true,
+    });
+    expect(extraction.experiences[1]).toMatchObject({
+      companyName: "Helvetia Data AG",
+      title: "Data Engineer",
+      location: "Zurich, Switzerland",
+      isCurrent: false,
+    });
+    expect(extraction.experiences[2]).toMatchObject({
+      companyName: "Bavaria Digital Systems",
+      title: "Software Developer",
+      startDate: "06.2019",
+      endDate: "02.2020",
+    });
+    expect(extraction.experiences[3]).toMatchObject({
+      companyName: "Alpine Analytics",
+      title: "Data Science Intern",
+      employmentType: "Internship",
+      location: "Basel, Switzerland",
+    });
+    expect(extraction.education).toEqual([
+      expect.objectContaining({
+        schoolName: "ETH Zurich",
+        degree: "M.Sc.",
+        fieldOfStudy: "Data Science",
+        endDate: "2020",
+      }),
+    ]);
+  });
 });

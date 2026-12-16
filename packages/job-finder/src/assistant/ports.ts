@@ -14,6 +14,10 @@ import type {
   AssistantPersonalState,
   RunAssistantReadCommand,
 } from "./store-reads";
+import type {
+  JobSourceProbeResult,
+  ProbeJobSourcesInput,
+} from "./tools/job-source-probe";
 
 /**
  * What the assistant needs from the host that is not a workspace-service
@@ -27,6 +31,8 @@ export interface AssistantHostPorts {
   readPersonalState(): Promise<AssistantPersonalState>;
   /** Store commands registered by the host, shared with the screens. */
   commands?: readonly AssistantToolDefinition[];
+  /** Loads store commands on first turn or undo when not provided eagerly. */
+  loadCommands?: () => Promise<readonly AssistantToolDefinition[]>;
   /** Saves verified page postings (see `savePageJobs`); never a model tool. */
   savePageJobs(input: {
     postings: readonly JobPosting[];
@@ -39,7 +45,7 @@ export interface AssistantHostPorts {
   executeAction?(actionId: string, input: unknown): Promise<unknown>;
   /** Includes reading the file before the domain import run is stored. */
   isResumeImportActive?(): boolean;
-  /** Freeze an Apply selection (jobs with a ready resume) behind a sidebar instruction, without model pagination. */
+  /** Freeze an Apply selection (including on-demand resumes) behind a sidebar instruction, without model pagination. */
   resolveReadyJobs?(selection: JobSelectionInput): Promise<number[]>;
   /** Runs a source check (the same as Check this source). */
   checkSource(
@@ -50,6 +56,10 @@ export interface AssistantHostPorts {
   batchManageJobSources?(
     input: BatchManageJobSourcesInput,
   ): Promise<BatchManageJobSourcesResult & SiteChange>;
+  /** Optional override for probing candidate job-source URLs (offline evals/tests). */
+  probeJobSources?(
+    input: ProbeJobSourcesInput,
+  ): Promise<JobSourceProbeResult[]>;
   listDocuments(): Promise<readonly CandidateAsset[]>;
   /** Plain text of one document, bounded; null when it has none. */
   readDocumentText(documentId: string): Promise<string | null>;

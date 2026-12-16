@@ -3,10 +3,24 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { browserUserAgent } from "./browser-navigation";
 import { EmbeddedBrowser } from "./embedded-browser";
 import { chromium, type Browser, type Page } from "playwright";
-import { isVerificationCodeControl } from "@nestor/contracts";
-import { createStubBrowserSessionRuntime } from "@nestor/browser-runtime";
+import {
+  DiscoveryRunResultSchema,
+  isVerificationCodeControl,
+} from "@nestor/contracts";
+import {
+  createStubBrowserSessionRuntime,
+  type AgentDiscoveryOptions,
+} from "@nestor/browser-runtime";
 import type { readVisibleVerificationInputs } from "@nestor/browser-runtime/apply-page";
 import { withEmbeddedBrowserActivity } from "./embedded-browser-runtime";
+import { createSourceHandoffs } from "../job-finder/source-handoffs";
+import { createNeedsYouCommandRunner } from "@nestor/job-finder/needs-you";
+import { createApplicationStore } from "@nestor/db/applications";
+import {
+  createJobSitesStore,
+  createSourceAccessStore,
+  openJobStore,
+} from "@nestor/db/job-store";
 import type { ViewRect } from "./embedded-browser-layout";
 
 const { openExternal, ELECTRON_UA, sessions, makeSession } = vi.hoisted(() => {
@@ -115,6 +129,8 @@ function makeBrowser() {
       }
     >;
     activeTabId: string | null;
+    removePage(id: string): void;
+    handleUserInput(tabId: string, kind: "key"): void;
     parkedTabs: Map<string, null>;
     heldTabs: Map<string, string[]>;
     personTabs: Set<string>;
@@ -159,7 +175,9 @@ function makeContents(id: string) {
     getOSProcessId: () => 100,
     debugger: {
       isAttached: () => true,
-      sendCommand: vi.fn(() => Promise.resolve()),
+      sendCommand: vi.fn<
+        (method: string, params?: Record<string, unknown>) => Promise<unknown>
+      >(() => Promise.resolve()),
     },
     getTitle: () => id,
     getURL: () => `https://jobs.example/${id}`,
@@ -490,6 +508,51 @@ describe("embedded browser tab state", () => {
     expect(main.children.size).toBe(0);
   });
 
+  test("on macOS an idle open drawer moves to backstage on blur and re-attaches on focus", async () => {
+    stubPlatform("darwin");
+    const { browser, main, views } = makeBrowserWithViews();
+    const backstage = makeViewHost();
+    let focused = true;
+    const listeners = new Map<string, Array<() => void>>();
+    const emit = (event: string) => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const hostWindow = {
+      ...main,
+      isFocused: () => focused,
+      on: (event: string, listener: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(listener);
+        listeners.set(event, list);
+      },
+    };
+    Object.assign(browser, { backstage, window: null });
+    browser.attachWindow(hostWindow as unknown as Parameters<typeof browser.attachWindow>[0]);
+
+    const viewport = { x: 100, y: 140, width: 960, height: 580 };
+    await browser.command({ type: "open" });
+    browser.setViewport({ ...viewport, visible: true });
+    expect([...hostWindow.children]).toEqual([views[0]]);
+    expect(views[0]?.bounds).toEqual(viewport);
+
+    // Idle (no active automation operations): switching away to another macOS
+    // app or native fullscreen blurs the window and must park every embedded
+    // view in the hidden non-activating backstage panel.
+    focused = false;
+    emit("blur");
+    expect(hostWindow.children.size).toBe(0);
+    expect(backstage.children.size).toBe(3);
+    expect(backstage.children.has(views[0]!)).toBe(true);
+
+    // Returning focus to Nestor smoothly re-attaches the active view to the main window.
+    focused = true;
+    emit("focus");
+    expect([...hostWindow.children]).toEqual([views[0]]);
+    expect(views[0]?.bounds).toEqual(viewport);
+    expect(views[0]?.visible).toBe(true);
+    expect(backstage.children.has(views[0]!)).toBe(false);
+  });
+
   test.each(["win32", "linux"] as const)(
     "on %s inactive tabs stay attached with usable bounds and only the panel tab is visible",
     async (platform) => {
@@ -530,6 +593,43 @@ describe("embedded browser tab state", () => {
         expect(view.bounds).toEqual({ x: 0, y: 0, width: 960, height: 580 });
     },
   );
+
+  test("on Windows unfocused hidden tabs park in backstage instead of attaching to the main window, then return on focus", async () => {
+    stubPlatform("win32");
+    const { browser, main, views } = makeBrowserWithViews();
+    const backstage = makeViewHost();
+    let focused = false;
+    const listeners = new Map<string, Array<() => void>>();
+    const emit = (event: string) => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const hostWindow = {
+      ...main,
+      isFocused: () => focused,
+      on: (event: string, listener: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(listener);
+        listeners.set(event, list);
+      },
+    };
+    Object.assign(browser, { backstage, window: null });
+    browser.attachWindow(
+      hostWindow as unknown as Parameters<typeof browser.attachWindow>[0],
+    );
+
+    const viewport = { x: 100, y: 140, width: 960, height: 580 };
+    // Unfocused: attaching tabs never touches main.children (prevents Windows foreground WinEvent).
+    await browser.command({ type: "minimize" });
+    browser.setViewport({ ...viewport, visible: false });
+    expect(hostWindow.children.size).toBe(0);
+    expect(backstage.children.size).toBe(3);
+
+    // When the user focuses Nestor, tabs re-attach cleanly to the main window.
+    focused = true;
+    emit("focus");
+    expect([...hostWindow.children]).toEqual(views);
+    expect(backstage.children.size).toBe(0);
+  });
 
   test("opening outside exports only the displayed address and keeps the waiting tab intact", async () => {
     const { browser, state, pages } = makeBrowser();
@@ -575,6 +675,52 @@ describe("embedded browser tab state", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  test("a sign-in popup closes back to the exact handoff, not a newer tab", () => {
+    const { browser, state } = makeBrowser();
+    const handoff = { id: 11, applicationId: 21, source: false };
+    browser.setApplicationHandoff("prepared", {
+      kind: "sign_in",
+      title: "Sign in",
+      detail: "Finish signing in",
+      handoff,
+    });
+    state.pageMap.get("search")!.openerId = "prepared";
+    state.activeTabId = "search";
+    state.removePage("search");
+    expect(browser.getState()).toMatchObject({
+      activeTabId: "prepared",
+      attention: { handoff },
+    });
+  });
+
+  test("a background popup closing preserves the person's selection", () => {
+    const { state } = makeBrowser();
+    state.pageMap.get("search")!.openerId = "prepared";
+    state.activeTabId = "person";
+    state.removePage("search");
+    expect(state.activeTabId).toBe("person");
+  });
+
+  test("a popup loses its opener when a handoff tab is closed and recreated", () => {
+    const { state } = makeBrowser();
+    state.pageMap.get("search")!.openerId = "prepared";
+    state.activeTabId = "search";
+    state.removePage("prepared");
+    state.pageMap.set("prepared", {
+      id: "prepared",
+      contents: makeContents("prepared"),
+    });
+    state.pageMap.set("other", {
+      id: "other",
+      contents: makeContents("other"),
+    });
+    const closing = makeContents("closing");
+    state.pageMap.set("closing", { id: "closing", contents: closing });
+    closing.close();
+    state.removePage("search");
+    expect(state.activeTabId).toBe("other");
+  });
+
   test("closing the startup probe leaves a resumed application connecting", async () => {
     const { browser, state, pages } = makeBrowser();
     for (const id of [...state.pageMap.keys()])
@@ -605,6 +751,17 @@ describe("embedded browser tab state", () => {
     expect(browserState.presentation).toBe("minimized");
     expect(browserState.tabs).toEqual([]);
     expect(browserState.automationPaused).toBe(false);
+  });
+
+  test("closing an idle browser leaves the next scheduled operation available", async () => {
+    const { browser } = makeBrowser();
+    await browser.command({ type: "close" });
+    expect(browser.isClosedByPerson()).toBe(false);
+    const work = vi.fn((signal: AbortSignal) =>
+      Promise.resolve(signal.throwIfAborted()),
+    );
+    await browser.runAutomation("Scheduled search", undefined, work);
+    expect(work).toHaveBeenCalledOnce();
   });
 
   test("an application starting during idle cleanup waits to connect", async () => {
@@ -663,6 +820,12 @@ describe("embedded browser tab state", () => {
         name: "AbortError",
         message,
       });
+      if (_name === "browser close") {
+        await browser.command({ type: "close" });
+        expect(browser.isClosedByPerson()).toBe(true);
+        browser.clearPersonPause();
+        expect(browser.isClosedByPerson()).toBe(false);
+      }
     },
   );
 
@@ -875,6 +1038,51 @@ describe("embedded browser tab state", () => {
     expect(state.personTabs.has("held")).toBe(true);
   });
 
+  test("keeps application and source handbacks on their tabs through typing and tab switches", async () => {
+    const { browser, state } = makeBrowser();
+    state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+    const attention = {
+      kind: "challenge",
+      title: "Engineer",
+      detail: "Complete this step",
+      handoff: { id: 7, source: false },
+    } as const;
+    browser.setApplicationHandoff("prepared", attention);
+    browser.parkTab("parked", {
+      ...attention,
+      handoff: { id: 8, source: true },
+    });
+    await browser.command({ type: "select_tab", tabId: "prepared" });
+    state.handleUserInput("prepared", "key");
+    expect(browser.getState().attention).toEqual(attention);
+    await browser.command({ type: "select_tab", tabId: "parked" });
+    state.handleUserInput("parked", "key");
+    expect(browser.getState().tabs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "parked", handoffTaskId: 8 }),
+        expect.objectContaining({ id: "prepared", handoffTaskId: 7 }),
+      ]),
+    );
+    expect(browser.getState().attention?.handoff).toEqual({
+      id: 8,
+      source: true,
+    });
+    await browser.command({ type: "select_tab", tabId: "person" });
+    expect(browser.getState().attention).toBeNull();
+    await browser.command({ type: "select_tab", tabId: "prepared" });
+    expect(browser.getState().attention).toEqual(attention);
+    state.heldTabs.set("held", ["another-application"]);
+    await browser.command({ type: "resume", preserveHeldTabs: true });
+    expect(state.heldTabs.get("held")).toEqual(["another-application"]);
+    expect(browser.getState().attention).toEqual(attention);
+    browser.setApplicationHandoff("prepared", null);
+    expect(
+      browser.getState().tabs.find((tab) => tab.id === "prepared")
+        ?.handoffTaskId,
+    ).toBeUndefined();
+    expect(browser.getState().attention).toBeNull();
+  });
+
   test("sign-in attention follows its tab instead of the active public listing", async () => {
     const { browser } = makeBrowser();
     const attention = {
@@ -1028,6 +1236,498 @@ test.each(["pointer", "key"] as const)(
     ).toBeNull();
   },
 );
+
+test("rendered listing reads release their popup on success and failure", async () => {
+  const { browser, state } = makeBrowser();
+  const popups = Array.from({ length: 12 }, (_, i) =>
+    makeContents(`popup-${i}`),
+  );
+  let index = 0;
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      readRenderedPage(url) {
+        // The reader closes its own page in finally. A native popup is
+        // still in that operation's claim when the reader returns.
+        const contents = popups[index++]!;
+        const id = contents.getTitle();
+        state.pageMap.set(id, { id, contents });
+        const claim = [...state.operationClaims.values()][0]!;
+        claim.tabs.add(id);
+        if (index % 2 === 0)
+          return Promise.reject(new Error("Read interrupted"));
+        return Promise.resolve({ html: "listing", finalUrl: url });
+      },
+    },
+    browser,
+  );
+  for (const [i] of popups.entries()) {
+    const read = wrapped.readRenderedPage!("http://localhost/listing");
+    if (i % 2 === 0) await read;
+    else await expect(read).rejects.toThrow("Read interrupted");
+  }
+  expect(popups.filter((popup) => !popup.isDestroyed()).length).toBe(0);
+});
+
+test.each(["switch", "minimize"])(
+  "finished listing cleanup after %s preserves the other task and the person's edits",
+  async (action) => {
+    const { browser, state, pages } = makeBrowser();
+    Object.assign(browser, {
+      presentation: "peek",
+      viewport: { visible: true },
+    });
+    state.parkedTabs.set("parked", null);
+    state.personInputTabs.add("search");
+    state.ownedTabs.set("draft", new Set(["prepared"]));
+    browser.markPreparedForm("draft");
+    browser.markFinishedTabs(["failed", "parked", "search"]);
+    expect(pages.get("failed")!.close).not.toHaveBeenCalled();
+    await browser.command(
+      action === "switch"
+        ? { type: "select_tab", tabId: "prepared" }
+        : { type: "minimize" },
+    );
+    expect(pages.get("failed")!.close).toHaveBeenCalledOnce();
+    for (const id of ["parked", "prepared", "search"])
+      expect(pages.get(id)!.close).not.toHaveBeenCalled();
+  },
+);
+
+function parkedSignInResult(url: string) {
+  return Promise.resolve(
+    DiscoveryRunResultSchema.parse({
+      source: "target_site",
+      startedAt: "2026-09-12T10:00:00.000Z",
+      completedAt: "2026-09-12T10:00:01.000Z",
+      querySummary: "Synthetic search",
+      warning: "Finish sign-in.",
+      inventoryCompleteness: "partial",
+      jobs: [],
+      agentMetadata: {
+        accessBlockerReason: "auth_required",
+        parkedTab: { tabId: null, url, title: null },
+      },
+    }),
+  );
+}
+
+function sourceSignIn() {
+  const store = openJobStore(":memory:");
+  onTestFinished(() => store.close());
+  const applications = createApplicationStore(store);
+  const access = createSourceAccessStore(store);
+  const url = "https://jobs.example/prepared";
+  const siteId = createJobSitesStore(store).add({ text: url }).firstAddedId!;
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+  browser.setApplicationHandoff("prepared", {
+    kind: "sign_in",
+    title: "Draft",
+    detail: "Continue the application.",
+    handoff: { id: 77, applicationId: 4, source: false },
+  });
+  const handoffs = createSourceHandoffs({
+    browser,
+    task: (id) => applications.needsYou.details(id)?.task ?? null,
+  });
+  store.onChange(handoffs.reconcile);
+  const discover = async (
+    tabId: string,
+    controller: AbortController,
+    onClaim?: () => void,
+  ) => {
+    const runtime = handoffs.forSearch(
+      withEmbeddedBrowserActivity(
+        {
+          ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+          runAgentDiscovery: () => {
+            const claim = [...state.operationClaims.values()][0]!;
+            claim.tabs.add(tabId);
+            const opener = state.pageMap.get(tabId)?.openerId;
+            if (opener) claim.tabs.add(opener);
+            onClaim?.();
+            return parkedSignInResult(pages.get(tabId)!.getURL());
+          },
+        },
+        browser,
+      ),
+    );
+    await runtime.runAgentDiscovery!("target_site", {
+      dedicatedPage: true,
+      siteLabel: "Synthetic",
+      signal: controller.signal,
+      searchRequest: { sourceIds: [String(siteId)] },
+    } as AgentDiscoveryOptions);
+  };
+  const bind = (controller: AbortController) => {
+    const id = access.request(siteId, "Please sign in.")!;
+    handoffs.onSourceAccessRequested(siteId, id, controller.signal, url);
+    controller.abort();
+    return id;
+  };
+  const retry = vi.fn<(id: number) => Promise<void>>().mockResolvedValue(undefined);
+  const run = createNeedsYouCommandRunner(() => applications, {
+    open: (id) => {
+      const task = applications.needsYou.details(id)?.task;
+      return Promise.resolve(task ? handoffs.open(task) : false);
+    },
+    check: vi.fn(),
+    retry,
+  });
+  return {
+    browser,
+    state,
+    pages,
+    discover,
+    bind,
+    run,
+    access,
+    siteId,
+    retry,
+    handoffs,
+    url,
+    store,
+  };
+}
+
+test("a dedicated sign-in retry identifies only the checking tab and settles on the original page", async () => {
+  const { browser, discover, bind, siteId, handoffs, url } = sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  await browser.command({ type: "select_tab", tabId: "search" });
+  const retry = new AbortController();
+  expect(handoffs.onSourceCheck(siteId + 1, url, retry.signal)).toBeUndefined();
+  expect(handoffs.onSourceCheck(siteId, url + "/elsewhere", retry.signal)).toBeUndefined();
+  const finish = handoffs.onSourceCheck(siteId, url, retry.signal);
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBe(siteId);
+  await discover("working", retry, () => {
+    const tabs = browser.getState().tabs;
+    expect(tabs.filter((t) => t.checkingSite)).toMatchObject([
+      { id: "working", checkingSite: "Synthetic" },
+    ]);
+  });
+  finish!("sign_in");
+  expect(bind(retry)).toBe(id);
+  expect(browser.getState().attention?.detail).toMatch(/still needs|still asking/i);
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBeUndefined();
+  expect(browser.sourceHandoffTab(id)).toBe("search");
+});
+
+test("a completed sign-in reports access after the task and the browser handoff disappear", async () => {
+  const { browser, discover, bind, siteId, handoffs, url, access } = sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  const retry = new AbortController();
+  const finish = handoffs.onSourceCheck(siteId, url, retry.signal);
+  expect(access.complete(siteId)).toBe(true);
+  expect(browser.sourceHandoffTab(id)).toBeNull();
+  expect(browser.getState().sourceAccessNotice).toBeNull();
+  finish!("resolved");
+  const notice = browser.getState().sourceAccessNotice;
+  expect(notice?.site).toBeTruthy();
+  retry.abort();
+  expect(browser.getState().sourceAccessNotice).toEqual(notice);
+});
+
+test("an interrupted retry ends the indicator without clearing an overlapping newer check", async () => {
+  const { browser, discover, bind, siteId, handoffs, url } = sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  await browser.command({ type: "select_tab", tabId: "search" });
+  const older = new AbortController();
+  const later = new AbortController();
+  handoffs.onSourceCheck(siteId, url, older.signal);
+  handoffs.onSourceCheck(siteId, url, later.signal);
+  older.abort();
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBe(siteId);
+  later.abort();
+  expect(browser.getState().sourceAccessNotice).toBeNull();
+  expect(browser.getState().attention?.detail).toMatch(/stopped/i);
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBeUndefined();
+  expect(browser.sourceHandoffTab(id)).toBe("search");
+});
+
+test("open_need and a still-blocked retry keep the original redirected Search page and its task", async () => {
+  const { browser, state, pages, discover, bind, run, access, siteId, retry } =
+    sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  const original = pages.get("search")!;
+  original.getURL = () => "https://identity.example/continue";
+  state.handleUserInput("search", "key");
+  await browser.command({ type: "select_tab", tabId: "prepared" });
+  expect(await run("open_need", { id })).toBe(true);
+  expect(browser.getState()).toMatchObject({
+    activeTabId: "search",
+    attention: { handoff: { id, source: true } },
+  });
+  expect(await run("retry_need", { id })).toBe(true);
+  expect(retry).toHaveBeenCalledExactlyOnceWith(siteId);
+  const recheck = new AbortController();
+  await discover("working", recheck);
+  expect(bind(recheck)).toBe(id);
+  expect(pages.get("working")!.close).toHaveBeenCalledOnce();
+  expect(await run("open_need", { id })).toBe(true);
+  expect(original.close).not.toHaveBeenCalled();
+  expect(original.loadURL).not.toHaveBeenCalled();
+  expect(original.reload).not.toHaveBeenCalled();
+  expect(access.complete(siteId)).toBe(true);
+  expect(original.close).toHaveBeenCalledOnce();
+  expect(await run("open_need", { id })).toBe(false);
+  expect(browser.getState().tabs).toContainEqual(
+    expect.objectContaining({ id: "prepared", handoffTaskId: 77 }),
+  );
+  expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+});
+
+test("Stop releases only the unbound page, and a resolved unopened sign-in leaves no tab", async () => {
+  const { pages, discover, bind, access, siteId } = sourceSignIn();
+  const stopped = new AbortController();
+  const next = new AbortController();
+  await discover("search", stopped);
+  await discover("working", next);
+  bind(next);
+  stopped.abort();
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+  expect(pages.get("working")!.close).not.toHaveBeenCalled();
+  access.complete(siteId);
+  expect(pages.get("working")!.close).toHaveBeenCalledOnce();
+});
+
+test("a sign-in popup returns its task to the discovery opener before idle cleanup", async () => {
+  const { browser, state, pages, discover, bind, run, access, siteId } =
+    sourceSignIn();
+  state.pageMap.get("parked")!.openerId = "search";
+  const search = new AbortController();
+  await discover("parked", search);
+  const id = bind(search);
+  state.removePage("parked");
+  state.parkedTabs.delete("parked");
+  await browser.command({ type: "minimize" });
+  expect(await run("open_need", { id })).toBe(true);
+  expect(browser.getState().activeTabId).toBe("search");
+  access.complete(siteId);
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+});
+
+test("changing the source address retires the sign-in popup and its used opener, preserving the draft", async () => {
+  const { browser, state, pages, discover, bind, run, siteId, store } =
+    sourceSignIn();
+  state.pageMap.get("parked")!.openerId = "search";
+  const search = new AbortController();
+  await discover("parked", search);
+  const id = bind(search);
+  state.handleUserInput("search", "key");
+  createJobSitesStore(store).update({
+    id: siteId,
+    url: "https://jobs.example/new",
+  });
+  expect(browser.sourceHandoffTab(id)).toBeNull();
+  expect(await run("open_need", { id })).toBe(false);
+  expect(pages.get("parked")!.close).toHaveBeenCalledOnce();
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+  expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+});
+
+test("a missing discovery claim never parks an application draft at the same address", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+  state.activeTabId = "prepared";
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      runAgentDiscovery: () =>
+        parkedSignInResult(pages.get("prepared")!.getURL()),
+    },
+    browser,
+  );
+  const result = await wrapped.runAgentDiscovery!("target_site", {
+    dedicatedPage: true,
+  } as AgentDiscoveryOptions);
+  expect(result.agentMetadata?.parkedTab?.tabId).toBeNull();
+  expect(browser.isTabParked("prepared")).toBe(false);
+  expect(browser.getApplicationTabIds("application_4_attempt_1")).toEqual([
+    "prepared",
+  ]);
+  expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+});
+
+test("a redirected resume posting check keeps the popup and its opener until release", async () => {
+  const { browser, state, pages } = makeBrowser();
+  const releasePage = vi.fn();
+  Object.assign(browser, {
+    bridge: { releasePage, syncFocusEmulation: () => Promise.resolve() },
+  });
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      runAgentDiscovery() {
+        const claim = [...state.operationClaims.values()][0]!;
+        // Another run still has the pre-redirect URL selected.
+        claim.tabs.add("search");
+        claim.tabs.add("prepared");
+        claim.tabs.add("parked");
+        state.pageMap.get("parked")!.openerId = "search";
+        state.pageMap.get("prepared")!.openerId = "search";
+        return Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: "2026-09-12T10:00:00.000Z",
+            completedAt: "2026-09-12T10:00:01.000Z",
+            querySummary: "Posting check",
+            warning: "Finish sign-in.",
+            inventoryCompleteness: "partial",
+            jobs: [],
+            agentMetadata: {
+              accessBlockerReason: "auth_required",
+              parkedTab: {
+                tabId: null,
+                url: pages.get("failed")!.getURL(),
+                title: null,
+              },
+            },
+          }),
+        );
+      },
+    },
+    browser,
+  );
+  const result = await wrapped.runAgentDiscovery!("target_site", {
+    dedicatedPage: true,
+    requestedListing: { verifyEligibility: true },
+  } as unknown as AgentDiscoveryOptions);
+  expect(result.agentMetadata?.parkedTab?.tabId).toBe("parked");
+  expect(pages.get("failed")!.close).not.toHaveBeenCalled();
+  expect(pages.get("prepared")!.close).toHaveBeenCalledOnce();
+  expect(releasePage).toHaveBeenCalledWith("search");
+  expect(pages.get("search")!.close).not.toHaveBeenCalled();
+  expect(browser.showTab("search")).toBe(true);
+  browser.closeParkedTab("parked");
+  expect(pages.get("parked")!.close).toHaveBeenCalledOnce();
+  // Simulate Electron's asynchronous destroyed notification.
+  state.removePage("parked");
+  state.parkedTabs.delete("parked");
+  await browser.command({ type: "minimize" });
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+});
+
+test("a solved check transferred into Apply survives a late parked-tab release", async () => {
+  const { browser, state, pages } = makeBrowser();
+  browser.parkTab("parked", {
+    kind: "sign_in",
+    title: "Sign in",
+    detail: "Finish sign-in",
+    handoff: { id: 9, source: false, applicationId: 1 },
+  });
+  vi.spyOn(browser, "getOpenBrowser").mockResolvedValue(null);
+  const key = "application_1_attempt_2";
+  browser.markFinishedTabs(["parked"]);
+  expect(await browser.claimApplicationHandoff("parked", 9, key)).toBe(true);
+  browser.closeParkedTab("parked");
+  await browser.command({ type: "close_finished_tabs" });
+  expect(browser.getApplicationTabIds(key)).toEqual(["parked"]);
+  expect(pages.get("parked")!.reload).not.toHaveBeenCalled();
+  expect(state.parkedTabs.has("parked")).toBe(false);
+});
+
+test.each(["idle", "minimize"])(
+  "a hidden waiting draft survives %s session release",
+  async (action) => {
+    const { browser, state, pages } = makeBrowser();
+    state.ownedTabs.set("draft", new Set(["prepared"]));
+    browser.markPreparedForm("draft");
+    if (action === "minimize")
+      Object.assign(browser, {
+        presentation: "peek",
+        viewport: { visible: true },
+      });
+    await browser.releaseAutomationSession();
+    if (action === "minimize") await browser.command({ type: "minimize" });
+    expect(browser.focusRetainedApplicationPage("draft")).toBe(true);
+    expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+    expect(pages.get("prepared")!.loadURL).not.toHaveBeenCalled();
+  },
+);
+
+test("a draft with a popup stays usable during cleanup and Open", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("draft", new Set(["prepared", "search"]));
+  state.pageMap.get("search")!.openerId = "prepared";
+  browser.markPreparedForm("draft");
+  const reclaim = vi.fn(() => Promise.resolve(true));
+  browser.setPreparedFormReclaimer(reclaim);
+  const memory = browser.getWaitingFormMemory();
+  vi.spyOn(browser, "getWaitingFormMemory").mockReturnValue({
+    ...memory,
+    totalBytes: memory.budgetBytes + 1,
+    overBudget: true,
+  });
+  await browser.reduceWaitingFormMemory();
+  expect(reclaim).not.toHaveBeenCalled();
+  const focus = vi.fn(() => Promise.resolve(false));
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      focusApplicationPageBinding: focus,
+    },
+    browser,
+  );
+  expect(
+    await wrapped.focusApplicationPageBinding!("target_site", "draft"),
+  ).toBe(true);
+  expect(focus).not.toHaveBeenCalled();
+  expect(browser.getApplicationTabIds("draft")).toEqual(["prepared", "search"]);
+  for (const id of ["search", "prepared"])
+    expect(pages.get(id)!.close).not.toHaveBeenCalled();
+});
+
+test("count pressure retries a deferred reclaim after the work becomes durable", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const tabs = ["prepared", "search", "working", "parked"];
+    let durable = false;
+    const reclaim = vi.fn((key: string, canDiscard: () => boolean) => {
+      if (!durable || !canDiscard()) return Promise.resolve(false);
+      browser.releaseOwnedTabs(key);
+      return Promise.resolve(true);
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    for (const id of tabs) {
+      state.ownedTabs.set(id, new Set([id]));
+      browser.markPreparedForm(id);
+      vi.advanceTimersByTime(1);
+    }
+    await browser.reduceWaitingFormMemory();
+    expect(reclaim).toHaveBeenCalledOnce();
+    durable = true;
+    vi.advanceTimersByTime(10_001);
+    await browser.reduceWaitingFormMemory();
+    expect(state.ownedTabs.size).toBe(3);
+    expect(reclaim.mock.calls.map(([owner]) => owner)).toEqual([
+      "prepared",
+      "prepared",
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("idle search capacity and cleanup skip native metrics without waiting forms", async () => {
+  const { browser } = makeBrowser();
+  const metrics = vi.spyOn(app, "getAppMetrics");
+  metrics.mockClear();
+  for (let i = 0; i < 10; i++) {
+    expect(browser.hasAutomationTabCapacity()).toBe(true);
+    await browser.reduceWaitingFormMemory();
+  }
+  expect(metrics).not.toHaveBeenCalled();
+});
 
 test("a finished search's leftover tabs close at once, except the one on screen and occupied tabs", () => {
   const { browser, state, pages } = makeBrowser();
@@ -1436,6 +2136,8 @@ test("hidden work releases focus at command completion and preserves overlapping
     await policy.noteAutomationCommand("search", true);
     await policy.noteAutomationCommand("search", true, false);
     await policy.noteAutomationCommand("search", false);
+    // Focus stays steady across rapid sequential steps and releases after the short burst tail.
+    await vi.advanceTimersByTimeAsync(150);
     expect(pages.get("search")?.debugger.sendCommand).toHaveBeenLastCalledWith(
       "Emulation.setFocusEmulationEnabled",
       { enabled: false },
@@ -1672,6 +2374,229 @@ test("the Speed level's limit sets how many waiting pages stay live", async () =
     "first",
     "second",
   ]);
+});
+
+function addWaitingForms(
+  state: ReturnType<typeof makeBrowser>["state"],
+  count: number,
+  prefix = "app",
+): string[] {
+  const owners: string[] = [];
+  for (let i = 1; i <= count; i += 1) {
+    const owner = `${prefix}-${i}`;
+    const tabId = `tab-${owner}`;
+    state.pageMap.set(tabId, { id: tabId, contents: makeContents(tabId) });
+    state.ownedTabs.set(owner, new Set([tabId]));
+    owners.push(owner);
+  }
+  return owners;
+}
+
+test("12 waiting forms enforce Maximum (10), Faster (6), and Standard (3) caps across extra jobs and preset drops", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 12);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(10);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  await browser.reduceWaitingFormMemory();
+  expect([...state.ownedTabs.keys()]).toEqual(owners.slice(2));
+  expect(reclaimed).toEqual(["app-1", "app-2"]);
+
+  // Extra 13th job under Maximum (10) reclaims app-3 and keeps 10 live.
+  const [extra] = addWaitingForms(state, 1, "extra");
+  browser.markPreparedForm(extra!);
+  await browser.reduceWaitingFormMemory();
+  expect(state.ownedTabs.size).toBe(10);
+  expect(reclaimed).toEqual(["app-1", "app-2", "app-3"]);
+
+  // Preset drop: Maximum (10) -> Faster (6).
+  browser.setLiveWaitingPageLimit(6);
+  await browser.reduceWaitingFormMemory();
+  expect(state.ownedTabs.size).toBe(6);
+  expect(reclaimed).toEqual([
+    "app-1",
+    "app-2",
+    "app-3",
+    "app-4",
+    "app-5",
+    "app-6",
+    "app-7",
+  ]);
+
+  // Preset drop: Faster (6) -> Standard (3).
+  browser.setLiveWaitingPageLimit(3);
+  await browser.reduceWaitingFormMemory();
+  expect(state.ownedTabs.size).toBe(3);
+  expect([...state.ownedTabs.keys()]).toEqual(["app-11", "app-12", "extra-1"]);
+});
+
+test("concurrent reduceWaitingFormMemory does not drop a preset reduction or newly settled form arriving mid-reclaim", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 11);
+  const firstGate = deferred();
+  let firstEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    firstEntered = resolve;
+  });
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer(async (owner, canDiscard) => {
+    if (!canDiscard()) return false;
+    if (owner === "app-1") {
+      firstEntered();
+      await firstGate.promise;
+    }
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return true;
+  });
+  browser.setLiveWaitingPageLimit(10);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  await entered;
+
+  // While app-1 is mid-reclaim, drop preset to Standard (3) and settle a 12th form.
+  browser.setLiveWaitingPageLimit(3);
+  const [twelfth] = addWaitingForms(state, 1, "late");
+  browser.markPreparedForm(twelfth!);
+  const callerAfterDrop = browser.reduceWaitingFormMemory();
+
+  firstGate.resolve();
+  await callerAfterDrop;
+
+  expect(state.ownedTabs.size).toBe(3);
+  expect([...state.ownedTabs.keys()]).toEqual(["app-10", "app-11", "late-1"]);
+  expect(reclaimed).toHaveLength(9);
+});
+
+test("5-second time-slice yield continues remaining reclaims on later slices and stops with no idle busy loop", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 12);
+    const reclaim = vi.fn(async (owner: string, canDiscard: () => boolean) => {
+      if (!canDiscard()) return false;
+      await new Promise((resolve) => setTimeout(resolve, 2_600));
+      browser.releaseOwnedTabs(owner);
+      return true;
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    browser.setLiveWaitingPageLimit(12);
+    for (const owner of owners) browser.markPreparedForm(owner);
+    expect(reclaim).not.toHaveBeenCalled();
+
+    // Drop to Standard (3): 9 forms * 2.6s = 23.4s across multiple 5s slices.
+    browser.setLiveWaitingPageLimit(3);
+    await vi.runAllTimersAsync();
+
+    expect(state.ownedTabs.size).toBe(3);
+    expect([...state.ownedTabs.keys()]).toEqual([
+      "app-10",
+      "app-11",
+      "app-12",
+    ]);
+    expect(reclaim).toHaveBeenCalledTimes(9);
+
+    // Idle time afterwards must not trigger any busy loop or extra reclaims.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reclaim).toHaveBeenCalledTimes(9);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("time-slice continuation under memory pressure is not throttled and stops once remaining forms are deferred", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 3);
+    const reclaim = vi.fn(async (owner: string, canDiscard: () => boolean) => {
+      if (!canDiscard()) return false;
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      if (owner === "app-1") {
+        browser.releaseOwnedTabs(owner);
+        return true;
+      }
+      return false;
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    browser.setLiveWaitingPageLimit(3);
+    for (const owner of owners) browser.markPreparedForm(owner);
+    const baseMemory = browser.getWaitingFormMemory();
+    vi.spyOn(browser, "getWaitingFormMemory").mockImplementation(() => ({
+      ...baseMemory,
+      totalBytes: baseMemory.budgetBytes + 1,
+      overBudget: true,
+    }));
+
+    const firstCall = browser.reduceWaitingFormMemory();
+    await vi.runAllTimersAsync();
+    await firstCall;
+
+    expect(reclaim.mock.calls.map(([owner]) => owner)).toEqual([
+      "app-1",
+      "app-2",
+      "app-3",
+    ]);
+    expect([...state.ownedTabs.keys()]).toEqual(["app-2", "app-3"]);
+
+    // Deferred forms do not spin an idle loop before the cleanup interval elapses.
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(reclaim).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closing browser cancels pending time-slice continuation cleanly", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 6);
+    const reclaim = vi.fn(async (owner: string, canDiscard: () => boolean) => {
+      if (!canDiscard()) return false;
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      browser.releaseOwnedTabs(owner);
+      return true;
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    browser.setLiveWaitingPageLimit(6);
+    for (const owner of owners) browser.markPreparedForm(owner);
+
+    browser.setLiveWaitingPageLimit(3);
+    // Let slice 1 finish app-1 (6s > 5s) and schedule continuation timer.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(reclaim).toHaveBeenCalledTimes(1);
+
+    await browser.close("requested");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reclaim).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("reclaimed forms whose native tabs close asynchronously are not double-reclaimed or over-evicted across follow-up passes", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 6);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    // Simulate Electron closing the native tab asynchronously on a later tick:
+    // ownedTabs still holds `owner` when reduceWaitingFormMemory continues.
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  await browser.reduceWaitingFormMemory();
+  // Follow-up pass before native `destroyed` fires must not double-reclaim or touch app-4..app-6.
+  await browser.reduceWaitingFormMemory();
+  expect(reclaimed).toEqual(["app-1", "app-2", "app-3"]);
 });
 
 test("only idle retained pages freeze; active source loading stays awake", async () => {
@@ -1961,4 +2886,1046 @@ test("a native send notification during the runtime rename keeps its original at
   expect(state.personTabs.has("prepared")).toBe(true);
   expect(state.ownedTabs.get("old")).toEqual(new Set(["prepared"]));
   expect(rename).toHaveBeenCalledExactlyOnceWith("target_site", "next", "old");
+});
+
+test("native person-held form capture, guard handoff, debounced edit sync, and pre-close flush preserve edits without CDP", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state, pages } = makeBrowser();
+    state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+    state.heldTabs.set("prepared", ["application_4_attempt_1"]);
+    state.personInputTabs.add("prepared");
+    state.personInputAt.set("prepared", Date.now());
+    const contents = pages.get("prepared")!;
+    const rawValue = {
+      url: "https://jobs.example.test/apply/4",
+      structure: "{}",
+      fields: [],
+    };
+    contents.executeJavaScript.mockResolvedValue(rawValue as never);
+
+    // Native handoff opens prepare-only guard on all frames without reattaching CDP.
+    expect(browser.isApplicationPageHeldByPerson("application_4_attempt_1")).toBe(
+      true,
+    );
+    await expect(
+      browser.ensureApplicationPageOpenForPerson("application_4_attempt_1"),
+    ).resolves.toBe(true);
+    expect(
+      contents.mainFrame.framesInSubtree[0]!.executeJavaScript,
+    ).toHaveBeenCalled();
+
+    // Single-frame capture returns captured; multi-frame returns unsupported; loading returns unavailable.
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => ({})"),
+    ).resolves.toEqual({ status: "captured", value: rawValue });
+
+    contents.executeJavaScript.mockResolvedValueOnce(null as never);
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => null"),
+    ).resolves.toEqual({ status: "unsupported" });
+
+    contents.mainFrame.framesInSubtree.push({
+      url: "https://frame.example.test/",
+      executeJavaScript: vi.fn(() => Promise.resolve(undefined)),
+    });
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => ({})"),
+    ).resolves.toEqual({ status: "unsupported" });
+    contents.mainFrame.framesInSubtree.pop();
+
+    vi.spyOn(contents, "isLoading").mockReturnValueOnce(true);
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => ({})"),
+    ).resolves.toEqual({ status: "unavailable" });
+
+    // Shutdown/close flushes live person-held forms BEFORE clearing runtime recovery or closing pages.
+    const order: string[] = [];
+    const persister = vi.fn((owner: string) => {
+      expect(contents.isDestroyed()).toBe(false);
+      order.push(`flush:${owner}`);
+      return Promise.resolve();
+    });
+    browser.setPreparedFormPersister(persister);
+    browser.setApplicationTabsClosedHandler((owner) => {
+      if (owner === null) order.push("tabs_closed_null");
+    });
+    contents.close.mockImplementation(() => {
+      order.push("page_close");
+    });
+
+    // Debounced input sync fires after 300ms.
+    (
+      browser as unknown as { notePersonInput(tabId: string): void }
+    ).notePersonInput("prepared");
+    expect(persister).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(persister).toHaveBeenCalledTimes(1);
+    order.length = 0;
+
+    // Close flushes before clearing recovery or closing the page.
+    await browser.close("window_closed");
+    expect(order).toEqual([
+      "flush:application_4_attempt_1",
+      "tabs_closed_null",
+      "page_close",
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("close_tab flushes a person-held edited form before closing its native tab", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+  state.heldTabs.set("prepared", ["application_4_attempt_1"]);
+  state.personInputTabs.add("prepared");
+  state.personInputAt.set("prepared", Date.now());
+  const order: string[] = [];
+  browser.setPreparedFormPersister((owner) => {
+    expect(pages.get("prepared")!.isDestroyed()).toBe(false);
+    order.push(`flush:${owner}`);
+    return Promise.resolve();
+  });
+  pages.get("prepared")!.close.mockImplementation(() => {
+    order.push("close_page");
+  });
+
+  await browser.command({ type: "close_tab", tabId: "prepared" });
+  expect(order).toEqual(["flush:application_4_attempt_1", "close_page"]);
+});
+
+test("captureNativePreparedForm aborts on mid-read rename or send evidence, and noteBoundSend immediately triggers persister", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("old", new Set(["prepared"]));
+  state.heldTabs.set("prepared", ["old"]);
+  state.personInputTabs.add("prepared");
+  state.personInputAt.set("prepared", Date.now());
+  const contents = pages.get("prepared")!;
+  const rawValue = { url: "https://jobs.example.test/apply/4", structure: "{}", fields: [] };
+
+  // Mid-read ownership rename makes capture return unavailable.
+  contents.executeJavaScript.mockImplementationOnce((() => {
+    browser.transferOwnedTabs("old", "next");
+    return Promise.resolve(rawValue);
+  }) as never);
+  await expect(
+    browser.captureNativePreparedForm("old", "() => ({})"),
+  ).resolves.toEqual({ status: "unavailable" });
+
+  // Mid-read send evidence makes capture return unavailable and noteBoundSend triggers immediate sync.
+  const synced: string[] = [];
+  browser.setPreparedFormPersister((owner) => {
+    synced.push(owner);
+    return Promise.resolve();
+  });
+  const native = browser as unknown as { noteBoundSend(id: string): void };
+  contents.executeJavaScript.mockImplementationOnce((() => {
+    native.noteBoundSend("prepared");
+    return Promise.resolve(rawValue);
+  }) as never);
+  await expect(
+    browser.captureNativePreparedForm("next", "() => ({})"),
+  ).resolves.toEqual({ status: "unavailable" });
+  expect(browser.ownerHasSendEvidence("next")).toBe(true);
+  await Promise.resolve();
+  expect(synced).toEqual(["next"]);
+});
+
+test("runAutomation does not stall when another tab holds bridge focus sync", async () => {
+  const { browser } = makeBrowser();
+  const syncFocusEmulation = vi.fn(() => new Promise<void>(() => {}));
+  Object.assign(browser, {
+    bridge: {
+      releasePage: vi.fn(),
+      syncFocusEmulation,
+      noteFocusEmulation: vi.fn(),
+    },
+  });
+
+  const observed = await browser.runAutomation(
+    "Reading application",
+    undefined,
+    () => Promise.resolve("observed-site-b"),
+  );
+  const sent = await browser.runAutomation(
+    "Reviewing authorized action",
+    undefined,
+    () => Promise.resolve("sent-site-b"),
+  );
+
+  expect(observed).toBe("observed-site-b");
+  expect(sent).toBe("sent-site-b");
+});
+
+test("ownedApplicationPage resolves immediately for an owned tab without waiting on an unrelated held page", async () => {
+  const { browser, state } = makeBrowser();
+  state.ownedTabs.set("site-b-app", new Set(["prepared"]));
+
+  const heldPage = {
+    isClosed: () => false,
+    evaluate: vi.fn(() => new Promise<never>(() => {})),
+  } as unknown as Page;
+  const readyPage = {
+    isClosed: () => false,
+    evaluate: vi.fn(() => Promise.resolve("ok")),
+  } as unknown as Page;
+  const fakeBrowser = {
+    contexts: () => [{ pages: () => [heldPage, readyPage] }],
+  } as unknown as Browser;
+
+  vi.spyOn(browser, "getOpenBrowser").mockResolvedValue(fakeBrowser);
+  let resolveHeld!: (value: string | null) => void;
+  const heldLookup = new Promise<string | null>((resolve) => {
+    resolveHeld = resolve;
+  });
+  const identify = vi
+    .spyOn(browser, "identifyAutomationPage")
+    .mockImplementation((page) =>
+      page === (heldPage as unknown)
+        ? heldLookup
+        : Promise.resolve("prepared"),
+    );
+
+  const owned = await browser.ownedApplicationPage("site-b-app");
+  expect(owned).toEqual({ page: readyPage });
+  expect(identify).toHaveBeenCalledTimes(2);
+
+  // A transient null timeout on the held tab must not poison later lookups once it settles.
+  resolveHeld(null);
+  await Promise.resolve();
+  state.ownedTabs.set("site-a-app", new Set(["search"]));
+  identify.mockImplementation((page) =>
+    page === (heldPage as unknown)
+      ? Promise.resolve("search")
+      : Promise.resolve("prepared"),
+  );
+  const ownedAfter = await browser.ownedApplicationPage("site-a-app");
+  expect(ownedAfter).toEqual({ page: heldPage });
+});
+
+test("excess waiting-form reclamation defers during active automation and runs once work goes quiet", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 5);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(3);
+
+    // Wave 1 completes 5 forms while automation is still active: no excess-count
+    // duplicate-page reclamation contends with active work.
+    await browser.runAutomation("Preparing wave 1", undefined, () => {
+      for (const owner of owners) browser.markPreparedForm(owner);
+      return Promise.resolve();
+    });
+    expect(reclaimed).toEqual([]);
+
+    // Another wave starting inside the short quiet window cancels the pending
+    // idle reclamation so back-to-back waves stay contention-free.
+    await vi.advanceTimersByTimeAsync(100);
+    await browser.runAutomation("Preparing wave 2", undefined, async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(reclaimed).toEqual([]);
+
+    // Once active work actually finishes and stays quiet, excess waiting forms
+    // reclaim cleanly down to the preset cap (3).
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reclaimed).toEqual(["app-1", "app-2"]);
+    expect([...state.ownedTabs.keys()]).toEqual(["app-3", "app-4", "app-5"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("real memory pressure still reclaims waiting forms during active automation", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 4);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  // Start active work before triggering pressure.
+  const activeGate = deferred();
+  const activeRun = browser.runAutomation(
+    "Preparing next wave",
+    undefined,
+    () => activeGate.promise,
+  );
+  const originalMemory = browser.getWaitingFormMemory();
+  vi.spyOn(browser, "getWaitingFormMemory").mockImplementation(() => ({
+    ...originalMemory,
+    totalBytes: reclaimed.length === 0 ? originalMemory.budgetBytes + 1 : 0,
+    overBudget: reclaimed.length === 0,
+  }));
+  // Capacity check under real memory pressure triggers immediate reclamation even while active.
+  expect(browser.hasAutomationTabCapacity()).toBe(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(reclaimed).toEqual(["app-1"]);
+  activeGate.resolve();
+  await activeRun;
+});
+
+test("placePage skips redundant setBounds and setVisible calls when layout is unchanged", () => {
+  const { browser } = makeBrowser();
+  const view = {
+    setVisible: vi.fn(),
+    setBounds: vi.fn(),
+  };
+  const host = {
+    isDestroyed: () => false,
+    contentView: {
+      addChildView: vi.fn(),
+      removeChildView: vi.fn(),
+    },
+  };
+  const page = { view, host: null as unknown };
+  const placePage = (
+    browser as unknown as {
+      placePage(
+        target: typeof page,
+        nextHost: typeof host,
+        bounds: ViewRect,
+        visible: boolean,
+      ): void;
+    }
+  ).placePage.bind(browser);
+  const bounds = { x: 0, y: 0, width: 1200, height: 800 };
+  placePage(page, host, bounds, false);
+  expect(view.setBounds).toHaveBeenCalledTimes(1);
+  expect(view.setVisible).toHaveBeenCalledTimes(1);
+  expect(host.contentView.addChildView).toHaveBeenCalledTimes(1);
+
+  // Repeated layout with identical host, bounds, and visibility is a no-op.
+  placePage(page, host, { ...bounds }, false);
+  expect(view.setBounds).toHaveBeenCalledTimes(1);
+  expect(view.setVisible).toHaveBeenCalledTimes(1);
+
+  // Visibility toggle updates visibility without re-setting unchanged bounds.
+  placePage(page, host, { ...bounds }, true);
+  expect(view.setBounds).toHaveBeenCalledTimes(1);
+  expect(view.setVisible).toHaveBeenCalledTimes(2);
+  expect(view.setVisible).toHaveBeenLastCalledWith(true);
+});
+
+test("a rejected focus command clears the shared transition and a later gesture can retry", async () => {
+  const { browser, pages } = makeBrowser();
+  const page = pages.get("search")!;
+  const policy = browser as unknown as {
+    noteAutomationCommand(id: string, active: boolean): Promise<void>;
+    focusEmulationSync: Map<string, Promise<void>>;
+  };
+  page.debugger.sendCommand.mockRejectedValueOnce(new Error("Tab disconnected"));
+  const start = () => policy.noteAutomationCommand("search", true);
+  const finish = () => policy.noteAutomationCommand("search", false);
+  const results = await Promise.allSettled([start(), start()]);
+  expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+  expect(policy.focusEmulationSync.size).toBe(0);
+  await Promise.all([finish(), finish()]);
+  await start();
+  expect(page.debugger.sendCommand).toHaveBeenLastCalledWith(
+    "Emulation.setFocusEmulationEnabled", { enabled: true },
+  );
+  await finish();
+  expect(policy.focusEmulationSync.size).toBe(0);
+});
+
+test("pipelined focused commands await the in-flight focus transition in arrival order", async () => {
+  const { browser, pages } = makeBrowser();
+  const page = pages.get("search")!;
+  const enableGate = deferred();
+  const disableGate = deferred();
+  const focusCalls: Array<{ enabled: boolean }> = [];
+  page.debugger.sendCommand.mockImplementation(
+    (method: string, params?: Record<string, unknown>) => {
+      if (method === "Emulation.setFocusEmulationEnabled") {
+        const enabled = Boolean(params?.enabled);
+        focusCalls.push({ enabled });
+        return enabled ? enableGate.promise : disableGate.promise;
+      }
+      return Promise.resolve({});
+    },
+  );
+  const policy = browser as unknown as {
+    noteAutomationCommand(
+      id: string,
+      active: boolean,
+      emulateFocus?: boolean,
+    ): Promise<void>;
+  };
+
+  // Simulate pipelined mouseMoved -> mousePressed -> mouseReleased arriving in one tick.
+  const order: string[] = [];
+  const moved = policy
+    .noteAutomationCommand("search", true, true)
+    .then(() => order.push("moved"));
+  const pressed = policy
+    .noteAutomationCommand("search", true, true)
+    .then(() => order.push("pressed"));
+  const released = policy
+    .noteAutomationCommand("search", true, true)
+    .then(() => order.push("released"));
+
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(focusCalls).toEqual([{ enabled: true }]);
+  expect(order).toEqual([]);
+
+  enableGate.resolve();
+  await Promise.all([moved, pressed, released]);
+  expect(order).toEqual(["moved", "pressed", "released"]);
+
+  // Completing the gesture starts focus disable; a new gesture arriving mid-disable
+  // serializes strictly after disable finishes.
+  await policy.noteAutomationCommand("search", false, true);
+  await policy.noteAutomationCommand("search", false, true);
+  const disabling = policy.noteAutomationCommand("search", false, true);
+  await vi.waitFor(() =>
+    expect(focusCalls).toEqual([{ enabled: true }, { enabled: false }]),
+  );
+
+  const nextMoved = policy.noteAutomationCommand("search", true, true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(focusCalls).toEqual([{ enabled: true }, { enabled: false }]);
+
+  disableGate.resolve();
+  await Promise.all([disabling, nextMoved]);
+  expect(focusCalls).toEqual([
+    { enabled: true },
+    { enabled: false },
+    { enabled: true },
+  ]);
+});
+
+test("setLiveWaitingPageLimit(0) reclaims every eligible waiting form while keeping person-held tabs", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 3);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  for (const owner of owners) browser.markPreparedForm(owner);
+  // Protect the middle form as person-held.
+  const heldTabId = [...(state.ownedTabs.get("app-2") ?? [])][0]!;
+  state.personTabs.add(heldTabId);
+
+  browser.setLiveWaitingPageLimit(0);
+  await vi.waitFor(() => expect(reclaimed).toEqual(["app-1", "app-3"]));
+  expect([...state.ownedTabs.keys()]).toEqual(["app-2"]);
+});
+
+test("long active waves cap excess waiting forms at liveWaitingLimit + burst headroom instead of piling up unboundedly", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 8);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(3);
+
+    const activeGate = deferred();
+    const running = browser.runAutomation(
+      "Preparing long batch",
+      undefined,
+      async () => {
+        for (const owner of owners) browser.markPreparedForm(owner);
+        await activeGate.promise;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    // Active headroom is 2 above liveWaitingLimit (3 + 2 = 5), so 8 waiting
+    // forms immediately reclaim the 3 oldest without waiting for batch end.
+    expect(reclaimed).toEqual(["app-1", "app-2", "app-3"]);
+    expect([...state.ownedTabs.keys()]).toEqual([
+      "app-4",
+      "app-5",
+      "app-6",
+      "app-7",
+      "app-8",
+    ]);
+
+    activeGate.resolve();
+    await running;
+    // Once active automation goes quiet, remaining 2 excess forms trim to 3.
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reclaimed).toEqual(["app-1", "app-2", "app-3", "app-4", "app-5"]);
+    expect([...state.ownedTabs.keys()]).toEqual(["app-6", "app-7", "app-8"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Live Batch 3: EverAI #726 (questions only) settled at 03:17:44 but kept
+// its tab until 03:20:21, and Netguru #728 for about a minute, because the
+// Maximum level keeps ten waiting pages open. Question-only forms hold
+// nothing for the person on the page; Ready forms keep their slots.
+test("question-only waiting forms close as soon as they settle, even beside active work, while Ready forms keep the Speed level's slots", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [ready, everAi, netguru, alsoReady] = addWaitingForms(state, 4);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(10);
+
+    const activeGate = deferred();
+    const running = browser.runAutomation(
+      "Preparing other applications",
+      undefined,
+      async () => {
+        browser.markPreparedForm(ready!);
+        browser.markPreparedForm(everAi!, { questionOnly: true });
+        await vi.advanceTimersByTimeAsync(0);
+        browser.markPreparedForm(netguru!, { questionOnly: true });
+        browser.markPreparedForm(alsoReady!);
+        await activeGate.promise;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reclaimed).toEqual([everAi, netguru]);
+    expect([...state.ownedTabs.keys()]).toEqual([ready, alsoReady]);
+
+    activeGate.resolve();
+    await running;
+    await vi.advanceTimersByTimeAsync(300);
+    // The Ready forms stay within the Speed level's ten kept-open pages.
+    expect(reclaimed).toEqual([everAi, netguru]);
+    expect([...state.ownedTabs.keys()]).toEqual([ready, alsoReady]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a question-only form that cannot close yet is retried and never makes a Ready form close", async () => {
+  const { browser, state } = makeBrowser();
+  const [ready, question] = addWaitingForms(state, 2);
+  let durable = false;
+  const attempts: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    attempts.push(owner);
+    if (!canDiscard() || !durable) return Promise.resolve(false);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(1);
+  browser.markPreparedForm(ready!);
+  browser.markPreparedForm(question!, { questionOnly: true });
+  await vi.waitFor(() => expect(attempts).toContain(question));
+  expect(attempts).not.toContain(ready);
+  // The saved work commits moments later; the fresh-form retry closes it.
+  durable = true;
+  await vi.waitFor(() => expect(state.ownedTabs.has(question!)).toBe(false));
+  expect([...state.ownedTabs.keys()]).toEqual([ready]);
+});
+
+test("opening a question-only form keeps it live under the Speed level's count", async () => {
+  const { browser, state } = makeBrowser();
+  const [question] = addWaitingForms(state, 1);
+  const reclaim = vi.fn<(owner: string) => Promise<boolean>>(() =>
+    Promise.resolve(true),
+  );
+  browser.setLiveWaitingPageLimit(3);
+  // The person opens it before it could be closed, then moves on.
+  browser.markPreparedForm(question!, { questionOnly: true });
+  browser.showTab(`tab-${question}`);
+  browser.showTab("search");
+  browser.setPreparedFormReclaimer(reclaim);
+  await browser.reduceWaitingFormMemory();
+  expect(reclaim).not.toHaveBeenCalled();
+  // A later settle without questions follows the count as before.
+  browser.markPreparedForm(question!);
+  await browser.reduceWaitingFormMemory();
+  expect(reclaim).not.toHaveBeenCalled();
+});
+
+test("real memory pressure reclaims newly settled forms without waiting ten seconds after an earlier pass", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const firstBatch = addWaitingForms(state, 4);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(3);
+    const originalMemory = browser.getWaitingFormMemory();
+    let overBudget = true;
+    vi.spyOn(browser, "getWaitingFormMemory").mockImplementation(() => ({
+      ...originalMemory,
+      totalBytes: overBudget ? originalMemory.budgetBytes + 1 : 0,
+      overBudget,
+    }));
+
+    for (const owner of firstBatch) browser.markPreparedForm(owner);
+    await browser.reduceWaitingFormMemory();
+    expect(reclaimed).toEqual(["app-1", "app-2", "app-3", "app-4"]);
+
+    // Two seconds later (well inside MEMORY_CLEANUP_INTERVAL_MS), a fresh form
+    // under real memory pressure still reclaims immediately.
+    await vi.advanceTimersByTimeAsync(2_000);
+    const tabId = "late-tab";
+    state.pageMap.set(tabId, {
+      id: tabId,
+      contents: {
+        isDestroyed: () => false,
+        close: vi.fn(),
+        getOSProcessId: () => 999,
+        getBackgroundThrottling: () => true,
+        mainFrame: { framesInSubtree: [] },
+      },
+    } as never);
+    state.ownedTabs.set("app-late", new Set([tabId]));
+    browser.markPreparedForm("app-late");
+    overBudget = true;
+    await browser.reduceWaitingFormMemory();
+    expect(reclaimed).toContain("app-late");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("freshly prepared form whose durable write commits moments later retries quickly at waitingPages=0 without stranding", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [owner] = addWaitingForms(state, 1);
+    let durableCommitted = false;
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((key, canDiscard) => {
+      if (!canDiscard() || !durableCommitted) return Promise.resolve(false);
+      reclaimed.push(key);
+      browser.releaseOwnedTabs(key);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(0);
+    browser.markPreparedForm(owner!);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reclaimed).toEqual([]);
+
+    // Durable write finishes 10ms later; short retry reclaims cleanly to 0 tabs.
+    durableCommitted = true;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(reclaimed).toEqual([owner]);
+    expect(state.ownedTabs.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("idle cleanup firing during fresh-form deferral does not starve deferred reclamation", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [owner] = addWaitingForms(state, 1);
+    let durableCommitted = false;
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((key, canDiscard) => {
+      if (!canDiscard() || !durableCommitted) return Promise.resolve(false);
+      reclaimed.push(key);
+      browser.releaseOwnedTabs(key);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(0);
+    // Simulates markPreparedForm running before SQLite commit, followed immediately by
+    // runAutomation's idle cleanup firing at 250ms while the 300ms deferral is still active.
+    browser.markPreparedForm(owner!);
+    (
+      browser as unknown as { scheduleIdleMemoryCleanup(): void }
+    ).scheduleIdleMemoryCleanup();
+
+    await vi.advanceTimersByTimeAsync(260);
+    expect(reclaimed).toEqual([]);
+
+    durableCommitted = true;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(reclaimed).toEqual([owner]);
+    expect(state.ownedTabs.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("sequential focused input commands coalesce focus emulation without per-step blur flapping", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, pages } = makeBrowser();
+    const sendCommand = pages.get("search")!.debugger.sendCommand;
+    const policy = browser as unknown as {
+      noteAutomationCommand(
+        id: string,
+        active: boolean,
+        emulateFocus?: boolean,
+      ): Promise<void>;
+    };
+
+    for (let step = 0; step < 10; step += 1) {
+      await policy.noteAutomationCommand("search", true, true);
+      await vi.advanceTimersByTimeAsync(10);
+      await policy.noteAutomationCommand("search", false, true);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+
+    const focusCalls = sendCommand.mock.calls.filter(
+      ([method]) => method === "Emulation.setFocusEmulationEnabled",
+    );
+    expect(focusCalls).toEqual([
+      ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+    ]);
+
+    await vi.advanceTimersByTimeAsync(150);
+    const allFocusCalls = sendCommand.mock.calls.filter(
+      ([method]) => method === "Emulation.setFocusEmulationEnabled",
+    );
+    expect(allFocusCalls).toEqual([
+      ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+      ["Emulation.setFocusEmulationEnabled", { enabled: false }],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closePage detaches WebContentsView from host, detaches debugger, and closes webContents", () => {
+  const { browser, state, pages } = makeBrowser();
+  const removeChildView = vi.fn();
+  const detach = vi.fn();
+  const fakeView = { setVisible: vi.fn(), setBounds: vi.fn() };
+  const pageRecord = state.pageMap.get("failed")! as unknown as {
+    host: { isDestroyed: () => boolean; contentView: { removeChildView: typeof removeChildView } } | null;
+    view: typeof fakeView;
+  };
+  pageRecord.host = {
+    isDestroyed: () => false,
+    contentView: { removeChildView },
+  };
+  pageRecord.view = fakeView;
+  Object.assign(pages.get("failed")!.debugger, { detach });
+
+  browser.markFinishedTabs(["failed"]);
+  expect(removeChildView).toHaveBeenCalledWith(fakeView);
+  expect(pageRecord.host).toBeNull();
+  expect(detach).toHaveBeenCalledOnce();
+  expect(pages.get("failed")?.close).toHaveBeenCalledWith({
+    waitForBeforeUnload: false,
+  });
+});
+
+test("kept-open human handoff tab preserves per-tab attention across concurrent runAutomation and other tab notices and retainedApplicationTab prefers it", async () => {
+  const { browser, state } = makeBrowser();
+  state.ownedTabs.set("application_741_attempt_1", new Set(["prepared", "working"]));
+  const captchaAttention = {
+    kind: "challenge",
+    title: "This page needs a human",
+    detail: "Complete the hCaptcha on Imnoo and press Send.",
+  } as const;
+  const otherAttention = {
+    kind: "sign_in",
+    title: "Sign in to continue: Other ATS",
+    detail: "Sign in on the other tab.",
+  } as const;
+
+  browser.requestAttention(captchaAttention, "prepared");
+  // Another concurrent tab requesting attention must not overwrite the kept handoff tab.
+  browser.requestAttention(otherAttention, "failed");
+  // Starting unrelated background automation must not wipe per-tab handoff attention.
+  await browser.runAutomation("Checking replies", undefined, () =>
+    Promise.resolve(undefined),
+  );
+
+  expect(browser.retainedApplicationTab("application_741_attempt_1")).toBe("prepared");
+  expect(browser.focusRetainedApplicationPage("application_741_attempt_1")).toBe(true);
+  expect(browser.getState().activeTabId).toBe("prepared");
+  expect(browser.getState().phase).toBe("needs_you");
+  expect(browser.getState().attention).toEqual(captchaAttention);
+
+  // Switching to the other tab shows its own notice, and switching back restores the CAPTCHA notice.
+  await browser.command({ type: "select_tab", tabId: "failed" });
+  expect(browser.getState().attention).toEqual(otherAttention);
+  await browser.command({ type: "select_tab", tabId: "prepared" });
+  expect(browser.getState().attention).toEqual(captchaAttention);
+});
+
+test("question-only forms reclaim ahead of ready forms even when working tab capacity is full", async () => {
+  const { browser, state } = makeBrowser();
+  const [ready1, ready2, questionOnly] = addWaitingForms(state, 3);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  // Fill working tabs to capacity so duplicate-tab refill verification cannot run.
+  for (let i = 0; i < 16; i += 1) {
+    const id = `busy-working-${i}`;
+    state.pageMap.set(id, { id, contents: makeContents(id) });
+  }
+  browser.setLiveWaitingPageLimit(1);
+  browser.markPreparedForm(ready1!);
+  browser.markPreparedForm(ready2!);
+  browser.markPreparedForm(questionOnly!, { questionOnly: true });
+
+  await browser.reduceWaitingFormMemory();
+  // Question-only closes directly without opening a duplicate verification tab.
+  expect(reclaimed).toEqual([questionOnly]);
+  expect(state.ownedTabs.has(questionOnly!)).toBe(false);
+  expect(state.ownedTabs.has(ready1!)).toBe(true);
+  expect(state.ownedTabs.has(ready2!)).toBe(true);
+});
+
+test("partial waiting-form OS metrics that already exceed budget still reclaim the oldest eligible form", async () => {
+  const { browser, state } = makeBrowser();
+  const [first, second, unmeasured] = addWaitingForms(state, 3);
+  vi.spyOn(state.pageMap.get(`tab-${first}`)!.contents, "getOSProcessId").mockReturnValue(201);
+  vi.spyOn(state.pageMap.get(`tab-${second}`)!.contents, "getOSProcessId").mockReturnValue(202);
+  vi.spyOn(state.pageMap.get(`tab-${unmeasured}`)!.contents, "getOSProcessId").mockReturnValue(999);
+  const metrics = vi.spyOn(app, "getAppMetrics").mockReturnValue([
+    { pid: 201, memory: { workingSetSize: 350 * 1024 } },
+    { pid: 202, memory: { workingSetSize: 350 * 1024 } },
+  ] as ReturnType<typeof app.getAppMetrics>);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    metrics.mockReturnValue([
+      { pid: 202, memory: { workingSetSize: 150 * 1024 } },
+    ] as ReturnType<typeof app.getAppMetrics>);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  browser.markPreparedForm(first!);
+  browser.markPreparedForm(second!);
+  browser.markPreparedForm(unmeasured!);
+
+  const before = browser.getWaitingFormMemory();
+  expect(before.measurementComplete).toBe(false);
+  expect(before.overBudget).toBe(true);
+
+  await browser.reduceWaitingFormMemory();
+  expect(reclaimed).toEqual([first]);
+  metrics.mockReturnValue([
+    { pid: 100, memory: { workingSetSize: 0 } },
+  ] as ReturnType<typeof app.getAppMetrics>);
+});
+
+test("already-destroyed auxiliary tab in ownedTabs does not block question-only reclamation", async () => {
+  const { browser, state } = makeBrowser();
+  const [owner] = addWaitingForms(state, 1);
+  const aux = makeContents("aux-tab");
+  state.pageMap.set("aux-tab", { id: "aux-tab", contents: aux });
+  state.ownedTabs.get(owner!)!.add("aux-tab");
+  // Simulate auxiliary tab closed by closeTaskAuxiliaryTabs before Electron's destroyed event runs.
+  aux.close();
+
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((key, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(key);
+    browser.releaseOwnedTabs(key);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  browser.markPreparedForm(owner!, { questionOnly: true });
+  await browser.reduceWaitingFormMemory();
+  expect(reclaimed).toEqual([owner]);
+  expect(state.ownedTabs.has(owner!)).toBe(false);
+});
+
+test("question-only form settling at the end of the last automation run reclaims immediately without waiting for quiet timer", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [questionOnly, liveCaptcha] = addWaitingForms(state, 2);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard() || owner === liveCaptcha) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(10);
+
+    await browser.runAutomation("Preparing final job", undefined, () => {
+      browser.markPreparedForm(liveCaptcha!);
+      browser.markPreparedForm(questionOnly!, { questionOnly: true });
+      return Promise.resolve();
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // Question-only form closed immediately before the 250ms quiet window; live onPage tab stayed open.
+    expect(reclaimed).toEqual([questionOnly]);
+    expect(state.ownedTabs.has(questionOnly!)).toBe(false);
+    expect(state.ownedTabs.has(liveCaptcha!)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a freshly deferred question-only form still retries cleanly after a slower reclaim completes inside the 5s fresh window", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [deferredApp, slowApp] = addWaitingForms(state, 2);
+    let durableCommitted = false;
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer(async (owner, canDiscard) => {
+      if (!canDiscard()) return false;
+      if (owner === deferredApp) {
+        if (!durableCommitted) return false;
+        reclaimed.push(owner);
+        browser.releaseOwnedTabs(owner);
+        return true;
+      }
+      // Slow Ready form takes 2.5s (past old 2s window, inside 5s fresh window).
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return true;
+    });
+    browser.setLiveWaitingPageLimit(0);
+    browser.markPreparedForm(deferredApp!, { questionOnly: true });
+    browser.markPreparedForm(slowApp!);
+
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(reclaimed).toEqual([slowApp]);
+    // Durable write lands after 2.6s; fresh retry still fires quickly instead of waiting 10s.
+    durableCommitted = true;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(reclaimed).toEqual([slowApp, deferredApp]);
+    expect(state.ownedTabs.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closePage, releaseOwnedTabs(finished), transferOwnedTabs, and close() leave zero leaked maps, timers, or frame subscriptions", async () => {
+  const { browser, state, pages } = makeBrowser();
+  const internal = browser as unknown as {
+    preparedFormMarkedAt: Map<string, number>;
+    discardedFormLabels: Map<string, unknown>;
+    automationIdleUntil: Map<string, number>;
+    automationCommands: Map<string, number>;
+    focusedAutomationCommands: Map<string, number>;
+    pageKnownActive: Set<string>;
+    pageLifecycleEpoch: Map<string, number>;
+    applicationHandoffs: Map<string, unknown>;
+    tabAttentions: Map<string, unknown>;
+    personSendContext: Map<string, unknown>;
+    applicationTabLabels: Map<string, unknown>;
+    finishedTabs: Set<string>;
+  };
+
+  // Setup stop + endFrameSubscription + view on "failed".
+  const stop = vi.fn();
+  const endFrameSubscription = vi.fn();
+  const detach = vi.fn();
+  const removeChildView = vi.fn();
+  const fakeView = { setVisible: vi.fn(), setBounds: vi.fn() };
+  Object.assign(pages.get("failed")!, { stop, endFrameSubscription });
+  Object.assign(pages.get("failed")!.debugger, { detach });
+  Object.assign(state.pageMap.get("failed")!, {
+    view: fakeView,
+    host: { isDestroyed: () => false, contentView: { removeChildView } },
+  });
+  internal.automationIdleUntil.set("failed", Date.now() + 10_000);
+  internal.automationCommands.set("failed", 1);
+  internal.focusedAutomationCommands.set("failed", 1);
+  internal.pageKnownActive.add("failed");
+  internal.pageLifecycleEpoch.set("failed", 2);
+  browser.requestAttention(
+    { kind: "challenge", title: "Need human", detail: "Solve captcha" },
+    "failed",
+  );
+  state.ownedTabs.set("done_app", new Set(["failed"]));
+  browser.markPreparedForm("done_app");
+  state.personSendPressedAt.set("failed", Date.now());
+  internal.personSendContext.set("failed", { confirmationBefore: [] });
+  state.lentTabs.add("failed");
+
+  // Settling done_app as finished cleans up all per-owner & per-tab references and stops page/frame capture.
+  browser.releaseOwnedTabs("done_app", { finished: true });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(endFrameSubscription).toHaveBeenCalledOnce();
+  expect(fakeView.setVisible).toHaveBeenCalledWith(false);
+  expect(removeChildView).toHaveBeenCalledWith(fakeView);
+  expect(detach).toHaveBeenCalledOnce();
+  expect(pages.get("failed")!.close).toHaveBeenCalledWith({
+    waitForBeforeUnload: false,
+  });
+  expect(internal.preparedFormMarkedAt.has("done_app")).toBe(false);
+  expect(internal.automationIdleUntil.has("failed")).toBe(false);
+  expect(internal.automationCommands.has("failed")).toBe(false);
+  expect(internal.focusedAutomationCommands.has("failed")).toBe(false);
+  expect(internal.pageKnownActive.has("failed")).toBe(false);
+  expect(internal.pageLifecycleEpoch.has("failed")).toBe(false);
+  expect(internal.tabAttentions.has("failed")).toBe(false);
+  expect(state.personSendPressedAt.has("failed")).toBe(false);
+  expect(internal.personSendContext.has("failed")).toBe(false);
+  expect(state.lentTabs.has("failed")).toBe(false);
+
+  // transferOwnedTabs moves discardedFormLabels and deletes old preparedFormMarkedAt key.
+  state.ownedTabs.set("prev_owner", new Set(["prepared"]));
+  browser.markPreparedForm("prev_owner");
+  internal.discardedFormLabels.set("prev_owner", {
+    title: "Acme · Engineer",
+    baseLabel: "Acme · Engineer",
+    url: "https://jobs.example/prepared",
+    reference: "123456",
+  });
+  browser.transferOwnedTabs("prev_owner", "next_owner");
+  expect(internal.preparedFormMarkedAt.has("prev_owner")).toBe(false);
+  expect(internal.discardedFormLabels.has("prev_owner")).toBe(false);
+  expect(internal.discardedFormLabels.has("next_owner")).toBe(true);
+
+  // Full close() leaves zero leaked per-tab or per-owner maps/sets.
+  state.personTabs.add("person");
+  state.personInputTabs.add("person");
+  state.personInputAt.set("person", Date.now());
+  state.sentTabs.add("search");
+  internal.finishedTabs.add("working");
+  browser.setApplicationTabLabel("prepared", "Engineer", "Acme");
+  await browser.close("requested");
+
+  expect(internal.preparedFormMarkedAt.size).toBe(0);
+  expect(internal.discardedFormLabels.size).toBe(0);
+  expect(internal.automationCommands.size).toBe(0);
+  expect(internal.focusedAutomationCommands.size).toBe(0);
+  expect(internal.applicationTabLabels.size).toBe(0);
+  expect(internal.finishedTabs.size).toBe(0);
+  expect(state.personTabs.size).toBe(0);
+  expect(state.personInputTabs.size).toBe(0);
+  expect(state.personInputAt.size).toBe(0);
+  expect(state.personSendPressedAt.size).toBe(0);
+  expect(internal.personSendContext.size).toBe(0);
+  expect(state.sentTabs.size).toBe(0);
+  expect(state.lentTabs.size).toBe(0);
 });

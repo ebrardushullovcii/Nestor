@@ -394,6 +394,93 @@ describe("performModelRequest", () => {
     expect(cancelled).toHaveBeenCalledTimes(1);
   });
 
+  test.each(["chat_completions", "responses"] as const)(
+    "reconnects on malformed %s data before DONE and releases only the fresh tool call",
+    async (apiMode) => {
+      const events = (value: string) => {
+        const fn = { name: "inspect", arguments: JSON.stringify({ value }) };
+        return apiMode === "chat_completions"
+          ? [
+              JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      content: value,
+                      tool_calls: [{ index: 0, id: "call_1", function: fn }],
+                    },
+                  },
+                ],
+              }),
+            ]
+          : [
+              JSON.stringify({
+                type: "response.output_text.delta",
+                delta: value,
+              }),
+              JSON.stringify({
+                type: "response.output_item.done",
+                item: { type: "function_call", call_id: "call_1", ...fn },
+              }),
+            ];
+      };
+      const cancelled = vi.fn();
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          sseResponse([...events("partial"), '{"broken":', "[DONE]"], {
+            hang: true,
+            onCancel: cancelled,
+          }),
+        )
+        .mockResolvedValueOnce(sseResponse([...events("fresh"), "[DONE]"]));
+      const onEvent = vi.fn();
+      const result = await performModelRequest({
+        ...baseInput,
+        apiMode,
+        fetchImpl,
+        onEvent,
+      });
+      expect(result.choices?.[0]?.message?.content).toBe("fresh");
+      expect(result.choices?.[0]?.message?.tool_calls).toEqual([
+        {
+          id: "call_1",
+          type: "function",
+          function: { name: "inspect", arguments: '{"value":"fresh"}' },
+        },
+      ]);
+      expect(onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "retry_scheduled",
+          reason: "incomplete_stream",
+        }),
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(cancelled).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("reassembles multiline data across byte splits, comments and heartbeats", async () => {
+    const bytes = new TextEncoder().encode(
+      ': heartbeat\r\n\r\nevent: ping\r\ndata: {"type":"ping"}\r\n\r\n' +
+        'data: \r\n\r\nid: 2\r\ndata: {"choices":[\r\n: comment\r\n' +
+        'data: {"delta":{"content":"résumé"}}]}\r\n\r\ndata: [DONE]\r\n\r\n',
+    );
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(stream, {
+        headers: { "content-type": "text/event-stream" },
+      }),
+    );
+    const result = await performModelRequest({ ...baseInput, fetchImpl });
+    expect(result.choices?.[0]?.message?.content).toBe("résumé");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   test("retries a malformed terminal Responses event without returning partial content", async () => {
     const cancelled = vi.fn();
     const invalid = sseResponse(

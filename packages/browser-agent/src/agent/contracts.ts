@@ -105,6 +105,25 @@ export function withConversationKey(
   };
 }
 
+/** The same client with static system and opening-lead prompt-cache breakpoints. */
+export function withPromptCache(
+  client: LLMClient,
+  cache: { stableSystem?: string; stableLead?: string },
+): LLMClient {
+  return {
+    chatWithTools: (messages, tools, options) =>
+      client.chatWithTools(messages, tools, {
+        ...options,
+        ...(cache.stableSystem && !options?.stableSystem
+          ? { stableSystem: cache.stableSystem }
+          : {}),
+        ...(cache.stableLead && !options?.stableLead
+          ? { stableLead: cache.stableLead }
+          : {}),
+      }),
+  };
+}
+
 export interface JobExtractor {
   extractJobsFromPage: (input: {
     excludedCanonicalUrls?: readonly string[];
@@ -151,6 +170,7 @@ export interface JobExtractor {
             | "benefits"
             | "searchRejection"
             | "needsRenderedPage"
+            | "employerPageLocation"
             | "requestedListingMatch"
           >
         >

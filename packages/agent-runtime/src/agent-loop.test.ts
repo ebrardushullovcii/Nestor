@@ -4,8 +4,10 @@ import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import {
+  NO_TOOL_CALL_REMINDER,
   runAgentLoop,
   type AgentLoopMessage,
+  type AgentLoopTurnEvent,
   type AgentLoopModel,
   type AgentLoopTool,
   type AgentLoopToolCall,
@@ -852,7 +854,86 @@ describe("runAgentLoop", () => {
       onReplyWithoutTool: () => Promise.resolve(null),
     });
     expect(result.ending).toBe("finished");
-    expect(seen[1]).toContain("Answer with one of the tools");
+    expect(seen[1]).toBe(NO_TOOL_CALL_REMINDER);
+    // Nothing ran, so the page cannot have changed: no nudge to re-read it.
+    expect(seen[1]).toContain("page is unchanged since the last tool result");
+    expect(seen[1]).toContain("next tool call");
+    expect(seen[1]).not.toMatch(/look at the page again/iu);
+  });
+});
+
+describe("per-request diagnostics", () => {
+  test("reports each call's status, a reply without a call and calls a stopped batch skipped", async () => {
+    const events: AgentLoopTurnEvent[] = [];
+    let turn = 0;
+    const model: AgentLoopModel = {
+      chatWithTools: () => {
+        turn += 1;
+        if (turn === 1) return Promise.resolve({ content: "Thinking." });
+        if (turn === 2)
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              call("write", {}, "a"),
+              call("refuse", {}, "b"),
+              call("write", {}, "c"),
+              call("missing", {}, "d"),
+            ],
+          });
+        return Promise.resolve({ toolCalls: [call("finish", {}, "e")] });
+      },
+    };
+    await runAgentLoop({
+      messages: opening,
+      model,
+      tools: [
+        tool("write", () =>
+          Promise.resolve({ kind: "ok", content: "Written.", progress: true }),
+        ),
+        tool("refuse", () =>
+          Promise.resolve({
+            kind: "ok",
+            status: "refused",
+            content: "Refused.",
+          }),
+        ),
+        finishTool,
+      ],
+      subjectLabel: "the site",
+      onTurnEvent: (event) => events.push(event),
+    });
+    expect(events).toEqual([
+      { type: "no_tool_reply" },
+      { type: "tool_call", toolName: "write", status: "done" },
+      { type: "tool_call", toolName: "refuse", status: "refused" },
+      { type: "tool_call", toolName: "write", status: "not_attempted" },
+      { type: "tool_call", toolName: "missing", status: "not_attempted" },
+      { type: "tool_call", toolName: "finish", status: "finished" },
+    ]);
+  });
+
+  test("reports a reconnect after a silent model connection", async () => {
+    const events: AgentLoopTurnEvent[] = [];
+    let calls = 0;
+    await runAgentLoop({
+      messages: opening,
+      model: {
+        chatWithTools: () => {
+          calls += 1;
+          return calls === 1
+            ? new Promise(() => undefined)
+            : Promise.resolve({ toolCalls: [call("finish")] });
+        },
+      },
+      tools: [finishTool],
+      subjectLabel: "the site",
+      ceilings: { modelIdleTimeoutMs: 10 },
+      onTurnEvent: (event) => events.push(event),
+    });
+    expect(events).toEqual([
+      { type: "reconnected" },
+      { type: "tool_call", toolName: "finish", status: "finished" },
+    ]);
   });
 });
 

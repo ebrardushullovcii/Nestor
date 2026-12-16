@@ -3,6 +3,7 @@ import type { SavedFormAnswer } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { describeError } from "./task-pane";
 import { fallbackProblem, OptionFallbackField } from "./option-fallback-field";
 
@@ -10,6 +11,7 @@ export function CreateAnswerPane(props: {
   onCreated: (value: SavedFormAnswer) => void;
   onEditing: (value: boolean) => void;
 }) {
+  const detailId = useListDetailRegionId();
   const [prompt, setPrompt] = useState("");
   const [answer, setAnswer] = useState("");
   const [fallback, setFallback] = useState<string | null>(null);
@@ -17,7 +19,7 @@ export function CreateAnswerPane(props: {
   const [error, setError] = useState<string | null>(null);
   return (
     <section
-      id="list-detail"
+      id={detailId}
       aria-label="New saved answer"
       className="surface-panel-shell grid content-start gap-5 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
     >

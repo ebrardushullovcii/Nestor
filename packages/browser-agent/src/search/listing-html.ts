@@ -1,8 +1,23 @@
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
 import type { ListingCard } from "@nestor/contracts";
-import { createHash } from "node:crypto";
-import { htmlToPlainText } from "./listing-detail-extraction";
+import { fingerprint } from "./fingerprint";
+import {
+  htmlToPlainText,
+  listingPageEvidence,
+  publishedWorkFacts,
+  scriptType,
+  takeScripts,
+} from "./listing-detail-extraction";
+import { publicationDate } from "./posting-date";
 import { parseRelativePostingDate } from "./pagination-exhaustion";
+import {
+  classifyVacancyHref,
+  sameCanonicalPortalUrl,
+  deduplicatePortalUrls,
+  extractHeadinglessVacancyCard,
+} from "./listing-html-cards";
+
+export { fingerprint };
 
 type Node = Tree.Node;
 type Element = Tree.Element;
@@ -42,8 +57,6 @@ const blocks = new Set([
   "br",
 ]);
 
-export const fingerprint = (value: unknown): string =>
-  createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 const element = (node: Node): node is Element => "tagName" in node;
 const attr = (node: Element, key: string): string =>
   node.attrs.find((a) => a.name === key)?.value ?? "";
@@ -65,13 +78,16 @@ function descendants(node: Node): Element[] {
   }
   return result;
 }
-function textOf(node: Node): string {
+function textOf(node: Node, separator = ""): string {
   if (node.nodeName === "#text") return (node as Tree.TextNode).value;
   if (!element(node) && !("childNodes" in node)) return "";
   if (element(node) && (ignoredElement(node) || node.tagName === "iframe"))
     return "";
   if (element(node) && node.tagName === "img") return attr(node, "alt");
-  const text = "childNodes" in node ? node.childNodes.map(textOf).join("") : "";
+  const text =
+    "childNodes" in node
+      ? node.childNodes.map((child) => textOf(child, separator)).join(separator)
+      : "";
   return element(node) && blocks.has(node.tagName) ? `\n${text}\n` : text;
 }
 const clean = (value: string): string =>
@@ -81,12 +97,13 @@ const clean = (value: string): string =>
     .replace(/\n{3,}/gu, "\n\n")
     .trim();
 const text = (node: Node): string => clean(textOf(node));
-function ignoredElement(node: Element, excludeForms = true): boolean {
+function ignoredElement(node: Element, excludeForms = true, includeHeader = false): boolean {
+  const role = attr(node, "role");
+  const skipTag = ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms);
   return (
-    (ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms)) ||
-    ["navigation", "banner", "contentinfo", "complementary", "dialog"].includes(
-      attr(node, "role"),
-    ) ||
+    (skipTag && !(includeHeader && node.tagName === "header")) ||
+    (role === "banner" && !includeHeader) ||
+    ["navigation", "contentinfo", "complementary", "dialog"].includes(role) ||
     node.attrs.some((a) => a.name === "hidden") ||
     attr(node, "aria-hidden") === "true" ||
     /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
@@ -95,14 +112,14 @@ function ignoredElement(node: Element, excludeForms = true): boolean {
   );
 }
 
-function excluded(node: Element, excludeForms = true): boolean {
+function excluded(node: Element, excludeForms = true, includeHeader = false): boolean {
   for (
     let parent: Node | undefined = node;
     parent;
     parent =
       "parentNode" in parent ? (parent.parentNode ?? undefined) : undefined
   ) {
-    if (element(parent) && ignoredElement(parent, excludeForms)) return true;
+    if (element(parent) && ignoredElement(parent, excludeForms, includeHeader)) return true;
   }
   return false;
 }
@@ -183,38 +200,171 @@ function link(node: Element, base: string): string | null {
 }
 
 /**
- * Script bodies taken out of a page before it is parsed. A board's
- * hydration payload is often most of its page, and the parser would build it
- * character by character only for this reader to keep its literal job arrays
- * and published JSON-LD. Each script stays in place, empty, so the page keeps
- * its shape; text the parser would not read as a script (comments and the
- * raw-text elements) is left as it is.
+ * A link to a section of this same page, such as `#positions`, leads to the
+ * listings already on it, never to another index. A `#/` or `#!` route is
+ * another page of a client-routed site.
  */
-function takeScripts(html: string): {
-  markup: string;
-  scripts: { type: string; body: string }[];
-} {
-  const scripts: { type: string; body: string }[] = [];
-  const markup = html.replace(
-    /<!--[\s\S]*?(?:-->|$)|<(style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])[^>]*>[\s\S]*?(?:<\/\1(?=[\s/>])[^>]*>|$)|<script(?=[\s/>])([^>]*)>([\s\S]*?)(?:<\/script(?=[\s/>])[^>]*>|$)/giu,
-    (
-      match,
-      raw: string | undefined,
-      attributes: string | undefined,
-      body: string | undefined,
-    ) => {
-      if (raw !== undefined || attributes === undefined) return match;
-      scripts.push({
-        type:
-          /\btype\s*=\s*["']?([^"'\s>]+)/iu
-            .exec(attributes)?.[1]
-            ?.toLowerCase() ?? "",
-        body: body ?? "",
-      });
-      return `<script${attributes}></script>`;
-    },
+function samePageAnchor(href: string, page: string): boolean {
+  const target = URL.parse(href);
+  const current = URL.parse(page);
+  if (!target || !current || !target.hash) return false;
+  if (target.hash.startsWith("#/") || target.hash.startsWith("#!"))
+    return false;
+  target.hash = "";
+  current.hash = "";
+  return target.href === current.href;
+}
+
+function inventoryDocument(html: string) {
+  const { markup, scripts } = takeScripts(html);
+  return { nodes: descendants(parse(markup)), scripts };
+}
+
+// Plain links often sit beside the dates and locations in a repeated row.
+// Read the row containing this link, without combining adjacent rows or
+// assigning any meaning to their text.
+function linkContext(
+  node: Element,
+  neighbor: Element | undefined,
+  linkParents: Set<Node>,
+): string {
+  let current = node;
+  let single = node;
+  const headings: string[] = [];
+  while (current.parentNode && element(current.parentNode)) {
+    if (
+      ["li", "article", "tr"].includes(current.tagName) ||
+      (neighbor && current.parentNode === neighbor.parentNode)
+    ) {
+      return clean(textOf(current, " "));
+    }
+    const parent = current.parentNode;
+    if (["main", "body", "section"].includes(parent.tagName)) break;
+    // For a standalone action, preserve its surrounding block and enclosing
+    // headings without pulling in text from other destinations.
+    if (
+      single === current &&
+      !parent.childNodes.some(
+        (child) => child !== current && linkParents.has(child),
+      )
+    ) {
+      single = parent;
+    } else {
+      for (const sibling of parent.childNodes) {
+        if (sibling === current) break;
+        if (
+          element(sibling) &&
+          /^h[1-6]$/u.test(sibling.tagName) &&
+          !linkParents.has(sibling)
+        )
+          headings.unshift(text(sibling));
+      }
+    }
+    current = parent;
+    neighbor =
+      neighbor?.parentNode && element(neighbor.parentNode)
+        ? neighbor.parentNode
+        : undefined;
+  }
+  return clean([...headings, textOf(single, " ")].join("\n"));
+}
+
+/** Research sees the inventory and the other observed destinations separately.
+ * A repeated link, frame or control alone says nothing about vacancy status. */
+export function readSourcePageHtml(html: string, url: string) {
+  const document = inventoryDocument(html);
+  const inventory = readInventoryDocument(
+    document,
+    html,
+    url,
+    { id: "probe", label: url },
+    Date.now(),
   );
-  return { markup, scripts };
+  const groups = new Map<string, Element[]>();
+  const linkParents = new Set<Node>();
+  const controls: string[] = [];
+  const navigation: {
+    url: string;
+    label: string;
+    frame: boolean;
+    context?: string;
+  }[] = [];
+  for (const node of document.nodes) {
+    if (!["a", "iframe", "option", "button"].includes(node.tagName)) continue;
+    if (excluded(node)) {
+      // A site's navigation may be the only link out to the hiring board.
+      // Keep it apart from the main content and never read hidden menus.
+      if (
+        node.tagName !== "a" ||
+        !attr(node, "href").trim() ||
+        attr(node, "href").trim().startsWith("#")
+      )
+        continue;
+      let parent: Node | null = node;
+      while (parent && element(parent) && !isHiddenOrNoiseNode(parent))
+        parent = parent.parentNode;
+      if (parent && element(parent)) continue;
+      const href = link(node, url);
+      if (href && href !== url)
+        navigation.push({
+          url: href,
+          label: text(node) || attr(node, "aria-label"),
+          frame: false,
+        });
+      continue;
+    }
+    if (node.tagName === "option" || node.tagName === "button") {
+      const label = text(node);
+      if (label) controls.push(label);
+      continue;
+    }
+    const path = [node.tagName, attr(node, "class")];
+    linkParents.add(node);
+    for (let p = node.parentNode; p && element(p); p = p.parentNode) {
+      linkParents.add(p);
+      path.push(p.tagName);
+    }
+    const key = JSON.stringify(path);
+    const group = groups.get(key) ?? [];
+    group.push(node);
+    groups.set(key, group);
+  }
+  // Show examples from different link structures before repeating one layout.
+  const links = [...groups.values()]
+    .sort((a, b) => b.length - a.length)
+    .flatMap((group) =>
+      group.flatMap((node, index) => {
+        const frame = node.tagName === "iframe";
+        const raw = attr(node, frame ? "src" : "href").trim();
+        if (!raw || raw.startsWith("#")) return [];
+        const href = URL.parse(raw, url)?.href;
+        if (!href || href === url) return [];
+        const label =
+          text(node) || attr(node, "aria-label") || attr(node, "title");
+        const context = linkContext(
+          node,
+          group[index + 1] ?? group[index - 1],
+          linkParents,
+        );
+        return [
+          {
+            url: href,
+            label,
+            frame,
+            index,
+            ...(context && context !== label ? { context } : {}),
+          },
+        ];
+      }),
+    )
+    .sort(
+      (a, b) => a.index - b.index || Number(!!b.context) - Number(!!a.context),
+    );
+  return {
+    inventory,
+    links: [...links, ...navigation],
+    controls: [...new Set(controls)],
+  };
 }
 
 /** Standard HTML semantics only; observed links, never synthesized board routes. */
@@ -223,6 +373,22 @@ export function readInventoryHtml(
   url: string,
   source: { id: string; label: string },
   referenceMs = Date.now(),
+) {
+  return readInventoryDocument(
+    inventoryDocument(html),
+    html,
+    url,
+    source,
+    referenceMs,
+  );
+}
+
+function readInventoryDocument(
+  { nodes, scripts }: ReturnType<typeof inventoryDocument>,
+  html: string,
+  url: string,
+  source: { id: string; label: string },
+  referenceMs: number,
 ): {
   cards: ListingCard[];
   next: string[];
@@ -237,10 +403,14 @@ export function readInventoryHtml(
   /** Published vacancy records on this index that carry no address of their own. */
   unlinked: number;
 } {
-  const { markup, scripts } = takeScripts(html);
-  const doc = parse(markup);
-  const nodes = descendants(doc);
   const cards = new Map<string, ListingCard>();
+  const postedAtObservedAt = new Date(referenceMs).toISOString();
+  const inventoryEvidence = new Map<string, Set<string>>();
+  const addEvidence = (href: string, line: string) => {
+    const lines = inventoryEvidence.get(href) ?? new Set<string>();
+    lines.add(line);
+    inventoryEvidence.set(href, lines);
+  };
   const published: Record<string, unknown>[] = [];
   for (const script of scripts) {
     for (const job of embeddedJobs(script.body)) {
@@ -264,12 +434,21 @@ export function readInventoryHtml(
               : "",
         ),
       );
+      const workFacts = JSON.stringify({
+        ...publishedWorkFacts(job),
+        location: job.location,
+        locations: job.locations,
+        secondaryLocations: job.secondaryLocations,
+      });
+      if (workFacts !== "{}")
+        addEvidence(href, `Embedded listing: ${workFacts}`);
       if (!listingText) continue;
       cards.set(href, {
         url: href,
         title: job.title,
-        text: job.title,
+        text: [job.title, ...(inventoryEvidence.get(href) ?? [])].join("\n\n"),
         listingText,
+        postedAtObservedAt,
         sourceId: source.id,
         sourceLabel: source.label,
         cardFingerprint: fingerprint(job.title.trim().toLowerCase()),
@@ -300,7 +479,7 @@ export function readInventoryHtml(
     }
   }
   let unlinked = 0;
-  const explicitPostedUrls = new Set<string>();
+  const publishedCards = new Map<string, ListingCard>();
   for (const job of published) {
     if (typeof job.title !== "string") continue;
     // Only a page's one record is the page itself. Several records without
@@ -316,24 +495,34 @@ export function readInventoryHtml(
       continue;
     }
     if (!/^https?:/u.test(href)) continue;
-    const body = JSON.stringify(job);
+    // Keep the work fields on their own attributed metadata line so a repeat
+    // read can retain a changed restriction even when the duties are identical.
+    const workFacts = publishedWorkFacts(job);
+    const otherFacts = { ...job };
+    if (Object.keys(workFacts).length) {
+      addEvidence(href, `Inventory JobPosting: ${JSON.stringify(workFacts)}`);
+      for (const key of Object.keys(workFacts)) delete otherFacts[key];
+    }
+    addEvidence(href, `Published JobPosting:\n${JSON.stringify(otherFacts)}`);
     const identifier =
       job.identifier && typeof job.identifier === "object"
         ? (job.identifier as Record<string, unknown>).value
         : job.identifier;
-    const datePosted =
-      typeof job.datePosted === "string"
-        ? parseRelativePostingDate(job.datePosted, referenceMs)
-        : null;
-    if (datePosted) explicitPostedUrls.add(href);
-    cards.set(href, {
+    const label = typeof job.datePosted === "string" ? job.datePosted : "";
+    const datePosted = publicationDate(label);
+    const card: ListingCard = {
       url: href,
       title: job.title,
-      text: body,
+      text: [...inventoryEvidence.get(href)!].join("\n\n"),
       cardFingerprint: fingerprint(job.title.trim().toLowerCase()),
       sourceId: source.id,
       sourceLabel: source.label,
-      ...(datePosted ? { postedAt: datePosted } : {}),
+      postedAtObservedAt,
+      ...(datePosted
+        ? { postedAt: datePosted }
+        : label
+          ? { postedAtText: label }
+          : {}),
       ...(typeof identifier === "string" || typeof identifier === "number"
         ? { sourceJobId: String(identifier) }
         : {}),
@@ -341,7 +530,9 @@ export function readInventoryHtml(
       (href === url || readListingHtml(html, job.title).detailHeading)
         ? { listingPage: { html, finalUrl: url } }
         : {}),
-    });
+    };
+    publishedCards.set(href, card);
+    cards.set(href, card);
   }
   const candidates: {
     node: Element;
@@ -349,6 +540,7 @@ export function readInventoryHtml(
     title: string;
     inside: Set<Node>;
   }[] = [];
+  const headinglessHelpers = { attr, descendants, excluded, link, text };
   for (const node of nodes) {
     if (excluded(node)) continue;
     if (
@@ -362,88 +554,120 @@ export function readInventoryHtml(
       continue;
     const children = descendants(node);
     const heading = children.find((child) => /^h[1-6]$/u.test(child.tagName));
-    if (!heading) continue;
-    const anchor =
-      node.tagName === "a"
-        ? node
-        : descendants(heading).find((child) => child.tagName === "a");
-    if (!anchor) continue;
-    const href = link(anchor, url),
-      title = text(heading),
-      body = text(node);
-    if (!href || !title || body === title) continue;
-    // Editorial/product cards use the same article/heading markup. Require
-    // observed vacancy semantics, never just a heading inside navigation.
-    if (
-      !/(?:job|position|vacanc|opening|posting)/iu.test(
-        [href, attr(node, "class"), attr(node, "data-testid")].join(" "),
-      ) &&
-      !children.some((child) =>
-        /(?:company|employer|location|job-location)/iu.test(
-          attr(child, "class"),
-        ),
-      ) &&
-      !/\b(?:remote|hybrid|on.?site|full.time|part.time|contract)\b/iu.test(
-        body,
+    let anchor: Element | undefined;
+    let href: string | null = null;
+    let title = "";
+    let headinglessLocationHint: string | undefined;
+    if (heading) {
+      anchor =
+        node.tagName === "a"
+          ? node
+          : descendants(heading).find((child) => child.tagName === "a");
+      if (!anchor) continue;
+      href = link(anchor, url);
+      title = text(heading);
+      const body = text(node);
+      if (!href || !title || body === title) continue;
+      // Editorial/product cards use the same article/heading markup. Require
+      // observed vacancy semantics, never just a heading inside navigation.
+      if (
+        !/(?:job|position|vacanc|opening|posting)/iu.test(
+          [href, attr(node, "class"), attr(node, "data-testid")].join(" "),
+        ) &&
+        !classifyVacancyHref(href, url) &&
+        !children.some((child) =>
+          /(?:company|employer|location|job-location)/iu.test(
+            attr(child, "class"),
+          ),
+        ) &&
+        !/\b(?:remote|hybrid|on.?site|full.time|part.time|contract)\b/iu.test(
+          body,
+        )
       )
-    )
-      continue;
-    const paragraphs = children.filter((child) => child.tagName === "p");
-    const companyNode =
-      paragraphs.find((child) =>
-        /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
-          attr(child, "class"),
-        ),
-      ) ??
-      paragraphs.find(
-        (child) => children.indexOf(child) < children.indexOf(heading),
+        continue;
+    } else {
+      const extracted = extractHeadinglessVacancyCard(
+        node,
+        children,
+        url,
+        headinglessHelpers,
       );
+      if (!extracted) continue;
+      // Avoid overwriting a richer enclosing <li>/<article> card with its inner <a>.
+      if (
+        node.tagName === "a" &&
+        candidates.some(
+          (prior) => prior.href === extracted.href && prior.inside.has(node),
+        )
+      ) {
+        continue;
+      }
+      anchor = extracted.anchor;
+      href = extracted.href;
+      title = extracted.title;
+      headinglessLocationHint = extracted.locationHint;
+    }
+    const paragraphs = children.filter((child) => child.tagName === "p");
+    const companyNode = heading
+      ? (paragraphs.find((child) =>
+          /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
+            attr(child, "class"),
+          ),
+        ) ??
+        paragraphs.find(
+          (child) => children.indexOf(child) < children.indexOf(heading),
+        ))
+      : paragraphs.find((child) =>
+          /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
+            attr(child, "class"),
+          ),
+        );
     const companyHint = companyNode ? text(companyNode) : "";
-    const locationNode =
-      paragraphs.find((child) =>
-        /(?:^|[-_\s])(?:location|job-location)(?:$|[-_\s])/iu.test(
-          attr(child, "class"),
-        ),
-      ) ??
-      // Without an employer before the title, this could be the employer.
-      (companyNode && children.indexOf(companyNode) < children.indexOf(heading)
-        ? paragraphs.find(
-            (child) =>
-              children.indexOf(child) > children.indexOf(heading) &&
-              child !== companyNode &&
-              text(child) !== companyHint,
-          )
-        : undefined);
+    const locationNode = heading
+      ? (paragraphs.find((child) =>
+          /(?:^|[-_\s])(?:location|job-location)(?:$|[-_\s])/iu.test(
+            attr(child, "class"),
+          ),
+        ) ??
+        // Without an employer before the title, this could be the employer.
+        (companyNode && children.indexOf(companyNode) < children.indexOf(heading)
+          ? paragraphs.find(
+              (child) =>
+                children.indexOf(child) > children.indexOf(heading) &&
+                child !== companyNode &&
+                text(child) !== companyHint,
+            )
+          : undefined))
+      : undefined;
+    const locationHint = locationNode
+      ? text(locationNode)
+      : headinglessLocationHint;
     const existing = cards.get(href);
-    let postedAt = explicitPostedUrls.has(href)
-      ? (existing?.postedAt ?? "")
-      : "";
+    const record = publishedCards.get(href);
+    let postedAt = record?.postedAt;
+    let postedAtText = record?.postedAtText;
     const nonPostingDateMeta =
       /(?:start|end|close|closing|expir|deadline|contract|valid.?through|duration)/iu;
-    if (!postedAt) {
-      const publishedTime = children.find(
-        (child) =>
-          child.tagName === "time" &&
-          attr(child, "datetime") &&
-          !nonPostingDateMeta.test(
-            `${attr(child, "class")} ${attr(child, "itemprop")}`,
-          ),
+    const times = children.filter((child) => {
+      const property = attr(child, "itemprop");
+      return (
+        child.tagName === "time" &&
+        (!property ||
+          property === "datePosted" ||
+          property === "datePublished") &&
+        !nonPostingDateMeta.test(attr(child, "class"))
       );
-      postedAt = publishedTime ? attr(publishedTime, "datetime") : "";
+    });
+    // An explicitly attributed publication takes precedence over other clocks.
+    const timeNode =
+      times.find((child) => attr(child, "itemprop")) ??
+      times.find((child) => attr(child, "datetime")) ??
+      times[0];
+    if (timeNode) {
+      postedAt ??= publicationDate(attr(timeNode, "datetime")) ?? undefined;
+      postedAtText = text(timeNode) || postedAtText;
     }
-    if (!postedAt) {
-      const timeNode = children.find(
-        (child) =>
-          child.tagName === "time" &&
-          !nonPostingDateMeta.test(
-            `${attr(child, "class")} ${attr(child, "itemprop")}`,
-          ),
-      );
-      if (timeNode) {
-        postedAt = parseRelativePostingDate(text(timeNode), referenceMs) ?? "";
-      }
-    }
-    if (!postedAt) {
+    if (!postedAtText) {
       for (const child of children) {
         const cls = attr(child, "class");
         if (
@@ -455,30 +679,35 @@ export function readInventoryHtml(
         ) {
           continue;
         }
-        const parsedAge = parseRelativePostingDate(text(child), referenceMs);
-        if (parsedAge) {
-          postedAt = parsedAge;
+        const label = text(child);
+        if (parseRelativePostingDate(label, referenceMs)) {
+          postedAtText = label;
           break;
         }
       }
     }
-    if (!postedAt && existing?.postedAt) {
-      postedAt = existing.postedAt;
-    }
+    postedAt ??= publicationDate(postedAtText) ?? existing?.postedAt;
+    postedAtText ||= existing?.postedAtText;
     cards.set(href, {
+      ...record,
       url: href,
       title,
-      text: body,
+      // Visible and published cards can carry complementary facts. Keep
+      // the original record once, even for nested card markup.
+      text: [
+        clean(pageTextWithoutNoiseOf(node)),
+        ...(inventoryEvidence.get(href) ?? []),
+      ].join("\n\n"),
       sourceId: source.id,
       sourceLabel: source.label,
       ...(companyHint && companyHint.length < 180 ? { companyHint } : {}),
-      ...(locationNode ? { locationHint: text(locationNode) } : {}),
+      ...(locationHint ? { locationHint } : {}),
       ...(attr(anchor, "data-job-id")
         ? { sourceJobId: attr(anchor, "data-job-id") }
         : {}),
-      ...(postedAt && Number.isFinite(Date.parse(postedAt))
-        ? { postedAt: new Date(postedAt).toISOString() }
-        : {}),
+      ...(postedAt ? { postedAt } : {}),
+      postedAtObservedAt,
+      ...(postedAtText ? { postedAtText } : {}),
       // Profession screening reads the title, so an age or sponsored badge is not a new decision.
       cardFingerprint: fingerprint(title.trim().toLowerCase()),
     });
@@ -565,13 +794,20 @@ export function readInventoryHtml(
       label,
     }),
   );
-  // A source can point at a vacancy itself, with no linked title/card around it.
-  if (!cards.size) {
+  // A vacancy can have its own unlinked heading alongside linked
+  // recommendations. Look for the page's vacancy outside those cards.
+  if (
+    !cards.has(url) &&
+    ![...publishedCards.values()].some((card) => card.listingPage)
+  ) {
     const root =
       nodes.find(
         (node) => node.tagName === "main" || attr(node, "role") === "main",
       ) ?? nodes.find((node) => node.tagName === "body");
-    const content = root ? descendants(root) : nodes;
+    const otherCards = new Set(candidates.map(({ node }) => node));
+    const content = (root ? descendants(root) : nodes).filter(
+      (node) => !isInsideSkippedSubtree(node, otherCards),
+    );
     const headings = content.filter(
       (node) => node.tagName === "h1" && text(node),
     );
@@ -592,7 +828,7 @@ export function readInventoryHtml(
     const heading = headings.length === 1 ? headings[0] : undefined;
     if (heading && hasJobSections && hasApplyAction) {
       const title = text(heading),
-        body = root ? text(root) : "";
+        body = root ? clean(textOfSkipping(root, otherCards)) : "";
       const field = (name: RegExp) =>
         content.find(
           (node) =>
@@ -793,7 +1029,7 @@ export function readInventoryHtml(
     )
     .flatMap((node) => {
       const href = link(node, url);
-      return href && href !== url ? [href] : [];
+      return href && href !== url && !samePageAnchor(href, url) ? [href] : [];
     });
   if (!cards.size) {
     for (const heading of nodes.filter(
@@ -824,6 +1060,7 @@ export function readInventoryHtml(
           if (
             href &&
             href !== url &&
+            !samePageAnchor(href, url) &&
             new URL(href).origin === new URL(url).origin
           )
             portals.push(href);
@@ -835,7 +1072,7 @@ export function readInventoryHtml(
   return {
     cards: [...cards.values()],
     next: [...next],
-    portals: [...new Set(portals)],
+    portals: deduplicatePortalUrls(portals, [url]),
     directories,
     directoryEntries,
     cardDirectories,
@@ -873,6 +1110,25 @@ function cleanListingText(rawText: string): string {
   }
   STRAY_NON_CONTENT_TAG_PATTERN.lastIndex = 0;
   return value;
+}
+
+// A short visible label can stand for a whole list of places on hover.
+// Keep the expansion next to its label, including after a tooltip widget
+// has moved the native title into a data attribute.
+function tooltipText(node: Element, inner?: string): string {
+  const title =
+    attr(node, "title") ||
+    attr(node, "data-bs-original-title") ||
+    attr(node, "data-original-title") ||
+    attr(node, "data-bs-title");
+  if (!title) return "";
+  const detail = (title.includes("<") ? htmlToPlainText(title) : title)
+    .trim()
+    .replace(/\s*\n\s*/gu, " · ")
+    .replace(/\s+/gu, " ");
+  const label = (inner ?? text(node)).replace(/\s+/gu, " ").trim();
+  if (!detail || detail === label) return "";
+  return `${inner ?? label} (tooltip: ${detail})`;
 }
 
 function textOfSkipping(node: Node, skipped: ReadonlySet<Element>): string {
@@ -1013,7 +1269,7 @@ function findHeadingFallbackRoot(
   return body;
 }
 
-function isInsideSkippedChrome(
+function isInsideSkippedSubtree(
   node: Element,
   skipped: ReadonlySet<Element>,
 ): boolean {
@@ -1029,15 +1285,81 @@ function isInsideSkippedChrome(
   return false;
 }
 
+// Some detail pages also render the full catalogue as pairs of summary and
+// description rows. Bind the published URL to its row group before reading
+// prose, links, images or tooltips. A repeated job title is not an identifier.
+function publishedRowGroup(nodes: Element[], pageUrl: string): Element | undefined {
+  const matches: Element[] = [];
+  for (const node of nodes) {
+    if (node.tagName !== "tr" || !attr(node, "data-id")) continue;
+    if (descendants(node).some((a) => {
+      if (a.tagName !== "a" || !attr(a, "href") || attr(a, "itemprop") !== "url") return false;
+      const target = link(a, pageUrl);
+      return target && sameCanonicalPortalUrl(target, pageUrl);
+    })) matches.push(node);
+  }
+  const selected = matches.at(0);
+  if (!selected || matches.length !== 1) return;
+  const parent = selected.parentNode;
+  if (!parent || !element(parent)) return;
+  const rows = parent.childNodes.filter(element).filter((row) => row.tagName === "tr" && attr(row, "data-id"));
+  const own = rows.filter((row) => attr(row, "data-id") === attr(selected, "data-id"));
+  // The catalogue can load after the selected pair. The same job must
+  // read identically before and after adjacent vacancies arrive.
+  if (!own.some((row) => (own.length !== rows.length || row !== selected) && descendants(row).some(
+    (node) => attr(node, "itemprop") === "description" && text(node),
+  ))) return;
+  return { ...parent, childNodes: own };
+}
+
+// A row can contain an employer navigation panel inside the published
+// description, before its heading. Keep the row's action links as evidence,
+// but don't mix a menu of sibling listings into this role's prose.
+function skipRowNavigation(rows: Element, skipped: Set<Element>) {
+  for (const row of rows.childNodes.filter(element)) {
+    const id = attr(row, "data-id");
+    for (const description of descendants(row)) {
+      if (attr(description, "itemprop") !== "description") continue;
+      const parts = description.childNodes.filter(element);
+      const heading = parts.findIndex((part) =>
+        part.tagName === "h1" || descendants(part).some((node) => node.tagName === "h1"),
+      );
+      if (heading < 1) continue;
+      for (const panel of parts.slice(0, heading)) {
+        const children = panel.childNodes.filter(element);
+        if (!children.some((node) => node.tagName === "a" && attr(node, "data-job-id") === id)) continue;
+        if (!children.some((node) => node.tagName === "a" && descendants(node).some((child) => child.tagName === "h2"))) continue;
+        for (const [index, node] of children.entries()) {
+          const entries = node.childNodes.filter(element);
+          if (entries.length < 2 || !entries.every((item) => item.tagName === "a")) continue;
+          if (clean(textOfSkipping(node, new Set(entries)))) continue;
+          skipped.add(node);
+          const caption = children[index - 1];
+          if (caption?.tagName === "p" && text(caption).endsWith(":")) skipped.add(caption);
+        }
+      }
+    }
+  }
+}
+
 /** Preserve the whole semantic listing, including requirements outside JSON-LD. */
 export function readListingHtml(
   html: string,
   expectedTitle: string,
+  visibleText?: string,
+  pageUrl?: string,
 ): {
+  scopedLinks?: { label: string; url: string }[];
   text: string;
   hasInteractiveContent: boolean;
   detailHeading: boolean;
   renderSuggested: boolean;
+  inlineImages?: {
+    alt: string;
+    title: string;
+    width: string;
+    height: string;
+  }[];
 } {
   // These nodes never contribute visible detail text. Keep the original HTML
   // for published facts and links, but avoid parsing large hydration payloads
@@ -1055,9 +1377,7 @@ export function readListingHtml(
       (_match, tag: string, attributes?: string) => {
         if (
           tag.toLowerCase() === "script" &&
-          !/\btype\s*=\s*["']?application\/ld\+json(?:["'\s]|$)/iu.test(
-            attributes ?? "",
-          )
+          scriptType(attributes ?? "") !== "application/ld+json"
         )
           hasApplicationScript = true;
         return " ";
@@ -1068,9 +1388,7 @@ export function readListingHtml(
       (_match, tag: string, attributes: string) => {
         if (
           tag.toLowerCase() === "script" &&
-          !/\btype\s*=\s*["']?application\/ld\+json(?:["'\s]|$)/iu.test(
-            attributes,
-          )
+          scriptType(attributes) !== "application/ld+json"
         )
           hasApplicationScript = true;
         return " ";
@@ -1078,7 +1396,8 @@ export function readListingHtml(
     )
     .replace(/<(?:link|meta)(?=[\s/>])[^>]*\/?>/giu, " ");
   const doc = parse(visibleHtml),
-    nodes = descendants(doc).filter((node) => !excluded(node));
+    allNodes = descendants(doc),
+    nodes = allNodes.filter((node) => !excluded(node));
   const articles = nodes.filter((node) => node.tagName === "article");
   const normalizedExpectedTitle = expectedTitle.trim().toLowerCase();
   const article = articles.find((node) =>
@@ -1088,7 +1407,9 @@ export function readListingHtml(
         text(child).toLowerCase() === normalizedExpectedTitle,
     ),
   );
+  const rows = pageUrl ? publishedRowGroup(nodes, pageUrl) : undefined;
   const semanticRoot =
+    rows ??
     article ??
     nodes.find(
       (node) => node.tagName === "main" || attr(node, "role") === "main",
@@ -1124,24 +1445,54 @@ export function readListingHtml(
       protectedAncestors.add(current);
     }
     skippedChrome = collectNonSemanticChrome(chromeScope, protectedAncestors);
+    if (rows) skipRowNavigation(rows, skippedChrome);
     if (!semanticRoot) {
       root = findHeadingFallbackRoot(chromeScope, anchorHeading, skippedChrome);
     }
   }
   const rootNodes = descendants(root).filter(
-    (node) => !excluded(node) && !isInsideSkippedChrome(node, skippedChrome),
+    (node) => !excluded(node) && !isInsideSkippedSubtree(node, skippedChrome),
   );
-  const detailHeading = rootNodes.some(
+  // A site can mount the job title above its main description. A matching
+  // heading still signals that the page has rendered, even outside <main>.
+  const detailHeading = !!rows || allNodes.some(
     (node) =>
       node.tagName === "h1" &&
+      !excluded(node, true, true) &&
       text(node).toLowerCase() === normalizedExpectedTitle,
   );
   const bodyText =
     skippedChrome.size > 0
       ? clean(textOfSkipping(root, skippedChrome))
       : text(root);
+  let description = cleanListingText(bodyText);
+  // Rendered text can supply missing prose from frames. Choose the body
+  // before adding tooltip labels, which don't count as rendered prose.
+  if (
+    !rows &&
+    visibleText &&
+    description.replace(expectedTitle, "").trim().length < 120
+  ) {
+    const visible = htmlToPlainText(visibleText, { stripPageChrome: true });
+    if (visible.length > description.length) description = visible;
+  }
+  const tooltips = new Set(
+    rootNodes.map((node) => tooltipText(node).trim()).filter(Boolean),
+  );
+  // Image-only descriptions disappear from both innerText and textContent.
+  // Send the page's labels, never asset or tracking URLs, alongside the text.
+  const inlineImages = rootNodes
+    .filter((node) => node.tagName === "img")
+    .map((node) => ({
+      alt: attr(node, "alt"),
+      title: attr(node, "title"),
+      width: attr(node, "width"),
+      height: attr(node, "height"),
+    }));
   return {
-    text: cleanListingText(bodyText),
+    ...(rows && pageUrl ? { scopedLinks: listingPageEvidence(rows, pageUrl).links } : {}),
+    ...(inlineImages.length ? { inlineImages } : {}),
+    text: [description, ...tooltips].filter(Boolean).join("\n\n"),
     hasInteractiveContent: rootNodes.some((node) =>
       ["a", "button", "input", "select", "iframe"].includes(node.tagName),
     ),
@@ -1169,8 +1520,13 @@ const PAGE_NOISE_IGNORED_TAGS = new Set([
 const COOKIE_CONSENT_ATTR_PATTERN =
   /(?:^|[\s_-])(?:onetrust|cookiebot|cookie-?(?:banner|consent|modal|overlay)|consent-?(?:banner|modal|overlay))(?:$|[\s_-])/iu;
 
-function isHiddenOrNoiseNode(node: Element): boolean {
+function isHiddenOrNoiseNode(
+  node: Element,
+  stripNavAndFooter = false,
+): boolean {
   if (PAGE_NOISE_IGNORED_TAGS.has(node.tagName)) return true;
+  if (stripNavAndFooter && (node.tagName === "nav" || node.tagName === "footer"))
+    return true;
   // A closed <dialog> is hidden by default in HTML; preserve <dialog open>.
   if (node.tagName === "dialog" && !node.attrs.some((a) => a.name === "open")) {
     return true;
@@ -1212,18 +1568,25 @@ function isHiddenOrNoiseNode(node: Element): boolean {
   return false;
 }
 
-function pageTextWithoutNoiseOf(node: Node): string {
+function pageTextWithoutNoiseOf(
+  node: Node,
+  stripNavAndFooter = false,
+): string {
   if (node.nodeName === "#text") return (node as Tree.TextNode).value;
   if (!element(node) && !("childNodes" in node)) return "";
-  if (element(node) && isHiddenOrNoiseNode(node)) return "";
+  if (element(node) && isHiddenOrNoiseNode(node, stripNavAndFooter)) return "";
   if (element(node) && node.tagName === "img") return attr(node, "alt");
-  const inner =
-    "childNodes" in node
-      ? node.childNodes.map(pageTextWithoutNoiseOf).join("")
-      : "";
+  const content = node.childNodes
+    .map((child) => pageTextWithoutNoiseOf(child, stripNavAndFooter))
+    .join("");
+  const inner = (element(node) && tooltipText(node, content)) || content;
   if (element(node) && node.tagName === "li") return `\n• ${inner}\n`;
   if (element(node) && node.tagName === "br") return "\n";
-  return element(node) && blocks.has(node.tagName) ? `\n${inner}\n` : inner;
+  return element(node) &&
+    (blocks.has(node.tagName) ||
+      ["header", "aside", "dt", "dd"].includes(node.tagName))
+    ? `\n${inner}\n`
+    : inner;
 }
 
 /**
@@ -1233,8 +1596,12 @@ function pageTextWithoutNoiseOf(node: Node): string {
  * inline SVGs/media, and unambiguous cookie-consent overlays without deleting
  * containers that hold apply controls, forms, or job text.
  */
-export function readCleanPageText(html: string): string {
+export function readCleanPageText(
+  html: string,
+  options?: { stripNavAndFooter?: boolean },
+): string {
   if (!html) return "";
+  const stripNavAndFooter = options?.stripNavAndFooter === true;
   // Strip comments and self-closing script/style/noscript/template tags first;
   // parse5 handles <svg/>, <svg>...</svg>, <canvas>, and <dialog open> cleanly.
   const preStripped = html
@@ -1278,7 +1645,7 @@ export function readCleanPageText(html: string): string {
     ? attr(siteNameMeta, "content").replace(/\s+/gu, " ").trim()
     : "";
   const body = allNodes.find((node) => node.tagName === "body") ?? doc;
-  const bodyText = clean(pageTextWithoutNoiseOf(body));
+  const bodyText = clean(pageTextWithoutNoiseOf(body, stripNavAndFooter));
   return [
     title ? `Page title: ${title}` : null,
     siteName ? `Site name: ${siteName}` : null,

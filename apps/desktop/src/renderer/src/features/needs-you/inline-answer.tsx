@@ -1,4 +1,4 @@
-import { forwardRef } from "react";
+import { forwardRef, useId } from "react";
 import {
   formatMultiChoiceAnswer,
   parseMultiChoiceAnswer,
@@ -11,9 +11,30 @@ import {
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
 import { cn } from "@renderer/lib/cn";
+import { plainText } from "./handoff-text";
+import { eligibilityOption } from "./triage-format";
 
 /** Above this many options a choice is a menu, not a row of chips. */
 const CHIP_LIMIT = 8;
+
+// A mixed proposal cannot be represented by the form's chips alone. Keep
+// every item available to remove, including ones the form doesn't offer.
+function proposedItems(value: string): string[] {
+  if (value.trimStart().startsWith("[")) {
+    try {
+      const items: unknown = JSON.parse(value);
+      if (
+        Array.isArray(items) &&
+        items.length &&
+        items.every((item) => typeof item === "string")
+      )
+        return items;
+    } catch {
+      // Show the original wording as one item.
+    }
+  }
+  return [value];
+}
 
 /**
  * One compact answer control for a workbench card, matching the question's
@@ -24,106 +45,199 @@ const CHIP_LIMIT = 8;
 export const InlineAnswer = forwardRef<
   HTMLElement,
   {
-    question: Pick<NeedsYouTask, "prompt" | "input" | "options">;
+    question: Pick<NeedsYouTask, "prompt" | "input" | "options" | "eligibilityContinuation">;
     value: string;
     onChange: (value: string) => void;
     disabled?: boolean;
+    /** Assistant proposals may contain wording a native control would hide. */
+    review?: boolean;
     /** A multi-line box (Write or upload); Enter then adds a line. */
-    long?: boolean;
+    long?: boolean | "expand";
   }
->(function InlineAnswer({ question, value, onChange, disabled, long }, ref) {
-  const label = question.prompt;
+>(function InlineAnswer(
+  { question, value, onChange, disabled, long, review },
+  ref,
+) {
+  const label = plainText(question.prompt);
+  const hintId = useId();
   if (question.input === "boolean" || question.input === "choice") {
     const options =
       question.input === "boolean" && question.options.length === 0
         ? ["Yes", "No"]
         : question.options;
-    if (options.length > CHIP_LIMIT)
-      return (
-        <select
-          aria-label={label}
-          className="h-9 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-small)"
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-          ref={ref as React.Ref<HTMLSelectElement>}
-          value={value}
-        >
-          <option value="">Choose…</option>
-          {options.map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-      );
+    const unlisted = review && value && !options.includes(value);
     return (
-      <div aria-label={label} className="flex flex-wrap gap-1.5" role="group">
-        {options.map((option, index) => (
-          <button
-            aria-pressed={value === option}
-            className={cn(
-              FILTER_CHIP_CLASS,
-              value === option && FILTER_CHIP_ACTIVE_CLASS,
-            )}
+      <>
+        {unlisted && (
+          <p id={hintId} data-answer-unlisted className="text-sm break-words">
+            <strong className="whitespace-pre-wrap">{value}</strong> isn’t among
+            the form’s choices. Pick a replacement or uncheck this answer.
+          </p>
+        )}
+        {options.length > CHIP_LIMIT ? (
+          <select
+            aria-describedby={unlisted ? hintId : undefined}
+            aria-label={label}
+            className="h-9 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-small)"
             disabled={disabled}
-            key={option}
-            onClick={() => onChange(option)}
-            ref={
-              index === 0 ? (ref as React.Ref<HTMLButtonElement>) : undefined
-            }
-            type="button"
+            onChange={(event) => onChange(event.target.value)}
+            ref={ref as React.Ref<HTMLSelectElement>}
+            value={unlisted ? "" : value}
           >
-            {option}
-          </button>
-        ))}
-      </div>
+            <option value="">
+              {unlisted ? "Choose a replacement…" : "Choose…"}
+            </option>
+            {options.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <div
+            aria-describedby={unlisted ? hintId : undefined}
+            aria-label={label}
+            className="flex flex-wrap gap-1.5"
+            role="group"
+          >
+            {options.map((option, index) => (
+              <button
+                aria-pressed={value === option}
+                className={cn(
+                  FILTER_CHIP_CLASS,
+                  value === option && FILTER_CHIP_ACTIVE_CLASS,
+                )}
+                disabled={disabled}
+                key={option}
+                onClick={() => onChange(option)}
+                ref={
+                  index === 0
+                    ? (ref as React.Ref<HTMLButtonElement>)
+                    : undefined
+                }
+                type="button"
+              >
+                {eligibilityOption(question, option)}
+              </button>
+            ))}
+          </div>
+        )}
+      </>
     );
   }
   if (question.input === "multi_choice") {
-    const chosen = parseMultiChoiceAnswer(value, question.options) ?? [];
+    const chosen =
+      parseMultiChoiceAnswer(value, question.options) ??
+      (review && value ? proposedItems(value) : []);
+    const unlisted = chosen.filter((item) => !question.options.includes(item));
+    function change(next: string[]) {
+      // Toggling a listed option must not silently discard unlisted items.
+      onChange(
+        !next.length
+          ? ""
+          : next.some((item) => !question.options.includes(item))
+            ? JSON.stringify(next)
+            : formatMultiChoiceAnswer(next, question.options),
+      );
+    }
     return (
-      <div aria-label={label} className="flex flex-wrap gap-1.5" role="group">
-        {question.options.map((option, index) => {
-          const on = chosen.includes(option);
-          return (
-            <button
-              aria-pressed={on}
-              className={cn(FILTER_CHIP_CLASS, on && FILTER_CHIP_ACTIVE_CLASS)}
-              disabled={disabled}
-              key={option}
-              onClick={() => {
-                const next = on
-                  ? chosen.filter((item) => item !== option)
-                  : [...chosen, option];
-                onChange(
-                  next.length
-                    ? formatMultiChoiceAnswer(next, question.options)
-                    : "",
-                );
-              }}
-              ref={
-                index === 0 ? (ref as React.Ref<HTMLButtonElement>) : undefined
-              }
-              type="button"
-            >
-              {option}
-            </button>
-          );
-        })}
-      </div>
+      <>
+        {unlisted.length > 0 && (
+          <div id={hintId} data-answer-unlisted className="grid gap-1 text-sm">
+            <p>
+              The form doesn’t offer the following choices. Remove them or
+              uncheck this answer.
+            </p>
+            {unlisted.map((item, index) => (
+              <div
+                key={index}
+                className="flex items-center justify-between gap-2"
+              >
+                <strong className="whitespace-pre-wrap break-words">
+                  {item || "“”"}
+                </strong>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className="shrink-0 underline"
+                  aria-label={`Remove ${item}`}
+                  onClick={() =>
+                    change(chosen.filter((entry) => entry !== item))
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div
+          aria-label={label}
+          aria-describedby={unlisted.length ? hintId : undefined}
+          className="flex flex-wrap gap-1.5"
+          role="group"
+        >
+          {question.options.map((option, index) => {
+            const on = chosen.includes(option);
+            return (
+              <button
+                aria-pressed={on}
+                className={cn(
+                  FILTER_CHIP_CLASS,
+                  on && FILTER_CHIP_ACTIVE_CLASS,
+                )}
+                disabled={disabled}
+                key={option}
+                onClick={() => {
+                  const next = on
+                    ? chosen.filter((item) => item !== option)
+                    : [...chosen, option];
+                  change(next);
+                }}
+                ref={
+                  index === 0
+                    ? (ref as React.Ref<HTMLButtonElement>)
+                    : undefined
+                }
+                type="button"
+              >
+                {option}
+              </button>
+            );
+          })}
+        </div>
+      </>
     );
   }
-  if (long && question.input === "text")
+  // A native number field erases values such as “3 years” before they're
+  // visible. Review the original text, including partial edits, losslessly.
+  const reviewNumber = review && question.input === "number";
+  if (reviewNumber || (long && question.input === "text"))
     return (
-      <Textarea
-        aria-label={label}
-        className="min-h-24"
-        disabled={disabled}
-        maxLength={20000}
-        onChange={(event) => onChange(event.target.value)}
-        ref={ref as React.Ref<HTMLTextAreaElement>}
-        value={value}
-      />
+      <>
+        {reviewNumber && (
+          <p className="text-sm text-foreground-muted" id={hintId}>
+            This field takes a number.
+          </p>
+        )}
+        <Textarea
+          aria-describedby={reviewNumber ? hintId : undefined}
+          aria-label={label}
+          inputMode={reviewNumber ? "decimal" : undefined}
+          placeholder={reviewNumber ? "A number" : undefined}
+          rows={long === "expand" ? 1 : undefined}
+          className={
+            long === "expand"
+              ? "min-h-10 max-h-52 [field-sizing:content]"
+              : "min-h-24"
+          }
+          disabled={disabled}
+          maxLength={20000}
+          onChange={(event) => onChange(event.target.value)}
+          ref={ref as React.Ref<HTMLTextAreaElement>}
+          value={value}
+        />
+      </>
     );
   return (
     <Input

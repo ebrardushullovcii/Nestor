@@ -48,6 +48,8 @@ function containsAny(haystack: string, needles: readonly string[]): boolean {
   return needles.some((needle) => haystack.includes(needle));
 }
 
+// Apply supplies employment eligibility when asking for a fact. Incidental
+// wording on the page cannot establish a hiring jurisdiction.
 const QUESTION_KIND_SIGNALS: ReadonlyArray<
   readonly [ApplicationQuestionKind, readonly string[]]
 > = [
@@ -60,30 +62,6 @@ const QUESTION_KIND_SIGNALS: ReadonlyArray<
       "motivation letter",
       "motivational letter",
       "letter of motivation",
-    ],
-  ],
-  [
-    "work_authorization",
-    [
-      "work authorization",
-      "work authorisation",
-      "authorized to work",
-      "authorised to work",
-      "legally authorized",
-      "legally authorised",
-      "right to work",
-      "work permit",
-      "eligible to work",
-    ],
-  ],
-  [
-    "visa_sponsorship",
-    [
-      "sponsorship",
-      "sponsor",
-      "visa",
-      "require sponsorship",
-      "immigration status",
     ],
   ],
   [
@@ -301,10 +279,16 @@ export function isControlAnswered(control: ApplyFormControl): boolean {
     case "checkbox":
     case "radio":
       return control.checked;
-    case "select":
+    case "select": {
       // A native select can display placeholder text while its submitted value
-      // is still empty. The label is presentation; the value is the answer.
-      return control.value.trim().length > 0 && !control.invalid;
+      // is empty or holds a hidden mobile fallback sentinel ("blank"). The
+      // label is presentation; the backing value and DOM validity decide.
+      const value = control.value.trim();
+      if (!value || (!control.visible && value === "blank")) {
+        return false;
+      }
+      return !control.invalid;
+    }
     case "combobox":
       return (
         control.selectedOptionLabel.trim().length > 0 ||

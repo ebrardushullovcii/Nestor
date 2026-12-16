@@ -632,11 +632,16 @@ export function createWorkspaceProfileCopilotMethods(input: {
           const hasLegacyCompensationAmount =
             operation.value.minimumSalaryUsd !== undefined ||
             operation.value.targetSalaryUsd !== undefined;
+          // Only a stated USD amount implies USD. Clearing an amount (null)
+          // names no currency, so the saved currency and its status stay.
+          const statesUsdAmount =
+            (operation.value.minimumSalaryUsd ?? null) !== null ||
+            (operation.value.targetSalaryUsd ?? null) !== null;
           const hasLegacyCurrency =
             operation.value.salaryCurrency !== undefined;
           const requestedCurrency = hasLegacyCurrency
             ? (operation.value.salaryCurrency?.trim().toUpperCase() ?? null)
-            : hasLegacyCompensationAmount
+            : statesUsdAmount
               ? "USD"
               : nextSearchPreferences.compensation.currency;
 
@@ -654,16 +659,16 @@ export function createWorkspaceProfileCopilotMethods(input: {
                       ...(operation.value.targetSalaryUsd !== undefined
                         ? { maximum: operation.value.targetSalaryUsd }
                         : {}),
-                      ...(hasLegacyCompensationAmount
-                        ? { interval: "year" }
-                        : {}),
+                      ...(statesUsdAmount ? { interval: "year" } : {}),
                       currency: requestedCurrency,
                       currencyStatus:
-                        requestedCurrency === null
-                          ? "needs_clarification"
-                          : hasLegacyCurrency
-                            ? "explicit"
-                            : "inherited",
+                        !hasLegacyCurrency && !statesUsdAmount
+                          ? nextSearchPreferences.compensation.currencyStatus
+                          : requestedCurrency === null
+                            ? "needs_clarification"
+                            : hasLegacyCurrency
+                              ? "explicit"
+                              : "inherited",
                     }
                   : nextSearchPreferences.compensation,
             }),
@@ -1007,6 +1012,8 @@ export function createWorkspaceProfileCopilotMethods(input: {
             searchPreferences: patched.searchPreferences,
             latestResumeImportRunId:
               currentSetupContext.latestResumeImportRun?.id ?? null,
+            latestResumeImportRunStatus:
+              currentSetupContext.latestResumeImportRun?.status ?? null,
             latestResumeImportReviewCandidates:
               refreshedLatestResumeImportReviewCandidates,
             persist: false,

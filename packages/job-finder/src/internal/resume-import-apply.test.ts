@@ -8,6 +8,7 @@ import {
 
 import { createSeed } from "../test-fixtures";
 import { applyResolvedResumeImportCandidatesToWorkspace } from "./resume-import-apply";
+import { resolveResumeIdentity } from "./resume-identity";
 
 const createdAt = "2026-08-02T10:00:00.000Z";
 
@@ -49,6 +50,38 @@ function applyImportedContacts(
     analysisWarnings: [],
   }).profile;
 }
+
+describe("imported name components", () => {
+  test.each([
+    ["Inês Carvalho Moreira", "Inês", "Carvalho Moreira", null],
+    ["João Miguel da Costa", "João Miguel", "da Costa", null],
+    ["João Pedro da Costa", "João", "da Costa", "Pedro"],
+    ["Maria Teresa Rosa Cruz", "Maria Teresa", "Cruz", "Rosa"],
+    ["Ana Ana Cruz", "Ana", "Cruz", "Ana"],
+  ])("does not count any part of %s twice", (fullName, firstName, lastName, middleName) => {
+    const seed = createSeed();
+    const profile = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: { ...seed.profile, baseResume: { ...seed.profile.baseResume, textContent: fullName, sourceIdentity: { fullName, email: null } } },
+      searchPreferences: seed.searchPreferences,
+      candidates: Object.entries({ fullName, firstName, lastName }).map(([key, value]) =>
+        ResumeImportFieldCandidateSchema.parse({
+          ...contactCandidate("email", value),
+          target: { section: "identity", key, recordId: null },
+          id: `person_${key}`,
+          label: key,
+          sourceKind: "model_identity_summary",
+        }),
+      ),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Deterministic test provider",
+      analysisWarnings: [],
+    }).profile;
+    expect(profile).toMatchObject({ fullName, firstName, middleName, lastName });
+    const identity = resolveResumeIdentity(profile);
+    expect(identity.identity.fullName).toBe(fullName);
+    expect(identity.mismatchReasons).toEqual([]);
+  });
+});
 
 describe("resume import preferred contact synchronization", () => {
   test("moves mirrored preferred contacts with accepted new primary contacts", () => {
@@ -202,6 +235,76 @@ describe("explicit approval of imported preferences", () => {
       );
     },
   );
+
+  test("preserves an older target-only desired salary awaiting currency clarification and applies explicit currency confirmation", () => {
+    const seed = createSeed();
+    const olderTargetOnly = {
+      minimum: null,
+      maximum: 140000,
+      interval: "year" as const,
+      currency: null,
+      currencyStatus: "needs_clarification" as const,
+    };
+    const resumePay = ResumeImportFieldCandidateSchema.parse({
+      ...contactCandidate("email", "placeholder@example.test"),
+      id: "resume_pay",
+      target: {
+        section: "search_preferences",
+        key: "compensation",
+        recordId: null,
+      },
+      value: {
+        minimum: 95000,
+        maximum: null,
+        interval: "year",
+        currency: "EUR",
+        currencyStatus: "explicit",
+      },
+    });
+    const resumeCurrency = ResumeImportFieldCandidateSchema.parse({
+      ...contactCandidate("email", "placeholder@example.test"),
+      id: "resume_currency",
+      target: {
+        section: "search_preferences",
+        key: "salaryCurrency",
+        recordId: null,
+      },
+      value: "CAD",
+    });
+
+    const unconfirmed = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seed.profile,
+      searchPreferences: {
+        ...seed.searchPreferences,
+        minimumSalaryUsd: null,
+        targetSalaryUsd: null,
+        salaryCurrency: null,
+        compensation: olderTargetOnly,
+      },
+      candidates: [resumePay, resumeCurrency],
+      analysisProviderKind: "openai_compatible",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    });
+    expect(unconfirmed.searchPreferences.compensation).toEqual(olderTargetOnly);
+    expect(unconfirmed.searchPreferences.salaryCurrency).toBeNull();
+
+    const confirmedCurrency = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seed.profile,
+      searchPreferences: unconfirmed.searchPreferences,
+      candidates: [resumeCurrency],
+      confirmedCandidateId: resumeCurrency.id,
+      analysisProviderKind: "openai_compatible",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    });
+    expect(confirmedCurrency.searchPreferences.compensation).toEqual({
+      ...olderTargetOnly,
+      currency: "CAD",
+      currencyStatus: "explicit",
+    });
+    expect(confirmedCurrency.searchPreferences.salaryCurrency).toBe("CAD");
+  });
 });
 
 test("reusable import text goes to Needs you; unresolved text requires confirmation there", () => {

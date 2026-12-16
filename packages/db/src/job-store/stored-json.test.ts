@@ -6,6 +6,7 @@ import {
   ApplyExecutionResultSchema,
   JobListingFactsSchema,
   JobSearchSettingsSchema,
+  JobSiteProfileStateSchema,
   JobDiscoveryTargetSchema,
   ResumeDraftSchema,
   SavedOptionFallbackSchema,
@@ -35,7 +36,7 @@ import { describe, expect, it } from "vitest";
  * JSON the store keeps and reads back with a contracts schema changes
  * additively only: a new field is optional or has a default, and no field
  * that stored rows have is removed, renamed or tightened. `stored-json/`
- * holds rows written by each schema as it was on 2026-10-26: `full` fills
+ * holds sample rows from each schema's initial snapshot: `full` fills
  * every optional field, `minimal` leaves out everything that may be absent.
  * Never edit a fixture to make a schema change pass; a new shape gets new
  * fixtures beside the old ones. The one exception is a field the product no
@@ -55,6 +56,7 @@ const STORED_JSON: Record<string, StoredJsonSchema> = {
   JobDiscoveryTargetSchema,
   ResumeDraftSchema,
   JobSearchSettingsSchema,
+  JobSiteProfileStateSchema,
   TrackerFilterSchema,
   JobListingFactsSchema,
   ApplicationReviewCardSchema,
@@ -85,6 +87,7 @@ const FIXTURES: Record<string, string> = {
   JobDiscoveryTargetSchema: "job-discovery-target",
   ResumeDraftSchema: "resume-draft",
   JobSearchSettingsSchema: "job-search-settings",
+  JobSiteProfileStateSchema: "job-site-profile-state",
   TrackerFilterSchema: "tracker-filter",
   JobListingFactsSchema: "job-listing-facts",
   ApplicationReviewCardSchema: "application-review-card",
@@ -144,7 +147,7 @@ describe("JSON the job store keeps", () => {
 
   for (const [name, schema] of Object.entries(STORED_JSON))
     for (const shape of ["full", "minimal"])
-      it(`reads ${FIXTURES[name]} rows written on 2026-10-26 (${shape})`, () => {
+      it(`reads stored ${FIXTURES[name]} rows (${shape})`, () => {
         const row = JSON.parse(
           readFileSync(
             path.join(fixtureDir, `${FIXTURES[name]}.${shape}.json`),

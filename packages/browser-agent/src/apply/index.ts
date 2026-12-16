@@ -20,7 +20,9 @@ export {
 export {
   applyObservationView,
   applyStepShape,
+  createApplySharedGuidance,
   createApplySystemPrompt,
+  createApplyTaskPrompt,
   createApplyUserPrompt,
   describeObservation,
 } from "./apply-prompts";

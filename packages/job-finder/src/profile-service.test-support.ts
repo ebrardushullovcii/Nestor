@@ -5,6 +5,7 @@ import {
 import {
   createJobFinderRepository,
   type JobSitesStore,
+  type JobStore,
 } from "@nestor/db/job-store";
 import type {
   JobFinderAiClient,
@@ -23,6 +24,7 @@ import {
   type ProfileServiceOptions,
 } from "./profile-service";
 import { createSeed, type TestSeed } from "./test-fixtures";
+import { readCurrentResumeImportRun } from "./internal/profile-workspace-state";
 import {
   createAiClient,
   createBrowserRuntime,
@@ -72,7 +74,9 @@ export async function readProfileView(
     repository.getSettings(),
     repository.getProfileSetupState(),
     repository.getActivityControl(),
-    repository.getLatestResumeImportRun(),
+    repository
+      .getProfile()
+      .then((profile) => readCurrentResumeImportRun(repository, profile)),
     repository.listProfileRevisions(),
   ]);
   const [latestResumeImportReviewCandidates, bundles] = latestResumeImportRun
@@ -212,10 +216,12 @@ export function createProfileServiceHarness(
     sourceAccess?: ProfileServiceOptions["sourceAccess"];
     onExplicitUserStart?: ProfileServiceOptions["onExplicitUserStart"];
     aiAccess?: ProfileServiceOptions["aiAccess"];
+    /** A store the test opens itself, e.g. a file it reopens after a restart. */
+    store?: JobStore;
   } = {},
 ) {
   const seed = options.seed ?? createSeed();
-  const store = createTestJobStore();
+  const store = options.store ?? createTestJobStore();
   const repository = createJobFinderRepository(store);
   const seeded = createSeededRepository(seed, store);
   const jobSites = options.jobSites ?? createTestJobSites(seed.jobSites, store);

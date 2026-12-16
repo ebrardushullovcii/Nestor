@@ -192,4 +192,97 @@ describe("App & device: Speed", () => {
     );
     expect(screen.getByText(/That change was not saved/u)).toBeTruthy();
   });
+
+  it("keeps custom counts collapsed on presets and saves valid exact counts with memory implications", async () => {
+    const onUpdateWorkspaceBehavior = vi.fn().mockResolvedValue(true);
+    render(
+      <SettingsAppDeviceSection
+        onUpdateAppearanceTheme={vi.fn()}
+        onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
+        settings={settings()}
+      />,
+    );
+    expect(screen.queryByTestId("settings-speed-custom-panel")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Customize counts/u }));
+    expect(screen.getByTestId("settings-speed-custom-panel")).toBeTruthy();
+
+    const searchInput = screen.getByLabelText("Search pages at once");
+    const applyInput = screen.getByLabelText("Applications at once");
+    const waitingInput = screen.getByLabelText("Waiting tabs kept open");
+
+    // Waiting tabs hold Ready forms and site steps, never question-only forms.
+    fireEvent.change(waitingInput, { target: { value: "3" } });
+    expect(
+      screen.getByText(
+        /keeping the 3 most recent forms that are Ready or waiting on a browser step \(like a CAPTCHA or sign-in\) open\. Forms waiting only on your answers close once saved, then reopen and refill when you answer\./u,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /A form waiting on a step in the browser \(like a CAPTCHA or sign-in\) stays open in its tab until you finish it\. A form waiting only on your Needs you answers doesn't keep a tab: it closes once saved, then reopens and refills from its saved state when you answer, or when you open it\./u,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/forms waiting for you kept open/u)).toBeNull();
+    fireEvent.change(waitingInput, { target: { value: "1" } });
+    expect(
+      screen.getByText(
+        /keeping the most recent form that is Ready or waiting on a browser step \(like a CAPTCHA or sign-in\) open\./u,
+      ),
+    ).toBeTruthy();
+
+    // Invalid input shows alert and disables Apply counts.
+    fireEvent.change(applyInput, { target: { value: "99" } });
+    expect(screen.getByRole("alert").textContent).toMatch(/1 to 16/u);
+    expect(
+      screen
+        .getByRole("button", { name: "Apply counts" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    // Valid custom counts update live preview and save together.
+    fireEvent.change(searchInput, { target: { value: "7" } });
+    fireEvent.change(applyInput, { target: { value: "12" } });
+    fireEvent.change(waitingInput, { target: { value: "0" } });
+    expect(
+      screen.getByText(/with no waiting tabs: every form closes once saved/u),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/share the browser's 16 active tab limit/u),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply counts" }));
+    expect(onUpdateWorkspaceBehavior).toHaveBeenCalledWith({
+      speedLimits: { searchPages: 7, applyAtOnce: 12, waitingPages: 0 },
+    });
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Standard" })
+          .getAttribute("aria-pressed"),
+      ).toBe("false"),
+    );
+  });
+
+  it("opens custom counts automatically when saved and resets cleanly via preset or Reset button", () => {
+    const onUpdateWorkspaceBehavior = vi.fn().mockResolvedValue(true);
+    render(
+      <SettingsAppDeviceSection
+        onUpdateAppearanceTheme={vi.fn()}
+        onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
+        settings={settings({
+          speedLevel: "standard",
+          speedLimits: { searchPages: 1, applyAtOnce: 2, waitingPages: 1 },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("settings-speed-custom-panel")).toBeTruthy();
+    expect(screen.getByText(/less memory than Standard/u)).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Standard" }));
+    expect(onUpdateWorkspaceBehavior).toHaveBeenCalledWith({
+      speedLimits: { searchPages: null, applyAtOnce: null, waitingPages: null },
+    });
+  });
 });

@@ -38,11 +38,20 @@ export {
 } from "./action-registry";
 export { diffValues, undoChangeEntries } from "./change-diff";
 export { assistantCommandTools } from "./command-tools";
+export {
+  followApplications,
+  followApplicationBatch,
+  followResumePrepBatch,
+  followStartedSearch,
+} from "./run-watch";
+export { trackerReadReceipts } from "./tracker-read-receipts";
 export { guardProfileCommand } from "./profile-command-guard";
 export { AssistantToolError } from "./tool-kit";
 export {
   guardResumeEditor,
   resumeCommandReceipts,
+  resumeExportResult,
+  resumeReadResult,
   resumeResultData,
 } from "./resume-command-receipts";
 export type { AssistantToolDefinition, AssistantToolContext } from "./tool-kit";
@@ -54,3 +63,10 @@ export {
 
 export type { AssistantWorkspaceCommands } from "./workspace-commands";
 export { profilePatchReceipts } from "./profile-patch-receipts";
+export {
+  probeJobSources,
+  type JobSourceProbeResult,
+  type ProbeEvidence,
+  type ProbeJobSourcesInput,
+  type ProbeJobSourcesUrlHandler,
+} from "./tools/job-source-probe";

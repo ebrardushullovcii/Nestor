@@ -146,6 +146,8 @@ function mockLayout({
         );
       if (this.hasAttribute("data-job-finder-sidebar"))
         return rect(0, 56, railRight, 844);
+      if (this.hasAttribute("data-toast-keep-clear"))
+        return rect(680, 220, 500, 680);
       if (this.hasAttribute("data-toast-avoid")) return rect(288, 780, 600, 44);
       if (this.hasAttribute("data-collection-pagination"))
         return rect(288, pagerTop ?? 856, 600, 44);
@@ -312,6 +314,15 @@ it.each([112, 260])(
     expect(parseFloat(spacer.style.height)).toBe(stackHeight + bottom + 8);
   },
 );
+
+it("keeps the next answer editor clickable when the receipt fits beside it", () => {
+  mockLayout();
+  vi.stubGlobal("innerWidth", 1200);
+  render(<><ScrollFixture /><section data-toast-keep-clear /></>);
+  fireEvent.click(screen.getByText("Hide jobs"));
+  const viewport = document.querySelector<HTMLElement>("[data-toast-viewport]")!;
+  expect(viewport.style.left).toBe("288px");
+});
 
 it("sits at the content's bottom right, beside a docked assistant, and follows the sidebar's width", async () => {
   vi.useFakeTimers();
@@ -642,7 +653,7 @@ function HeaderFixture(props: { action: boolean }) {
   );
 }
 
-function mockHeader() {
+function mockHeader(compactHeight = 0) {
   const rect = (left: number, right: number, top = 0, bottom = 48) =>
     ({
       left,
@@ -659,12 +670,52 @@ function mockHeader() {
       if (this.hasAttribute("data-job-finder-shell-header"))
         return rect(0, 1000);
       if (this.hasAttribute("data-desktop-brand-region")) return rect(0, 200);
+      if (this.getAttribute("data-toast-placement") === "header")
+        return rect(216, 600, 4, 4 + compactHeight);
       if (this.textContent === "Search" && this.tagName === "BUTTON")
         return rect(616, 640);
       return rect(0, 0, 0, 0);
     },
   );
 }
+
+it("moves a wrapped toast out of the header without covering the page heading or bouncing between placements", async () => {
+  vi.useFakeTimers();
+  mockHeader(80);
+  render(
+    <ToastProvider>
+      <HeaderFixture action />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByText("Raise"));
+  const stack = document.querySelector<HTMLElement>("[data-toast-viewport]")!;
+  expect(stack.dataset.toastPlacement).toBe("content");
+  await act(() => Promise.resolve());
+  await act(() => vi.advanceTimersByTime(150));
+  expect(stack.dataset.toastPlacement).toBe("content");
+  expect(screen.getByRole("button", { name: "Speed setting" })).toBeTruthy();
+  expect(screen.getByText("The page didn't open.")).toBeTruthy();
+});
+
+it("keeps the focused action through a header resize and a failed fit", async () => {
+  vi.useFakeTimers();
+  mockHeader(80);
+  render(
+    <ToastProvider>
+      <HeaderFixture action />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByText("Raise"));
+  const action = screen.getByRole("button", { name: "Speed setting" });
+  act(() => action.focus());
+  const search = screen.getByText("Search");
+  for (const left of [590, 450, 616]) {
+    search.getBoundingClientRect = () => new DOMRect(left, 0, 24, 48);
+    fireEvent.resize(window);
+    await act(() => vi.advanceTimersByTime(40));
+    expect(document.activeElement === action).toBe(true);
+  }
+});
 
 it("in the header, gives the title the card's whole width and puts the action after it", () => {
   mockHeader();
@@ -695,6 +746,25 @@ it("in the header, gives the title the card's whole width and puts the action af
   );
 });
 
+// A card switching to the header's tighter padding must take it at once: a
+// transition on it (any `duration-*` with the default `transition-property:
+// all`) was measured mid-way, taller than the header, and sent the toast to
+// the content's bottom under normal motion only.
+it("enters the header slot with its own keyframes and no transition on the card", () => {
+  mockHeader(38);
+  render(
+    <ToastProvider>
+      <HeaderFixture action />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByText("Raise"));
+  const stack = document.querySelector<HTMLElement>("[data-toast-viewport]")!;
+  expect(stack.dataset.toastPlacement).toBe("header");
+  const card = stack.querySelector<HTMLElement>("[data-toast]")!;
+  expect(card.hasAttribute("data-toast-compact")).toBe(true);
+  expect(card.className).not.toMatch(/(^|\s)(duration-|transition|animate-)/u);
+});
+
 it("leaves the header for the content's bottom when large text needs more room than the header's middle", () => {
   mockHeader();
   document.documentElement.style.fontSize = "32px";
@@ -708,11 +778,9 @@ it("leaves the header for the content's bottom when large text needs more room t
     const stack = document.querySelector<HTMLElement>("[data-toast-viewport]")!;
     expect(stack.getAttribute("data-toast-placement")).toBe("content");
     // Away from the header the action has its own line under the words.
-    expect(
-      document
-        .querySelector("[data-toast-title]")
-        ?.querySelector("[data-toast-action]"),
-    ).toBeNull();
+    const title = document.querySelector<HTMLElement>("[data-toast-title]")!;
+    expect(title.classList.contains("grid")).toBe(true);
+    expect(title.lastElementChild?.querySelector("[data-toast-action]")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Speed setting" })).toBeTruthy();
   } finally {
     document.documentElement.style.fontSize = "";

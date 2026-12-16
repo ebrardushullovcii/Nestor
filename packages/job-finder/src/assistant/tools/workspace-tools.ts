@@ -13,10 +13,14 @@ import {
   JobIdSchema,
   JobDetailSchema,
   NonEmptyStringSchema,
+  TRACKER_STATUS_LABEL,
+  type JobStage,
+  type TrackerFilterStatus,
 } from "@nestor/contracts";
 import { z } from "zod";
 import { AssistantToolError, defineTool, json } from "../tool-kit";
 import { readAssistantWorkState } from "../work-state";
+import { assistantNeedsYouWorkload } from "../needs-you-workload";
 import { plural } from "./format";
 
 const Id = NonEmptyStringSchema.max(200);
@@ -25,22 +29,48 @@ export const getWorkspaceSummaryTool = defineTool({
   name: "get_workspace_summary",
   group: "workspace",
   description:
-    "Where the job search stands: job and application counts, search progress, profile readiness and saved Apply mode. Read list_sites for current site IDs, addresses and enabled counts. A resume is not required for searching.",
+    "Overall progress in one read: jobs by stage, applications by status, the running or last search and whether one can start, Needs you steps by kind, interviews and reminders due in the next 14 days (overdue included), profile setup and saved Apply mode. Use narrower reads only for one detail. Read list_sites for current site IDs, addresses and enabled counts. A resume is not required for searching.",
   parameters: json.object({}),
   input: z.object({}).passthrough(),
   label: () => "Reading your workspace",
   effect: "read",
   async execute(_input, context) {
     const { ports } = context;
-    const [counts, search, tracker, needs, personal] = await Promise.all([
-      ports.readCommand("stage_counts", {}),
-      ports.readCommand("search_status", {}),
-      ports.readCommand("list_applications", { limit: 1 }),
-      ports.readCommand("needs_you_counts", {}),
-      ports.readPersonalState(),
-    ]);
+    const [counts, search, tracker, needs, agenda, personal] =
+      await Promise.all([
+        ports.readCommand("stage_counts", {}),
+        ports.readCommand("search_status", {}),
+        ports.readCommand("list_applications", { limit: 1 }),
+        ports.readCommand("needs_you_counts", {}),
+        ports.readCommand("list_tracker_agenda", {
+          days: SUMMARY_AGENDA_DAYS,
+          limit: SUMMARY_AGENDA_LIMIT,
+        }),
+        ports.readPersonalState(),
+      ]);
+    const needsYouByKind = {
+      question: needs.question,
+      sign_in: needs.sign_in,
+      captcha: needs.captcha,
+      mfa: needs.mfa,
+      other: needs.other,
+    };
+    const { workload, aiAccountSteps, summary } =
+      assistantNeedsYouWorkload(needs);
+    const needsYou = workload.total;
+    const applicationStatuses = Object.entries(tracker.counts)
+      .filter(([, count]) => count > 0)
+      .map(
+        ([status, count]) =>
+          `${count} ${SUMMARY_APPLICATION_STATUS[status as TrackerFilterStatus]}`,
+      );
     return {
-      summary: `${counts.found} found, ${counts.hidden} hidden, ${counts.shortlisted + counts.resume} shortlisted, ${counts.resume} approved, ${counts.applied} applied.`,
+      summary: [
+        `Jobs: ${counts.found} found, ${counts.hidden} hidden, ${counts.shortlisted + counts.resume} shortlisted, ${counts.resume} approved, ${counts.applied} applied.`,
+        `Applications: ${applicationStatuses.length ? applicationStatuses.join(", ") : "none yet"}.`,
+        `Needs you: ${summary}.`,
+        `Interviews and reminders due in ${SUMMARY_AGENDA_DAYS} days: ${agenda.length >= SUMMARY_AGENDA_LIMIT ? `${SUMMARY_AGENDA_LIMIT}+ (list_tracker_agenda for all)` : agenda.length}.`,
+      ].join(" "),
       data: {
         jobs: assistantJobCounts(counts),
         search: { ...search, ...getAssistantSearchReadiness(personal) },
@@ -50,23 +80,40 @@ export const getWorkspaceSummaryTool = defineTool({
           name: personal.profile.fullName,
         },
         applyMode: personal.settings.applicationAutomationMode,
-        needsYou:
-          needs.question +
-          needs.sign_in +
-          needs.captcha +
-          needs.mfa +
-          needs.other,
+        needsYou,
+        needsYouByKind,
+        needsYouWorkload: workload,
+        aiAccountSteps,
+        siteProfileSteps: needs.siteProfileSteps ?? [],
+        upcoming: agenda,
         ...readAssistantWorkState(ports, personal),
       },
     };
   },
 });
 
+const SUMMARY_AGENDA_DAYS = 14;
+const SUMMARY_AGENDA_LIMIT = 5;
+/** Applications' own status names, as the screen shows them. */
+const SUMMARY_APPLICATION_STATUS: Record<TrackerFilterStatus, string> = {
+  ...TRACKER_STATUS_LABEL,
+  ready: "Ready to send",
+  needs_you: "Needs you",
+};
+
+/** Where a page sits in a stored list, stated plainly when it is empty. */
+function pagePosition(cursor: number, count: number, total: number): string {
+  if (total === 0) return "it has no items";
+  if (count === 0)
+    return `no items from position ${cursor + 1}; it has ${plural(total, "item")}, positions 1–${total}`;
+  return `items ${cursor + 1}–${cursor + count} of ${total}`;
+}
+
 export const readResultTool = defineTool({
   name: "read_result",
   group: "workspace",
   description:
-    "Reads more of a long result: a result set (resultSetId, stable order, so position 2 is always the same job) or a stored tool output (handle).",
+    "Page through a stable job list by resultSetId or a stored tool output by handle.",
   parameters: json.object({
     resultSetId: json.string(),
     handle: json.string(),
@@ -95,7 +142,7 @@ export const readResultTool = defineTool({
         );
       }
       return {
-        summary: `${page.summary} (items ${input.cursor + 1}–${input.cursor + page.items.length} of ${page.total}).`,
+        summary: `${page.summary} (${pagePosition(input.cursor, page.items.length, page.total)}).`,
         data: { items: page.items, next: page.next },
       };
     }
@@ -107,7 +154,18 @@ export const readResultTool = defineTool({
     }
     const resultSet = await session.getResultSet(input.resultSetId);
     if (!resultSet) {
-      throw new AssistantToolError("not_found", "No result set with that id.");
+      const known = (await session.listResultSets())
+        .slice(-8)
+        .reverse()
+        .map((set) => `${set.id} (${set.label}, ${set.itemIds.length})`);
+      throw new AssistantToolError(
+        "not_found",
+        `No result set ${input.resultSetId} in this conversation. ${
+          known.length
+            ? `Result sets here, newest first: ${known.join("; ")}.`
+            : "This conversation has no result sets yet."
+        }`,
+      );
     }
     const ids = resultSet.itemIds.slice(
       input.cursor,
@@ -126,7 +184,7 @@ export const readResultTool = defineTool({
     );
     const next = input.cursor + ids.length;
     return {
-      summary: `${resultSet.label}: items ${input.cursor + 1}–${next} of ${resultSet.itemIds.length}.`,
+      summary: `${resultSet.label}: ${pagePosition(input.cursor, ids.length, resultSet.itemIds.length)}.`,
       data: {
         items,
         next: next < resultSet.itemIds.length ? next : null,
@@ -248,40 +306,89 @@ export const updatePlanTool = defineTool({
   },
 });
 
+const AskPersonItemSchema = z.object({
+  question: z.string().trim().min(1),
+  options: z.array(z.string().trim().min(1)).max(6).default([]),
+  needsYouRequestId: Id.optional(),
+});
+
 export const askPersonTool = defineTool({
   name: "ask_person",
   group: "workspace",
   description:
-    "Asks the person one question when only they know the answer or a real conflict needs their choice. The turn ends and continues when they answer. Offer short options when there are a few clear choices. When the question is a Needs you step's question, pass its requestId as needsYouRequestId: if they answer it on the Needs you screen instead, the question here closes and you are told.",
-  parameters: json.object(
-    {
-      question: json.string(),
-      options: json.array(
-        json.string(),
-        "Up to 6 short answers they can pick.",
+    "Ask the person for a decision or fact only they can supply, with short options and optional needsYouRequestId. Pass `questions` when several waiting roles each need an inline card. Pauses the turn until reply.",
+  parameters: json.object({
+    question: json.string(),
+    options: json.array(json.string(), "Up to 6 choices."),
+    needsYouRequestId: json.string("Needs you request id."),
+    questions: json.array(
+      json.object(
+        {
+          question: json.string(),
+          options: json.array(json.string()),
+          needsYouRequestId: json.string(),
+        },
+        ["question"],
       ),
-      needsYouRequestId: json.string(
-        "The Needs you step this question is about, from list_needs_you.",
-      ),
-    },
-    ["question"],
-  ),
-  input: z.object({
-    question: z.string().trim().min(1),
-    options: z.array(z.string().trim().min(1)).max(6).default([]),
-    needsYouRequestId: Id.optional(),
+      "Multiple cards (up to 8).",
+    ),
   }),
+  input: z
+    .object({
+      question: z.string().trim().min(1).optional(),
+      options: z.array(z.string().trim().min(1)).max(6).default([]),
+      needsYouRequestId: Id.optional(),
+      questions: z.array(AskPersonItemSchema).max(8).optional(),
+    })
+    .superRefine((value, ctx) => {
+      if (!value.question && (!value.questions || value.questions.length === 0)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["question"],
+          message: "Provide a question or at least one item in questions.",
+        });
+      }
+    }),
   label: () => "Asking you a question",
   effect: "read",
   async execute(input, { session }) {
-    const questionId = await session.askQuestion(
-      input.question,
-      input.options,
-      input.needsYouRequestId ?? null,
-    );
+    const rawItems = [
+      ...(input.question
+        ? [
+            {
+              question: input.question,
+              options: input.options,
+              needsYouRequestId: input.needsYouRequestId,
+            },
+          ]
+        : []),
+      ...(input.questions ?? []),
+    ];
+    const seen = new Set<string>();
+    const items = rawItems.filter((item) => {
+      const reqId = item.needsYouRequestId?.trim();
+      const key = reqId
+        ? `req:${reqId}`
+        : `prompt:${item.question.replace(/\s+/gu, " ").trim().toLowerCase()}|${JSON.stringify(item.options)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const questionIds: string[] = [];
+    for (const item of items) {
+      const id = await session.askQuestion(
+        item.question,
+        item.options,
+        item.needsYouRequestId ?? null,
+      );
+      if (!questionIds.includes(id)) questionIds.push(id);
+    }
     return {
-      summary: "The question is shown to the person; wait for their answer.",
-      data: { questionId },
+      summary:
+        questionIds.length > 1
+          ? `${questionIds.length} questions are shown to the person; wait for their answer.`
+          : "The question is shown to the person; wait for their answer.",
+      data: { questionId: questionIds[0], questionIds },
       endTurn: { reason: "waiting_for_person" },
     };
   },
@@ -327,37 +434,55 @@ const APP_ROUTES = {
   settings: "/job-finder/settings",
 } as const;
 
+const SCREEN_NAMES: Record<keyof typeof APP_ROUTES, string> = {
+  home: "Home",
+  profile: "Profile",
+  find_jobs: "Find jobs",
+  shortlisted: "Shortlisted",
+  applications: "Applications",
+  needs_you: "Needs you",
+  settings: "Settings",
+};
+
+const JOB_STAGE_SCREEN: Record<JobStage, string> = {
+  found: "Find jobs",
+  hidden: "Find jobs (Hidden)",
+  shortlisted: "Shortlisted",
+  resume: "Shortlisted (Approved)",
+  applied: "Applications",
+};
+
 export const openInAppTool = defineTool({
   name: "open_in_app",
   group: "workspace",
   description:
-    "Opens a screen or a record in the app for the person. Use screen applications for the tracker (statuses, notes, interviews and reminders), optionally with its numeric jobId. Open screens only when asked to see them. For an explicit destination request, call even if the send-time context already names it: the person may have moved; the renderer preserves an already-visible view and acknowledges the live destination. A request to open a screen, including a repeated one, preserves its filters and selection: omit view, applicationView and needsView unless the person asks to change those preferences.",
+    "Opens a record when asked to see it or what was sent (applications: jobId). Status and count questions are answered from reads, in place. For a question about where to find a field in the current section, describe where it is without reopening the section. Always call on explicit destination requests even if the send-time snapshot matches. Omit view, applicationView and needsView unless asked to change filters, layout or selection.",
   parameters: json.object({
     screen: json.enumOf(Object.keys(APP_ROUTES)),
     jobId: json.number(
-      "Opens that stored job (its resume when resume is true).",
+      "Stored job id (opens its resume when resume is true).",
     ),
     applicationView: json.looseObject(
-      "Applications filters, selection and saved view preferences: statuses, text, tag, due, quietForDays, sort (recent/applied/next), selectedIds (up to 50), all (selectedIds are exceptions when true), layout (list/board), density (compact/comfortable), columns (status/since/applied/next/tags). Omitted preferences stay as they are.",
+      "Applications view: statuses, text, tag, due, quietForDays, sort (recent/applied/next), selectedIds (<=50), all (selectedIds=exceptions), layout (list/board), density (compact/comfortable), columns (status/since/applied/next/tags).",
     ),
     resume: json.boolean(),
     resumeMode: json.enumOf(
       RESUME_VIEW_MODES,
-      "Read or edit the saved resume; requires resume=true and jobId.",
+      "Read or edit resume (requires resume=true and jobId).",
     ),
     settingsSection: json.enumOf(
       JOB_FINDER_SETTINGS_SECTION_IDS,
-      "Settings section to show. application-defaults is Resume look; application-authority is Applying.",
+      "Settings section (application-defaults=Resume look, application-authority=Applying).",
     ),
     needsView: json.looseObject(
-      "Needs you tab (tasks/saved), kind (question/sign_in/captcha/mfa/other or null), text filter, focusId, selectedIds (up to 50), all (selectedIds are exceptions when true). IDs name tasks on tasks and saved answers on saved.",
+      "Needs you view: tab (tasks/saved), kind (question/sign_in/captcha/mfa/other|null), text, focusId, selectedIds (<=50), all (selectedIds=exceptions).",
     ),
     view: json.looseObject(
-      "Find jobs or Shortlisted filter and selection: stage, text; Find jobs also minFit and sort. selectedIds is up to 50 ids; all=true selects every matching job, with selectedIds as exceptions.",
+      "Find jobs/Shortlisted view: stage, text, minFit/sort (Find jobs), selectedIds (<=50), all (selectedIds=exceptions).",
     ),
     section: json.enumOf(
       ["basics", "experience", "background", "preferences", "sources", "files"],
-      "Profile tab to show. Languages are in background.",
+      "Profile tab (languages in background).",
     ),
   }),
   input: z
@@ -409,7 +534,7 @@ export const openInAppTool = defineTool({
     if (input.resume && input.screen && input.screen !== "shortlisted")
       throw new AssistantToolError(
         "invalid_input",
-        "Choose one destination per call: a resume opens in Shortlisted.",
+        `Nothing was opened. Resumes are shown only in Shortlisted, so ${SCREEN_NAMES[input.screen]} cannot show one; a job outside Shortlisted has no resume to open.`,
       );
     let screen = input.screen ?? (input.resume ? "shortlisted" : undefined);
     let jobView: z.infer<typeof AssistantJobViewSchema> | undefined;
@@ -475,7 +600,7 @@ export const openInAppTool = defineTool({
           if (!stages.includes(job.stage))
             throw new AssistantToolError(
               "invalid_input",
-              "That job belongs to a different screen. Choose its current stage.",
+              `Nothing was opened. ${job.title} at ${job.company} is in ${JOB_STAGE_SCREEN[job.stage]} (stage ${job.stage}), not ${SCREEN_NAMES[screen]}.${input.resume ? " Only Shortlisted jobs have resumes, so it has no resume to open." : ""} Opening it on its own screen is a separate navigation the person may not have asked for.`,
             );
           jobView = {
             stage: job.stage,
@@ -488,7 +613,7 @@ export const openInAppTool = defineTool({
     if (input.resume && screen !== "shortlisted")
       throw new AssistantToolError(
         "invalid_input",
-        "A resume opens in Shortlisted.",
+        `Nothing was opened. Resumes are shown only in Shortlisted; this job is in ${SCREEN_NAMES[screen ?? "home"]} and has no resume to open.`,
       );
     if (input.applicationView && input.screen !== "applications")
       throw new AssistantToolError(
@@ -569,13 +694,29 @@ export const openInAppTool = defineTool({
       route = `${destination.pathname}${destination.search}`;
     }
     if (input.settingsSection) route += `#settings-${input.settingsSection}`;
+    const editor = session.context?.editor;
+    const leavesUnsavedProfile =
+      editor?.editor === "profile" &&
+      editor.dirtyFields.length > 0 &&
+      new URL(route, "https://nestor.local").pathname !== APP_ROUTES.profile;
     const display = await session.openInApp(route);
+    const previewNote = display?.rowPreview?.length
+      ? " The named rows in rowPreview are a sample from this view, not a selection or a total."
+      : "";
+    const reason = (display?.reason ?? "no renderer acknowledgment").replace(
+      /[.\s]+$/u,
+      "",
+    );
     return {
       summary:
         display?.status === "displayed"
           ? (display.reason ??
-            `The renderer confirms ${display.displayedRoute}${display.section ? ` (${display.section})` : ""} is displayed with no covering overlay.`)
-          : `Navigation was not confirmed: ${display?.reason ?? "no renderer acknowledgment"}. Do not claim the destination is visible.`,
+              `The renderer confirms ${display.displayedRoute}${display.section ? ` (${display.section})` : ""} is displayed with no covering overlay.`) +
+            previewNote
+          : `Navigation was not confirmed: ${reason}. Do not claim the destination is visible.` +
+            (leavesUnsavedProfile && display?.overlay === "dialog"
+              ? " This request left Profile while it had unsaved edits, so the app is now showing the person a dialog asking whether to discard them. Nothing is discarded unless they choose to; tell them the dialog came from your navigation."
+              : ""),
       data: { route, requested: true, display: display ?? null },
     };
   },

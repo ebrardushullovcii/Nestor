@@ -717,9 +717,7 @@ export function mergeResumeExtractionIntoWorkspace(
       : searchPreferences.locations.length > 0
         ? searchPreferences.locations
         : profileLocations;
-  const locationParts = parseLocationParts(
-    extraction.currentLocation ?? profile.currentLocation,
-  );
+  const locationParts = parseLocationParts(extraction.currentLocation);
   const extractedSkills = uniqueStrings([
     ...extraction.skills,
     ...extraction.skillGroups.coreSkills,

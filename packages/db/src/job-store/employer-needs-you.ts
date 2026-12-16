@@ -249,6 +249,9 @@ export interface OpenEmployerNeedsYouRow {
   taskId: number;
   kind: NeedsYouTask["kind"];
   prompt: string;
+  siteOrigin: string | null;
+  openedAt: string;
+  parked: boolean;
   applicationId: number;
   jobId: number;
   company: string;
@@ -279,7 +282,10 @@ export function readOpenEmployerNeedsYouRows(
       `SELECT DISTINCT
          t.id AS task_id,
          t.kind,
-         t.prompt,
+         COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
+         COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
+         t.opened_at,
+         t.parked_at,
          a.id AS application_id,
          a.job_id,
          j.company
@@ -302,6 +308,9 @@ export function readOpenEmployerNeedsYouRows(
     task_id: number;
     kind: NeedsYouTask["kind"];
     prompt: string;
+    site_origin: string | null;
+    opened_at: number;
+    parked_at: number | null;
     application_id: number;
     job_id: number;
     company: string;
@@ -315,6 +324,9 @@ export function readOpenEmployerNeedsYouRows(
       taskId: row.task_id,
       kind: row.kind,
       prompt: row.prompt,
+      siteOrigin: row.site_origin,
+      openedAt: new Date(row.opened_at).toISOString(),
+      parked: row.parked_at !== null,
       applicationId: row.application_id,
       jobId: row.job_id,
       company: row.company.trim(),

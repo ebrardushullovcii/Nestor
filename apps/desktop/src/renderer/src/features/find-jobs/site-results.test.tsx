@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 import {
   jobSiteLabel,
   JobSearchSettingsSchema,
@@ -47,6 +48,15 @@ test("900 source results page on demand and repeat totals distinguish listings f
           added: 0,
           hidden: 0,
           ...(i === 1 ? { merged: 4, related: 4 } : {}),
+          ...(i === 899
+            ? {
+                state: "partial" as const,
+                added: 3,
+                related: 3,
+                found: 3,
+                seen: 5,
+              }
+            : {}),
           message:
             i === 2
               ? "8 listings; 4 related; 0 unrelated; 4 already seen. Persisted: 4 read; 0 added; 4 already saved/merged."
@@ -65,7 +75,9 @@ test("900 source results page on demand and repeat totals distinguish listings f
         },
       },
     });
-    render(<SiteResults searchId={search.id} revision={1} />);
+    render(<SiteResults searchId={search.id} revision={1} />, {
+      wrapper: MemoryRouter,
+    });
     expect(calls).toBe(0);
     fireEvent.click(screen.getByText("What each site found"));
     await screen.findByText("1–25 of 900");
@@ -74,7 +86,13 @@ test("900 source results page on demand and repeat totals distinguish listings f
     expect(
       within(first).getByText("landing.jobs", { selector: "strong" }),
     ).toBeTruthy();
-    expect(first.textContent).toContain("8 listings read · 0 matching kept");
+    expect(first.textContent).toContain("8 listings read · 8 seen before");
+    const link = within(first).getByText(
+      "Review saved jobs in Found · All dates",
+    );
+    expect(link.getAttribute("href")).toBe(
+      "/job-finder/discovery?source=0&sourceLabel=landing.jobs",
+    );
     expect(
       screen.getAllByText(/8 listings read · 4 matching updated/),
     ).toHaveLength(2);
@@ -83,6 +101,34 @@ test("900 source results page on demand and repeat totals distinguish listings f
     ).toContain("8 found before");
     fireEvent.click(screen.getByRole("button", { name: "Next sites" }));
     await screen.findByText("26–50 of 900");
+    expect(screen.getByText("3 new jobs from 1 of 900 sites.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Added jobs 1" }));
+    await screen.findByText("1–1 of 1");
+    expect(document.querySelectorAll("[data-site-result]")).toHaveLength(1);
+    expect(document.querySelector("[data-site-result]")?.textContent).toContain(
+      "Board 899",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "No additions 899" }));
+    await screen.findByText("1–25 of 899");
+    fireEvent.click(screen.getByRole("button", { name: "Unfinished 1" }));
+    await screen.findByText("1–1 of 1");
+    expect(document.querySelector("[data-site-result]")?.textContent).toContain(
+      "More to read",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "All 900" }));
+    await screen.findByText("1–25 of 900");
+    fireEvent.click(
+      document.querySelector<HTMLElement>("[data-site-result] summary")!,
+    );
+    fireEvent.click(
+      screen.getAllByRole("link", { name: /Review saved jobs in Found/ })[0]!,
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "What each site found" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    fireEvent.click(screen.getByText("What each site found"));
     await waitFor(() =>
       expect(document.querySelectorAll("[data-site-result]")).toHaveLength(25),
     );
@@ -124,7 +170,9 @@ test("long address labels can wrap within their site result rows", async () => {
         },
       },
     });
-    render(<SiteResults searchId={search.id} revision={1} />);
+    render(<SiteResults searchId={search.id} revision={1} />, {
+      wrapper: MemoryRouter,
+    });
     fireEvent.click(screen.getByText("What each site found"));
 
     const name = await screen.findByText(address, { selector: "strong" });
@@ -189,7 +237,9 @@ test.each([
           },
         },
       });
-      render(<SiteResults searchId={search.id} revision={1} showFailures />);
+      render(<SiteResults searchId={search.id} revision={1} showFailures />, {
+        wrapper: MemoryRouter,
+      });
       // The report opens over the list, on the failed sites, when asked.
       fireEvent.click(screen.getByText("What each site found"));
       await screen.findByText(reason);
@@ -256,7 +306,9 @@ test.each([
           },
         },
       });
-      render(<SiteResults searchId={search.id} revision={1} />);
+      render(<SiteResults searchId={search.id} revision={1} />, {
+        wrapper: MemoryRouter,
+      });
       fireEvent.click(screen.getByText("What each site found"));
       const label = await screen.findByText("Pending board");
       const item = label.closest<HTMLElement>("[data-site-result]")!;
@@ -310,7 +362,9 @@ test.each(["partial", "failed", "stopped"] as const)(
           },
         },
       });
-      render(<SiteResults searchId={search.id} revision={1} />);
+      render(<SiteResults searchId={search.id} revision={1} />, {
+        wrapper: MemoryRouter,
+      });
       fireEvent.click(screen.getByText("What each site found"));
       const row = await screen.findByText(/Big board/);
       const item = row.closest<HTMLElement>("[data-site-result]")!;
@@ -347,6 +401,42 @@ test("site counts read in plain words", () => {
     }),
   ).toContain(
     "2 full postings read · 1 posting read in part · 1 page couldn’t be read",
+  );
+});
+
+test("a collected card is not a successful posting read", () => {
+  expect(
+    describeSiteSummaryCounts({
+      cards: 72,
+      fullReads: 30,
+      added: 19,
+      merged: 11,
+      seen: 8,
+      failedReads: 0,
+      partialReads: 0,
+    }),
+  ).toBe(
+    "72 listings found · 30 full postings read · 19 new jobs kept · 11 matching updated",
+  );
+  expect(
+    describeSiteSummaryCounts({
+      cards: 2,
+      added: 1,
+      failedReads: 1,
+      fullReads: 1,
+    }),
+  ).toBe(
+    "2 listings found · 1 full posting read · 1 page couldn’t be read · 1 new job kept",
+  );
+  expect(
+    describeSiteSummaryCounts({
+      cards: 3,
+      added: 2,
+      partialReads: 2,
+      fullReads: 0,
+    }),
+  ).toBe(
+    "3 listings found · 0 full postings read · 2 postings read in part · 2 new jobs kept",
   );
 });
 

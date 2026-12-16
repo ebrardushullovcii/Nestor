@@ -1,14 +1,27 @@
 import {
   JobSearchSettingsSchema,
+  JOB_FIT_BANDS,
+  SavedJobReviewSchema,
   PICKY_MIN_FIT,
   type JobFilterInput,
   type JobRow,
   type JobSearchSettings,
   type JobSort,
+  type SavedJobReview,
   type TriageStage,
 } from "@nestor/contracts";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { readListView, useListContinuity } from "../job-lists/use-list-continuity";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
 
 import { Button } from "@renderer/components/ui/button";
@@ -17,7 +30,10 @@ import {
   type SegmentedControlOption,
 } from "@renderer/components/ui/segmented-control";
 import { useToast } from "@renderer/components/ui/toast";
+import { SourceLeadsButton } from "@renderer/features/job-finder/components/source-leads";
+import { AskAssistantButton } from "@renderer/features/job-finder/assistant/ask-assistant-button";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
+import { JOB_FINDER_ROUTE_PATHS, savedJobHref } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import {
   KeptRouteVisibilityContext,
@@ -30,9 +46,12 @@ import {
   NO_SELECTION,
   STAGE_LABEL,
   clearSelected,
+  formatCount,
   isSelecting,
   isStackedLayout,
   plural,
+  prefetchJobDetails,
+  prepareListRowTransition,
   stepSelectAll,
   toSelectionInput,
   toggleSelection,
@@ -51,19 +70,29 @@ import {
   FindJobsRow,
   FindJobsToolbar,
   describeFloor,
+  type PostingDateChoice,
 } from "./find-jobs-list";
 import { JobDetailPane } from "./job-detail-pane";
 import { SearchPanel, SearchStatus } from "./search-panel";
 import { TRIAGE_ACTIONS, type TriageAction } from "./triage-actions";
 import { useSearchStatus } from "./use-search-status";
 import { pausedSearch } from "./paused-search";
-import { RescoreSavedJobs } from "./rescore-saved-jobs";
+import { RescoreSavedJobs, type RescoreSelection } from "./rescore-saved-jobs";
 import { DailyRunControl } from "./daily-run-control";
 import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { useAssistantContextSource } from "../job-finder/assistant/assistant-provider";
 
 const TABS: readonly TriageStage[] = ["found", "shortlisted", "hidden"];
 const PRIORITIZE_FIT_WINDOW = 36;
+
+// Hold the cutoff fixed while paging, selecting all and acting on that selection.
+// Found's list filters never change the settings for a new search or Daily.
+function postingWindow(choice: PostingDateChoice): JobFilterInput["posted"] {
+  if (choice === "all") return undefined;
+  if (choice === "undated") return "undated";
+  const edge = new Date(Date.now() - (choice === "week" ? 7 : 30) * 86_400_000).toISOString();
+  return choice === "older" ? { before: edge } : { since: edge };
+}
 const SORTS: Record<TriageStage, readonly JobSort[]> = {
   found: ["best_fit", "newest", "posted"],
   shortlisted: ["recent", "best_fit", "posted"],
@@ -79,21 +108,43 @@ function describe(error: unknown): string {
     : "Something went wrong.";
 }
 
-/**
- * What the person was looking at. The screen is drawn once before the rest
- * of Job Finder loads and again inside it; this carries their place across.
- */
-let remembered: {
-  stage: TriageStage;
-  sortByStage: Record<TriageStage, JobSort>;
-  text: string;
-  activeId: number | null;
-} = {
-  stage: "found",
-  sortByStage: { found: "best_fit", shortlisted: "recent", hidden: "recent" },
-  text: "",
-  activeId: null,
-};
+function readFindView() {
+  const initial = readListView("discovery");
+  const view = initial?.view;
+  const sorts = view?.sortByStage as
+    | Partial<Record<TriageStage, JobSort>>
+    | undefined;
+  const sort = (stage: TriageStage, fallback: JobSort) => {
+    const choice = sorts?.[stage];
+    return choice && SORTS[stage].includes(choice) ? choice : fallback;
+  };
+  const date = view?.date;
+  const choice: PostingDateChoice =
+    date === "week" ||
+    date === "month" ||
+    date === "older" ||
+    date === "undated"
+      ? date
+      : "all";
+  const stage: TriageStage =
+    view?.stage === "shortlisted" || view?.stage === "hidden"
+      ? view.stage
+      : "found";
+  return {
+    initial,
+    stage,
+    choice,
+    sortByStage: {
+      found: sort("found", "best_fit"),
+      shortlisted: sort("shortlisted", "recent"),
+      hidden: sort("hidden", "recent"),
+    },
+    text: typeof view?.text === "string" ? view.text.slice(0, 200) : "",
+    reviewText:
+      typeof view?.reviewText === "string" ? view.reviewText.slice(0, 200) : "",
+    latestOnly: view?.latestOnly === true,
+  };
+}
 
 /**
  * The fit floor the person chose ("Any fit" is null), kept across restarts.
@@ -105,6 +156,48 @@ interface FloorChoice {
   floorTouched: boolean;
 }
 const FLOOR_KEY = "nestor.find-jobs.fit-floor";
+const REVIEW_KEY = "nestor.find-jobs.saved-review";
+
+function readReview(stage: TriageStage) {
+  if (stage !== "found") return undefined;
+  try {
+    return SavedJobReviewSchema.safeParse(
+      window.localStorage.getItem(REVIEW_KEY),
+    ).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One part of the list summary ("5 of 11 jobs", "Show all", "New in latest
+ * search"). The parts wrap as whole items, and each one after the first
+ * carries its " · " in the column gap before it. The summary line clips
+ * everything left of its own edge, so a part that starts a wrapped line
+ * never shows a dot in front of it, and no line ends in one. The text stays
+ * in the DOM, so the summary still reads "5 jobs · Show all".
+ */
+function SummaryPart(props: { children: ReactNode; first?: boolean }) {
+  return (
+    <span className="relative max-w-full">
+      {props.first ? null : (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 right-full w-3.5 text-center select-none"
+        >
+          {" · "}
+        </span>
+      )}
+      {props.children}
+    </span>
+  );
+}
+
+// The gap is the separator's room (w-3.5). The 4px pad keeps a left-edge
+// link's focus outline inside the clip, while a leading dot (centred 7px out)
+// falls outside it.
+const SUMMARY_LINE_CLASS =
+  "-ml-1 flex flex-wrap gap-x-3.5 pl-1 [clip-path:inset(-8px_-8px_-8px_0)]";
 
 function readFloor(): FloorChoice {
   try {
@@ -145,65 +238,166 @@ export function FindJobsScreen() {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const status = useSearchStatus();
-  const [stage, setStage] = useState<TriageStage>(remembered.stage);
+  const [searchParams] = useSearchParams();
+  const navigationKey = useLocation().key;
+  const [remembered] = useState(readFindView);
+  const [normalStage, setStage] = useState<TriageStage>(remembered.stage);
+  const [normalReview, setReview] = useState<SavedJobReview | undefined>(
+    () => readReview(remembered.stage),
+  );
+  const previewSelected = useRef<RescoreSelection>(null);
   const [sortByStage, setSortByStage] = useState(remembered.sortByStage);
-  const [text, setText] = useState(remembered.text);
+  const [normalText, setNormalText] = useState(remembered.text);
+  // A match in an old explanation or a description can disappear under
+  // Found's title/company/location filter. Keep that filter intact for Back.
+  const [reviewText, setReviewText] = useState(remembered.reviewText);
+  const [postingDate, setPostingDate] = useState<{
+    choice: PostingDateChoice;
+    filter: JobFilterInput["posted"];
+  }>(() => ({ choice: remembered.choice, filter: postingWindow(remembered.choice) }));
+  const [latestOnly, setLatestOnly] = useState(remembered.latestOnly);
+  const clearDates = useCallback(() => {
+    setLatestOnly(false);
+    setPostingDate({ choice: "all", filter: undefined });
+  }, []);
+  // Resolve the link before the very first list read or viewport report.
+  // Source links have their own query and never overwrite the previous view.
+  const scoped = searchParams.has("source");
+  const sourceIds = useMemo(
+    () => scoped ? searchParams.getAll("source").filter(Boolean) : undefined,
+    [scoped, searchParams],
+  );
+  const sourceKey = scoped ? navigationKey : null;
+  const [sourceView, setSourceView] = useState<{
+    key: string;
+    text: string;
+    review: SavedJobReview;
+  }>({ key: navigationKey, text: "", review: "all" });
+  if (scoped && sourceView.key !== navigationKey)
+    setSourceView({ key: navigationKey, text: "", review: "all" });
+  const stage = scoped ? "found" : normalStage;
+  const review = scoped ? sourceView.review : normalReview;
+  const showDates = stage === "found" && !scoped;
+  const posted = showDates ? postingDate.filter : undefined;
+  const searchId = showDates && latestOnly ? status.search?.id : undefined;
+  const dateFiltered = Boolean(posted || searchId);
+  const text = scoped
+    ? sourceView.text
+    : normalReview
+      ? reviewText
+      : normalText;
+  const setText = useCallback(
+    (value: string) => {
+      if (scoped) setSourceView((view) => ({ ...view, text: value }));
+      else if (normalReview) setReviewText(value);
+      else setNormalText(value);
+    },
+    [normalReview, scoped],
+  );
+  const leaveSources = useCallback(() => {
+    if (scoped)
+      void navigate(JOB_FINDER_ROUTE_PATHS.discovery, { replace: true });
+  }, [navigate, scoped]);
+  const changeReview = useCallback(
+    (next: SavedJobReview | undefined) => {
+      if (scoped && next) {
+        setSourceView((view) => ({ ...view, review: next }));
+        return;
+      }
+      if (scoped) {
+        setStage("found");
+        leaveSources();
+      }
+      setReview(next);
+    },
+    [leaveSources, scoped],
+  );
   const lastPicky = status.search?.settings.picky ?? "balanced";
   const [{ fitFloor, floorTouched }, setFloorChoice] =
     useState<FloorChoice>(readFloor);
   // Before any search there is no fit to filter by: the list starts on Any
   // fit, so a first search that finds only stretch jobs still shows them.
-  const floor = floorTouched
+  const normalFloor = floorTouched
     ? fitFloor
     : status.loaded && status.search === null
       ? null
       : PICKY_MIN_FIT[lastPicky];
+  const floor = review ? null : normalFloor;
   const chooseFloor = useCallback((fitFloor: number | null) => {
     setFloorChoice({ fitFloor, floorTouched: true });
   }, []);
   const lastPickyRef = useRef(lastPicky);
   lastPickyRef.current = lastPicky;
   const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
-  const [activeId, setActiveId] = useState(remembered.activeId);
+  // Restored review scopes can exclude the job last open in normal Found.
+  // Resolve the first matching job before offering a single-job re-score.
+  const [activeId, setActiveId] = useState<number | null>(null);
+  // Another filter in the same tab keeps the open job drawn beside the rows
+  // still shown; the new list's first job opens once its rows arrive.
+  const [openFirst, setOpenFirst] = useState(false);
   // Stacked (beside a docked assistant on a narrow window), the details
   // open as a sheet over the list when the person opens a row.
   const [sheetOpen, setSheetOpen] = useState(false);
   const closeSheet = useCallback(() => setSheetOpen(false), []);
-  const [searchParams] = useSearchParams();
-  const navigationKey = useLocation().key;
-
-  const linkedJob = Number(searchParams.get("job") ?? "");
+  const linkedJob = scoped ? 0 : Number(searchParams.get("job") ?? "");
+  const [linkedRow, setLinkedRow] = useState<{ id: number; stage: TriageStage } | null>(null);
+  const firstJobId = linkedRow?.stage === stage && !text && !review && !dateFiltered
+    ? linkedRow.id
+    : null;
   const [starting, setStarting] = useState(false);
   // Sites turned on in Profile, once the search card has read them.
   const [siteTotal, setSiteTotal] = useState<number | null>(null);
   // The screen's width decides where the search's status line goes: in the
   // card under its choices (narrow), or beside the tabs (from the card's
   // one-row width, 48rem).
-  const [screenWidth, setScreenWidth] = useState(0);
+  const [statusBesideTabs, setStatusBesideTabs] = useState(false);
+  const screen = useRef<HTMLDivElement | null>(null);
+  const getScroller = useCallback(() => screen.current?.querySelector<HTMLElement>("[data-list-scroll-region]"), []);
   const screenObserver = useRef<ResizeObserver | null>(null);
   const screenRef = useCallback((node: HTMLDivElement | null) => {
+    screen.current = node;
     screenObserver.current?.disconnect();
     screenObserver.current = null;
     if (!node) return;
-    setScreenWidth(node.clientWidth);
+    setStatusBesideTabs(node.clientWidth >= 960);
     if (typeof ResizeObserver === "undefined") return;
     screenObserver.current = new ResizeObserver(([entry]) => {
       const width = entry?.contentRect.width ?? 0;
-      if (width > 0) setScreenWidth(width);
+      if (width > 0) setStatusBesideTabs(width >= 960);
     });
     screenObserver.current.observe(node);
   }, []);
-  const statusBesideTabs = screenWidth >= 768;
   const [searchError, setSearchError] = useState<string | null>(null);
+  const clearSearchError = useCallback(() => setSearchError(null), []);
   const undoStack = rememberedMoves;
 
   const sort = sortByStage[stage];
-  const filter: JobFilterInput = {
+  const filter = useMemo<JobFilterInput>(() => ({
     stage,
     text,
+    ...(posted ? { posted } : {}),
+    ...(searchId ? { searchId } : {}),
+    ...(review ? { review } : {}),
+    ...(sourceIds ? { sourceIds } : {}),
     minFit: stage === "found" ? floor : null,
-  };
-  const list = useJobList({ ...filter, sort });
+  }), [stage, text, posted, searchId, review, sourceIds, floor]);
+  const filterKey = useMemo(() => JSON.stringify(filter), [filter]);
+  const listFilter = useMemo(
+    () => ({ ...filter, sort, ...(firstJobId ? { firstJobId } : {}) }),
+    [filter, sort, firstJobId],
+  );
+  // The saved search supplies the initial fit filter. Querying with a guess
+  // first can show the wrong jobs, then clear the whole list for a second read.
+  const list = useJobList(
+    listFilter,
+    {
+      waitingForFilter:
+        stage === "found" &&
+        (latestOnly || (!review && !floorTouched)) &&
+        !status.loaded &&
+        !status.readFailed,
+    },
+  );
   const {
     selectedCount,
     counting,
@@ -211,7 +405,7 @@ export function FindJobsScreen() {
     totalCapped,
   } = useSelectAllCount({
     // A running search moves the count; read it again as the tab grows.
-    key: JSON.stringify([filter, list.counts[stage]]),
+    key: `${filterKey}:${list.counts[stage]}`,
     selection,
     total: list.total,
     totalCapped: list.totalCapped,
@@ -223,7 +417,29 @@ export function FindJobsScreen() {
   const visibility = useContext(KeptRouteVisibilityContext);
   const visibleRows = useRef<readonly JobRow[]>([]);
   const lastFitView = useRef("");
-  const reportFitView = useCallback((ids: number[]) => {
+  // The list hook clears the previous query's rows in a layout effect.
+  // Never send those outgoing review rows as the next normal viewport.
+  const previousReview = useRef(review);
+  // Commit the first rows with their active job. Waiting for a passive
+  // effect painted “Pick a job” and only requested details on a second
+  // commit. A review change can still be showing the outgoing rows.
+  if (openFirst && !list.loading) {
+    setOpenFirst(false);
+    const first = list.rows[0]?.id ?? null;
+    if (first !== activeId) setActiveId(first);
+  } else if (openFirst && list.holdExpired && activeId !== null) {
+    // A slow read lets the held rows go: the open job goes with them.
+    setActiveId(null);
+  } else if (
+    activeId === null &&
+    !list.loading &&
+    previousReview.current === review &&
+    list.rows[0]
+  )
+    setActiveId(list.rows[0].id);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const reportFitViewNow = useCallback((ids: number[]) => {
     const key = ids.join(",");
     if (key === lastFitView.current) return;
     lastFitView.current = key;
@@ -231,57 +447,167 @@ export function FindJobsScreen() {
       if (key === lastFitView.current) lastFitView.current = "";
     });
   }, []);
+  const pendingFitView = useRef<{
+    ids: number[];
+    frame: number | undefined;
+    timer: number | undefined;
+  } | null>(null);
+  const cancelScheduledFitView = useCallback(() => {
+    const scheduled = pendingFitView.current;
+    if (!scheduled) return;
+    pendingFitView.current = null;
+    if (scheduled.frame !== undefined)
+      window.cancelAnimationFrame(scheduled.frame);
+    if (scheduled.timer !== undefined) window.clearTimeout(scheduled.timer);
+  }, []);
+  const reportFitView = useCallback(
+    (ids: number[], immediate = false) => {
+      cancelScheduledFitView();
+      if (immediate || ids.length === 0) {
+        reportFitViewNow(ids);
+        return;
+      }
+      const pending: {
+        ids: number[];
+        frame: number | undefined;
+        timer: number | undefined;
+      } = {
+        ids,
+        frame: undefined,
+        timer: undefined,
+      };
+      pendingFitView.current = pending;
+      const flush = () => {
+        if (pendingFitView.current !== pending) return;
+        pendingFitView.current = null;
+        if (!visibility.isHidden()) reportFitViewNow(pending.ids);
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        pending.frame = window.requestAnimationFrame(() => {
+          pending.frame = undefined;
+          pending.timer = window.setTimeout(flush, 0);
+        });
+      } else {
+        pending.timer = window.setTimeout(flush, 0);
+      }
+    },
+    [cancelScheduledFitView, reportFitViewNow, visibility],
+  );
   const prioritizeVisible = useCallback(
-    (rows: readonly JobRow[]) => {
+    (rows: readonly JobRow[], defer = false) => {
+      if (review || previousReview.current || list.loading) {
+        visibleRows.current = [];
+        reportFitView([], true);
+        return;
+      }
       visibleRows.current = rows;
       if (visibility.isHidden()) return;
+      const currentActiveId = activeIdRef.current;
       const ids = rows
-        .filter((row) => row.id !== activeId)
+        .filter((row) => row.id !== currentActiveId)
         .map((row) => row.id);
-      if (activeId !== null) ids.unshift(activeId);
-      reportFitView(ids.slice(0, PRIORITIZE_FIT_WINDOW));
+      if (currentActiveId !== null) ids.unshift(currentActiveId);
+      reportFitView(ids.slice(0, PRIORITIZE_FIT_WINDOW), !defer);
     },
-    [activeId, reportFitView, visibility],
+    [list.loading, reportFitView, review, visibility],
   );
+  const handleVisibleRows = useCallback(
+    (rows: readonly JobRow[]) =>
+      prioritizeVisible(rows, lastFitView.current !== ""),
+    [prioritizeVisible],
+  );
+  useEffect(() => {
+    if (visibleRows.current.length > 0)
+      prioritizeVisible(visibleRows.current, true);
+  }, [activeId, prioritizeVisible]);
   useEffectWhileKeptRouteShown(() => {
-    prioritizeVisible(visibleRows.current);
-    return () => reportFitView([]);
+    prioritizeVisible(visibleRows.current, false);
+    return () => reportFitView([], true);
   }, [reportFitView]);
   const actions = TRIAGE_ACTIONS[stage];
 
-  // A job asked for by link stays open even when it is not on the first page.
-  const pinnedId = useRef<number | null>(remembered.activeId);
-
   // A new list starts with nothing ticked (still in select mode, if it was)
-  // and its first job open.
+  // and its first job open. Another filter, date or text in the same tab
+  // keeps the open job drawn while the rows still shown are replaced, so
+  // the details never blank for a frame; the first new row opens with them.
+  const listScope = useRef<string | null>(null);
   useEffect(() => {
     setSelection(clearSelected);
-    setActiveId(pinnedId.current);
-    setSheetOpen(pinnedId.current !== null);
-    pinnedId.current = null;
-  }, [stage, text, floor]);
+    const pinned = review ? null : firstJobId;
+    const scope = JSON.stringify([stage, review ?? null, sourceKey, firstJobId]);
+    const sameList = listScope.current === scope;
+    listScope.current = scope;
+    if (firstJobId === null) setLinkedRow(null);
+    setSheetOpen(pinned !== null);
+    if (sameList && !review && pinned === null) {
+      setOpenFirst(true);
+      return;
+    }
+    setOpenFirst(false);
+    setActiveId(pinned);
+  }, [stage, text, floor, review, sourceKey, posted, searchId, firstJobId]);
   // When the open job leaves this tab from outside the screen (the Assistant
   // moved it, or another window did), the one after it opens, or nothing when
   // the tab is empty, as a move on this screen does. A linked job that isn't
   // among the loaded rows stays open.
   const shownRows = useRef<readonly JobRow[]>([]);
   useEffect(() => {
-    const before = shownRows.current;
-    shownRows.current = list.rows;
-    if (list.loading) return;
-    if (activeId === null) {
-      setActiveId(list.rows[0]?.id ?? null);
+    // The outgoing page can still be rendered when this effect runs. Let
+    // the incoming page choose its own first row, even if no row was open.
+    if (previousReview.current !== review) {
+      previousReview.current = review;
+      shownRows.current = [];
       return;
     }
+    const before = shownRows.current;
+    // Rows held from the previous filter are not this list's: its first
+    // rows choose their own open job (`openFirst`).
+    shownRows.current = list.loading ? [] : list.rows;
+    if (list.loading || activeId === null || before === list.rows) return;
     const at = before.findIndex((row) => row.id === activeId);
-    if (at < 0 || list.rows.some((row) => row.id === activeId)) return;
+    if (at < 0 && !review) return;
+    if (list.rows.some((row) => row.id === activeId)) return;
     const still = new Set(list.rows.map((row) => row.id));
     const next =
       before.slice(at + 1).find((row) => still.has(row.id)) ??
       list.rows[Math.min(at, list.rows.length - 1)];
     setActiveId(next?.id ?? null);
-  }, [activeId, list.loading, list.rows]);
-  useAssistantListView(searchParams.get("jobs"), {
+  }, [activeId, list.loading, list.rows, review]);
+
+  // Prefetch adjacent job details after the active frame paints so keyboard
+  // triage (`j`/`k` and next-after-hide/shortlist) hits the cache on frame 0
+  // without prefetch IPCs competing with the current keystroke's paint.
+  useEffect(() => {
+    if (list.loading || activeId === null || list.rows.length === 0) return;
+    if (visibility.isHidden()) return;
+    const index = list.rows.findIndex((row) => row.id === activeId);
+    if (index < 0) return;
+    const targets = [
+      list.rows[index + 1]?.id,
+      list.rows[index + 2]?.id,
+      list.rows[index + 3]?.id,
+      list.rows[index - 1]?.id,
+      list.rows[index - 2]?.id,
+    ];
+    let timer: number | undefined;
+    const run = () => {
+      if (!visibility.isHidden()) prefetchJobDetails(targets);
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      const frame = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(run, 0);
+      });
+      return () => {
+        window.cancelAnimationFrame(frame);
+        if (timer !== undefined) window.clearTimeout(timer);
+      };
+    }
+    timer = window.setTimeout(run, 0);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeId, list.loading, list.rows, visibility]);
+  useAssistantListView(scoped ? null : searchParams.get("jobs"), {
     requestId: navigationKey,
     setSelection,
     current: { stage, text, minFit: floor, sort: sortByStage[stage] },
@@ -290,11 +616,15 @@ export function FindJobsScreen() {
       if (!TABS.includes(nextStage as TriageStage)) return false;
       const targetStage = nextStage as TriageStage;
       const changed =
+        dateFiltered ||
+        Boolean(review) ||
         targetStage !== stage ||
         (view.text !== undefined && view.text !== text) ||
         (view.minFit !== undefined && view.minFit !== floor);
+      setReview(undefined);
+      clearDates();
       setStage(targetStage);
-      if (view.text !== undefined) setText(view.text);
+      if (view.text !== undefined) setNormalText(view.text);
       if (view.minFit !== undefined) chooseFloor(view.minFit);
       if (view.sort)
         setSortByStage((current) => ({
@@ -306,22 +636,73 @@ export function FindJobsScreen() {
   });
 
   // `?job=<id>` opens that job in its tab, so a link or the Assistant can
-  // point at one job.
-  useEffect(() => {
-    if (!Number.isInteger(linkedJob) || linkedJob <= 0) return;
+  // point at one job. Track each navigation key once so hiding and returning
+  // to the same history entry never overrides a row picked since arrival,
+  // while a fresh link to the same URL still applies.
+  const handledLinkedJobKey = useRef<string | null>(null);
+  useEffectWhileKeptRouteShown(() => {
+    if (!Number.isSafeInteger(linkedJob) || linkedJob <= 0) return;
+    const requestKey = `${navigationKey}:${linkedJob}`;
+    if (handledLinkedJobKey.current === requestKey) return;
+    handledLinkedJobKey.current = requestKey;
+    let live = true;
+    let settled = false;
     void window.nestor.jobs.run("get_job", { id: linkedJob }).then((job) => {
-      if (!job) return;
-      pinnedId.current = job.id;
+      if (!live) return;
+      settled = true;
+      if (!job) {
+        showToast({ title: "That saved job is no longer available.", tone: "warning" });
+        return;
+      }
+      if (job.stage === "applied" || job.stage === "resume") {
+        void navigate(savedJobHref(job.id, job.stage), { replace: true });
+        return;
+      }
+      setLinkedRow({ id: job.id, stage: job.stage });
+      setReview(undefined);
+      clearDates();
       setActiveId(job.id);
-      if (TABS.includes(job.stage as TriageStage))
-        setStage(job.stage as TriageStage);
-      setText("");
+      setSheetOpen(true);
+      setStage(job.stage);
+      setNormalText("");
+    }).catch((error: unknown) => {
+      if (live) {
+        settled = true;
+        showToast({ title: describe(error), tone: "warning" });
+      }
     });
-  }, [linkedJob, navigationKey]);
+    return () => {
+      live = false;
+      if (!settled && handledLinkedJobKey.current === requestKey) {
+        handledLinkedJobKey.current = null;
+      }
+    };
+  }, [linkedJob, navigationKey, clearDates, navigate, showToast]);
 
+  useListContinuity({
+    name: "discovery",
+    initial: searchParams.size ? null : remembered.initial,
+    disabled: scoped,
+    view: {
+      stage,
+      sortByStage,
+      text: normalText,
+      reviewText,
+      review: normalReview,
+      date: postingDate.choice,
+      latestOnly,
+    },
+    sheet: sheetOpen,
+    openSheet: () => setSheetOpen(true),
+    getScroller,
+    activeId,
+    activate: setActiveId,
+    list,
+  });
   useEffect(() => {
-    remembered = { stage, sortByStage, text, activeId };
-  }, [activeId, sortByStage, stage, text]);
+    if (normalReview) window.localStorage.setItem(REVIEW_KEY, normalReview);
+    else window.localStorage.removeItem(REVIEW_KEY);
+  }, [normalReview]);
   useEffect(() => {
     window.localStorage.setItem(
       FLOOR_KEY,
@@ -409,6 +790,7 @@ export function FindJobsScreen() {
       const next =
         rows.slice(lastIndex + 1).find((row) => !moved(row.id)) ??
         [...rows].reverse().find((row) => !moved(row.id));
+      prepareListRowTransition(next?.id ?? null, { skipScroll: true });
       list.removeRows(moved);
       setActiveId(next?.id ?? null);
       if (ticked) setSelection(NO_SELECTION);
@@ -445,33 +827,38 @@ export function FindJobsScreen() {
         void list.refresh();
       }
     },
-    [showToast, undo],
+    [showToast, undo, setText],
   );
 
   // The list's fit floor is the one fit control on this screen; a search
   // records it as how picky it was, so the two can never disagree.
-  const floorRef = useRef(floor);
-  floorRef.current = floor;
-  const startSearch = useCallback(async (chosen: JobSearchSettings) => {
-    const settings: JobSearchSettings = {
-      ...chosen,
-      picky: pickyForFloor(floorRef.current) ?? chosen.picky,
-    };
-    setStarting(true);
-    setSearchError(null);
-    try {
-      await window.nestor.jobs.run("start_search", settings);
-      setStage("found");
-      // A search that changes how picky it is brings its own fit floor.
-      if (settings.picky !== lastPickyRef.current)
-        setFloorChoice({ fitFloor: null, floorTouched: false });
-    } catch (error) {
-      setSearchError(describe(error));
-    } finally {
-      setStarting(false);
-    }
-  }, []);
-  const retrySearch = async () => {
+  const floorRef = useRef(normalFloor);
+  floorRef.current = normalFloor;
+  const startSearch = useCallback(
+    async (chosen: JobSearchSettings) => {
+      const settings: JobSearchSettings = {
+        ...chosen,
+        picky: pickyForFloor(floorRef.current) ?? chosen.picky,
+      };
+      setStarting(true);
+      setSearchError(null);
+      try {
+        await window.nestor.jobs.run("start_search", settings);
+        leaveSources();
+        setReview(undefined);
+        setStage("found");
+        // A search that changes how picky it is brings its own fit floor.
+        if (settings.picky !== lastPickyRef.current)
+          setFloorChoice({ fitFloor: null, floorTouched: false });
+      } catch (error) {
+        setSearchError(describe(error));
+      } finally {
+        setStarting(false);
+      }
+    },
+    [leaveSources],
+  );
+  const retrySearch = useCallback(async () => {
     setStarting(true);
     setSearchError(null);
     try {
@@ -481,10 +868,32 @@ export function FindJobsScreen() {
     } finally {
       setStarting(false);
     }
-  };
+  }, []);
+  const submitSearch = useCallback(
+    (settings: JobSearchSettings) => {
+      takeFirstSearchRequest();
+      void startSearch(settings);
+    },
+    [startSearch],
+  );
+  const stopSearch = useCallback(() => {
+    void window.nestor.jobs.run("stop_search", {}).catch((error: unknown) => {
+      setSearchError(describe(error));
+    });
+  }, []);
+  const openMissingStaleRescore = useCallback(() => {
+    previewSelected.current?.({ scope: "missing_and_stale" });
+  }, []);
+  const resumePendingFit = useCallback(() => {
+    setSearchError(null);
+    void window.nestor.jobs.run("retry_fit", {}).catch((error: unknown) => {
+      setSearchError(describe(error));
+    });
+  }, []);
 
   // Finishing guided setup starts the first search, if none has run.
   useEffectWhileKeptRouteShown(() => {
+    if (scoped) return;
     if ((!status.loaded && !status.readFailed) || !takeFirstSearchRequest())
       return;
     if (status.readFailed) {
@@ -494,9 +903,18 @@ export function FindJobsScreen() {
     } else if (status.search === null && siteTotal !== 0) {
       void startSearch(JobSearchSettingsSchema.parse({}));
     }
-  }, [siteTotal, startSearch, status.loaded, status.readFailed, status.search]);
+  }, [
+    scoped,
+    siteTotal,
+    startSearch,
+    status.loaded,
+    status.readFailed,
+    status.search,
+  ]);
 
   const activate = useCallback((id: number) => {
+    // A row picked while the next filter's rows load stays open.
+    setOpenFirst(false);
     setActiveId(id);
     // Only a stacked layout covers the list with the details, and a press in
     // select mode ticks rows instead.
@@ -509,6 +927,13 @@ export function FindJobsScreen() {
     );
   }, []);
 
+  const listKeyActions = useMemo(
+    () =>
+      Object.fromEntries(
+        actions.map((action) => [action.key, () => void move(action)]),
+      ),
+    [actions, move],
+  );
   useListKeys({
     rows: list.rows,
     activeId,
@@ -530,14 +955,15 @@ export function FindJobsScreen() {
       void window.nestor.jobs.run("get_job", { id }).then((job) => {
         if (job) openUrlInJobFinderBrowser(job.url);
       }),
-    actions: Object.fromEntries(
-      actions.map((action) => [action.key, () => void move(action)]),
-    ),
+    actions: listKeyActions,
     loadMore: () => void list.loadMore(),
     filterSelector: FIND_JOBS_FILTER_SELECTOR,
   });
 
   const counts = list.counts;
+  // The screen's first read, before any count is known. Its placeholders
+  // paint at once; later tab and filter switches keep the short wait.
+  const firstRead = !list.countsKnown;
   const running = status.search?.state === "running";
   // A search paused on an AI refusal brings no rows until it carries on:
   // the list says why and what happens next instead of skeleton rows.
@@ -546,29 +972,10 @@ export function FindJobsScreen() {
   // list shows skeleton rows rather than an empty message.
   const firstRowsComing =
     stage === "found" && running && !paused && counts.found === 0;
-  const tabOptions: SegmentedControlOption<TriageStage>[] = TABS.map((tab) => {
-    // "Found 0" is not true while a first search brings rows in: the count
-    // is not known yet, and says so with the same "–" as an unread count.
-    const known = list.countsKnown && !(tab === "found" && firstRowsComing);
-    return {
-      value: tab,
-      label: (
-        <span className="flex items-center gap-1.5">
-          {STAGE_LABEL[tab]}
-          <CountFigure
-            className="text-foreground-muted"
-            count={counts[tab]}
-            known={known}
-            slot={`find-jobs:${tab}`}
-          />
-        </span>
-      ),
-      ariaLabel: `${STAGE_LABEL[tab]}, ${countWords(counts[tab], known)}`,
-    };
-  });
 
   const emptyFit =
     stage === "found" &&
+    !dateFiltered &&
     floor !== null &&
     !text.trim() &&
     !list.loading &&
@@ -591,96 +998,217 @@ export function FindJobsScreen() {
     sortedJobs === 0 &&
     (!running || paused !== null) &&
     !text.trim();
-  const emptyMessage =
-    stage === "found" && counts.found === 0
-      ? paused
-        ? [`Search paused: ${paused.reason}`, paused.next]
-        : (status.progress?.failed ?? 0) > 0 ||
-            (status.search?.state === "failed" && !status.progress?.needsYou)
-          ? [
-              "Some sites could not be read",
-              "Open What each site found above to see why, fix their URLs or search again.",
-            ]
-          : (status.progress?.needsYou ?? 0) > 0
-            ? [
-                "Some sites need you",
-                "Open Needs you to sign in, then retry those sites.",
-              ]
-            : sortedJobs > 0
-              ? ["All caught up", "Every found job is shortlisted or hidden."]
-              : siteTotal === 0
-                ? [
-                    "Add a job site first",
-                    "Searches read the job sites you add in Profile. Press Add a job site above, then search it here.",
-                  ]
-                : ["No jobs yet", "Pick how to search above and press Search."]
-      : filtered && list.total === 0
+  const showEmptyState =
+    list.rows.length === 0 && !list.loading && !firstRowsComing;
+  const empty = useMemo(() => {
+    if (!showEmptyState) return null;
+    const emptyMessage =
+      dateFiltered && counts.found > 0
         ? [
-            text.trim() === "" && stage === "found" && floor !== null
-              ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
-              : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
-            emptyFit ? fitReason.detail : null,
+            "No jobs match these filters",
+            "Keep your other filters and include jobs from all dates and searches.",
           ]
-        : [
-            stage === "shortlisted" ? "Nothing shortlisted" : "Nothing hidden",
-            stage === "shortlisted"
-              ? "Press S on a job in Found."
-              : "Jobs you hide, and ones a search skipped, show up here.",
-          ];
-  const empty = (
-    <div className="grid justify-items-center gap-3 text-center text-(length:--text-description) text-foreground-soft">
-      <p className="font-medium text-foreground">{emptyMessage[0]}</p>
-      {emptyMessage[1] ? <p>{emptyMessage[1]}</p> : null}
-      <div className="flex flex-wrap justify-center gap-2">
-        {stage === "found" && counts.found === 0 && paused?.accountStep ? (
-          <Button
-            onClick={() => void navigate("/job-finder/actions")}
-            size="sm"
-            type="button"
-          >
-            Open Needs you
-          </Button>
-        ) : null}
-        {emptyFit && fitReason.eligibility ? (
-          <Button
-            onClick={() => {
-              void navigate(
-                "/job-finder/profile?section=preferences&focus=work-eligibility",
-              );
-            }}
-            size="sm"
-            type="button"
-          >
-            Check where you can work
-          </Button>
-        ) : null}
-        {text.trim() !== "" && list.total === 0 ? (
-          <Button
-            onClick={() => setText("")}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Clear filter
-          </Button>
-        ) : filtered && list.total === 0 && counts[stage] > 0 ? (
-          <Button
-            onClick={() => chooseFloor(null)}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Show all {counts[stage].toLocaleString()}
-          </Button>
-        ) : null}
+        : scoped && review === "all" && !text.trim()
+          ? [
+              "No saved jobs from these sites in Found",
+              "This view includes all dates. Shortlisted and hidden jobs stay in their tabs.",
+            ]
+          : review && !text.trim() && counts.found > 0
+            ? review === "new_good"
+              ? [
+                  "No newly good fits yet",
+                  `Jobs appear here when their score rises from below ${JOB_FIT_BANDS.good} to Good fit or better.`,
+                ]
+              : review === "unconfirmed"
+                ? [
+                    "No open eligibility questions in these results",
+                    "This view shows jobs whose latest saved assessment leaves a location or work requirement unclear.",
+                  ]
+                : [
+                    "No fit changes yet",
+                    "Select jobs in All fits and re-score them to compare their scores and reasons.",
+                  ]
+            : stage === "found" && counts.found === 0
+              ? paused
+                ? [`Search paused: ${paused.reason}`, paused.next]
+                : (status.progress?.failed ?? 0) > 0 ||
+                    (status.search?.state === "failed" &&
+                      !status.progress?.needsYou)
+                  ? [
+                      "Some sites could not be read",
+                      "Open What each site found above to see why, fix their URLs or search again.",
+                    ]
+                  : (status.progress?.needsYou ?? 0) > 0
+                    ? [
+                        "Some sites need you",
+                        "Open Needs you to sign in or finish verification, then retry those sites.",
+                      ]
+                    : sortedJobs > 0
+                      ? [
+                          "All caught up",
+                          "There are no jobs left to sort in Found.",
+                        ]
+                      : siteTotal === 0
+                        ? [
+                            "Add a job site first",
+                            "Add a careers page or job board above, or ask the Assistant to find sites for your profile.",
+                          ]
+                        : [
+                            "No jobs yet",
+                            "Pick how to search above and press Search.",
+                          ]
+              : filtered && list.total === 0
+                ? [
+                    text.trim() === "" && stage === "found" && floor !== null
+                      ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
+                      : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
+                    emptyFit ? fitReason.detail : null,
+                  ]
+                : [
+                    stage === "shortlisted"
+                      ? "Nothing shortlisted"
+                      : "Nothing hidden",
+                    stage === "shortlisted"
+                      ? "Press S on a job in Found."
+                      : "Jobs you hide, and ones a search skipped, show up here.",
+                  ];
+    return (
+      <div className="grid justify-items-center gap-3 text-center text-(length:--text-description) text-foreground-soft">
+        <p className="font-medium text-foreground">{emptyMessage[0]}</p>
+        {emptyMessage[1] ? <p>{emptyMessage[1]}</p> : null}
+        <div className="flex flex-wrap justify-center gap-2">
+          {stage === "found" && counts.found === 0 && paused?.accountStep ? (
+            <Button
+              onClick={() => void navigate("/job-finder/actions")}
+              size="sm"
+              type="button"
+            >
+              Open Needs you
+            </Button>
+          ) : null}
+          {emptyFit &&
+          !running &&
+          status.fitRunning === false &&
+          (status.fitChecking ?? 0) > 0 &&
+          !status.fitWaitingOnApply ? (
+            <Button onClick={resumePendingFit} size="sm" type="button">
+              Judge fit ({(status.fitChecking ?? 0).toLocaleString()})
+            </Button>
+          ) : null}
+          {emptyFit && fitReason.unconfirmed ? (
+            <Button
+              onClick={() => {
+                setReviewText("");
+                changeReview("unconfirmed");
+              }}
+              size="sm"
+              type="button"
+            >
+              Review unclear eligibility
+            </Button>
+          ) : null}
+          {emptyFit && fitReason.eligibility ? (
+            <Button
+              onClick={() => {
+                void navigate(
+                  "/job-finder/profile?section=preferences&focus=work-eligibility",
+                );
+              }}
+              size="sm"
+              type="button"
+            >
+              Check where you can work
+            </Button>
+          ) : null}
+          {stage === "found" &&
+          !review &&
+          !text.trim() &&
+          !running &&
+          !paused &&
+          (emptyFit || counts.found === 0) ? (
+            <AskAssistantButton
+              label="Find sites with Assistant"
+              prompt="Find job sites for my target roles and the places I can actually work. Use my profile, existing sites and search results to identify gaps. Check current openings and hiring locations on employer pages and relevant boards. Show me verified new options and why they fit before adding any."
+            />
+          ) : null}
+          {dateFiltered && counts.found > 0 ? (
+            <Button
+              onClick={clearDates}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Clear date filters
+            </Button>
+          ) : text.trim() !== "" && list.total === 0 ? (
+            <Button
+              onClick={() => setText("")}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Clear filter
+            </Button>
+          ) : review && review !== "all" && counts.found > 0 ? (
+            <Button
+              onClick={() => changeReview("all")}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Review all fits
+            </Button>
+          ) : filtered && list.total === 0 && counts[stage] > 0 ? (
+            <Button
+              onClick={() => chooseFloor(null)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Show all {counts[stage].toLocaleString()}
+            </Button>
+          ) : null}
+        </div>
       </div>
-    </div>
-  );
+    );
+  }, [
+    changeReview,
+    chooseFloor,
+    clearDates,
+    counts.found,
+    counts[stage],
+    dateFiltered,
+    emptyFit,
+    filtered,
+    fitReason.detail,
+    fitReason.eligibility,
+    fitReason.unconfirmed,
+    floor,
+    list.total,
+    navigate,
+    paused,
+    resumePendingFit,
+    review,
+    running,
+    scoped,
+    setText,
+    showEmptyState,
+    siteTotal,
+    sortedJobs,
+    stage,
+    status.fitChecking,
+    status.fitRunning,
+    status.fitWaitingOnApply,
+    status.progress?.failed,
+    status.progress?.needsYou,
+    status.search?.state,
+    text,
+  ]);
 
   // The list's scope in plain words, on the row under its tools:
   // "5 of 11 jobs · 6 below good fit · Show all".
   const unscoredNow =
-    text.trim() || totalCapped || list.belowFloorCapped
+    review || dateFiltered || text.trim() || totalCapped || list.belowFloorCapped
       ? 0
       : Math.max(0, counts.found - matching - (list.belowFloor ?? 0));
   // Hide takes a scored job out of the list at once, before the stage counts
@@ -691,6 +1219,7 @@ export function FindJobsScreen() {
   // below · 4 not scored", never "13 of 27 · 9 below · 4" adding to 26),
   // until the counts agree again.
   const nowScope = {
+    filters: filterKey,
     matching,
     found: counts.found,
     below: list.belowFloor ?? 0,
@@ -698,137 +1227,398 @@ export function FindJobsScreen() {
   };
   const scopeSeen = useRef(nowScope);
   const scope =
+    !review &&
+    scopeSeen.current.filters === nowScope.filters &&
     scopeSeen.current.found === counts.found &&
     unscoredNow > scopeSeen.current.unscored
       ? scopeSeen.current
       : nowScope;
   useEffect(() => {
-    scopeSeen.current = scope;
-  });
-  const unscored = scope.unscored;
-  const matchingText = `${scope.matching.toLocaleString()}${totalCapped ? "+" : ""}`;
-  const floorScope =
-    stage === "found" && floor !== null
-      ? {
-          below: scope.below,
-          belowText: `${scope.below.toLocaleString()}${list.belowFloorCapped ? "+" : ""}`,
-          // "of all found" only without a text filter, which counts apart.
-          ofAll: !text.trim() && scope.found > scope.matching,
-          unscored,
-        }
-      : null;
-  const checkingFit = (status.fitChecking ?? 0) - (status.fitRechecking ?? 0);
-  const recheckingFit = status.fitRechecking ?? 0;
-  const scopeText = floorScope?.ofAll
-    ? `${matchingText} of ${scope.found.toLocaleString()} jobs`
-    : `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
-  const belowText =
-    floorScope && floorScope.below > 0 && floor !== null
-      ? ` · ${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}`
-      : "";
-  const summary = (
-    <span className="tabular-nums" data-list-scope>
-      {floorScope && floorScope.unscored > 0 ? (
-        <>
-          <span className="hidden @lg/listbar:inline">
-            {`${scopeText}${belowText} · ${floorScope.unscored.toLocaleString()} not scored yet`}
-          </span>
-          {/* A narrow list says every part in short, so the parts still add
-              up to the total ("14 of 27 · 9 below · 4 unscored"). */}
-          <span className="@lg/listbar:hidden">
-            {`${floorScope.ofAll ? `${matchingText} of ${scope.found.toLocaleString()}` : scopeText}${
-              floorScope.below > 0 && floor !== null
-                ? ` · ${floorScope.belowText} below`
-                : ""
-            } · ${floorScope.unscored.toLocaleString()} unscored`}
-          </span>
-        </>
-      ) : (
-        `${scopeText}${belowText}`
-      )}
-      {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
-        <>
-          {" · "}
-          <button
-            // A link in a 20px line: its own box is 24px tall (2px above
-            // and below the text), and the negative margin keeps the line
-            // at 20px; the summary wrapper's padding keeps the box unclipped.
-            className="inline-block shrink-0 whitespace-nowrap -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
-            onClick={() => chooseFloor(null)}
-            type="button"
-          >
-            Show all
-          </button>
-        </>
-      ) : null}
-      {status.fitRunning === false && checkingFit + recheckingFit > 0 ? (
-        <>
-          {" · "}
-          <span className="inline-block" role="status">
-            {`${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`}
-          </span>
-        </>
-      ) : recheckingFit > 0 ? (
-        <>
-          {" · "}
-          <span className="inline-block" role="status">
-            {`Re-checking fit for ${plural(recheckingFit, "job")}`}
-          </span>
-        </>
-      ) : checkingFit > 0 ? (
-        <>
-          {" · "}
-          <span className="inline-block" role="status">
-            {`Checking fit for ${checkingFit.toLocaleString()} more…`}
-          </span>
-        </>
-      ) : null}
-    </span>
-  );
-  const countText = `${selectedCount.toLocaleString()}${totalCapped && selection.all ? "+" : ""}`;
+    // Held counts still belong to the previous filter.
+    if (!list.loading) scopeSeen.current = scope;
+  }, [
+    list.loading,
+    scope.filters,
+    scope.matching,
+    scope.found,
+    scope.below,
+    scope.unscored,
+  ]);
+  const summary = useMemo(() => {
+    const unscored = scope.unscored;
+    const matchingText = `${scope.matching.toLocaleString()}${totalCapped ? "+" : ""}`;
+    const floorScope =
+      stage === "found" && floor !== null
+        ? {
+            below: scope.below,
+            belowText: `${scope.below.toLocaleString()}${list.belowFloorCapped ? "+" : ""}`,
+            // "of all found" only without a text filter, which counts apart.
+            ofAll: !dateFiltered && !text.trim() && scope.found > scope.matching,
+            unscored,
+          }
+        : null;
+    const checkingFit =
+      (status.fitChecking ?? 0) - (status.fitRechecking ?? 0);
+    const recheckingFit = status.fitRechecking ?? 0;
+    const scopeText = floorScope?.ofAll
+      ? `${matchingText} of ${scope.found.toLocaleString()} jobs`
+      : `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
+    const belowPart =
+      floorScope && floorScope.below > 0 && floor !== null
+        ? `${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}`
+        : null;
+    const eligibilityReview =
+      review === "new_good" && !list.loading && !list.error
+        ? list.rows.filter((row) => row.eligibilityUnconfirmed)
+        : [];
+    const scopeParts = (parts: (string | null)[]) =>
+      parts
+        .filter((part): part is string => part !== null)
+        .map((part, index) => (
+          <SummaryPart first={index === 0} key={index}>
+            {part}
+          </SummaryPart>
+        ));
+    const fitStatus =
+      status.fitRunning === false && checkingFit + recheckingFit > 0
+        ? status.fitWaitingOnApply
+          ? `${plural(checkingFit + recheckingFit, "job")} waiting for fit (Apply active)`
+          : `${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`
+        : checkingFit > 0 && recheckingFit > 0
+          ? `Checking fit for ${checkingFit.toLocaleString()} new and ${recheckingFit.toLocaleString()} earlier…`
+          : recheckingFit > 0
+            ? `Re-checking fit for ${plural(recheckingFit, "job")}`
+            : checkingFit > 0
+              ? `Checking fit for ${checkingFit.toLocaleString()} more…`
+              : null;
+    return (
+      <span className={SUMMARY_LINE_CLASS}>
+        <span className="contents tabular-nums" data-list-scope>
+          {floorScope && floorScope.unscored > 0 ? (
+            <>
+              <span className="hidden @lg/listbar:contents">
+                {scopeParts([
+                  scopeText,
+                  belowPart,
+                  `${floorScope.unscored.toLocaleString()} not scored yet`,
+                ])}
+              </span>
+              {/* A narrow list says every part in short, so the parts still add
+                up to the total ("14 of 27 · 9 below · 4 unscored"). */}
+              <span className="contents @lg/listbar:hidden">
+                {scopeParts([
+                  floorScope.ofAll
+                    ? `${matchingText} of ${scope.found.toLocaleString()}`
+                    : scopeText,
+                  belowPart === null ? null : `${floorScope.belowText} below`,
+                  `${floorScope.unscored.toLocaleString()} unscored`,
+                ])}
+              </span>
+            </>
+          ) : (
+            scopeParts([scopeText, belowPart])
+          )}
+          {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
+            <SummaryPart>
+              <button
+                // A link in a 20px line: its own box is 24px tall (2px above
+                // and below the text), and the negative margin keeps the line
+                // at 20px; the summary wrapper's padding keeps the box unclipped.
+                className="inline-block shrink-0 whitespace-nowrap -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+                onClick={() => chooseFloor(null)}
+                type="button"
+              >
+                Show all
+              </button>
+            </SummaryPart>
+          ) : null}
+          {fitStatus === null ? null : (
+            <SummaryPart>
+              <span className="inline-block" role="status">
+                {fitStatus}
+              </span>
+            </SummaryPart>
+          )}
+        </span>
+        {showDates && status.search && counts.found > 0 ? (
+          <SummaryPart>
+            <button
+              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+              data-find-jobs-latest
+              onClick={() => setLatestOnly((value) => !value)}
+              aria-pressed={latestOnly}
+              title="Filter by when Nestor first found the job, regardless of when the employer posted it"
+              type="button"
+            >
+              {latestOnly ? "Latest search only · Clear" : "New in latest search"}
+            </button>
+          </SummaryPart>
+        ) : null}
+        {review ? (
+          <>
+            <SummaryPart>
+              {review === "new_good"
+                ? `Rose to ${JOB_FIT_BANDS.good}+`
+                : review === "changes"
+                  ? "Score or reasons changed"
+                  : review === "unconfirmed"
+                    ? "Eligibility unclear at any score"
+                    : "All scores"}
+            </SummaryPart>
+            <SummaryPart>Browsing uses no AI</SummaryPart>
+            {eligibilityReview.length > 0 ? (
+              <span
+                className="mt-1 flex basis-full flex-wrap items-center gap-x-2 gap-y-1"
+                data-review-eligibility
+              >
+                <span>
+                  {eligibilityReview.length.toLocaleString()} with unclear
+                  eligibility
+                  {list.nextCursor ||
+                  list.totalCapped ||
+                  list.total > list.rows.length
+                    ? ` among ${list.rows.length.toLocaleString()} loaded`
+                    : ""}
+                </span>
+                <AskAssistantButton
+                  label={`Check ${plural(eligibilityReview.length, "job")} with Assistant`}
+                  mentions={eligibilityReview.map(
+                    ({ id, title, company, location }) => ({
+                      kind: "job",
+                      id: String(id),
+                      label: [company, title, location]
+                        .filter(Boolean)
+                        .join(" · ")
+                        .slice(0, 300),
+                    }),
+                  )}
+                  prompt="Can I work in each of the jobs attached to this message? Compare my location, relocation choices and work permission with current employer evidence, including hiring regions, time zones and onsite requirements. Distinguish confirmed matches, conflicts and anything still unclear. Give the reason and source for each role. Keep this research read-only."
+                />
+              </span>
+            ) : null}
+          </>
+        ) : stage === "found" && counts.found > 0 ? (
+          <SummaryPart>
+            <button
+              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+              onClick={() => {
+                setReviewText(normalText);
+                setReview("all");
+              }}
+              title="Search every fit level, full descriptions and past fit reasons without using AI"
+              type="button"
+            >
+              Review saved jobs
+            </button>
+          </SummaryPart>
+        ) : null}
+      </span>
+    );
+  }, [
+    chooseFloor,
+    counts.found,
+    dateFiltered,
+    floor,
+    latestOnly,
+    list.belowFloorCapped,
+    list.error,
+    list.loading,
+    list.nextCursor,
+    list.rows,
+    list.total,
+    list.totalCapped,
+    normalText,
+    review,
+    scope.below,
+    scope.found,
+    scope.matching,
+    scope.unscored,
+    showDates,
+    stage,
+    status.fitChecking,
+    status.fitRechecking,
+    status.fitRunning,
+    status.fitWaitingOnApply,
+    status.search,
+    text,
+    totalCapped,
+  ]);
+  // Keep the pressed floor with the rows it describes. Only a committed
+  // result can become the snapshot for the next switch, even mid-read.
+  const shown = useRef({ floor, summary, empty });
+  useLayoutEffect(() => {
+    if (!list.stale) shown.current = { floor, summary, empty };
+  }, [list.stale, floor, summary, empty]);
+  const displayed = list.stale ? shown.current : { floor, summary, empty };
+  const shownFloor = displayed.floor;
+  // A held list let go after its wait paints its placeholders at once.
+  const placeholderNow = firstRead || list.holdExpired;
+  const countText =
+    selectedCount === 0
+      ? "0"
+      : `${formatCount(selectedCount)}${totalCapped && selection.all ? "+" : ""}`;
 
-  return (
-    <div
-      // The same stable scrollbar lane as every other route, so the page's
-      // right edge does not jump between routes.
-      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
-      ref={screenRef}
-    >
+  const handleSelectedQueued = useCallback(() => setSelection(NO_SELECTION), []);
+  const handleOpenAiSettings = useCallback(
+    () => void navigate("/job-finder/settings#settings-ai-behavior"),
+    [navigate],
+  );
+  const handleRetrySearch = useCallback(() => {
+    void retrySearch();
+  }, [retrySearch]);
+  const handleStageChange = useCallback(
+    (value: TriageStage) => {
+      leaveSources();
+      setReview(undefined);
+      setStage(value);
+    },
+    [leaveSources],
+  );
+  const handleDetailRescore = useCallback((id: number) => {
+    previewSelected.current?.({ ids: [id] });
+  }, []);
+  const handleDetailMove = useCallback(
+    (to: TriageStage) => {
+      const action = TRIAGE_ACTIONS[latest.current.stage].find(
+        (item) => item.to === to,
+      );
+      if (action) void move(action, true);
+    },
+    [move],
+  );
+  const handleListRetry = useCallback(() => {
+    void latest.current.list.refresh();
+  }, []);
+  const handleListLoadMore = useCallback(() => {
+    void latest.current.list.loadMore();
+  }, []);
+  const renderSkeletonRow = useCallback(
+    (index: number) => <ListRowSkeleton index={index} lines={2} />,
+    [],
+  );
+  const renderRow = useCallback(
+    (row: JobRow, state: Parameters<typeof FindJobsRow>[0] extends infer P ? Omit<P, "row" | "onActivate" | "onToggle"> : never) => (
+      <FindJobsRow
+        {...state}
+        onActivate={activate}
+        onToggle={toggle}
+        row={row}
+      />
+    ),
+    [activate, toggle],
+  );
+
+  // Isolate upper screen chrome and toolbar from `activeId` changes so `j`/`k`
+  // selection moves do not re-render PageHeader, SearchPanel, tabs or toolbar.
+  const hasAnyFoundOrHidden = counts.found + counts.hidden > 0;
+  // Until the first read says whether any job is saved, the two actions
+  // that need one hold their place, so Daily run does not jump sideways
+  // when they arrive. A failed read drops them, as before.
+  const actionsPending = firstRead && list.loading;
+  const pageHeader = useMemo(
+    () => (
       <PageHeader
         actions={
           <>
+            {actionsPending ? (
+              <span
+                aria-hidden="true"
+                className="skeleton block h-8 w-36 shrink-0 rounded-(--radius-button)"
+                data-header-action-placeholder
+              />
+            ) : null}
+            {list.countsKnown && hasAnyFoundOrHidden && <SourceLeadsButton />}
             <DailyRunControl />
             <RescoreSavedJobs
-              available={list.countsKnown && counts.found + counts.hidden > 0}
+              ref={previewSelected}
+              onSelectedQueued={handleSelectedQueued}
+              onOpenAiSettings={handleOpenAiSettings}
+              available={!review && list.countsKnown && hasAnyFoundOrHidden}
             />
+            {actionsPending && !review ? (
+              <span
+                aria-hidden="true"
+                className="skeleton block h-8 w-44 shrink-0 rounded-(--radius-button)"
+                data-header-action-placeholder
+              />
+            ) : null}
           </>
         }
         description="Search your job sites, then shortlist the jobs worth a resume."
         title="Find jobs"
       />
+    ),
+    [
+      actionsPending,
+      handleOpenAiSettings,
+      handleSelectedQueued,
+      hasAnyFoundOrHidden,
+      list.countsKnown,
+      review,
+    ],
+  );
+  const pausedRetry = paused?.retry ?? false;
+  const searchPanel = useMemo(
+    () => (
       <SearchPanel
         error={searchError}
-        onRetry={paused?.retry ? () => void retrySearch() : undefined}
-        onStart={(settings) => {
-          takeFirstSearchRequest();
-          void startSearch(settings);
-        }}
+        onDismissError={clearSearchError}
+        onRescoreMissingStale={openMissingStaleRescore}
+        onRetry={pausedRetry ? handleRetrySearch : undefined}
+        onStart={submitSearch}
         onSiteTotal={setSiteTotal}
-        onStop={() => void window.nestor.jobs.run("stop_search", {})}
+        onStop={stopSearch}
         siteTotal={siteTotal}
         starting={starting}
         status={status}
         statusApart={statusBesideTabs}
       />
-      {/* Wide, the search's status line sits beside the tabs, in the room
-          they leave, so the search card is one row and the list gets the
-          height of a row more. */}
-      <div className="flex min-w-0 items-end gap-4">
+    ),
+    [
+      clearSearchError,
+      handleRetrySearch,
+      openMissingStaleRescore,
+      pausedRetry,
+      searchError,
+      siteTotal,
+      starting,
+      status,
+      statusBesideTabs,
+      stopSearch,
+      submitSearch,
+    ],
+  );
+  const tabsRow = useMemo(() => {
+    const tabOptions: SegmentedControlOption<TriageStage>[] = TABS.map(
+      (tab) => {
+        // "Found 0" is not true while a first search brings rows in: the count
+        // is not known yet, and says so with the same "–" as an unread count.
+        const known =
+          list.countsKnown && !(tab === "found" && firstRowsComing);
+        return {
+          value: tab,
+          label: (
+            <span className="flex items-center gap-1.5">
+              {STAGE_LABEL[tab]}
+              <CountFigure
+                className="text-foreground-muted"
+                count={counts[tab]}
+                known={known}
+                slot={`find-jobs:${tab}`}
+              />
+            </span>
+          ),
+          ariaLabel: `${STAGE_LABEL[tab]}, ${countWords(counts[tab], known)}`,
+        };
+      },
+    );
+    return (
+      <div className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-2">
         <SegmentedControl
           className="shrink-0"
           label="Which jobs"
           variant="tabs"
-          onValueChange={(value) => setStage(value)}
+          onValueChange={handleStageChange}
           options={tabOptions}
           value={stage}
         />
@@ -837,109 +1627,230 @@ export function FindJobsScreen() {
             className="mb-0.5 flex-1"
             error={searchError}
             noSites={siteTotal === 0}
+            onDismissError={clearSearchError}
+            onRescoreMissingStale={openMissingStaleRescore}
             status={status}
           />
         ) : null}
       </div>
+    );
+  }, [
+    clearSearchError,
+    counts.found,
+    counts.shortlisted,
+    counts.hidden,
+    firstRowsComing,
+    handleStageChange,
+    list.countsKnown,
+    openMissingStaleRescore,
+    searchError,
+    siteTotal,
+    stage,
+    status,
+    statusBesideTabs,
+  ]);
+  const listDetailState = useMemo(
+    () => ({
+      stage,
+      text,
+      minFit: floor,
+      sort,
+      selectedIds: [...selection.ids],
+      all: selection.all,
+    }),
+    [floor, selection.all, selection.ids, sort, stage, text],
+  );
+  const listBeside = besideList(list);
+  const listSheetOpen = sheetOpen && activeId !== null;
+  const listDetailSheet = useMemo(
+    () => ({ open: listSheetOpen, onClose: closeSheet }),
+    [listSheetOpen, closeSheet],
+  );
+  const bulkActions = useMemo(() => {
+    if (selectedCount === 0) return null;
+    return (
+      <>
+        {review ? (
+          <Button
+            aria-label={`Re-score ${countText} selected ${selectedCount === 1 ? "job" : "jobs"}`}
+            disabled={counting}
+            onClick={() => {
+              const input = toSelectionInput(
+                latest.current.selection,
+                latest.current.filter,
+              );
+              if (input)
+                previewSelected.current?.(
+                  "ids" in input
+                    ? input
+                    : {
+                        ...input,
+                        filter: { ...input.filter, stage: "found" },
+                      },
+                );
+            }}
+            size="toolbar"
+            type="button"
+          >
+            Re-score {countText}
+          </Button>
+        ) : null}
+        {actions.map((action, index) => (
+          <Button
+            aria-label={
+              counting
+                ? undefined
+                : `${action.bulk(countText)} ${selectedCount === 1 ? "job" : "jobs"}`
+            }
+            disabled={counting}
+            key={action.to}
+            onClick={() => void move(action)}
+            size="toolbar"
+            title={`${action.verb} · ${action.key.toUpperCase()}`}
+            type="button"
+            variant={!review && index === 0 ? "primary" : "outline"}
+          >
+            {/* Named by scope, so it never reads as the open job's own
+            move: "Shortlist 3", not a second "Shortlist". */}
+            {counting ? action.verb : action.bulk(countText)}
+          </Button>
+        ))}
+      </>
+    );
+  }, [actions, countText, counting, move, review, selectedCount]);
+  const listToolbar = useMemo(
+    () =>
+      !review &&
+      list.countsKnown &&
+      counts[stage] === 0 &&
+      !text.trim() ? null : (
+        <FindJobsToolbar
+          review={review}
+          postingDate={
+            showDates
+              ? {
+                  choice: postingDate.choice,
+                  onChange: (choice) =>
+                    setPostingDate({ choice, filter: postingWindow(choice) }),
+                }
+              : undefined
+          }
+          onReview={changeReview}
+          sourceScope={
+            sourceIds
+              ? {
+                  labels: searchParams.getAll("sourceLabel"),
+                  clear: () => {
+                    setStage("found");
+                    setReview(review);
+                    setReviewText(text);
+                    leaveSources();
+                  },
+                }
+              : undefined
+          }
+          fitFloor={
+            stage === "found" && !review ? { floor: shownFloor, requested: floor } : null
+          }
+          onSort={(next) => {
+            setSelection(clearSelected);
+            setLinkedRow(null);
+            setSortByStage((current) => ({
+              ...current,
+              [stage]: next,
+            }));
+          }}
+          onFloor={chooseFloor}
+          onText={setText}
+          sort={sort}
+          sorts={SORTS[stage]}
+          text={text}
+        />
+      ),
+    [
+      changeReview,
+      chooseFloor,
+      counts[stage],
+      floor,
+      shownFloor,
+      leaveSources,
+      list.countsKnown,
+      postingDate.choice,
+      review,
+      searchParams,
+      setText,
+      showDates,
+      sort,
+      sourceIds,
+      stage,
+      text,
+    ],
+  );
+
+  return (
+    <div
+      // The same stable scrollbar lane as every other route, so the page's
+      // right edge does not jump between routes.
+      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
+      ref={screenRef}
+    >
+      {pageHeader}
+      {searchPanel}
+      {/* Wide, the search's status line sits beside the tabs, in the room
+          they leave, so the search card is one row and the list gets the
+          height of a row more. */}
+      {tabsRow}
       <ListDetailLayout
+        detailId="find-jobs-list-detail"
         {...(noJobsYet
           ? { columnsClassName: "split:grid-cols-[minmax(0,1fr)]" }
           : {})}
-        sheet={{ open: sheetOpen && activeId !== null, onClose: closeSheet }}
-        state={{
-          stage,
-          text,
-          minFit: floor,
-          sort,
-          selectedIds: [...selection.ids],
-          all: selection.all,
-        }}
+        sheet={listDetailSheet}
+        state={listDetailState}
         detail={
           noJobsYet ? null : (
             <JobDetailPane
+              sourceIds={sourceIds}
+              reviewText={review ? text : undefined}
+              onRescore={handleDetailRescore}
               actions={actions}
               jobId={activeId}
               bulkActive={selectedCount > 0}
-              list={besideList(list)}
+              list={listBeside}
               listLoading={list.loading || firstRowsComing}
+              firstRead={placeholderNow}
               onBack={closeSheet}
-              onMove={(to) => {
-                const action = actions.find((a) => a.to === to);
-                if (action) void move(action, true);
-              }}
+              onMove={handleDetailMove}
               stage={stage}
             />
           )
         }
         list={
           <ListPane
-            onVisibleRows={prioritizeVisible}
+            immediatePlaceholder={placeholderNow}
+            onVisibleRows={handleVisibleRows}
             activeId={activeId}
             counting={counting}
-            bulkActions={actions.map((action, index) => (
-              <Button
-                aria-label={
-                  counting
-                    ? undefined
-                    : `${action.bulk(countText)} ${selectedCount === 1 ? "job" : "jobs"}`
-                }
-                disabled={counting}
-                key={action.to}
-                onClick={() => void move(action)}
-                size="toolbar"
-                title={`${action.verb} · ${action.key.toUpperCase()}`}
-                type="button"
-                variant={index === 0 ? "primary" : "outline"}
-              >
-                {/* Named by scope, so it never reads as the open job's own
-                    move: "Shortlist 3", not a second "Shortlist". */}
-                {counting ? action.verb : action.bulk(countText)}
-              </Button>
-            ))}
-            empty={empty}
+            bulkActions={bulkActions}
+            empty={displayed.empty}
             fillStacked
             hasMore={list.nextCursor !== null}
             label={`${STAGE_LABEL[stage]} jobs`}
             loading={list.loading}
+            stale={list.stale}
             error={list.error}
-            onRetry={() => void list.refresh()}
-            onLoadMore={() => void list.loadMore()}
+            onRetry={handleListRetry}
+            onLoadMore={handleListLoadMore}
             onSelectionChange={setSelection}
             pending={firstRowsComing}
-            renderSkeletonRow={(index) => (
-              <ListRowSkeleton index={index} lines={2} />
-            )}
-            renderRow={(row, state) => (
-              <FindJobsRow
-                {...state}
-                onActivate={activate}
-                onToggle={toggle}
-                row={row}
-              />
-            )}
+            renderSkeletonRow={renderSkeletonRow}
+            renderRow={renderRow}
             rows={list.rows}
             selectedCount={selectedCount}
             selection={selection}
-            summary={summary}
-            toolbar={
-              // No job in this tab at all (a first run, an empty Hidden):
-              // nothing to filter, sort or set a fit for, so no controls
-              // over the empty message. A filter typed earlier keeps its
-              // field so it can be cleared.
-              list.countsKnown && counts[stage] === 0 && !text.trim() ? null : (
-                <FindJobsToolbar
-                  fitFloor={stage === "found" ? { floor } : null}
-                  onSort={(next) =>
-                    setSortByStage((current) => ({ ...current, [stage]: next }))
-                  }
-                  onFloor={chooseFloor}
-                  onText={setText}
-                  sort={sort}
-                  sorts={SORTS[stage]}
-                  text={text}
-                />
-              )
-            }
+            summary={displayed.summary}
+            reserveSummaryLine={stage === "found" && !review}
+            toolbar={listToolbar}
             total={matching}
             totalCapped={totalCapped}
             windowed

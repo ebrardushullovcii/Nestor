@@ -27,7 +27,7 @@ beforeEach(() => {
   unsubscribe.mockReset();
   Object.assign(window, {
     nestor: {
-      activity: { feed },
+      activity: { feed, onChange: () => unsubscribe },
       jobs: { onChange: () => unsubscribe, onSearchStatus: () => unsubscribe },
     },
   });
@@ -37,6 +37,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test("a stopped receipt check clears the running count during a progress burst", async () => {
+  const { Feed } = await load();
+  const onChange = vi.fn<typeof window.nestor.jobs.onChange>(() => unsubscribe);
+  Object.assign(window.nestor.jobs, { onChange });
+  feed.mockResolvedValueOnce({ running: 1 });
+  render(<Feed />);
+  await settle();
+  const changed = onChange.mock.calls[0]![0];
+  const change = { ids: [7], stages: [], searchId: null };
+  changed({ ...change, cause: "application_progress" });
+  expect(feed).toHaveBeenCalledTimes(1);
+  feed.mockResolvedValueOnce({ running: 0 });
+  changed({ ...change, cause: "application", deliveryChanged: true });
+  await settle();
+  expect(screen.getByTestId("feed").textContent).toBe('{"running":0}');
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(feed).toHaveBeenCalledTimes(2);
+});
+
 test("a refresh due after the last user unmounts never reads", async () => {
   const { Feed, refreshActivityFeed } = await load();
   render(<Feed />);
@@ -44,7 +63,7 @@ test("a refresh due after the last user unmounts never reads", async () => {
   expect(feed).toHaveBeenCalledTimes(1);
   refreshActivityFeed();
   cleanup();
-  expect(unsubscribe).toHaveBeenCalledTimes(2);
+  expect(unsubscribe).toHaveBeenCalledTimes(3);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(feed).toHaveBeenCalledTimes(1);
   // With nobody using it, a refresh schedules nothing either.
@@ -86,4 +105,27 @@ test("Try again reads at once, and an older failed read cannot hide its answer",
   // The refresh waiting out its gap was folded into that read.
   await vi.advanceTimersByTimeAsync(5_000);
   expect(feed).toHaveBeenCalledTimes(2);
+});
+
+test("a change after a quiet gap reads at once, and a burst still reads once a second", async () => {
+  const { Feed, refreshActivityFeed } = await load();
+  render(<Feed />);
+  await settle();
+  expect(feed).toHaveBeenCalledTimes(1);
+  // Within the gap after the first read: folded into one read when it ends.
+  refreshActivityFeed();
+  refreshActivityFeed();
+  expect(feed).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(feed).toHaveBeenCalledTimes(2);
+  // A quiet second later, the next change (an application finishing) reads
+  // without waiting out another gap.
+  await vi.advanceTimersByTimeAsync(1_500);
+  refreshActivityFeed();
+  expect(feed).toHaveBeenCalledTimes(3);
+  // The burst behind it waits for the gap again.
+  refreshActivityFeed();
+  expect(feed).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(feed).toHaveBeenCalledTimes(4);
 });

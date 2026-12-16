@@ -188,6 +188,35 @@ test("the writer receives the original resume and saved answers without tailored
   expect(system?.content).toContain(
     "how often the person did something, which tools they used for particular work, and the dates or durations",
   );
+  expect(system?.content).toContain("even in short letters");
+  expect(system?.content).toContain(
+    "Make the target role, employer, and the person's grounded motivation clear early",
+  );
+  expect(system?.content).toContain(
+    "present each accomplishment, duty, and tool once",
+  );
+  expect(system?.content).toContain("unified candidate voice");
+  expect(system?.content).toContain(
+    "never contrast 'my profile' with 'my attached CV'",
+  );
+  expect(system?.content).toContain(
+    "never mention resume tailoring, drafting, tailoring modes, or skill extensions",
+  );
+  expect(system?.content).toContain(
+    "verbatim copy-paste of multi-metric resume bullets",
+  );
+  expect(system?.content).toContain("40-word metric-packed sentences");
+  // A nurse moving between hospitals is not told to treat healthcare as a
+  // field they are new to; only an unsupported industry claim is ruled out.
+  expect(system?.content).toContain(
+    "never present a past employer as working in the target posting's industry unless the applicant data says so",
+  );
+  expect(system?.content).toContain(
+    "say so plainly rather than framing it as a transfer from another field",
+  );
+  expect(system?.content).not.toContain(
+    "Keep each employer's industry distinct from the target posting's industry",
+  );
   const factsJson = user?.content
     .split("\n")
     .find((line) => line.startsWith('{"applicant":'));
@@ -198,4 +227,65 @@ test("the writer receives the original resume and saved answers without tailored
   expect(JSON.stringify(facts.applicant.savedAnswers)).toContain(
     "PRIVATE_PAY_SENTINEL",
   );
+});
+
+test("cover letter writer places stable applicant facts first and passes identical stableSystem and stableLead across jobs", async () => {
+  const seed = createSeed();
+  const captured: Array<{
+    user: string;
+    stableSystem?: string | undefined;
+    stableLead?: string | undefined;
+  }> = [];
+  const makeDeps = (job: (typeof seed.savedJobs)[number]) =>
+    buildApplyLetterDependencies({
+      aiClient: {
+        chatWithTools(messages, _tools, options) {
+          captured.push({
+            user: String(messages[1]?.content ?? ""),
+            stableSystem: options?.stableSystem,
+            stableLead: options?.stableLead,
+          });
+          return Promise.resolve({ content: "Synthetic cover letter." });
+        },
+      },
+      documentManager: {},
+      job,
+      profile: seed.profile,
+      settings: seed.settings,
+      searchPreferences: seed.searchPreferences,
+    })!;
+
+  const jobA = seed.savedJobs[0]!;
+  const jobB = {
+    ...jobA,
+    id: "job_second_employer",
+    title: "Staff Platform Engineer",
+    company: "Northwind Systems",
+    description: "Own platform reliability and developer infrastructure.",
+  };
+
+  await makeDeps(jobA).writeLetter({
+    purpose: "cover_letter",
+    prompt: "Write a short cover letter for Job A.",
+    groundedIn: ["Job A context"],
+    language: "English",
+    preference: { tone: "direct", length: "short", language: "English", sample: null },
+    priorText: null,
+  });
+  await makeDeps(jobB).writeLetter({
+    purpose: "motivation_letter",
+    prompt: "Write a motivation letter for Job B.",
+    groundedIn: ["Job B context"],
+    language: "English",
+    preference: { tone: "warm", length: "standard", language: "English", sample: null },
+    priorText: null,
+  });
+
+  expect(captured).toHaveLength(2);
+  expect(captured[0]!.stableSystem).toBeTruthy();
+  expect(captured[0]!.stableSystem).toBe(captured[1]!.stableSystem);
+  expect(captured[0]!.stableLead).toBeTruthy();
+  expect(captured[0]!.stableLead).toBe(captured[1]!.stableLead);
+  expect(captured[0]!.user.startsWith(captured[0]!.stableLead!)).toBe(true);
+  expect(captured[1]!.user.startsWith(captured[1]!.stableLead!)).toBe(true);
 });

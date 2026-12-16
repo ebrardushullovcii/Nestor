@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   extractMetricTokens,
   normalizeProofEntityName,
   type CandidateExperience,
+  type CandidateProfile,
   type ResumeImportFieldCandidate,
 } from "@nestor/contracts";
 
@@ -16,13 +18,52 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** A bare dollar sign does not identify which dollar the person means. */
+export function normalizeImportCurrency(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const token = value.trim().toUpperCase();
+  if (token === "€") return "EUR";
+  if (token === "£") return "GBP";
+  return token && token !== "$" ? token : null;
+}
+
 export function isClearlyResumeDateRange(value: unknown): boolean {
   if (typeof value !== "string") {
     return false;
   }
 
   const trimmed = value.trim();
-  return /^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/u.test(trimmed);
+  // The offline phone matcher may see the whole range or just one
+  // dotted date when an en dash separates the dates.
+  return (
+    /^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/u.test(trimmed) ||
+    /^(?:\d{1,2}\.)?\d{1,2}\.(?:19|20)\d{2}(?:\s*[-–—]\s*(?:\d{1,2}\.)?\d{1,2}\.(?:19|20)\d{2})?$/u.test(
+      trimmed,
+    )
+  );
+}
+
+/** The identity read from the document, independently of later profile edits. */
+export function deriveBaseResumeSourceIdentity(
+  candidates: readonly ResumeImportFieldCandidate[],
+): CandidateProfile["baseResume"]["sourceIdentity"] | undefined {
+  const source = candidates.filter(
+    (candidate) => candidate.sourceKind === "model_identity_summary",
+  );
+  if (!source.length) return undefined;
+  const field = (section: string, key: string) => {
+    const value = source.find(
+      (candidate) =>
+        candidate.target.section === section &&
+        candidate.target.key === key &&
+        typeof candidate.value === "string",
+    )?.value;
+    return typeof value === "string" ? value : null;
+  };
+  return {
+    fullName: field("identity", "fullName"),
+    email: field("contact", "email"),
+  };
 }
 
 export function stringifyCandidateTarget(
@@ -136,7 +177,11 @@ function areEquivalentExperienceStubs(left: unknown, right: unknown): boolean {
   const leftCompany = recordFieldText(left, "companyName");
   const rightCompany = recordFieldText(right, "companyName");
   if (leftCompany && rightCompany) {
-    return false;
+    // Text and page images can give exactly the same undated role different
+    // candidate IDs. Company and title alone cannot identify a stint.
+    return (
+      Boolean(recordFieldText(left, "title")) && isDeepStrictEqual(left, right)
+    );
   }
   const leftStart = recordFieldText(left, "startDate");
   const rightStart = recordFieldText(right, "startDate");

@@ -7,6 +7,24 @@ import type { WebSocket, WebSocketServer } from "ws";
 const SOCKET_OPEN = 1;
 const WAIT_FOR_PAINT =
   "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))";
+/** Coalesce hidden-view compositor frame subscriptions across sequential input steps. */
+const INPUT_PAINT_HOLD_MS = 150;
+const WAKE_PAGE_METHODS = new Set([
+  "Runtime.evaluate",
+  "Runtime.callFunctionOn",
+  "Runtime.awaitPromise",
+  "Runtime.runScript",
+  "Page.navigate",
+  "Page.reload",
+  "Page.getLayoutMetrics",
+  "Page.captureScreenshot",
+  "Page.printToPDF",
+  "Page.createIsolatedWorld",
+]);
+const IGNORED_EMULATION_METHODS = new Set([
+  "Emulation.setDeviceMetricsOverride",
+  "Emulation.clearDeviceMetricsOverride",
+]);
 
 type Params = Record<string, unknown>;
 interface Request {
@@ -60,7 +78,12 @@ interface AttachedPage {
   page: BrowserCdpPage;
   info: TargetInfo;
   sessions: Set<string>;
+  focusEmulated?: boolean;
   pointerFrame?: Promise<unknown>;
+  paintSubscriptions?: number;
+  inputPaintHeld?: boolean;
+  inputPaintTimer?: ReturnType<typeof setTimeout>;
+  inputPaintUntil?: number;
   dispose: () => void;
 }
 interface SessionBinding {
@@ -97,7 +120,7 @@ export class BrowserCdpBridge {
   private discover = false;
   private disposed = false;
   private removeCreatedListener: (() => void) | null = null;
-  private readonly pendingAttachments = new Set<Promise<void>>();
+  private readonly pendingAttachments = new Map<string, Promise<void>>();
   private readonly tokenWaiters = new Map<
     string,
     (tabId: string | null) => void
@@ -262,10 +285,11 @@ export class BrowserCdpBridge {
       });
     });
     this.removeCreatedListener = this.host.onPageCreated((page) => {
-      const pending = this.attachPage(page).finally(() =>
-        this.pendingAttachments.delete(pending),
-      );
-      this.pendingAttachments.add(pending);
+      const pending = this.attachPage(page).finally(() => {
+        if (this.pendingAttachments.get(page.id) === pending)
+          this.pendingAttachments.delete(page.id);
+      });
+      this.pendingAttachments.set(page.id, pending);
       void pending.catch(() => undefined); // A page closed during attachment has no live target.
     });
     await Promise.all(this.host.pages().map((page) => this.attachPage(page)));
@@ -295,8 +319,9 @@ export class BrowserCdpBridge {
       return;
     const debuggerApi = page.contents.debugger;
     if (!debuggerApi.isAttached()) debuggerApi.attach("1.3");
+    const focusEmulated = this.host.emulateFocus?.(page.id) ?? false;
     await debuggerApi.sendCommand("Emulation.setFocusEmulationEnabled", {
-      enabled: this.host.emulateFocus?.(page.id) ?? false,
+      enabled: focusEmulated,
     });
     const native: unknown = await debuggerApi.sendCommand(
       "Target.getTargetInfo",
@@ -325,6 +350,7 @@ export class BrowserCdpBridge {
       page,
       info,
       sessions: new Set(),
+      focusEmulated,
       dispose: () => undefined,
     };
     this.targets.set(page.id, target);
@@ -399,6 +425,7 @@ export class BrowserCdpBridge {
     };
     const onNavigate = () => {
       delete target.pointerFrame;
+      this.releaseInputPaintHold(target);
       onChange();
     };
     const onClose = () => {
@@ -423,7 +450,20 @@ export class BrowserCdpBridge {
     page.contents.once("destroyed", onClose);
     target.dispose = () => {
       debuggerApi.removeListener("message", onMessage);
+      if (target.inputPaintTimer) {
+        clearTimeout(target.inputPaintTimer);
+        delete target.inputPaintTimer;
+      }
+      target.inputPaintHeld = false;
       if (!page.contents.isDestroyed()) {
+        if ((target.paintSubscriptions ?? 0) > 0) {
+          target.paintSubscriptions = 0;
+          try {
+            page.contents.endFrameSubscription?.();
+          } catch {
+            /* Best-effort frame subscription cleanup on dispose. */
+          }
+        }
         page.contents.removeListener("did-navigate", onNavigate);
         page.contents.removeListener("did-navigate-in-page", onChange);
         page.contents.removeListener("page-title-updated", onChange);
@@ -592,7 +632,7 @@ export class BrowserCdpBridge {
       if (p.browserContextId && p.browserContextId !== this.contextId)
         throw new Error("Unknown browser context.");
       const page = await this.host.createPage(string(p.url) || "about:blank");
-      await Promise.all([...this.pendingAttachments]);
+      await this.pendingAttachments.get(page.id);
       const target = this.targets.get(page.id);
       if (!target)
         throw new Error("The new browser page closed before it was ready.");
@@ -635,9 +675,13 @@ export class BrowserCdpBridge {
         p.browserContextId !== this.contextId
       )
         throw new Error("Unknown browser context.");
-      const target = [...this.targets.values()].find(
+      const liveTargets = [...this.targets.values()].filter(
         (candidate) => !candidate.page.contents.isDestroyed(),
       );
+      const target =
+        liveTargets.find(
+          (candidate) => !candidate.page.contents.isLoading?.(),
+        ) ?? liveTargets[0];
       if (!target)
         throw new Error("A browser page is required for session cookies.");
       // Playwright's APIRequestContext syncs cookies using browser-level Storage
@@ -676,17 +720,17 @@ export class BrowserCdpBridge {
     // Native geometry stays host-owned. Focus emulation is decided by the
     // host (see syncFocusEmulation), never by the automation client.
     if (request.method === "Emulation.setFocusEmulationEnabled") {
-      return this.forward(binding, request.method, {
-        enabled: this.host.emulateFocus?.(binding.target.page.id) ?? false,
-      });
+      const enabled = this.host.emulateFocus?.(binding.target.page.id) ?? false;
+      binding.target.focusEmulated = enabled;
+      try {
+        return await this.forward(binding, request.method, { enabled });
+      } catch (error) {
+        if (binding.target.focusEmulated === enabled)
+          delete binding.target.focusEmulated;
+        throw error;
+      }
     }
-    if (
-      [
-        "Emulation.setDeviceMetricsOverride",
-        "Emulation.clearDeviceMetricsOverride",
-      ].includes(request.method)
-    )
-      return {};
+    if (IGNORED_EMULATION_METHODS.has(request.method)) return {};
     return this.forward(binding, request.method, p);
   }
 
@@ -713,34 +757,35 @@ export class BrowserCdpBridge {
       method.startsWith("DOM.") ||
       method.startsWith("DOMSnapshot.") ||
       method.startsWith("Accessibility.") ||
-      [
-        "Runtime.evaluate",
-        "Runtime.callFunctionOn",
-        "Runtime.awaitPromise",
-        "Runtime.runScript",
-        "Page.navigate",
-        "Page.reload",
-        "Page.getLayoutMetrics",
-        "Page.captureScreenshot",
-        "Page.printToPDF",
-        "Page.createIsolatedWorld",
-      ].includes(method);
+      WAKE_PAGE_METHODS.has(method);
     const needsFocus =
       input ||
       method === "Page.captureScreenshot" ||
       method === "Page.printToPDF";
     let focusTimer: ReturnType<typeof setTimeout> | undefined;
     let focusReady: Promise<void> | undefined;
+    const heldInputPaint = input && this.acquireInputPaintHold(target);
     try {
-      if (wakePage)
-        await this.host.onAutomationCommand?.(pageId, true, needsFocus);
-      if (mouse) {
+      if (wakePage) {
+        const wakePending = this.host.onAutomationCommand?.(
+          pageId,
+          true,
+          needsFocus,
+        );
+        if (wakePending) await wakePending;
+      }
+      if (mouse || (input && target.pointerFrame)) {
         // A newly loaded hidden tab can acknowledge input before it has a
-        // surface that receives pointer events. Keep it awake through a paint
-        // and share that wait across the move, press and release commands.
-        const frame = (target.pointerFrame ??= contents.debugger.sendCommand(
-          "Runtime.evaluate",
-          { expression: WAIT_FOR_PAINT, awaitPromise: true },
+        // surface that receives pointer events. Later input, including keys,
+        // shares that first paint so typing cannot overtake the click. A
+        // keyboard-only page never starts a pointer wait.
+        const frame = (target.pointerFrame ??= this.waitForPaintFrame(
+          target,
+          () =>
+            contents.debugger.sendCommand("Runtime.evaluate", {
+              expression: WAIT_FOR_PAINT,
+              awaitPromise: true,
+            }),
         ));
         try {
           await frame;
@@ -781,38 +826,164 @@ export class BrowserCdpBridge {
       return record(result) ? result : {};
     } finally {
       clearTimeout(focusTimer);
+      if (heldInputPaint) this.scheduleInputPaintRelease(target);
       try {
         if (focusReady) {
           try {
             await focusReady;
           } finally {
-            await this.host.onAutomationCommand?.(pageId, false, true);
+            const focusDone = this.host.onAutomationCommand?.(
+              pageId,
+              false,
+              true,
+            );
+            if (focusDone) await focusDone;
           }
         }
       } finally {
-        if (wakePage)
-          await this.host.onAutomationCommand?.(pageId, false, needsFocus);
+        if (wakePage) {
+          const wakeDone = this.host.onAutomationCommand?.(
+            pageId,
+            false,
+            needsFocus,
+          );
+          if (wakeDone) await wakeDone;
+        }
+      }
+    }
+  }
+
+  /** Records a host-applied focus-emulation state for one attached tab. */
+  noteFocusEmulation(pageId: string, enabled: boolean): void {
+    const target = this.targets.get(pageId);
+    if (target) target.focusEmulated = enabled;
+  }
+
+  /**
+   * Re-apply the host's focus-emulation decision to attached pages whose
+   * focus state changed. Unchanged tabs (including pages mid-navigation) are
+   * skipped so syncing focus never blocks unrelated work on another tab.
+   */
+  async syncFocusEmulation(pageId?: string): Promise<void> {
+    const targets = pageId
+      ? [this.targets.get(pageId)].filter(
+          (target): target is AttachedPage => Boolean(target),
+        )
+      : [...this.targets.values()];
+    await Promise.all(
+      targets
+        .filter((target) => !target.page.contents.isDestroyed())
+        .map(async (target) => {
+          const enabled = this.host.emulateFocus?.(target.page.id) ?? false;
+          if (target.focusEmulated === enabled) return;
+          target.focusEmulated = enabled;
+          try {
+            await target.page.contents.debugger.sendCommand(
+              "Emulation.setFocusEmulationEnabled",
+              { enabled },
+            );
+          } catch {
+            if (target.focusEmulated === enabled) delete target.focusEmulated;
+          }
+        }),
+    );
+  }
+
+  private acquirePaintSubscription(target: AttachedPage): boolean {
+    const contents = target.page.contents;
+    const canSubscribe =
+      !contents.isDestroyed() &&
+      typeof contents.beginFrameSubscription === "function" &&
+      typeof contents.endFrameSubscription === "function";
+    if (!canSubscribe) return false;
+    target.paintSubscriptions = (target.paintSubscriptions ?? 0) + 1;
+    if (target.paintSubscriptions === 1) {
+      try {
+        contents.beginFrameSubscription(true, () => undefined);
+      } catch {
+        target.paintSubscriptions = 0;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private releasePaintSubscription(target: AttachedPage): void {
+    if ((target.paintSubscriptions ?? 0) <= 0) return;
+    target.paintSubscriptions = (target.paintSubscriptions ?? 1) - 1;
+    const contents = target.page.contents;
+    if (target.paintSubscriptions === 0 && !contents.isDestroyed()) {
+      try {
+        contents.endFrameSubscription();
+      } catch {
+        /* A destroyed or detached webContents has no active subscription. */
       }
     }
   }
 
   /**
-   * Re-apply the host's focus-emulation decision to every attached page.
-   * Emulated focus lets pages fire focus events and report document.hasFocus()
-   * while automation drives a tab the user is not looking at.
+   * Keep the hidden WebContentsView compositor (and any cross-origin OOPIF
+   * subframes) awake for the full duration of a pointer/keyboard burst so
+   * sequential mouseMoved/mousePressed/mouseReleased steps do not fall back to
+   * ~1 Hz background throttling between CDP commands.
    */
-  async syncFocusEmulation(): Promise<void> {
-    await Promise.all(
-      [...this.targets.values()]
-        .filter((target) => !target.page.contents.isDestroyed())
-        .map((target) =>
-          target.page.contents.debugger
-            .sendCommand("Emulation.setFocusEmulationEnabled", {
-              enabled: this.host.emulateFocus?.(target.page.id) ?? false,
-            })
-            .catch(() => undefined),
-        ),
-    );
+  private acquireInputPaintHold(target: AttachedPage): boolean {
+    delete target.inputPaintUntil;
+    if (target.inputPaintHeld) return true;
+    if (!this.acquirePaintSubscription(target)) return false;
+    target.inputPaintHeld = true;
+    return true;
+  }
+
+  private releaseInputPaintHold(target: AttachedPage): void {
+    delete target.inputPaintUntil;
+    if (target.inputPaintTimer) {
+      clearTimeout(target.inputPaintTimer);
+      delete target.inputPaintTimer;
+    }
+    if (!target.inputPaintHeld) return;
+    target.inputPaintHeld = false;
+    this.releasePaintSubscription(target);
+  }
+
+  private scheduleInputPaintRelease(target: AttachedPage): void {
+    if (!target.inputPaintHeld) return;
+    target.inputPaintUntil = Date.now() + INPUT_PAINT_HOLD_MS;
+    if (target.inputPaintTimer) return;
+    const arm = (delayMs: number) => {
+      target.inputPaintTimer = setTimeout(() => {
+        delete target.inputPaintTimer;
+        const until = target.inputPaintUntil;
+        if (until === undefined) return;
+        const remaining = until - Date.now();
+        if (remaining > 0) {
+          arm(remaining);
+          return;
+        }
+        delete target.inputPaintUntil;
+        this.releaseInputPaintHold(target);
+      }, delayMs);
+      target.inputPaintTimer.unref?.();
+    };
+    arm(INPUT_PAINT_HOLD_MS);
+  }
+
+  /**
+   * Hidden WebContentsViews throttle requestAnimationFrame to ~1 Hz while no
+   * capturer is attached. Subscribing briefly for the paint wait wakes the
+   * compositor without showing the view, disabling background throttling, or
+   * keeping the page active afterwards.
+   */
+  private async waitForPaintFrame(
+    target: AttachedPage,
+    wait: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const subscribed = this.acquirePaintSubscription(target);
+    try {
+      return await wait();
+    } finally {
+      if (subscribed) this.releasePaintSubscription(target);
+    }
   }
 
   private async captureScreenshot(
@@ -867,10 +1038,12 @@ export class BrowserCdpBridge {
     const contents = binding.target.page.contents;
     // Focus is scoped to this screenshot by captureScreenshot. Wait for a
     // current frame on this page without unthrottling the whole host window.
-    await this.forward(binding, "Runtime.evaluate", {
-      expression: WAIT_FOR_PAINT,
-      awaitPromise: true,
-    });
+    await this.waitForPaintFrame(binding.target, () =>
+      this.forward(binding, "Runtime.evaluate", {
+        expression: WAIT_FOR_PAINT,
+        awaitPromise: true,
+      }),
+    );
     const snapshot = await contents.capturePage(
       {
         x: Math.round(x),

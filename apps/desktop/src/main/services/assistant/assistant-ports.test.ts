@@ -19,6 +19,13 @@ vi.mock("../../adapters/resume-document", () => ({
 }));
 vi.mock("../../routes/job-finder", () => ({}));
 vi.mock("../browser/embedded-browser", () => ({ getEmbeddedBrowser: vi.fn() }));
+vi.mock("../browser/load-embedded-browser", async () => {
+  const { getEmbeddedBrowser } = await import("../browser/embedded-browser");
+  return {
+    getLoadedEmbeddedBrowser: () => getEmbeddedBrowser() ?? null,
+    loadEmbeddedBrowser: () => Promise.resolve(getEmbeddedBrowser()),
+  };
+});
 vi.mock("../job-finder/candidate-asset-library-instance", () => ({
   getCandidateAssetLibrary: () => ({
     list: () => Promise.resolve({ assets: [] }),
@@ -192,7 +199,14 @@ describe("Assistant store-backed resume files", () => {
     );
     const expected = { application: { id: 7 } };
     vi.mocked(runAssistantReadCommand).mockResolvedValue(expected as never);
-    createAssistantHostPorts({ browserHost: "embedded" });
+    vi.mocked(createAssistantBrowserPort).mockReturnValue({
+      show: vi.fn(() => Promise.resolve()),
+      visibleTab: () => null,
+      lease: vi.fn(),
+    });
+    const hostPorts = createAssistantHostPorts({ browserHost: "embedded" });
+    expect(createAssistantBrowserPort).not.toHaveBeenCalled();
+    await hostPorts.browser?.show?.();
     const read = vi.mocked(createAssistantBrowserPort).mock.calls.at(-1)![1];
     expect(await read(7)).toEqual(expected);
     expect(runAssistantReadCommand).toHaveBeenCalledWith(

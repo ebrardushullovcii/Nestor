@@ -27,6 +27,82 @@ afterAll(async () => {
 }, 30_000);
 
 describe("browser reader value readback and opaque/unreadable controls", () => {
+  test("distinguishes a picker query from a submitted free-text combobox, including after blur", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form>
+        <div>
+          <label for="place">Location</label>
+          <input type="hidden" name="place">
+          <input id="place" role="combobox" aria-expanded="false" aria-controls="places">
+          <div id="places" role="listbox" hidden>
+            <div role="option" aria-selected="true">Cloud Harbor</div>
+          </div>
+        </div>
+        <div>
+          <label for="topic">Topic</label>
+          <input type="hidden" name="other">
+          <input id="topic" role="combobox" name="topic" value="Custom topic"
+            aria-expanded="true" aria-controls="topics">
+          <div id="topics" role="listbox"><div role="option">Other</div></div>
+        </div>
+        <script>
+          const input = document.querySelector("#place");
+          const popup = document.querySelector("#places");
+          function toggle(open) {
+            input.setAttribute("aria-expanded", String(open));
+            popup.hidden = !open;
+          }
+          input.oninput = () => toggle(true);
+          input.onblur = () => toggle(false);
+          input.onkeydown = event => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            input.value = popup.firstElementChild.textContent;
+            document.querySelector("[name=place]").value = "internal-place-id";
+            input.blur();
+          };
+        </script>`);
+      const hands = createApplyPageHands(
+        createPlaywrightApplyPageMechanics(page),
+      );
+      const initial = await hands.observe();
+      const ref = initial.controls.find((c) => c.label === "Location")!.ref;
+      const write = await hands.fillText(ref, "Clo");
+      expect(write.controlState).toMatchObject({
+        value: "Clo",
+        selectedItems: [],
+      });
+      for (const focused of [true, false]) {
+        if (!focused) await page.locator("#topic").focus();
+        const obs = await hands.observe();
+        expect(obs.controls.find((c) => c.ref === ref)).toMatchObject({
+          answered: false,
+          value: "Clo",
+          selectedItems: [],
+          interaction: { focused },
+        });
+        expect(describeObservation(obs)).toContain(
+          'nothing selected · search text in the box: "Clo"',
+        );
+        expect(obs.controls.find((c) => c.label === "Topic")).toMatchObject({
+          answered: true,
+          value: "Custom topic",
+        });
+      }
+      await page.locator("#place").press("Enter");
+      const committed = await hands.observe();
+      expect(committed.controls.find((c) => c.ref === ref)).toMatchObject({
+        answered: true,
+        value: "Cloud Harbor",
+        interaction: { focused: false },
+      });
+      expect(JSON.stringify(committed)).not.toContain("internal-place-id");
+    } finally {
+      await page.close();
+    }
+  });
+
   test("reads back held items and composite selected labels during observation and after edits", async () => {
     const page = await browser.newPage();
     try {

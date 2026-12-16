@@ -1,6 +1,6 @@
 import type { Frame, Page } from "playwright";
 
-const DOCUMENT_QUIET_MS = 300;
+const DOCUMENT_QUIET_MS = 240;
 
 /** A quiet page with no observed progress may still be waiting for the site. */
 export async function waitForPageSettle(page: Page, milliseconds: number) {

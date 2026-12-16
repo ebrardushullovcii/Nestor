@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
-import { ApplyAgentTimingSchema } from "./agent-timing";
+import {
+  APPLY_REQUEST_TOOL_CALLS_RECORDED,
+  ApplyAgentTimingSchema,
+} from "./agent-timing";
 import {
   ApplyExecutionResultSchema,
   ApplicationAttemptSchema,
@@ -147,6 +150,54 @@ test("question and answer timing plus fill sources survive persisted result pars
   ).toEqual(measured);
   expect(
     ApplyAgentTimingSchema.safeParse({ ...measured, questionReadingCalls: -1 })
+      .success,
+  ).toBe(false);
+});
+
+test("per-request diagnostics and preparation attempts are optional for older records and value-free", () => {
+  // A record saved before these fields existed still loads unchanged.
+  const older = ApplyAgentTimingSchema.parse(timing);
+  expect(older.preparationAttempts).toBeUndefined();
+  expect(older.requests[0]).toEqual({
+    turn: 1,
+    historyChars: 2000,
+    observationChars: 500,
+  });
+  const measured = {
+    ...timing,
+    preparationAttempts: 2,
+    requests: [
+      {
+        ...timing.requests[0],
+        toolNames: ["fill_fields", "observe"],
+        toolStatuses: ["failed", "not_attempted"],
+        pageStepHash: "0123456789abcdef",
+        unattemptedCount: 2,
+        reconnected: true,
+        noToolReply: false,
+        attemptIndex: 2,
+      },
+    ],
+  };
+  expect(
+    ApplyExecutionResultSchema.parse({ ...result, agentTiming: measured })
+      .agentTiming,
+  ).toEqual(measured);
+  for (const invalid of [
+    { toolStatuses: ["typed a value"] },
+    { unattemptedCount: -1 },
+    { attemptIndex: 0 },
+    { pageStepHash: "" },
+    { toolNames: Array(APPLY_REQUEST_TOOL_CALLS_RECORDED + 1).fill("observe") },
+  ])
+    expect(
+      ApplyAgentTimingSchema.safeParse({
+        ...measured,
+        requests: [{ ...measured.requests[0], ...invalid }],
+      }).success,
+    ).toBe(false);
+  expect(
+    ApplyAgentTimingSchema.safeParse({ ...measured, preparationAttempts: 0 })
       .success,
   ).toBe(false);
 });

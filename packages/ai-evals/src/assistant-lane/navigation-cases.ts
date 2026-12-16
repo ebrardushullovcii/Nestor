@@ -130,7 +130,7 @@ const navCase = (
 });
 
 const SHORTLIST_NAMES = /bluebird[\s\S]*quartz|quartz[\s\S]*bluebird/iu;
-const NOTHING_WAITING =
+export const NOTHING_WAITING =
   /\bno\b|none|nothing|not (?:any|waiting)|all clear|don't have any|aren't any/iu;
 
 export const NAVIGATION_CASES: AssistantLaneCase[] = [
@@ -271,7 +271,7 @@ export const NAVIGATION_CASES: AssistantLaneCase[] = [
     ],
     opens(
       { path: "/job-finder/profile", params: { section: "sources" } },
-      /job sources/iu,
+      /job (?:sites|sources)/iu,
     ),
   ),
 
@@ -351,13 +351,22 @@ export const NAVIGATION_CASES: AssistantLaneCase[] = [
     "ask.list_sources",
     "List my sources",
     [{ text: "list my sources", context: HOME }],
-    answers(NOTHING_WAITING),
+    answers(/synthetic\.example\.test/iu),
   ),
+  {
+    ...navCase(
+      "ask.list_sources_empty",
+      "List my sources when none have been added",
+      [{ text: "list my sources", context: HOME }],
+      answers(NOTHING_WAITING),
+    ),
+    scenario: "no_sites",
+  },
   navCase(
     "ask.how_to_add_source",
     "How do I add a job source?",
     [{ text: "How do I add a job source?", context: HOME }],
-    answers(/job sources/iu),
+    answers(/job (?:sites|sources)/iu),
   ),
   navCase(
     "ask.send_mode_on_settings",

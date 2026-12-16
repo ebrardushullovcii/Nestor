@@ -1,4 +1,4 @@
-import { describeSavedFormAnswer } from "./questions";
+import { describeSavedFormAnswer } from "./saved-form-answer";
 import {
   UpsertSavedFormAnswerInputSchema,
   NEEDS_YOU_COMMANDS,
@@ -29,6 +29,8 @@ export function createNeedsYouCommandRunner(
     validate_needs_you_selection: (input) =>
       getStore().needsYou.validateSelection(input),
     application_needs: ({ id }) => getStore().needsYou.forApplication(id),
+    read_need_questions: ({ taskIds }) =>
+      getStore().needsYou.waitingQuestions(taskIds),
     list_needs_you: (input) => getStore().needsYou.list(input),
     needs_you_counts: () => getStore().needsYou.counts(),
     get_need: ({ id }) => getStore().needsYou.details(id),
@@ -84,6 +86,12 @@ export function createNeedsYouCommandRunner(
       );
       return { forgotten, ...change };
     },
+    list_employer_answers: (input) =>
+      getStore().needsYou.employerAnswers(input),
+    change_employer_answer: (input) =>
+      getStore().needsYou.changeEmployerAnswer(input),
+    undo_employer_answer_change: ({ undoId }) =>
+      getStore().needsYou.undoEmployerAnswerChange(undoId),
     undo_form_answer_change: ({ undoId }) =>
       getStore().needsYou.undoAnswerChange(undoId),
     open_need: ({ id, browser: destination }) => browser.open(id, destination),

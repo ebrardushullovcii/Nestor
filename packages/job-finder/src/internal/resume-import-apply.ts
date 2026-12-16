@@ -1,5 +1,6 @@
 import { selfLimitSlice } from "@nestor/core";
 import {
+  applyCompensationPreferenceChange,
   CandidateProfileSchema,
   CandidateWorkEligibilitySchema,
   isFreshStartCandidateProfile,
@@ -26,6 +27,9 @@ import {
 import { partitionStrengthsAndSkills } from "./profile-setup-strengths-partition";
 import {
   buildEffectiveExperiencesForProofReconciliation,
+  deriveBaseResumeSourceIdentity,
+  isObject,
+  normalizeImportCurrency,
   proofHasExplicitProvenance,
   sameProofPoint,
   sameProofProvenance,
@@ -39,6 +43,7 @@ import {
   shouldPreferCandidateOverExistingValue,
 } from "./resume-import-reconciliation";
 import { normalizeText, uniqueStrings } from "./shared";
+import { deriveResumeNameParts } from "./resume-identity";
 
 type ResolvedResumeImportSelection = {
   scalarFields: Partial<
@@ -68,7 +73,7 @@ type ResolvedResumeImportSelection = {
       | "personalWebsiteUrl"
     >
   > & {
-    salaryCurrency?: string | null;
+    salaryCurrency?: { value: string | null; explicit: boolean };
     employmentTypes?: { values: string[]; explicit: boolean };
     compensation?: {
       value: JobSearchPreferences["compensation"];
@@ -349,7 +354,10 @@ function buildResolvedSelection(
     }
 
     const existing = scalarCandidates.get(key);
-    if (key === "search_preferences.compensation") {
+    if (
+      key === "search_preferences.compensation" ||
+      key === "search_preferences.salaryCurrency"
+    ) {
       if (candidate.id === confirmedCandidateId) {
         scalarCandidates.set(key, candidate);
         continue;
@@ -494,7 +502,22 @@ function buildResolvedSelection(
           typeof value === "string" ? value : null;
         break;
       case "search_preferences.compensation": {
-        const parsed = CompensationPreferenceSchema.safeParse(value);
+        // A model can supply the currency inside the pay record or as
+        // salaryCurrency beside it. Only complete omitted fields, preserving
+        // an explicit unknown currency and any stated clarification.
+        if (!isObject(value)) break;
+        const currency = normalizeImportCurrency(
+          value.currency === undefined && value.currencyStatus === undefined
+            ? scalarCandidates.get("search_preferences.salaryCurrency")?.value
+            : value.currency,
+        );
+        const parsed = CompensationPreferenceSchema.safeParse({
+          ...value,
+          currency,
+          currencyStatus:
+            value.currencyStatus ??
+            (currency ? "explicit" : "needs_clarification"),
+        });
         if (parsed.success)
           selection.scalarFields.compensation = {
             value: parsed.data,
@@ -503,8 +526,10 @@ function buildResolvedSelection(
         break;
       }
       case "search_preferences.salaryCurrency":
-        selection.scalarFields.salaryCurrency =
-          typeof value === "string" ? value : null;
+        selection.scalarFields.salaryCurrency = {
+          value: normalizeImportCurrency(value),
+          explicit: candidate.id === confirmedCandidateId,
+        };
         break;
       case "application_identity.preferredEmail":
         selection.scalarFields.applicationIdentity = {
@@ -780,19 +805,12 @@ function mergeResolvedSelectionIntoWorkspace(
   const currentLocation =
     selection.scalarFields.currentLocation ?? profile.currentLocation;
   const fullName = selection.scalarFields.fullName ?? profile.fullName;
-  const [derivedFirstName, ...remainingNameParts] =
-    typeof fullName === "string"
-      ? fullName.trim().split(/\s+/).filter(Boolean)
-      : [];
-  const derivedLastName =
-    remainingNameParts.length > 0
-      ? remainingNameParts[remainingNameParts.length - 1]
-      : null;
-  const derivedMiddleName =
-    remainingNameParts.length > 1
-      ? remainingNameParts.slice(0, -1).join(" ")
-      : null;
-  const locationParts = parseLocationParts(currentLocation);
+  const name = deriveResumeNameParts(fullName, selection.scalarFields);
+  // An unrelated later stage must not parse the old display line again.
+  // A blank region can be the correct value, as in "Rotterdam, NL".
+  const locationParts = parseLocationParts(
+    selection.scalarFields.currentLocation,
+  );
   // Named technologies belong in Skills, not Strengths — the profile tells the
   // user exactly that, so an applied import must not contradict it.
   const partitionedSkills = partitionStrengthsAndSkills({
@@ -803,7 +821,11 @@ function mergeResolvedSelectionIntoWorkspace(
       ...(selection.scalarFields.skillGroups?.highlightedSkills ?? []),
       ...profile.skills,
     ],
-    skills: selection.scalarFields.skills ?? [],
+    // Some readings supply only categories. When the model also gave
+    // a flat skills list, keep that selection intact.
+    skills:
+      selection.scalarFields.skills ??
+      Object.values(selection.scalarFields.skillGroups ?? {}).flat(),
     strengths: selection.scalarFields.skillGroups?.highlightedSkills ?? [],
   });
   const namedLinks = [
@@ -883,8 +905,17 @@ function mergeResolvedSelectionIntoWorkspace(
     return input.existingPreferred ?? input.existingPrimary;
   };
 
+  // The shared merge retains saved dates for omitted fields. A role
+  // explicitly marked current has an open end, not a missing date.
+  const openRoles = new Set(
+    selection.experiences
+      .filter((entry) => entry.isCurrent)
+      .map((entry) => entry.id),
+  );
   const mergedExperiences = mergeExperienceRecords(
-    profile.experiences,
+    profile.experiences.map((entry) =>
+      openRoles.has(entry.id) ? { ...entry, endDate: null } : entry,
+    ),
     selection.experiences,
     {
       replaceAchievementsForRecordIds: candidates
@@ -914,24 +945,21 @@ function mergeResolvedSelectionIntoWorkspace(
     ),
   );
 
+  const sourceIdentity = deriveBaseResumeSourceIdentity(candidates);
   return {
     profile: CandidateProfileSchema.parse({
       ...profile,
-      firstName:
-        selection.scalarFields.firstName ??
-        (selection.scalarFields.fullName
-          ? (derivedFirstName ?? profile.firstName)
-          : profile.firstName),
-      lastName:
-        selection.scalarFields.lastName ??
-        (selection.scalarFields.fullName
-          ? (derivedLastName ?? profile.lastName)
-          : profile.lastName),
+      firstName: selection.scalarFields.fullName
+        ? name.firstName
+        : (selection.scalarFields.firstName ?? profile.firstName),
+      lastName: selection.scalarFields.fullName
+        ? name.lastName
+        : (selection.scalarFields.lastName ?? profile.lastName),
       middleName:
         selection.scalarFields.middleName !== undefined
           ? selection.scalarFields.middleName
           : selection.scalarFields.fullName
-            ? derivedMiddleName
+            ? name.middleName
             : profile.middleName,
       fullName,
       headline: selection.scalarFields.headline ?? profile.headline,
@@ -1066,30 +1094,7 @@ function mergeResolvedSelectionIntoWorkspace(
       ),
       baseResume: {
         ...profile.baseResume,
-        ...(candidates.some(
-          (candidate) => candidate.sourceKind === "model_identity_summary",
-        )
-          ? {
-              sourceIdentity: {
-                fullName:
-                  candidates.find(
-                    (candidate) =>
-                      candidate.sourceKind === "model_identity_summary" &&
-                      candidate.target.section === "identity" &&
-                      candidate.target.key === "fullName" &&
-                      typeof candidate.value === "string",
-                  )?.value ?? null,
-                email:
-                  candidates.find(
-                    (candidate) =>
-                      candidate.sourceKind === "model_identity_summary" &&
-                      candidate.target.section === "contact" &&
-                      candidate.target.key === "email" &&
-                      typeof candidate.value === "string",
-                  )?.value ?? null,
-              },
-            }
-          : {}),
+        ...(sourceIdentity ? { sourceIdentity } : {}),
         extractionStatus: "ready",
         lastAnalyzedAt: new Date().toISOString(),
         analysisProviderKind,
@@ -1097,38 +1102,87 @@ function mergeResolvedSelectionIntoWorkspace(
         analysisWarnings: [...analysisWarnings],
       },
     }),
-    searchPreferences: JobSearchPreferencesSchema.parse({
-      ...searchPreferences,
-      targetRoles: selection.scalarFields.targetRoles?.length
-        ? uniqueStrings(selection.scalarFields.targetRoles)
-        : searchPreferences.targetRoles,
-      locations: selection.scalarFields.locations?.length
-        ? uniqueStrings(selection.scalarFields.locations)
-        : searchPreferences.locations,
-      // A header that literally says "Remote" answers the work-mode question
-      // the person would otherwise be asked; saved choices are never replaced.
-      workModes:
-        searchPreferences.workModes.length === 0 &&
-        selection.scalarFields.workModes?.length
-          ? uniqueStrings(selection.scalarFields.workModes)
-          : searchPreferences.workModes,
-      employmentTypes:
-        selection.scalarFields.employmentTypes?.explicit ||
-        searchPreferences.employmentTypes.length === 0
-          ? (selection.scalarFields.employmentTypes?.values ??
-            searchPreferences.employmentTypes)
-          : searchPreferences.employmentTypes,
-      compensation:
-        selection.scalarFields.compensation?.explicit ||
-        (searchPreferences.compensation.minimum === null &&
-          searchPreferences.compensation.currency === null)
+    searchPreferences: (() => {
+      const hasSavedCompensation =
+        searchPreferences.compensation.minimum !== null ||
+        searchPreferences.compensation.maximum !== null ||
+        searchPreferences.compensation.currency !== null;
+      const selectedCompensation =
+        selection.scalarFields.compensation?.explicit || !hasSavedCompensation
           ? (selection.scalarFields.compensation?.value ??
             searchPreferences.compensation)
-          : searchPreferences.compensation,
-      salaryCurrency:
-        selection.scalarFields.salaryCurrency ??
-        searchPreferences.salaryCurrency,
-    }),
+          : searchPreferences.compensation;
+      const importedCurrency =
+        selection.scalarFields.salaryCurrency?.value &&
+        /^[A-Z]{3}$/.test(selection.scalarFields.salaryCurrency.value)
+          ? selection.scalarFields.salaryCurrency.value
+          : null;
+      const currencyExplicit = Boolean(
+        selection.scalarFields.salaryCurrency?.explicit,
+      );
+      // Explicit currency confirmation updates the saved compensation too so
+      // compensation.currency, currencyStatus and salaryCurrency stay in sync
+      // (including when an older desired salary awaits clarification).
+      // Otherwise, a resume's stated currency only completes pay read from the
+      // same resume or fills an empty compensation; saved pay stays untouched.
+      const resolvedCompensation =
+        importedCurrency && currencyExplicit
+          ? applyCompensationPreferenceChange(selectedCompensation, {
+              currency: importedCurrency,
+              currencyStatus: "explicit",
+            })
+          : importedCurrency &&
+              selectedCompensation ===
+                selection.scalarFields.compensation?.value &&
+              selectedCompensation.currency === null &&
+              selection.scalarFields.compensation?.value.currencyStatus !==
+                "needs_clarification"
+            ? applyCompensationPreferenceChange(selectedCompensation, {
+                currency: importedCurrency,
+                currencyStatus: "explicit",
+              })
+            : importedCurrency &&
+                !hasSavedCompensation &&
+                !selection.scalarFields.compensation
+              ? applyCompensationPreferenceChange(selectedCompensation, {
+                  currency: importedCurrency,
+                  currencyStatus: "explicit",
+                })
+              : selectedCompensation;
+      const resolvedSalaryCurrency =
+        resolvedCompensation.currency !== null
+          ? resolvedCompensation.currency
+          : resolvedCompensation.currencyStatus === "needs_clarification" &&
+              (resolvedCompensation.minimum !== null ||
+                resolvedCompensation.maximum !== null)
+            ? null
+            : searchPreferences.salaryCurrency;
+
+      return JobSearchPreferencesSchema.parse({
+        ...searchPreferences,
+        targetRoles: selection.scalarFields.targetRoles?.length
+          ? uniqueStrings(selection.scalarFields.targetRoles)
+          : searchPreferences.targetRoles,
+        locations: selection.scalarFields.locations?.length
+          ? uniqueStrings(selection.scalarFields.locations)
+          : searchPreferences.locations,
+        // A header that literally says "Remote" answers the work-mode question
+        // the person would otherwise be asked; saved choices are never replaced.
+        workModes:
+          searchPreferences.workModes.length === 0 &&
+          selection.scalarFields.workModes?.length
+            ? uniqueStrings(selection.scalarFields.workModes)
+            : searchPreferences.workModes,
+        employmentTypes:
+          selection.scalarFields.employmentTypes?.explicit ||
+          searchPreferences.employmentTypes.length === 0
+            ? (selection.scalarFields.employmentTypes?.values ??
+              searchPreferences.employmentTypes)
+            : searchPreferences.employmentTypes,
+        compensation: resolvedCompensation,
+        salaryCurrency: resolvedSalaryCurrency,
+      });
+    })(),
   };
 }
 
@@ -1156,6 +1210,8 @@ export function normalizeShoutedName(name: string): string {
 
 export function applyResolvedResumeImportCandidatesToWorkspace(input: {
   profile: CandidateProfile;
+  /** Roles as saved when the deferred reading started, before any renames. */
+  proofSource?: Pick<CandidateProfile, "experiences" | "projects">;
   searchPreferences: JobSearchPreferences;
   candidates: readonly ResumeImportFieldCandidate[];
   analysisProviderKind: ResumeImportRun["analysisProviderKind"];
@@ -1177,6 +1233,25 @@ export function applyResolvedResumeImportCandidatesToWorkspace(input: {
     input.candidates,
     input.confirmedCandidateId ?? null,
   );
+
+  // A role can be renamed while the independent proof reading is in flight.
+  // Resolve an explicit attribution against the original saved roles first,
+  // then carry that identity through the edit just like an already linked
+  // proof. Never promote an inference or attach a deleted role to a namesake.
+  if (input.proofSource) {
+    for (const proof of resolvedSelection.proofBank) {
+      if (proof.experienceId || !proof.employerName) continue;
+      const source = resolveProofEntryProvenance(proof, input.proofSource);
+      if (source.source !== "saved" || !source.experienceId) continue;
+      const current = input.profile.experiences.find(
+        (role) => !role.isDraft && role.id === source.experienceId,
+      );
+      if (!current) continue;
+      proof.experienceId = current.id;
+      proof.employerName = current.companyName;
+      proof.roleTitle = current.title;
+    }
+  }
 
   return mergeResolvedSelectionIntoWorkspace(
     input.profile,

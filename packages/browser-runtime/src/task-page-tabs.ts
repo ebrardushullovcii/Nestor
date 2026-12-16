@@ -15,6 +15,10 @@ import {
 import { markPrivateTracePage } from "./trace-page";
 
 const sessions = new WeakMap<Page, ApplyRawPageHands>();
+const auxiliaryClosers = new WeakMap<
+  Page,
+  (keepSendTab: boolean) => Promise<void>
+>();
 const activePages = new WeakMap<Page, () => Page>();
 const sendPages = new WeakMap<Page, Page>();
 const activeProbePages = new WeakSet<Page>();
@@ -158,6 +162,13 @@ export function taskSendPage(primary: Page): Page | null {
   const page = sendPages.get(primary);
   return page && !page.isClosed() ? page : null;
 }
+/** Closes any open auxiliary task tabs bound to `primary` (e.g. mailbox OTP tabs). */
+export async function closeTaskAuxiliaryTabs(
+  primary: Page,
+  options?: { keepSendTab?: boolean },
+): Promise<void> {
+  await auxiliaryClosers.get(primary)?.(options?.keepSendTab ?? true);
+}
 const owners = new WeakMap<Page, (page: Page) => void | Promise<void>>();
 export function configureTaskPageOwner(
   page: Page,
@@ -215,6 +226,7 @@ export function withTaskPageTabs(
     );
   };
   const closeAuxiliaryTabs = () => closeTabs(true);
+  auxiliaryClosers.set(primary, closeTabs);
   const base = create(primary);
   hands.set(primary, base);
   const operations: Pick<

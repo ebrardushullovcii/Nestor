@@ -21,6 +21,7 @@ export interface ProfileEditorValues {
     dateOfBirth: string;
     email: string;
     firstName: string;
+    storedFullName?: string;
     githubUrl: string;
     headline: string;
     lastName: string;

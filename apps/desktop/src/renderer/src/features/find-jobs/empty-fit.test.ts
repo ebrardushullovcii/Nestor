@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { emptyFitReason } from "./empty-fit";
 
-test("a dominant authorization limit explains the empty list and directs profile review", () => {
+test("a board location does not tell us whether work permission is missing", () => {
   expect(
     emptyFitReason(
       {
@@ -15,33 +15,13 @@ test("a dominant authorization limit explains the empty list and directs profile
       65,
     ),
   ).toEqual({
-    eligibility: true,
-    detail:
-      "All 60 are held back by work authorization in Germany. Your profile doesn't list Germany as a place you can work.",
-  });
-});
-
-test("mixed limits show counts without claiming they all share one reason", () => {
-  expect(
-    emptyFitReason(
-      {
-        total: 60,
-        checking: 0,
-        limits: [
-          { kind: "eligibility", countries: ["DE"], count: 32 },
-          { kind: "role", countries: [], count: 20 },
-        ],
-      },
-      65,
-    ),
-  ).toEqual({
     eligibility: false,
-    detail:
-      "60 found jobs score below 65. Most often: work authorization (32), role (20).",
+    unconfirmed: true,
+    detail: "60 saved jobs score below 65. Eligibility unclear (60)",
   });
 });
 
-test("blocked and unconfirmed authorization in the same country count as one visible reason", () => {
+test("mixed limits keep unresolved cases separate, even for the same country", () => {
   expect(
     emptyFitReason(
       {
@@ -49,15 +29,39 @@ test("blocked and unconfirmed authorization in the same country count as one vis
         checking: 0,
         limits: [
           { kind: "eligibility", countries: ["DE"], count: 30 },
-          { kind: "eligibility_unconfirmed", countries: ["DE"], count: 30 },
+          { kind: "eligibility_unconfirmed", countries: ["DE"], count: 14 },
+          { kind: "role", countries: [], count: 10 },
+          { kind: "eligibility_unconfirmed", countries: [], count: 4 },
         ],
-        workCountries: [],
+        workCountries: ["Germany"],
       },
       65,
     ),
   ).toEqual({
     eligibility: true,
+    unconfirmed: true,
     detail:
-      "All 60 are held back by work authorization in Germany. Your profile doesn't list Germany as a place you can work.",
+      "60 saved jobs score below 65. Eligibility conflict (30) · eligibility unclear (18) · role (10)",
+  });
+});
+
+test("a score with no stated limitation does not get an invented explanation", () => {
+  expect(emptyFitReason({ total: 1, checking: 0, limits: [] }, 85)).toEqual({
+    eligibility: false,
+    unconfirmed: false,
+    detail: "1 saved job scores below 85.",
+  });
+});
+
+test("surfaces unscored saved jobs when the filtered list is empty", () => {
+  expect(emptyFitReason({ total: 0, checking: 4, limits: [] }, 65)).toEqual({
+    eligibility: false,
+    unconfirmed: false,
+    detail: "4 saved jobs haven’t been scored yet.",
+  });
+  expect(emptyFitReason({ total: 2, checking: 3, limits: [] }, 65)).toEqual({
+    eligibility: false,
+    unconfirmed: false,
+    detail: "2 saved jobs score below 65. · 3 still unscored",
   });
 });

@@ -30,6 +30,46 @@ function status(search: {
 }
 
 describe("the last search line", () => {
+  it("shows unfinished work after stopping before the first site responds, even in a narrow panel", () => {
+    const stopped = status({ added: 0, merged: 0 });
+    if (!stopped.search) throw new Error("missing fixture");
+    stopped.search.state = "stopped";
+    stopped.search.sourcesDone = 0;
+    const lines = lastSearchLines(stopped);
+    expect(lines[0]).toContain("3 sites unfinished");
+    for (const line of lines) {
+      expect(line).toMatch(/stopped/i);
+      expect(line).not.toContain("nothing new");
+    }
+    stopped.search.sourcesDone = 2;
+    stopped.search.added = 4;
+    expect(lastSearchLine(stopped)).toMatch(/4 new jobs.*1 site unfinished/);
+  });
+
+  it.each(["failed", "needsYou", "partial"] as const)(
+    "keeps an incomplete %s search distinct from a successful empty search at every width",
+    (reason) => {
+      const run = status({ added: 0, merged: 0 });
+      expect(lastSearchLine(run)).toContain("nothing new");
+      run.progress = {
+        httpQueued: 0,
+        httpActive: 0,
+        browserQueued: 0,
+        browserActive: 0,
+        processing: 0,
+        fitQueued: 0,
+        fitActive: 0,
+        needsYou: 0,
+        failed: 0,
+        partial: 0,
+      };
+      run.progress[reason] = 1;
+      const lines = lastSearchLines(run);
+      expect(lines.join(" ")).not.toMatch(/nothing new|Searched today/);
+      expect(lines[0]).toMatch(/could not be read|needs you|more to read/);
+    },
+  );
+
   it.each([
     [
       1,

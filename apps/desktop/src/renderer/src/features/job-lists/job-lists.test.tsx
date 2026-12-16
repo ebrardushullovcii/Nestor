@@ -29,10 +29,12 @@ import {
   clearSelected,
   countSelected,
   isSelecting,
+  prefetchJobDetails,
   selectAll,
   stepSelectAll,
   toSelectionInput,
   toggleSelection,
+  useJobDetail,
   useJobList,
   type ListSelection,
 } from "./index";
@@ -335,12 +337,13 @@ describe("select mode", () => {
     ).toHaveProperty("disabled", true);
   });
 
-  it("shows skeleton rows, not the empty message, while the list loads", () => {
+  it("finishes fast local reads without flashing empty or skeleton rows", async () => {
+    store.saveFoundJobs({ searchId: null, jobs: [found(1)] });
     render(<FoundList />);
-    expect(document.querySelectorAll("[data-list-row-skeleton]").length).toBe(
-      8,
-    );
+    expect(document.querySelector("[data-list-row-skeleton]")).toBeNull();
     expect(screen.queryByText("Nothing found")).toBeNull();
+    expect(await screen.findByRole("button", { name: /Designer 1/ })).toBeTruthy();
+    expect(document.querySelector("[data-list-row-skeleton]")).toBeNull();
   });
 });
 
@@ -400,5 +403,58 @@ describe("adding job sites", () => {
       target: { value: "https://one.example.test\n\n" },
     });
     expect(screen.getByText("1 address")).toBeTruthy();
+  });
+});
+
+describe("useJobDetail prefetch cache", () => {
+  it("renders a prefetched job in a single commit without a redundant second render and still refreshes live on change", async () => {
+    const { ids } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [found(1), found(2)],
+    });
+    const [id1, id2] = ids;
+    prefetchJobDetails([id1, id2]);
+    await waitFor(() => expect(commands.filter((c) => c === "get_job").length).toBe(2));
+
+    let renders = 0;
+    function Probe({ id }: { id: number }) {
+      renders += 1;
+      const { job } = useJobDetail(id);
+      return (
+        <div data-testid="detail-title">
+          {job ? `${job.title}:${job.fitScore ?? "none"}` : "loading"}
+        </div>
+      );
+    }
+
+    const { rerender } = render(<Probe id={id1!} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("detail-title").textContent).toBe(
+        "Designer 1:none",
+      ),
+    );
+
+    renders = 0;
+    rerender(<Probe id={id2!} />);
+    expect(screen.getByTestId("detail-title").textContent).toBe(
+      "Designer 2:none",
+    );
+    expect(renders).toBe(1);
+
+    // Live store update must still invalidate and refetch the active job.
+    store.setFit([
+      {
+        id: id2!,
+        score: 99,
+        summary: "Updated fit",
+        reasons: ["Fresh"],
+        gaps: [],
+      },
+    ]);
+    await waitFor(() =>
+      expect(screen.getByTestId("detail-title").textContent).toBe(
+        "Designer 2:99",
+      ),
+    );
   });
 });

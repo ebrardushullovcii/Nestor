@@ -17,10 +17,21 @@ import {
 import { ProfileRecordCard } from "./profile-record-card";
 import { ProfileSectionHeader } from "./profile-section-header";
 import { useProfileAppendedRecordOpenSignal } from "./use-profile-appended-record-open-signal";
+import {
+  buildEducationFormFingerprint,
+  getProfileFormRecordOrigin,
+} from "../../lib/profile-editor-review-candidates";
+import {
+  SUGGESTION_STATUS_LABEL,
+  useRevealedSuggestionRows,
+} from "./use-revealed-suggestion-rows";
 
 interface ProfileBackgroundTabProps {
   backgroundArrays: ProfileBackgroundArrays;
   experienceOptions?: readonly { value: string; label: string }[];
+  /** An education row a review item asked to edit; opens (and shows) it. */
+  focusEducationRecordId?: string | null;
+  focusEducationOpenSignal?: string | null;
   projectOptions?: readonly { value: string; label: string }[];
   isProfileSetupPending?: boolean;
   profileForm: UseFormReturn<ProfileEditorValues>;
@@ -29,12 +40,27 @@ interface ProfileBackgroundTabProps {
 export function ProfileBackgroundTab({
   backgroundArrays,
   experienceOptions,
+  focusEducationRecordId = null,
+  focusEducationOpenSignal = null,
   projectOptions,
   isProfileSetupPending = false,
   profileForm,
 }: ProfileBackgroundTabProps) {
   const { certificationArray, educationArray } = backgroundArrays;
   const { register, watch } = profileForm;
+  const isEducationRowShown = useRevealedSuggestionRows(focusEducationRecordId);
+  // An imported school that is not saved yet is not part of the profile: it
+  // stays out of the list until the person opens it from its review item or
+  // has already changed it.
+  const shownEducationRows = educationArray.fields.flatMap((entry, index) => {
+    const value = watch(`records.education.${index}`);
+    const origin = value
+      ? getProfileFormRecordOrigin(value, buildEducationFormFingerprint(value))
+      : "saved";
+    return isEducationRowShown(entry.id, origin)
+      ? [{ entry, index, origin }]
+      : [];
+  });
   const {
     forgetAppendedRecord,
     getAppendedRecordOpenSignal,
@@ -123,13 +149,22 @@ export function ProfileBackgroundTab({
         />
 
         <div className="grid gap-4">
-          {educationArray.fields.length > 0 ? (
-            educationArray.fields.map((entry, index) => (
+          {shownEducationRows.length > 0 ? (
+            shownEducationRows.map(({ entry, index, origin }, position) => (
               <ProfileRecordCard
                 id={`education-record-${entry.id}`}
                 key={entry.fieldKey}
-                defaultOpen={index === 0}
-                forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
+                defaultOpen={
+                  position === 0 || entry.id === focusEducationRecordId
+                }
+                forceOpenSignal={
+                  entry.id === focusEducationRecordId
+                    ? focusEducationOpenSignal
+                    : getAppendedRecordOpenSignal(entry.id)
+                }
+                statusLabel={
+                  origin === "saved" ? undefined : SUGGESTION_STATUS_LABEL
+                }
                 summary={joinProfileSummaryParts([
                   // The card title already shows the degree (or the school
                   // when there is no degree); repeating it here printed the
@@ -148,20 +183,34 @@ export function ProfileBackgroundTab({
                   `Education ${index + 1}`
                 }
               >
+                {origin === "saved" ? null : (
+                  <p
+                    className="text-sm leading-6 text-foreground-soft"
+                    data-profile-suggested-record
+                  >
+                    Suggested from your resume. It is not in your profile until
+                    you confirm it; any change you make here adds it when you
+                    save.
+                  </p>
+                )}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
                     Education details
                   </p>
-                  <Button
-                    disabled={isProfileSetupPending}
-                    pending={isProfileSetupPending}
-                    onClick={() => handleRemoveEducation(index)}
-                    size="compact"
-                    type="button"
-                    variant="ghost"
-                  >
-                    Remove
-                  </Button>
+                  {/* An untouched suggestion has nothing to remove: Dismiss
+                      in its review item is how it goes away. */}
+                  {origin !== "suggestion" ? (
+                    <Button
+                      disabled={isProfileSetupPending}
+                      pending={isProfileSetupPending}
+                      onClick={() => handleRemoveEducation(index)}
+                      size="compact"
+                      type="button"
+                      variant="ghost"
+                    >
+                      Remove
+                    </Button>
+                  ) : null}
                 </div>
                 <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
                   <Field>
@@ -260,7 +309,7 @@ export function ProfileBackgroundTab({
             <ProfileRecordCard
               id={`certification-record-${entry.id}`}
               key={entry.fieldKey}
-              defaultOpen={index === 0 && educationArray.fields.length === 0}
+              defaultOpen={index === 0 && shownEducationRows.length === 0}
               forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
               summary={joinProfileSummaryParts([
                 watch(`records.certifications.${index}.name`),

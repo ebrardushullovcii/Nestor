@@ -64,6 +64,8 @@ export interface RawApplyEmbeddedFrame {
 }
 
 export interface RawApplyControl {
+  /** Per-node input, change or activation revision and focus. No event payloads. */
+  interaction?: { editRevision: number; focused: boolean };
   /** Browser geometry and styling facts, without deciding whether to fill it. */
   visibility?: {
     x: number;
@@ -601,8 +603,9 @@ export interface ApplyRawPageHands {
    * on cannot finish the job.
    */
   followLink: (ref: string) => Promise<ApplyNavigationResult>;
-  /** Goes to an address directly. */
-  navigate: (url: string) => Promise<ApplyNavigationResult>;
+  /** Visit an address. A fresh read explicitly opens even the current URL
+   * with a GET. It never replays the request that produced the page. */
+  navigate: (url: string, options?: { fresh: boolean }) => Promise<ApplyNavigationResult>;
   /** Presses anything on the page, whatever it is made of. */
   clickElement: (
     ref: string,

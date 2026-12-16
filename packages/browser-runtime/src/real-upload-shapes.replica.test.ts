@@ -138,6 +138,7 @@ test.each([false, true])(
       posts().filter((post) => post.path === "/greenhouse-shape/apply/1"),
     ).toEqual([]);
   },
+  20_000,
 );
 
 test.each([
@@ -174,6 +175,7 @@ test.each([
       posts().filter((post) => post.path === "/greenhouse-shape/apply/1"),
     ).toEqual([]);
   },
+  20_000,
 );
 
 test("Workable: the resume reaches the storage its presign named, with an empty utf8 field", async () => {

@@ -1,3 +1,5 @@
+import type { EmployerPageLocationEvidence } from "@nestor/contracts";
+
 /**
  * Source-generic text normalization for comparing re-scraped listing cards and
  * descriptions against already-persisted rows without treating volatile clock
@@ -28,8 +30,6 @@ const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(https?:\/\/[^)]+\)/giu;
 const BARE_IMAGE_URL_RE =
   /https?:\/\/\S+\.(?:png|jpe?g|webp|gif|svg|avif|ico)(?:\?\S*)?/giu;
 
-const STRUCTURED_METADATA_LINE = /^[A-Za-z][A-Za-z0-9 /_-]{1,36}:\s+\S/u;
-const VOLATILE_METADATA_KEY = /^(?:Posted|Updated|Published|Active):/iu;
 const PROSE_SUMMARY_METADATA_KEY =
   /^(?:(?:result[- ]?card|listing[- ]?card|card|role|job|posting)\s+)?(?:summary|blurb|snippet|excerpt|overview|description)(?:\s+from\s+[^:]{1,40})?:/iu;
 
@@ -100,31 +100,26 @@ export function normalizeCompactFieldForCompare(value: string): string {
     .trim();
 }
 
-/**
- * Extracts stable structured `Key: Value` metadata lines from card text
- * (excluding volatile date/age/applicant lines) so real structured feed
- * metadata edits (e.g. `Work Authorization: US only`, `Application deadline: ...`)
- * remain detectable while LLM-paraphrased browser card prose summaries do not
- * churn unchanged full reads.
- */
-export function extractStructuredCardMetadataLines(value: string): string[] {
-  const lines: string[] = [];
-  for (const rawLine of value.replace(/\r\n?/gu, "\n").split("\n")) {
-    const trimmed = rawLine.trim();
-    if (
-      !trimmed ||
-      CARD_VOLATILE_BADGE_LINE.test(trimmed) ||
-      VOLATILE_METADATA_KEY.test(trimmed) ||
-      PROSE_SUMMARY_METADATA_KEY.test(trimmed)
-    ) {
-      continue;
-    }
-    if (STRUCTURED_METADATA_LINE.test(trimmed)) {
-      lines.push(normalizeListingWhitespace(trimmed).toLowerCase());
-    }
-  }
-  lines.sort();
-  return lines;
+/** Ignore paraphrased summaries only when both reads include one. Published
+ * evidence also occurs in plain text, continuations and non-English labels. */
+export function sameListingCardText(
+  before: string,
+  after: string,
+  repeatFullRead: boolean,
+): boolean {
+  if (normalizeCardText(before) === normalizeCardText(after)) return true;
+  if (!repeatFullRead) return false;
+  const withoutSummary = (value: string) => {
+    const lines = value.split(/\r\n?|\n/u);
+    const kept = lines.filter(
+      (line) => !PROSE_SUMMARY_METADATA_KEY.test(line.trim()),
+    );
+    return kept.length < lines.length
+      ? normalizeCardText(kept.join("\n"))
+      : null;
+  };
+  const prior = withoutSummary(before);
+  return prior !== null && prior === withoutSummary(after);
 }
 
 function isTrailingRecommendationBlock(
@@ -187,4 +182,45 @@ export function descriptionsMateriallyEqual(
   const canonicalLeft = canonicalizeDescriptionForMerge(left);
   const canonicalRight = canonicalizeDescriptionForMerge(right);
   return canonicalLeft.length > 0 && canonicalLeft === canonicalRight;
+}
+
+const LOCATION_LABEL_PREFIX =
+  /^(?:(?:work|office|job|role|hiring)\s+)?locations?\s*(?::|\s+-\s+|\s+(?=\S))/iu;
+const EMPLOYER_LOCATION_PROSE =
+  /\b(?:candidates?|applicants?|employees?|individuals?|must|please note|this role|this position|we are|you must|legally reside|located anywhere|work physically|no exceptions|authorized to work|eligible to work|right to work)\b/iu;
+
+export function normalizeSyncedEmployerLocation(
+  evidence: Pick<EmployerPageLocationEvidence, "quote" | "location">,
+): string | null {
+  const cleanLabel = (raw: string): string =>
+    raw
+      .replace(/\s+/gu, " ")
+      .trim()
+      .replace(LOCATION_LABEL_PREFIX, "")
+      .replace(/\.+$/u, "")
+      .trim();
+
+  if (evidence.location?.trim()) {
+    const cleaned = cleanLabel(evidence.location);
+    if (cleaned) {
+      return cleaned.length <= 120
+        ? cleaned
+        : `${
+            cleaned
+              .slice(0, 117)
+              .replace(/\s+\S*$/u, "")
+              .trimEnd() || cleaned.slice(0, 117).trimEnd()
+          }…`;
+    }
+  }
+  const cleanedQuote = cleanLabel(evidence.quote);
+  if (!cleanedQuote) return null;
+  if (
+    cleanedQuote.length > 80 ||
+    EMPLOYER_LOCATION_PROSE.test(cleanedQuote) ||
+    /[.!?]\s+\S/u.test(cleanedQuote)
+  ) {
+    return null;
+  }
+  return cleanedQuote;
 }

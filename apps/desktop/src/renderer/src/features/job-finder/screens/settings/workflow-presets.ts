@@ -37,7 +37,7 @@ export const WORKFLOW_PRESETS: readonly WorkflowPresetDefinition[] = [
       "30/day cap",
       surface === "settings"
         ? "Keeps your current resume level"
-        : "Aggressive tailoring",
+        : "Tailored resumes",
     ],
   },
   {
@@ -81,9 +81,10 @@ export function resolveWorkflowPresetPatch(
   if (presetId === "apply_at_scale") {
     // In Settings, always preserve the person's existing tailoring choice
     // (never overwrite it even before async profile-goals load completes).
-    // In Onboarding, start with Aggressive.
+    // In Onboarding, use Tailored (balanced) because Aggressive is strictly
+    // opt-in and requires personal approval of each exact draft before sending.
     const resumeApproach: ResumeApproach | undefined =
-      options.surface === "settings" ? undefined : "aggressive";
+      options.surface === "settings" ? undefined : "balanced";
     return {
       applicationDefaults: {
         applicationAutomationMode: "autonomous_submit",

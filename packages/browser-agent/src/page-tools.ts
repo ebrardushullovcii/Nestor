@@ -11,6 +11,7 @@ import { createTabTools } from "./tab-tools";
 import {
   createAccountCredentialTools,
   createSavedLoginTools,
+  createVaultPageReader,
 } from "./account-credential-tool";
 import {
   rememberVerificationSecret,
@@ -60,6 +61,8 @@ export interface PageTools {
   state: PageToolsState;
   /** Reads the page and remembers it as what the model has seen. */
   observe: () => Promise<ApplyFormObservation>;
+  /** The same verified edit for individual writes and model-selected batches. */
+  typeField: (ref:string,text:string) => Promise<{ ok:boolean; content:string }>;
 }
 
 function asString(value: unknown): string | null {
@@ -94,6 +97,19 @@ export function createPageTools(
   const observe = async (): Promise<ApplyFormObservation> =>
     remember(await hands.observe());
 
+  const typeField = async (ref:string,text:string) => {
+    const before = state.observation ?? await observe();
+    const control = before.controls.find((entry)=>entry.ref===ref);
+    if (control?.credentialRole === "one_time_code" || wasObservedInPrivateMailbox(text))
+      rememberVerificationSecret(text);
+    const written = await hands.fillText(ref,text);
+    if (!written.ok) return {ok:false,content:`The field would not take that: ${written.error}`};
+    await hands.wait(TEXT_RETENTION_MS);
+    const after=await observe();
+    const error=control ? textRetentionError(before,after,control,text) : "The field is no longer on this page.";
+    return error ? {ok:false,content:`The field would not take that: ${error}`} : {ok:true,content:`Typed into ${ref}.`};
+  };
+
   /**
    * After anything that may have moved the page: bring in a tab it opened,
    * check the address is allowed, and show the model where it is now.
@@ -117,6 +133,7 @@ export function createPageTools(
     );
   };
 
+  const refreshVaultPage = createVaultPageReader(observe, describe);
   const tools: AgentLoopTool[] = [
     ...createVisualPageTools(hands, observe, describe),
     ...createKeyboardTools(hands, observe, describe).map((tool) =>
@@ -147,18 +164,21 @@ export function createPageTools(
         function: {
           name: "fill_saved_credentials",
           description:
-            "Ask the vault to fill saved credentials on this page. Secrets never enter model context. An absent login is a fact for your next decision.",
+            "Try saved username and password autofill for this form without submitting or returning secrets. Check the returned page. To choose a login or fill a password alone, use list_saved_logins and fill_saved_login.",
           parameters: { type: "object", properties: {} },
         },
       },
-      execute: async () => {
+      describeError: () => "The vault could not prepare this sign-in form.",
+      execute: async (_raw, context) => {
+        context.signal?.throwIfAborted();
         const current = await observe();
+        context.signal?.throwIfAborted();
         const filled =
           current.url && hands.prepareBrowserCredentials
             ? await hands.prepareBrowserCredentials(current.url)
             : false;
         return ok(
-          `${filled ? "The vault filled saved credentials." : "The vault has no usable credentials."}\n${describe(await observe())}`,
+          `${filled ? "The vault filled saved sign-in fields." : "Autofill did not complete. A saved login may still be available through list_saved_logins."}\n${await refreshVaultPage()}`,
         );
       },
     },
@@ -211,6 +231,10 @@ export function createPageTools(
             type: "object",
             properties: {
               url: { type: "string" },
+              fresh: {
+                type: "boolean",
+                description: "Open this address with a fresh GET even if already there. The default keeps current edits. A fresh read discards unsaved edits.",
+              },
               reason: {
                 type: "string",
                 description:
@@ -230,7 +254,11 @@ export function createPageTools(
             `${url} is a pattern with a placeholder in it, not an address. Use a real address you read on the page, or press the link that leads there.`,
           );
         }
-        const moved = await hands.navigate(url);
+        if (args.fresh !== undefined && typeof args.fresh !== "boolean")
+          return ok("navigate fresh must be a boolean.");
+        const moved = args.fresh
+          ? await hands.navigate(url, { fresh: true })
+          : await hands.navigate(url);
         if (!moved.ok) {
           return ok(
             `${url} would not open: ${moved.error}\n\nThe page now:\n\n${describe(await observe())}`,
@@ -367,26 +395,10 @@ export function createPageTools(
         const ref = asString(args.ref);
         const text = typeof args.text === "string" ? args.text : null;
         if (!ref || text === null) return ok("type needs ref and text.");
-        if (
-          state.observation?.controls.find((c) => c.ref === ref)
-            ?.credentialRole === "one_time_code" ||
-          wasObservedInPrivateMailbox(text)
-        )
-          rememberVerificationSecret(text);
-        const written = await hands.fillText(ref, text);
-        if (!written.ok) {
-          return ok(`The field would not take that: ${written.error}`);
-        }
-        const before = state.observation!;
-        await hands.wait(TEXT_RETENTION_MS);
-        const after = await observe();
-        const control = before.controls.find((entry) => entry.ref === ref);
-        const error = control
-          ? textRetentionError(before, after, control, text)
-          : "The field is no longer on this page.";
-        if (error) return ok(`The field would not take that: ${error}`);
+        const written = await typeField(ref,text);
+        if (!written.ok) return ok(written.content);
         return ok(
-          `Typed into ${ref}. The page now:\n\n${describe(after)}`,
+          `${written.content} The page now:\n\n${describe(state.observation!)}`,
           true,
         );
       },
@@ -537,15 +549,18 @@ export function createPageTools(
     tools: [
       ...tools,
       ...createTabTools(hands, remember, describe),
-      ...createAccountCredentialTools(hands),
-      ...createSavedLoginTools(hands),
+      ...createAccountCredentialTools(hands, refreshVaultPage),
+      ...createSavedLoginTools(hands, refreshVaultPage),
     ].map((tool) => ({
       ...tool,
       failureKind: "browser" as const,
-      describeError: (error: unknown) =>
-        describeBrowserError(error, "The browser did not respond."),
+      describeError:
+        tool.describeError ??
+        ((error: unknown) =>
+          describeBrowserError(error, "The browser did not respond.")),
     })),
     state,
     observe,
+    typeField,
   };
 }

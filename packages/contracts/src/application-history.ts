@@ -1,11 +1,14 @@
 import { z } from "zod";
 import { ModelUsageTotalsSchema } from "./agent-timing";
-import type { ApplicationRow } from "./applications";
+import type { ApplicationRow, NeedsYouTask } from "./applications";
 import type {
   SubmissionOutcomeEvidenceEntry,
   SubmissionOutcomeRecord,
 } from "./application-authority";
-import { SubmissionActionRequestSchema } from "./application-authority";
+import {
+  ApplicationSendInvestigationSchema,
+  SubmissionActionRequestSchema,
+} from "./application-authority";
 import type { TrackerEvent, TrackerStatus } from "./tracker";
 import {
   ApplicationReviewAttachmentSchema,
@@ -40,19 +43,28 @@ export type ApplicationAfterPressObservation = z.infer<
   typeof ApplicationAfterPressObservationSchema
 >;
 
-/** A receipt check's result, without private URLs, queries or message text. */
-export const ApplicationSendInvestigationSchema = z
+/**
+ * What became of one send call. A call refused before any press (a stale
+ * control, a page Nestor could not read) never reached the employer and has
+ * no ledger record; a pressed call has the ledger outcome it was given.
+ */
+export const ApplicationSendPressSchema = z
   .object({
-    channel: z.enum(["auxiliary_tab", "mailbox", "employer_site"]),
-    result: z.enum([
-      "visited",
-      "receipt_observed",
-      "no_receipt_observed",
-      "inconclusive",
-    ]),
+    /** True only when the browser issued the press on the page. */
+    issued: z.boolean(),
+    /** The send ledger's outcome for this call; absent when none was written. */
+    outcome: z
+      .enum(["submitted", "not_submitted", "outcome_uncertain"])
+      .optional(),
+    /** The browser or orchestrator reason code, kept for the audit. */
+    reason: z.string().min(1).max(80).optional(),
+    /** The same fact in a plain sentence, saying whose failure it was. */
+    explanation: z.string().min(1).optional(),
   })
   .strict();
+export type ApplicationSendPress = z.infer<typeof ApplicationSendPressSchema>;
 
+/** A receipt check's result, without private URLs, queries or message text. */
 export const ApplicationUploadReceiptSchema =
   ApplicationReviewAttachmentSchema.extend({
     origin: z.string().url().optional(),
@@ -104,9 +116,12 @@ export const ApplicationAttemptProgressSchema = z.object({
     .array(
       z.object({
         sendCallId: z.string(),
+        /** Instruction supplied to Apply on this pick, never a finding of ineligibility. */
+        eligibilityInstruction: z.enum(["always_apply", "confirmed_for_job"]).optional(),
         observation: ApplicationPrePressObservationSchema,
         review: ApplicationReviewCardSchema,
         afterPress: z.array(ApplicationAfterPressObservationSchema).optional(),
+        press: ApplicationSendPressSchema.optional(),
       }),
     )
     .optional(),
@@ -118,6 +133,17 @@ export type ApplicationAttemptProgress = z.infer<
   typeof ApplicationAttemptProgressSchema
 >;
 
+type HistoryOutcome = Pick<
+  SubmissionOutcomeRecord,
+  "outcome" | "attemptedAt" | "verifiedAt"
+> & {
+  idempotencyKey?: string;
+  evidence: Pick<
+    SubmissionOutcomeEvidenceEntry,
+    "kind" | "observedAt" | "destination" | "summary" | "receiptCheck"
+  >[];
+};
+
 /** Recorded history, with its source; missing records do not establish absence. */
 export interface CandidateApplicationHistory {
   applications: (ApplicationRow & {
@@ -126,18 +152,33 @@ export interface CandidateApplicationHistory {
     applyUrl: string | null;
     /** Recorded form or confirmation URLs from application_details when present. */
     recordedUrls?: string[];
+    /** Board identities remain separate from the form a listing led to. */
+    listingIds?: { sourceId: string; sourceJobId: string }[];
+    sightings?: { url?: string; applyUrl?: string }[];
+    /** Form choices on a saved review are distinct from choices at a press. */
+    reviewPageUrl?: string;
+    reviewChoices?: { question: string; answer: string }[];
+    sendForms?: {
+      sendCallId: string;
+      attempt: number;
+      pageUrl?: string;
+      issued?: boolean;
+      reason?: string;
+      choices?: { question: string; answer: string }[];
+    }[];
+    /** Unfinished steps on this attempt. These are neither answers nor proof of a send. */
+    openSteps?: {
+      taskId: number;
+      kind: NeedsYouTask["kind"];
+      siteOrigin: string | null;
+      prompt: string;
+      openedAt: string;
+      parked: boolean;
+    }[];
     /** Send facts for comparing postings. The full receipt is stored separately. */
-    submissionOutcome:
-      | (Pick<
-          SubmissionOutcomeRecord,
-          "outcome" | "attemptedAt" | "verifiedAt"
-        > & {
-          evidence: Pick<
-            SubmissionOutcomeEvidenceEntry,
-            "kind" | "observedAt" | "destination" | "summary"
-          >[];
-        })
-      | null;
+    submissionOutcome: HistoryOutcome | null;
+    /** Other presses, one effective receipt per call, without superseded revisions. */
+    otherSendOutcomes?: HistoryOutcome[];
   })[];
   tracker: {
     source: "tracker";

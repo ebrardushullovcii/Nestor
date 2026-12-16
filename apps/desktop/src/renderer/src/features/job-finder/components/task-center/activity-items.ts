@@ -2,16 +2,41 @@ import type {
   ActivityFeed,
   ActivityMove,
   ApplicationWorkState,
-  JobStage,
 } from "@nestor/contracts";
-import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
+import {
+  APPLICATION_NOT_SENT_BY_PERSON,
+  NESTOR_REQUEST_REJECTED_MESSAGE,
+} from "@nestor/contracts";
+import { aiAccessWait } from "@renderer/features/applications/ai-access-wait";
+import {
+  formatWhen,
+  MODEL_WAIT_WORDS,
+} from "@renderer/features/applications/tracker-format";
 
-import { JOB_FINDER_ROUTE_PATHS } from "../../lib/job-finder-route-hrefs";
+import {
+  EXCLUSION_KIND_LABEL,
+  LEVEL_HINT,
+  LEVEL_LABEL,
+  POSTING_LABEL,
+} from "@renderer/features/shortlisted/resume-format";
+import {
+  JOB_FINDER_ROUTE_PATHS,
+  savedJobHref,
+} from "../../lib/job-finder-route-hrefs";
 import { APPLICATION_WORK_TONE } from "../../lib/application-status-tone";
 import { effectiveApplicationWorkState } from "../../lib/application-work-state";
 import type { BadgeTone } from "../../lib/job-finder-types";
 
-export type ActivityStatus = "running" | "done" | "stopped" | "failed";
+/**
+ * Waiting work is saved for its turn or held by a pause. Only an active
+ * worker belongs under Running now.
+ */
+export type ActivityStatus =
+  | "running"
+  | "waiting"
+  | "done"
+  | "stopped"
+  | "failed";
 
 /** One row of the Activity panel, in the words it shows. */
 export interface ActivityItem {
@@ -27,11 +52,19 @@ export interface ActivityItem {
   at: string;
 }
 
+type ApplicationWords = Pick<ActivityItem, "status" | "badge" | "detail"> & {
+  tone?: BadgeTone;
+};
+
 const APPLICATION_WORDS: Record<
   Exclude<ApplicationWorkState, "needs_you">,
-  { status: ActivityStatus; badge: string; detail: string }
+  ApplicationWords
 > = {
-  queued: { status: "running", badge: "Waiting", detail: "Waiting to apply" },
+  queued: {
+    status: "waiting",
+    badge: "Queued",
+    detail: "Waiting for a turn to apply automatically",
+  },
   running: {
     status: "running",
     badge: "In progress",
@@ -52,8 +85,8 @@ const APPLICATION_WORDS: Record<
   },
   skipped: {
     status: "stopped",
-    badge: "Already applied",
-    detail: "Not sent: already sent as another application",
+    badge: "Skipped",
+    detail: "Skipped this job",
   },
   blocked: {
     status: "stopped",
@@ -78,13 +111,59 @@ const APPLICATION_WORDS: Record<
   },
 };
 
-/** The screen that lists a job where it is now. */
-function jobHref(jobId: number, stage: JobStage): string {
-  if (stage === "applied")
-    return `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${jobId}`;
-  if (stage === "shortlisted" || stage === "resume")
-    return `${JOB_FINDER_ROUTE_PATHS.reviewQueue}?jobId=${jobId}`;
-  return `${JOB_FINDER_ROUTE_PATHS.discovery}?job=${jobId}`;
+function queuedWork(
+  feed: ActivityFeed,
+  offline: boolean,
+  receipt: boolean,
+  receiptCheckAt?: string,
+): ApplicationWords {
+  const scheduled =
+    receipt &&
+    receiptCheckAt &&
+    Number.isFinite(Date.parse(receiptCheckAt)) &&
+    Date.parse(receiptCheckAt) > Date.now()
+      ? formatWhen(receiptCheckAt)
+      : null;
+  if (offline)
+    return {
+      status: "waiting",
+      badge: "Offline",
+      detail: receipt
+        ? scheduled
+          ? `Will check for a receipt when you reconnect after ${scheduled}`
+          : "Will check for a receipt when you reconnect"
+        : "Waiting for a connection",
+    };
+  if (feed.applyPaused)
+    return {
+      status: "waiting",
+      badge: "Apply paused",
+      detail: receipt
+        ? "Will check delivery when Apply resumes, without sending again"
+        : "Will start when Apply resumes",
+    };
+  if (feed.aiAccessPaused)
+    return {
+      status: "waiting",
+      badge: "AI access paused",
+      tone: "warning",
+      detail: receipt
+        ? "Will check delivery when AI access returns, without sending again"
+        : "Will start automatically when AI access returns",
+    };
+  return receipt
+    ? scheduled
+      ? {
+          status: "waiting",
+          badge: "Receipt check scheduled",
+          detail: `Will check delivery after ${scheduled} without sending again`,
+        }
+      : {
+          status: "waiting",
+          badge: "Receipt check queued",
+          detail: "Will check delivery automatically without sending again",
+        }
+    : APPLICATION_WORDS.queued;
 }
 
 function tone(status: ActivityStatus): BadgeTone {
@@ -99,9 +178,13 @@ function plural(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** The feed as rows: what is running first, then what just finished. */
-export function toActivityItems(feed: ActivityFeed): {
+/** The feed as rows: what is running, what is waiting, what just finished. */
+export function toActivityItems(
+  feed: ActivityFeed,
+  offline = false,
+): {
   running: ActivityItem[];
+  waiting: ActivityItem[];
   finished: ActivityItem[];
 } {
   const items: ActivityItem[] = [];
@@ -111,11 +194,7 @@ export function toActivityItems(feed: ActivityFeed): {
       search.error === NESTOR_REQUEST_REJECTED_MESSAGE;
     const newJobs = plural(search.added, "new job");
     const status: ActivityStatus =
-      search.state === "running"
-        ? "running"
-        : search.state === "done"
-          ? "done"
-          : search.state;
+      parked || search.aiAccessPaused ? "waiting" : search.state;
     items.push({
       id: `search:${search.id}:${search.state}`,
       kind: "search",
@@ -127,15 +206,17 @@ export function toActivityItems(feed: ActivityFeed): {
           : search.state === "failed"
             ? (search.error ?? "The search could not finish")
             : newJobs,
-      badge: parked
-        ? "Paused"
-        : status === "running"
-          ? "In progress"
-          : status === "done"
-            ? "Finished"
-            : status === "stopped"
-              ? "Stopped"
-              : "Failed",
+      badge: search.aiAccessPaused
+        ? "AI access paused"
+        : parked
+          ? "Paused"
+          : status === "running"
+            ? "In progress"
+            : status === "done"
+              ? "Finished"
+              : status === "stopped"
+                ? "Stopped"
+                : "Failed",
       // Done reads one way in Activity: a neutral pill ("Finished",
       // "Written"); green stays for what is sent, approved or an offer.
       tone: status === "done" ? "neutral" : tone(status),
@@ -147,39 +228,95 @@ export function toActivityItems(feed: ActivityFeed): {
     const parked =
       resume.state === "queued" &&
       resume.error === NESTOR_REQUEST_REJECTED_MESSAGE;
+    const queuedForAccess =
+      resume.state === "queued" && !parked && feed.aiAccessPaused;
+    const isPostingVerdict =
+      resume.state === "failed" &&
+      !resume.recoverableRead &&
+      Boolean(resume.postingResult);
+    // Writing refused by the AI account starts again by itself once access
+    // returns (resume-service retries refused writes): waiting, not failed.
+    const accessWaiting =
+      resume.state === "failed" &&
+      !resume.recoverableRead &&
+      !resume.postingResult &&
+      resume.failure?.kind === "ai_access";
+    // Original sends the imported file itself: nothing was written.
+    const original = resume.original === true && resume.state !== "failed";
     const status: ActivityStatus =
       resume.state === "ready"
         ? "done"
-        : resume.state === "failed"
-          ? "failed"
-          : "running";
+        : resume.state === "queued" || accessWaiting
+          ? "waiting"
+          : isPostingVerdict
+            ? "stopped"
+            : resume.state === "failed"
+              ? "failed"
+              : "running";
+    const failedBadge = resume.recoverableRead
+      ? "Posting unverified"
+      : resume.postingResult
+        ? resume.postingResult.category === "person_exclusion" &&
+          resume.postingResult.exclusionKind
+          ? EXCLUSION_KIND_LABEL[resume.postingResult.exclusionKind]
+          : POSTING_LABEL[resume.postingResult.category]
+        : resume.failure?.kind === "ai_access"
+          ? "AI access paused"
+          : "Writing failed";
+    const failedDetail = resume.recoverableRead
+      ? (resume.error ?? "The posting could not be verified")
+      : resume.postingResult
+        ? resume.postingResult.reason || resume.error || failedBadge
+        : resume.failure?.kind === "ai_access"
+          ? (resume.error ?? "AI access paused")
+          : (resume.error ?? "Resume writing failed");
     items.push({
       id: `resume:${resume.jobId}:${resume.state}:${resume.at}`,
       kind: "resume",
       status,
       title: resume.title,
       detail: `${resume.company} · ${
-        resume.state === "queued"
-          ? "Resume waiting to be written"
-          : resume.state === "writing"
-            ? "Writing the resume"
-            : resume.state === "ready"
-              ? "Resume written"
-              : (resume.error ?? "The resume could not be written")
+        queuedForAccess
+          ? "Will write the resume when AI access returns"
+          : original
+            ? LEVEL_HINT.original.replace(/\.$/u, "")
+            : resume.state === "queued"
+              ? "Resume waiting to be written"
+              : resume.state === "writing"
+                ? "Writing the resume"
+                : resume.state === "ready"
+                  ? resume.needsApproval
+                    ? "Aggressive draft ready — review and approve before applying"
+                    : "Resume written"
+                  : failedDetail
       }`,
-      badge: parked
-        ? "Paused"
-        : resume.state === "queued"
-          ? "Waiting"
-          : resume.state === "writing"
-            ? "Writing"
-            : resume.state === "ready"
-              ? "Written"
-              : "Failed",
+      badge: queuedForAccess
+        ? "AI access paused"
+        : parked
+          ? "Paused"
+          : original
+            ? LEVEL_LABEL.original
+            : resume.state === "queued"
+              ? "Waiting"
+              : resume.state === "writing"
+                ? "Writing"
+                : resume.state === "ready"
+                  ? resume.needsApproval
+                    ? "Needs approval"
+                    : "Written"
+                  : failedBadge,
       // A written resume still waits for review, where Shortlisted shows
       // it as a neutral "To review": green here read as already approved.
-      tone: resume.state === "ready" ? "neutral" : tone(status),
-      href: jobHref(resume.jobId, resume.stage),
+      // Aggressive drafts need individual review/approval, so highlight them as warning.
+      tone:
+        resume.state === "ready"
+          ? resume.needsApproval
+            ? "warning"
+            : "neutral"
+          : accessWaiting || queuedForAccess
+            ? "warning"
+            : tone(status),
+      href: savedJobHref(resume.jobId, resume.stage),
       at: resume.at,
     });
   }
@@ -193,18 +330,64 @@ export function toActivityItems(feed: ActivityFeed): {
       }) === "stopped"
         ? "stopped"
         : application.state;
-    const words = APPLICATION_WORDS[effectiveState];
+    const accessWait =
+      effectiveState === "failed" && aiAccessWait(application.error);
+    const markedNotSent =
+      (effectiveState === "failed" || effectiveState === "stopped") &&
+      application.error === APPLICATION_NOT_SENT_BY_PERSON;
     const parked =
       effectiveState === "queued" &&
       application.error === NESTOR_REQUEST_REJECTED_MESSAGE;
+    let words = APPLICATION_WORDS[effectiveState];
+    if (application.receiptCheckPending) {
+      words =
+        application.receiptCheckRunning && !offline
+          ? {
+              status: "running",
+              badge: "Receipt check",
+              tone: "active",
+              detail: "Checking delivery without sending again",
+            }
+          : queuedWork(feed, offline, true, application.receiptCheckAt);
+    } else if (markedNotSent) {
+      words = {
+        ...APPLICATION_WORDS.stopped,
+        badge: "Not sent",
+        tone: "neutral",
+      };
+    } else if (accessWait) {
+      words = {
+        status: "waiting",
+        badge: "AI access paused",
+        tone: "warning",
+        detail: "Will retry automatically when AI access returns",
+      };
+    } else if (parked) {
+      words = {
+        status: "waiting",
+        badge: "Paused",
+        detail: "Will retry when Nestor restarts",
+      };
+    } else if (effectiveState === "queued") {
+      words = queuedWork(feed, offline, false);
+    } else if (effectiveState === "running" && application.modelWait) {
+      words = {
+        ...APPLICATION_WORDS.running,
+        detail: MODEL_WAIT_WORDS[application.modelWait].detail,
+      };
+    }
     items.push({
       id: `application:${application.id}:${application.state}:${application.at}`,
       kind: "application",
       status: words.status,
       title: application.title,
-      detail: `${application.company} · ${words.detail}`,
-      badge: parked ? "Paused" : words.badge,
-      tone: APPLICATION_WORK_TONE[effectiveState],
+      detail: `${application.company} · ${words.status === "stopped" && application.error?.trim() ? application.error : words.detail}`,
+      badge: words.badge,
+      tone:
+        words.tone ??
+        (words.status === "waiting"
+          ? "muted"
+          : APPLICATION_WORK_TONE[effectiveState]),
       href: `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${application.jobId}`,
       at: application.at,
     });
@@ -212,7 +395,10 @@ export function toActivityItems(feed: ActivityFeed): {
   const newest = (a: ActivityItem, b: ActivityItem) => b.at.localeCompare(a.at);
   return {
     running: items.filter((item) => item.status === "running").sort(newest),
-    finished: items.filter((item) => item.status !== "running").sort(newest),
+    waiting: items.filter((item) => item.status === "waiting").sort(newest),
+    finished: items
+      .filter((item) => item.status !== "running" && item.status !== "waiting")
+      .sort(newest),
   };
 }
 

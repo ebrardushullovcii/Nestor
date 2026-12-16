@@ -1,5 +1,8 @@
-import { intendedAccountEmail } from "@nestor/contracts";
-import { browserAgentPermissionsOf } from "@nestor/contracts";
+import {
+  browserAgentPermissionsOf,
+  DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
+  intendedAccountEmail,
+} from "@nestor/contracts";
 import {
   createJobFinderRepository,
   createJobSitesStore,
@@ -15,22 +18,29 @@ import {
 import { jobSiteTarget } from "@nestor/contracts";
 import type { BrowserSessionState } from "@nestor/contracts";
 import type { JobFinderRepository } from "@nestor/db";
-import type { ApplicationService } from "@nestor/job-finder/applications";
 import {
-  createJobSearchRunner,
-  createListingSearchEngine,
-  createProfileService,
   hasActiveApplyWork,
+  type ApplicationService,
+} from "@nestor/job-finder/applications";
+import {
+  createProfileService,
+  createSiteProfileService,
+  type SiteProfileService,
   type ProfileService,
-} from "@nestor/job-finder";
+} from "@nestor/job-finder/profile-service";
+import {
+  checkApplicationBoards,
+  type ReplyCheckService,
+} from "@nestor/job-finder/replies";
+import type { createJobSearchRunner } from "./search-engine";
 import {
   type BrowserVisualAnalysisInput,
   type BrowserVisualObservationSet,
   createDeterministicJobFinderAiClient,
   createBrowserVisualAnalysisProviderFromEnvironment,
+  createDynamicResumeVisionProvider,
   createDynamicStageRoutedJobFinderAiClient,
   createDeterministicResumeVisionProvider,
-  createResumeVisionProviderFromEnvironment,
 } from "@nestor/ai-providers";
 import {
   createBrowserAgentRuntime,
@@ -47,11 +57,14 @@ import {
   startApplicationService,
   stopApplicationService,
 } from "../applications";
+import { startReplyCheckSchedule } from "../reply-check-schedule";
+import { startReplyCheckService, stopReplyCheckService } from "../replies";
 import { getEmbeddedBrowser } from "../browser/embedded-browser";
 import {
   closeEmbeddedBrowserIfLoaded,
   loadEmbeddedBrowser,
 } from "../browser/load-embedded-browser";
+import { withCompanionBrowser } from "../browser/companion/dual-host-runtime";
 import { withEmbeddedBrowserActivity } from "../browser/embedded-browser-runtime";
 import {
   beginJobSearchShutdown,
@@ -61,7 +74,8 @@ import {
   suspendJobSearch,
 } from "../job-commands";
 import { rearmDailyRunForStartup, stopDailyRunScheduler } from "../daily-run";
-import { getJobStore } from "../job-store";
+import { ensureSamePostingsMerged, getJobStore } from "../job-store";
+import { getSourceHandoffs } from "./application-store";
 import { resolveDesktopAiRouting } from "../ai-provider-control";
 import { getSendGuards } from "../send-guards";
 import {
@@ -77,6 +91,7 @@ import {
 import {
   ensureJobFinderUserDataDirectory,
   getBrowserAgentProfileDirectory,
+  getJobFinderUserDataDirectory,
   getGeneratedResumeDocumentsDirectory,
 } from "./paths";
 import {
@@ -84,6 +99,7 @@ import {
   getTestBrowserSessionDetail,
   getTestBrowserSessionLabel,
   getTestBrowserSessionStatus,
+  getTestReplyMailboxUrl,
   isBrowserAgentEnabled,
   isBrowserHeadlessEnabled,
   isDesktopTestApiEnabled,
@@ -220,15 +236,20 @@ export function createDesktopResumeVisionProvider(
     );
   }
 
-  return createResumeVisionProviderFromEnvironment(env);
+  return createDynamicResumeVisionProvider(() => resolveDesktopAiRouting(env));
 }
 
 let stopFollowingSpeed: (() => void) | null = null;
 
-/** Keeps the browser's live waiting pages at the Speed level's number. */
-function followSpeedLevel(embedded: ReturnType<typeof getEmbeddedBrowser>) {
-  const apply = () =>
+/** Keeps browser waiting pages and application scheduler in sync with Speed changes. */
+function followSpeedLevel(
+  embedded: ReturnType<typeof getEmbeddedBrowser>,
+  onSpeedChange?: () => void,
+) {
+  const apply = () => {
     embedded.setLiveWaitingPageLimit(currentSpeedLimits().waitingPages);
+    onSpeedChange?.();
+  };
   apply();
   stopFollowingSpeed?.();
   stopFollowingSpeed = getJobStore().onChange((change) => {
@@ -265,7 +286,6 @@ export function createDesktopBrowserRuntime(
       (desktopTestApiEnabled && env.NESTOR_BROWSER_HOST !== "embedded")
         ? null
         : getEmbeddedBrowser();
-    if (embedded) followSpeedLevel(embedded);
     const baseRuntime = createBrowserAgentRuntime({
       applicationConcurrency: () => currentSpeedLimits().applyAtOnce,
       ...(input.preparedFormStore
@@ -329,6 +349,11 @@ export function createDesktopBrowserRuntime(
           }
         : {}),
     });
+    if (embedded) {
+      followSpeedLevel(embedded, () =>
+        baseRuntime.wakeApplicationScheduler?.(),
+      );
+    }
     const runtime = embedded
       ? withEmbeddedBrowserActivity(baseRuntime, embedded)
       : baseRuntime;
@@ -409,10 +434,14 @@ export interface JobFinderRuntime {
   repository: JobFinderRepository;
   aiClient: ReturnType<typeof createDesktopJobFinderAiClient>;
   visionProvider: ReturnType<typeof createDesktopResumeVisionProvider>;
-  browserRuntime: ReturnType<typeof createDesktopBrowserRuntime>;
+  browserRuntime: BrowserSessionRuntime & { close?: () => Promise<void> };
   documentManager: ReturnType<typeof createLocalJobFinderDocumentManager>;
   applicationService: ApplicationService;
   profileService: ProfileService;
+  siteProfiles: SiteProfileService;
+  replyChecks: ReplyCheckService;
+  replySchedule: ReturnType<typeof startReplyCheckSchedule>;
+  boardSchedule: ReturnType<typeof startReplyCheckSchedule>;
 }
 
 async function createJobFinderRuntime(
@@ -426,6 +455,7 @@ async function createJobFinderRuntime(
   const usesEmbeddedBrowser = usesEmbeddedBrowserHost(env);
   await ensureJobFinderUserDataDirectory();
   const store = getJobStore();
+  ensureSamePostingsMerged();
   const repository = createJobFinderRepository(store);
   // Reconcile any crash-interrupted send before Apply starts. The transition
   // is durable and idempotent: armed attempts become permanently uncertain,
@@ -440,7 +470,7 @@ async function createJobFinderRuntime(
   }
   const aiClient = createDesktopJobFinderAiClient(env);
   const visionProvider = createDesktopResumeVisionProvider(env);
-  const browserRuntime = createDesktopBrowserRuntime({
+  const builtIn = createDesktopBrowserRuntime({
     preparedFormStore: createPreparedApplicationFormStore(
       store,
       repository,
@@ -454,11 +484,32 @@ async function createJobFinderRuntime(
   const searchPreferencesStore = createPreferencesStore(store);
   let searchRunner: ReturnType<typeof createJobSearchRunner> | null = null;
   let activeApplicationService: ApplicationService | null = null;
+  const browserRuntime =
+    usesEmbeddedBrowser && isBrowserAgentEnabled(env)
+      ? await withCompanionBrowser(
+          builtIn,
+          getJobFinderUserDataDirectory(),
+          () =>
+            searchPreferencesStore.settings.read().externalBrowser ??
+            DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
+          (owner) => activeApplicationService?.continueBindings([owner]),
+        )
+      : builtIn;
+  if (closing || isJobSearchShuttingDown()) {
+    throw new Error("Job Finder is closing.");
+  }
   const applyActivityListeners = new Set<(active: boolean) => void>();
   const dispatchApplyActivity = (busy: boolean) => {
     for (const listener of [...applyActivityListeners]) listener(busy);
   };
-  setJobSearchServiceFactory(() => {
+  const isApplyActiveNow = () =>
+    activeApplicationService?.isActive() ?? hasActiveApplyWork(store);
+  setJobSearchServiceFactory(async () => {
+    const { createJobSearchRunner, createListingSearchEngine } =
+      await import("./search-engine");
+    const handoffs = usesEmbeddedBrowser
+      ? getSourceHandoffs(getEmbeddedBrowser())
+      : null;
     searchRunner = createJobSearchRunner({
       store,
       readRemoteCountsAsAnyLocation: () =>
@@ -466,10 +517,7 @@ async function createJobFinderRuntime(
           .remoteCountsAsAnyLocation ?? true,
       browserPages: () => currentSpeedLimits().searchPages,
       fitRequests: () => currentSpeedLimits().fitRequests,
-      isApplyActive: () =>
-        activeApplicationService
-          ? activeApplicationService.isActive()
-          : hasActiveApplyWork(store),
+      isApplyActive: isApplyActiveNow,
       onApplyActivityChange: (listener) => {
         applyActivityListeners.add(listener);
         return () => {
@@ -477,8 +525,17 @@ async function createJobFinderRuntime(
         };
       },
       onExplicitStart: noteExplicitUserStart,
+      ...(handoffs
+        ? {
+            onSourceAccessRequested: handoffs.onSourceAccessRequested,
+            onSourceCheck: handoffs.onSourceCheck,
+          }
+        : {}),
       engine: createListingSearchEngine({
-        browserRuntime,
+        browserRuntime:
+          handoffs?.forSearch(browserRuntime, async (sourceId) => {
+            await searchRunner?.retrySource(sourceId);
+          }) ?? browserRuntime,
         aiClient,
         browserPages: () => currentSpeedLimits().searchPages,
       }),
@@ -504,6 +561,9 @@ async function createJobFinderRuntime(
             profile.currentCountry,
           ),
           savedAnswers: readSavedFitAnswers(store),
+          eligibilityConflictBehavior:
+            settings.aiBehavior?.applying.eligibilityConflictBehavior ??
+            "ask_once",
           browserPermissions: browserAgentPermissionsOf(settings),
           readIntendedAccountEmail: async () =>
             intendedAccountEmail(await repository.getProfile()),
@@ -514,7 +574,7 @@ async function createJobFinderRuntime(
         };
       },
     });
-    return Promise.resolve(searchRunner);
+    return searchRunner;
   });
   const resumeDraftProcessor = createResumeDraftProcessor();
   const resumes = createResumeStore(store);
@@ -564,10 +624,7 @@ async function createJobFinderRuntime(
     browserRuntime,
     repository,
     isSearchActive: () => searchRunner?.isActive() ?? false,
-    isApplyActive: () =>
-      activeApplicationService
-        ? activeApplicationService.isActive()
-        : hasActiveApplyWork(store),
+    isApplyActive: isApplyActiveNow,
     onApplyActivityChange: (listener) => {
       applyActivityListeners.add(listener);
       return () => {
@@ -577,6 +634,7 @@ async function createJobFinderRuntime(
     ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
   const applicationService = await startApplicationService({
+    ...(usesEmbeddedBrowser ? { embeddedBrowser: getEmbeddedBrowser() } : {}),
     repository,
     concurrency: () => currentSpeedLimits().applyAtOnce,
     browser: browserRuntime,
@@ -663,6 +721,53 @@ async function createJobFinderRuntime(
     markRuntimeReady();
     throw error;
   }
+  const siteProfiles = createSiteProfileService({
+    store,
+    repository,
+    aiClient,
+    browser: browserRuntime,
+    onExplicitUserStart: noteExplicitUserStart,
+    ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
+  });
+  activeSiteProfiles = siteProfiles;
+  const replyChecks = startReplyCheckService({
+    repository,
+    browser: browserRuntime,
+    aiClient,
+    ...(usesEmbeddedBrowser ? { embeddedBrowser: getEmbeddedBrowser() } : {}),
+    testMailboxUrl: getTestReplyMailboxUrl(env),
+    onExplicitUserStart: noteExplicitUserStart,
+    ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
+  });
+  const replySchedule = startReplyCheckSchedule(
+    store,
+    async (signal) => {
+      const check = await replyChecks.checkReplies({
+        trigger: "scheduled",
+        signal,
+      });
+      return check.status === "completed";
+    },
+    usesEmbeddedBrowser ? getEmbeddedBrowser() : undefined,
+  );
+  const boardSchedule = startReplyCheckSchedule(
+    store,
+    (signal) =>
+      checkApplicationBoards(
+        {
+          store,
+          repository,
+          browser: browserRuntime,
+          aiClient,
+          ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
+        },
+        signal,
+      ),
+    usesEmbeddedBrowser ? getEmbeddedBrowser() : undefined,
+    "board",
+  );
+  activeBoardSchedule = boardSchedule;
+  activeReplySchedule = replySchedule;
   return {
     repository,
     aiClient,
@@ -671,10 +776,17 @@ async function createJobFinderRuntime(
     documentManager,
     applicationService,
     profileService,
+    siteProfiles,
+    replyChecks,
+    replySchedule,
+    boardSchedule,
   };
 }
 
 let runtimePromise: Promise<JobFinderRuntime> | undefined;
+let activeSiteProfiles: SiteProfileService | undefined;
+let activeBoardSchedule: JobFinderRuntime["boardSchedule"] | undefined;
+let activeReplySchedule: JobFinderRuntime["replySchedule"] | undefined;
 let overrideEnv: Partial<NodeJS.ProcessEnv> | null = null;
 let closing = false;
 let stopWatchingApplyActivity: (() => void) | null = null;
@@ -720,6 +832,13 @@ export function beginJobFinderShutdown(): void {
   // synchronously before any async teardown or browser target disposal runs.
   stopDailyRunScheduler();
   beginJobSearchShutdown();
+  activeSiteProfiles?.shutdown();
+  activeSiteProfiles = undefined;
+  activeBoardSchedule?.shutdown();
+  activeBoardSchedule = undefined;
+  activeReplySchedule?.shutdown();
+  activeReplySchedule = undefined;
+  stopReplyCheckService();
   stopApplicationService();
   stopResumeService();
 }
@@ -740,6 +859,7 @@ export async function shutdownJobFinderRuntime() {
   await suspendJobSearch();
   const starting = runtimePromise;
   runtimePromise = undefined;
+  let browserRuntime: JobFinderRuntime["browserRuntime"] | undefined;
   if (starting) {
     const runtime = await starting.catch((error: unknown) => {
       console.warn(
@@ -751,8 +871,10 @@ export async function shutdownJobFinderRuntime() {
     runtime?.applicationService.stop();
     await runtime?.profileService.stop();
     stopResumeService();
+    browserRuntime = runtime?.browserRuntime;
   }
   const results = await Promise.allSettled([
+    browserRuntime?.close?.(),
     shutdownDiscoveryFeedWorkers(),
     closeEmbeddedBrowserIfLoaded(),
   ]);

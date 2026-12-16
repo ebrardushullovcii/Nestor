@@ -554,6 +554,7 @@ describe("readStructuredAtsPosting", () => {
 describe("verifyStructuredAtsPosting", () => {
   const baseLivePosting: StructuredAtsPosting = {
     provider: "ashby",
+    observedUrl: "https://api.ashbyhq.com/posting-api/job-board/synthetic",
     requestedUrl: "https://jobs.ashbyhq.com/synthetic/ashby-1",
     canonicalUrl: "https://jobs.ashbyhq.com/synthetic/ashby-1",
     applicationUrl: "https://jobs.ashbyhq.com/synthetic/ashby-1/application",
@@ -607,6 +608,11 @@ describe("verifyStructuredAtsPosting", () => {
             sameReason: "Exact posting ID and title match.",
             needsBrowserVerification: false,
             location: "Remote - US & Canada",
+            employerPageLocation: {
+              quote: "Candidates must reside in the US or Canada.",
+              eligibilityNote: "This job requires current US or Canadian residence.",
+              location: "US or Canada",
+            },
             rejection: {
               category: "place",
               reason:
@@ -638,7 +644,7 @@ describe("verifyStructuredAtsPosting", () => {
       },
       conversationKey: "structured-vetting:profile-synthetic-1",
       today: "2026-12-08",
-      profile: syntheticProfile,
+      profile: { ...syntheticProfile, timeZone: "Europe/Tirane" },
       requestedListing: baseRequestedListing,
       livePosting: baseLivePosting,
     });
@@ -646,11 +652,27 @@ describe("verifyStructuredAtsPosting", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.options?.reasoningTask).toBe("listing_read");
     expect(usageStages).toEqual(["listing_read"]);
+    expect(calls[0]?.options?.stableSystem).toContain("employerPageLocation");
+    expect(calls[0]?.options?.jsonSchema).toMatchObject({
+      schema: { properties: { employerPageLocation: { required: ["quote"] } } },
+    });
+    expect(result?.employerPageLocation).toEqual({
+      quote: "Candidates must reside in the US or Canada.",
+      eligibilityNote: "This job requires current US or Canadian residence.",
+      location: "US or Canada",
+      pageUrl: baseLivePosting.observedUrl,
+    });
     expect(calls[0]?.options?.oneShot).toBe(true);
     expect(calls[0]?.options?.stableSystem).toBeTruthy();
     expect(calls[0]?.options?.stableLead).toBeTruthy();
 
     const userJson = String(calls[0]?.messages[1]?.content ?? "");
+    expect(JSON.parse(userJson)).toMatchObject({
+      person: { timeZone: "Europe/Tirane" },
+    });
+    expect(calls[0]?.options?.stableLead).toContain(
+      '"timeZone":"Europe/Tirane"',
+    );
     expect(userJson).toContain("Austin, TX, United States");
     expect(userJson).toContain("Toronto, Canada (Toronto, ON, Canada)");
     expect(userJson).toContain("Austin HQ");
@@ -664,6 +686,77 @@ describe("verifyStructuredAtsPosting", () => {
     });
     expect(result?.postedAt).toBe("2026-12-06T00:00:00.000Z");
     expect(result?.listingDetailFetch?.outcome).toBe("enriched");
+  });
+
+  // Overnight: Stage 3A stopped some selected remote roles on work-auth
+  // grounds that Apply would have asked about once under the same setting.
+  test("tells the verifier that ask_once and always_apply selections keep a place or language conflict for Apply, while skip still rejects", async () => {
+    const seen: Array<{ system: string; user: string }> = [];
+    const client: LLMClient = {
+      chatWithTools: (messages, _tools, options) => {
+        seen.push({
+          system: String(options?.stableSystem ?? ""),
+          user: String(messages[1]?.content ?? ""),
+        });
+        return Promise.resolve({
+          content: JSON.stringify({
+            same: true,
+            sameReason: "Exact posting ID and title match.",
+            needsBrowserVerification: false,
+            employerPageLocation: {
+              quote: "Candidates must reside in the US or Canada.",
+            },
+            rejection: null,
+          }),
+        });
+      },
+    };
+    for (const eligibilityConflictPolicy of [
+      "ask_once",
+      "always_apply",
+      "skip",
+    ] as const) {
+      await verifyStructuredAtsPosting({
+        client,
+        profile: syntheticProfile,
+        eligibilityConflictPolicy,
+        requestedListing: baseRequestedListing,
+        livePosting: baseLivePosting,
+      });
+    }
+    for (const call of seen) {
+      const data = JSON.parse(call.user) as {
+        person: { candidateEligibility: unknown };
+        requestedListing: { eligibilityConflictPolicy: string };
+      };
+      expect(data.person.candidateEligibility).toMatchObject({
+        residence: { country: syntheticProfile.currentCountry },
+        ...syntheticProfile.workEligibility,
+        eligibilityConflictBehavior: data.requestedListing.eligibilityConflictPolicy,
+      });
+    }
+    const [askOnce, alwaysApply, skip] = seen;
+    for (const call of [askOnce, alwaysApply, skip]) {
+      expect(call?.system).toContain(
+        "UNLESS requestedListing.eligibilityConflictPolicy is 'always_apply' or 'ask_once' (the person explicitly selected this job and Apply settles the conflict on the form with their real, accurate details, asking them once first under 'ask_once'",
+      );
+      expect(call?.system).toContain(
+        "set exclusionKind='language' — UNLESS requestedListing.eligibilityConflictPolicy is 'always_apply' or 'ask_once'",
+      );
+      // Closed, waitlist, duplicate and cooldown verdicts stay for every policy.
+      expect(call?.system).toContain("set exclusionKind='cooldown'");
+    }
+    // The system prompt is shared and cached; the policy rides in the facts.
+    expect(askOnce?.system).toBe(skip?.system);
+    expect(askOnce?.user).toContain('"eligibilityConflictPolicy":"ask_once"');
+    expect(alwaysApply?.user).toContain(
+      '"eligibilityConflictPolicy":"always_apply"',
+    );
+    expect(skip?.user).toContain('"eligibilityConflictPolicy":"skip"');
+    // Relocation regions reach the verifier with the rest of the eligibility facts.
+    expect(askOnce?.user).toContain(
+      '"preferredRelocationRegions":["United Kingdom","Germany"]',
+    );
   });
 
   test("returns null cleanly to trigger browser fallback on needsBrowserVerification, unreadable, or malformed JSON", async () => {

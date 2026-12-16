@@ -108,7 +108,7 @@ export async function runAssistantLaneCase(
   try {
     let conversationId: string | null = null;
     for (const [index, turn] of evalCase.turns.entries()) {
-      const context = turn.context ?? laneContext();
+      const context = world.withScreenRows(turn.context ?? laneContext());
       world.show(context);
       const result = await world.host.sendMessage({
         conversationId,
@@ -120,12 +120,16 @@ export async function runAssistantLaneCase(
         context,
       });
       conversationId = result.conversationId;
-      if (turn.moveAfterSend) world.show(turn.moveAfterSend);
+      if (turn.moveAfterSend)
+        world.show(world.withScreenRows(turn.moveAfterSend));
       await waitForIdle(
         world,
         conversationId,
         options.turnTimeoutMs ?? 180_000,
       );
+      // Work the turn started in the background ends as it would in the app,
+      // and the conversation hears that result before the next message.
+      await world.settle(conversationId, options.turnTimeoutMs ?? 180_000);
     }
     const view = await world.host.readConversation({
       conversationId: conversationId!,

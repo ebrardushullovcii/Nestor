@@ -22,6 +22,8 @@ From the repo root, run `node apps/desktop/test-fixtures/job-sites/serve.mjs` wi
 
 `http://127.0.0.1:47950/workday/` exercises application choices, account creation and sign-in, four steps, repeatable work experience, a simulated autofill spinner, review and required terms. Use made-up credentials; accounts and saved steps live only in server memory. Restarting clears them. Saved steps do not restore after a page reload.
 
+`http://127.0.0.1:47950/site-account/<board>/` is a job board with its own candidate accounts, for site account setup and Easy Apply reuse. Each `<board>` word is a separate board with server-memory accounts. Sign up sends a verification code to `/site-account/<board>/inbox` (also offered again when an unverified account signs in); `profile` keeps Full name, Phone, Headline, City and a resume; `jobs/1` and `jobs/2` offer Easy Apply with that saved profile once signed in and complete. `expire` ends every session on the board, as a lapsed login would, and `stats` returns accounts, sign-ins and applications as JSON. Passwords and codes are never logged.
+
 `http://127.0.0.1:47950/gatekeeper/` exercises a cookie overlay, chat bubble, eight-second security interstitial, new-tab apply form, per-field fetch autosaves and a fetch submission that confirms receipt without navigation.
 
 `http://127.0.0.1:47950/fill-chores/apply/1` is one form with the chores around it: a cookie banner (Accept all or Reject all), an "Apply for this job" button that reveals the form, a region list loaded with a GET for the chosen country beside a GET autosave of that choice, and work history rows added with "Add another position".

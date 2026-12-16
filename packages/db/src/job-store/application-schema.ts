@@ -1,9 +1,8 @@
+import { normalizeEmployerKey } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
 export const STOPPED_WITHOUT_RECORDED_REASON =
   "Stopped before submitting (reason not recorded in earlier build).";
-export const APPLICATION_NOT_SENT_BY_PERSON =
-  "You reported that this application was not sent.";
 
 const NEEDS_YOU_TABLE = `CREATE TABLE IF NOT EXISTS needs_you (
   ask_reason_json TEXT,
@@ -26,6 +25,9 @@ const NEEDS_YOU_TABLE = `CREATE TABLE IF NOT EXISTS needs_you (
   answer TEXT,
   -- Optional links the apply model gives at ask time (Needs you workbench).
   answer_scope TEXT,
+  -- A question for one employer at ask time. A role selection made
+  -- while answering a shared question never creates this association.
+  question_employer_key TEXT,
   profile_target TEXT,
   fact_key TEXT,
   same_as_task_id INTEGER,
@@ -50,7 +52,7 @@ export function migrateNeedsYouKinds(db: DatabaseSync): void {
   if (!table || table.sql.includes("'other'")) return;
   const columns = `ask_reason_json, blocked_url, page_url, id, kind, answer_key,
     country, site_origin, prompt, prompt_key, reuse_prompt, input, multiple,
-    options_json, opened_at, resolved_at, answer, answer_scope, profile_target,
+    options_json, opened_at, resolved_at, answer, answer_scope, question_employer_key, profile_target,
     fact_key, same_as_task_id, parked_at`;
   db.exec(`
     ${NEEDS_YOU_TABLE.replace("IF NOT EXISTS needs_you", "needs_you_expanded")}
@@ -68,6 +70,97 @@ export function migrateNeedsYouKinds(db: DatabaseSync): void {
     PRAGMA legacy_alter_table = OFF;
   `);
 }
+
+const SITE_QUOTA_COOLDOWNS_TABLE = `CREATE TABLE IF NOT EXISTS site_quota_cooldowns (
+  origin TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('platform', 'employer', 'unknown')),
+  reset_hint TEXT,
+  recorded_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  source_application_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
+  employer_key TEXT NOT NULL DEFAULT '',
+  employer TEXT,
+  reset_kind TEXT NOT NULL DEFAULT 'unknown' CHECK (reset_kind IN ('observed_reset', 'rolling_window', 'unknown')),
+  reset_at INTEGER,
+  window_hours INTEGER
+);`;
+
+/**
+ * Migrates legacy origin-keyed `site_quota_cooldowns` rows (`scope IN ('account','site')`)
+ * to the employer-aware schema. Legacy rows had no employer scope, so they migrate as
+ * `scope = 'unknown'` with `employer`/`employer_key` backfilled from `source_application_id`
+ * when available — ensuring pre-upgrade cooldowns never freeze unrelated employers on
+ * multi-tenant hosts.
+ */
+export function migrateSiteQuotaCooldowns(db: DatabaseSync): void {
+  const table = db
+    .prepare(
+      "SELECT sql FROM sqlite_schema WHERE type='table' AND name='site_quota_cooldowns'",
+    )
+    .get() as { sql: string } | undefined;
+  if (!table || table.sql.includes("'platform'")) return;
+  const legacyRows = db
+    .prepare(
+      `SELECT q.origin, q.quote, q.reset_hint, q.recorded_at, q.expires_at,
+              q.source_application_id, j.company AS source_company
+       FROM site_quota_cooldowns q
+       LEFT JOIN applications a ON a.id = q.source_application_id
+       LEFT JOIN jobs j ON j.id = a.job_id`,
+    )
+    .all() as Array<{
+    origin: string;
+    quote: string;
+    reset_hint: string | null;
+    recorded_at: number;
+    expires_at: number;
+    source_application_id: number | null;
+    source_company: string | null;
+  }>;
+  db.exec(
+    SITE_QUOTA_COOLDOWNS_TABLE.replace(
+      "IF NOT EXISTS site_quota_cooldowns",
+      "site_quota_cooldowns_scoped",
+    ),
+  );
+  const insert = db.prepare(
+    `INSERT INTO site_quota_cooldowns_scoped (
+       origin, quote, scope, reset_hint, recorded_at, expires_at,
+       source_application_id, employer_key, employer, reset_kind, reset_at, window_hours
+     ) VALUES (?, ?, 'unknown', ?, ?, ?, ?, ?, ?, 'unknown', NULL, NULL)`,
+  );
+  for (const row of legacyRows) {
+    const employerName = row.source_company?.trim() || null;
+    const employerKey = employerName ? normalizeEmployerKey(employerName) : "";
+    insert.run(
+      row.origin,
+      row.quote,
+      row.reset_hint,
+      row.recorded_at,
+      row.expires_at,
+      row.source_application_id,
+      employerKey,
+      employerKey ? employerName : null,
+    );
+  }
+  db.exec(`
+    PRAGMA legacy_alter_table = ON;
+    DROP TABLE site_quota_cooldowns;
+    ALTER TABLE site_quota_cooldowns_scoped RENAME TO site_quota_cooldowns;
+    PRAGMA legacy_alter_table = OFF;
+  `);
+}
+
+/** The send remains uncertain in the ledger until its receipt is resolved. */
+export const RECEIPT_CHECK_PENDING = `(a.state = 'uncertain' AND a.id IN (
+  SELECT application_id FROM application_receipt_checks WHERE interruption IS NULL
+))`;
+
+/** Scheduled epoch ms when a delayed pending receipt check becomes due, if any. */
+export const RECEIPT_CHECK_AT = `CASE WHEN ${RECEIPT_CHECK_PENDING} THEN (
+  SELECT check_at FROM application_receipt_checks
+  WHERE application_id = a.id AND attempt = a.attempt AND interruption IS NULL
+) END`;
 
 export const APPLICATION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS applications (
@@ -97,15 +190,52 @@ CREATE TABLE IF NOT EXISTS applications (
   send_request TEXT,
   facts_revision INTEGER NOT NULL DEFAULT 0,
   answer_recheck_at INTEGER,
+  -- The facts revision the model last reviewed for this waiting form, and the
+  -- revision whose review reopened it (Undo withdraws only that reopening).
+  facts_triaged INTEGER NOT NULL DEFAULT 0,
+  answer_recheck_revision INTEGER,
   prior_verdict_json TEXT,
   -- 1 when queued as part of a bulk/filter wave (vs an explicit single-job Apply/Retry).
   queued_in_bulk INTEGER NOT NULL DEFAULT 0,
   -- 1 when queued by an unattended wave (Daily run) that must not steal focus on Needs you.
-  quiet_needs_you INTEGER NOT NULL DEFAULT 0
+  quiet_needs_you INTEGER NOT NULL DEFAULT 0,
+  -- 1 when queued directly from an untouched Daily run shortlist.
+  daily_run_owned INTEGER NOT NULL DEFAULT 0,
+  -- 1 when an untouched application was paused before attempting due to a site quota cooldown.
+  site_quota_paused INTEGER NOT NULL DEFAULT 0,
+  -- 1 when the person confirmed applying to this specific explicitly selected job despite a hard eligibility conflict.
+  eligibility_conflict_confirmed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_queue ON applications(state, queued_at, id);
+
+-- Only an outage during this particular send schedules a check. A later
+-- reopening of an old receipt must never inherit its previous check.
+CREATE TABLE IF NOT EXISTS application_receipt_checks (
+  application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL,
+  interruption TEXT CHECK(interruption IN ('stopped','failed')),
+  check_at INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS applications_receipt_check_done
+AFTER UPDATE OF state, attempt, submitted_at, posting_closed, disposition ON applications
+WHEN OLD.state IN ('running','submitting','uncertain') AND (
+  NEW.attempt <> OLD.attempt OR NEW.state NOT IN ('running','submitting','uncertain')
+  OR NEW.submitted_at IS NOT NULL OR NEW.posting_closed <> 0 OR NEW.disposition IS NOT NULL
+) BEGIN
+  DELETE FROM application_receipt_checks WHERE application_id = NEW.id;
+END;
+-- An armed press can turn out to be an emailed verification step. The
+-- original application continues that step. It is not a lost receipt.
+CREATE TRIGGER IF NOT EXISTS applications_receipt_check_waiting
+AFTER UPDATE OF submission_outcome_json ON applications
+WHEN NEW.state='uncertain' AND NEW.submission_outcome_json IS NOT NULL
+  AND json_valid(NEW.submission_outcome_json)
+  AND json_extract(NEW.submission_outcome_json,'$.browserAction.reason')='awaiting_email_verification'
+BEGIN
+  DELETE FROM application_receipt_checks WHERE application_id = NEW.id;
+END;
 
 -- Persist the latest edit so a restart during the quiet period keeps the work.
 CREATE TABLE IF NOT EXISTS application_facts_revision (
@@ -115,6 +245,15 @@ CREATE TABLE IF NOT EXISTS application_facts_revision (
 );
 -- Existing parked applications get one pass with the facts already on disk.
 INSERT OR IGNORE INTO application_facts_revision VALUES (1, 1, 0);
+
+-- The person's facts and applying permissions at each revision a waiting form
+-- read, so a later review is told exactly what changed since that form last read them.
+CREATE TABLE IF NOT EXISTS application_facts_snapshot (
+  revision INTEGER PRIMARY KEY,
+  profile_json TEXT NOT NULL,
+  answers_json TEXT NOT NULL,
+  permissions_json TEXT
+);
 
 -- Sidebar instructions are rechecked before work and sending, never model text.
 CREATE TABLE IF NOT EXISTS application_instructions (
@@ -155,16 +294,10 @@ CREATE TABLE IF NOT EXISTS application_origins (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS application_origins_by_site ON application_origins(origin, application_id);
 
--- Durable site-level application quota cooldowns (e.g. account weekly caps).
-CREATE TABLE IF NOT EXISTS site_quota_cooldowns (
-  origin TEXT PRIMARY KEY,
-  quote TEXT NOT NULL,
-  scope TEXT NOT NULL CHECK (scope IN ('account', 'site')),
-  reset_hint TEXT,
-  recorded_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  source_application_id INTEGER REFERENCES applications(id) ON DELETE SET NULL
-) WITHOUT ROWID;
+-- Durable site- or employer-scoped application quota cooldowns (e.g. platform weekly caps or employer 90-day caps).
+${SITE_QUOTA_COOLDOWNS_TABLE}
+CREATE UNIQUE INDEX IF NOT EXISTS site_quota_cooldowns_key
+  ON site_quota_cooldowns(origin, scope, employer_key);
 CREATE INDEX IF NOT EXISTS site_quota_cooldowns_by_expiry ON site_quota_cooldowns(expires_at);
 
 ${NEEDS_YOU_TABLE}
@@ -174,6 +307,45 @@ CREATE INDEX IF NOT EXISTS needs_you_site_access ON needs_you(site_origin,id)
   WHERE resolved_at IS NULL AND kind <> 'question';
 CREATE INDEX IF NOT EXISTS needs_you_open ON needs_you(id) WHERE resolved_at IS NULL;
 CREATE INDEX IF NOT EXISTS needs_you_by_kind ON needs_you(kind, id) WHERE resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS needs_you_employer_history ON needs_you(question_employer_key, resolved_at)
+  WHERE question_employer_key IS NOT NULL AND resolved_at IS NOT NULL AND answer IS NOT NULL;
+-- Answers kept to one employer or role, for the person's list of them.
+CREATE INDEX IF NOT EXISTS needs_you_employer_answers ON needs_you(resolved_at, id)
+  WHERE answer_scope = 'employer' AND resolved_at IS NOT NULL AND answer IS NOT NULL;
+-- The person's later word on an answer kept to one employer or role. The
+-- question keeps the answer that was used, so sent applications keep their
+-- record; this row only changes what later forms are told. A NULL answer or
+-- scope keeps the original. 'role' narrows it to the roles it was given for,
+-- 'employer' widens it to every role at that employer, and 'withdrawn' stops
+-- later forms reusing it.
+CREATE TABLE IF NOT EXISTS employer_answer_edits (
+  task_id INTEGER PRIMARY KEY REFERENCES needs_you(id) ON DELETE CASCADE,
+  answer TEXT,
+  scope TEXT CHECK (scope IN ('employer', 'role', 'withdrawn')),
+  updated_at INTEGER NOT NULL
+);
+-- A reopened or re-answered question is a new answer: an earlier edit never
+-- carries over to it.
+CREATE TRIGGER IF NOT EXISTS employer_answer_edit_reopened AFTER UPDATE OF resolved_at, answer ON needs_you
+WHEN NEW.resolved_at IS NULL OR OLD.answer IS NOT NEW.answer BEGIN
+  DELETE FROM employer_answer_edits WHERE task_id = OLD.id;
+END;
+-- Each change the person made to an answer kept to one employer or role, in
+-- order: the answer and use later forms had from then on. Undo removes the
+-- change it took back. Edits made before this log have only their latest
+-- state in employer_answer_edits.
+CREATE TABLE IF NOT EXISTS employer_answer_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES needs_you(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  answer TEXT NOT NULL,
+  use TEXT NOT NULL CHECK (use IN ('employer', 'role', 'withdrawn'))
+);
+CREATE INDEX IF NOT EXISTS employer_answer_history_task ON employer_answer_history(task_id, id);
+CREATE TRIGGER IF NOT EXISTS employer_answer_history_reopened AFTER UPDATE OF resolved_at, answer ON needs_you
+WHEN NEW.resolved_at IS NULL OR OLD.answer IS NOT NEW.answer BEGIN
+  DELETE FROM employer_answer_history WHERE task_id = OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS needs_you_by_prompt ON needs_you(prompt_key,country,site_origin) WHERE kind='question' AND resolved_at IS NULL AND reuse_prompt=1;
 CREATE TABLE IF NOT EXISTS needs_you_counts (kind TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
 INSERT OR IGNORE INTO needs_you_counts (kind, n) VALUES ('question',0),('sign_in',0),('captcha',0),('mfa',0),('other',0),('saved',0);
@@ -198,7 +370,8 @@ CREATE TRIGGER IF NOT EXISTS needs_you_count_delete AFTER DELETE ON needs_you WH
 END;
 CREATE TABLE IF NOT EXISTS needs_you_drafts (
   task_id INTEGER PRIMARY KEY REFERENCES needs_you(id) ON DELETE CASCADE,
-  answer TEXT NOT NULL, remember INTEGER NOT NULL, revision INTEGER NOT NULL
+  answer TEXT NOT NULL, remember INTEGER NOT NULL, revision INTEGER NOT NULL,
+  workbench_json TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS needs_you_text USING fts5(prompt, content='needs_you', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS needs_you_text_insert AFTER INSERT ON needs_you BEGIN
@@ -222,6 +395,35 @@ CREATE TABLE IF NOT EXISTS application_needs_you (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS application_needs_you_by_task
   ON application_needs_you(task_id, application_id);
+-- One queue transition caused by an answer. No copy of the answer. An
+-- application can acquire a new queue time or attempt for other reasons.
+CREATE TABLE IF NOT EXISTS application_answer_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+  task_id INTEGER NOT NULL REFERENCES needs_you(id) ON DELETE CASCADE,
+  origin TEXT NOT NULL,
+  answered_attempt INTEGER NOT NULL,
+  queued_at INTEGER NOT NULL,
+  started_at INTEGER,
+  cancelled_at INTEGER,
+  dismissed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS answer_runs_for_application ON application_answer_runs(application_id,id);
+CREATE INDEX IF NOT EXISTS answer_runs_for_task ON application_answer_runs(task_id);
+CREATE INDEX IF NOT EXISTS answer_runs_visible ON application_answer_runs(id) WHERE dismissed=0;
+-- The queue worker increments the attempt when claiming it. Stop followed
+-- by a manual retry must never look like the answer started that retry.
+CREATE TRIGGER IF NOT EXISTS answer_run_dequeued AFTER UPDATE OF state,queued_at ON applications
+WHEN OLD.state='queued' AND (NEW.state<>'queued' OR NEW.queued_at<>OLD.queued_at) BEGIN
+  UPDATE application_answer_runs SET
+    started_at = CASE WHEN NEW.state='running' AND NEW.attempt=OLD.attempt+1 THEN NEW.updated_at END,
+    cancelled_at = CASE WHEN NEW.state<>'running' OR NEW.attempt<>OLD.attempt+1 THEN NEW.updated_at END
+  WHERE application_id=OLD.id AND answered_attempt=OLD.attempt AND started_at IS NULL AND cancelled_at IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS answer_run_undone AFTER UPDATE OF resolved_at ON needs_you
+WHEN NEW.resolved_at IS NULL AND OLD.resolved_at IS NOT NULL BEGIN
+  DELETE FROM application_answer_runs WHERE task_id=OLD.id AND started_at IS NULL;
+END;
 DROP TRIGGER IF EXISTS application_needs_you_delete;
 CREATE TRIGGER application_needs_you_delete AFTER DELETE ON application_needs_you BEGIN
   UPDATE needs_you SET resolved_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
@@ -253,6 +455,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS applications_person_send_done AFTER UPDATE OF state ON applications
 WHEN NEW.person_send = 1 AND NEW.state NOT IN ('queued', 'running') BEGIN
   UPDATE applications SET person_send = 0 WHERE id = NEW.id;
+END;
+
+-- Site-quota pause applies only while the row remains stopped and unattempted.
+DROP TRIGGER IF EXISTS applications_site_quota_paused_done;
+CREATE TRIGGER applications_site_quota_paused_done AFTER UPDATE OF state, attempt, submitted_at, disposition, posting_closed ON applications
+WHEN NEW.site_quota_paused = 1
+  AND (NEW.state <> 'stopped' OR NEW.attempt <> 0 OR NEW.submitted_at IS NOT NULL
+    OR NEW.disposition IS NOT NULL OR NEW.posting_closed <> 0)
+BEGIN
+  UPDATE applications SET site_quota_paused = 0 WHERE id = NEW.id;
 END;
 
 -- Apply stops when the person takes the job out of Shortlisted (back to Find
@@ -290,6 +502,24 @@ CREATE TABLE IF NOT EXISTS form_answers (
 );
 CREATE INDEX IF NOT EXISTS form_answers_by_kind ON form_answers(kind,country,site_origin,updated_at DESC);
 CREATE INDEX IF NOT EXISTS form_answers_by_prompt ON form_answers(prompt_key,country,site_origin,updated_at DESC);
+-- Forgetting a reusable answer also withdraws its exact copies on a
+-- resumed form. Keep the original answer and all receipt history intact.
+-- Only IDs and the time of the person's action belong here.
+CREATE TABLE IF NOT EXISTS forgotten_form_answer_sources (
+  task_id INTEGER PRIMARY KEY REFERENCES needs_you(id) ON DELETE CASCADE,
+  answer_id INTEGER NOT NULL,
+  withdrawn_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS forgotten_form_answer_id ON forgotten_form_answer_sources(answer_id);
+-- Undo restores the original AUTOINCREMENT id. A later new answer with
+-- the same key is a separate fact and must not revive the old response.
+CREATE TRIGGER IF NOT EXISTS forgotten_form_answer_restored AFTER INSERT ON form_answers BEGIN
+  DELETE FROM forgotten_form_answer_sources WHERE answer_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS forgotten_form_answer_reopened AFTER UPDATE OF resolved_at, answer ON needs_you
+WHEN NEW.resolved_at IS NULL OR OLD.answer IS NOT NEW.answer BEGIN
+  DELETE FROM forgotten_form_answer_sources WHERE task_id = OLD.id;
+END;
 CREATE TRIGGER IF NOT EXISTS form_answers_count_insert AFTER INSERT ON form_answers BEGIN
   UPDATE needs_you_counts SET n = n + 1 WHERE kind = 'saved';
 END;

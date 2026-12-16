@@ -11,9 +11,11 @@ import { createCardWaves } from "./card-waves";
 import { abortable, concurrency } from "./async";
 import {
   lookupKnownPostingsInStore,
+  postingNumberKnownCards,
   partitionBrowserReadCards,
 } from "./known-postings";
 import { createSearchSourcesStore } from "@nestor/db/job-store";
+import { listingCardFacts } from "@nestor/browser-agent";
 import { traceEvent } from "@nestor/core/run-trace";
 import {
   getAiProviderAccessFailure,
@@ -102,6 +104,7 @@ export function createSearchPipeline(input: {
     source: SourceWork,
     reason: string,
     blockedBy?: SourceInventory["blockedBy"],
+    parkedHandoff?: boolean,
   ): void;
   browser(
     source: SourceWork,
@@ -158,14 +161,19 @@ export function createSearchPipeline(input: {
       ...(indexUrl ? { indexUrl } : {}),
     });
   };
-  const previouslySaved = new Set<number>();
+  const record = deps.store.searches.get(input.searchId);
+  const previouslySaved = new Set(
+    record?.alreadySaved ? durable.knownSightings(input.searchId) : [],
+  );
   const countPreviouslySaved = (ids: readonly number[]) => {
     const before = previouslySaved.size;
     for (const id of ids) previouslySaved.add(id);
-    if (previouslySaved.size > before)
+    if (previouslySaved.size > before) {
+      durable.recordKnownSightings(input.searchId, ids);
       input.count({ alreadySaved: previouslySaved.size - before });
+    }
   };
-  const startedAt = deps.store.searches.get(input.searchId)?.startedAt;
+  const startedAt = record?.startedAt;
   const cutoff =
     settings.postedWithin === "any"
       ? null
@@ -187,41 +195,99 @@ export function createSearchPipeline(input: {
         .filter((job) => job.hiddenReason?.startsWith("Closed:"))
         .map((job) => job.url),
     );
+    if (
+      saved.ids &&
+      saved.ids.length === kept.length &&
+      typeof deps.store.sql === "function"
+    ) {
+      const verifiedOpenIds: number[] = [];
+      for (const [index, id] of saved.ids.entries()) {
+        const item = kept[index]!;
+        if (
+          item.facts?.employerPosting &&
+          !item.hiddenReason &&
+          !item.facts.atsAvailabilityEvidence &&
+          !item.facts.applyLinkRedirectEvidence?.genericOrNonPosting
+        ) {
+          verifiedOpenIds.push(id);
+        }
+      }
+      if (verifiedOpenIds.length) {
+        const observedAt = Date.now();
+        const markVerifiedOpen = deps.store.sql(
+          `UPDATE jobs
+           SET verified_open_at = ?
+           WHERE id = ?
+             AND stage = 'found'
+             AND hide_owner IS NULL
+             AND (stage_note IS NULL OR stage_note NOT LIKE 'Closed:%')
+             AND NOT EXISTS (
+               SELECT 1 FROM applications a
+               WHERE a.job_id = jobs.id
+                 AND (a.posting_closed = 1 OR a.error LIKE 'The posting is closed:%')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM resumes r
+               WHERE r.job_id = jobs.id
+                 AND r.state = 'failed'
+                 AND r.error LIKE '%The posting is closed:%'
+             )`,
+        );
+        for (const id of new Set(verifiedOpenIds)) {
+          markVerifiedOpen.run(observedAt, id);
+        }
+      }
+    }
 
     // Only where each job was seen and its stage note: reading whole
     // listings back here cost a 900-site search half a second of main.
     const savedIds = [...saved.added, ...saved.hidden, ...saved.merged];
     const origins = deps.store.jobOrigins(savedIds);
-    for (const id of saved.added.concat(saved.hidden)) {
-      const sourceId = origins.get(id)?.sourceId;
-      const source = sourceId ? sources.get(sourceId) : undefined;
+    const touchedSources = new Set<SourceWork>();
+    for (const item of kept) {
+      const source = sources.get(item.sourceId);
       if (source) {
-        if (saved.hidden.includes(id)) source.row.hidden++;
-        else source.row.added++;
-      } else if (sourceId) {
-        noteMissingSource("save_origin", sourceId, 1);
+        source.row.found++;
+        touchedSources.add(source);
+      } else {
+        noteMissingSource("save_found", item.sourceId, 1);
       }
     }
-    if (saved.merged.length > 0) {
-      const countMerge = (sourceId: string | null | undefined) => {
-        if (!sourceId) return;
+    if (saved.ids && saved.ids.length === kept.length) {
+      const addedSet = new Set(saved.added);
+      const hiddenSet = new Set(saved.hidden);
+      const mergedSet = new Set(saved.merged);
+      for (const [index, id] of saved.ids.entries()) {
+        const item = kept[index]!;
+        const source = sources.get(item.sourceId);
+        if (addedSet.delete(id)) {
+          if (source) source.row.added++;
+          else noteMissingSource("save_origin", item.sourceId, 1);
+        } else if (hiddenSet.delete(id)) {
+          if (source) source.row.hidden++;
+          else noteMissingSource("save_origin", item.sourceId, 1);
+        } else if (mergedSet.has(id) && !item.hiddenReason) {
+          if (source) source.row.merged = (source.row.merged ?? 0) + 1;
+          else noteMissingSource("save_merged", item.sourceId, 1);
+        }
+      }
+    } else {
+      for (const id of saved.added.concat(saved.hidden)) {
+        const sourceId = origins.get(id)?.sourceId;
+        const source = sourceId ? sources.get(sourceId) : undefined;
+        if (source) {
+          if (saved.hidden.includes(id)) source.row.hidden++;
+          else source.row.added++;
+        } else if (sourceId) {
+          noteMissingSource("save_origin", sourceId, 1);
+        }
+      }
+      for (const id of saved.merged) {
+        const sourceId = origins.get(id)?.sourceId;
+        if (!sourceId) continue;
         const source = sources.get(sourceId);
         if (source) source.row.merged = (source.row.merged ?? 0) + 1;
         else noteMissingSource("save_merged", sourceId, 1);
-      };
-      if (saved.ids && saved.ids.length === kept.length) {
-        const mergedSet = new Set(saved.merged);
-        const newIds = new Set([...saved.added, ...saved.hidden]);
-        for (const [index, id] of saved.ids.entries()) {
-          if (
-            !newIds.delete(id) &&
-            mergedSet.has(id) &&
-            !kept[index]!.hiddenReason
-          )
-            countMerge(kept[index]!.sourceId);
-        }
-      } else {
-        for (const id of saved.merged) countMerge(origins.get(id)?.sourceId);
       }
     }
     // Every sighting above is merged before a fit request gets its job id.
@@ -240,6 +306,10 @@ export function createSearchPipeline(input: {
       merged: saved.merged.length,
     });
     countPreviouslySaved(saved.alreadySaved ?? []);
+    for (const source of touchedSources) {
+      input.write(source);
+      durable.put(input.searchId, source.row);
+    }
     const isNotClosed = (id: number) =>
       !origins.get(id)?.stageNote?.startsWith("Closed:");
     const freshToFit = [...saved.added, ...saved.hidden].filter(isNotClosed);
@@ -261,6 +331,75 @@ export function createSearchPipeline(input: {
   const lateClosedKeys = new Set<string>();
   const lateRejectedKeys = new Set<string>();
   const lateCardUpdates = new Map<string, ListingCard>();
+  // A second card can arrive before the requested read finishes or after it
+  // was saved. Only a complete replacement owns a new read baseline.
+  const revisedListing = (
+    card: ListingCard,
+    previous:
+      | Pick<ListingCard, "text" | "locationHint" | "providerFacts">
+      | undefined,
+    read: Pick<FoundJob, "description" | "facts"> | null,
+  ) => {
+    const provider = card.providerFacts;
+    const complete =
+      provider?.facts?.fullListingRead === true ||
+      Boolean(card.listingText?.trim());
+    const description =
+      card.listingText ??
+      (!read?.facts?.fullListingRead &&
+      card.text.length > (read?.description.length ?? 0)
+        ? card.text
+        : (read?.description ?? card.text));
+    const evidence = listingCardFacts(card, description, true);
+    if (!complete && previous && read?.facts?.listingCardText) {
+      // The reader writes the card first, followed by independent detail
+      // quotations. Replace only that exact prefix on a card-only update.
+      const prefix =
+        listingCardFacts(previous, read.description, true).listingCardText ??
+        "";
+      const prior = read.facts.listingCardText;
+      const details = !prefix
+        ? prior
+        : prior.startsWith(prefix + "\n\n")
+          ? prior.slice(prefix.length + 2)
+          : "";
+      if (details)
+        evidence.listingCardText = [evidence.listingCardText, details]
+          .filter(Boolean)
+          .join("\n\n");
+    }
+    const fingerprint =
+      complete &&
+      deps.store.prepareListingCards([card]).cards[0]?.evidenceFingerprint;
+    return {
+      description,
+      facts: {
+        ...provider?.facts,
+        listingLocation: undefined,
+        ...evidence,
+        ...(evidence.postingDateEvidence
+          ? {
+              postingDateEvidence: {
+                ...read?.facts?.postingDateEvidence,
+                ...evidence.postingDateEvidence,
+              },
+            }
+          : {}),
+        ...(complete || read?.facts?.fullListingRead
+          ? { fullListingRead: true }
+          : {}),
+      },
+      ...(fingerprint
+        ? {
+            listingCardEvidence: {
+              url: card.url,
+              sourceId: card.sourceId,
+              fingerprint,
+            },
+          }
+        : {}),
+    };
+  };
   const savedInRunKeys = new Set<string>();
   const savedInRunIds = new Map<string, number>();
   const savedInRunAddedIds = new Map<string, number>();
@@ -277,7 +416,6 @@ export function createSearchPipeline(input: {
         group.push(card);
         bySource.set(card.sourceId, group);
       }
-      const jobs = new Map<string, number>();
       const details = new Map<string, boolean>();
       const closedCardKeys = new Set(
         cards
@@ -316,26 +454,36 @@ export function createSearchPipeline(input: {
             lateUpdate?.postedAt ??
             null)
           : null;
-        const hasLongerLateDescription = Boolean(
+        // A provider body and its fields are one observation. A removed
+        // restriction can make this version shorter than the in-flight read.
+        const readCard =
+          lateUpdate &&
+          cards.find(
+            (card) => card.sourceId === rawJob.sourceId && urls.has(card.url),
+          );
+        const revised =
           !markedClosed &&
-          lateUpdate?.listingText &&
-          lateUpdate.listingText.length > rawJob.description.length,
-        );
+          lateUpdate &&
+          (lateUpdate.listingText ||
+            lateUpdate.providerFacts ||
+            lateUpdate.postedAtText !== readCard?.postedAtText ||
+            lateUpdate.locationHint !== readCard?.locationHint ||
+            lateUpdate.text !== readCard?.text)
+            ? revisedListing(lateUpdate, readCard, rawJob)
+            : undefined;
         const enrichedRaw: FoundJob =
-          hasLongerLateDescription || (latePostedAt && !rawJob.postedAt)
+          revised || (latePostedAt && !rawJob.postedAt)
             ? {
                 ...rawJob,
-                ...(hasLongerLateDescription && lateUpdate?.listingText
+                ...(revised
                   ? {
-                      description: lateUpdate.listingText,
-                      ...(lateUpdate.providerFacts?.facts
-                        ? {
-                            facts: {
-                              ...rawJob.facts,
-                              ...lateUpdate.providerFacts.facts,
-                            },
-                          }
-                        : {}),
+                      ...revised,
+                      location:
+                        lateUpdate?.providerFacts?.location ?? rawJob.location,
+                      workModes:
+                        lateUpdate?.providerFacts?.workModes ??
+                        rawJob.workModes,
+                      facts: { ...rawJob.facts, ...revised.facts },
                     }
                   : {}),
                 ...(latePostedAt && !rawJob.postedAt
@@ -354,7 +502,6 @@ export function createSearchPipeline(input: {
         // Never auto-hide an open live job solely for posting age after reading;
         // preserve postedAt as a factual field for the fit model.
         currentJobs.push(job);
-        jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
         for (const url of urls) {
           const key = `${job.sourceId}\n${url}`;
           if (!markedClosed) savedInRunKeys.add(key);
@@ -373,7 +520,7 @@ export function createSearchPipeline(input: {
       const failures = new Map(
         result.failures.map((failure) => [failure.url, failure]),
       );
-      if (closed.size) deps.store.closeFoundUrls([...closed]);
+      if (closed.size) deps.store.closeFoundUrls([...closed], cards);
       if (acknowledge)
         durable.acknowledgeCards(
           input.searchId,
@@ -400,7 +547,6 @@ export function createSearchPipeline(input: {
           continue;
         }
         source.processed += group.length;
-        source.row.found += jobs.get(id) ?? 0;
         for (const card of group) {
           const full = quality(card);
           if (full === true)
@@ -420,6 +566,7 @@ export function createSearchPipeline(input: {
                 source,
                 `${source.target.label} (${card.url}): ${failure.reason}`,
                 failure.blockedBy,
+                failure.blockedBy === "security_check",
               );
           }
         }
@@ -826,27 +973,35 @@ export function createSearchPipeline(input: {
     // A reader that does not hand groups over returns them all at once.
     if (handled.size === 0) await keep(relatedCards, result);
   };
+  const nested = new Set<string>();
+  const restored = new Map<string, Set<string>>();
+  const queue = durable.cardQueue(input.searchId, (card) =>
+    nested.has(`${card.sourceId}\n${card.url}`),
+  );
   const waves = createCardWaves(
     signal,
     async (incomingCards) => {
       const knownListings = deps.store.knownListingsByUrl(
         incomingCards.map((card) => card.url),
       );
+      // A retitled address of a saved posting carries the board's posting
+      // number: a sent or kept posting is known before it is screened again.
+      const numberKnown = postingNumberKnownCards(
+        deps.store,
+        incomingCards.filter((card) => !knownListings.has(card.url)),
+      );
       const inWindow: ListingCard[] = [];
       const excluded: ListingCard[] = [];
       for (const card of incomingCards) {
-        const stored = knownListings.get(card.url);
+        // An undated card may be a repeat or an updated posting. Only the
+        // date in this inventory can put the card outside the search window.
         const observed = Date.parse(
           card.postedAt ?? card.providerFacts?.postedAt ?? "",
         );
-        const date = Number.isFinite(observed)
-          ? observed
-          : stored?.postedAtMs || undefined;
         if (
           !card.listsOnlyActiveOpenings &&
           cutoff !== null &&
-          date !== undefined &&
-          date < cutoff &&
+          observed < cutoff &&
           sources.has(card.sourceId)
         ) {
           excluded.push(card);
@@ -970,7 +1125,10 @@ export function createSearchPipeline(input: {
         settings,
         signal,
         knownUrls: (urls) => {
-          const matched = deps.store.findKnownUrls(urls);
+          const matched = [
+            ...deps.store.findKnownUrls(urls),
+            ...urls.filter((url) => numberKnown.get(url)?.locked),
+          ];
           for (const url of matched) known.add(url);
           return matched;
         },
@@ -1000,7 +1158,7 @@ export function createSearchPipeline(input: {
       );
       // The site answered these as removed: close any saved copy, read none.
       const gone = new Set(screened.gone ?? []);
-      if (gone.size) deps.store.closeFoundUrls([...gone]);
+      if (gone.size) deps.store.closeFoundUrls([...gone], cards);
       const failedSources = new Map<string, string>();
       const missingScreened = new Map<string, ListingCard[]>();
       const previouslySeenIds: number[] = [];
@@ -1026,8 +1184,11 @@ export function createSearchPipeline(input: {
           else {
             source.row.seen++;
             const stored = knownListings.get(card.url);
+            const numbered = numberKnown.get(card.url);
             if (stored && stored.foundBy !== input.searchId)
               previouslySeenIds.push(stored.id);
+            else if (!stored && numbered && numbered.foundBy !== input.searchId)
+              previouslySeenIds.push(numbered.jobId);
           }
         }
       }
@@ -1077,34 +1238,29 @@ export function createSearchPipeline(input: {
       await readNewRelated(screened.related, false);
     },
     concurrency(deps.concurrency?.sources, 12),
-    (() => {
-      const queue = durable.cardQueue(input.searchId);
-      // A resumed search excludes sources that already settled (for example,
-      // a partial source awaiting a durable HTTP 429 continuation). Keep those
-      // unacknowledged cards queued for their own continuation rather than
-      // claiming them in a pipeline whose `sources` map omits that source.
-      return {
-        ...queue,
-        counts: () => queue.counts().filter(([id]) => sources.has(id)),
-      };
-    })(),
+    {
+      ...queue,
+      // A settled partial source may be awaiting its own 429 continuation.
+      counts: () => queue.counts().filter(([id]) => sources.has(id)),
+    },
   );
-  const indexesInRun = new Map<
-    string,
-    { waiting: ListingCard[]; completed: boolean | null }
-  >();
+  const pendingDirectories = new WeakMap<SourceWork, number>();
+  type IndexRead = { waiting: ListingCard[]; completed: boolean | null };
+  const indexesInRun = new Map<string, IndexRead>();
   const queueIndex = (card: ListingCard, url: string) => {
     const address = indexUrlKey(url, card.url);
     const exactAddress = indexUrlKey(url);
     const key = `${card.sourceId}\n${address}`;
-    const existing = indexesInRun.get(key);
+    const existing =
+      indexesInRun.get(key) ??
+      indexesInRun.get(`${card.sourceId}\n${exactAddress}`);
     if (existing) {
       if (existing.completed !== null)
         finishRead([card], { jobs: [], failures: [] }, existing.completed);
       else existing.waiting.push(card);
       return;
     }
-    const index: { waiting: ListingCard[]; completed: boolean | null } = {
+    const index: IndexRead = {
       waiting: [card],
       completed: null,
     };
@@ -1137,13 +1293,26 @@ export function createSearchPipeline(input: {
       };
       // The root already has its own collection task. A browser checkpoint's
       // visited URLs only prove that pages were opened, so use completed work.
+      const navigation = source.navigation?.read(url);
       if (
         matches(source.target.startingUrl) ||
-        [...source.indexPages].some(matches) ||
-        [...(source.pageLog?.urls() ?? [])].some(matches) ||
-        source.navigation?.read(url)?.outcome?.complete
+        navigation?.outcome?.complete ||
+        (!navigation &&
+          ([...source.indexPages].some(matches) ||
+            [...(source.pageLog?.urls() ?? [])].some(matches)))
       ) {
         complete(true);
+        return;
+      }
+      // As at the root, a familiar HTTP page cannot resolve unread work
+      // inside a browser-only filter, drawer or pagination stream.
+      if (navigation) {
+        input.browser(
+          source,
+          (browserSignal) =>
+            collectIndex(source, url, "browser", browserSignal, complete),
+          "collect",
+        );
         return;
       }
       await collectIndex(source, url, "http", signal, complete);
@@ -1189,10 +1358,10 @@ export function createSearchPipeline(input: {
           unrelated: source.row.unrelated,
           seen: source.row.seen,
         }),
-        onCards: (cards) => accept(source, cards),
+        onCards: (cards) => accept(source, cards, true),
         message: () => {},
       });
-      await accept(source, inventory.cards);
+      await accept(source, inventory.cards, true);
       if (inventory.outsideWindowCount) {
         source.row.outsideWindow =
           (source.row.outsideWindow ?? 0) + inventory.outsideWindowCount;
@@ -1218,6 +1387,7 @@ export function createSearchPipeline(input: {
         source,
         `${source.target.label} (${url}): ${inventory.notes.join(" ")}`,
         inventory.blockedBy,
+        inventory.needsYou === true,
       );
     else if (failure !== null || !inventory?.complete) {
       const reason =
@@ -1230,64 +1400,114 @@ export function createSearchPipeline(input: {
       inventory?.complete === true && !inventory.needsYou && failure === null,
     );
   };
-  const acceptedCardEvidence = new Map<
-    string,
-    {
-      closed: boolean;
-      rejected: boolean;
-      enriched: boolean;
-      textLen: number;
-      factsSig: string;
-    }
-  >();
   const cardEvidenceSnapshot = (card: ListingCard) => ({
+    evidence: {
+      text: card.text,
+      postedAt: card.postedAt ?? card.providerFacts?.postedAt,
+      postedAtText: card.postedAtText,
+      postedAtObservedAt: card.postedAtObservedAt,
+      ...(card.locationHint ? { locationHint: card.locationHint } : {}),
+      ...(card.providerFacts ? { providerFacts: card.providerFacts } : {}),
+    },
     closed: Boolean(card.closed),
     rejected: Boolean(card.searchRejection),
     enriched: Boolean(card.providerFacts || card.listingText),
     textLen: (card.listingText ?? card.text).length,
-    factsSig: JSON.stringify([
-      card.title,
-      card.text,
-      card.listingText ?? null,
-      card.postedAt ?? null,
-      card.searchRejection ?? null,
-      card.providerFacts ?? null,
-    ]),
+    // Feeds may stream and then return the same bodies. Compare those
+    // strings directly instead of serializing a second copy of each one.
+    listingText: card.listingText ?? null,
+    factsSig: JSON.stringify(
+      [
+        card.title,
+        card.locationHint,
+        card.postedAt ?? null,
+        card.postedAtText ?? null,
+        card.searchRejection ?? null,
+        card.providerFacts ?? null,
+      ],
+      // A repeated observation of the same quote adds no new listing facts.
+      (key, value: unknown) => (key === "observedAt" ? undefined : value),
+    ),
   });
-  const accept = async (source: SourceWork, cards: readonly ListingCard[]) => {
+  const acceptedCardEvidence = new Map<
+    string,
+    Map<string, ReturnType<typeof cardEvidenceSnapshot>>
+  >();
+  const accept = async (
+    source: SourceWork,
+    cards: readonly ListingCard[],
+    fromDirectory = false,
+  ) => {
+    if (!cards.length) return;
+    const id = source.target.id;
+    let evidence = acceptedCardEvidence.get(id);
+    if (!evidence) {
+      evidence = new Map();
+      acceptedCardEvidence.set(id, evidence);
+    }
     const quick = sourceSettings(settings, source).depth === "quick";
     const chunk = quick ? QUICK_REVIEW_INTERVAL : 400;
     for (let offset = 0; offset < cards.length; offset += chunk) {
       const fresh: ListingCard[] = [];
       const updatedWaiting: ListingCard[] = [];
-      const newlyClosedUrls: string[] = [];
-      for (const card of cards.slice(offset, offset + chunk)) {
+      const newlyClosed: ListingCard[] = [];
+      for (const incoming of cards.slice(offset, offset + chunk)) {
+        const prevSnap = evidence.get(incoming.url);
+        const prior = prevSnap?.evidence;
+        // Later checkpoints can supply just a body, a date or a label.
+        // Keep the label with the clock from the same observation.
+        const card = prior
+          ? {
+              ...incoming,
+              ...(!incoming.postedAt &&
+              !incoming.providerFacts?.postedAt &&
+              prior.postedAt
+                ? { postedAt: prior.postedAt }
+                : {}),
+              ...(!incoming.postedAtText &&
+              prior.postedAtText &&
+              prior.postedAtObservedAt
+                ? {
+                    postedAtText: prior.postedAtText,
+                    postedAtObservedAt: prior.postedAtObservedAt,
+                  }
+                : {}),
+            }
+          : incoming;
         const key = `${source.target.id}\n${card.url}`;
+        const firstNested = fromDirectory && !nested.has(key);
+        if (firstNested) {
+          nested.add(key);
+          restored.get(source.target.id)?.delete(card.url);
+        }
         const nextSnap = cardEvidenceSnapshot(card);
         if (!source.urls.has(card.url)) {
           source.urls.add(card.url);
-          acceptedCardEvidence.set(key, nextSnap);
+          evidence.set(card.url, nextSnap);
           fresh.push(card);
           continue;
         }
-        const prevSnap = acceptedCardEvidence.get(key);
         const becameClosed = nextSnap.closed && !prevSnap?.closed;
         const becameEnriched =
           nextSnap.enriched &&
           (!prevSnap?.enriched || nextSnap.textLen > prevSnap.textLen);
         const factsChanged =
-          prevSnap !== undefined && nextSnap.factsSig !== prevSnap.factsSig;
+          prevSnap !== undefined &&
+          (nextSnap.evidence.text !== prevSnap.evidence.text ||
+            nextSnap.listingText !== prevSnap.listingText ||
+            nextSnap.factsSig !== prevSnap.factsSig);
         const rejectionChanged =
           prevSnap !== undefined && nextSnap.rejected !== prevSnap.rejected;
         if (
+          !firstNested &&
           !becameClosed &&
           !becameEnriched &&
           !factsChanged &&
           !rejectionChanged
         )
           continue;
-        acceptedCardEvidence.set(key, nextSnap);
-        if (becameClosed) newlyClosedUrls.push(card.url);
+        evidence.set(card.url, nextSnap);
+        if (becameClosed) newlyClosed.push(card);
         // Replace waiting wave card if still queued so screening/reading sees
         // the latest live evidence without double-counting source.row.cards.
         const dropped = waves.drop(source.target.id, [card.url]);
@@ -1345,9 +1565,11 @@ export function createSearchPipeline(input: {
               const existingJob =
                 existingId !== undefined ? deps.store.getJob(existingId) : null;
               if (pf || existingJob) {
-                const fullListingRead =
-                  pf?.facts?.fullListingRead === true ||
-                  Boolean(card.listingText?.trim());
+                const revised = revisedListing(
+                  card,
+                  prevSnap?.evidence,
+                  existingJob,
+                );
                 save([
                   {
                     title: card.title,
@@ -1360,25 +1582,11 @@ export function createSearchPipeline(input: {
                     sourceLabel: card.sourceLabel,
                     sourceJobId: card.sourceJobId ?? null,
                     postedAt:
+                      existingJob?.postedAt ??
                       pf?.postedAt ??
                       card.postedAt ??
-                      existingJob?.postedAt ??
                       null,
-                    description:
-                      card.listingText ??
-                      (card.text.length > (existingJob?.description.length ?? 0)
-                        ? card.text
-                        : (existingJob?.description ?? card.text)),
-                    ...(pf?.facts || fullListingRead
-                      ? {
-                          facts: {
-                            ...(pf?.facts ?? {}),
-                            ...(fullListingRead
-                              ? { fullListingRead: true }
-                              : {}),
-                          },
-                        }
-                      : {}),
+                    ...revised,
                     summary: existingJob?.summary ?? null,
                     seniority: existingJob?.seniority ?? null,
                     employmentType:
@@ -1395,11 +1603,12 @@ export function createSearchPipeline(input: {
           }
         }
       }
-      const closed = [
-        ...newlyClosedUrls,
-        ...fresh.filter((card) => card.closed).map((card) => card.url),
-      ];
-      if (closed.length) deps.store.closeFoundUrls(closed);
+      const closed = [...newlyClosed, ...fresh.filter((card) => card.closed)];
+      if (closed.length)
+        deps.store.closeFoundUrls(
+          closed.map((card) => card.url),
+          closed,
+        );
       const activeOpenUrls = fresh
         .filter(
           (card) =>
@@ -1423,12 +1632,24 @@ export function createSearchPipeline(input: {
       // tool's silent connection, in either search depth.
     }
   };
-  /** Cards an interrupted run queued, per source, until its fresh inventory. */
-  const restored = new Map<string, string[]>();
   return {
     start: () => waves.push([]),
-    restore(source: SourceWork) {
+    // Only a completed site clears its durable URLs. Partial sites need the
+    // previous evidence when Keep reading revisits a saved or pending URL.
+    releaseCardEvidence(source: SourceWork) {
+      acceptedCardEvidence.delete(source.target.id);
+    },
+    hasPendingDirectories: (source: SourceWork) =>
+      Boolean(pendingDirectories.get(source)),
+    restore(source: SourceWork, retry = false) {
       const id = source.target.id;
+      if (retry) {
+        queue.reopen(id);
+        // An index that failed during the previous attempt is still queued.
+        // Only the durable page log and navigation can prove completion now.
+        for (const key of indexesInRun.keys())
+          if (key.startsWith(`${id}\n`)) indexesInRun.delete(key);
+      }
       // What this search had finished on the site before a restart.
       source.pageLog = durable.pageLog(input.searchId, id);
       source.navigation = {
@@ -1439,9 +1660,55 @@ export function createSearchPipeline(input: {
       source.browserReads = new Set(
         durable.deferredBrowserUrls(input.searchId, id),
       );
-      const urls = durable.cardUrls(input.searchId, id);
-      for (const url of urls) source.urls.add(url);
-      if (urls.length) restored.set(source.target.id, urls);
+      const directories = durable.directories(input.searchId, source.target);
+      const root = new Set<string>();
+      for (const card of durable.restoredCards(input.searchId, id)) {
+        source.urls.add(card.url);
+        // A root list cannot retire a directory's postings, even after
+        // collection finished. Old queues have no per-card origin.
+        if (!card.pending) continue;
+        if (card.nested ?? directories.length) nested.add(`${id}\n${card.url}`);
+        else root.add(card.url);
+      }
+      if (root.size) {
+        restored.set(id, root);
+        queue.hold(id);
+      }
+      // Restore directories by their observed address. Their redirect cards
+      // may have disappeared, aged out or already passed through screening.
+      for (const { url, complete } of directories) {
+        if (complete) continue;
+        const key = `${id}\n${indexUrlKey(url)}`;
+        if (indexesInRun.get(key)?.completed === null) continue;
+        const index: IndexRead = { waiting: [], completed: null };
+        indexesInRun.set(key, index);
+        pendingDirectories.set(
+          source,
+          (pendingDirectories.get(source) ?? 0) + 1,
+        );
+        input.browser(source, async (browserSignal) => {
+          try {
+            await collectIndex(
+              source,
+              url,
+              "browser",
+              browserSignal,
+              (completed) => {
+                index.completed = completed;
+                if (index.waiting.length)
+                  finishRead(
+                    index.waiting.splice(0),
+                    { jobs: [], failures: [] },
+                    completed,
+                  );
+              },
+            );
+          } finally {
+            pendingDirectories.set(source, pendingDirectories.get(source)! - 1);
+          }
+          input.settled(source);
+        });
+      }
       source.row.cards = source.urls.size;
       for (const { outcome, total } of durable.cardOutcomes(
         input.searchId,
@@ -1470,20 +1737,35 @@ export function createSearchPipeline(input: {
      * interrupted run queued that it no longer lists are gone from the site:
      * drop those still waiting instead of reading each one.
      */
-    refresh(source: SourceWork, live: ReadonlySet<string>) {
-      const urls = restored.get(source.target.id);
+    async finishCollection(
+      source: SourceWork,
+      live?: ReadonlySet<string>,
+      options?: { listsOnlyActiveOpenings?: boolean },
+    ) {
+      const id = source.target.id;
+      if (live && options?.listsOnlyActiveOpenings) {
+        deps.store.recordActiveFeedRead({
+          sourceId: id,
+          liveUrls: live,
+        });
+      }
+      const urls = restored.get(id);
       if (!urls) return;
-      restored.delete(source.target.id);
-      const dropped = waves.drop(
-        source.target.id,
-        urls.filter((url) => !live.has(url)),
-      );
+      restored.delete(id);
+      const dropped = live
+        ? waves.drop(
+            id,
+            [...urls].filter((url) => !live.has(url)),
+          )
+        : [];
+      queue.release(id);
+      await waves.push([]);
       if (!dropped.length) return;
       for (const url of dropped) source.urls.delete(url);
       source.row.cards -= dropped.length;
       traceEvent("search_queue_refreshed", {
         sourceId: source.target.id,
-        restored: urls.length,
+        restored: urls.size,
         dropped: dropped.length,
       });
       input.write(source);
@@ -1491,6 +1773,12 @@ export function createSearchPipeline(input: {
     accept,
     /** Screening and every queued read; a read may find an index and add cards. */
     async drain() {
+      // A collector that threw before returning an inventory cannot prove
+      // removal. Release its pending reads as well.
+      for (const id of restored.keys()) {
+        const source = sources.get(id);
+        if (source) await this.finishCollection(source);
+      }
       for (;;) {
         await waves.drain();
         if (readsInFlight.size) {

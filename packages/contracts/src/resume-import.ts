@@ -9,6 +9,10 @@ import { CandidateExperienceSchema } from "./profile";
 
 const ProbabilitySchema = z.number().min(0).max(1);
 
+/** Also identifies this specific pre-import failure across Electron's error wrapper. */
+export const RESUME_IMPORT_AI_UNAVAILABLE =
+  "AI is unavailable. Your resume and profile are unchanged. Check Settings > AI and try again, or enter your details manually.";
+
 export const resumeImportProgressStageValues = [
   "saving_file",
   "reading_document",
@@ -433,6 +437,34 @@ export function canRetrySavedResumeImport(
       "The AI connection failed, so your resume could not be read. Your file is saved. Try again when the connection is back, or continue manually." ||
     run.errorMessage ===
       "Import stopped. Your file is saved; continue manually or try it again later."
+  );
+}
+
+/**
+ * True for a file the model said is not a resume, chosen while another
+ * resume stays the working one. The rejected file never replaced it, so the
+ * working resume's own import (its status, its open suggestions, which
+ * sections were read) is still the current one; the rejection belongs to
+ * the upload that tried it, not to the profile's import state. A rejected
+ * first file has no working resume behind it and stays the latest import.
+ */
+export function isRejectedReplacementResumeImport(
+  run: {
+    status: string;
+    failureKind?: ResumeImportRunFailureKind | null | undefined;
+    sourceResumeId: string;
+  } | null,
+  baseResume: {
+    id: string;
+    storagePath?: string | null | undefined;
+    textContent?: string | null | undefined;
+  },
+): boolean {
+  return (
+    run?.status === "failed" &&
+    run.failureKind === "invalid_document" &&
+    run.sourceResumeId !== baseResume.id &&
+    Boolean(baseResume.storagePath || baseResume.textContent)
   );
 }
 

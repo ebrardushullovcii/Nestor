@@ -10,13 +10,16 @@ import {
   type ResumeDocumentBundle,
   type ResumeImportFieldCandidate,
 } from "@nestor/contracts";
-import { buildExtractionId } from "./profile-merge";
+import { createHash } from "node:crypto";
 import {
   shouldIncludeCandidateInSetupReview,
   summarizeValue,
   toReviewDraft,
   type DerivedReviewDraft,
 } from "./profile-setup-review-mapping";
+import { isObject } from "./resume-import-common";
+import { recordDetailsAlreadySaved } from "./resume-import-reconciliation";
+import { anchorImportedRecordsToSavedRecords } from "./resume-import-saved-record-anchor";
 import { normalizeText, uniqueStrings } from "./shared";
 
 interface BuildProfileSetupReviewItemsInput {
@@ -26,6 +29,11 @@ interface BuildProfileSetupReviewItemsInput {
   profile: CandidateProfile;
   candidates: readonly ResumeImportFieldCandidate[];
   searchPreferences: JobSearchPreferences;
+  /**
+   * The import whose open suggestions are current, once it has finished
+   * reading. Omitted while no finished import is known.
+   */
+  currentRunId?: string | null;
 }
 
 type TargetDomain = ProfileReviewItem["target"]["domain"];
@@ -85,6 +93,19 @@ function getCurrentTargetValue(
         target.key as keyof CandidateProfile["professionalSummary"]
       ];
     case "search_preferences":
+      if (target.key === "salaryCurrency") {
+        if (
+          searchPreferences.compensation.currencyStatus ===
+            "needs_clarification" &&
+          !searchPreferences.compensation.currency
+        ) {
+          return null;
+        }
+        return (
+          searchPreferences.compensation.currency ??
+          searchPreferences.salaryCurrency
+        );
+      }
       return searchPreferences[target.key as keyof JobSearchPreferences];
     case "narrative":
       return profile.narrative[
@@ -226,9 +247,30 @@ function normalizeComparableSummary(value: string | null): string | null {
 
 function isReviewDraftAlreadySatisfied(input: {
   draft: DerivedReviewDraft;
+  /** The reading itself, not its display summary. */
+  proposed: ResumeImportFieldCandidate["value"];
   profile: CandidateProfile;
   searchPreferences: JobSearchPreferences;
 }): boolean {
+  // A record reading is compared with the saved record field by field, as
+  // the import's merge does. Display summaries drop punctuation and item
+  // boundaries, so one complete accomplishment and the same sentences saved
+  // as three items summarize alike and the card for the saved role vanished.
+  if (input.draft.target.key === "record") {
+    const saved = input.draft.target.recordId
+      ? getCurrentTargetValue(
+          input.profile,
+          input.searchPreferences,
+          input.draft.target,
+        )
+      : null;
+    return (
+      isObject(saved) &&
+      !Array.isArray(saved) &&
+      recordDetailsAlreadySaved(saved, input.proposed)
+    );
+  }
+
   if (
     !hasCurrentTargetValue(
       input.profile,
@@ -721,6 +763,29 @@ function buildMissingFieldDrafts(
     });
   }
 
+  if (
+    (searchPreferences.compensation.minimum !== null ||
+      searchPreferences.compensation.maximum !== null) &&
+    !searchPreferences.compensation.currency &&
+    searchPreferences.compensation.currencyStatus === "needs_clarification" &&
+    !hasDraftForTarget(candidateDrafts, "search_preferences", "salaryCurrency")
+  ) {
+    drafts.push({
+      step: "targeting",
+      target: {
+        domain: "search_preferences",
+        key: "salaryCurrency",
+        recordId: null,
+      },
+      label: "Salary currency",
+      reason:
+        "Your desired pay does not have a confirmed currency yet (for example, an ambiguous symbol such as $ or an older salary entry). Confirm the three-letter currency code (for example USD, CAD, or AUD) so compensation matching uses the right currency.",
+      severity: "recommended",
+      proposedValue: null,
+      sourceSnippet: null,
+    });
+  }
+
   return drafts;
 }
 
@@ -814,13 +879,11 @@ function buildPendingItem(
   draft: DerivedReviewDraft,
   now: string,
 ): ProfileReviewItem {
-  const id = buildExtractionId("profile_setup_review", 0, [
-    draft.step,
-    draft.target.domain,
-    draft.target.key,
-    draft.target.recordId,
-    draft.label,
-  ]);
+  // The database stores one row per ID. Truncating the target to a slug
+  // merged two roles at the same company and rewrote setup on every read.
+  const id = `profile_setup_review_${createHash("sha256")
+    .update(reviewIdentityKey(draft))
+    .digest("hex")}`;
 
   return ProfileReviewItemSchema.parse({
     id,
@@ -846,25 +909,34 @@ export function buildProfileSetupReviewItems(
     input.profile,
     input.searchPreferences,
   );
-  const unresolvedCandidateDrafts = input.candidates
+  // Suggestions stored before an import learned to keep saved ids still
+  // name a fresh id for a saved record; they point at the saved one here so
+  // one record never has two open cards.
+  const candidates = anchorImportedRecordsToSavedRecords(
+    input.profile,
+    input.candidates,
+  );
+  const unresolvedCandidateDrafts = candidates
     .filter(
       (candidate) =>
         candidate.target.section !== "answer_bank" &&
         (candidate.resolution === "needs_review" ||
           candidate.resolution === "abstained") &&
         shouldIncludeCandidateInSetupReview(candidate) &&
-        !isEducationScalarCoveredByRecord(candidate, input.candidates),
+        !isEducationScalarCoveredByRecord(candidate, candidates),
     )
-    .map((candidate) => toReviewDraft(candidate, input.documentBundle))
-    .filter((draft): draft is DerivedReviewDraft => draft !== null)
-    .filter(
-      (draft) =>
+    .flatMap((candidate) => {
+      const draft = toReviewDraft(candidate, input.documentBundle);
+      return draft &&
         !isReviewDraftAlreadySatisfied({
           draft,
+          proposed: candidate.value,
           profile: input.profile,
           searchPreferences: input.searchPreferences,
-        }),
-    );
+        })
+        ? [draft]
+        : [];
+    });
   const missingFieldDrafts =
     readiness.started || unresolvedCandidateDrafts.length > 0
       ? buildMissingFieldDrafts(
@@ -939,28 +1011,46 @@ export function buildProfileSetupReviewItems(
     }
 
     if (
-      hasCurrentTargetValue(input.profile, input.searchPreferences, item.target)
+      !hasCurrentTargetValue(
+        input.profile,
+        input.searchPreferences,
+        item.target,
+      )
     ) {
-      nextItems.push(
-        resolvePendingItemIfSatisfied({
-          item,
-          draft: {
-            step: item.step,
-            target: item.target,
-            label: item.label,
-            reason: item.reason,
-            severity: item.severity,
-            proposedValue: item.proposedValue,
-            sourceSnippet: item.sourceSnippet,
-            sourceCandidateId: item.sourceCandidateId,
-            sourceRunId: item.sourceRunId,
-          },
-          now: input.now,
-          profile: input.profile,
-          searchPreferences: input.searchPreferences,
-        }),
-      );
+      continue;
     }
+
+    const settled = resolvePendingItemIfSatisfied({
+      item,
+      draft: {
+        step: item.step,
+        target: item.target,
+        label: item.label,
+        reason: item.reason,
+        severity: item.severity,
+        proposedValue: item.proposedValue,
+        sourceSnippet: item.sourceSnippet,
+        sourceCandidateId: item.sourceCandidateId,
+        sourceRunId: item.sourceRunId,
+      },
+      now: input.now,
+      profile: input.profile,
+      searchPreferences: input.searchPreferences,
+    });
+    // A suggestion from an earlier import that the current, finished import
+    // no longer raises has nothing left to confirm (Confirm reads only the
+    // current import's suggestions), so it does not stay open beside the
+    // current import's card for the same entry.
+    if (
+      settled.status === "pending" &&
+      input.currentRunId &&
+      item.sourceCandidateId &&
+      item.sourceRunId &&
+      item.sourceRunId !== input.currentRunId
+    ) {
+      continue;
+    }
+    nextItems.push(settled);
   }
 
   return nextItems.sort((left, right) =>

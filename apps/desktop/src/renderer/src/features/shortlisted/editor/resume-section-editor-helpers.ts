@@ -110,6 +110,14 @@ export function updateEntryField<TField extends keyof ResumeEntryFieldValue>(
 ) {
   return updateSectionEntry(section, entryId, (entry) => ({
     ...entry,
+    // A translated display range belongs to the old dates. Leaving it
+    // behind can even populate cleared fields again on the next read.
+    ...((field === "startDate" ||
+      field === "endDate" ||
+      field === "isCurrent") &&
+    entry[field] !== value
+      ? { dateRange: null }
+      : {}),
     [field]: value,
   }));
 }
@@ -169,31 +177,25 @@ function applyUserBulletText(
   };
 }
 
-export function updateEntryBulletText(
+export function updateBulletText(
   section: ResumeDraftSection,
-  entryId: string,
-  bulletId: string,
+  entryId: string | null,
+  original: ResumeDraftBullet,
   text: string,
 ) {
-  return updateSectionEntry(section, entryId, (entry) => ({
-    ...entry,
-    bullets: entry.bullets.map((bullet) =>
-      bullet.id === bulletId ? applyUserBulletText(bullet, text) : bullet,
-    ),
-  }));
-}
-
-export function updateSectionBulletText(
-  section: ResumeDraftSection,
-  bulletId: string,
-  text: string,
-) {
-  return {
-    ...section,
-    bullets: section.bullets.map((bullet) =>
-      bullet.id === bulletId ? applyUserBulletText(bullet, text) : bullet,
-    ),
-  };
+  // Bullets require text. Clearing a line hides its original wording so
+  // Show can restore it. Typing a replacement keeps the original visibility.
+  const replacement = text.trim()
+    ? applyUserBulletText(original, text)
+    : { ...original, included: false };
+  const replace = (bullet: ResumeDraftBullet) =>
+    bullet.id === original.id ? replacement : bullet;
+  return entryId
+    ? updateSectionEntry(section, entryId, (entry) => ({
+        ...entry,
+        bullets: entry.bullets.map(replace),
+      }))
+    : { ...section, bullets: section.bullets.map(replace) };
 }
 
 export function updateEntrySummary(

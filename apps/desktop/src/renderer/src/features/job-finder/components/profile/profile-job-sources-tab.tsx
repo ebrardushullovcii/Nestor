@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import type { ContextType } from "react";
+import { UNSAFE_LocationContext as LocationContext } from "react-router-dom";
 import type {
   JobSiteListSort,
   JobSiteYieldMetrics,
@@ -25,6 +27,8 @@ import { useSiteDetail } from "@renderer/features/job-lists/use-site-detail";
 import { AddSites } from "@renderer/features/job-lists/add-sites";
 import { ListEmpty } from "@renderer/features/job-lists/list-empty";
 import { AskAssistantButton } from "../../assistant/ask-assistant-button";
+import { SourceLeadsButton } from "../source-leads";
+import { getJobFinderScrollBehavior } from "../../lib/job-finder-scroll-behavior";
 
 export interface FindJobSitesPromptContext {
   targetRoles?: readonly string[] | undefined;
@@ -38,48 +42,39 @@ export interface FindJobSitesPromptContext {
 export function buildFindJobSitesStarterPrompt(
   context?: FindJobSitesPromptContext,
 ): string {
-  const roles = (context?.targetRoles ?? [])
-    .map((role) => role.trim())
+  const listed = (values: readonly string[] = []) =>
+    [...new Set(values.map((v) => v.trim()).filter(Boolean))].join(" / ");
+  const roles = listed(context?.targetRoles) || context?.headline?.trim();
+  const home = context?.currentLocation?.trim();
+  const locations = listed(context?.locations);
+  const modes = listed(context?.workModes);
+  return [
+    "Read my profile and find new job sites that match it.",
+    roles && `My focus is ${roles}.`,
+    home && `I live in ${home}.`,
+    locations && `My preferred locations are ${locations}.`,
+    modes && `I prefer ${modes} work.`,
+    "Check where I can actually work, including remote hiring limits. Compare my current sites and recent results with direct employer pages and regional or specialist boards. Show new options with links to relevant openings and explain any uncertainty. Leave my sites unchanged.",
+  ]
     .filter(Boolean)
-    .slice(0, 3);
-  const headline = context?.headline?.trim() || null;
-  const roleLabel = roles.length > 0 ? roles.join(" / ") : headline;
-  const savedLocations = (context?.locations ?? [])
-    .map((place) => place.trim())
-    .filter(Boolean);
-  const currentLocation = context?.currentLocation?.trim() || null;
-  const dedupedLocations: string[] = [];
-  const addUniqueLocation = (place: string) => {
-    const normalized = place.toLowerCase();
-    const overlapsExisting = dedupedLocations.some((existing) => {
-      const existingLower = existing.toLowerCase();
-      return (
-        existingLower === normalized ||
-        existingLower.startsWith(`${normalized},`) ||
-        normalized.startsWith(`${existingLower},`)
-      );
-    });
-    if (!overlapsExisting) dedupedLocations.push(place);
-  };
-  for (const place of savedLocations) addUniqueLocation(place);
-  if (currentLocation) addUniqueLocation(currentLocation);
-  const locations = dedupedLocations.slice(0, 3);
-  const wantsRemote = (context?.workModes ?? []).some(
-    (mode) => mode.trim().toLowerCase() === "remote",
-  );
+    .join(" ");
+}
 
-  const scopeParts: string[] = [];
-  if (wantsRemote) scopeParts.push("remote");
-  if (locations.length > 0) scopeParts.push(locations.join(" / "));
-  const scopeText = scopeParts.length > 0 ? `${scopeParts.join(" and ")} ` : "";
-
-  if (roleLabel) {
-    return `Find and add verified job sites for my profile: direct company career boards (Greenhouse, Ashby, Lever) and ${scopeText}job boards for ${roleLabel} roles. Check each candidate first and skip anything unreachable or already in my list.`;
-  }
-  if (scopeParts.length > 0) {
-    return `Read my profile and find verified job sites to add: direct company career boards (Greenhouse, Ashby, Lever) and relevant ${scopeText}job boards for my roles. Check each candidate first and skip anything unreachable or already in my list.`;
-  }
-  return "Read my profile and find verified job sites to add: direct company career boards (Greenhouse, Ashby, Lever) and relevant regional or domain job boards for my target roles and area. Check each candidate first and skip anything unreachable or already in my list.";
+/**
+ * `site=` in the route: the site whose card a link (a Needs you step) asked
+ * to open, with the visit's key so the same link opened again still counts.
+ * Read without throwing where no router is mounted.
+ */
+function useRequestedSite(): { id: number; visit: string } | null {
+  const context = useContext(LocationContext) as ContextType<
+    typeof LocationContext
+  > | null;
+  const location = context?.location;
+  if (!location) return null;
+  const id = Number(new URLSearchParams(location.search).get("site"));
+  return Number.isInteger(id) && id > 0
+    ? { id, visit: `${location.key}:${id}` }
+    : null;
 }
 
 /** A source's health in a sentence-case word or two. */
@@ -96,9 +91,14 @@ import {
 import { SiteIcon } from "../site-icon";
 import { StatusBadge } from "../status-badge";
 import { formatSiteYieldRowLine } from "./profile-site-yield-card";
+import {
+  describeSiteProfile,
+  siteSignedOutAt,
+} from "./profile-site-account-card";
 
 export function ProfileJobSourcesTab(
   props: SiteDebugActions & {
+    accountEmail?: string | null;
     requestedFilter?: string | null;
     sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
     assistantStarterContext?: FindJobSitesPromptContext | undefined;
@@ -111,12 +111,53 @@ export function ProfileJobSourcesTab(
   >(props.requestedFilter === "needs_attention" ? "needs_attention" : "all");
   const [sort, setSort] = useState<JobSiteListSort>("label");
   const list = useSitePage({ text, filter, sort, limit: 25 });
+  // Another page, search, filter or sort is another list, not rows leaving
+  // this one. Its rows are new once they arrive; until then the previous
+  // rows stay drawn as stale. Passed without this, every page turn kept the
+  // previous page's 25 rows folding away between the new ones, as blank
+  // strips that stayed blank while the window was not painting.
+  const requestKey = JSON.stringify([text, filter, sort, list.pageIndex]);
+  const [shownList, setShownList] = useState({
+    rows: list.rows,
+    key: requestKey,
+  });
+  if (shownList.rows !== list.rows)
+    setShownList({ rows: list.rows, key: requestKey });
+  const shownKey = shownList.rows === list.rows ? shownList.key : requestKey;
   const [yieldBySiteId, setYieldBySiteId] = useState<
     Record<string, JobSiteYieldMetrics>
   >({});
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const requestedSite = useRequestedSite();
+  // A linked site opens straight away, on any page and whatever the filter.
+  const [activeId, setActiveId] = useState<number | null>(
+    requestedSite?.id ?? null,
+  );
   const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
   const { site, error: detailError } = useSiteDetail(activeId);
+  const revealSite = useRef<number | null>(null);
+  const requestedVisit = requestedSite?.visit ?? null;
+  const requestedId = requestedSite?.id ?? null;
+  useEffect(() => {
+    if (requestedId === null) return;
+    setActiveId(requestedId);
+    revealSite.current = requestedId;
+  }, [requestedVisit, requestedId]);
+  // Once its details show, bring the site's account card into view.
+  useEffect(() => {
+    const id = revealSite.current;
+    if (id === null || site?.id !== id) return;
+    // Cleared once shown, so a reload of the site before the frame retries.
+    const frame = window.requestAnimationFrame(() => {
+      revealSite.current = null;
+      const card = document.getElementById(`site-${id}-account`);
+      card?.scrollIntoView?.({
+        behavior: getJobFinderScrollBehavior(window),
+        block: "start",
+      });
+      card?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [site, requestedVisit]);
   useEffect(() => {
     const aiBridge = window.nestor?.ai;
     if (!aiBridge) return;
@@ -145,10 +186,16 @@ export function ProfileJobSourcesTab(
       stop();
     };
   }, []);
+  // A new search, filter or sort starts from its own first row; the first
+  // render keeps a linked site.
+  const query = JSON.stringify([text, filter, sort]);
+  const shownQuery = useRef(query);
   useEffect(() => {
+    if (shownQuery.current === query) return;
+    shownQuery.current = query;
     setSelection(clearSelected);
     setActiveId(null);
-  }, [text, filter, sort]);
+  }, [query]);
   useEffect(() => {
     if (activeId === null && !list.loading)
       setActiveId(list.rows[0]?.id ?? null);
@@ -205,13 +252,14 @@ export function ProfileJobSourcesTab(
       className="grid grid-cols-[minmax(0,1fr)] gap-4"
       aria-label="Job sites"
     >
-      <div className="relative">
+      <div className="relative flex min-w-0 flex-wrap items-start gap-2 [&>div:has(textarea)]:basis-full">
         <AddSites
           onAdded={(id) => {
             setActiveId(id);
           }}
         />
-        <div className="mt-2 sm:absolute sm:top-0 sm:right-0 sm:mt-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <SourceLeadsButton />
           <AskAssistantButton
             label="Find sites with Assistant"
             prompt={findSitesPrompt}
@@ -223,14 +271,19 @@ export function ProfileJobSourcesTab(
       ) : null}
       <div className="h-[min(680px,72vh)] min-h-96">
         <ListDetailLayout
+          detailId="profile-sites-list-detail"
           list={
             <ListPane
               label="Job sites"
               noun="site"
               rows={list.rows}
+              stale={shownKey !== requestKey}
               total={list.total}
               totalCapped={false}
               loading={list.loading}
+              // The tab's first read paints placeholder rows at once; a new
+              // search or filter keeps the short wait.
+              immediatePlaceholder={!list.loaded}
               hasMore={false}
               onLoadMore={() => {}}
               activeId={activeId}
@@ -306,9 +359,21 @@ export function ProfileJobSourcesTab(
                 const yieldLine = formatSiteYieldRowLine(
                   yieldBySiteId[String(row.id)],
                 );
-                const statusLine = yieldLine
-                  ? `${describeHealth(row.health)} · ${yieldLine}`
-                  : describeHealth(row.health);
+                const siteProfile = row.siteProfile
+                  ? describeSiteProfile(row.siteProfile, row).label
+                  : null;
+                const statusLine = [
+                  (row.health === "unknown" &&
+                    (siteProfile || yieldLine || row.lastSearchedAt)) ||
+                  // "Signed out" already says what the sign-in health would.
+                  siteSignedOutAt(row.siteProfile, row)
+                    ? null
+                    : describeHealth(row.health),
+                  siteProfile,
+                  yieldLine,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <ListRowFrame
                     {...state}

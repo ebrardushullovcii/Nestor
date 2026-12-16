@@ -93,6 +93,27 @@ describe("the ACTION NEEDED line", () => {
     );
   });
 
+  it("shows the employer and the decision instead of reading a whole eligibility prompt as a question", () => {
+    const task = {
+      ...question,
+      prompt: "Requirement — saved facts — Apply anyway?",
+      scope: { country: "UK", siteOrigin: "https://board.example.test" },
+      askReason: {
+        kind: "no_source" as const,
+        detail: "The employer requires a permit.",
+        eligibilityConflict: {
+          kind: "work_authorization" as const,
+          requirement: "A current work permit is required.",
+          applicantFact: "I don’t have a work permit.",
+        },
+      },
+    };
+    expect(actionSite(task, [{ company: "Stow Charts" }])).toBe("Stow Charts");
+    expect(taskAction(task, { onApplication: true })).toBe(
+      "Decide whether to apply anyway in Needs you. A current work permit is required.",
+    );
+  });
+
   it("names the site host and the recorded step for a site sign-in, without its address", () => {
     const signIn = {
       kind: "sign_in" as const,
@@ -288,6 +309,44 @@ describe("the ACTION NEEDED line", () => {
 });
 
 describe("done so far and sent", () => {
+  const profileDetails = ["profile.fullName", "profile.email"].map((key) => ({
+    fieldKey: key,
+    sourceId: key,
+    question: key === "profile.email" ? "Email" : "Full name",
+    answer: key === "profile.email" ? "sample@example.test" : "Sam Sample",
+    source: "your profile",
+    written: false,
+    groundedIn: [],
+  }));
+
+  it("keeps the browser handoff's copyable identity details out of form progress", () => {
+    const details = record({
+      reviewCard: {
+        answers: profileDetails,
+        attachmentReceipt: { mode: "no_file_input" },
+      },
+    });
+    expect(doneSoFar(details)).toBe("nothing is recorded on the form yet.");
+    expect(sentStatus(details)).toMatch(/^no application send recorded\./u);
+    expect(details.reviewCard?.answers).toHaveLength(2);
+  });
+
+  it("counts real fields filled from the same profile sources alongside a copy-only row", () => {
+    const details = record({
+      reviewCard: {
+        answers: [
+          profileDetails[0]!,
+          {
+            ...profileDetails[1]!,
+            fieldKey: "https://jobs.example.test/apply||field:text:0|Email",
+          },
+        ],
+        attachments: [{ label: "Resume", fileName: "cv.pdf", field: "cv" }],
+      },
+    });
+    expect(doneSoFar(details)).toMatch(/^filled 1 field, attached cv\.pdf \(/u);
+  });
+
   it("lists only what the run recorded on the form", () => {
     expect(doneSoFar(record({ reviewCard: null }))).toBe(
       "nothing is recorded on the form yet.",
@@ -311,6 +370,20 @@ describe("done so far and sent", () => {
     expect(doneSoFar(record())).not.toContain("campaign-synthetic-jamie.txt");
   });
 
+  it("distinguishes a retained attachment from a fresh upload", () => {
+    const details = record({
+      reviewCard: {
+        attachments: [
+          { label: "Resume", field: "CV", fileName: "old.pdf", retained: true },
+          { label: "Letter", field: "Letter", fileName: "letter.pdf" },
+        ],
+      },
+    });
+    expect(doneSoFar(details)).toContain(
+      "attached letter.pdf, already on the form: old.pdf",
+    );
+  });
+
   it("describes the form that was sent when the resumed attempt only checked its status", () => {
     const details = {
       ...record({ state: "uncertain", reviewCard: { answers: [] } }),
@@ -320,32 +393,88 @@ describe("done so far and sent", () => {
       },
     };
     expect(doneSoFar(details)).toBe(
-      "the attempt that pressed Send filled 4 fields and attached synthetic-resume.pdf.",
+      "the attempt that pressed Send filled 4 fields and had synthetic-resume.pdf on the form.",
     );
   });
 
-  it("claims a send only from a confirmed receipt", () => {
-    expect(
+  it("claims a send only from a recorded receipt, naming who recorded it from its structure", () => {
+    const page = {
+      id: "page",
+      kind: "employer_site_state" as const,
+      observedAt: AT,
+      destination: { origin: "https://jobs.example.test", safePath: "/thanks" },
+      artifactRefId: null,
+      summary:
+        "Your application is scheduled and will be sent in a few minutes.",
+    };
+    const sent = (
+      receipt: Partial<NonNullable<ApplicationDetails["receipt"]>>,
+    ) =>
       sentStatus(
         record({
           state: "submitted",
           submittedAt: AT,
-          receipt: {
-            outcome: "submitted",
-            verifiedAt: AT,
-            evidence: [],
-          },
+          receipt: { outcome: "submitted", verifiedAt: AT, ...receipt },
         }),
-      ),
-    ).toMatch(/^yes, site confirmed /u);
+      );
+    expect(sent({ evidence: [] })).toMatch(/^yes, recorded /u);
+    // An older page note with no recorded checker is recorded, not confirmed.
+    expect(sent({ evidence: [page] })).toMatch(/^yes, recorded /u);
+    expect(
+      sent({
+        evidence: [page],
+        browserAction: { reason: "model_observed_outcome" },
+      }),
+    ).toMatch(/^yes, recorded by the AI /u);
+    expect(
+      sent({ evidence: [{ ...page, kind: "operator_confirmation" }] }),
+    ).toMatch(/^yes, you confirmed /u);
+    // A reopened record names the earlier record, which may never have
+    // been a confirmation.
+    const reopened = sentStatus(
+      record({
+        state: "uncertain",
+        submittedAt: null,
+        receipt: {
+          outcome: "outcome_uncertain",
+          verifiedAt: null,
+          evidence: [{ ...page, kind: "operator_confirmation" }],
+          browserAction: { reason: "reopened_for_check" },
+        },
+      }),
+    );
+    expect(reopened).toBe(
+      "unconfirmed (reopened — the earlier record is in Send history).",
+    );
+    expect(reopened).not.toMatch(/confirmation/u);
+    for (const status of [
+      sent({ evidence: [page] }),
+      sent({
+        evidence: [page],
+        browserAction: { reason: "model_observed_outcome" },
+      }),
+    ])
+      expect(status).not.toMatch(
+        /site confirmed|employer confirmed|verified/iu,
+      );
   });
 
   it("keeps an uncertain send unknown, never sent or not sent", () => {
+    expect(
+      sentStatus(
+        record({
+          state: "uncertain",
+          submittedAt: AT,
+          receipt: { outcome: "outcome_uncertain" },
+        }),
+      ),
+    ).toMatch(/^unknown\./u);
     const sent = sentStatus(
       record({ state: "uncertain", receipt: { outcome: "outcome_uncertain" } }),
     );
-    expect(sent).toMatch(/^unknown\. Nestor pressed send/u);
-    expect(sent).toContain("will not send it again by itself");
+    expect(sent).toMatch(/^unknown\./u);
+    expect(sentStatus(record({ state: "uncertain" }))).toBe(sent);
+    expect(sent).not.toMatch(/pressed send/iu);
     expect(sent).not.toMatch(/^yes|not sent|nothing was sent|no application/iu);
   });
 

@@ -127,9 +127,15 @@ test.each([false, true])(
       expect(received.slice(before).map((entry) => entry.path)).toEqual([
         "/wday/calypso/cxs/common/synthetic/scanfile",
       ]);
-      const scanned = (await session.readPage()).controls.find(
-        (control) => control.id === "resume",
-      )?.upload;
+      // The widget updates its DOM before the separate response observer
+      // necessarily finishes reading the body. Check each settled result.
+      const readUpload = async () =>
+        (await session.readPage()).controls.find(
+          (control) => control.id === "resume",
+        )?.upload;
+      const network = async () => (await readUpload())?.network;
+      await expect.poll(network).not.toBe("pending");
+      const scanned = await readUpload();
       expect(scanned?.network).toBe("accepted");
       // An asynchronous widget outside any form: no form submission will
       // carry the file, so the untied word keeps it unconfirmed.
@@ -138,8 +144,8 @@ test.each([false, true])(
         selectedFileSize: file.bytes.length,
       });
       expect(scanned?.formSubmits).toBeUndefined();
-      // A press must wait through the scan for the actual storage leg,
-      // including a gap longer than the page's network-idle threshold.
+      // Exercise a second storage leg after a gap longer than the page's
+      // network-idle threshold, with the original scan already settled.
       const closed = session.closeUploadWindow();
       await page.waitForTimeout(700);
       await page.evaluate(() =>
@@ -155,11 +161,8 @@ test.each([false, true])(
         expect(entry.bytes).toEqual(file.bytes);
         expect(entry.names).toEqual(["file"]);
       }
-      expect(
-        (await session.readPage()).controls.find(
-          (control) => control.id === "resume",
-        )?.upload?.network,
-      ).toBe("accepted");
+      await expect.poll(network).not.toBe("pending");
+      expect(await network()).toBe("accepted");
       expect(await page.locator("#name").inputValue()).toBe("Alex Vanguard");
       await page.evaluate(() =>
         (

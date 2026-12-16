@@ -38,6 +38,7 @@ function sanitizeStoredResumeLabel(
  * Never synthesizes an upload attachment.
  */
 export function buildAttachmentReceipt(input: {
+  savedResume?: string | undefined;
   attachments: readonly ApplyAgentResult["attachments"][number][];
   filled?: readonly ApplyAgentResult["filled"][number][] | undefined;
   observation?: ApplyFormObservation | null | undefined;
@@ -59,6 +60,19 @@ export function buildAttachmentReceipt(input: {
     fileInputObserved,
   } = input;
   const uploadsAttempted = Math.max(0, input.uploadsAttempted);
+  // Some boards show the included file in a read-only preview. The model
+  // supplies that evidence at Send. It never proves a local file hash.
+  if (input.savedResume) {
+    const label = sanitizeStoredResumeLabel(
+      input.savedResume, "Saved resume", isPrivateValue, redactText,
+    );
+    return {
+      mode: "stored_profile",
+      ...(label ? {selectedResumeLabel: label} : {}),
+      fileInputObserved,
+      uploadsAttempted,
+    };
+  }
   if (attachments.length > 0) {
     return {
       mode: "file_uploaded",
@@ -169,6 +183,7 @@ export interface PrimaryUploadObservationTracker {
   hasFileInput(origin: string | null | undefined): boolean;
   uploadsAttempted(origin: string | null | undefined): number;
   buildReceipt(input: {
+    savedResume?: string | undefined;
     observation: ApplyFormObservation;
     attachments: readonly ApplyAgentResult["attachments"][number][];
     filled?: readonly ApplyAgentResult["filled"][number][] | undefined;
@@ -202,6 +217,7 @@ export function createPrimaryUploadObservationTracker(): PrimaryUploadObservatio
       return uploadsByOrigin.get(keyOf(origin)) ?? 0;
     },
     buildReceipt({
+      savedResume,
       observation,
       attachments,
       filled,
@@ -211,6 +227,7 @@ export function createPrimaryUploadObservationTracker(): PrimaryUploadObservatio
     }) {
       const key = keyOf(observation.origin);
       return buildAttachmentReceipt({
+        savedResume,
         attachments,
         filled,
         observation,

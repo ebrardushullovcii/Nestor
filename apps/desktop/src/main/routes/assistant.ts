@@ -3,6 +3,7 @@ import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import {
   AssistantNavigationAcknowledgmentSchema,
   AssistantAnswerQuestionInputSchema,
+  AssistantCardReviewSchema,
   AssistantAttachFileInputSchema,
   AssistantAttachFileResultSchema,
   AssistantConversationIdInputSchema,
@@ -24,9 +25,18 @@ import {
   type CandidateAssetKind,
 } from "@nestor/contracts";
 
-import { getAssistantHost } from "../services/assistant/assistant-service";
-import { getCandidateAssetLibrary } from "../services/job-finder/candidate-asset-library-instance";
-import { noteExplicitUserStart } from "../services/job-finder/runtime";
+const loadAssistantHost = () =>
+  import("../services/assistant/assistant-service").then((m) =>
+    m.getAssistantHost(),
+  );
+const loadCandidateAssetLibrary = () =>
+  import("../services/job-finder/candidate-asset-library-instance").then((m) =>
+    m.getCandidateAssetLibrary(),
+  );
+const noteExplicitAssistantStart = () =>
+  import("../services/job-finder/runtime").then((m) =>
+    m.noteExplicitUserStart(),
+  );
 
 /**
  * Typed IPC for the assistant sidebar. Messages arrive only from the app's
@@ -59,16 +69,16 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     async (event, payload: unknown) => {
       assertAppWindow(event);
       const input = AssistantNavigationAcknowledgmentSchema.parse(payload);
-      (await getAssistantHost()).acknowledgeNavigation(input);
+      (await loadAssistantHost()).acknowledgeNavigation(input);
     },
   );
   ipcMain.handle("job-finder:assistant:get-status", async () => {
-    const host = await getAssistantHost();
+    const host = await loadAssistantHost();
     return AssistantStatusSchema.parse(host.getStatus());
   });
 
   ipcMain.handle("job-finder:assistant:list-conversations", async () => {
-    const host = await getAssistantHost();
+    const host = await loadAssistantHost();
     return AssistantConversationListSchema.parse(
       await host.listConversations(),
     );
@@ -76,7 +86,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle("job-finder:assistant:create-conversation", async (event) => {
     assertAppWindow(event);
-    const host = await getAssistantHost();
+    const host = await loadAssistantHost();
     return AssistantConversationSchema.parse(await host.createConversation());
   });
 
@@ -86,7 +96,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
       assertAppWindow(event);
       const { conversationId } =
         AssistantConversationIdInputSchema.parse(payload);
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       await host.selectConversation(conversationId);
       return { ok: true as const };
     },
@@ -96,10 +106,20 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     "job-finder:assistant:read-conversation",
     async (_event, payload: unknown) => {
       const input = AssistantReadConversationInputSchema.parse(payload);
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       return AssistantConversationViewSchema.parse(
         await host.readConversation(input),
       );
+    },
+  );
+
+  ipcMain.handle(
+    "job-finder:assistant:save-card-review",
+    async (event, payload: unknown) => {
+      assertAppWindow(event);
+      const review = AssistantCardReviewSchema.parse(payload);
+      const host = await loadAssistantHost();
+      await host.saveCardReview(review);
     },
   );
 
@@ -108,8 +128,8 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     async (event, payload: unknown) => {
       assertAppWindow(event);
       const input = AssistantSendMessageInputSchema.parse(payload);
-      noteExplicitUserStart();
-      const host = await getAssistantHost();
+      await noteExplicitAssistantStart();
+      const host = await loadAssistantHost();
       return AssistantSendMessageResultSchema.parse(
         await host.sendMessage(input),
       );
@@ -122,7 +142,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
       assertAppWindow(event);
       const { conversationId } =
         AssistantConversationIdInputSchema.parse(payload);
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       await host.stop(conversationId);
       return { ok: true as const };
     },
@@ -133,8 +153,8 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     async (event, payload: unknown) => {
       assertAppWindow(event);
       const input = AssistantAnswerQuestionInputSchema.parse(payload);
-      noteExplicitUserStart();
-      const host = await getAssistantHost();
+      await noteExplicitAssistantStart();
+      const host = await loadAssistantHost();
       return AssistantSendMessageResultSchema.parse(
         await host.answerQuestion(input),
       );
@@ -146,7 +166,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     async (event, payload: unknown) => {
       assertAppWindow(event);
       const input = AssistantResolveProposalInputSchema.parse(payload);
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       return AssistantMessageSchema.parse(await host.resolveProposal(input));
     },
   );
@@ -156,7 +176,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     async (event, payload: unknown) => {
       assertAppWindow(event);
       const input = AssistantUndoChangeInputSchema.parse(payload);
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       return AssistantUndoChangeResultSchema.parse(
         await host.undoChange(
           input.conversationId,
@@ -173,7 +193,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
       assertAppWindow(event);
       const { conversationId } =
         AssistantConversationIdInputSchema.parse(payload);
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       await host.deleteConversation(conversationId);
       return { ok: true as const };
     },
@@ -183,7 +203,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     "job-finder:assistant:replay-events",
     async (_event, payload: unknown) => {
       const input = AssistantReplayEventsInputSchema.parse(payload);
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       return AssistantReplayEventsResultSchema.parse(
         await host.replayEvents(input),
       );
@@ -194,7 +214,7 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
     "job-finder:assistant:search-mentions",
     async (_event, payload: unknown) => {
       const input = AssistantMentionSearchInputSchema.parse(payload ?? {});
-      const host = await getAssistantHost();
+      const host = await loadAssistantHost();
       return AssistantMentionSearchResultSchema.parse({
         candidates: await host.searchMentions(input.query ?? ""),
       });
@@ -252,10 +272,11 @@ export function registerAssistantRouteHandlers(ipcMain: IpcMain): void {
         kind: string;
       }[] = [];
       const failures: string[] = [];
+      const library = await loadCandidateAssetLibrary();
       for (const filePath of filePaths) {
         const fileName = filePath.split(/[\\/]/u).at(-1) ?? "file";
         try {
-          const result = await getCandidateAssetLibrary().importFromSourcePath(
+          const result = await library.importFromSourcePath(
             filePath,
             {
               kind: inferAssetKind(fileName),

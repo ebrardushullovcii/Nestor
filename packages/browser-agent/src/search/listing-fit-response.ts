@@ -38,6 +38,8 @@ function judgment<T extends readonly [string, ...string[]]>(states: T) {
 export const fitSchema = z.object({
   id: z.number().int().positive(),
   s: z.number().int().min(0).max(100),
+  // Older recordings and scripted clients omit it: an absent flag is open.
+  closed: z.boolean().optional(),
   why: z.string(),
   w: z.string().default(""),
   r: judgment(roleStates),
@@ -56,39 +58,34 @@ export const fitSchema = z.object({
     .optional(),
   e: z
     .union([
+      z.object({
+        quote: z.string(),
+        explanation: z.string().optional(),
+        status: z.enum(eligibilityStates),
+        kind: z.enum(fitLocationKinds),
+        countries: z.string(),
+      }),
       z
-        .object({
-          status: z.enum(eligibilityStates),
-          quote: z.string(),
-          kind: z.enum(fitLocationKinds),
-          countries: z.string(),
-        })
-        .transform(
-          ({
-            status,
-            quote,
-            kind,
-            countries,
-          }): [typeof status, string, typeof kind, string] => [
-            status,
-            quote,
-            kind,
-            countries,
-          ],
-        ),
-      z.tuple([
-        z.enum(eligibilityStates),
-        z.string(),
-        z.enum(fitLocationKinds),
-        z.string(),
-      ]),
+        .tuple([
+          z.enum(eligibilityStates),
+          z.string(),
+          z.enum(fitLocationKinds),
+          z.string(),
+        ])
+        .transform(([status, quote, kind, countries]) => ({
+          status,
+          quote,
+          kind,
+          countries,
+          explanation: undefined,
+        })),
     ])
-    .default([
-      "review",
-      "Your work location or permission needs checking.",
-      "unknown",
-      "",
-    ]),
+    .default({
+      status: "review",
+      quote: "Your work location or permission needs checking.",
+      kind: "unknown",
+      countries: "",
+    }),
 });
 
 const string = { type: "string" };
@@ -118,12 +115,24 @@ export function fitResponseSchema() {
         items: object({
           id: { type: "integer", minimum: 1 },
           e: object({
+            quote: {
+              ...string,
+              description: "Exact words of the most specific hiring condition, including narrower time-zone or residence limits when present.",
+            },
+            explanation: {
+              ...string,
+              description: "Compare the person's home, time zone and permission with the employer's combined conditions.",
+            },
             status: enumeration(eligibilityStates),
-            quote: string,
             kind: enumeration(fitLocationKinds),
             countries: string,
           }),
           s: { type: "integer", minimum: 0, maximum: 100 },
+          closed: {
+            type: "boolean",
+            description:
+              "True only when you conclude this vacancy itself no longer accepts applications.",
+          },
           why: string,
           w: string,
           r: judgmentSchema(roleStates),

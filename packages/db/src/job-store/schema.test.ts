@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { addMissingColumns, openJobStore } from "./job-store";
 import { invalidateEmployerFits } from "./applications";
 import { createPreferencesStore } from "./preferences-store";
+import { createReplyScheduleStore } from "./reply-schedule";
 import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
 
 /**
@@ -18,20 +19,31 @@ import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
  */
 const RELEASED_COLUMNS: Record<string, string> = {
   fit_context: "id fingerprint",
+  job_fit_history:
+    "id job_id scored_at before_score after_score changed before_json after_json",
   legacy_workspace_imports: "source completed_at counts_json",
   legacy_workspace_jobs: "old_id job_id",
   activity_control: "id paused paused_at reason pause_behavior",
+  board_check_schedule: "id enabled next_check_at last_checked_at last_failed_at summary",
+  reply_check_schedule: "id enabled next_check_at last_checked_at last_failed_at",
+  application_answer_runs:
+    "id application_id task_id origin answered_attempt queued_at started_at cancelled_at dismissed",
   application_attempt_progress: "application_id attempt progress_json",
   application_details:
     "application_id attempt resume_artifact_json execution_json review_json authority_envelope_id profile_digest access_recheck",
   application_facts_revision: "id revision changed_at",
+  application_facts_snapshot: "revision profile_json answers_json",
   application_instructions: "application_id conversation_id mode",
   application_needs_you: "application_id attempt field_key task_id",
   answer_approvals: "id profile_id revision value",
   application_origins: "application_id origin",
+  application_receipt_checks: "application_id attempt",
   application_resume_archive: "application_id attempt resume_artifact_json",
   applications:
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
+  employer_answer_edits: "task_id answer scope updated_at",
+  employer_answer_history: "id task_id at answer use",
+  forgotten_form_answer_sources: "task_id answer_id withdrawn_at",
   form_answer_undo: "id at items_json",
   form_answers:
     "id answer_key country site_origin prompt prompt_key answer kind label role_families_json proof_entry_ids_json needs_confirmation input options_json updated_at",
@@ -125,7 +137,16 @@ const RELEASED_COLUMNS: Record<string, string> = {
   tracker:
     "job_id status status_at status_change_id applied_at next_at next_title",
   tracker_counts: "status n",
+  tracker_reply_changes: "undo_id job_id status_before status_after outcome automatic",
+  tracker_reply_candidates: "message_index job_id",
+  tracker_reply_ambiguous:
+    "id recorded_at outcome title summary at at_precision at_day due_at place",
+  tracker_reply_assigned_undo:
+    "undo_id ambiguous_id recorded_at outcome title summary at at_precision at_day due_at place candidates_json",
   tracker_events: "id job_id kind at title body due_at done_at place",
+  tracker_reply_checks:
+    "id status started_at finished_at checked_applications updated_applications added_events updated_events ambiguous_count undo_id availability summary error mailbox_url full_check_started_at",
+  tracker_reply_dedupe: "fingerprint job_id event_id kind recorded_at",
   tracker_tags: "tag job_id",
   tracker_undo: "id at items_json",
   tracker_views: "id name filter_json sort",
@@ -133,6 +154,9 @@ const RELEASED_COLUMNS: Record<string, string> = {
     "id enabled cadence time_local daily_send_cap next_run_at last_run_at active_cycle_id updated_at",
   daily_run_cycles:
     "id trigger status phase started_at finished_at search_id found_count shortlisted_count applied_count sent_count needs_you_count skipped_blocked_employers_count skipped_cap_count error",
+  daily_run_shortlist: "job_id cycle_id",
+  daily_run_applications: "cycle_id application_id",
+  daily_run_preparations: "cycle_id job_id reason detail",
   ai_usage:
     "id request_id attempt created_at purpose provider model reasoning_effort input_tokens cached_input_tokens output_tokens reasoning_tokens estimated_cost_usd search_id site_id job_id application_id status",
   ai_provider_settings:
@@ -217,6 +241,8 @@ function seedRows(db: DatabaseSync, tables: ReadonlySet<string>) {
       if (table === "applications" && column.name === "mode")
         return "confirm_before_submit";
       if (table === "applications" && column.name === "state") return "queued";
+      if (table === "tracker" && column.name === "status") return "applied";
+      if (table === "tracker_events" && column.name === "kind") return "reply";
       return /INT|REAL|NUM/iu.test(column.type) ? 1 : "seed";
     });
     db.prepare(
@@ -386,7 +412,7 @@ describe("job store schema", () => {
         INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,input,options_json,opened_at)
           VALUES (10,'question','notice','','','Notice period?','text','[]',1),
                  (20,'captcha','deleted','','https://example.test','Challenge','text','[]',1);
-        INSERT INTO needs_you_drafts VALUES (10,'Two weeks',0,1);
+        INSERT INTO needs_you_drafts(task_id,answer,remember,revision) VALUES (10,'Two weeks',0,1);
         DELETE FROM needs_you WHERE id=20;
       `);
       old.close();
@@ -466,6 +492,41 @@ describe("job store schema", () => {
         reopened.close();
       });
     });
+  });
+
+  it("opens an existing board schedule before the first review without losing either setting", () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "nestor-schedules-"));
+    const file = path.join(folder, "schedule.sqlite");
+    try {
+      const initial = openJobStore(file);
+      try {
+        createReplyScheduleStore(initial).setEnabled(true, 450);
+        createReplyScheduleStore(initial, "board").setEnabled(true, 600);
+        initial.db.exec(`
+          UPDATE board_check_schedule SET summary='2 applications checked' WHERE id=1;
+          ALTER TABLE board_check_schedule DROP COLUMN reviewed_through;
+        `);
+      } finally {
+        initial.close();
+      }
+      const reopened = openJobStore(file);
+      try {
+        expect(createReplyScheduleStore(reopened).read()).toMatchObject({
+          enabled: true,
+          nextCheckAt: 450,
+        });
+        expect(createReplyScheduleStore(reopened, "board").read()).toMatchObject({
+          enabled: true,
+          nextCheckAt: 600,
+          boardSummary: "2 applications checked",
+          boardChanges: { count: 0, through: 0 },
+        });
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it("adds a missing column to a file that exists and keeps its rows", () => {
@@ -681,6 +742,63 @@ it("reclassifies only legacy automated postedWithin-window hides to age_retentio
 });
 
 describe("legacy state startup reconciliation", () => {
+  it("repairs apply URLs on every open and protects canonical url and alias keys", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      try {
+        store.db.exec(`
+          INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url, apply_url)
+          VALUES (1, 'found', 1, 'Analyst', 'Spool', 'Remote', 1, 1, 'Board',
+                  ' HTTPS://Board.Example.Test/Login/ ', ' https://board.example.test/LOGin?next=/jobs/1#apply ');
+          INSERT INTO job_sightings (job_id, url, site, source_id, source_label, seen_at, apply_url)
+          VALUES (1, 'a', 'board', 'board', 'Board', 1, 'auth.example.test/start?redirect_uri=/jobs/1'),
+                 (1, 'b', 'board', 'board', 'Board', 1, 'https://board.example.test/jobs/1?next=/login/#/404');
+          INSERT INTO job_keys (key, job_id) VALUES
+            ('url:board.example.test/login', 1), ('alias:board.example.test/login', 1),
+            ('url:board.example.test/404', 1), ('alias:auth.example.test/start?next=/jobs/1', 1),
+            ('url:board.example.test/jobs/1', 1), ('alias:board.example.test/login-engineer', 1);
+        `);
+      } finally {
+        store.close();
+      }
+
+      for (let pass = 0; pass < 3; pass++) {
+        const reopened = openJobStore(file);
+        try {
+          expect(reopened.sql("SELECT apply_url FROM jobs").all()).toEqual([
+            { apply_url: null },
+          ]);
+          expect(
+            reopened
+              .sql("SELECT apply_url FROM job_sightings ORDER BY url")
+              .all(),
+          ).toEqual([
+            { apply_url: null },
+            {
+              apply_url: "https://board.example.test/jobs/1?next=/login/#/404",
+            },
+          ]);
+          expect(
+            reopened.sql("SELECT key FROM job_keys ORDER BY key").all(),
+          ).toEqual([
+            { key: "alias:board.example.test/login" },
+            { key: "alias:board.example.test/login-engineer" },
+            { key: "url:board.example.test/jobs/1" },
+            { key: "url:board.example.test/login" },
+          ]);
+          // A later write must still be repaired, then stay repaired.
+          if (pass === 0)
+            reopened.db.exec(`
+              UPDATE jobs SET apply_url = 'http://board.example.test/jobs/1?not_found=1';
+              INSERT INTO job_keys (key, job_id) VALUES ('alias:board.example.test/blog/1', 1);
+            `);
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  });
+
   it("preserves SPA route keys and rebuilds ordinary anchors on startup", () => {
     withFile((file) => {
       const host = "board.example.test";
@@ -974,6 +1092,7 @@ describe("legacy state startup reconciliation", () => {
         found: 0,
         hidden: 2,
         shortlisted: 1,
+        shortlistedToReview: 0,
         resume: 0,
         applied: 1,
       });
@@ -1126,6 +1245,54 @@ describe("legacy state startup reconciliation", () => {
           "Sign in to continue your application.",
         ) as { id: number }
       ).id;
+
+      // A genuine per-source captcha verification card on a blocked site must survive reopen,
+      // while one on an already-healthy site resolves.
+      const blockedCaptchaSite = (
+        insertSite.get(
+          "BlockedCaptchaBoard",
+          "https://captcha-blocked.example.test/jobs",
+          "blocked",
+          "unknown",
+        ) as { id: number }
+      ).id;
+      const healthyCaptchaSite = (
+        insertSite.get(
+          "HealthyCaptchaBoard",
+          "https://captcha-healthy.example.test/jobs",
+          "healthy",
+          "not_required",
+        ) as { id: number }
+      ).id;
+      const insertCaptchaTask = store.sql(
+        `INSERT INTO needs_you
+           (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+         VALUES ('captcha', ?, '', ?, ?, 'text', '[]', 100) RETURNING id`,
+      );
+      const blockedCaptchaTask = (
+        insertCaptchaTask.get(
+          `source-access:${blockedCaptchaSite}`,
+          "https://captcha-blocked.example.test",
+          "BlockedCaptchaBoard: Cloudflare check still needs you on the open page.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        blockedCaptchaSite,
+        blockedCaptchaTask,
+        "https://captcha-blocked.example.test/jobs",
+      );
+      const healthyCaptchaTask = (
+        insertCaptchaTask.get(
+          `source-access:${healthyCaptchaSite}`,
+          "https://captcha-healthy.example.test",
+          "HealthyCaptchaBoard: Cloudflare check still needs you on the open page.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        healthyCaptchaSite,
+        healthyCaptchaTask,
+        "https://captcha-healthy.example.test/jobs",
+      );
       store.close();
 
       const reopened = openJobStore(file);
@@ -1146,6 +1313,8 @@ describe("legacy state startup reconciliation", () => {
       expect(taskResolvedAt(truncatedTask)).not.toBeNull();
       expect(taskResolvedAt(genuineTask)).toBeNull();
       expect(taskResolvedAt(appSignInTask)).toBeNull();
+      expect(taskResolvedAt(blockedCaptchaTask)).toBeNull();
+      expect(taskResolvedAt(healthyCaptchaTask)).not.toBeNull();
 
       expect(siteState(healthySite)).toEqual({
         health: "healthy",
@@ -1167,6 +1336,10 @@ describe("legacy state startup reconciliation", () => {
         health: "needs_sign_in",
         sign_in_state: "required",
       });
+      expect(siteState(blockedCaptchaSite)).toEqual({
+        health: "blocked",
+        sign_in_state: "unknown",
+      });
       expect(
         (
           reopened
@@ -1174,6 +1347,13 @@ describe("legacy state startup reconciliation", () => {
             .get() as { n: number }
         ).n,
       ).toBe(2);
+      expect(
+        (
+          reopened
+            .sql("SELECT n FROM needs_you_counts WHERE kind = 'captcha'")
+            .get() as { n: number }
+        ).n,
+      ).toBe(1);
       const cfResolvedAt = taskResolvedAt(cloudflareTask);
       reopened.close();
 
@@ -2282,6 +2462,35 @@ describe("legacy state startup reconciliation", () => {
     });
   });
 
+  it("upgrades the location trigger without expiring existing scores", () => {
+    withFile((file) => {
+      const initial = openJobStore(file);
+      const [id] = initial.saveFoundJobs({
+        searchId: null, jobs: [foundJob(91)],
+      }).added as [number];
+      initial.setFit([{ id, score: 75, summary: "Cached", reasons: [], gaps: [] }]);
+      const { sql } = initial.db.prepare(
+        "SELECT sql FROM sqlite_master WHERE name='listing_card_fit_stale'",
+      ).get() as {sql:string};
+      const original = sql.split("\n").filter(line=>!line.includes("employerPosting")).join("\n");
+      expect(original).not.toBe(sql);
+      initial.db.exec("DROP TRIGGER listing_card_fit_stale");
+      initial.db.exec(original);
+      initial.close();
+      const reopened = openJobStore(file);
+      try {
+        expect(reopened.getJob(id)).toMatchObject({fitStale:false,fitScore:75});
+        const posting = {title: "Data analyst", pageUrl: "https://example.test/listing", jobLocations:["Spain"]};
+        reopened.db.prepare(
+          "UPDATE job_details SET facts_json=json_set(facts_json,'$.employerPosting',json(?)) WHERE job_id=?"
+        ).run(JSON.stringify(posting),id);
+        expect(reopened.getJob(id)).toMatchObject({fitStale:true,fitScore:75});
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
   it("upgrades existing-DB listing triggers and preserves fit_stale=5 across listing edits, employer invalidation, and location updates", () => {
     withFile((file) => {
       const initial = openJobStore(file);
@@ -2491,6 +2700,104 @@ describe("legacy state startup reconciliation", () => {
     });
   });
 
+  it("persists optional exact speedLimits across reopen and clears back to null cleanly", () => {
+    withFile((file) => {
+      const first = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(first);
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: null,
+          applyAtOnce: null,
+          waitingPages: null,
+        });
+
+        prefs.settings.patch({
+          fields: {
+            "speedLimits.searchPages": 7,
+            "speedLimits.applyAtOnce": 12,
+            "speedLimits.waitingPages": 0,
+          },
+          lists: {},
+        });
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: 7,
+          applyAtOnce: 12,
+          waitingPages: 0,
+        });
+      } finally {
+        first.close();
+      }
+
+      const reopened = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(reopened);
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: 7,
+          applyAtOnce: 12,
+          waitingPages: 0,
+        });
+
+        prefs.settings.patch({
+          fields: {
+            "speedLimits.searchPages": null,
+            "speedLimits.applyAtOnce": null,
+            "speedLimits.waitingPages": null,
+          },
+          lists: {},
+        });
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: null,
+          applyAtOnce: null,
+          waitingPages: null,
+        });
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
+  it("persists externalBrowser mode with optimistic-concurrency expected check on fresh and NULL-column rows", () => {
+    withFile((file) => {
+      const first = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(first);
+        // Simulate an upgraded workspace whose newly added column starts NULL.
+        first
+          .sql("UPDATE profile_settings SET external_browser_mode = NULL WHERE id = 1")
+          .run();
+        expect(prefs.settings.read().externalBrowser?.mode).toBe("built_in_only");
+        prefs.settings.patch({
+          fields: {
+            "externalBrowser.mode": "auto_switch_on_issue",
+            "externalBrowser.pinnedBrowserId": "chrome-personal",
+          },
+          expected: {
+            "externalBrowser.mode": "built_in_only",
+            "externalBrowser.pinnedBrowserId": null,
+          },
+          lists: {},
+        });
+        expect(prefs.settings.read().externalBrowser).toMatchObject({
+          mode: "auto_switch_on_issue",
+          pinnedBrowserId: "chrome-personal",
+        });
+      } finally {
+        first.close();
+      }
+
+      const reopened = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(reopened);
+        expect(prefs.settings.read().externalBrowser).toMatchObject({
+          mode: "auto_switch_on_issue",
+          pinnedBrowserId: "chrome-personal",
+        });
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
   it("upgrades pre-PR-G1 listing triggers to guard shortlisted/resume/applied and open applications and reconciles stuck fit_stale back to 0 on startup", () => {
     withFile((file) => {
       const initial = openJobStore(file);
@@ -2549,6 +2856,404 @@ describe("legacy state startup reconciliation", () => {
         }
       } finally {
         upgraded.close();
+      }
+    });
+  });
+
+  it("never restores hidden jobs from timing or cleared URLs alone, even across employers", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const batchTs = Date.parse("2026-12-02T06:34:59.537Z");
+      const now = Date.parse("2026-12-13T12:00:00.000Z");
+      const sharedUuid = "71b3c435-3520-4eae-b95a-aca9be76739f";
+      const insertRawJob = (input: {
+        company: string;
+        title: string;
+        url: string;
+        applyUrl?: string | null;
+        stage?: string;
+        hideOwner?: string | null;
+        stageNote?: string | null;
+        stageAt?: number;
+        foundAt?: number;
+      }) => {
+        const id = (
+          store
+            .sql(
+              `INSERT INTO jobs (stage, stage_at, hide_owner, stage_note, title, company, location, found_at, seen_at, source_label, url, apply_url)
+               VALUES (?, ?, ?, ?, ?, ?, 'Remote', ?, ?, 'Board', ?, ?) RETURNING id`,
+            )
+            .get(
+              input.stage ?? "found",
+              input.stageAt ?? now,
+              input.hideOwner ?? null,
+              input.stageNote ?? null,
+              input.title,
+              input.company,
+              input.foundAt ?? now - 10_000,
+              now,
+              input.url,
+              input.applyUrl ?? null,
+            ) as { id: number }
+        ).id;
+        store
+          .sql("INSERT INTO job_details (job_id, description) VALUES (?, 'Desc')")
+          .run(id);
+        return id;
+      };
+
+      // Existing submitted application (agency name + unique UUID) and an active application.
+      const appliedAgencyId = insertRawJob({
+        company: "TalentAgency Inc.",
+        title: "Senior FullStack Developer",
+        url: "https://board-a.example.test/jobs/agency-1",
+        applyUrl: `https://jobs.ashbyhq.test/talentagency/${sharedUuid}/application`,
+        stage: "applied",
+      });
+      const activeAppJobId = insertRawJob({
+        company: "OverlapCo",
+        title: "Staff Backend Engineer",
+        url: "https://board-a.example.test/jobs/overlap-1",
+        applyUrl: "https://job-boards.greenhouse.test/overlapco/jobs/5004969",
+        stage: "shortlisted",
+      });
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+           VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?),
+                  (?, 'autonomous_submit', 'needs_you', 1, ?, ?, NULL)`,
+        )
+        .run(appliedAgencyId, now, now, now, activeAppJobId, now, now);
+
+      // 1. Multi-employer Dec-2 broken duplicate reconcile batch (junk apply_url already cleared).
+      const batchWrongA = insertRawJob({
+        company: "Alpha Systems",
+        title: "Platform Engineer",
+        url: "https://builtin.example.test/job/platform-engineer/101",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      const batchWrongB = insertRawJob({
+        company: "Beta Labs",
+        title: "Frontend Engineer",
+        url: "https://builtin.example.test/job/frontend-engineer/102",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      // Role-overlap in the batch, but provably distinct Greenhouse requisition ID -> preserve stage.
+      const batchDistinctReq = insertRawJob({
+        company: "OverlapCo",
+        title: "Staff Backend Engineer",
+        url: "https://builtin.example.test/job/staff-backend/103",
+        applyUrl: "https://job-boards.greenhouse.test/overlapco/jobs/4896274",
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      // Role-overlap in the batch WITHOUT any distinguishing requisition ID -> AMBIGUOUS, must stay hidden.
+      const batchAmbiguousRole = insertRawJob({
+        company: "OverlapCo",
+        title: "Staff Backend Engineer",
+        url: "https://builtin.example.test/job/staff-backend/104",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      // In the same batch timestamp, but user had a move recorded -> MUST preserve user move history.
+      const batchUserMoved = insertRawJob({
+        company: "Gamma Corp",
+        title: "Infra Engineer",
+        url: "https://builtin.example.test/job/infra/105",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      const moveId = (
+        store
+          .sql(
+            "INSERT INTO job_moves (at, to_stage) VALUES (?, 'shortlisted') RETURNING id",
+          )
+          .get(batchTs - 1000) as { id: number }
+      ).id;
+      store
+        .sql(
+          `INSERT INTO job_move_items (move_id, job_id, from_stage, from_stage_at, from_stage_note, from_hide_owner)
+           VALUES (?, ?, 'found', ?, NULL, NULL)`,
+        )
+        .run(moveId, batchUserMoved, batchTs - 2000);
+
+      // 2. Single row whose junk apply_url is cleared during this open -> the original reason cannot be established.
+      const junkJustCleared = insertRawJob({
+        company: "Delta Co",
+        title: "Systems Engineer",
+        url: "https://board-b.example.test/job/systems/201",
+        applyUrl: "https://board-b.example.test/job-seekers/onboarding/step_3",
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs + 50_000,
+      });
+
+      // 3. True duplicate via alias client name + identical UUID -> MUST stay hidden.
+      const trueAliasDup = insertRawJob({
+        company: "ClientBrand",
+        title: "Senior Full Stack Developer",
+        url: "https://board-b.example.test/job/senior-full-stack-developer-agency",
+        applyUrl: `https://jobs.ashbyhq.test/talentagency/${sharedUuid}/application?utm_source=board-b`,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing applied posting.",
+        stageAt: batchTs + 60_000,
+      });
+
+      // 4. Isolated single-employer row with NULL apply_url (ambiguous history) -> MUST NOT auto-restore.
+      const ambiguousSingle = insertRawJob({
+        company: "MysteryCo",
+        title: "Data Engineer",
+        url: "https://board-c.example.test/job/data/301",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs + 70_000,
+      });
+
+      // 5. Person-hidden row -> MUST stay hidden.
+      const personHidden = insertRawJob({
+        company: "Epsilon Co",
+        title: "ML Engineer",
+        url: "https://board-c.example.test/job/ml/401",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "person",
+        stageNote: "Not interested",
+        stageAt: batchTs,
+      });
+      store.close();
+
+      // Open twice to verify recovery + restart idempotence + storage integrity.
+      for (const pass of [1, 2]) {
+        const reopened = openJobStore(file);
+        try {
+          const read = (id: number) =>
+            reopened
+              .sql("SELECT stage, hide_owner, stage_note, apply_url FROM jobs WHERE id = ?")
+              .get(id);
+
+          expect(read(junkJustCleared)).toMatchObject({ apply_url: null });
+
+          for (const preservedHiddenId of [
+            batchWrongA,
+            batchWrongB,
+            batchDistinctReq,
+            junkJustCleared,
+            batchAmbiguousRole,
+            batchUserMoved,
+            trueAliasDup,
+            ambiguousSingle,
+            personHidden,
+          ]) {
+            expect(
+              read(preservedHiddenId),
+              `pass ${pass} preserved id ${preservedHiddenId}`,
+            ).toMatchObject({ stage: "hidden" });
+          }
+
+          const actualCounts = reopened
+            .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+            .all();
+          const storedCounts = reopened
+            .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+            .all();
+          expect(storedCounts).toEqual(actualCounts);
+          expect(reopened.sql("PRAGMA foreign_key_check").all()).toEqual([]);
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  });
+
+  it("widens legacy jobs.hide_owner CHECK constraint to allow ineligible_listing while preserving rows, FTS, stage counts, and foreign keys", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const [foundId, personHiddenId, shortlistedId] = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          {
+            title: "Staff Rust Engineer",
+            company: "Northstar Labs",
+            location: "Remote, US",
+            workModes: ["remote"],
+            url: "https://jobs.example.test/rust-us",
+            applyUrl: null,
+            sourceId: "board",
+            sourceLabel: "Board",
+            sourceJobId: "rust-us",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Rust systems engineering role, US work authorization required.",
+          },
+          {
+            title: "Frontend Architect",
+            company: "Aurora",
+            location: "Remote",
+            workModes: ["remote"],
+            url: "https://jobs.example.test/fe-arch",
+            applyUrl: null,
+            sourceId: "board",
+            sourceLabel: "Board",
+            sourceJobId: "fe-arch",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Frontend architecture.",
+          },
+          {
+            title: "Platform Engineer",
+            company: "Vega",
+            location: "Berlin",
+            workModes: ["hybrid"],
+            url: "https://jobs.example.test/platform-de",
+            applyUrl: null,
+            sourceId: "board",
+            sourceLabel: "Board",
+            sourceJobId: "platform-de",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Platform engineering in Berlin.",
+          },
+        ],
+      }).added as [number, number, number];
+      store.setStage([personHiddenId], "hidden");
+      store.setStage([shortlistedId], "shortlisted");
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+           VALUES (?, 'autonomous_submit', 'queued', 100, 100)`,
+        )
+        .run(shortlistedId);
+
+      // Simulate a pre-migration database whose jobs.hide_owner CHECK omits 'ineligible_listing'.
+      store.db.exec(`
+        PRAGMA foreign_keys = OFF;
+        CREATE TABLE jobs_legacy (
+          id INTEGER PRIMARY KEY,
+          stage TEXT NOT NULL CHECK (stage IN ('found', 'hidden', 'shortlisted', 'resume', 'applied')),
+          stage_at INTEGER NOT NULL,
+          stage_note TEXT,
+          hide_owner TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing')),
+          closed_from_stage TEXT CHECK (closed_from_stage IN ('found','shortlisted','resume')),
+          verified_open_at INTEGER,
+          title TEXT NOT NULL,
+          company TEXT NOT NULL,
+          location TEXT NOT NULL,
+          work_modes INTEGER NOT NULL DEFAULT 0,
+          salary_text TEXT,
+          fit_score INTEGER NOT NULL DEFAULT -1,
+          fit_summary TEXT,
+          fit_short TEXT,
+          fit_stale INTEGER NOT NULL DEFAULT 0,
+          posted_at INTEGER NOT NULL DEFAULT 0,
+          found_at INTEGER NOT NULL,
+          seen_at INTEGER NOT NULL,
+          found_by TEXT,
+          last_seen_by TEXT,
+          location_fit_pending INTEGER NOT NULL DEFAULT 0,
+          source_label TEXT NOT NULL,
+          source_count INTEGER NOT NULL DEFAULT 1,
+          url TEXT NOT NULL,
+          apply_url TEXT
+        );
+        INSERT INTO jobs_legacy SELECT * FROM jobs;
+        PRAGMA legacy_alter_table = ON;
+        DROP TABLE jobs;
+        ALTER TABLE jobs_legacy RENAME TO jobs;
+        PRAGMA legacy_alter_table = OFF;
+        PRAGMA foreign_keys = ON;
+      `);
+      expect(() =>
+        store.db
+          .prepare("UPDATE jobs SET hide_owner = 'ineligible_listing' WHERE id = ?")
+          .run(foundId),
+      ).toThrow(/CHECK constraint failed/u);
+      store.close();
+
+      // Reopen runs migrateJobHideOwners, recreates indexes/triggers, and accepts 'ineligible_listing'.
+      for (const pass of [1, 2]) {
+        const reopened = openJobStore(file);
+        try {
+          if (pass === 1) {
+            reopened.setFit([
+              {
+                id: foundId,
+                score: 10,
+                summary: "US work authorization required.",
+                reasons: [],
+                gaps: ["US work authorization"],
+                eligibility: {
+                  assessment: "blocked",
+                  explanation: "Requires US work authorization without sponsorship.",
+                  quote: "US work authorization required",
+                  kind: "country_remote",
+                  countries: ["US"],
+                },
+              },
+            ]);
+          }
+          expect(reopened.getJob(foundId)).toMatchObject({
+            stage: "hidden",
+            hideOwner: "ineligible_listing",
+            stageNote:
+              "Not eligible: Requires US work authorization without sponsorship.",
+          });
+          expect(
+            reopened
+              .listJobs({ stage: "hidden", text: "Northstar" })
+              .rows.map((row) => row.id),
+          ).toEqual([foundId]);
+          expect(reopened.getJob(personHiddenId)).toMatchObject({
+            stage: "hidden",
+            hideOwner: "person",
+          });
+          expect(reopened.getJob(shortlistedId)?.stage).toBe("shortlisted");
+          expect(reopened.stageCounts()).toMatchObject({
+            found: 0,
+            hidden: 2,
+            shortlisted: 1,
+          });
+          expect(reopened.sql("PRAGMA foreign_key_check").all()).toEqual([]);
+        } finally {
+          reopened.close();
+        }
       }
     });
   });

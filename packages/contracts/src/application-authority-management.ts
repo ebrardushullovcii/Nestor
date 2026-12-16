@@ -189,15 +189,15 @@ export type GetApplicationAuthorityEnvelopeResult = z.infer<
 >;
 
 /**
- * Renderer-safe command for recording what the user independently verified
- * on the employer site. Main owns every lineage, timestamp, evidence, and
+ * Renderer-safe command for recording the outcome the person reported.
+ * It does not imply how they checked. Main owns every lineage, timestamp, evidence, and
  * retry-policy field; the renderer can only choose the observed terminal fact.
  */
 export const ResolveSubmissionOutcomeInputSchema = z
   .object({
     uncertainOutcomeId: NonEmptyStringSchema,
     resolution: z.enum(["submitted", "not_submitted"]),
-    confirmedOnEmployerSite: z.literal(true),
+    confirmedByPerson: z.literal(true),
   })
   .strict();
 export type ResolveSubmissionOutcomeInput = z.infer<
@@ -211,7 +211,7 @@ export const ResolveSubmissionOutcomeResultSchema = z.discriminatedUnion(
       .object({
         status: z.enum(["recorded", "duplicate"]),
         outcome: SubmissionOutcomeRecordSchema,
-        idempotency: SubmissionIdempotencyRecordSchema,
+        idempotency: SubmissionIdempotencyRecordSchema.nullable(),
       })
       .strict(),
     z

@@ -60,6 +60,7 @@ export const APPLICATION_TRAILING_STEP_SEGMENTS: ReadonlySet<string> = new Set([
   "question",
   "questions",
   "questionnaire",
+  "screening",
   "details",
   "additional",
   "eeo",

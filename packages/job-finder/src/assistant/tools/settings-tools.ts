@@ -5,13 +5,17 @@ import {
   ApplicationAttestationKindSchema,
   ApplicationApplyModeSchema,
   CoverLetterPolicySchema,
+  EligibilityConflictBehaviorSchema,
   ProfileAssistantInitiativeSchema,
   ProfileAssistantReplyStyleSchema,
   UpdateAiBehaviorInputSchema,
   UpdateApplicationDefaultsInputSchema,
   UpdateWorkspaceBehaviorInputSchema,
+  MEMORY_PER_PAGE_MB,
   SPEED_LEVELS,
-  speedLevelOf,
+  SPEED_LIMIT_BOUNDS,
+  hasCustomSpeedLimits,
+  resolveSpeedLimits,
   speedLevelValues,
   collapsesSideMenuWithAssistant,
   writesResumesOnShortlist,
@@ -40,6 +44,10 @@ const SETTINGS_LABELS: Record<string, string> = {
     "Collapse the side menu while the assistant is open",
   writeResumesOnShortlist: "Write resumes when I shortlist",
   speedLevel: "Speed",
+  speedLimits: "Custom speed limits",
+  "speedLimits.searchPages": "Search pages at once",
+  "speedLimits.applyAtOnce": "Applications at once",
+  "speedLimits.waitingPages": "Waiting tabs kept open",
   tailoringMode: "Resume level",
   searchSelectivity: "Search selectivity",
 };
@@ -55,7 +63,7 @@ async function recordSettingsChange(
   summary: string,
 ): Promise<{ parts: AssistantMessagePart[]; receiptId: string | null }> {
   const labelFor = (path: readonly string[]) =>
-    SETTINGS_LABELS[path[0] ?? ""] ?? null;
+    SETTINGS_LABELS[path.join(".")] ?? SETTINGS_LABELS[path[0] ?? ""] ?? null;
   const entries = [
     ...diffValues(before.settings, after.settings, { labelFor }).map(
       (entry) => ({
@@ -96,7 +104,7 @@ export const readSettingsTool = defineTool({
   name: "read_settings",
   group: "settings",
   description:
-    "Reads Settings: apply mode, template and font, cover letters, AI behavior and available resume templates. The default resume level belongs to Profile > Preferences.",
+    "Reads Settings including writeResumesOnShortlist (write now or prepare on demand), apply mode, template and font, cover letters, AI behavior and available resume templates. The default resume level belongs to Profile > Preferences.",
   parameters: json.object({}),
   input: z.object({}).passthrough(),
   label: () => "Reading your settings",
@@ -121,8 +129,10 @@ export const readSettingsTool = defineTool({
         ),
         writeResumesOnShortlist: writesResumesOnShortlist(snapshot.settings),
         speed: {
-          level: speedLevelOf(snapshot.settings),
-          ...SPEED_LEVELS[speedLevelOf(snapshot.settings)],
+          ...resolveSpeedLimits(snapshot.settings),
+          ...(hasCustomSpeedLimits(snapshot.settings)
+            ? { customLimits: snapshot.settings.speedLimits }
+            : {}),
         },
         activityPaused: snapshot.activityControl.paused ?? false,
         templates: snapshot.availableResumeTemplates.map((template) => ({
@@ -176,7 +186,7 @@ export const updateAiBehaviorTool = defineTool({
   name: "update_ai_behavior",
   group: "settings",
   description:
-    "Changes Settings › AI behavior and Applying writing: how much the assistant volunteers and how long it talks (aiBehavior.profileAssistant), Count remote jobs as any location (aiBehavior.jobSearch.remoteCountsAsAnyLocation: true or false), how applications are written (aiBehavior.applying), cover letters, and the resume approach (original_resume, conservative, balanced, aggressive). How picky a search is is not a setting; it is chosen on Find jobs before each search. Browser permission changes (aiBehavior.browserPermissions: signIn, googleSignIn, solveCaptchas, createAccounts) require the person's explicit request; never turn them on merely to finish another task. Passwords stay in the vault, including generated new-account logins. Browser agents can retrieve emailed verification codes; non-email MFA or a step still failing after a real attempt may need the person on the open website. Send only the fields to change; omitted fields and declaration approvals stay saved.",
+    "Changes Settings › AI behavior and Applying writing: how much the assistant volunteers and how long it talks (aiBehavior.profileAssistant), Count remote jobs as any location (aiBehavior.jobSearch.remoteCountsAsAnyLocation: true or false), how applications are written (aiBehavior.applying), cover letters, and the resume approach (original_resume, conservative, balanced, aggressive). How picky a search is is not a setting; it is chosen on Find jobs before each search. Browser permission changes (aiBehavior.browserPermissions: signIn, googleSignIn, solveCaptchas, createAccounts) and enabling expanded representation (aiBehavior.applying.representMe) require the person's explicit request; never turn them on merely to finish another task. Passwords stay in the vault, including generated new-account logins. Browser agents can retrieve emailed verification codes; non-email MFA or a step still failing after a real attempt may need the person on the open website. Send only the fields to change; omitted fields and declaration approvals stay saved.",
   parameters: json.object({
     aiBehavior: json.object({
       profileAssistant: json.object({
@@ -185,7 +195,7 @@ export const updateAiBehaviorTool = defineTool({
       }),
       jobSearch: json.object({
         remoteCountsAsAnyLocation: json.boolean(
-          "Count remote jobs as any location. false requires a listing to match a saved place even when it is remote.",
+          "Location preference only. True lets reachable remote jobs match any saved place. False requires a saved place match. Neither changes hiring or residence requirements.",
         ),
       }),
       browserPermissions: json.object({
@@ -203,6 +213,13 @@ export const updateAiBehaviorTool = defineTool({
         ),
       }),
       applying: json.object({
+        representMe: json.boolean(
+          'Explicit affirmative opt-in authorizing Nestor to act as the person\'s representative even on "own words / no generic AI" prompts, alongside routine form filling and enabled agreements. Default false (routine filling and enabled declarations remain active when false). Never permits falsely certifying "I did not use AI".',
+        ),
+        eligibilityConflictBehavior: json.enumOf(
+          EligibilityConflictBehaviorSchema.options,
+          "What Apply does on explicitly selected jobs with a hard residence, work-permit, or required-language conflict when the form accepts accurate answers: ask_once (confirm once per job), always_apply (apply with real details), or skip. Does not change Daily run selection.",
+        ),
         coverLetterPolicy: json.enumOf(CoverLetterPolicySchema.options),
         writtenAnswerLength: json.enumOf(WrittenAnswerLengthSchema.options),
         preApprovedDeclarations: json.array(
@@ -272,8 +289,33 @@ export const updateWorkspaceBehaviorTool = defineTool({
     ),
     speedLevel: json.enumOf(
       [...speedLevelValues],
-      `standard (the default: ${describeLevel("standard")}), faster (${describeLevel("faster")}) or maximum (${describeLevel("maximum")}). Faster levels use more memory and spend AI limits sooner; change it only when the person asks.`,
+      `standard (the default: ${describeLevel("standard")}), faster (${describeLevel("faster")}) or maximum (${describeLevel("maximum")}). Picking a preset clears any custom counts unless speedLimits is also supplied. Faster levels use more memory and spend AI limits sooner; change it only when the person asks.`,
     ),
+    speedLimits: {
+      type: ["object", "null"],
+      description: `Optional exact concurrency counts overriding the active preset (send null to reset all custom counts back to the preset; send null for a field to reset just that count). Ranges: searchPages (${SPEED_LIMIT_BOUNDS.searchPages.min}-${SPEED_LIMIT_BOUNDS.searchPages.max}), applyAtOnce (${SPEED_LIMIT_BOUNDS.applyAtOnce.min}-${SPEED_LIMIT_BOUNDS.applyAtOnce.max}), waitingPages (${SPEED_LIMIT_BOUNDS.waitingPages.min}-${SPEED_LIMIT_BOUNDS.waitingPages.max}, 0 closes finished forms after saving them). Active search and apply tabs share the 16-tab browser ceiling and same-site serialization still applies; higher counts use more memory (~${MEMORY_PER_PAGE_MB} MB per open page) and spend AI limits faster. Changes take effect immediately: raising starts queued work, lowering lets running work finish first, and lowering waitingPages closes the oldest saved forms.`,
+      properties: {
+        searchPages: {
+          type: ["integer", "null"],
+          minimum: SPEED_LIMIT_BOUNDS.searchPages.min,
+          maximum: SPEED_LIMIT_BOUNDS.searchPages.max,
+          description: `Concurrent browser search pages (${SPEED_LIMIT_BOUNDS.searchPages.min}-${SPEED_LIMIT_BOUNDS.searchPages.max}), or null for the preset default.`,
+        },
+        applyAtOnce: {
+          type: ["integer", "null"],
+          minimum: SPEED_LIMIT_BOUNDS.applyAtOnce.min,
+          maximum: SPEED_LIMIT_BOUNDS.applyAtOnce.max,
+          description: `Concurrent applications (${SPEED_LIMIT_BOUNDS.applyAtOnce.min}-${SPEED_LIMIT_BOUNDS.applyAtOnce.max}), or null for the preset default.`,
+        },
+        waitingPages: {
+          type: ["integer", "null"],
+          minimum: SPEED_LIMIT_BOUNDS.waitingPages.min,
+          maximum: SPEED_LIMIT_BOUNDS.waitingPages.max,
+          description: `Waiting application tabs kept open (${SPEED_LIMIT_BOUNDS.waitingPages.min}-${SPEED_LIMIT_BOUNDS.waitingPages.max}), or null for the preset default.`,
+        },
+      },
+      additionalProperties: false,
+    },
   }),
   input: UpdateWorkspaceBehaviorInputSchema,
   label: () => "Changing workspace settings",
@@ -283,6 +325,7 @@ export const updateWorkspaceBehaviorTool = defineTool({
     context.session.assertCurrent();
     await context.service.updateWorkspaceBehavior(input);
     const after = await context.ports.readPersonalState();
+    const resolvedSpeed = resolveSpeedLimits(after.settings);
     const recorded = await recordSettingsChange(
       context,
       before,
@@ -295,7 +338,11 @@ export const updateWorkspaceBehaviorTool = defineTool({
               ? `${SETTINGS_LABELS[key] ?? key}: ${value ? "on" : "off"}`
               : key === "speedLevel"
                 ? `Speed: ${SPEED_LEVELS[value as keyof typeof SPEED_LEVELS].label}`
-                : (SETTINGS_LABELS[key] ?? key),
+                : key === "speedLimits"
+                  ? resolvedSpeed.custom
+                    ? `Speed: Custom (${resolvedSpeed.searchPages} search pages, ${resolvedSpeed.applyAtOnce} applications, ${resolvedSpeed.waitingPages} waiting tabs)`
+                    : `Speed: ${SPEED_LEVELS[resolvedSpeed.level].label}`
+                  : (SETTINGS_LABELS[key] ?? key),
           )
           .join(", ") || "workspace settings"
       }`,
@@ -303,7 +350,7 @@ export const updateWorkspaceBehaviorTool = defineTool({
     context.ports.publishWorkspaceUpdate();
     return {
       summary: "Saved.",
-      data: { receiptId: recorded.receiptId },
+      data: { receiptId: recorded.receiptId, speed: resolvedSpeed },
       parts: recorded.parts,
     };
   },

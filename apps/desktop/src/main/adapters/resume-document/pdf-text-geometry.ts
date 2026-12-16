@@ -123,7 +123,8 @@ export function groupTextItemsIntoLines(
         if (line) emit(line)
         line = { ...part }
       } else {
-        if (space || (gap > Math.max(2, height * 0.18) && !/^[,.;:!?)}\]]/.test(part.text))) line.text += ' '
+        const closingPunctuation = /^(?:[,.;:!?](?=\s|$)|[)}\]])/.test(part.text)
+        if (space || (gap > Math.max(2, height * 0.18) && !closingPunctuation)) line.text += ' '
         line.text += part.text
         line.right = Math.max(line.right, part.right)
         line.top = Math.min(line.top, part.top)

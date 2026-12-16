@@ -1,6 +1,7 @@
 import { useSitePage } from "@renderer/features/job-lists/use-site-page";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
+import { evaluateProfileSetupReadiness } from "@nestor/contracts";
 import type {
   CandidateProfile,
   JobSearchPreferences,
@@ -434,9 +435,9 @@ export function useProfileScreenForms(input: {
     [],
   );
   const pendingOwnSave = useRef<{
-    profile: CandidateProfile;
-    goals: JobSearchPreferences;
-  } | null>(null);
+    profile: CandidateProfile | null;
+    goals: JobSearchPreferences | null;
+  }>({ profile: null, goals: null });
   const expectOwnSave = (
     profile: CandidateProfile,
     goals: JobSearchPreferences,
@@ -825,6 +826,7 @@ export function useProfileScreenForms(input: {
     pendingCanonicalProfileRef.current = input.profile;
 
     if (isSavedProfileDraftEcho) {
+      pendingOwnSave.current.profile = null;
       latestProfileRef.current = input.profile;
       loadedProfileContentFingerprintRef.current = incomingProfileFingerprint;
       loadedReviewCandidatesContentFingerprintRef.current =
@@ -836,6 +838,13 @@ export function useProfileScreenForms(input: {
         );
         // Canonical contact following belongs to this save too. Adopt it before
         // keeping focused inputs, so old hidden values cannot become new edits.
+        // The read-only location line must track the saved parts even
+        // while keepValues protects the input that still has focus.
+        profileForm.setValue(
+          "identity.currentLocation",
+          incoming.identity.currentLocation,
+          { shouldDirty: false },
+        );
         profileForm.setValue(
           "applicationIdentity.preferredEmail",
           incoming.applicationIdentity.preferredEmail,
@@ -879,6 +888,7 @@ export function useProfileScreenForms(input: {
     }
 
     if (!profileForm.formState.isDirty) {
+      pendingOwnSave.current.profile = null;
       latestProfileRef.current = input.profile;
       loadedProfileContentFingerprintRef.current = incomingProfileFingerprint;
       loadedReviewCandidatesContentFingerprintRef.current =
@@ -929,7 +939,7 @@ export function useProfileScreenForms(input: {
         ),
         draftValues,
         dirtyProfileFields,
-        pendingOwnSave.current
+        pendingOwnSave.current.profile
           ? createProfileEditorValues(
               pendingOwnSave.current.profile,
               input.latestResumeImportReviewCandidates,
@@ -1018,6 +1028,7 @@ export function useProfileScreenForms(input: {
     pendingCanonicalSearchPreferencesRef.current = input.searchPreferences;
 
     if (isSavedPreferencesDraftEcho) {
+      pendingOwnSave.current.goals = null;
       latestSearchPreferencesRef.current = input.searchPreferences;
       loadedSearchPreferencesContentFingerprintRef.current =
         incomingPreferencesFingerprint;
@@ -1043,6 +1054,7 @@ export function useProfileScreenForms(input: {
     }
 
     if (!preferencesForm.formState.isDirty) {
+      pendingOwnSave.current.goals = null;
       latestSearchPreferencesRef.current = input.searchPreferences;
       loadedSearchPreferencesContentFingerprintRef.current =
         incomingPreferencesFingerprint;
@@ -1075,7 +1087,7 @@ export function useProfileScreenForms(input: {
         createSearchPreferencesEditorValues(input.searchPreferences),
         draftPreferencesValues,
         preferencesForm.formState.dirtyFields,
-        pendingOwnSave.current
+        pendingOwnSave.current.goals
           ? createSearchPreferencesEditorValues(pendingOwnSave.current.goals)
           : undefined,
       )
@@ -1152,10 +1164,28 @@ export function useProfileScreenForms(input: {
     proofBankArray: wrapUserFieldArray(proofBankArray),
     projectArray: wrapUserFieldArray(projectArray),
   };
-  const siteCounts = useSitePage({ limit: 1 }).counts;
-  const { overviewProfile, sections } = useMemo(
+  const sitePage = useSitePage({ limit: 1 });
+  const siteCounts = sitePage.loaded ? sitePage.counts : null;
+  const readiness = useMemo(
+    () =>
+      evaluateProfileSetupReadiness(
+        draftProfileResult.payload ?? currentProfileBaseline,
+        draftSearchPreferencesResult.payload ??
+          currentSearchPreferencesBaseline,
+        siteCounts?.enabled,
+      ),
+    [
+      currentProfileBaseline,
+      currentSearchPreferencesBaseline,
+      draftProfileResult.payload,
+      draftSearchPreferencesResult.payload,
+      siteCounts?.enabled,
+    ],
+  );
+  const { sections } = useMemo(
     () =>
       buildProfileScreenViewModel({
+        readiness,
         applicationIdentityValues,
         certificationValues,
         companyBlacklist,
@@ -1173,7 +1203,6 @@ export function useProfileScreenForms(input: {
         locations,
         minimumSalaryUsd,
         narrativeValues,
-        profile: currentProfileBaseline,
         profileSkillValues,
         proofBankValues,
         projectValues,
@@ -1192,6 +1221,7 @@ export function useProfileScreenForms(input: {
       certificationValues,
       companyBlacklist,
       companyWhitelist,
+      readiness,
       siteCounts,
       educationValues,
       eligibilityValues,
@@ -1199,7 +1229,6 @@ export function useProfileScreenForms(input: {
       excludedLocations,
       experienceValues,
       identityValues,
-      currentProfileBaseline,
       jobFamilies,
       languageValues,
       linkValues,
@@ -1228,6 +1257,7 @@ export function useProfileScreenForms(input: {
   // handling. Saving instead remains possible and now means a deliberate
   // overwrite stated in the conflict notice.
   function discardEditsAndReloadCanonical() {
+    pendingOwnSave.current = { profile: null, goals: null };
     runWithoutDraftEditSignal(() =>
       profileForm.reset(
         createProfileEditorValues(
@@ -1278,11 +1308,11 @@ export function useProfileScreenForms(input: {
     hasBackgroundConflict,
     hasUnsavedChanges,
     hasUserDraftChanges,
-    overviewProfile,
+    overviewProfile: draftProfileResult.payload ?? currentProfileBaseline,
     preferencesForm,
     profileForm,
     sections,
-    enabledSiteCount: siteCounts.enabled,
+    readiness,
     setValidationMessage,
     validationMessage,
   };

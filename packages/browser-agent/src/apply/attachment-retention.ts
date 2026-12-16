@@ -1,6 +1,7 @@
 import {
   normalizeFormQuestionPrompt,
   normalizedPostingScopeSegments,
+  resumeDocumentReference,
   type ApplicationAttemptProgress,
   type ApplicationUploadInvalidation,
 } from "@nestor/contracts";
@@ -170,24 +171,34 @@ export function buildSameNameReplacementBaseline(input: {
   } = input;
   if (isAuxiliary) return undefined;
   const priorOnField = attemptedAttachments.get(fieldKey);
-  if (
-    !priorOnField ||
-    (!reviewAttachments.has(fieldKey) && !retainedAttachmentsSeen.has(fieldKey))
-  ) {
-    return undefined;
-  }
   const lower = entry.fileName.toLowerCase();
-  if (priorOnField.entry.fileName.toLowerCase() !== lower) return undefined;
+  const uiText = control?.upload
+    ? `${control.upload.described}\n${control.upload.nearby}`
+    : "";
   if (
-    priorOnField.entry.documentId === entry.documentId &&
-    priorOnField.entry.savedSha256 === entry.savedSha256
+    priorOnField &&
+    (reviewAttachments.has(fieldKey) || retainedAttachmentsSeen.has(fieldKey))
+  ) {
+    if (priorOnField.entry.fileName.toLowerCase() !== lower) return undefined;
+    if (
+      priorOnField.entry.documentId === entry.documentId &&
+      priorOnField.entry.savedSha256 === entry.savedSha256
+    )
+      return undefined;
+  } else if (
+    control?.upload?.selectedFileName?.toLowerCase() !== lower &&
+    !textShowsFileNamePositively(uiText, entry.fileName, {
+      allowTruncated: true,
+      allowServerRenamed: true,
+      excludeInProgress: true,
+    })
   ) {
     return undefined;
   }
+  // A saved site attachment can predate the first run. Its unchanged
+  // filename cannot identify the bytes of this replacement.
   return {
-    uiText: control?.upload
-      ? `${control.upload.described}\n${control.upload.nearby}`
-      : "",
+    uiText,
     inputFileSizes: (control?.upload?.inputFiles ?? [])
       .filter((file) => file.name.toLowerCase() === lower)
       .map((file) => file.size),
@@ -1462,7 +1473,7 @@ export function clearSupersededAttachmentsOnUpload(input: {
     prior.fileName.toLowerCase() === entry.fileName.toLowerCase() ||
     sameNonEmptyPrompt(prior.controlLabel ?? prior.field, entry.controlLabel) ||
     (uploadedDoc?.kind === "resume" &&
-      (prior.documentId?.startsWith("document_resume_") ||
+      (resumeDocumentReference(prior.documentId) ||
         prior.documentId === entry.documentId ||
         documentCatalog.some(
           (doc) => doc.id === prior.documentId && doc.kind === "resume",
@@ -1470,8 +1481,16 @@ export function clearSupersededAttachmentsOnUpload(input: {
 
   for (const [key, previous] of attemptedAttachments) {
     if ((previous.auxiliaryTabId ?? undefined) !== auxiliaryTabId) continue;
+    // On the next step a site can swap the PDF control for a Word control.
+    // Keep the previous receipt until observation verifies the replacement.
+    // Separate controls visible together can still request both files.
+    const replacedResumeOnAnotherStep =
+      previous.screen !== screen &&
+      previous.frame === frame &&
+      resumeDocumentReference(entry.documentId) &&
+      resumeDocumentReference(previous.entry.documentId);
     if (
-      previous.observedWithoutControl &&
+      (previous.observedWithoutControl || replacedResumeOnAnotherStep) &&
       origin &&
       previous.origin === origin &&
       supersedesPrior(previous.entry)
@@ -1734,10 +1753,30 @@ export function buildAttachmentStateFact(input: {
   }
   if (unattachedControls.length > 0) {
     parts.push(
-      `File upload controls present on this page with nothing attached: ${unattachedControls.map((control) => `${control.ref} (${questionPrompt(control) || control.label || "file"})`).join(", ")}.`,
+      `File inputs without a confirmed selection: ${unattachedControls.map((control) => `${control.ref} (${questionPrompt(control) || control.label || "file"})`).join(", ")}. Check the page for an existing attachment or a separate upload control.`,
     );
   }
   return parts.join(" ");
+}
+
+/** Prefer the live DOM handle. On redraw only a unique slot can replace it. */
+export function currentUploadControl(
+  observation: ApplyFormObservation,
+  original: ApplyFormControl | undefined,
+): ApplyFormControl | undefined {
+  if (!original) return undefined;
+  const files = observation.controls.filter(
+    (control) => control.kind === "file",
+  );
+  const direct = files.find((control) => control.ref === original.ref);
+  if (direct) return direct;
+  const matches = files.filter((control) =>
+    original.fileControlKey
+      ? control.fileControlKey === original.fileControlKey
+      : JSON.stringify(control.frame) === JSON.stringify(original.frame) &&
+        questionPrompt(control) === questionPrompt(original),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /**
@@ -1749,6 +1788,9 @@ export function describeUnconfirmedUploadResult(input: {
   controlLabel: string;
   observation: ApplyFormObservation;
   afterControl: ApplyFormControl | undefined;
+  beforeControl?: ApplyFormControl | undefined;
+  method?: string | undefined;
+  existingName?: boolean;
 }): string {
   const { fileName, controlLabel, observation, afterControl } = input;
   const upload = afterControl?.upload;
@@ -1765,15 +1807,30 @@ export function describeUnconfirmedUploadResult(input: {
     fileName,
     afterControl,
   );
-  if (network === "rejected" || upload?.ariaInvalid || upload?.error) {
-    const detail = upload?.error ? ` (${upload.error})` : "";
-    return `The browser gave ${fileName} to ${controlLabel}. The page has not confirmed it is attached — the site rejected the upload${detail}; inspect the returned upload facts.`;
-  }
+  const state = !afterControl
+    ? "The original file input is absent."
+    : [
+        input.beforeControl && input.beforeControl.ref !== afterControl.ref
+          ? `The page replaced ${input.beforeControl.ref} with ${afterControl.ref}.`
+          : "",
+        upload?.inputFiles?.length || upload?.fileName
+          ? `Input ${afterControl.ref} holds ${JSON.stringify(upload.inputFiles?.map((file) => file.name) ?? [upload.fileName])}.`
+          : `Input ${afterControl.ref} is empty.`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+  const summary = `The browser gave ${fileName} to ${controlLabel}. The page has not confirmed it is attached. ${state}`;
+  if (network === "rejected" || upload?.ariaInvalid || upload?.error)
+    return `${summary} ${network === "rejected" ? "The upload request was rejected" : "The site marked the file field invalid"}${upload?.error ? ` (${upload.error})` : ""}.`;
   if (network === "pending" || lifecycle.uploadStatus === "pending") {
-    return `The browser gave ${fileName} to ${controlLabel}. The page has not confirmed it is attached — the upload request is still pending; wait or observe again before continuing.`;
+    return `${summary} The upload is still pending. Observe again for the result.`;
   }
-  const inputSummary = afterControl
-    ? `input holds ${upload?.inputFiles?.length ?? 0} ${(upload?.inputFiles?.length ?? 0) === 1 ? "file" : "files"}`
-    : "no file input for this control is on screen";
-  return `The browser gave ${fileName} to ${controlLabel}. The page has not confirmed it is attached — nothing is confirmed attached (${inputSummary} and no filename or accepted upload was observed); try another upload method (chooser or drop) or inspect the returned upload facts.`;
+  const existing = input.existingName
+    ? " This filename was already present before selection. The replacement is unconfirmed."
+    : "";
+  const next =
+    input.method === "chooser"
+      ? 'method "input" on the current file input or "drop" on its drop zone'
+      : 'method "chooser" on the current file input or its Choose file button';
+  return `${summary}${existing} Check the current form for an attachment or a request still in progress. If missing, try upload with ${next} on this same form.`;
 }

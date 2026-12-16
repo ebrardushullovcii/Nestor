@@ -27,11 +27,12 @@ import {
   type ApplicationSubmissionRuntimeInput,
 } from "./application-submission-runtime";
 
+const repoRoot = resolve(import.meta.dirname, "../../../..");
 let server: ChildProcess, browser: Browser, base: string;
 beforeAll(async () => {
   server = spawn(
     process.execPath,
-    [resolve("apps/desktop/test-fixtures/job-sites/serve.mjs")],
+    [resolve(repoRoot, "apps/desktop/test-fixtures/job-sites/serve.mjs")],
     {
       windowsHide: true,
       env: {
@@ -446,7 +447,7 @@ test.each([
         execFileSync(
           process.execPath,
           [
-            resolve("packages/ai-evals/scripts/isolated-app/pack.mjs"),
+            resolve(repoRoot, "packages/ai-evals/scripts/isolated-app/pack.mjs"),
             "--trace",
             dir,
             "--out",

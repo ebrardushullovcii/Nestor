@@ -64,7 +64,7 @@ export function createTabTools(
         name,
         description:
           name === "open_tab"
-            ? "Open an auxiliary tab and work there while keeping the application form open and bound. Use this for Gmail and emailed codes. The result lists task tab IDs."
+            ? "Open an auxiliary tab and work there while keeping the application form open and bound. Use this for Gmail and emailed codes, or to inspect a linked page. When you only need the destination of a normal link, open its URL here or use follow_link in the current tab. Clicking a link that opens a popup can bring the person’s browser forward. Use the actual site control when its interaction matters. Prefer navigate on an existing auxiliary tab (or close_tab on earlier research tabs you are done with) instead of stacking multiple auxiliary tabs in one run. The result lists task tab IDs."
             : name === "switch_tab"
               ? "Work in a task tab by its id, without reloading either page. All page tools now act on this tab."
               : "Close an auxiliary task tab. Its form tab remains open and bound.",
@@ -128,10 +128,15 @@ export function createTabTools(
         active !== undefined && privateTabs.has(active.id),
       );
       remember(page);
+      const auxCount = (page.tabs ?? []).filter((tab) => !tab.primary).length;
+      const auxNote =
+        name === "open_tab" && result.ok && auxCount >= 2
+          ? ` Note: ${auxCount} auxiliary tabs are open in this task; reuse an existing auxiliary tab with navigate or close_tab tabs you are done with to keep memory low.`
+          : "";
       return {
         kind: "ok" as const,
         status: result.ok ? ("done" as const) : ("failed" as const),
-        content: `${result.ok ? `Completed ${name}.` : result.error}\n${describe(page)}`,
+        content: `${result.ok ? `Completed ${name}.${auxNote}` : result.error}\n${describe(page)}`,
         progress: result.ok,
       };
     },

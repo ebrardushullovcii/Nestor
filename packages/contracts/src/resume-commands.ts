@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { AppCommandDefinition } from "./app-commands";
 
 import type { EmployerNeedsYouSummary } from "./employer-needs-you";
-import { JobIdSchema, JobListQuerySchema, type JobDetail } from "./jobs";
+import { JobIdSchema, JobListQuerySchema, type JobDetail, type ShortlistStatus } from "./jobs";
 import type { ResumeTemplateId } from "./base";
 import {
   ResumeDraftSchema,
@@ -103,7 +103,7 @@ export const RESUME_COMMANDS = {
   list_shortlisted: {
     effect: "read",
     description:
-      "One page of shortlisted jobs with each one's resume: stage shortlisted lists the jobs being written or waiting for approval, stage resume lists the approved ones Apply can take. Each row's resume has its level, state (queued, writing, ready, failed) and approvedAt.",
+      "One page of shortlisted jobs with each one's resume: stage shortlisted is To review, stage resume is Approved. Read canApply for one job and canApplyInBulk for batches. Approval is optional for Original, Light and Tailored, and required for Aggressive drafts before Apply can queue or send them. A resume can be absent until Apply starts for non-Aggressive levels. Each existing resume has its level, state (queued, writing, ready, failed) and approvedAt.",
     input: JobListQuerySchema,
   },
   get_resume: {
@@ -134,7 +134,7 @@ export const RESUME_COMMANDS = {
   set_resume_level: {
     effect: "local_write",
     description:
-      "Writes a job's resume again at another level: original (the imported file as it is), light, tailored or aggressive. undo_resume_level puts the previous resume back.",
+      "Changes one job's resume level and starts the write. Original reuses the unedited file. Light makes the smallest edits. Tailored and Aggressive are fuller rewrites. Read get_resume for the result. Repeating this command or calling rewrite_resume starts over. undo_resume_level restores the previous resume.",
     input: z.object({ jobId: JobIdSchema, level: ResumeLevelSchema }).strict(),
   },
   undo_resume_level: {
@@ -152,13 +152,24 @@ export const RESUME_COMMANDS = {
     effect: "local_write",
     description:
       "Writes a job's resume again at its own level, for one that failed or that the person wants written again.",
-    input: z.object({ jobId: JobIdSchema }).strict(),
+    input: z
+      .object({
+        jobId: JobIdSchema,
+        /** An explicit batch retry refers to the failed revision shown in the list. */
+        expectedFailedAt: z.string().optional(),
+      })
+      .strict(),
   },
   approve_resume: {
     effect: "local_write",
     description:
-      "Marks a written resume approved, the person's own marker: the job moves to the Approved tab (stage resume). Apply never needs it; Apply takes any ready resume and records whether it was approved.",
-    input: z.object({ jobId: JobIdSchema }).strict(),
+      "Marks a written resume approved: the job moves to the Approved tab (stage resume). For Original, Light and Tailored, approval is optional; for Aggressive, personal approval of the exact outgoing draft is required before Apply can queue or send it.",
+    input: z
+      .object({
+        jobId: JobIdSchema,
+        expectedUpdatedAt: z.string().optional(),
+      })
+      .strict(),
   },
   export_resume_pdf: {
     effect: "local_write",
@@ -184,7 +195,10 @@ export type ResumeCommandInput<K extends ResumeCommandName> = z.input<
 
 export interface ShortlistedPage {
   rows: ShortlistedRow[];
+  statusCounts?: Partial<Record<ShortlistStatus, number>>;
   readyResumeCount: number;
+  readyAggressiveResumeCount?: number;
+  resumeRetryCounts?: { failures: number; postings: number };
   bulkApplyReadyCount: number;
   bulkApplyReadyWithoutEmployerBlockersCount?: number;
   employerNeedsYouBlockers?: EmployerNeedsYouSummary[];

@@ -42,6 +42,40 @@ function candidate(input: {
 }
 
 describe("buildProfileSetupReviewItems", () => {
+  test("reviews for two roles at the same company survive repeated reads and storage by ID", () => {
+    const seed = createSeed();
+    const candidates = ["Senior Data Engineer", "Data Engineer"].map((title, index) =>
+      candidate({
+        id: `role_${index}`,
+        section: "experience",
+        key: "record",
+        label: "Experience",
+        recordId: `experience_havenlijn_logistics_b_v_${index}`,
+        value: { companyName: "Havenlijn Logistics B.V.", title },
+      }),
+    );
+    const input = {
+      documentBundle: null,
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      candidates,
+    };
+    const first = buildProfileSetupReviewItems({
+      ...input,
+      currentState: null,
+      now: createdAt,
+    });
+    const roles = first.filter((item) => item.target.domain === "experience");
+    expect(roles.map((item) => item.sourceCandidateId)).toEqual(["role_0", "role_1"]);
+    const stored = [...new Map(first.map((item) => [item.id, item])).values()];
+    expect(stored).toHaveLength(first.length);
+    expect(buildProfileSetupReviewItems({
+      ...input,
+      currentState: { ...seed.profileSetupState, reviewItems: stored },
+      now: "2026-07-17T10:00:00.000Z",
+    })).toEqual(first);
+  });
+
   test("keeps empty work history as a suggestion for people without previous roles", () => {
     const seed = createSeed();
     const items = buildProfileSetupReviewItems({

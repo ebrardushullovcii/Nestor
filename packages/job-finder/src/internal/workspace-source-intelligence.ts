@@ -66,12 +66,14 @@ type PublicApiResponseAdapter = {
     employmentType?: PublicApiFieldSelector;
     department?: PublicApiFieldSelector;
     team?: PublicApiFieldSelector;
+    company?: PublicApiFieldSelector;
   };
 };
 
 type NormalizedPublicApiJobRecord = {
   sourceJobId: string | null;
   title: string | null;
+  company: string | null;
   canonicalUrl: string | null;
   applicationUrl: string | null;
   location: string | null;
@@ -128,6 +130,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       description: [["content"]],
       postedAt: [["first_published"]],
       updatedAt: [["updated_at"]],
+      company: [["company_name"], ["company", "name"]],
     },
   },
   lever: {
@@ -147,6 +150,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       employmentType: [["categories", "commitment"]],
       department: [["categories", "department"]],
       team: [["categories", "team"]],
+      company: [["company"], ["company_name"]],
     },
   },
   ashby: {
@@ -164,6 +168,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       employmentType: [["employmentType"]],
       department: [["department"]],
       team: [["team"]],
+      company: [["organizationName"], ["companyName"], ["company_name"], ["company", "name"]],
     },
   },
   workday: {
@@ -179,6 +184,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       description: [["jobDescription"]],
       postedAt: [["startDate"]],
       employmentType: [["timeType"]],
+      company: [["companyName"], ["company", "name"]],
     },
   },
 } satisfies Record<string, PublicApiResponseAdapter>;
@@ -452,7 +458,8 @@ function parsePublicApiRecordArray(
 ): ParsedPublicApiRecordArray {
   const itemsValue = getValueAtPath(value, adapter.itemsPath);
   if (itemsValue == null) {
-    return { records: [], skippedMalformedCount: 0 };
+    // A missing feed (for example a JSON error response) is not an empty list.
+    throw new Error(adapter.invalidPayloadMessage);
   }
 
   if (adapter.itemsShape === "single") {
@@ -502,6 +509,18 @@ function parsePublicApiJobRecords(
     value,
     adapter,
   );
+  const topLevelCompany =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (parseNullableString(
+          getFirstValueAtPaths(value as Record<string, unknown>, [
+            ["organizationName"],
+            ["companyName"],
+            ["company_name"],
+            ["company", "name"],
+            ["organization", "name"],
+          ]),
+        )?.value ?? null)
+      : null;
 
   return {
     records: records.map((record) => {
@@ -527,12 +546,18 @@ function parsePublicApiJobRecords(
         ),
       ].filter((part): part is string => Boolean(part?.trim()));
 
+      const recordCompany =
+        parseNullableString(
+          getFirstValueAtPaths(record, adapter.fields.company),
+        )?.value ?? topLevelCompany;
+
       return {
         sourceJobId,
         title:
           parseOptionalString(
             getFirstValueAtPaths(record, adapter.fields.title),
           )?.value ?? null,
+        company: recordCompany,
         canonicalUrl:
           parseOptionalString(
             getFirstValueAtPaths(record, adapter.fields.canonicalUrl),
@@ -3594,6 +3619,20 @@ function toProviderJobPosting(
     ? input.target.startingUrl
     : job.canonicalUrl;
   const location = job.location?.trim() || "Unknown";
+  const explicitCompany = job.company?.trim();
+  const normalizedExplicitCompany = explicitCompany?.toLocaleLowerCase();
+  const normalizedProviderLabel = provider.label.trim().toLocaleLowerCase();
+  const company =
+    explicitCompany &&
+    normalizedExplicitCompany !== normalizedProviderLabel &&
+    normalizedExplicitCompany !== provider.key.toLocaleLowerCase()
+      ? explicitCompany
+      : resolveProviderCompanyLabel({
+          targetLabel: input.target.label,
+          targetStartingUrl: input.target.startingUrl,
+          providerLabel: provider.label,
+          providerIdentifier: provider.providerIdentifier,
+        });
   return JobPostingSchema.parse({
     source: input.source,
     sourceJobId: job.sourceJobId,
@@ -3602,12 +3641,7 @@ function toProviderJobPosting(
     canonicalUrl,
     applicationUrl,
     title: job.title,
-    company: resolveProviderCompanyLabel({
-      targetLabel: input.target.label,
-      targetStartingUrl: input.target.startingUrl,
-      providerLabel: provider.label,
-      providerIdentifier: provider.providerIdentifier,
-    }),
+    company,
     location,
     workMode: inferWorkModes(`${location} ${job.workplaceType ?? ""}`),
     applyPath: "external_redirect",
@@ -3728,7 +3762,8 @@ export async function preparePublicProviderFeed(
   }
   return {
     jobs,
-    skippedMalformedCount: parsed.skippedMalformedCount,
+    skippedMalformedCount:
+      parsed.skippedMalformedCount + records.length - jobs.length,
     preparations,
   };
 }
@@ -3758,6 +3793,7 @@ export async function collectPublicProviderJobs(input: {
   }
 
   let pagesCovered = 0;
+  let httpStatus: number | undefined;
   try {
     const responseAdapter =
       PUBLIC_API_RESPONSE_ADAPTERS[
@@ -3775,9 +3811,11 @@ export async function collectPublicProviderJobs(input: {
           input.signal,
         );
         try {
+          httpStatus = undefined;
           const response = await fetch(publicApiUrl, {
             signal: composedSignal.signal,
           });
+          httpStatus = response.status;
           timeout.progress();
           if (!response.ok) {
             await response.body?.cancel().catch(() => undefined);
@@ -3870,6 +3908,7 @@ export async function collectPublicProviderJobs(input: {
 
       return {
         pagesCovered,
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
         jobs,
         warning:
           parsedPublicApiRecords.skippedMalformedCount > 0
@@ -3892,9 +3931,7 @@ export async function collectPublicProviderJobs(input: {
       jobs: [],
       pagesCovered,
       warning: describeProviderFailure(error),
-      ...(error instanceof ProviderApiStatusError
-        ? { httpStatus: error.status }
-        : {}),
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
     };
   }
 }

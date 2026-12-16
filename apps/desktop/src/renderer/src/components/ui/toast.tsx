@@ -2,6 +2,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { CheckCircle2, CircleAlert, Info, X } from "lucide-react";
 
+import { animateOut } from "@renderer/lib/motion";
 import { cn } from "@renderer/lib/utils";
 
 import { Button } from "./button";
@@ -26,6 +27,8 @@ export interface ToastInput {
   readonly description?: string;
   readonly tone?: "neutral" | "success" | "warning";
   readonly action?: { readonly label: string; readonly onClick: () => void };
+  /** Keep distinct edits with their own Undo even during a burst. */
+  readonly keepWhileQueued?: boolean;
   /** Milliseconds before it leaves on its own. */
   readonly duration?: number;
   /**
@@ -122,8 +125,9 @@ interface ToastLayout {
 /** Reserve scroll range, never space around the page or its viewport. */
 function useToastLayout(
   viewportRef: React.RefObject<HTMLElement | null>,
-  active: boolean,
+  newest: string | undefined,
 ): ToastLayout {
+  const active = newest !== undefined;
   const [layout, setLayout] = React.useState<ToastLayout>({
     mode: "content",
     top: 0,
@@ -156,12 +160,30 @@ function useToastLayout(
     // scrollbar shifts the whole page sideways; it gets no spacer. Recorded
     // once per toast so a spacer can never feed back into the decision.
     const scrolledBeforeToast = new Map<HTMLElement, boolean>();
+    // A wrapped card can be taller than the header even when the slot is
+    // wide enough. Remember that measurement for this card at this size so
+    // switching to the content layout doesn't cause another header trial.
+    let tooTall: { card: Element; width: number; height: number; rem: number } | null = null;
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
         : new ResizeObserver(() => schedule());
     const measure = () => {
-      const slot = headerSlot();
+      let slot = headerSlot();
+      const card = viewport.firstElementChild;
+      if (slot && card) {
+        if (
+          layoutRef.current.mode === "header" &&
+          layoutRef.current.width === slot.width &&
+          viewport.getBoundingClientRect().height > slot.height
+        ) {
+          tooTall = { card, width: slot.width, height: slot.height, rem: slot.rem };
+        }
+        if (
+          tooTall?.card === card && tooTall.width === slot.width &&
+          tooTall.height === slot.height && tooTall.rem === slot.rem
+        ) slot = null;
+      }
       if (slot) {
         setToastBand(0);
         setLayout((current) =>
@@ -200,10 +222,20 @@ function useToastLayout(
             .getComputedStyle(document.documentElement)
             .getPropertyValue("--assistant-sidebar-reserved"),
         ) || 0;
-      const left = Math.max(
+      const rightAligned = Math.max(
         contentLeft,
         Math.round(window.innerWidth - reserved - EDGE_GAP - width),
       );
+      // After Save the next editor can be ready immediately. If the other
+      // pane has room, leave the editor's choices and action unobstructed.
+      const editor = document.querySelector<HTMLElement>("[data-toast-keep-clear]");
+      const bounds = editor?.getBoundingClientRect();
+      const left =
+        bounds && bounds.width > 0 && bounds.height > 0 &&
+        bounds.left >= contentLeft + width + CONTENT_GAP &&
+        bounds.left < rightAligned + width && bounds.right > rightAligned
+          ? contentLeft
+          : rightAligned;
       // Enlarged text: the content makes room below itself (see setToastBand),
       // so there is nothing to lift over and no scroll range to add.
       const banded =
@@ -327,6 +359,7 @@ function useToastLayout(
       for (const element of [
         viewport,
         ...(sidebar ? [sidebar] : []),
+        ...(editor ? [editor] : []),
         ...avoid,
         ...owners,
       ]) {
@@ -398,12 +431,12 @@ function useToastLayout(
       window.removeEventListener("scroll", schedule, true);
     };
   }, [running, viewportRef]);
-  // A toast arriving or the last one leaving re-measures at once. Measuring
-  // never changes `active`, so this cannot feed back into itself.
+  // Measure the compact version before paint, including when a new toast
+  // replaces a visible one or the previous one becomes visible again.
   React.useLayoutEffect(() => {
     if (!active) setToastBand(0);
     measureRef.current?.();
-  }, [active]);
+  }, [active, newest, layout.mode, layout.width]);
   return layout;
 }
 
@@ -427,7 +460,7 @@ function rootFontPx(): number {
  * The free middle of the app header, between the brand and the header
  * tools: the toasts' own place, clear of every screen's content.
  */
-function headerSlot(): { left: number; top: number; width: number } | null {
+function headerSlot() {
   const header = document.querySelector<HTMLElement>(
     "[data-job-finder-shell-header]",
   );
@@ -449,7 +482,9 @@ function headerSlot(): { left: number; top: number; width: number } | null {
   return {
     // Centred in the free middle.
     left: Math.round(start + (room - width) / 2),
-    top: Math.round(box.top + 6),
+    top: Math.round(box.top + 4),
+    height: box.height - 4,
+    rem,
     width: Math.round(width),
   };
 }
@@ -534,6 +569,8 @@ function useToastsWaiting(
 }
 
 let toastSequence = 0;
+/** A toast's exit: a fade and a 2 px drift, then it goes. */
+const TOAST_EXIT_MS = 120;
 
 function sameMessage(a: ToastInput, b: ToastInput): boolean {
   return (
@@ -576,7 +613,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = React.useState<readonly ToastEntry[]>([]);
   // The older toasts, shown under the newest on request.
 
-  const layout = useToastLayout(viewportRef, toasts.length > 0);
+  const layout = useToastLayout(viewportRef, toasts[0]?.key);
   const waiting = useToastsWaiting(viewportRef, toasts.length > 0);
 
   const dismissToast = React.useCallback((id: string) => {
@@ -598,7 +635,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           (entry) =>
             !(toast.id && entry.id === toast.id) && !sameMessage(entry, toast),
         ),
-      ].slice(0, MAX_VISIBLE),
+      ].filter((entry, index) => index < MAX_VISIBLE || entry.keepWhileQueued),
     );
   }, []);
 
@@ -691,7 +728,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           data-toast-placement={layout.mode}
           data-toast-viewport
         >
-          {toasts.map((toast, index) => (
+          {toasts.slice(0, MAX_VISIBLE).map((toast, index) => (
             <ToastCard
               compact={layout.mode === "header"}
               // One at a time: an older toast waits under the newest with
@@ -747,10 +784,33 @@ function ToastCard({
   // restart each time another toast arrives.
   const dismissRef = React.useRef(onDismiss);
   dismissRef.current = onDismiss;
+  // Leaving on its own or by its ×, the card fades and drifts 2 px back the
+  // way it came (up in the header, down at the bottom) over 120 ms, then
+  // goes. It takes no clicks meanwhile. An action, or a newer toast, still
+  // replaces it at once.
+  const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const leavingRef = React.useRef(false);
+  const leave = React.useCallback(() => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    const card = cardRef.current;
+    if (card) card.style.pointerEvents = "none";
+    animateOut(
+      card,
+      {
+        opacity: 0,
+        transform: compact ? "translateY(-2px)" : "translateY(2px)",
+      },
+      TOAST_EXIT_MS,
+      () => dismissRef.current(),
+    );
+  }, [compact]);
+  const leaveRef = React.useRef(leave);
+  leaveRef.current = leave;
 
   React.useEffect(() => {
     if (held || paused) return undefined;
-    const timer = window.setTimeout(() => dismissRef.current(), duration);
+    const timer = window.setTimeout(() => leaveRef.current(), duration);
     return () => window.clearTimeout(timer);
   }, [duration, held, paused]);
 
@@ -779,13 +839,14 @@ function ToastCard({
       aria-atomic="true"
       aria-live="polite"
       className={cn(
-        "pointer-events-auto flex items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow) animate-in fade-in-0 motion-reduce:animate-none",
-        compact
-          ? "max-w-full py-1.5 slide-in-from-top-1"
-          : "py-3 slide-in-from-bottom-2",
+        "pointer-events-auto flex items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow)",
+        // Its entrance (a fade and a 2 px drift, 160 ms) is in globals.css.
+        compact ? "max-w-full py-1.5" : "py-3",
         hidden && "hidden",
       )}
       data-toast
+      data-toast-compact={compact || undefined}
+      ref={cardRef}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           setHeld(false);
@@ -808,25 +869,27 @@ function ToastCard({
         )}
       />
       <div className="grid min-w-0 flex-1 gap-0.5" data-toast-body>
-        <p
-          className="text-(length:--text-small) font-medium leading-5 text-foreground"
+        {/* Keep the action mounted when an Activity badge changes the header
+            width. Even a fit probe before paint can otherwise drop focus. */}
+        <div
           data-toast-title
+          className={cn(
+            "text-(length:--text-small) font-medium leading-5 text-foreground",
+            !compact && "grid gap-0.5",
+          )}
         >
-          {toast.title}
-          {compact && action ? (
-            // In the header the action follows the title's last word, and
-            // moves to a line of its own when that line has no room for it.
-            // One column: the title takes the card's whole width, with or
-            // without an action (an empty action column used to hold the
-            // title to half the card).
-            <>
-              {" "}
-              <span className="ml-2 inline-block whitespace-nowrap">
-                {action}
-              </span>
-            </>
+          <span>{toast.title}</span>
+          {!compact && toast.description ? (
+            <p className="text-(length:--text-description) font-normal leading-5 text-foreground-muted">
+              {toast.description}
+            </p>
           ) : null}
-        </p>
+          {action ? (
+            <span className={compact ? "ml-2 inline-block whitespace-nowrap" : "mt-1 flex"}>
+              {action}
+            </span>
+          ) : null}
+        </div>
         {toast.description && compact ? (
           // In the header: one line, whole or in shorter words (its first
           // clause), never cut mid-sentence; the whole sentence on hover.
@@ -841,17 +904,12 @@ function ToastCard({
               watch={watchToastSlot}
             />
           </span>
-        ) : toast.description ? (
-          <p className="text-(length:--text-description) leading-5 text-foreground-muted">
-            {toast.description}
-          </p>
         ) : null}
-        {!compact && action ? <div className="mt-1 flex">{action}</div> : null}
       </div>
       <Button
         aria-label="Dismiss"
         className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-        onClick={onDismiss}
+        onClick={leave}
         size="icon-xs"
         type="button"
         variant="ghost"

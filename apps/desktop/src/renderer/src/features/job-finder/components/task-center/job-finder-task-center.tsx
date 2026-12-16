@@ -20,9 +20,11 @@ import { HeaderToolCount } from "../header-tool-count";
 import { isImeComposingEvent } from "../../lib/job-finder-shortcuts";
 import { useJobFinderOverlayOwnership } from "../../lib/job-finder-overlay-ownership";
 import {
+  activityRunningCount,
   readActivityFeedNow,
   useActivityFeed,
 } from "../../lib/use-activity-feed";
+import { useDeviceOffline } from "../../lib/use-device-offline";
 
 const ActivityPanel = lazy(async () => ({
   default: (await import("./activity-panel")).ActivityPanel,
@@ -46,7 +48,10 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
   // happened (trigger click, Escape, outside press, or task navigation).
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const { feed, failed } = useActivityFeed();
-  const running = feed?.running ?? 0;
+  // On disconnect, receipt checks wait immediately for the connection;
+  // the connection's own events re-render this, with no extra read.
+  const offline = useDeviceOffline();
+  const running = activityRunningCount(feed, offline);
   const [openError, setOpenError] = useState<string | null>(null);
 
   const closePanel = useCallback((restoreFocus: boolean) => {

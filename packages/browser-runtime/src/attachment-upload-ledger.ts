@@ -111,28 +111,46 @@ const controlHandle = (control: { ref?: string; index: number }) =>
 
 /**
  * Notes the file Nestor put in this control, for when its input empties.
- * Returns a rollback callback so a failed or silent no-op attachment attempt
- * does not leave a stale identity in the page's upload ledger.
+ * A chooser identifies its input only after clicking. Move the same entry
+ * there so synchronous change-handler requests keep their original sequence
+ * and a single selection never counts twice.
  */
 export function rememberAttachedFile(
   page: Page,
   ref: string,
   file: FileIdentity,
-): () => void {
+): {
+  bind: (inputRef: string, field: string | null) => void;
+  rollback: () => void;
+} {
   let files = given.get(page);
   if (!files) given.set(page, (files = new Map<string, FileIdentity>()));
-  const previous = files.get(ref);
+  const selections = files;
+  const previous = selections.get(ref);
   const entry: FileIdentity = {
     ...file,
     startedAfter: sequence,
     navigationEpoch: mainFrameNavEpoch.get(page) ?? 0,
   };
-  files.set(ref, entry);
-  return () => {
-    const current = given.get(page);
-    if (!current || current.get(ref) !== entry) return;
-    if (previous) current.set(ref, previous);
-    else current.delete(ref);
+  selections.set(ref, entry);
+  let bound = ref;
+  let replaced = previous;
+  return {
+    bind(inputRef, field) {
+      if (inputRef === ref || selections.get(ref) !== entry) return;
+      selections.delete(ref);
+      bound = inputRef;
+      replaced = selections.get(bound);
+      entry.field = field;
+      selections.set(bound, entry);
+    },
+    rollback() {
+      if (selections.get(bound) !== entry) return;
+      if (replaced) selections.set(bound, replaced);
+      else selections.delete(bound);
+      if (bound !== ref && previous && !selections.has(ref))
+        selections.set(ref, previous);
+    },
   };
 }
 
@@ -464,7 +482,6 @@ async function settle(page: Page, record: UploadRecord, response: Response) {
   }
   const { judgment, body } = await inspectPageMutationResponse(page, response);
   if (judgment === "refused") {
-    record.status = "rejected";
     if (!record.carriesFile) {
       if (body !== null && body !== undefined) {
         record.refusalBody = body;
@@ -483,6 +500,9 @@ async function settle(page: Page, record: UploadRecord, response: Response) {
         }
       }
     }
+    // A later wizard step can reject a different field. Publish the
+    // outcome together with the response body, never a partial rejection.
+    record.status = "rejected";
     return;
   }
   if (record.carriesFile && judgment !== "accepted") {
@@ -829,7 +849,7 @@ export async function waitForPendingUploadSettle(
   const maxWaitMs =
     typeof options === "number" ? options : (options?.maxWaitMs ?? 1_500);
   const initialStartWaitMs =
-    typeof options === "number" ? 50 : (options?.startWaitMs ?? 50);
+    typeof options === "number" ? 15 : (options?.startWaitMs ?? 15);
   const entries = refs
     .map((ref) => given.get(page)?.get(ref))
     .filter((entry): entry is FileIdentity => Boolean(entry));
@@ -897,7 +917,7 @@ export async function waitForPendingUploadSettle(
   }
   if (!page.isClosed() && !isPending() && hasAnyOutcome()) {
     // Allow React/ATS dropzone state to commit the completed chip/status text.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 25));
     return true;
   }
   return false;

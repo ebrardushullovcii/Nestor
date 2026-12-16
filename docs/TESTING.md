@@ -79,7 +79,7 @@ For every live run, record the requested model and effort separately from the mo
 
 ## Fit judging
 
-- The model judges fit (ADR 0079); tests fake the fit model and verify its score, reason and dimension verdicts reach the store and screen unchanged, including when pay, location or requirements conflict. These facts and the person's settings go to the model; code does not rescore or replace its explanation. `LISTING_FIT_SCORER_VERSION` retires indexed listing fits; `MATCH_ASSESSMENT_SCORER_VERSION` covers legacy assessments. Stored verdicts remain visible while relevant profile, goals or listing changes are judged again.
+- The model judges fit (ADR 0079); tests fake the fit model and verify its score, reason and dimension verdicts reach the store and screen unchanged, including when pay, location or requirements conflict. These facts and the person's settings go to the model; code does not rescore or replace its explanation. A `LISTING_FIT_SCORER_VERSION` bump alone leaves saved scores in place without queuing a rescore when the person and goals are unchanged. `MATCH_ASSESSMENT_SCORER_VERSION` covers legacy assessments. Stored verdicts remain visible while relevant profile, goals or listing changes are judged again.
 
 ## Benchmarks
 
@@ -104,6 +104,8 @@ From the repo root, run `node apps/desktop/test-fixtures/job-sites/serve.mjs` wi
 `http://127.0.0.1:47950/greenhouse/` exercises attachment buttons and a drop zone, optional cover-letter upload, custom questions, yes/no radios and optional EEO selects.
 
 `http://127.0.0.1:47950/workday/` exercises application choices, account creation/sign-in, four steps, repeatable work experience, simulated resume autofill, review and required terms. Use made-up credentials; accounts and saved steps live in server memory until restart. Saved steps do not restore after reload.
+
+`http://127.0.0.1:47950/site-account/<board>/` is a board with its own candidate accounts: emailed-code sign-up, a reusable profile with resume, Easy Apply from that profile and `expire` to end sessions. `apps/desktop/src/main/services/browser/site-account.replica.test.ts` runs site account setup and Easy Apply reuse against it.
 
 `http://127.0.0.1:47950/gatekeeper/` exercises a cookie overlay, chat bubble, eight-second security interstitial, new-tab application, per-field autosaves and in-page confirmation after fetch submission.
 

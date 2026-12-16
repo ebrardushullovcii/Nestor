@@ -88,6 +88,35 @@ export function ProfileLinkField(props: {
   );
 }
 
+// Choose slots from the saved profile, never the text being edited. A reset
+// after import can change the binding, but clearing a field mid-edit cannot.
+export function ProfileWebsiteField(props: {
+  extra?: boolean;
+  id: string;
+  profileForm: UseFormReturn<ProfileEditorValues>;
+}) {
+  const { defaultValues } = useFormState({
+    control: props.profileForm.control,
+  });
+  const identity = defaultValues?.identity;
+  const personalFirst = Boolean(
+    identity?.personalWebsiteUrl?.trim() && !identity.portfolioUrl?.trim(),
+  );
+  const field =
+    personalFirst !== Boolean(props.extra)
+      ? "personalWebsiteUrl"
+      : "portfolioUrl";
+  return (
+    <ProfileLinkField
+      key={field}
+      field={field}
+      id={props.id}
+      label={props.extra ? "Extra website" : "Website"}
+      profileForm={props.profileForm}
+    />
+  );
+}
+
 export function ProfileBasicsFields(props: {
   /** Namespaces the field ids so setup and Profile never collide. */
   idPrefix: string;
@@ -95,6 +124,15 @@ export function ProfileBasicsFields(props: {
 }) {
   const { control, register, setValue } = props.profileForm;
   const fieldId = (field: string) => `${props.idPrefix}-${field}`;
+  const [storedName, firstName, middleName, lastName] = useWatch({
+    control,
+    name: [
+      "identity.storedFullName",
+      "identity.firstName",
+      "identity.middleName",
+      "identity.lastName",
+    ],
+  });
   const emailValue = useWatch({ control, name: "identity.email" });
   const emailValidationMessage = getProfileEmailValidationMessage(emailValue);
   const emailErrorId = `${fieldId("email")}-error`;
@@ -146,13 +184,27 @@ export function ProfileBasicsFields(props: {
   return (
     <div className="grid gap-(--gap-card)">
       <BasicsGroup title="Name and headline">
-        <div className="grid gap-(--gap-content) md:grid-cols-2">
+        {storedName && !firstName && !middleName && !lastName ? (
+          <ProfileFieldHint>
+            Your saved name is {storedName}. Leave the name fields blank to keep
+            it.
+          </ProfileFieldHint>
+        ) : null}
+        <div className="grid gap-(--gap-content) md:grid-cols-3">
           <Field>
             <FieldLabel htmlFor={fieldId("first-name")}>First name</FieldLabel>
             <ProfileInput
               id={fieldId("first-name")}
               placeholder="Your first name"
               {...register("identity.firstName")}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={fieldId("middle-name")}>Middle name</FieldLabel>
+            <ProfileInput
+              id={fieldId("middle-name")}
+              placeholder="Optional"
+              {...register("identity.middleName")}
             />
           </Field>
           <Field>
@@ -163,6 +215,8 @@ export function ProfileBasicsFields(props: {
               {...register("identity.lastName")}
             />
           </Field>
+        </div>
+        <div className="grid gap-(--gap-content) md:grid-cols-3">
           <Field>
             <FieldLabel htmlFor={fieldId("preferred-name")}>
               Preferred full name
@@ -335,10 +389,8 @@ export function ProfileBasicsFields(props: {
             label="LinkedIn URL"
             profileForm={props.profileForm}
           />
-          <ProfileLinkField
-            field="portfolioUrl"
+          <ProfileWebsiteField
             id={fieldId("website")}
-            label="Website"
             profileForm={props.profileForm}
           />
           <ProfileLinkField

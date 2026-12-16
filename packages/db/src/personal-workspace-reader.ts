@@ -1,5 +1,6 @@
 import {
   CandidateProfileSchema,
+  isRejectedReplacementResumeImport,
   ResumeImportRunSchema,
   ResumeImportFieldCandidateSchema,
   ResumeDocumentBundleSchema,
@@ -16,12 +17,29 @@ export function readPersonalWorkspaceState(store: JobStore) {
   const personal = createProfileWorkspace(store);
   const activityControl = createActivityControlStore(store).read();
   return store.transaction(() => {
+    const profile = CandidateProfileSchema.parse(personal.profile.read());
     // Read the newest import of any file, including a failed replacement file.
-    const run = store
+    const newest = store
       .sql(
         "SELECT id,value FROM profile_import_runs ORDER BY started_at DESC,id DESC LIMIT 1",
       )
       .get();
+    const newestRun = newest
+      ? ResumeImportRunSchema.parse(JSON.parse(String(newest.value)))
+      : null;
+    // A file the model said is not a resume never replaced the working one;
+    // that resume's own import, with its open suggestions, is still current.
+    const keptWorkingImport = isRejectedReplacementResumeImport(
+      newestRun,
+      profile.baseResume,
+    );
+    const run = keptWorkingImport
+      ? store
+          .sql(
+            "SELECT id,value FROM profile_import_runs WHERE source_resume_id=? ORDER BY started_at DESC,id DESC LIMIT 1",
+          )
+          .get(profile.baseResume.id)
+      : newest;
     const candidates = run
       ? store
           .sql(
@@ -42,14 +60,16 @@ export function readPersonalWorkspaceState(store: JobStore) {
           .get(run.id!)
       : undefined;
     return {
-      profile: CandidateProfileSchema.parse(personal.profile.read()),
+      profile,
       searchPreferences: personal.preferences.goals.read(),
       settings: personal.preferences.settings.read(),
       profileSetupState: readProfileSetupState(store),
       activityControl,
-      latestResumeImportRun: run
-        ? ResumeImportRunSchema.parse(JSON.parse(String(run.value)))
-        : null,
+      latestResumeImportRun: !run
+        ? null
+        : run === newest
+          ? newestRun
+          : ResumeImportRunSchema.parse(JSON.parse(String(run.value))),
       latestResumeImportReviewCandidates: candidates,
       latestResumeImportBundle: bundle
         ? ResumeDocumentBundleSchema.parse(JSON.parse(String(bundle.value)))

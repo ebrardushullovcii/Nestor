@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildCareerTimelineFacts,
+  buildDraftTimelineFacts,
   buildGroundedResumeRewriteModelPayload,
   collectListingRequestedSkills,
   describeAggressiveResumeEditPolicy,
@@ -355,5 +357,335 @@ describe("describeAggressiveResumeEditPolicy", () => {
     );
     expect(describeAggressiveResumeEditPolicy("conservative")).toBeNull();
     expect(describeAggressiveResumeEditPolicy("balanced")).toBeNull();
+  });
+});
+
+describe("career and draft timeline facts", () => {
+  it("separates per-role durations from whole-career non-overlapping span and counts overlapping roles once", () => {
+    const timeline = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 6,
+      experiences: [
+        {
+          id: "ap_role",
+          title: "Accounts payable specialist",
+          companyName: "Alder Stone Supply",
+          startDate: "2022-09",
+          endDate: null,
+          isCurrent: true,
+        },
+        {
+          id: "clerk_role",
+          title: "Accounts clerk",
+          companyName: "Cobalt Street Books",
+          startDate: "2020-04",
+          endDate: "2022-08",
+          isCurrent: false,
+        },
+        {
+          id: "draft_role",
+          title: "Draft entry",
+          companyName: "Unfinished",
+          startDate: "2018-01",
+          endDate: "2020-01",
+          isCurrent: false,
+          isDraft: true,
+        },
+      ],
+    });
+
+    expect(timeline.asOfDate).toBe("2026-12-14");
+    expect(timeline.recordedOverallYears).toBe(6);
+    expect(timeline.datedNonOverlappingSpan).toBe(
+      "6 years 8 months (2020-04 to 2026-12-14)",
+    );
+    expect(timeline.roleSpans).toEqual([
+      {
+        experienceId: "ap_role",
+        evidenceRef: "experience:ap_role:role",
+        title: "Accounts payable specialist",
+        companyName: "Alder Stone Supply",
+        startDate: "2022-09",
+        endDate: null,
+        isCurrent: true,
+        status: "current",
+        duration: "4 years 3 months as of 2026-12-14",
+      },
+      {
+        experienceId: "clerk_role",
+        evidenceRef: "experience:clerk_role:role",
+        title: "Accounts clerk",
+        companyName: "Cobalt Street Books",
+        startDate: "2020-04",
+        endDate: "2022-08",
+        isCurrent: false,
+        status: "ended",
+        duration: "2 years 5 months",
+      },
+    ]);
+
+    const overlapping = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 4,
+      experiences: [
+        {
+          id: "role_a",
+          title: "Engineer",
+          companyName: "Alpha",
+          startDate: "2022-01",
+          endDate: "2024-06",
+          isCurrent: false,
+        },
+        {
+          id: "role_b",
+          title: "Advisor",
+          companyName: "Beta",
+          startDate: "2023-01",
+          endDate: "2025-06",
+          isCurrent: false,
+        },
+      ],
+    });
+    expect(overlapping.datedNonOverlappingSpan).toBe(
+      "3 years 6 months (2022-01 to 2025-06)",
+    );
+  });
+
+  it("preserves year-only precision and builds currentResumeTimeline during revision", () => {
+    const yearOnly = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 5,
+      experiences: [
+        {
+          id: "lead",
+          title: "Shift lead",
+          companyName: "North",
+          startDate: "2024",
+          endDate: null,
+          isCurrent: true,
+        },
+      ],
+    });
+    expect(yearOnly.roleSpans[0]?.duration).toBe(
+      "~2 years (2024 to 2026-12-14, year-only start)",
+    );
+
+    const draftTimeline = buildDraftTimelineFacts(
+      [
+        {
+          kind: "experience",
+          included: true,
+          entries: [
+            {
+              id: "experience_exp_1",
+              included: true,
+              title: "Principal Frontend Engineer",
+              subtitle: "Northstar Parcel Software",
+              dateRange: "Mar 2021 – Present",
+              startDate: "2021-03",
+              endDate: null,
+              isCurrent: true,
+            },
+            {
+              id: "experience_exp_hidden",
+              included: false,
+              title: "Earlier role",
+              subtitle: "Hidden Co",
+              dateRange: "Jan 2010 – Dec 2011",
+              startDate: "2010-01",
+              endDate: "2011-12",
+              isCurrent: false,
+            },
+          ],
+        },
+      ],
+      "2026-12-14",
+    );
+    expect(draftTimeline.datedNonOverlappingSpan).toBe(
+      "5 years 9 months (2021-03 to 2026-12-14)",
+    );
+    expect(draftTimeline.roleSpans).toHaveLength(1);
+    expect(draftTimeline.roleSpans[0]?.duration).toBe(
+      "5 years 9 months as of 2026-12-14",
+    );
+
+    const payload = buildGroundedResumeRewriteModelPayload({
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      settings: createSettings(),
+      job: createJobPosting(),
+      resumeText: "Resume text",
+      currentResume: {
+        headline: "Frontend Engineer",
+        editableFieldIds: ["section_summary:text"],
+        sections: [
+          {
+            id: "section_experience",
+            kind: "experience",
+            label: "Experience",
+            text: null,
+            bullets: [],
+            entries: [
+              {
+                id: "experience_exp_1",
+                title: "Principal Frontend Engineer",
+                subtitle: "Northstar Parcel Software",
+                location: null,
+                dateRange: "Mar 2021 – Present",
+                startDate: "2021-03",
+                endDate: null,
+                isCurrent: true,
+                heading: "Principal Frontend Engineer",
+                summary: null,
+                bullets: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(payload.careerTimeline.asOfDate).toBe(payload.asOfDate);
+    expect(payload.currentResumeTimeline?.asOfDate).toBe(payload.asOfDate);
+    expect(payload.currentResumeTimeline?.roleSpans[0]?.startDate).toBe(
+      "2021-03",
+    );
+  });
+
+  it("computes per-role status and datedSkillSpans so skills named only in newer roles stay scoped to their dated span", () => {
+    const timeline = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 15,
+      skills: ["React", "TypeScript", "JavaScript", "testing"],
+      experiences: [
+        {
+          id: "exp_1",
+          title: "Principal Frontend Engineer",
+          companyName: "Northstar Parcel Software",
+          startDate: "2021-03",
+          endDate: null,
+          isCurrent: true,
+          achievements: [
+            "Led architecture for a React and TypeScript platform used by 18 product teams.",
+            "Built an accessible component system with automated testing.",
+          ],
+        },
+        {
+          id: "exp_2",
+          title: "Senior Software Engineer",
+          companyName: "Cedar Ledger",
+          startDate: "2015-06",
+          endDate: "2021-02",
+          isCurrent: false,
+          achievements: [
+            "Built account-management workflows and led testing improvements.",
+          ],
+        },
+        {
+          id: "exp_3",
+          title: "Software Engineer",
+          companyName: "Alder Web Studio",
+          startDate: "2011-07",
+          endDate: "2015-05",
+          isCurrent: false,
+          achievements: ["Delivered standards-based web applications."],
+        },
+      ],
+    });
+
+    expect(timeline.roleSpans.map((r) => [r.experienceId, r.status, r.namedSkills])).toEqual([
+      ["exp_1", "current", ["React", "TypeScript", "testing"]],
+      ["exp_2", "ended", ["testing"]],
+      ["exp_3", "ended", []],
+    ]);
+    expect(timeline.datedSkillSpans).toEqual([
+      {
+        skill: "React",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        roleRefs: ["experience:exp_1:role"],
+        spansAllDatedRoles: false,
+      },
+      {
+        skill: "TypeScript",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        roleRefs: ["experience:exp_1:role"],
+        spansAllDatedRoles: false,
+      },
+      {
+        skill: "testing",
+        datedSpan: "11 years 6 months (2015-06 to 2026-12-14)",
+        roleRefs: ["experience:exp_1:role", "experience:exp_2:role"],
+        spansAllDatedRoles: false,
+      },
+    ]);
+    expect(timeline.undatedProfileSkills).toEqual(["JavaScript"]);
+
+    const draftTimeline = buildDraftTimelineFacts(
+      [
+        {
+          id: "section_experience",
+          kind: "experience",
+          included: true,
+          entries: [
+            {
+              id: "experience_exp_1",
+              included: true,
+              title: "Principal Frontend Engineer",
+              subtitle: "Northstar Parcel Software",
+              dateRange: "Mar 2021 – Present",
+              startDate: "2021-03",
+              endDate: null,
+              isCurrent: true,
+              bullets: [
+                {
+                  text: "Led architecture for a React and TypeScript platform.",
+                  included: true,
+                },
+              ],
+            },
+            {
+              id: "experience_exp_2",
+              included: true,
+              title: "Senior Software Engineer",
+              subtitle: "Cedar Ledger",
+              dateRange: "Jun 2015 – Feb 2021",
+              startDate: "2015-06",
+              endDate: "2021-02",
+              isCurrent: false,
+              bullets: [{ text: "Built shared frontend infrastructure.", included: true }],
+            },
+          ],
+        },
+        {
+          id: "section_skills",
+          kind: "skills",
+          label: "Core Skills",
+          included: true,
+          bullets: [
+            { text: "React", included: true },
+            { text: "TypeScript", included: true },
+          ],
+          entries: [],
+        },
+      ],
+      "2026-12-14",
+    );
+    expect(draftTimeline.roleSpans.map((r) => [r.entryId, r.status, r.namedSkills])).toEqual([
+      ["experience_exp_1", "current", ["React", "TypeScript"]],
+      ["experience_exp_2", "ended", []],
+    ]);
+    expect(draftTimeline.datedSkillSpans).toEqual([
+      {
+        skill: "React",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        entryIds: ["experience_exp_1"],
+        spansAllDatedRoles: false,
+      },
+      {
+        skill: "TypeScript",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        entryIds: ["experience_exp_1"],
+        spansAllDatedRoles: false,
+      },
+    ]);
   });
 });

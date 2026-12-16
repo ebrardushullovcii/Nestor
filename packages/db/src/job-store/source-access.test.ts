@@ -136,3 +136,69 @@ test("auto-resolves open source-access cards when site health becomes healthy or
   expect(access.pending(siteB)).toBe(false);
   expect(inbox.list({ group: "sites" }).total).toBe(0);
 });
+
+test("supports per-source captcha verification tickets separately from sign_in with exact counts and clear-on-healthy", () => {
+  const sites = createJobSitesStore(store),
+    access = createSourceAccessStore(store),
+    inbox = createApplicationStore(store).needsYou;
+  const siteA = sites.add({
+    text: "https://jobs.example.test/protected-a",
+  }).firstAddedId!;
+  const siteB = sites.add({
+    text: "https://jobs.example.test/auth-b",
+  }).firstAddedId!;
+
+  const captchaId = access.request(
+    siteA,
+    "Protected A: Finish the Cloudflare verification check.",
+    "captcha",
+  );
+  // Repeated requests for the same source reuse the single per-source ticket.
+  expect(
+    access.request(
+      siteA,
+      "Protected A: Finish the Cloudflare verification check.",
+      "captcha",
+    ),
+  ).toBe(captchaId);
+  const signInId = access.request(siteB, "Auth B: Sign in to view jobs.");
+
+  expect(access.pending(siteA)).toBe(true);
+  expect(access.pendingKind(siteA)).toBe("captcha");
+  expect(access.pendingKind(siteB)).toBe("sign_in");
+
+  expect(inbox.counts()).toMatchObject({
+    sign_in: 1,
+    captcha: 1,
+    cards: 2,
+  });
+  expect(inbox.list({ group: "sites", kind: "captcha" }).rows).toMatchObject([
+    { id: captchaId, kind: "captcha", source: { id: siteA } },
+  ]);
+  expect(inbox.list({ group: "sites", kind: "sign_in" }).rows).toMatchObject([
+    { id: signInId, kind: "sign_in", source: { id: siteB } },
+  ]);
+
+  // Recording signed_in while still blocked must NOT clear a captcha ticket.
+  sites.record(siteA, { health: "blocked", signInState: "signed_in" });
+  expect(access.pendingKind(siteA)).toBe("captcha");
+  expect(inbox.counts()).toMatchObject({ sign_in: 1, captcha: 1 });
+
+  // Transitioning an open ticket from captcha to sign_in keeps counts exact.
+  expect(access.request(siteA, "Protected A: Now sign in.", "sign_in")).toBe(
+    captchaId,
+  );
+  expect(access.pendingKind(siteA)).toBe("sign_in");
+  expect(inbox.counts()).toMatchObject({ sign_in: 2, captcha: 0 });
+
+  // Transitioning back to captcha and clearing via healthy updates counts cleanly.
+  expect(
+    access.request(siteA, "Protected A: Security check again.", "captcha"),
+  ).toBe(captchaId);
+  expect(inbox.counts()).toMatchObject({ sign_in: 1, captcha: 1 });
+
+  sites.record(siteA, { health: "healthy", signInState: "not_required" });
+  expect(access.pending(siteA)).toBe(false);
+  expect(access.pendingKind(siteA)).toBeNull();
+  expect(inbox.counts()).toMatchObject({ sign_in: 1, captcha: 0 });
+});

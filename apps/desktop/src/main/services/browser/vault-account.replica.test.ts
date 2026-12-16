@@ -63,7 +63,7 @@ test("recovers an accepted signup after restarting before the draft was resolved
   try {
     server = spawn(
       process.execPath,
-      [resolve("apps/desktop/test-fixtures/job-sites/serve.mjs")],
+      [resolve(import.meta.dirname, "../../../../test-fixtures/job-sites/serve.mjs")],
       {
         windowsHide: true,
         env: {
@@ -79,6 +79,9 @@ test("recovers an accepted signup after restarting before the draft was resolved
         if (url) resolve(url);
       });
       server!.once("error", reject);
+      server!.once("exit", (code) =>
+        reject(new Error(`The synthetic account site exited before startup (${code}).`)),
+      );
     });
     const id = randomUUID(),
       username = "synthetic@example.test";

@@ -46,24 +46,24 @@ test("key-only product routes select Muse Ember 1.1 Free with high effort on eve
   };
   const client = createJobFinderAiClientFromEnvironment(env);
   expect(client.getStatus()).toMatchObject({
-    model: "muse-ember-1.1-free",
+    model: "muse-ember-1.1",
     modelContextWindowTokens: 1_048_576,
   });
   expect(createResumeVisionProviderFromEnvironment(env).getStatus().model).toBe(
-    "muse-ember-1.1-free",
+    "muse-ember-1.1",
   );
   expect(
     createBrowserVisualAnalysisProviderFromEnvironment(env).getStatus().model,
-  ).toBe("muse-ember-1.1-free");
+  ).toBe("muse-ember-1.1");
   const live = createLiveAssistantProvidersFromEnvironment(env);
   expect(live.cueCardProvider.getStatus().detail).toContain(
-    "muse-ember-1.1-free",
+    "muse-ember-1.1",
   );
   expect(live.screenshotVisionProvider.getStatus().detail).toContain(
-    "muse-ember-1.1-free",
+    "muse-ember-1.1",
   );
   expect(
-    resolveAssistantModelCapabilities({ model: "muse-ember-1.1-free" }),
+    resolveAssistantModelCapabilities({ model: "muse-ember-1.1" }),
   ).toMatchObject({
     apiMode: "responses",
     images: true,
@@ -81,7 +81,7 @@ test("key-only product routes select Muse Ember 1.1 Free with high effort on eve
   ] as const)
     await client.chatWithTools!([], [], { reasoningTask, jsonOutput: true });
   expect(requests.map((r) => r.model)).toEqual(
-    Array(7).fill("muse-ember-1.1-free"),
+    Array(7).fill("muse-ember-1.1"),
   );
   expect(requests.every((r) => r.url.endsWith("/responses"))).toBe(true);
   // Owner decision 2026-12-11 (ADR 0079 amendment): Ember keeps high on

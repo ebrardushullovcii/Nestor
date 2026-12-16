@@ -11,7 +11,10 @@ export function focusVisibleListSearch(root: ParentNode = document): boolean {
     `input[${LIST_SEARCH_ATTRIBUTE}]`,
   );
   for (const field of fields) {
-    if (field.disabled || field.closest('[data-kept-route="hidden"]')) {
+    if (
+      field.disabled ||
+      field.closest('[data-kept-route="hidden"], [inert]')
+    ) {
       continue;
     }
     if (field.getClientRects().length === 0) continue;

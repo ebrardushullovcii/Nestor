@@ -1,18 +1,42 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { speedLevelOf } from "@nestor/contracts";
+import { Gauge, X } from "lucide-react";
+import { hasCustomSpeedLimits, speedLevelOf } from "@nestor/contracts";
 import { JOB_FINDER_ROUTE_PATHS } from "../lib/job-finder-route-hrefs";
-import { useToast } from "@renderer/components/ui/toast";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@renderer/components/ui/tooltip";
 import { afterFirstScreen } from "../lib/after-first-screen";
 
 const SPEED_TIP_SEEN_KEY = "nestor.speed-tip-seen-v1";
-const SPEED_TIP_ID = "speed-tip";
 // Windows reports a 16 GB PC as about 15.8 GB, so 15 counts as 16.
 const STRONG_MEMORY_GB = 15;
 const STRONG_CORES = 8;
 const SHOW_AFTER_MS = 4000;
 /** Shown once, briefly: it goes by itself unless the person is on it. */
 const SHOWN_FOR_MS = 12_000;
+const SPEED_TIP_TITLE = "Run more at once";
+const SPEED_TIP_ACTION = "Speed setting";
+/** The note's height on the icon rail and in the full sidebar, with its gap. */
+const RAIL_TIP_ROOM_PX = 44;
+const LIST_TIP_ROOM_PX = 64;
+
+/**
+ * Room left under the last sidebar destination, in the box the note shares
+ * with the destinations. Unmeasured layouts (tests) report no box at all and
+ * count as having room.
+ */
+function roomBelowDestinations(region: HTMLElement | null): number {
+  const box = region?.parentElement;
+  const nav = box?.querySelector("nav");
+  const last = nav?.lastElementChild;
+  if (!box || !last) return Number.POSITIVE_INFINITY;
+  const boxRect = box.getBoundingClientRect();
+  if (boxRect.height === 0) return Number.POSITIVE_INFINITY;
+  return boxRect.bottom - last.getBoundingClientRect().bottom;
+}
 
 /** A computer that runs Faster comfortably: 16 GB of memory and 8 cores. */
 export function isStrongComputer(device: {
@@ -44,16 +68,35 @@ function markTipSeen(): void {
 /**
  * Once, on a strong computer still on Standard, after the first search has
  * found jobs (a first run has its own next step): a short note that this
- * computer can run more at once, with a link to the Speed setting. It is a
- * side note, never the screen's main action, so it arrives as a toast in the
- * header's feedback slot, never over a list's rows or a page's work; it goes
- * by itself after twelve seconds and never comes back once it has shown.
+ * computer can run more at once, with a link to the Speed setting.
+ *
+ * It is a side note, never the screen's main action, so it sits in the
+ * sidebar's own free space above Settings: never over the title bar, a
+ * list's rows or a page's work, and it stays where it is while the person
+ * moves between screens instead of reappearing over each one. On the icon
+ * rail it is one small icon with its words in a tooltip. It goes by itself
+ * after twelve seconds unless the pointer or focus is on it, and never comes
+ * back once it has shown. It appears without motion and is laid over that
+ * free space rather than taking room from the destinations, so its arrival
+ * moves nothing and never shortens the sidebar's list. Where the window is
+ * too short to leave room under the destinations, it waits for another
+ * launch rather than cover one.
  */
-export function SpeedTip() {
+export function SpeedTip({ collapsed = false }: { collapsed?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { showToast, dismissToast } = useToast();
   const inSetup = location.pathname.startsWith("/job-finder/profile/setup");
+  const [shown, setShown] = useState(false);
+  const [held, setHeld] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const collapsedRef = useRef(collapsed);
+  collapsedRef.current = collapsed;
+  const fits = useCallback(
+    () =>
+      roomBelowDestinations(rootRef.current) >=
+      (collapsedRef.current ? RAIL_TIP_ROOM_PX : LIST_TIP_ROOM_PX),
+    [],
+  );
 
   useEffect(() => {
     if (tipSeen() || inSetup) return;
@@ -73,7 +116,8 @@ export function SpeedTip() {
             !live ||
             tipSeen() ||
             !isStrongComputer(device) ||
-            speedLevelOf(settings) !== "standard"
+            speedLevelOf(settings) !== "standard" ||
+            hasCustomSpeedLimits(settings)
           )
             return;
           const searched =
@@ -93,22 +137,11 @@ export function SpeedTip() {
             });
             return;
           }
+          // Not over a destination: a window this short shows it another time.
+          if (!fits()) return;
           // Seen once shown: it never comes back.
           markTipSeen();
-          showToast({
-            id: SPEED_TIP_ID,
-            title: "This computer can run more at once",
-            description: "A faster Speed uses more memory and AI limits.",
-            action: {
-              label: "Speed setting",
-              onClick: () =>
-                void navigate(
-                  `${JOB_FINDER_ROUTE_PATHS.settings}#settings-speed`,
-                ),
-            },
-            duration: SHOWN_FOR_MS,
-            scope: "app",
-          });
+          setShown(true);
         },
         () => undefined,
       );
@@ -121,12 +154,118 @@ export function SpeedTip() {
       if (timer) clearTimeout(timer);
       stopListening?.();
     };
-  }, [inSetup, navigate, showToast]);
+  }, [fits, inSetup]);
 
-  // Guided setup is its own task: the tip never sits over it.
+  // A window made shorter, or a sidebar opened or folded, while the note is
+  // up: it leaves rather than sit over a destination.
   useEffect(() => {
-    if (inSetup) dismissToast(SPEED_TIP_ID);
-  }, [dismissToast, inSetup]);
+    if (!shown) return undefined;
+    const check = () => {
+      if (!fits()) setShown(false);
+    };
+    check();
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, [collapsed, fits, shown]);
 
-  return null;
+  // Twelve seconds on screen, counted again from when the person leaves it.
+  useEffect(() => {
+    if (!shown || held) return;
+    const timer = setTimeout(() => setShown(false), SHOWN_FOR_MS);
+    return () => clearTimeout(timer);
+  }, [held, shown]);
+
+  // Guided setup is its own task: the tip never sits beside it.
+  useEffect(() => {
+    if (inSetup) setShown(false);
+  }, [inSetup]);
+
+  const openSpeedSetting = useCallback(() => {
+    setShown(false);
+    void navigate(`${JOB_FINDER_ROUTE_PATHS.settings}#settings-speed`);
+  }, [navigate]);
+
+  const leave = (related: EventTarget | null) => {
+    if (related instanceof Node && rootRef.current?.contains(related)) return;
+    setHeld(false);
+  };
+
+  const visible = shown && !inSetup;
+
+  return (
+    // The live region is always there so the note is announced when it
+    // arrives. It lies over the free space at the foot of the destinations'
+    // box, so neither its arrival nor its leaving moves anything.
+    <div
+      aria-live="polite"
+      className="absolute inset-x-0 bottom-0 min-w-0"
+      data-speed-tip-region
+      onBlur={(event) => leave(event.relatedTarget)}
+      onFocus={() => setHeld(true)}
+      onMouseEnter={() => setHeld(true)}
+      onMouseLeave={() => setHeld(false)}
+      ref={rootRef}
+    >
+      {!visible ? null : collapsed ? (
+        <div className="flex justify-center pb-1" data-speed-tip>
+          <Tooltip delayDuration={0}>
+            <TooltipTrigger asChild>
+              <button
+                aria-label={`${SPEED_TIP_TITLE}: open the ${SPEED_TIP_ACTION}`}
+                className="inline-flex size-9 items-center justify-center rounded-(--radius-button) text-primary outline-none hover:bg-accent active:bg-pressed focus-ring"
+                onClick={openSpeedSetting}
+                type="button"
+              >
+                <Gauge aria-hidden="true" className="size-4 shrink-0" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              {`${SPEED_TIP_TITLE} · ${SPEED_TIP_ACTION}`}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      ) : (
+        <div
+          className="mb-1 flex min-w-0 items-start gap-2 rounded-(--radius-button) border border-(--border-subtle) bg-(--surface-panel) py-1.5 pl-2.5 pr-1 text-xs leading-5"
+          data-speed-tip
+        >
+          <Gauge
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0 text-primary"
+          />
+          <p className="min-w-0 flex-1 text-foreground-soft">
+            <span className="text-foreground">{SPEED_TIP_TITLE}</span>{" "}
+            <button
+              className="rounded-(--radius-small) font-medium text-primary underline-offset-2 outline-none hover:underline focus-ring"
+              onClick={openSpeedSetting}
+              type="button"
+            >
+              {SPEED_TIP_ACTION}
+            </button>
+          </p>
+          <button
+            aria-label="Dismiss"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-(--radius-small) text-muted-foreground outline-none hover:bg-accent hover:text-foreground active:bg-pressed focus-ring"
+            onClick={(event) => {
+              // A keyboard dismissal keeps its place: focus goes on to the
+              // sidebar control after the note, not back to the page's top.
+              if (event.currentTarget === document.activeElement) {
+                rootRef.current
+                  ?.closest("[data-job-finder-sidebar]")
+                  ?.querySelector<HTMLElement>(
+                    "[data-job-finder-sidebar-footer] button",
+                  )
+                  ?.focus({ preventScroll: true });
+              }
+              setShown(false);
+            }}
+            title="Dismiss"
+            type="button"
+          >
+            <X aria-hidden="true" className="size-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }

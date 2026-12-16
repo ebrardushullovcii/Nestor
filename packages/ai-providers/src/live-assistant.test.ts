@@ -496,7 +496,7 @@ describe("Live Assistant AI providers", () => {
       "deepseek-v4-flash",
     );
     expect(providers.screenshotVisionProvider.getStatus().detail).toContain(
-      "muse-ember-1.1-free",
+      "muse-ember-1.1",
     );
   });
 

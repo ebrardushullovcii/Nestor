@@ -180,6 +180,8 @@ describe("dynamic stage-routed AI client", () => {
 
     const client = createDynamicStageRoutedJobFinderAiClient(() => config);
     expect(client.getStatus().model).toBe("deepseek-v4.1-flash");
+    expect(client.getStatus("apply").model).toBe("gpt-6.2-sol");
+    expect(client.getStatus("writing").model).toBe("deepseek-v4.1-flash");
 
     await client.chatWithTools!([{ role: "user", content: "scan" }], [], {
       reasoningTask: "search",
@@ -323,5 +325,157 @@ describe("testAiProviderConnection", () => {
         ),
     });
     expect(embeddedError200).toMatchObject({ ok: false, kind: "funding" });
+
+    // HTTP 404 retired model returns httpStatus: 404 and clear paid-switch guidance.
+    const retired404 = await testAiProviderConnection({
+      apiKey: secret,
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "responses",
+      model: "muse-ember-1.1-free",
+      fetchImpl: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                type: "not_found_error",
+                message: "Model muse-ember-1.1-free not found",
+              },
+            }),
+            { status: 404, headers: { "content-type": "application/json" } },
+          ),
+        ),
+    });
+    expect(retired404).toMatchObject({
+      ok: false,
+      kind: "invalid_request",
+      httpStatus: 404,
+    });
+    expect(retired404.message).toContain("muse-ember-1.1");
+    expect(retired404.message).toContain("deepseek-v4.1-flash");
+
+    for (const message of ["Upstream request failed: Model is unavailable.", "Invalid response format."]) {
+      const result = await testAiProviderConnection({
+        apiKey: secret,
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1",
+        fetchImpl: () => Promise.resolve(new Response(JSON.stringify({ error: { message } }), {
+          status: 400, headers: { "content-type": "application/json" },
+        })),
+      });
+      expect(result).toMatchObject({ ok: false, kind: "invalid_request", httpStatus: 400 });
+      expect(result.message.includes("deepseek-v4.1-flash")).toBe(message.includes("unavailable"));
+    }
+
+    // Provider-reported allowance (OpenCode) and rate-limit headers (Meta Model API) surface cleanly.
+    const withOpenCodeQuota = await testAiProviderConnection({
+      apiKey: secret,
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "chat_completions",
+      model: "deepseek-v4.1-flash",
+      fetchImpl: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: "ok" } }],
+              usage: {
+                prompt_tokens: 12,
+                completion_tokens: 2,
+                opencode: {
+                  billing_source: "go",
+                  allowance: 0.0018,
+                  remaining_allowance: 14.25,
+                  allowance_limit: 20,
+                },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        ),
+    });
+    expect(withOpenCodeQuota).toMatchObject({
+      ok: true,
+      kind: "ok",
+      providerQuota: {
+        billingSource: "go",
+        remainingUsd: 14.25,
+        limitUsd: 20,
+        requestAllowanceUsd: 0.0018,
+      },
+    });
+    expect(withOpenCodeQuota.message).toContain("$14.25 remaining of $20.00");
+
+    const withMetaHeaders = await testAiProviderConnection({
+      apiKey: secret,
+      baseUrl: "https://api.meta.ai/v1",
+      apiMode: "responses",
+      model: "muse-ember-1.1",
+      fetchImpl: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              object: "response",
+              output_text: "ok",
+              usage: { input_tokens: 10, output_tokens: 2 },
+            }),
+            {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                "x-ratelimit-remaining-requests": "149",
+                "x-ratelimit-limit-requests": "150",
+                "x-ratelimit-remaining-tokens": "2999000",
+                "x-ratelimit-limit-tokens": "3000000",
+              },
+            },
+          ),
+        ),
+    });
+    expect(withMetaHeaders).toMatchObject({
+      ok: true,
+      kind: "ok",
+      providerQuota: {
+        rateLimitRemainingRequests: 149,
+        rateLimitLimitRequests: 150,
+        rateLimitRemainingTokens: 2_999_000,
+        rateLimitLimitTokens: 3_000_000,
+      },
+    });
+  });
+
+  it("distinguishes OpenCode Zen from OpenCode Go in usage events for accurate fallback pricing", async () => {
+    const received: ModelRequestUsage[] = [];
+    const detach = registerModelUsageSink((event) => {
+      received.push(event);
+    });
+    try {
+      await performModelRequest({
+        url: "https://opencode.ai/zen/v1/chat/completions",
+        headers: {},
+        body: {
+          model: "deepseek-v4.1-flash",
+          messages: [{ role: "user", content: "hi" }],
+        },
+        apiMode: "chat_completions",
+        purpose: "search",
+        totalTimeoutMs: 2_000,
+        retryBaseDelayMs: 0,
+        retryMaxDelayMs: 0,
+        fetchImpl: () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({
+                choices: [{ message: { content: "{}" } }],
+                usage: { prompt_tokens: 1_000, completion_tokens: 200 },
+              }),
+              { headers: { "content-type": "application/json" } },
+            ),
+          ),
+      });
+      expect(received).toHaveLength(1);
+      expect(received[0]!.provider).toBe("https://opencode.ai/zen");
+    } finally {
+      detach();
+    }
   });
 });

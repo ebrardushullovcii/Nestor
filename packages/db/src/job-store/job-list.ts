@@ -1,21 +1,33 @@
 import {
   JOB_TOTAL_CAP,
+  normalizeEmployerKey,
   JobListingFactsSchema,
   type JobDetail,
   type JobFilter,
   type JobFit,
+  type JobHideOwner,
   type JobListPage,
   type JobListQuery,
   type JobRow,
   type JobSort,
   type JobStage,
   type JobStageCounts,
+  type PaletteJobMatch,
   type WorkMode,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 
 import type { Statements } from "./statements";
 import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
+import { readEmployerPacingUsageMap } from "./pacing-and-quota";
+import { PREVIOUS_FIT_SCORE } from "./fit-history";
+import { rolePrefix, roleRangeEnd } from "./found-jobs";
+import { postingNumberLinks } from "./posting-numbers";
+import { prepareReview, reviewConditions } from "./saved-job-review";
+import {
+  APPLICATION_HANDLING_SHORTLISTED_JOB,
+  shortlistCondition,
+} from "./shortlist-status";
 
 const WORK_MODE_BITS: Record<WorkMode, number> = {
   remote: 1,
@@ -38,14 +50,122 @@ export function toIso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-/** Each word must start a word in the title, company or location. */
+const PURE_FTS_WORD = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}]*$/u;
+// Every ASCII punctuation character is a separator in SQLite FTS5 `unicode61`,
+// so any ASCII alphanumeric run of length >= 2 right after one is guaranteed to
+// start an FTS5 token in every string that contains the literal term.
+const ASCII_SEP_TOKEN =
+  /[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]([A-Za-z0-9]{2,})/g;
+
+const LITERAL_JOB_TEXT_CLAUSE = `NOT EXISTS (
+  SELECT 1 FROM json_each(?) term WHERE NOT (
+    j.title LIKE term.value ESCAPE '\\'
+    OR j.company LIKE term.value ESCAPE '\\'
+    OR j.location LIKE term.value ESCAPE '\\'
+  )
+)`;
+
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]+/g, (part) => part.toLowerCase());
+}
+
+function escapeLikePattern(term: string): string {
+  return `%${term.replace(/[\\%_]/gu, "\\$&")}%`;
+}
+
+interface ParsedJobTextQuery {
+  ftsWords: string[];
+  literalTerms: string[];
+  ftsMatch: string | null;
+}
+
+function parseJobTextQuery(text: string): ParsedJobTextQuery {
+  const raw = text.trim().split(/\s+/u);
+  const ftsWords: string[] = [];
+  const literalTerms: string[] = [];
+  const ftsTokens: string[] = [];
+  const seenWords = new Set<string>();
+  const seenFts = new Set<string>();
+  const seenLiteral = new Set<string>();
+
+  const pushFtsToken = (token: string) => {
+    const key = token.toLowerCase();
+    if (seenFts.has(key)) return;
+    seenFts.add(key);
+    ftsTokens.push(token);
+  };
+
+  for (const term of raw) {
+    if (!term) continue;
+    if (PURE_FTS_WORD.test(term)) {
+      const key = term.toLowerCase();
+      if (!seenWords.has(key)) {
+        seenWords.add(key);
+        ftsWords.push(term);
+      }
+      pushFtsToken(term);
+      continue;
+    }
+    const litKey = asciiLower(term);
+    if (!seenLiteral.has(litKey)) {
+      seenLiteral.add(litKey);
+      literalTerms.push(term);
+    }
+    for (const match of term.matchAll(ASCII_SEP_TOKEN)) {
+      if (match[1]) pushFtsToken(match[1]);
+    }
+  }
+
+  return {
+    ftsWords,
+    literalTerms,
+    ftsMatch:
+      ftsTokens.length > 0
+        ? ftsTokens.map((token) => `"${token}"*`).join(" ")
+        : null,
+  };
+}
+
+function literalTermsParam(literalTerms: readonly string[]): string | null {
+  return literalTerms.length > 0
+    ? JSON.stringify(literalTerms.map(escapeLikePattern))
+    : null;
+}
+
+/**
+ * FTS5 prefix query for the safe tokenizable parts of `text`.
+ * Pure punctuation terms (e.g. `-`) never emit empty FTS5 phrases.
+ */
 export function toTextMatch(text: string): string | null {
-  const words = text
-    .split(/\s+/u)
-    .map((word) => word.replace(/"/gu, "").trim())
-    .filter(Boolean)
-    .slice(0, 8);
-  return words.length > 0 ? words.map((word) => `"${word}"*`).join(" ") : null;
+  return parseJobTextQuery(text).ftsMatch;
+}
+
+/**
+ * Shared text-filter predicates for `jobs j` (`listJobs`, `countJobs`, bulk
+ * actions, and `tracker`): pure words use FTS5 `unicode61` prefix matching
+ * (preserving diacritic folding), while terms with punctuation or symbols
+ * require literal case-insensitive substring matches on title/company/location
+ * (with sound FTS5 narrowing whenever available).
+ */
+export function jobTextFilterSql(text: string): {
+  clauses: string[];
+  params: SQLInputValue[];
+} {
+  const parsed = parseJobTextQuery(text);
+  const clauses: string[] = [];
+  const params: SQLInputValue[] = [];
+  if (parsed.ftsMatch) {
+    clauses.push(
+      "j.rowid IN (SELECT rowid FROM jobs_text WHERE jobs_text MATCH ?)",
+    );
+    params.push(parsed.ftsMatch);
+  }
+  const literalParam = literalTermsParam(parsed.literalTerms);
+  if (literalParam !== null) {
+    clauses.push(LITERAL_JOB_TEXT_CLAUSE);
+    params.push(literalParam);
+  }
+  return { clauses, params };
 }
 
 export interface FilterSql {
@@ -66,17 +186,44 @@ function masksWithAny(modes: readonly WorkMode[]): number[] {
 function sharedFilterSql(filter: JobFilter) {
   const clauses = ["j.stage = ?"];
   const params: SQLInputValue[] = [filter.stage];
+  if (filter.shortlistStatus) {
+    const status = shortlistCondition(filter.shortlistStatus);
+    clauses.push(status.clause);
+    params.push(...status.params);
+  }
   if (filter.searchId) {
     clauses.push("j.found_by = ?");
     params.push(filter.searchId);
   }
-  const match = toTextMatch(filter.text);
-  if (match) {
-    clauses.push(
-      "j.rowid IN (SELECT rowid FROM jobs_text WHERE jobs_text MATCH ?)",
-    );
-    params.push(match);
+  const posted = filter.posted;
+  if (posted === "undated") {
+    clauses.push("j.posted_at = 0");
+  } else if (posted) {
+    clauses.push("j.posted_at > 0");
+    if ("since" in posted) {
+      clauses.push("j.posted_at >= ?");
+      params.push(Date.parse(posted.since));
+    } else {
+      clauses.push("j.posted_at < ?");
+      params.push(Date.parse(posted.before));
+    }
   }
+  if (filter.sourceIds) {
+    // Membership keeps the job unique for counts, cursors and bulk actions,
+    // even when several selected sites list it. Removed sites keep their history.
+    clauses.push(`j.id IN (SELECT job_id FROM job_sightings
+      WHERE source_id IN (SELECT value FROM json_each(?)))`);
+    params.push(JSON.stringify(filter.sourceIds));
+  }
+  if (filter.review) {
+    const review = reviewConditions(filter);
+    clauses.push(...review.clauses);
+    params.push(...review.params);
+    return { clauses, params };
+  }
+  const textFilter = jobTextFilterSql(filter.text);
+  clauses.push(...textFilter.clauses);
+  params.push(...textFilter.params);
   return { clauses, params };
 }
 
@@ -143,15 +290,34 @@ const SORT_COLUMNS: Record<JobSort, readonly string[]> = {
   recent: ["stage_at", "id"],
 };
 
-const ROW_COLUMNS = `j.id, j.stage, j.stage_at, j.stage_note, j.title, j.company, j.location,
+// Shortlisted labels scores superseded by a posting result "Earlier score".
+// Keep those after current scores, in fit order across page boundaries.
+const CURRENT_SCORE = `NOT EXISTS (
+  SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'failed'
+  AND CASE WHEN r.posting_result_json IS NULL THEN _legacy_resume_category(r.error)
+    WHEN json_valid(r.posting_result_json) THEN json_extract(r.posting_result_json, '$.category')
+  END IS NOT NULL
+)`;
+
+function pageColumns(query: JobListQuery, additionalStages: readonly JobStage[]) {
+  const columns = SORT_COLUMNS[query.sort];
+  return query.stage === "shortlisted" && query.sort === "best_fit" &&
+    !additionalStages.length && !query.review
+    ? ["current_score", ...columns]
+    : columns;
+}
+
+const ROW_COLUMNS = `j.id, j.stage, j.stage_at, j.stage_note, j.hide_owner, j.title, j.company, j.location,
   j.work_modes, j.salary_text, j.fit_score, j.fit_summary, j.fit_short, j.fit_stale, j.posted_at,
   j.found_at, j.found_by, j.source_label, j.source_count`;
 
 type RowRecord = {
+  current_score?: number;
   id: number;
   stage: JobStage;
   stage_at: number;
   stage_note: string | null;
+  hide_owner: JobHideOwner | null;
   title: string;
   company: string;
   location: string;
@@ -161,6 +327,7 @@ type RowRecord = {
   fit_summary: string | null;
   fit_short: string | null;
   fit_stale: number;
+  previous_fit_score?: number | null;
   posted_at: number;
   found_at: number;
   found_by: string | null;
@@ -168,12 +335,13 @@ type RowRecord = {
   source_count: number;
 };
 
-function toRow(record: RowRecord, listView = false): JobRow {
+function toRow(record: RowRecord, hideDeferred = false): JobRow {
   return {
     id: record.id,
     stage: record.stage,
     stageChangedAt: toIso(record.stage_at),
     stageNote: record.stage_note,
+    ...(record.hide_owner ? { hideOwner: record.hide_owner } : {}),
     title: record.title,
     company: record.company,
     location: record.location,
@@ -182,16 +350,18 @@ function toRow(record: RowRecord, listView = false): JobRow {
     fitScore: record.fit_score >= 0 ? record.fit_score : null,
     fitSummary: record.fit_summary,
     fitShort: record.fit_short,
-    // View-deferred rows (fit_stale = 4), retired legacy fit_stale = 3 rows,
-    // and rows past `found` (`shortlisted`, `resume`, `applied`) never
-    // background-refresh; keep showing their locked fit label instead of
-    // "Earlier score".
+    ...(record.previous_fit_score != null
+      ? { previousFitScore: record.previous_fit_score }
+      : {}),
+    // Ordinary lists retain the fit band until a deferred row is opened.
+    // Saved review never queues a refresh, so show the same "Earlier score"
+    // as the detail pane there. Locked and retired scores stay unchanged.
     fitStale:
       record.stage === "shortlisted" ||
       record.stage === "resume" ||
       record.stage === "applied"
         ? false
-        : listView
+        : hideDeferred
           ? record.fit_stale !== 0 &&
             record.fit_stale !== 3 &&
             record.fit_stale !== 4
@@ -238,6 +408,19 @@ export function readStageCounts(sql: Statements): JobStageCounts {
   }[]) {
     counts[row.stage] = row.n;
   }
+  if (counts.shortlisted > 0) {
+    const { n: handledByApply } = sql(
+      `SELECT COUNT(*) AS n
+       FROM jobs j
+       JOIN applications a ON a.job_id = j.id
+       WHERE j.stage = 'shortlisted'
+         AND (${APPLICATION_HANDLING_SHORTLISTED_JOB})`,
+    ).get() as { n: number };
+    const toReview = Math.max(0, counts.shortlisted - handledByApply);
+    if (toReview !== counts.shortlisted) {
+      counts.shortlistedToReview = toReview;
+    }
+  }
   return counts;
 }
 
@@ -258,17 +441,23 @@ export function jobPageSql(
   matches: number,
   additionalStages: readonly JobStage[] = [],
 ): Sql {
-  const columns = SORT_COLUMNS[query.sort];
+  const columns = pageColumns(query, additionalStages);
+  const score = columns.includes("current_score") ? `, ${CURRENT_SCORE} AS current_score` : "";
+  const cursorColumns = columns.map((c) => c === "current_score" ? `(${CURRENT_SCORE})` : `j.${c}`);
   const after = readCursor(query.cursor, columns.length);
   const floorApart = query.minFit !== null && query.sort !== "best_fit";
   const sortMatches = floorApart && matches <= JOB_TOTAL_CAP;
+  const history = query.review
+    ? `, ${PREVIOUS_FIT_SCORE} AS previous_fit_score`
+    : "";
+  const excludeFirst = query.firstJobId ? " AND j.id <> ?" : "";
   const arms = toFilterRanges(query, additionalStages).map((range) => ({
-    sql: `SELECT ${ROW_COLUMNS} FROM jobs j WHERE ${range.where}${
+    sql: `SELECT ${ROW_COLUMNS}${history}${score} FROM jobs j WHERE ${range.where}${excludeFirst}${
       after
-        ? ` AND (${columns.map((c) => `j.${c}`).join(", ")}) < (${columns.map(() => "?").join(", ")})`
+        ? ` AND (${cursorColumns.join(", ")}) < (${columns.map(() => "?").join(", ")})`
         : ""
     }`,
-    params: [...range.params, ...(after ?? [])],
+    params: [...range.params, ...(query.firstJobId ? [query.firstJobId] : []), ...(after ?? [])],
   }));
   const union = arms.map((arm) => arm.sql).join(" UNION ALL ");
   const order = `ORDER BY ${columns.map((c) => `${c} DESC`).join(", ")} LIMIT ?`;
@@ -332,19 +521,20 @@ export function countJobs(
       0,
     );
   }
-  const count = jobCountSql(filter, true, additionalStages);
+  const count = jobCountSql(prepareReview(sql, filter), true, additionalStages);
   return (sql(count.sql).get(...count.params) as { n: number }).n;
 }
 
 export function listJobs(
   sql: Statements,
-  query: JobListQuery,
+  input: JobListQuery,
   additionalStages: readonly JobStage[] = [],
 ): JobListPage {
-  const columns = SORT_COLUMNS[query.sort];
+  const query = prepareReview(sql, input);
+  const columns = pageColumns(query, additionalStages);
   const counts = readStageCounts(sql);
   const { stageOnly } = toFilterSql(query);
-  const countSql = jobCountSql(query, false, additionalStages);
+  const countSql = jobCountSql(query, Boolean(query.review), additionalStages);
   const total = stageOnly
     ? [query.stage, ...additionalStages].reduce(
         (sum, stage) => sum + counts[stage],
@@ -353,6 +543,20 @@ export function listJobs(
     : (sql(countSql.sql).get(...countSql.params) as { n: number }).n;
   const pageSql = jobPageSql(query, total, additionalStages);
   const records = sql(pageSql.sql).all(...pageSql.params) as RowRecord[];
+  // A point lookup keeps the ordinary cursor and indexes for every other
+  // row. Apply the same filter so linking cannot widen a selection.
+  if (query.firstJobId && !query.cursor) {
+    const filters = [query.stage, ...additionalStages].map((stage) =>
+      toFilterSql(stage === query.stage ? query : { ...query, stage }),
+    );
+    const history = query.review ? `, ${PREVIOUS_FIT_SCORE} AS previous_fit_score` : "";
+    const linked = sql(
+      `SELECT ${ROW_COLUMNS}${history} FROM jobs j WHERE j.id = ? AND (${filters
+        .map(({ where }) => `(${where})`)
+        .join(" OR ")})`,
+    ).get(query.firstJobId, ...filters.flatMap(({ params }) => params)) as RowRecord | undefined;
+    if (linked) records.unshift(linked);
+  }
   const below = belowFloorSql(query, additionalStages);
   const belowFloor = below
     ? (sql(below.sql).get(...below.params) as { n: number }).n
@@ -360,14 +564,58 @@ export function listJobs(
   const hasMore = records.length > query.limit;
   const page = hasMore ? records.slice(0, query.limit) : records;
   const last = page.at(-1);
+  const rows = page.map((record) => toRow(record, !query.review));
+  if (rows.length && ["found", "shortlisted", "resume"].includes(query.stage)) {
+    const settings = sql(
+      "SELECT ai_behavior_applying_max_applications_per_employer_per_week AS slots FROM profile_settings WHERE id = 1",
+    ).get() as { slots: number | null } | undefined;
+    const limit = settings?.slots;
+    if (limit) {
+      const usage = readEmployerPacingUsageMap(sql);
+      for (const row of rows) {
+        const employer = normalizeEmployerKey(row.company);
+        if (employer) row.employerPacing = { used: usage.get(employer) ?? 0, limit };
+      }
+    }
+  }
+  if (query.stage === "found" && rows.length) {
+    // Read just this page's model flags. Keep descriptions and full fit
+    // evidence out of the list payload and out of the sort.
+    const unclear = sql(
+      `SELECT job_id FROM job_details WHERE job_id IN (SELECT value FROM json_each(?))
+       AND json_extract(fit_json, '$.limit.kind') = 'eligibility_unconfirmed'`,
+    ).all(JSON.stringify(rows.map((row) => row.id))) as { job_id: number }[];
+    const ids = new Set(unclear.map((item) => item.job_id));
+    for (const row of rows) if (ids.has(row.id)) row.eligibilityUnconfirmed = true;
+  }
+  if (query.sourceIds && rows.length) {
+    // Load attribution for the returned page only, never the whole result set.
+    const labels = sql(
+      `SELECT DISTINCT job_id, source_label FROM job_sightings
+       WHERE job_id IN (SELECT value FROM json_each(?))
+         AND source_id IN (SELECT value FROM json_each(?))
+       ORDER BY job_id, source_label`,
+    ).all(
+      JSON.stringify(rows.map((row) => row.id)),
+      JSON.stringify(query.sourceIds),
+    ) as {
+      job_id: number;
+      source_label: string;
+    }[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    for (const { job_id, source_label } of labels)
+      (byId.get(job_id)!.matchingSourceLabels ??= []).push(source_label);
+  }
   return {
-    rows: page.map((record) => toRow(record, true)),
+    rows,
     nextCursor:
       hasMore && last
-        ? JSON.stringify(columns.map((c) => last[c as keyof RowRecord]))
+        // A one-row page containing just the link has consumed none of
+        // the ordinary order. An empty position starts at its beginning.
+        ? JSON.stringify(last.id === query.firstJobId ? [] : columns.map((c) => last[c as keyof RowRecord]))
         : null,
-    total: stageOnly ? total : Math.min(total, JOB_TOTAL_CAP),
-    totalCapped: !stageOnly && total > JOB_TOTAL_CAP,
+    total: stageOnly || query.review ? total : Math.min(total, JOB_TOTAL_CAP),
+    totalCapped: !stageOnly && !query.review && total > JOB_TOTAL_CAP,
     belowFloor:
       belowFloor === null ? null : Math.min(belowFloor, JOB_TOTAL_CAP),
     belowFloorCapped: belowFloor !== null && belowFloor > JOB_TOTAL_CAP,
@@ -418,8 +666,61 @@ export function getJob(
     record.salary_max !== null ||
     record.salary_currency !== null;
   const facts = JobListingFactsSchema.parse(JSON.parse(record.facts_json));
+  // Look up the whole role range once for detail readers only. A shared
+  // employer and title says nothing about whether requisitions are the same.
+  const prefix = forFit ? null : rolePrefix(record.company, record.title);
+  const sameRole = prefix
+    ? (sql(
+        `SELECT id, title, company, location, url, stage,
+                CASE WHEN fit_score >= 0 THEN fit_score END AS fitScore
+         FROM jobs WHERE id IN (
+           SELECT job_id FROM job_keys WHERE key >= ? AND key < ? AND job_id <> ?
+         ) ORDER BY id`,
+      ).all(prefix, roleRangeEnd(prefix), id) as NonNullable<
+        JobDetail["relatedPostings"]
+      >)
+    : [];
+  // Listings of this board posting under other addresses, whatever their
+  // titles say now.
+  const postingNumbers = new Map<number, string>();
+  if (!forFit)
+    for (const sighting of sightings)
+      for (const link of postingNumberLinks(
+        sql,
+        {
+          url: sighting.url,
+          company: record.company,
+          sourceId: sighting.source_id,
+        },
+        id,
+      ))
+        if (!postingNumbers.has(link.jobId))
+          postingNumbers.set(link.jobId, link.postingNumber);
+  const listed = new Set(sameRole.map((posting) => posting.id));
+  const samePosting = [...postingNumbers.keys()].filter(
+    (other) => !listed.has(other),
+  );
+  const related = samePosting.length
+    ? [
+        ...sameRole,
+        ...(sql(
+          `SELECT id, title, company, location, url, stage,
+                CASE WHEN fit_score >= 0 THEN fit_score END AS fitScore
+           FROM jobs WHERE id IN (SELECT value FROM json_each(?))`,
+        ).all(JSON.stringify(samePosting)) as NonNullable<
+          JobDetail["relatedPostings"]
+        >),
+      ].sort((left, right) => left.id - right.id)
+    : sameRole;
+  const relatedPostings = prefix || related.length
+    ? related.map((posting) => {
+        const number = postingNumbers.get(posting.id);
+        return number ? { ...posting, sharedPostingNumber: number } : posting;
+      })
+    : undefined;
   return {
     ...toRow(record, forFit),
+    ...(relatedPostings?.length ? { relatedPostings } : {}),
     url: record.url,
     applyUrl: record.apply_url,
     seenAt: toIso(record.seen_at),
@@ -445,4 +746,345 @@ export function getJob(
       seenAt: toIso(s.seen_at),
     })),
   };
+}
+
+const PALETTE_STAGES: readonly JobStage[] = [
+  "found",
+  "shortlisted",
+  "resume",
+  "applied",
+  "hidden",
+];
+const PALETTE_FTS_PROBE_LIMIT = 256;
+const ASCII_ALNUM_WORD = /^[A-Za-z0-9]+$/u;
+
+type PaletteCandidateRow = {
+  id: number;
+  stage: JobStage;
+  title: string;
+  company: string;
+  location: string;
+  app_state?: PaletteJobMatch["applicationState"];
+};
+
+function isAsciiString(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) >= 128) return false;
+  }
+  return true;
+}
+
+function isAsciiTokenChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+/**
+ * Exact equivalent of SQLite FTS5 default `unicode61` prefix matching on pure
+ * ASCII strings: tokens are contiguous `[0-9A-Za-z]` runs folded to lowercase.
+ */
+function hasAsciiTokenPrefix(text: string, lowerPrefix: string): boolean {
+  const prefixLen = lowerPrefix.length;
+  const textLen = text.length;
+  let atTokenStart = true;
+  for (let i = 0; i < textLen; i += 1) {
+    const code = text.charCodeAt(i);
+    if (!isAsciiTokenChar(code)) {
+      atTokenStart = true;
+      continue;
+    }
+    if (!atTokenStart) continue;
+    atTokenStart = false;
+    if (i + prefixLen > textLen) continue;
+    let matched = true;
+    for (let k = 0; k < prefixLen; k += 1) {
+      const ch = text.charCodeAt(i + k);
+      const folded = ch >= 65 && ch <= 90 ? ch + 32 : ch;
+      if (folded !== lowerPrefix.charCodeAt(k)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
+function matchesAsciiPaletteRow(
+  row: PaletteCandidateRow,
+  lowerWords: readonly string[],
+): boolean {
+  for (let i = 0; i < lowerWords.length; i += 1) {
+    const word = lowerWords[i]!;
+    if (
+      !hasAsciiTokenPrefix(row.title, word) &&
+      !hasAsciiTokenPrefix(row.company, word) &&
+      !hasAsciiTokenPrefix(row.location, word)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function searchPaletteStagesViaFts(
+  sql: Statements,
+  match: string,
+  literalParam: string | null,
+  stages: readonly JobStage[],
+  limit: number,
+): Map<JobStage, PaletteCandidateRow[]> {
+  const byStage = new Map<JobStage, PaletteCandidateRow[]>();
+  for (const stage of stages) byStage.set(stage, []);
+  if (stages.length === 0) return byStage;
+  const literalClause =
+    literalParam !== null ? ` AND ${LITERAL_JOB_TEXT_CLAUSE}` : "";
+  const arms = stages.map(
+    (stage, ord) =>
+      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, found_at FROM (
+         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, j.found_at
+         FROM jobs j
+         WHERE j.stage = '${stage}' AND j.id IN (SELECT id FROM hits)${literalClause}
+         ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+         LIMIT ?
+       )`,
+  );
+  const rows = sql(
+    `WITH hits(id) AS MATERIALIZED (
+       SELECT rowid FROM jobs_text WHERE jobs_text MATCH ?
+     ),
+     top_rows AS (
+       ${arms.join("\n       UNION ALL\n       ")}
+     )
+     SELECT t.id, t.stage, t.title, t.company, t.location
+     FROM top_rows t
+     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.found_at DESC, t.id DESC`,
+  ).all(
+    match,
+    ...stages.flatMap(() =>
+      literalParam !== null ? [literalParam, limit] : [limit],
+    ),
+  ) as PaletteCandidateRow[];
+  for (const row of rows) {
+    byStage.get(row.stage)?.push(row);
+  }
+  return byStage;
+}
+
+function searchPaletteStagesByLiteral(
+  sql: Statements,
+  literalParam: string,
+  stages: readonly JobStage[],
+  limit: number,
+): Map<JobStage, PaletteCandidateRow[]> {
+  const byStage = new Map<JobStage, PaletteCandidateRow[]>();
+  for (const stage of stages) byStage.set(stage, []);
+  if (stages.length === 0) return byStage;
+  const arms = stages.map(
+    (stage, ord) =>
+      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, found_at FROM (
+         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, j.found_at
+         FROM jobs j
+         WHERE j.stage = '${stage}' AND ${LITERAL_JOB_TEXT_CLAUSE}
+         ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+         LIMIT ?
+       )`,
+  );
+  const rows = sql(
+    `WITH top_rows AS (
+       ${arms.join("\n       UNION ALL\n       ")}
+     )
+     SELECT t.id, t.stage, t.title, t.company, t.location
+     FROM top_rows t
+     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.found_at DESC, t.id DESC`,
+  ).all(...stages.flatMap(() => [literalParam, limit])) as PaletteCandidateRow[];
+  for (const row of rows) {
+    byStage.get(row.stage)?.push(row);
+  }
+  return byStage;
+}
+
+function attachPaletteApplicationStates(
+  sql: Statements,
+  resumeRows: readonly PaletteCandidateRow[],
+): Map<number, PaletteJobMatch["applicationState"]> {
+  const states = new Map<number, PaletteJobMatch["applicationState"]>();
+  if (resumeRows.length === 0) return states;
+  const found = sql(
+    `SELECT job_id, state
+     FROM applications
+     WHERE job_id IN (SELECT value FROM json_each(?))
+       AND state IN ('queued', 'running', 'needs_you', 'ready')`,
+  ).all(JSON.stringify(resumeRows.map((row) => row.id))) as {
+    job_id: number;
+    state: Exclude<PaletteJobMatch["applicationState"], null>;
+  }[];
+  for (const row of found) states.set(row.job_id, row.state);
+  return states;
+}
+
+/**
+ * Single-query cross-stage palette search with exact FTS5 semantics and zero
+ * cache:
+ *  - Selective queries (<= 256 FTS hits) stop after a bounded FTS5 probe and
+ *    fetch only the matching rows by primary key.
+ *  - Broad pure-ASCII queries (> 256 FTS hits) read top rows per stage in
+ *    `jobs_by_fit` order and match ASCII `unicode61` word prefixes directly,
+ *    falling back to materialized FTS5 only for any stage that hits non-ASCII
+ *    text or does not fill `limit` within the initial index window.
+ */
+export function searchPaletteJobs(
+  sql: Statements,
+  text: string,
+  perStage = 8,
+): PaletteJobMatch[] {
+  const parsed = parseJobTextQuery(text);
+  if (parsed.ftsWords.length === 0 && parsed.literalTerms.length === 0) {
+    return [];
+  }
+  const limit = Math.max(1, Math.min(Math.trunc(perStage) || 8, 50));
+  const literalParam = literalTermsParam(parsed.literalTerms);
+
+  if (!parsed.ftsMatch) {
+    const byStage = searchPaletteStagesByLiteral(
+      sql,
+      literalParam!,
+      PALETTE_STAGES,
+      limit,
+    );
+    const appStates = attachPaletteApplicationStates(
+      sql,
+      byStage.get("resume") ?? [],
+    );
+    return PALETTE_STAGES.flatMap((stage) =>
+      (byStage.get(stage) ?? []).map((row) => ({
+        id: row.id,
+        stage: row.stage,
+        title: row.title,
+        company: row.company,
+        location: row.location,
+        applicationState:
+          row.stage === "resume" ? (appStates.get(row.id) ?? null) : null,
+      })),
+    );
+  }
+
+  const probe = sql(
+    "SELECT rowid AS id FROM jobs_text WHERE jobs_text MATCH ? LIMIT ?",
+  ).all(parsed.ftsMatch, PALETTE_FTS_PROBE_LIMIT + 1) as { id: number }[];
+  if (probe.length === 0) return [];
+
+  if (probe.length <= PALETTE_FTS_PROBE_LIMIT) {
+    const literalClause =
+      literalParam !== null ? ` AND ${LITERAL_JOB_TEXT_CLAUSE}` : "";
+    const rows = sql(
+      `SELECT j.id, j.stage, j.title, j.company, j.location,
+              CASE
+                WHEN j.stage = 'resume' AND a.state IN ('queued', 'running', 'needs_you', 'ready')
+                THEN a.state
+                ELSE NULL
+              END AS app_state
+       FROM jobs j
+       LEFT JOIN applications a ON j.stage = 'resume' AND a.job_id = j.id
+       WHERE j.id IN (SELECT value FROM json_each(?))${literalClause}
+       ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC`,
+    ).all(
+      JSON.stringify(probe.map((hit) => hit.id)),
+      ...(literalParam !== null ? [literalParam] : []),
+    ) as (PaletteCandidateRow & {
+      app_state: PaletteJobMatch["applicationState"];
+    })[];
+    const byStage = new Map<JobStage, PaletteJobMatch[]>();
+    for (const stage of PALETTE_STAGES) byStage.set(stage, []);
+    for (const row of rows) {
+      const bucket = byStage.get(row.stage);
+      if (!bucket || bucket.length >= limit) continue;
+      bucket.push({
+        id: row.id,
+        stage: row.stage,
+        title: row.title,
+        company: row.company,
+        location: row.location,
+        applicationState: row.app_state,
+      });
+    }
+    return PALETTE_STAGES.flatMap((stage) => byStage.get(stage) ?? []);
+  }
+
+  const byStage = new Map<JobStage, PaletteCandidateRow[]>();
+  const fallbackStages: JobStage[] = [];
+  const asciiQuery =
+    literalParam === null &&
+    parsed.ftsWords.every((word) => ASCII_ALNUM_WORD.test(word));
+
+  if (asciiQuery) {
+    const lowerWords = parsed.ftsWords.map((word) => word.toLowerCase());
+    const batchSize = Math.max(limit * 8, 64);
+    const stageStmt = sql(
+      `SELECT j.id, j.stage, j.title, j.company, j.location
+       FROM jobs j
+       WHERE j.stage = ?
+       ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+       LIMIT ?`,
+    );
+    for (const stage of PALETTE_STAGES) {
+      const batch = stageStmt.all(stage, batchSize) as PaletteCandidateRow[];
+      const matched: PaletteCandidateRow[] = [];
+      let needsFallback = false;
+      for (let i = 0; i < batch.length; i += 1) {
+        const row = batch[i]!;
+        if (
+          !isAsciiString(row.title) ||
+          !isAsciiString(row.company) ||
+          !isAsciiString(row.location)
+        ) {
+          needsFallback = true;
+          break;
+        }
+        if (matchesAsciiPaletteRow(row, lowerWords)) {
+          matched.push(row);
+          if (matched.length >= limit) break;
+        }
+      }
+      if (!needsFallback && (matched.length >= limit || batch.length < batchSize)) {
+        byStage.set(stage, matched);
+      } else {
+        fallbackStages.push(stage);
+      }
+    }
+  } else {
+    fallbackStages.push(...PALETTE_STAGES);
+  }
+
+  if (fallbackStages.length > 0) {
+    const fallback = searchPaletteStagesViaFts(
+      sql,
+      parsed.ftsMatch,
+      literalParam,
+      fallbackStages,
+      limit,
+    );
+    for (const [stage, rows] of fallback) {
+      byStage.set(stage, rows);
+    }
+  }
+
+  const appStates = attachPaletteApplicationStates(
+    sql,
+    byStage.get("resume") ?? [],
+  );
+  return PALETTE_STAGES.flatMap((stage) =>
+    (byStage.get(stage) ?? []).map((row) => ({
+      id: row.id,
+      stage: row.stage,
+      title: row.title,
+      company: row.company,
+      location: row.location,
+      applicationState:
+        row.stage === "resume" ? (appStates.get(row.id) ?? null) : null,
+    })),
+  );
 }

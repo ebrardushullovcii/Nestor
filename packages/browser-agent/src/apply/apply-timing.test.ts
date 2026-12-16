@@ -5,7 +5,7 @@ import type { RawApplyPage, ModelRequestUsage } from "@nestor/contracts";
 import type { ApplyPageHands } from "./types";
 import { buildApplyFormObservation } from "./page-hands";
 import recordedPage from "./synthetic-page.snapshot.json";
-import { createApplyTiming } from "./apply-timing";
+import { applyPageStepHash, createApplyTiming } from "./apply-timing";
 
 test("opt-in model profiling reports purpose, retries and tokens without prompt or response text", async () => {
   vi.stubEnv("NESTOR_APPLY_PROFILE", "1");
@@ -238,6 +238,11 @@ test("measures decisions, auxiliary checks, reads, writes, uploads and longest s
       answersWaited: 0,
       stepsAdvanced: 0,
       uploadsAttached: 0,
+      toolNames: [],
+      toolStatuses: [],
+      unattemptedCount: 0,
+      reconnected: false,
+      noToolReply: false,
     },
   ]);
   expect(snapshot.longestSteps[0]).toEqual({
@@ -396,7 +401,7 @@ test("field counts belong to their decision turn and snapshots do not change lat
   timing.onFieldAttempt();
   timing.onFieldFilled();
   timing.onStepAdvanced();
-  timing.onUploadAttached();
+  timing.trackUpload()();
   const first = timing.snapshot();
   timing.onFieldAttempt(); // refused field
   await model.chatWithTools([], []); // auxiliary check is not a new turn
@@ -428,6 +433,122 @@ test("field counts belong to their decision turn and snapshots do not change lat
       uploadsAttached: 0,
     },
   ]);
+});
+
+test("each operation's outcome counts on the request that decided it", async () => {
+  const page = (stepLabel: string): RawApplyPage => ({
+    url: "https://apply.example.test/form",
+    title: "Apply",
+    bodyText: "Apply",
+    controls: [],
+    actions: [{ index: 0, label: "Continue", visible: true, disabled: false }],
+    links: [],
+    headings: [],
+    clickables: [],
+    openedTabs: [],
+    loading: false,
+    validationErrors: [],
+    stepLabel,
+  });
+  const first = buildApplyFormObservation(
+    page("Step 1"),
+    "2026-09-14T10:00:00.000Z",
+  );
+  const second = buildApplyFormObservation(
+    page("Step 2"),
+    "2026-09-14T10:00:00.000Z",
+  );
+  const advance = first.actions[0];
+  expect(advance.kind).toBe("advance");
+  const filled = (sourceKind: "profile" | "generated") => ({
+    kind: "filled" as const,
+    filled: {
+      ref: "c0",
+      label: "Name",
+      questionKind: "personal_info" as const,
+      answer: {
+        value: "x",
+        kind: "personal_info" as const,
+        sourceId: "s",
+        sourceKind,
+        provenanceLabel: "p",
+        groundedIn: [],
+      },
+      at: "2026-09-14T10:00:00.000Z",
+    },
+    observation: first,
+  });
+  const timing = createApplyTiming(() => new Date(0));
+  const model = timing.model({ chatWithTools: () => Promise.resolve({}) });
+  await model.chatWithTools([], [], { parallelToolCalls: true });
+  const type = { tool: "type" as const, ref: "c0", text: "x" };
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, filled("profile"));
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, filled("generated"));
+  // A write on a clickable ref reports "moved" and still went through.
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, {
+    kind: "moved",
+    note: "",
+    observation: first,
+    progress: false,
+  });
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, {
+    kind: "refused",
+    reason: "no",
+    observation: first,
+  });
+  const upload = { tool: "upload" as const, ref: "c1", documentId: "d" };
+  timing.onProposalStart(upload);
+  timing.onProposalOutcome(upload, first, {
+    kind: "attached",
+    attachment: {
+      documentId: "d",
+      fileName: "cv.pdf",
+      label: "CV",
+      controlLabel: "Resume",
+      at: "2026-09-14T10:00:00.000Z",
+    },
+    observation: first,
+  });
+  // A browser selection alone is not an attachment receipt.
+  expect(timing.snapshot().requests.at(-1)?.uploadsAttached).toBe(0);
+  timing.trackUpload()();
+  const click = { tool: "click" as const, ref: advance.ref };
+  timing.onProposalStart(click);
+  timing.onProposalOutcome(click, first, {
+    kind: "moved",
+    note: "",
+    observation: first,
+    progress: false,
+  });
+  timing.onProposalOutcome(click, first, {
+    kind: "moved",
+    note: "",
+    observation: second,
+    progress: true,
+  });
+  await model.chatWithTools([], [], { parallelToolCalls: true });
+  expect(
+    ApplyAgentTimingSchema.parse(timing.snapshot()).requests,
+  ).toMatchObject([
+    {
+      fieldsAttempted: 4,
+      fieldsFilled: 3,
+      storedFactFills: 1,
+      uploadsAttached: 1,
+      stepsAdvanced: 1,
+    },
+    {
+      fieldsAttempted: 0,
+      fieldsFilled: 0,
+      uploadsAttached: 0,
+      stepsAdvanced: 0,
+    },
+  ]);
+  expect(timing.answerSourcesPerTurn()[0]?.storedFactFills).toBe(1);
 });
 
 test("records question reading separately from answer checks and persists stored fills per turn", async () => {
@@ -468,4 +589,103 @@ test("records question reading separately from answer checks and persists stored
     storedFactFills: 2,
     answersWaited: 1,
   });
+});
+
+test("records each request's calls, skipped entries, words-only replies and reconnects by page fingerprint, never values", async () => {
+  const timing = createApplyTiming(() => new Date(0));
+  const loop = timing.model({
+    chatWithTools: () => Promise.resolve({ content: "" }),
+  });
+  const finishTool = {
+    type: "function" as const,
+    function: {
+      name: "finish",
+      description: "finish",
+      parameters: { type: "object" as const, properties: {} },
+    },
+  };
+  const observation = buildApplyFormObservation(
+    {
+      url: "https://apply.example.test/form?token=secret-value",
+      title: "Apply",
+      bodyText: "Robin Ashford private text",
+      controls: [],
+      actions: [],
+      links: [],
+      headings: [],
+      clickables: [],
+      openedTabs: [],
+      loading: false,
+      validationErrors: [],
+      stepLabel: "Contact details",
+    },
+    "2026-09-14T10:00:00.000Z",
+  );
+  timing.setPage(observation);
+  await loop.chatWithTools([{ role: "user", content: "page" }], [finishTool]);
+  timing.onTurnEvent({
+    type: "tool_call",
+    toolName: "fill_fields",
+    status: "failed",
+  });
+  timing.onEntriesNotAttempted(2);
+  timing.onTurnEvent({
+    type: "tool_call",
+    toolName: "observe",
+    status: "not_attempted",
+  });
+  await loop.chatWithTools([{ role: "user", content: "page" }], [finishTool]);
+  timing.onTurnEvent({ type: "no_tool_reply" });
+  await loop.chatWithTools([{ role: "user", content: "page" }], [finishTool]);
+  timing.onTurnEvent({ type: "reconnected" });
+
+  const snapshot = ApplyAgentTimingSchema.parse(timing.snapshot());
+  const hash = applyPageStepHash(observation);
+  expect(hash).toMatch(/^[0-9a-f]{16}$/u);
+  // The query string is not part of the page fingerprint.
+  expect(
+    applyPageStepHash({
+      ...observation,
+      url: "https://apply.example.test/form?token=other",
+    }),
+  ).toBe(hash);
+  expect(
+    snapshot.requests.map((request) => ({
+      toolNames: request.toolNames,
+      toolStatuses: request.toolStatuses,
+      unattemptedCount: request.unattemptedCount,
+      noToolReply: request.noToolReply,
+      reconnected: request.reconnected,
+      pageStepHash: request.pageStepHash,
+    })),
+  ).toEqual([
+    {
+      toolNames: ["fill_fields", "observe"],
+      toolStatuses: ["failed", "not_attempted"],
+      unattemptedCount: 3,
+      noToolReply: false,
+      reconnected: false,
+      pageStepHash: hash,
+    },
+    {
+      toolNames: [],
+      toolStatuses: [],
+      unattemptedCount: 0,
+      noToolReply: true,
+      reconnected: false,
+      pageStepHash: hash,
+    },
+    {
+      toolNames: [],
+      toolStatuses: [],
+      unattemptedCount: 0,
+      noToolReply: false,
+      reconnected: true,
+      pageStepHash: hash,
+    },
+  ]);
+  const serialized = JSON.stringify(snapshot);
+  expect(serialized).not.toContain("secret-value");
+  expect(serialized).not.toContain("Robin");
+  expect(serialized).not.toContain("apply.example.test");
 });

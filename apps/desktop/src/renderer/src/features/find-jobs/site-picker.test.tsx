@@ -136,3 +136,17 @@ it("closes on any route hide and stays closed when Find jobs is shown again", as
     ),
   ).toBe("false");
 });
+
+it("holds its size with a placeholder until the first count lands, keeping its name", async () => {
+  render(
+    <MemoryRouter>
+      <SitePicker value={{ all: true, except: [] }} onChange={() => undefined} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole("button", { name: "Your sites" })).toBeTruthy();
+  expect(document.querySelector("[data-site-picker-placeholder]")).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: "No sites yet" }),
+  ).toBeTruthy();
+  expect(document.querySelector("[data-site-picker-placeholder]")).toBeNull();
+});

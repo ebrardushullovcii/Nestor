@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ProfileJobSourcesTab } from "./profile-job-sources-tab";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("@renderer/components/ui/toast", () => ({
   useToast: () => ({ showToast: vi.fn() }),
@@ -148,7 +149,11 @@ test("shows 30-day spend, fit >= 65 count, cost per fit, and submit conversion o
     )
     .run(saved.ids[1]!, nowMs - 2_000, nowMs - 1_000);
 
-  const { container } = render(<ProfileJobSourcesTab {...props} />);
+  const { container } = render(
+    <MemoryRouter>
+      <ProfileJobSourcesTab {...props} />
+    </MemoryRouter>,
+  );
 
   await waitFor(() => {
     const directRow = container.querySelector(
@@ -170,13 +175,27 @@ test("shows 30-day spend, fit >= 65 count, cost per fit, and submit conversion o
     expect(orderedIds).toEqual([zeroYield.id, direct.id]);
   });
 
-  // Detail card for the selected zero-yield burner shows exact spend & ∞ cost/fit.
+  // Detail card and row for the zero-yield burner use plain English, never literal ∞.
+  const zeroYieldRow = container.querySelector(
+    `[data-list-row-id="${zeroYield.id}"]`,
+  );
+  expect(zeroYieldRow?.textContent).toContain("No matches ≥ 65 yet");
+  expect(zeroYieldRow?.textContent).not.toContain("∞");
   expect((await screen.findByTestId("site-yield-spend")).textContent).toBe(
     "$1.47",
   );
   expect(screen.getByTestId("site-yield-fit65").textContent).toBe("0");
-  expect(screen.getByTestId("site-yield-cost-per-fit").textContent).toContain(
-    "∞",
+  expect(screen.getByTestId("site-yield-cost-per-fit").textContent).toBe(
+    "No matches ≥ 65 yet",
   );
+  expect(
+    screen.getByTestId("site-yield-cost-per-fit").textContent,
+  ).not.toContain("∞");
   expect(screen.getByTestId("site-yield-submit-rate").textContent).toBe("—");
+  const link = screen.getByRole("link", {
+    name: "Review saved jobs in Found · All dates",
+  });
+  expect(link.getAttribute("href")).toBe(
+    `/job-finder/discovery?source=${zeroYield.id}&sourceLabel=${encodeURIComponent(zeroYield.label)}`,
+  );
 });

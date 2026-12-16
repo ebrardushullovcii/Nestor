@@ -173,6 +173,50 @@ describe("resume generation proof-bank employer provenance", () => {
     ]);
   });
 
+  it("keeps summary and revision guidance consistent with full drafts at every level", () => {
+    for (const mode of ["conservative", "balanced", "aggressive"] as const) {
+      for (const revising of [false, true]) {
+        const prompt = buildResumeRewriteProposalPrompt(mode, revising);
+        expect(prompt).toContain("what this employer needs the person to own");
+        expect(prompt).toContain("keep the official title alongside it");
+        expect(prompt).toContain(
+          "strongest relevant result, scale of work or distinctive qualification",
+        );
+        expect(prompt).toContain("They can draw on the same work");
+        expect(prompt).not.toContain("reserve the strongest results");
+        expect(prompt).not.toContain("Use a different example");
+        expect(prompt).toContain("the person's actual proficiency");
+        expect(prompt).toContain(
+          "profile:yearsExperience and careerTimeline.datedNonOverlappingSpan describe the whole career across roles",
+        );
+        expect(prompt).toContain("careerTimeline.datedSkillSpans");
+        expect(prompt).toContain("keeping a method with the step it served");
+        expect(prompt).toContain(
+          "In private review notes (assumption), state BOTH",
+        );
+        expect(prompt).toContain(
+          "cite the specific role timeline IDs (experience:<id>:role)",
+        );
+        expect(prompt).toContain("must use past tense throughout");
+        expect(prompt).toContain("measure the roles that mention a skill");
+        expect(prompt).toContain("Keep references to records, evidence, proposals and source material in the private review notes");
+        expect(prompt).toContain("Explain the added part in assumption");
+        expect(prompt).toContain("each employer's business, customers and data");
+        expect(prompt).toContain("the entire label of each skill");
+        expect(prompt).toContain("give the skill its own structured entry with evidenceRefs");
+        expect(prompt).toContain("the exact changed or added claim");
+        expect(prompt).toContain("explain the exact timeline basis and arithmetic");
+        expect(prompt).toContain("keep the bullets intact");
+        expect(prompt).toContain(
+          "consistent resume voice in the summary, bullets and targeted edits",
+        );
+        expect(prompt).toContain(
+          "‘build’ for ongoing work and past tense (‘Built’, ‘Shipped’, ‘Reduced’, ‘Cut’) for every completed build, project, or deliverable with achieved metrics",
+        );
+      }
+    }
+  });
+
   it("applies employer-scoped proof provenance guidance uniformly across all tailoring modes (ADR 0018)", () => {
     for (const mode of ["conservative", "balanced", "aggressive"] as const) {
       const prompt = buildResumeRewriteProposalPrompt(mode);
@@ -589,6 +633,18 @@ describe("resume generation proof-bank employer provenance", () => {
         experienceId: "exp_harbor",
         employerName: "Harbor Data L.L.C",
       });
+    }
+  });
+
+  it("shares employer-ready voice, anti-meta-prose, recorded role headline, and clean skill capitalization across all tailoring modes", () => {
+    for (const mode of ["conservative", "balanced", "aggressive"] as const) {
+      const prompt = buildResumeRewriteProposalPrompt(mode);
+      expect(prompt).toContain("Proposed delivery adds FastAPI services");
+      expect(prompt).toContain("never use explicit first-person pronouns");
+      expect(prompt).toContain("third-person singular '-s' verbs");
+      expect(prompt).toContain("Omit a role summary when the bullets already carry the role's substance");
+      expect(prompt).toContain("own recorded current role title from experience:<id>:role");
+      expect(prompt).toContain("clean resume capitalization");
     }
   });
 });

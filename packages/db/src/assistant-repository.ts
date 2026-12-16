@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/require-await -- node:sqlite is synchronous; the methods stay async to match the repository interface other stores implement. */
 import {
+  AssistantCardReviewSchema,
   AssistantChangeReceiptSchema,
   AssistantCheckpointSchema,
   AssistantConversationSchema,
@@ -13,6 +14,7 @@ import {
   AssistantTabLeaseSchema,
   AssistantTaskPlanSchema,
   AssistantTurnSchema,
+  type AssistantCardReview,
   type AssistantChangeReceipt,
   type AssistantCheckpoint,
   type AssistantConversation,
@@ -28,10 +30,10 @@ import {
   type AssistantTurn,
   type AssistantTurnStatus,
 } from "@nestor/contracts";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-
 
 /**
  * Storage for the app assistant (ADR 0037): conversations the person sees,
@@ -73,6 +75,11 @@ export interface AssistantRepository {
     legacyId: string,
   ): Promise<AssistantMessage | null>;
   upsertMessage(message: AssistantMessage): Promise<void>;
+  saveCardReview(input: AssistantCardReview): Promise<void>;
+  listCardReviews(
+    conversationId: string,
+    messages: readonly AssistantMessage[],
+  ): Promise<AssistantCardReview[]>;
   countMessages(conversationId: string): Promise<number>;
 
   addPendingMessage(conversationId: string, messageId: string): Promise<void>;
@@ -182,6 +189,7 @@ export interface AssistantRepositoryOptions {
 type RecordKind =
   | "conversation"
   | "message"
+  | "card_review"
   | "turn"
   | "operation"
   | "receipt"
@@ -191,6 +199,16 @@ type RecordKind =
   | "proposal"
   | "checkpoint"
   | "lease";
+
+// Bind a private draft to the exact card, even if another part in the
+// message changes. Keep the answers out of both messages and model history.
+function reviewKey(message: AssistantMessage, partIndex: number) {
+  const part = message.parts[partIndex];
+  return part?.type === "suggested_answers" ||
+    part?.type === "recommended_sources"
+    ? createHash("sha256").update(JSON.stringify(part)).digest("hex")
+    : null;
+}
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS assistant_records (
@@ -495,6 +513,66 @@ export function createAssistantRepository(
             ? `client:${parsed.clientMessageId}`
             : null,
         data: parsed,
+      });
+    },
+    async saveCardReview(input) {
+      const review = AssistantCardReviewSchema.parse(input);
+      const { conversationId, messageId, partIndex } = review;
+      const id = JSON.stringify([messageId, partIndex]);
+      // A late write must never recreate data after the chat was removed.
+      const message = getRecord("message", messageId, AssistantMessageSchema);
+      if (message?.conversationId !== conversationId) return;
+      const lookup = reviewKey(message, partIndex);
+      if (!lookup || message.parts[partIndex]?.type !== review.type) return;
+      const empty =
+        review.type === "suggested_answers"
+          ? !review.selected.length && !review.edits.length
+          : !review.choices.length && !review.comparing && !review.picks.length;
+      if (empty && !review.batches.length) {
+        database
+          .prepare(
+            "DELETE FROM assistant_records WHERE kind = 'card_review' AND id = ?",
+          )
+          .run(id);
+        return;
+      }
+      putRecord({
+        kind: "card_review",
+        id,
+        conversationId,
+        sortKey: messageId,
+        lookup,
+        data: review,
+      });
+    },
+    async listCardReviews(conversationId, messages) {
+      const cards = new Map(
+        messages
+          .filter(
+            (m) =>
+              m.conversationId === conversationId &&
+              m.parts.some(
+                (part) =>
+                  part.type === "suggested_answers" ||
+                  part.type === "recommended_sources",
+              ),
+          )
+          .map((m) => [m.id, m]),
+      );
+      if (!cards.size) return [];
+      const rows = database
+        .prepare(
+          `SELECT lookup, data FROM assistant_records
+         WHERE kind = 'card_review' AND conversation_id = ?
+           AND sort_key IN (SELECT value FROM json_each(?))`,
+        )
+        .all(conversationId, JSON.stringify([...cards.keys()]));
+      return rows.flatMap((row) => {
+        const review = parseRow(AssistantCardReviewSchema, row);
+        const message = cards.get(review.messageId);
+        return message && reviewKey(message, review.partIndex) === row.lookup
+          ? [review]
+          : [];
       });
     },
     async countMessages(conversationId) {

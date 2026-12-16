@@ -267,3 +267,118 @@ test("retains macOS and relative generated paths while ignoring traversal entrie
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("protects retained application and archived Word copies while pruning unreferenced docx files", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "resume-retention-docx-"));
+  const applicationsDir = path.join(root, "documents/resumes/applications");
+  const store = openJobStore(":memory:");
+  try {
+    await mkdir(applicationsDir, { recursive: true });
+    const file = (name: string) => path.join(applicationsDir, name);
+    for (const name of [
+      "active.pdf",
+      "active.docx",
+      "archived.pdf",
+      "archived.docx",
+      "letter-cover-letter.docx",
+      "stale.docx",
+    ]) {
+      await writeFile(file(name), name);
+    }
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Staff Engineer",
+          company: "Northwind",
+          location: "Remote",
+          workModes: ["remote" as const],
+          url: "https://jobs.example.test/docx-retention",
+          applyUrl: null,
+          sourceId: "board",
+          sourceLabel: "Board",
+          sourceJobId: "docx-retention",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Listing",
+        },
+      ],
+    });
+    const jobId = added[0]!;
+    const application = Number(
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+           VALUES (?, 'autonomous_submit', 'submitted', 1, 1)`,
+        )
+        .run(jobId).lastInsertRowid,
+    );
+    store
+      .sql(
+        `INSERT INTO application_details (application_id, attempt, resume_artifact_json, profile_digest)
+         VALUES (?, 2, ?, 'digest')`,
+      )
+      .run(
+        application,
+        JSON.stringify({
+          id: "resume_active",
+          jobId: String(jobId),
+          source: "tailored_export",
+          fileName: "active.pdf",
+          filePath: file("active.pdf"),
+          sha256: "a".repeat(64),
+          docx: {
+            fileName: "active.docx",
+            filePath: file("active.docx"),
+            sha256: "b".repeat(64),
+          },
+          approvedAt: "2026-12-13T10:00:00.000Z",
+        }),
+      );
+    store
+      .sql(
+        `INSERT INTO application_resume_archive (application_id, attempt, resume_artifact_json)
+         VALUES (?, 1, ?)`,
+      )
+      .run(
+        application,
+        JSON.stringify({
+          id: "resume_archived",
+          jobId: String(jobId),
+          source: "tailored_export",
+          fileName: "archived.pdf",
+          filePath: file("archived.pdf"),
+          sha256: "c".repeat(64),
+          docx: {
+            fileName: "archived.docx",
+            filePath: file("archived.docx"),
+            sha256: "d".repeat(64),
+          },
+          approvedAt: "2026-12-13T09:00:00.000Z",
+        }),
+      );
+
+    await createGeneratedResumeCleanup({
+      directory: applicationsDir,
+      retainedPaths: () =>
+        Promise.resolve(createResumeStore(store).pdfPathsInUse()),
+    }).prune();
+
+    expect((await readdir(applicationsDir)).sort()).toEqual([
+      "active.docx",
+      "active.pdf",
+      "archived.docx",
+      "archived.pdf",
+      "letter-cover-letter.docx",
+    ]);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

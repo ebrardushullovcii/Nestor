@@ -146,6 +146,25 @@ function receiptControls(observation: ApplyFormObservation) {
 
 const fullText = (value: string | undefined) => value ?? "";
 
+function receiptNativeValue(control: ApplyFormControl) {
+  // A picker's editable text may be the next search, even when the
+  // widget already holds one or more committed choices.
+  if (control.kind !== "select" && control.selectedItems !== undefined)
+    return {};
+  if (
+    control.kind === "combobox" &&
+    control.selectedOptionLabel.trim() &&
+    control.value !== control.selectedOptionLabel
+  )
+    return {};
+  if (
+    (control.selectedOptionLabel.trim() || control.selectedItems?.length) &&
+    isOpaqueControlValue(control.value)
+  )
+    return {};
+  return { nativeValue: control.value };
+}
+
 /**
  * Send evidence for one attempt: which fields Nestor wrote, the value each
  * field had the first time Nestor saw it, and a receipt for every step it
@@ -239,11 +258,7 @@ export function createStepReceiptTracker(
                 : null,
               telInput: control.telInput === true,
               urlInput: control.urlInput === true,
-              ...((Boolean(control.selectedOptionLabel.trim()) ||
-                Boolean(control.selectedItems?.length)) &&
-              isOpaqueControlValue(control.value)
-                ? {}
-                : { nativeValue: fullText(control.value) }),
+              ...receiptNativeValue(control),
               value: fullText(value),
               provenance: provenance(fieldKey, value),
             }),

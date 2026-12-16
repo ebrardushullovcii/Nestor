@@ -37,6 +37,7 @@ export {
   normalizeSharedMemoryCandidates,
   promoteGroundedSharedMemoryCandidates,
 } from "./resume-import-shared-memory-candidates";
+import { anchorImportedRecordsToSavedRecords } from "./resume-import-saved-record-anchor";
 import {
   validateResumeImportSourceCandidate,
   splitImportedRole,
@@ -48,6 +49,7 @@ import {
   PROFILE_PLACEHOLDER_SUMMARY,
 } from "./workspace-defaults";
 import {
+  deriveResumeNameParts,
   findResumeImportIdentityConflicts,
   isLikelyPersonName as isLikelyPersonNameFromIdentity,
 } from "./resume-identity";
@@ -177,11 +179,22 @@ function existingScalarValueForCandidate(
       return searchPreferences.employmentTypes;
     case "search_preferences.compensation":
       return searchPreferences.compensation.minimum === null &&
+        searchPreferences.compensation.maximum === null &&
         searchPreferences.compensation.currency === null
         ? null
         : searchPreferences.compensation;
     case "search_preferences.salaryCurrency":
-      return searchPreferences.salaryCurrency;
+      if (
+        searchPreferences.compensation.currencyStatus ===
+          "needs_clarification" &&
+        !searchPreferences.compensation.currency
+      ) {
+        return null;
+      }
+      return (
+        searchPreferences.compensation.currency ??
+        searchPreferences.salaryCurrency
+      );
     case "work_eligibility.authorizedWorkCountries":
       return profile.workEligibility.authorizedWorkCountries;
     case "work_eligibility.requiresVisaSponsorship":
@@ -266,6 +279,11 @@ function normalizeLocationForComparison(value: string): string {
       .replace(/\s*\([^)]*\)\s*$/u, "")
       .trim(),
   );
+}
+
+// Punctuation carries meaning in UTC offsets and IANA zone identifiers.
+function comparableScalar(key: string, value: string): string {
+  return key === "timeZone" ? value.trim().toLowerCase() : normalizeText(value);
 }
 
 function normalizePhoneDigits(value: string): string {
@@ -382,7 +400,10 @@ function scalarValueConflictsWithWorkspace(
         normalizeLocationForComparison(candidate.value)
       );
     }
-    return normalizeText(currentValue) !== normalizeText(candidate.value);
+    return (
+      comparableScalar(candidate.target.key, currentValue) !==
+      comparableScalar(candidate.target.key, candidate.value)
+    );
   }
 
   if (typeof currentValue === "number" && typeof candidate.value === "number") {
@@ -452,6 +473,19 @@ function scalarValueMatchesWorkspace(
     );
   }
 
+  return scalarValueMatchesCandidate(
+    currentValue,
+    candidate,
+    profile.currentCity,
+  );
+}
+
+/** Use the same comparison for a saved value and an earlier reading of the document. */
+export function scalarValueMatchesCandidate(
+  currentValue: unknown,
+  candidate: ResumeImportFieldCandidate,
+  currentCity?: string | null,
+): boolean {
   if (
     candidate.target.section === "identity" &&
     candidate.target.key === "yearsExperience"
@@ -503,12 +537,15 @@ function scalarValueMatchesWorkspace(
       if (normalizedCurrent === normalizedCandidate) {
         return true;
       }
-      const savedCity = profile.currentCity
-        ? normalizeLocationForComparison(profile.currentCity)
+      const savedCity = currentCity
+        ? normalizeLocationForComparison(currentCity)
         : "";
       return Boolean(savedCity && normalizedCandidate === savedCity);
     }
-    return normalizeText(currentValue) === normalizeText(candidate.value);
+    return (
+      comparableScalar(candidate.target.key, currentValue) ===
+      comparableScalar(candidate.target.key, candidate.value)
+    );
   }
 
   if (
@@ -573,7 +610,10 @@ export function shouldPreferCandidateOverExistingValue(
       typeof currentValue === "string" &&
       typeof candidate.value === "string"
     ) {
-      return normalizeText(currentValue) !== normalizeText(candidate.value);
+      return (
+        comparableScalar(candidate.target.key, currentValue) !==
+        comparableScalar(candidate.target.key, candidate.value)
+      );
     }
 
     return currentValue !== candidate.value;
@@ -744,10 +784,18 @@ function normalizeRecordCandidateValue(
       // the next (company/employer, highlights/bullets, current/present).
       // Reading the aliases keeps the employer and the bullets instead of
       // silently dropping them into an empty card.
-      const rawEndDate = readAliasString(value, ["endDate", "end", "to"]);
-      const endDateSaysCurrent =
-        rawEndDate !== null &&
-        /^(?:present|current|now|ongoing)$/i.test(rawEndDate.trim());
+      const rawEndDate = readAliasDateText(value, [
+        "endDate",
+        "end",
+        "to",
+        "endYear",
+      ]);
+      const isCurrent =
+        value.isCurrent === true ||
+        value.current === true ||
+        value.isPresent === true ||
+        (rawEndDate !== null &&
+          /^(?:present|current|now|ongoing)$/i.test(rawEndDate.trim()));
       const rawTitle = readAliasString(value, [
         "title",
         "role",
@@ -781,16 +829,10 @@ function normalizeRecordCandidateValue(
         location: readAliasString(value, ["location"]),
         workMode: toStringArray(value.workMode ?? value.workModes),
         startDate: canonicalizeRecordDateText(
-          readAliasString(value, ["startDate", "start", "from"]),
+          readAliasDateText(value, ["startDate", "start", "from", "startYear"]),
         ),
-        endDate: endDateSaysCurrent
-          ? null
-          : canonicalizeRecordDateText(rawEndDate),
-        isCurrent:
-          value.isCurrent === true ||
-          value.current === true ||
-          value.isPresent === true ||
-          endDateSaysCurrent,
+        endDate: isCurrent ? null : canonicalizeRecordDateText(rawEndDate),
+        isCurrent,
         summary: readAliasString(value, ["summary", "description", "overview"]),
         achievements: toNarrativeStringArray(
           value.achievements ??
@@ -1366,6 +1408,13 @@ function enrichRecordCandidateFromSiblings(
       if (key === "companyName" && keepEmployerEmpty) {
         continue;
       }
+      // An open end and a dated end are alternative readings of one
+      // fact. Never borrow one half from a sibling with the other reading.
+      if (
+        (key === "endDate" && merged.isCurrent) ||
+        (key === "isCurrent" && merged.endDate)
+      )
+        continue;
       const current = merged[key];
       if (Array.isArray(current) && Array.isArray(siblingValue)) {
         const stringValues = [
@@ -1642,11 +1691,22 @@ function promoteImportCandidatesIntoEmptyProfile(
       : replacesExistingList
         ? freshStart || existingIsEmpty
         : freshStart || isListTarget(candidate) || existingIsEmpty;
+    const existingPayNeedsCurrencyClarification =
+      candidate.target.section === "search_preferences" &&
+      candidate.target.key === "salaryCurrency" &&
+      (searchPreferences.compensation.minimum !== null ||
+        searchPreferences.compensation.maximum !== null) &&
+      !searchPreferences.compensation.currency &&
+      searchPreferences.compensation.currencyStatus === "needs_clarification";
     if (
       !eligible ||
-      (["employmentTypes", "compensation", "limitedWorkPermissions"].includes(
-        candidate.target.key,
-      ) &&
+      existingPayNeedsCurrencyClarification ||
+      ([
+        "employmentTypes",
+        "compensation",
+        "salaryCurrency",
+        "limitedWorkPermissions",
+      ].includes(candidate.target.key) &&
         scalarValueConflictsWithWorkspace(
           profile,
           searchPreferences,
@@ -1981,20 +2041,6 @@ function isStrongLiteralIdentityCandidate(
   );
 }
 
-function getDerivedNameParts(fullName: string): {
-  firstName: string | null;
-  middleName: string | null;
-  lastName: string | null;
-} {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-
-  return {
-    firstName: parts[0] ?? null,
-    middleName: parts.length > 2 ? parts.slice(1, -1).join(" ") : null,
-    lastName: parts.length > 1 ? (parts[parts.length - 1] ?? null) : null,
-  };
-}
-
 function isLikelyLocationValue(value: string): boolean {
   const cleaned = value
     .trim()
@@ -2132,7 +2178,7 @@ function listCandidateMatchesWorkspace(
 
 // Record identity means the same role or school, not the same saved facts.
 // An import may omit saved details, but new or changed details need review.
-function recordDetailsAlreadySaved(
+export function recordDetailsAlreadySaved(
   saved: Record<string, unknown>,
   incoming: ResumeImportFieldCandidate["value"],
 ): boolean {
@@ -2256,11 +2302,23 @@ function recordCandidateMatchesWorkspace(
   experiences: readonly CandidateExperience[] = profile.experiences,
 ): boolean {
   if (candidate.target.section === "experience") {
-    return profile.experiences.some(
-      (record) =>
-        areEquivalentExperienceRecords(record, candidate.value) &&
-        recordDetailsAlreadySaved(record, candidate.value),
-    );
+    const incoming = candidate.value;
+    if (!isObject(incoming)) return false;
+    return profile.experiences.some((record) => {
+      if (!recordDetailsAlreadySaved(record, incoming)) return false;
+      if (areEquivalentExperienceRecords(record, incoming)) return true;
+
+      // The text and page readers can return the same undated role in
+      // different stages. Compare the facts in both directions so a second
+      // stint or a more detailed reading still reaches review.
+      return Boolean(
+        !record.startDate &&
+        !record.endDate &&
+        recordFieldText(incoming, "companyName") &&
+        recordFieldText(incoming, "title") &&
+        recordDetailsAlreadySaved(incoming, record),
+      );
+    });
   }
 
   if (candidate.target.section === "education") {
@@ -3000,7 +3058,8 @@ function hasTextVisionMaterialConflict(
           return digits;
         }
       }
-      return normalizeText(
+      return comparableScalar(
+        candidate.target.key,
         candidate.valuePreview ??
           buildValuePreview(candidate.value) ??
           JSON.stringify(candidate.value),
@@ -3112,7 +3171,19 @@ function resolveRedundantFreshStartNamePartCandidates(
     return [...candidates];
   }
 
-  const derivedNameParts = getDerivedNameParts(autoAppliedFullName.value);
+  const appliedPart = (key: "firstName" | "lastName") => {
+    const value = candidates.find(
+      (candidate) =>
+        candidate.target.section === "identity" &&
+        candidate.target.key === key &&
+        candidate.resolution === "auto_applied",
+    )?.value;
+    return typeof value === "string" ? value : null;
+  };
+  const derivedNameParts = deriveResumeNameParts(autoAppliedFullName.value, {
+    firstName: appliedPart("firstName"),
+    lastName: appliedPart("lastName"),
+  });
 
   return candidates.map((candidate) => {
     if (
@@ -3172,7 +3243,7 @@ function normalizeContactLinkCandidate(
   return { ...candidate, value, normalizedValue: value, valuePreview: value };
 }
 
-function normalizeLinkForComparison(value: unknown): string | null {
+export function normalizeLinkForComparison(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
   }
@@ -3478,6 +3549,7 @@ export function reconcileCandidates(
     }
 
     if (
+      !options.readByModel &&
       candidate.target.key === "phone" &&
       isClearlyResumeDateRange(candidate.value)
     ) {
@@ -3694,10 +3766,9 @@ export function reconcileCandidates(
     ),
     bundle,
   );
-  const reconciled = resolveCandidatesAlreadyAppliedInRun(
+  const reconciled = anchorImportedRecordsToSavedRecords(
     profile,
-    searchPreferences,
-    promoted,
+    resolveCandidatesAlreadyAppliedInRun(profile, searchPreferences, promoted),
   );
   if (!differentPersonConflict) {
     return reconciled;

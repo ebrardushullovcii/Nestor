@@ -5,6 +5,7 @@ export type {
   ApplicationExecutionMode,
   ApplicationPreparationProgress,
   BrowserSessionRuntime,
+  NativePreparedFormSyncInput,
   PreparedApplicationFormStore,
   CatalogBrowserSessionRuntimeSeed,
   ExecuteApplicationFlowInput,
@@ -25,6 +26,7 @@ export {
 export {
   applicationSiteKey,
   applicationPreparationConcurrency,
+  createApplicationPreparationScheduler,
 } from "./application-preparation-scheduler";
 
 export {
@@ -76,6 +78,43 @@ export {
   APPLY_CONTROL_SELECTOR,
 } from "./apply-page-mechanics";
 
+export {
+  PREPARED_FORM_FIELDS_SELECTOR,
+  collectPreparedFormInDocument,
+  finalizePreparedFormCapture,
+  type RawPreparedFormCapture,
+} from "./prepared-form-recovery";
+
 export { createHttpPageReader } from "./http-page-reader";
 
 export { createHostQueue } from "./host-queue";
+
+export type {
+  CompanionTransport,
+  CompanionCdpEvent,
+  CompanionDetachReason,
+  CompanionPinnedState,
+  CompanionTabDetachedEvent,
+  CompanionTabPageStatus,
+  CompanionTempUploadFile,
+} from "./companion/companion-transport";
+export {
+  createCompanionCdpPage,
+  type CompanionCdpPage,
+  type CompanionCdpPageOptions,
+} from "./companion/companion-cdp-page";
+export {
+  observeCompanionApplicationForm,
+  executeCompanionExactlyOneFinalAction,
+} from "./companion/companion-submission-hands";
+export {
+  createCompanionBrowserRuntime,
+  type CompanionBrowserRuntime,
+  type CompanionBrowserRuntimeOptions,
+} from "./companion/companion-browser-runtime";
+export {
+  createDualHostBrowserRuntime,
+  type DualHostBrowserRuntime,
+  type DualHostBrowserRuntimeOptions,
+  type AutoSwitchEvent,
+} from "./companion/dual-host-browser-runtime";

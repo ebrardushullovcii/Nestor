@@ -16,6 +16,7 @@ export interface ApplicationLetterRenderRequest {
   text: string;
   /** The type the form insisted on, or null when it did not care. */
   fileType: "pdf" | "docx" | "txt" | null;
+  purpose?: "cover_letter" | "motivation_letter" | "supporting_statement";
   jobId: string;
   applicationId: string;
 }
@@ -147,6 +148,7 @@ export function createApplicationLetterProvider(
       const rendered = await dependencies.renderLetter({
         text: writtenVersion.text,
         fileType: request.fileType,
+        purpose: writtenVersion.purpose,
         jobId: dependencies.application.jobId,
         applicationId: dependencies.application.applicationId,
       });

@@ -1,4 +1,5 @@
 import { withNavigationLiveness } from "./browser-navigation";
+import { selectNativeFile } from "./native-file-selection";
 import type { ApplyUploadFile } from "@nestor/contracts";
 import type { ElementHandle, FileChooser, Locator, Page } from "playwright";
 
@@ -20,33 +21,18 @@ export interface AttachFileOutcome {
 
 const CHOOSER_EVENT_WAIT_MS = 2_000;
 
-function validateFileAccept(
-  accept: string | null,
-  file: ApplyUploadFile,
-): void {
-  const accepted = (accept ?? "")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-  if (
-    accepted.length &&
-    !accepted.some(
-      (type) =>
-        type === "*/*" ||
-        (type.startsWith(".")
-          ? file.name.toLowerCase().endsWith(type)
-          : type.endsWith("/*")
-            ? file.mimeType.toLowerCase().startsWith(type.slice(0, -1))
-            : type === file.mimeType.toLowerCase()),
-    )
-  ) {
-    throw new Error(
-      `This file input accepts ${accepted.join(", ")}; ${file.name} (${file.mimeType}) was not selected.`,
-    );
-  }
-}
-
 type InputFileSnapshot = readonly { name: string; size: number }[];
+
+async function resolveFirstElementHandle(
+  locator: Locator,
+): Promise<ElementHandle<Element> | null> {
+  const handles = await locator.elementHandles().catch(() => []);
+  const [first, ...rest] = handles;
+  for (const extra of rest) {
+    await extra.dispose().catch(() => undefined);
+  }
+  return (first as ElementHandle<Element> | undefined) ?? null;
+}
 
 async function readPostInputState(
   input: Locator | ElementHandle<Node>,
@@ -94,17 +80,41 @@ async function readPostInputState(
     };
   };
   try {
-    if ("count" in input) {
-      if ((await input.count()) === 0) {
+    if ("evaluateAll" in input) {
+      return await input.evaluateAll(([node], expectedName) => {
+        if (!node || !node.isConnected) {
+          return {
+            heldInInput: false,
+            targetDisconnected: true,
+            boundInputField: null,
+            boundInputNodeRef: null,
+            files: [],
+          };
+        }
+        if (!(node instanceof HTMLInputElement) || node.type !== "file") {
+          return {
+            heldInInput: false,
+            targetDisconnected: false,
+            boundInputField: null,
+            boundInputNodeRef: null,
+            files: [],
+          };
+        }
+        const files = Array.from(node.files ?? []).map((entry) => ({
+          name: entry.name,
+          size: entry.size,
+        }));
+        const held = files.some(
+          (entry) => entry.name.toLowerCase() === expectedName.toLowerCase(),
+        );
         return {
-          heldInInput: false,
-          targetDisconnected: true,
-          boundInputField: null,
-          boundInputNodeRef: null,
-          files: [],
+          heldInInput: held,
+          targetDisconnected: false,
+          boundInputField: node.name || node.id || null,
+          boundInputNodeRef: node.getAttribute("data-nestor-control-ref"),
+          files,
         };
-      }
-      return await input.evaluate(inspect, fileName);
+      }, fileName);
     }
     return await input.evaluate(inspect, fileName);
   } catch {
@@ -193,7 +203,6 @@ async function waitForFileChooserOnTrigger(
   page: Page,
   triggerClick: () => Promise<void>,
   file: ApplyUploadFile,
-  payload: { name: string; mimeType: string; buffer: Buffer },
   ownership: ChooserOwnership,
 ): Promise<AttachFileOutcome> {
   // Snapshot pre-existing connected file inputs before clicking so dynamically
@@ -206,7 +215,7 @@ async function waitForFileChooserOnTrigger(
         ? ownership.trigger
         : null;
   const targetHandle = targetLocator
-    ? await targetLocator.elementHandle().catch(() => null)
+    ? await resolveFirstElementHandle(targetLocator)
     : null;
   const targetFrame = targetHandle
     ? await targetHandle.ownerFrame().catch(() => null)
@@ -323,6 +332,13 @@ async function waitForFileChooserOnTrigger(
                 ) {
                   return true;
                 }
+                // A flat form can put a custom trigger and its hidden input
+                // directly beside each other, without a field wrapper.
+                if (
+                  target.nextElementSibling === node ||
+                  target.previousElementSibling === node
+                )
+                  return true;
                 const root = target.getRootNode();
                 if (
                   node instanceof Element &&
@@ -396,11 +412,7 @@ async function waitForFileChooserOnTrigger(
             : "This control opened a file chooser for a different field.",
         );
       }
-      const chooserAccept = await chooserElement
-        .getAttribute("accept")
-        .catch(() => null);
-      validateFileAccept(chooserAccept, file);
-      await chooser.setFiles(payload, { timeout: 0 });
+      await selectNativeFile(page, chooser, file);
       const state = await readPostInputState(chooserElement, file.name);
       outcome = {
         methodUsed: "chooser",
@@ -433,11 +445,14 @@ export async function readUploadTargetSnapshot(
   locator: Locator,
   fileName: string,
 ): Promise<UploadTargetSnapshot> {
-  if ((await locator.count().catch(() => 0)) === 0) {
-    return { boxText: null, documentFileMentions: 0 };
-  }
+  // Single non-waiting query: async upload handlers (e.g. presign -> input.remove())
+  // can detach the input right after file selection, where count() + evaluate()
+  // would race and stall on Playwright's default locator auto-wait.
   return locator
-    .evaluate((element, expectedName) => {
+    .evaluateAll(([element], expectedName) => {
+      if (!element) {
+        return { boxText: null, documentFileMentions: 0 };
+      }
       const parentOf = (node: Element): Element | null =>
         node.parentElement ??
         (node.getRootNode() instanceof ShadowRoot
@@ -562,8 +577,6 @@ export async function confirmSyntheticDropEffect(input: {
   if (outcome.methodUsed !== "drop") return true;
   if (outcome.fileStateChanged || outcome.targetDisconnected) return true;
   if (hasCorrelatedRequest()) return true;
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  if (hasCorrelatedRequest()) return true;
   const after = await readUploadTargetSnapshot(locator, fileName);
   if (after.boxText === null) return true;
   if (after.boxText !== before.boxText) return true;
@@ -577,11 +590,6 @@ export async function attachFileViaClosedShadowTrigger(
   triggerClick: () => Promise<{ ok: boolean; error?: string }>,
   file: ApplyUploadFile,
 ): Promise<AttachFileOutcome> {
-  const payload = {
-    name: file.name,
-    mimeType: file.mimeType,
-    buffer: Buffer.from(file.bytes),
-  };
   return waitForFileChooserOnTrigger(
     page,
     async () => {
@@ -591,7 +599,6 @@ export async function attachFileViaClosedShadowTrigger(
       }
     },
     file,
-    payload,
     { kind: "closedShadow" },
   );
 }
@@ -607,26 +614,24 @@ export async function attachFile(
     mimeType: file.mimeType,
     buffer: Buffer.from(file.bytes),
   };
-  if ((await input.count().catch(() => 0)) === 0) {
+  const inputHandle = await resolveFirstElementHandle(input);
+  if (!inputHandle) {
     throw new Error("Stale control; observe again.");
   }
-  const isNativeFileInput = await input
-    .evaluate(
-      (element) =>
-        element instanceof HTMLInputElement && element.type === "file",
-    )
-    .catch(() => false);
+  try {
+    const isNativeFileInput = await inputHandle
+      .evaluate(
+        (element) =>
+          element instanceof HTMLInputElement && element.type === "file",
+      )
+      .catch(() => false);
 
-  if (isNativeFileInput) {
-    const accept = await input.getAttribute("accept");
-    validateFileAccept(accept, file);
-    if (!file.method || file.method === "input") {
-      const handle = await input.elementHandle().catch(() => null);
-      try {
-        await input.setInputFiles(payload, { timeout: 0 });
-        const state = handle
-          ? await readPostInputState(handle, file.name)
-          : await readPostInputState(input, file.name);
+    if (isNativeFileInput) {
+      if (!file.method || file.method === "input") {
+        // HTML accept is a picker hint, already exposed in the page read.
+        // Use the exact selected document and read the site's own validation.
+        await inputHandle.setInputFiles(payload, { timeout: 0 });
+        const state = await readPostInputState(inputHandle, file.name);
         return {
           methodUsed: "input",
           heldInInput: state.heldInInput,
@@ -635,13 +640,10 @@ export async function attachFile(
           boundInputField: state.boundInputField,
           boundInputNodeRef: state.boundInputNodeRef,
         };
-      } finally {
-        await handle?.dispose().catch(() => undefined);
       }
-    }
-    // Bind to this input's own field, including a frame or open shadow root.
-    // Never wander into another field or use a form's submit button as a chooser.
-    const target = await input.evaluateHandle((element, method) => {
+      // Bind to this input's own field, including a frame or open shadow root.
+      // Never wander into another field or use a form's submit button as a chooser.
+      const target = await inputHandle.evaluateHandle((element, method) => {
       const parentOf = (node: Element): Element | null =>
         node.parentElement ??
         (node.getRootNode() instanceof ShadowRoot
@@ -756,8 +758,10 @@ export async function attachFile(
           ).find((node) => node.htmlFor === element.id && visible(node));
           if (hostLabel) return hostLabel;
         }
-        return null;
       }
+      // The native control can open its own chooser without a separate
+      // label or button, including when CSS hides it.
+      if (method === "chooser") return element;
       if (method !== "drop" || !box) return null;
       // Drop where a person would: on whatever shows at the middle of the
       // field's box, so the event bubbles through the zone's own listener
@@ -783,19 +787,22 @@ export async function attachFile(
       return box;
     }, file.method);
     try {
-      const element = target.asElement();
+      const element: ElementHandle<Element> | null = target.asElement();
       if (!element)
         throw new Error("This field has no reachable attachment target.");
       if (file.method === "chooser") {
         return await waitForFileChooserOnTrigger(
           page,
           async () => {
-            // The label or button was found shown; a click that waited for it
-            // to stop moving or be uncovered would never end on a still page.
-            await element.click({ timeout: 0, force: true });
+            const openedNative = await element.evaluate((node) => {
+              if (!(node instanceof HTMLInputElement) || node.type !== "file")
+                return false;
+              node.click();
+              return true;
+            });
+            if (!openedNative) await element.click({ timeout: 0, force: true });
           },
           file,
-          payload,
           { kind: "nativeInput", input },
         );
       }
@@ -823,7 +830,7 @@ export async function attachFile(
   }
 
   // Non-<input type="file"> target: custom dropzone container, button, label, or shadow host.
-  const targetMeta = await input.evaluate((element) => {
+  const targetMeta = await inputHandle.evaluate((element) => {
     const rawLabel = [
       element.getAttribute("aria-label") ?? "",
       element.getAttribute("title") ?? "",
@@ -880,7 +887,8 @@ export async function attachFile(
       }[];
     }> =>
       input
-        .evaluate((element) => {
+        .evaluateAll(([element]) => {
+          if (!element) return { files: [] };
           const deepInputs: HTMLInputElement[] = [];
           const seen = new WeakSet<Node>();
           const walk = (scope: Element | ShadowRoot) => {
@@ -919,7 +927,7 @@ export async function attachFile(
         })
         .catch(() => ({ files: [] }));
     const beforeNested = await readNestedFiles();
-    const dropHandle = await input.evaluateHandle((element) => {
+    const dropHandle = await inputHandle.evaluateHandle((element) => {
       element.scrollIntoView({ block: "center" });
       const rect = element.getBoundingClientRect();
       const root = element.getRootNode() as Document | ShadowRoot;
@@ -985,7 +993,7 @@ export async function attachFile(
     // Look for a single unambiguous <input type="file"> owned by this trigger
     // (label.control, aria-controls/owns, descendant/shadow input, or exclusive
     // dropzone container) without crossing into a sibling field.
-    const associated = await input.evaluateHandle((element) => {
+    const associated = await inputHandle.evaluateHandle((element) => {
       const parentOf = (node: Element): Element | null =>
         node.parentElement ??
         (node.getRootNode() instanceof ShadowRoot
@@ -1056,8 +1064,6 @@ export async function attachFile(
     try {
       const fileInput = associated.asElement();
       if (fileInput) {
-        const accept = await fileInput.getAttribute("accept").catch(() => null);
-        validateFileAccept(accept, file);
         await fileInput.setInputFiles(payload, { timeout: 0 });
         const state = await readPostInputState(fileInput, file.name);
         return {
@@ -1074,15 +1080,17 @@ export async function attachFile(
     }
   }
 
-  // Fallback for custom dropzone triggers that open a programmatic file chooser
-  // (e.g. `document.createElement('input')` + `.click()`) or explicit `method: "chooser"`.
-  return waitForFileChooserOnTrigger(
-    page,
-    async () => {
-      await input.click({ timeout: 0, force: true });
-    },
-    file,
-    payload,
-    { kind: "customTrigger", trigger: input },
-  );
+    // Fallback for custom dropzone triggers that open a programmatic file chooser
+    // (e.g. `document.createElement('input')` + `.click()`) or explicit `method: "chooser"`.
+    return await waitForFileChooserOnTrigger(
+      page,
+      async () => {
+        await inputHandle.click({ timeout: 0, force: true });
+      },
+      file,
+      { kind: "customTrigger", trigger: input },
+    );
+  } finally {
+    await inputHandle.dispose().catch(() => undefined);
+  }
 }

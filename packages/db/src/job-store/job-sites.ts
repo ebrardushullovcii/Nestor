@@ -5,6 +5,9 @@ import {
   SetJobSitesEnabledInputSchema,
   type SetJobSitesEnabledInput,
   JobSiteListQuerySchema,
+  JobSiteProfileStateSchema,
+  type JobSiteProfileReport,
+  type JobSiteProfileState,
   JobSiteRuntimeUpdateSchema,
   type JobSiteRuntimeUpdate,
   UpdateJobSiteInputSchema,
@@ -12,6 +15,7 @@ import {
   canonicalJobSiteUrl,
   jobSiteLabel,
   siteComparisonKey,
+  siteHostKey,
   type AddJobSitesInput,
   type AddJobSitesResult,
   type BatchAddedJobSite,
@@ -22,11 +26,50 @@ import {
   type JobSite,
   type JobSiteListQuery,
   type JobSitePage,
+  type NeedsYouCounts,
   type UpdateJobSiteInput,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 import { createRowUndo } from "./row-undo";
 import type { JobStore } from "./job-store";
+
+// Read reminders from the current report. Reviewing, replacing or removing
+// it cannot leave a detached task. Apply has its own handoff on the job.
+const SITE_PROFILE_STEP = `
+  site_profile_json IS NOT NULL
+  AND json_extract(site_profile_json, '$.status') = 'finished'
+  AND json_extract(site_profile_json, '$.reportedAt') IS NOT NULL
+  AND json_extract(site_profile_json, '$.reportedDuring') IS NOT 'application'
+  AND json_extract(site_profile_json, '$.reviewedAt') IS NULL
+  AND (json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
+    OR json_extract(site_profile_json, '$.report.personStep') IS NOT NULL)`;
+
+// A site needs attention when searching it fails or its account setup waits
+// on something: failed, a sign-in, an incomplete profile or an unreviewed
+// step for the person. The card's warning states, so the filter, the Job
+// sites banner and the rows agree. (A signed-out site already has
+// needs_sign_in health.)
+const NEEDS_ATTENTION = `(attention = 1 OR (site_profile_json IS NOT NULL AND (
+  json_extract(site_profile_json, '$.status') = 'failed'
+  OR (json_extract(site_profile_json, '$.status') <> 'running' AND (
+    json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
+    OR json_extract(site_profile_json, '$.report.profile') = 'partial'
+    OR (json_extract(site_profile_json, '$.report.personStep') IS NOT NULL
+      AND NOT coalesce(json_extract(site_profile_json, '$.reviewedAt')
+        >= json_extract(site_profile_json, '$.reportedAt'), 0)))))))`;
+
+export function readSiteProfileSteps(store: JobStore) {
+  return store.sql(`SELECT id AS siteId, label,
+      CASE WHEN json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
+        THEN 'sign_in' ELSE 'details' END AS kind,
+      -- A sign-in without its own instruction reads as one; remaining holds
+      -- field labels such as "Sign-in", not instructions.
+      COALESCE(json_extract(site_profile_json, '$.report.personStep'),
+        'Sign in on the job site to continue setup.') AS instruction,
+      json_extract(site_profile_json, '$.reportedAt') AS reportedAt
+    FROM job_sites WHERE ${SITE_PROFILE_STEP}
+    ORDER BY label, id`).all() as NonNullable<NeedsYouCounts["siteProfileSteps"]>;
+}
 
 export const JOB_SITES_SCHEMA = `
 CREATE TABLE IF NOT EXISTS job_site_undo (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, items_json TEXT NOT NULL);
@@ -51,6 +94,7 @@ CREATE TABLE IF NOT EXISTS job_sites (
   batch_id TEXT,
   added_reason TEXT,
   added_request_summary TEXT,
+  site_profile_json TEXT,
   attention INTEGER GENERATED ALWAYS AS (health IN ('needs_sign_in', 'blocked', 'failed') OR instruction_status IN ('stale', 'unsupported')) STORED
 );
 CREATE INDEX IF NOT EXISTS job_sites_label ON job_sites(label, id);
@@ -62,6 +106,7 @@ CREATE INDEX IF NOT EXISTS job_sites_health ON job_sites(health, label, id);
 CREATE INDEX IF NOT EXISTS job_sites_searched ON job_sites(last_searched_at, id);
 CREATE INDEX IF NOT EXISTS job_sites_sign_in ON job_sites(sign_in_state, label, id);
 CREATE INDEX IF NOT EXISTS job_sites_batch_id ON job_sites(batch_id, id);
+CREATE INDEX IF NOT EXISTS job_sites_profile_steps ON job_sites(label, id) WHERE ${SITE_PROFILE_STEP};
 CREATE VIRTUAL TABLE IF NOT EXISTS job_sites_fts USING fts5(label, url, content='job_sites', content_rowid='rowid', tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS job_sites_fts_add AFTER INSERT ON job_sites BEGIN
   INSERT INTO job_sites_fts(rowid, label, url) VALUES (new.rowid, new.label, new.url);
@@ -81,11 +126,12 @@ const COLUMNS = `s.id, s.label, s.url, s.enabled, s.provider, s.lane, s.health,
  s.validated_instruction_id AS validatedInstructionId, s.draft_instruction_id AS draftInstructionId,
  s.last_debug_run_id AS lastDebugRunId, s.last_verified_at AS lastVerifiedAt, s.stale_reason AS staleReason,
  s.added_by AS addedBy, s.batch_id AS batchId, s.added_reason AS addedReason,
- s.added_request_summary AS addedRequestSummary`;
-type SiteRow = Omit<JobSite, "enabled"> & { enabled: number };
-const toSite = (row: SiteRow): JobSite => ({
+ s.added_request_summary AS addedRequestSummary, s.site_profile_json AS siteProfileJson`;
+type SiteRow = Omit<JobSite, "enabled" | "siteProfile"> & { enabled: number; siteProfileJson: string | null };
+const toSite = ({ siteProfileJson, ...row }: SiteRow): JobSite => ({
   ...row,
   enabled: Boolean(row.enabled),
+  ...(siteProfileJson ? { siteProfile: JobSiteProfileStateSchema.parse(JSON.parse(siteProfileJson)) } : {}),
 });
 
 export function createJobSitesStore(store: JobStore) {
@@ -97,21 +143,148 @@ export function createJobSitesStore(store: JobStore) {
   let lastChange = { undoId: null as number | null, undoCount: 0 };
   const changed = () =>
     store.notify({ cause: "sites", stages: [], ids: [], searchId: null });
+  // Preview and insertion must agree even across provider aliases. No need to
+  // compute health, instructions or search history to resolve this list.
+  function siteIndex(aliasKey?: (url: string) => string | null) {
+    const rows = sql(
+      "SELECT id, label, url, enabled, batch_id AS batchId FROM job_sites ORDER BY id",
+    ).all() as {
+      id: number;
+      label: string;
+      url: string;
+      enabled: number;
+      batchId: string | null;
+    }[];
+    const existingByKey = new Map<string, (typeof rows)[number]>();
+    const keysFor = (url: string) => {
+      const key = siteComparisonKey(url);
+      const alias = aliasKey?.(url);
+      return alias ? [key, alias] : [key];
+    };
+    for (const row of rows) {
+      for (const key of keysFor(row.url)) {
+        if (!existingByKey.has(key)) existingByKey.set(key, row);
+      }
+    }
+    return { keysFor, existingByKey, existingRows: rows };
+  }
   const get = (id: number): JobSite | null => {
     const row = sql(`SELECT ${COLUMNS} FROM job_sites s WHERE id = ?`).get(
       id,
     ) as SiteRow | undefined;
     return row ? toSite(row) : null;
   };
+  function setSiteProfile(id: number, expectedUrl: string, state: JobSiteProfileState) {
+    const updated = sql(
+      "UPDATE job_sites SET site_profile_json = ? WHERE id = ? AND url = ?",
+    ).run(JSON.stringify(JobSiteProfileStateSchema.parse(state)), id, expectedUrl);
+    if (updated.changes) changed();
+    return Boolean(updated.changes);
+  }
   return {
     get,
+    setSiteProfile,
+    /** A board may be set up from Job sites or as part of a selected job.
+     * Read the current row in the same transaction. An Apply report never
+     * stops an explicit setup, and a late reply can't follow a URL edit. */
+    recordSiteProfile(
+      id: number,
+      expectedUrl: string,
+      input: {
+        report: JobSiteProfileReport;
+        originalFileName: string | null;
+        intendedEmail?: string | null;
+      } & ({ during: "setup"; startedAt: string } | { during: "application" }),
+    ) {
+      return store.transaction(() => {
+        const site = get(id);
+        if (site?.url !== expectedUrl) return null;
+        const prior = site.siteProfile;
+        if (input.during === "setup" &&
+            (prior?.status !== "running" || prior.startedAt !== input.startedAt))
+          return null;
+        const reportedAt = new Date(Math.max(
+          Date.now(), prior?.reportedAt ? Date.parse(prior.reportedAt) + 1 : 0,
+        )).toISOString();
+        const running = input.during === "application" && prior?.status === "running";
+        const { report } = input;
+        const state: JobSiteProfileState = {
+          status: running ? "running" : "finished",
+          startedAt: input.during === "setup" ? input.startedAt : running ? prior.startedAt : reportedAt,
+          reportedAt,
+          reportedDuring: input.during,
+          intendedEmail: input.intendedEmail ?? null,
+          reviewedAt: null,
+          creationReportedAt: prior?.creationReportedAt ?? (report.account === "created" ? reportedAt : null),
+          originalFileName: report.resume === "uploaded" ? input.originalFileName : null,
+          report,
+          error: null,
+        };
+        const saved = setSiteProfile(id, expectedUrl, state);
+        if (
+          saved &&
+          (report.account === "created" || report.account === "signed_in")
+        ) {
+          sql(
+            "UPDATE job_sites SET sign_in_state = 'signed_in' WHERE id = ? AND url = ? AND sign_in_state <> 'signed_in'",
+          ).run(id, expectedUrl);
+        }
+        return saved ? state : null;
+      });
+    },
+    reviewSiteProfile(id: number, reportedAt: string) {
+      return store.transaction(() => {
+        const site = get(id);
+        const prior = site?.siteProfile;
+        if (!site || !prior?.report || prior.reportedAt !== reportedAt) return false;
+        return prior.reviewedAt !== null || setSiteProfile(id, site.url, {
+          ...prior, reviewedAt: new Date().toISOString(),
+        });
+      });
+    },
+    /** The saved site whose reported account lives on the same host as this
+     * address, for a job that reached the board another way. A host with
+     * several such sites resolves only by the one whose path holds the page. */
+    findAccountSiteForUrl(address: string): JobSite | null {
+      const host = siteHostKey(address);
+      if (!host) return null;
+      const candidates = (
+        sql(
+          `SELECT ${COLUMNS} FROM job_sites s
+            WHERE site_profile_json IS NOT NULL
+              AND json_extract(site_profile_json, '$.report.account') IN ('created', 'signed_in', 'sign_in_needed')
+            ORDER BY id`,
+        ).all() as SiteRow[]
+      )
+        .map(toSite)
+        .filter((site) => siteHostKey(site.url) === host);
+      if (candidates.length <= 1) return candidates[0] ?? null;
+      const path = new URL(canonicalJobSiteUrl(address)!).pathname.toLowerCase();
+      const holding = candidates.filter((site) => {
+        const prefix = new URL(site.url).pathname.toLowerCase().replace(/\/+$/u, "");
+        return prefix !== "" && (path === prefix || path.startsWith(`${prefix}/`));
+      });
+      return holding.length === 1 ? holding[0]! : null;
+    },
+    /** Only the owning desktop process calls this, once on startup. A read
+     * from another process must never stop an account setup in progress. */
+    interruptSiteProfiles() {
+      const result = sql(`UPDATE job_sites
+        SET site_profile_json = json_set(site_profile_json, '$.status', 'stopped')
+        WHERE site_profile_json IS NOT NULL AND json_extract(site_profile_json, '$.status') = 'running'`).run();
+      if (result.changes) changed();
+      return Number(result.changes);
+    },
     takeUndo() {
       const value = lastChange;
       lastChange = { undoId: null, undoCount: 0 };
       return value;
     },
     undo: (undoId: number) => undo.undo(undoId),
-    list(input: JobSiteListQuery = {}): JobSitePage {
+    list(
+      input: JobSiteListQuery = {},
+      scope?: { cutoffMs: number; siteIds?: number[] | undefined },
+    ): JobSitePage {
       const query = JobSiteListQuerySchema.parse(input);
       const values: SQLInputValue[] = [];
       let match = "1";
@@ -124,9 +297,13 @@ export function createJobSitesStore(store: JobStore) {
         const text = `%${query.text.replace(/[\\%_]/gu, "\\$&")}%`;
         values.push(text, text);
       }
+      if (scope?.siteIds) {
+        match = `(${match}) AND s.id IN (SELECT value FROM json_each(?))`;
+        values.push(JSON.stringify(scope.siteIds));
+      }
       const counts =
         sql(`SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled,
-        coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(attention), 0) AS needs_attention
+        coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention
         FROM job_sites s WHERE ${match}`).get(
           ...values,
         ) as JobSitePage["counts"];
@@ -136,11 +313,11 @@ export function createJobSitesStore(store: JobStore) {
           : query.filter === "disabled"
             ? "s.enabled = 0"
             : query.filter === "needs_attention"
-              ? "s.attention = 1"
+              ? NEEDS_ATTENTION
               : "1";
       let cursor = "1";
       const sort = query.sort;
-      const cutoff30dMs = Date.now() - 30 * 86_400_000;
+      const cutoffMs = scope?.cutoffMs ?? Date.now() - 30 * 86_400_000;
       let rows: JobSite[];
       let nextCursor: string | null = null;
       if (sort === "label") {
@@ -191,7 +368,7 @@ export function createJobSitesStore(store: JobStore) {
                  WHERE j.found_at >= ? AND js.source_id <> '' AND js.source_id NOT GLOB '*[^0-9]*'
                  GROUP BY js.source_id
                )`;
-        const metricValues: SQLInputValue[] = [cutoff30dMs, ...values];
+        const metricValues: SQLInputValue[] = [cutoffMs, ...values];
         if (query.cursor) {
           const data: unknown = JSON.parse(
             Buffer.from(query.cursor, "base64url").toString(),
@@ -253,13 +430,14 @@ export function createJobSitesStore(store: JobStore) {
             ).n;
       return {
         selected,
-        enabledTotal: query.text
-          ? (
-              sql(
-                "SELECT count(*) AS n FROM job_sites WHERE enabled = 1",
-              ).get() as { n: number }
-            ).n
-          : counts.enabled,
+        enabledTotal:
+          query.text || scope?.siteIds
+            ? (
+                sql(
+                  "SELECT count(*) AS n FROM job_sites WHERE enabled = 1",
+                ).get() as { n: number }
+              ).n
+            : counts.enabled,
         rows: visible,
         counts,
         total: counts[query.filter],
@@ -361,6 +539,7 @@ export function createJobSitesStore(store: JobStore) {
             "last_verified_at = NULL",
             "stale_reason = NULL",
             "sign_in_state = 'unknown'",
+            "site_profile_json = NULL",
             "last_searched_at = NULL",
             "validated_instruction_id = NULL",
             "draft_instruction_id = NULL",
@@ -381,7 +560,7 @@ export function createJobSitesStore(store: JobStore) {
     },
     counts(): JobSitePage["counts"] {
       return sql(
-        `SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled, coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(attention), 0) AS needs_attention FROM job_sites`,
+        `SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled, coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention FROM job_sites`,
       ).get() as JobSitePage["counts"];
     },
     healthCounts() {
@@ -402,8 +581,8 @@ export function createJobSitesStore(store: JobStore) {
     ): JobSite | null {
       const patch = JobSiteRuntimeUpdateSchema.parse(input);
       return store.transaction(() => {
-        const before = get(id);
-        if (!before) return null;
+        const site = get(id);
+        if (!site) return null;
         const names = {
           provider: "provider",
           lane: "lane",
@@ -420,9 +599,10 @@ export function createJobSitesStore(store: JobStore) {
         const columns: string[] = [],
           values: SQLInputValue[] = [];
         for (const name of Object.keys(names) as (keyof typeof names)[]) {
-          if (patch[name] !== undefined && patch[name] !== before[name]) {
+          if (patch[name] !== undefined && patch[name] !== site[name]) {
             columns.push(`${names[name]} = ?`);
             values.push(patch[name] ?? null);
+            Object.assign(site, { [name]: patch[name] });
           }
         }
         if (columns.length) {
@@ -432,7 +612,7 @@ export function createJobSitesStore(store: JobStore) {
           );
           if (notify) changed();
         }
-        return get(id);
+        return site;
       });
     },
     setEnabled(input: SetJobSitesEnabledInput): number {
@@ -450,7 +630,7 @@ export function createJobSitesStore(store: JobStore) {
             : value.filter === "disabled"
               ? "enabled = 0"
               : value.filter === "needs_attention"
-                ? "attention = 1"
+                ? NEEDS_ATTENTION
                 : "1";
         const change = undo.begin();
         const selected =
@@ -489,28 +669,64 @@ export function createJobSitesStore(store: JobStore) {
         return removed;
       });
     },
+    // Include writes on other SQLite connections as well as this one.
+    // Never reuse or publish an index built inside a transaction.
+    sourceLeadRevision() {
+      if (store.db.isTransaction) return null;
+      return sql(
+        "SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version",
+      ).get()!.revision as string;
+    },
+    sourceLeadHistory() {
+      // Most sightings repeat the original posting and application links.
+      // Keep the original even if it has no sighting or the apply link changed.
+      return sql(
+        `SELECT j.id AS jobId, j.title, j.company, NULLIF(j.location, '') AS location,
+                NULLIF(j.fit_score, -1) AS fitScore, j.url, j.apply_url AS applyUrl,
+                s.url AS sightingUrl, s.apply_url AS sightingApplyUrl
+           FROM jobs j LEFT JOIN job_sightings s ON s.job_id = j.id
+            AND (s.url <> j.url OR s.apply_url IS NOT j.apply_url)
+           ORDER BY j.id`,
+      ).iterate() as Iterable<{
+        jobId: number;
+        title: string;
+        company: string;
+        location: string | null;
+        fitScore: number | null;
+        url: string;
+        applyUrl: string | null;
+        sightingUrl: string | null;
+        sightingApplyUrl: string | null;
+      }>;
+    },
+    matchRecommendations(
+      urls: string[],
+      aliasKey: (url: string) => string | null,
+    ) {
+      const { keysFor, existingByKey } = siteIndex(aliasKey);
+      return urls.map((url) => {
+        const keys = keysFor(canonicalJobSiteUrl(url) ?? url);
+        const row = keys.map((key) => existingByKey.get(key)).find(Boolean);
+        return {
+          url,
+          identity: keys.at(-1)!,
+          saved: row
+            ? { id: row.id, label: row.label, enabled: Boolean(row.enabled) }
+            : null,
+        };
+      });
+    },
     batchManage(
       input: BatchManageJobSourcesInput,
+      /** Additional identities for provider host aliases, resolved by Job Finder. */
+      aliasKey?: (url: string) => string | null,
     ): BatchManageJobSourcesResult {
       const parsed = BatchManageJobSourcesInputSchema.parse(input);
       return store.transaction(() => {
         const change = undo.begin();
-        const existingRows = sql(
-          "SELECT id, label, url, batch_id AS batchId FROM job_sites ORDER BY id",
-        ).all() as {
-          id: number;
-          label: string;
-          url: string;
-          batchId: string | null;
-        }[];
-        const existingByKey = new Map<
-          string,
-          { id: number; label: string; url: string; batchId: string | null }
-        >();
-        for (const row of existingRows) {
-          const key = siteComparisonKey(row.url);
-          if (!existingByKey.has(key)) existingByKey.set(key, row);
-        }
+        const { keysFor, existingByKey, existingRows } = siteIndex(
+          parsed.action === "add" ? aliasKey : undefined,
+        );
 
         if (parsed.action === "add") {
           const batchId =
@@ -531,8 +747,10 @@ export function createJobSitesStore(store: JobStore) {
               invalid.push(source.url);
               continue;
             }
-            const key = siteComparisonKey(canonical);
-            const existing = existingByKey.get(key);
+            const keys = keysFor(canonical);
+            const existing = keys
+              .map((key) => existingByKey.get(key))
+              .find(Boolean);
             if (existing) {
               skippedDuplicates.push({
                 url: source.url,
@@ -564,12 +782,14 @@ export function createJobSitesStore(store: JobStore) {
             ) as { id: number } | undefined;
             if (inserted) {
               change.capture({ table: "job_sites", id: inserted.id }, null);
-              existingByKey.set(key, {
+              const row = {
                 id: inserted.id,
                 label,
                 url: canonical,
                 batchId,
-              });
+                enabled: 1,
+              };
+              for (const key of keys) existingByKey.set(key, row);
               added.push({
                 id: inserted.id,
                 label,

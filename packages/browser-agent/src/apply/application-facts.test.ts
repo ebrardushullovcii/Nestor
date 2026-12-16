@@ -2,8 +2,10 @@ import { CandidateProfileSchema } from "@nestor/contracts";
 import { expect, test } from "vitest";
 import meanings from "../../../../apps/desktop/test-fixtures/job-finder/apply-replays/saved-question-meanings.json";
 import {
+  applicationFacts,
   applicationJobFacts,
   applicationOwnerFacts,
+  applicationSavedAnswers,
   extractResumeSkillsFromText,
   relevantSavedAnswers,
   savedAnswerForQuestion,
@@ -198,13 +200,80 @@ const control: ApplyFormControl = {
 
 test("all saved records reach the model, including draft status and pay context", () => {
   const facts = storedFacts(sources, { payDisclosed: false });
-  expect(facts.some((fact) => fact.sourceId.includes("draft"))).toBe(true);
+  expect(facts.some((fact) => fact.sourceId.includes("draft"))).toBe(false);
+  expect(applicationSavedAnswers(sources.reusableAnswers)).toContainEqual(
+    expect.objectContaining({
+      answer: "Unconfirmed answer",
+      needsConfirmation: true,
+    }),
+  );
   expect(
     facts.some((fact) => fact.sourceId.includes("salaryExpectations")),
   ).toBe(false);
   expect(
     facts.some((fact) => fact.sourceId.includes("workAuthorization")),
   ).toBe(false);
+});
+
+test("Apply sees permit limits alongside scoped, dated updates to those limits", () => {
+  const permit = {
+    country: "Germany",
+    conditions: "Student permit, up to 20 hours per week",
+    requiresFutureSponsorship: true,
+  };
+  const answers = [
+    "I can work 20 hours a week.",
+    "My new permit allows 40 hours a week from December.",
+  ].map((answer, index) => ({
+    id: `hours-${index}`,
+    kind: "other" as const,
+    label: "Work permit",
+    question: "How many hours can you work in Germany?",
+    answer,
+    context: { country: "Germany", savedAt: Date.UTC(2026, 10, index + 1) },
+    roleFamilies: [],
+    proofEntryIds: [],
+  }));
+  const facts = applicationFacts(
+    {
+      ...sources,
+      profile: {
+        ...sources.profile,
+        workEligibility: {
+          ...sources.profile.workEligibility,
+          limitedWorkPermissions: [permit],
+        },
+      },
+      reusableAnswers: answers,
+    },
+    { payDisclosed: false },
+  );
+  expect(facts.workEligibility.limitedWorkPermissions).toEqual([permit]);
+  expect(facts.savedAnswers).toMatchObject(
+    answers.map(({ answer, context }) => ({ answer, context })),
+  );
+  expect(facts.eligibilityInterpretation).toContain(
+    "newer confirmed answer that explicitly updates a condition within its scope",
+  );
+  expect(facts.eligibilityInterpretation).toContain(
+    "A general answer does not lift a specific limit",
+  );
+  expect(facts.eligibilityInterpretation).not.toContain(
+    "Reusable answers cannot override permit conditions",
+  );
+  // Without limited permits the sponsorship reading against
+  // authorizedWorkCountries is still given; only the permit text is left out.
+  const general = applicationOwnerFacts(sources).eligibilityInterpretation;
+  expect(general).toContain(
+    "requiresVisaSponsorship is about work outside authorizedWorkCountries. In a country listed in authorizedWorkCountries the person can work without sponsorship",
+  );
+  expect(general).not.toContain("Limited permissions");
+  expect(facts.eligibilityInterpretation).toContain(
+    "requiresVisaSponsorship is about work outside authorizedWorkCountries",
+  );
+  expect(facts.eligibilityInterpretation).toContain(
+    "Never select a work-authorization or sponsorship choice whose wording explicitly asserts citizenship, permanent residency, green card, or domestic legal work authorization",
+  );
 });
 
 test("date of birth, postal address and citizenship reach the model as stored facts", () => {
@@ -456,10 +525,15 @@ test("attachedResume exposes structured skills, all-modes consistency guidance, 
       siteQuotaCooldown: {
         origin: "https://jobs.example.test",
         quote: "Weekly limit of 10 applications reached",
-        scope: "account",
+        scope: "platform",
+        employer: null,
+        employerKey: "",
+        resetKind: "observed_reset",
+        resetAt: null,
         resetHint: "Resets Monday",
+        windowHours: 168,
         recordedAt: "2026-12-08T10:00:00.000Z",
-        expiresAt: "2026-12-09T10:00:00.000Z",
+        expiresAt: "2026-12-15T10:00:00.000Z",
         sourceApplicationId: 12,
       },
     },
@@ -567,4 +641,53 @@ test("profile applicationFacts, standingFacts, and populated workEligibility fie
   expect(byId.get("profile.workEligibility.securityClearance")?.value).toBe(
     "None",
   );
+});
+
+test("deduplicates attachedResume text only when byte-identical to originalResume and omits empty all-null profile sub-objects", () => {
+  const sharedResumeText = "Built distributed backend services. ".repeat(80);
+  const sameResumeSources: ApplyAnswerSources = {
+    ...sources,
+    profile: {
+      ...sources.profile,
+      baseResume: {
+        ...sources.profile.baseResume,
+        textContent: sharedResumeText,
+      },
+    },
+    resumeText: sharedResumeText,
+  };
+  const sameJob = applicationJobFacts(sameResumeSources, {
+    payDisclosed: false,
+  });
+  expect(sameJob.attachedResume).toMatchObject({
+    sameTextAsOriginalResume: true,
+  });
+  expect("text" in sameJob.attachedResume).toBe(false);
+  expect(sameJob.attachedResume.label).toContain("originalResume.text");
+
+  const reformatted = applicationJobFacts(
+    { ...sameResumeSources, resumeText: sharedResumeText.trimEnd() },
+    { payDisclosed: false },
+  );
+  expect(reformatted.attachedResume).toMatchObject({
+    text: sharedResumeText.trimEnd(),
+  });
+
+  const tailoredJob = applicationJobFacts(
+    { ...sameResumeSources, resumeText: "Tailored resume text for this role." },
+    { payDisclosed: false },
+  );
+  expect(tailoredJob.attachedResume).toMatchObject({
+    text: "Tailored resume text for this role.",
+  });
+  expect("sameTextAsOriginalResume" in tailoredJob.attachedResume).toBe(false);
+
+  const owner = applicationOwnerFacts(sameResumeSources);
+  expect("professionalSummary" in owner).toBe(false);
+  expect("narrative" in owner).toBe(false);
+  expect("answerBank" in owner).toBe(false);
+  expect("applicationIdentity" in owner).toBe(false);
+  expect("skillGroups" in owner).toBe(false);
+  // workEligibility keeps explicit nulls (unknown !== false).
+  expect("workEligibility" in owner).toBe(true);
 });

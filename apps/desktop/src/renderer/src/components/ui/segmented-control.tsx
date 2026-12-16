@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { glideSegmentThumb } from "@renderer/lib/motion";
 import { cn } from "@renderer/lib/utils";
 
 /**
@@ -71,6 +72,22 @@ function SegmentedControl<TValue extends string>({
 }) {
   const isTabs = variant === "tabs";
   const trackRef = React.useRef<HTMLDivElement | null>(null);
+
+  // A new choice: the thumb (or underline) glides over from the old one.
+  // The first render, and a choice whose old segment is gone, draw at once.
+  const previousValueRef = React.useRef(value);
+  React.useLayoutEffect(() => {
+    const previous = previousValueRef.current;
+    if (previous === value) return;
+    previousValueRef.current = value;
+    const segments = trackRef.current?.querySelectorAll<HTMLElement>(
+      "[data-slot='segmented-control-segment']",
+    );
+    if (!segments) return;
+    const find = (target: string) =>
+      [...segments].find((segment) => segment.dataset.value === target);
+    glideSegmentThumb(find(previous), find(value));
+  }, [value]);
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {

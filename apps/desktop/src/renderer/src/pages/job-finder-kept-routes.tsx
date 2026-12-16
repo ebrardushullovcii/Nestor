@@ -1,5 +1,13 @@
 import { isAssistantNavigationRequest } from "@nestor/contracts";
-import { Suspense, useContext, useLayoutEffect, useRef } from "react";
+import {
+  createContext,
+  Suspense,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+} from "react";
 import type { ContextType, ReactElement, ReactNode } from "react";
 import {
   UNSAFE_LocationContext as LocationContext,
@@ -12,17 +20,23 @@ import {
 } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
 /**
- * The two lists a person goes back and forth between all day. Mounting either
- * one again on every visit cost 45-90 ms (50 rows built, laid out and
- * measured), so they stay mounted once opened and are only hidden while
- * another screen shows.
+ * The high-frequency screens a person jumps between all day. Mounting them
+ * again on every visit rebuilt hundreds of DOM nodes and refetched store
+ * data, so they stay mounted once opened and are only hidden while another
+ * screen shows. Settings resets cleanly via RetryKeptRoute if the person
+ * leaves with unsaved changes. Profile stays unkept for its autosave/tab forms.
  */
 export const KEPT_ROUTE_PATHS: readonly string[] = [
+  "/job-finder/home",
   "/job-finder/discovery",
   "/job-finder/review-queue",
+  "/job-finder/applications",
+  "/job-finder/settings",
 ];
 
 type LocationContextValue = ContextType<typeof LocationContext>;
+
+export const RetryKeptRoute = createContext<(() => void) | null>(null);
 
 interface KeptRoute {
   context: unknown;
@@ -38,7 +52,8 @@ function sameLocation(left: LocationContextValue, right: LocationContextValue) {
     left.location.search === right.location.search &&
     left.location.hash === right.location.hash &&
     (!(
-      new URLSearchParams(right.location.search).has("resumeMode") ||
+      Boolean(right.location.search) ||
+      Boolean(right.location.hash) ||
       isAssistantNavigationRequest(right.location.state)
     ) ||
       left.location.key === right.location.key)
@@ -65,6 +80,9 @@ function KeptRouteFrame(props: {
     left: number;
   } | null>(null);
   const { hidden, visibility } = props;
+  // A cached outlet includes the router's error boundary. Remount only that
+  // failed screen, without changing the URL or evicting the other list.
+  const [attempt, retry] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
     visibility.setHidden(hidden);
   }, [hidden, visibility]);
@@ -74,6 +92,8 @@ function KeptRouteFrame(props: {
     // Where and how big the shown screen is, so hidden it keeps exactly
     // that box: shown again, nothing in it moves (a hidden screen pinned to
     // the corner of the scroll area measured as a layout shift on arrival).
+    // Let ResizeObserver populate the box right after layout instead of
+    // forcing a synchronous layout flush on launch/mount.
     const measure = () => {
       box.current = {
         width: node.offsetWidth,
@@ -82,13 +102,24 @@ function KeptRouteFrame(props: {
         left: node.offsetLeft,
       };
     };
-    measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     window.addEventListener("resize", measure);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", measure);
+    };
+  }, [props.hidden]);
+  // Fallback for environments where ResizeObserver does not fire on observe
+  // (e.g. jsdom mocks): capture the box post-paint if still unmeasured.
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || props.hidden || box.current !== null) return;
+    box.current = {
+      width: node.offsetWidth,
+      height: node.offsetHeight,
+      top: node.offsetTop,
+      left: node.offsetLeft,
     };
   }, [props.hidden]);
   const hiddenBox = box.current;
@@ -118,7 +149,9 @@ function KeptRouteFrame(props: {
           : undefined
       }
     >
-      {props.children}
+      <RetryKeptRoute.Provider key={attempt} value={retry}>
+        {props.children}
+      </RetryKeptRoute.Provider>
     </div>
   );
 }
@@ -128,8 +161,8 @@ function KeptRouteFrame(props: {
  * visits. A hidden one keeps its state (open job, page, filters, scroll) and
  * the page context and location it was last shown with, so it does no work
  * while another screen changes the URL or the workspace. Coming back to the
- * same URL with nothing changed re-renders nothing at all. An explicit
- * resumeMode or marked Assistant request passes its new key even when the URL
+ * same URL with nothing changed re-renders nothing at all. An explicit query,
+ * hash, or marked Assistant request passes its new key even when the URL
  * repeats. Every other route
  * mounts fresh per path, as before, in its own Suspense boundary so a screen
  * still loading shows its opening surface rather than the previous page.

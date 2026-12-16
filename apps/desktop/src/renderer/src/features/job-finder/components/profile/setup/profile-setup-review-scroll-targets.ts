@@ -1,4 +1,8 @@
-import type { ProfileSetupReviewItem } from "./profile-setup-screen-helpers";
+import { profileRecordCardId } from "../profile-record-focus";
+import {
+  getReviewItemFormRecordId,
+  type ProfileSetupReviewItem,
+} from "./profile-setup-screen-helpers";
 
 function getReviewItemInferenceText(item: ProfileSetupReviewItem): string {
   return [
@@ -191,7 +195,8 @@ export function getReviewItemScrollTargetId(
   if (item.target.domain === "identity") {
     switch (item.target.key) {
       case "summary":
-        return "profile-setup-field-identity-summary";
+        return "profile-setup-field-identity-professional-summary";
+      case "fullName":
       case "firstName":
         return "profile-setup-field-identity-first-name";
       case "lastName":
@@ -199,13 +204,17 @@ export function getReviewItemScrollTargetId(
       case "headline":
         return "profile-setup-field-identity-headline";
       case "currentLocation":
-        return "profile-setup-field-identity-current-location";
+        return "profile-setup-field-identity-city";
+      case "contactPath":
       case "email":
         return "profile-setup-field-identity-email";
       case "phone":
         return "profile-setup-field-identity-phone";
       case "portfolioUrl":
-        return "profile-setup-field-identity-portfolio-url";
+      case "personalWebsiteUrl":
+        return "profile-setup-field-identity-website";
+      case "githubUrl":
+        return "profile-setup-field-identity-github-url";
       case "linkedinUrl":
         return "profile-setup-field-identity-linkedin-url";
       case "yearsExperience":
@@ -279,42 +288,43 @@ export function getReviewItemScrollTargetId(
         return "profile-setup-field-search-preferences-locations";
       case "workModes":
         return "profile-setup-field-search-preferences-work-modes";
+      case "compensation":
+        return "profile-setup-field-search-preferences-compensation";
+      case "salaryCurrency":
+        return "profile-setup-field-search-preferences-salary-currency";
     }
   }
 
-  if (item.target.domain === "experience") {
-    if (item.target.recordId) {
-      return `experience-record-${item.target.recordId}-${inferExperienceField(item)}`;
-    }
-
-    // A missing-record item has no role field to focus. Bring the empty
-    // Work history section (and its Add experience action) into view instead.
-    return "profile-setup-experience";
+  const cardId = getReviewItemRecordCardId(item);
+  if (!cardId) {
+    // Missing work history has an Add experience action instead of a role.
+    return item.target.domain === "experience"
+      ? "profile-setup-experience"
+      : null;
   }
-
-  if (item.target.domain === "education" && item.target.recordId) {
-    return `education-record-${item.target.recordId}-${inferEducationField(item)}`;
+  switch (item.target.domain) {
+    case "experience":
+      return `${cardId}-${inferExperienceField(item)}`;
+    case "education":
+      return `${cardId}-${inferEducationField(item)}`;
+    case "certification":
+      return `${cardId}-${inferCertificationField(item)}`;
+    case "project":
+      return `${cardId}-${inferProjectField(item)}`;
+    case "link":
+      return `${cardId}-${inferLinkField(item)}`;
+    case "language":
+      return `${cardId}-${inferLanguageField(item)}`;
+    case "proof_point":
+      return `${cardId}-${inferProofField(item)}`;
+    default:
+      return null;
   }
+}
 
-  if (item.target.domain === "certification" && item.target.recordId) {
-    return `certification-record-${item.target.recordId}-${inferCertificationField(item)}`;
-  }
-
-  if (item.target.domain === "project" && item.target.recordId) {
-    return `project-record-${item.target.recordId}-${inferProjectField(item)}`;
-  }
-
-  if (item.target.domain === "link" && item.target.recordId) {
-    return `link-record-${item.target.recordId}-${inferLinkField(item)}`;
-  }
-
-  if (item.target.domain === "language" && item.target.recordId) {
-    return `language-record-${item.target.recordId}-${inferLanguageField(item)}`;
-  }
-
-  if (item.target.domain === "proof_point" && item.target.recordId) {
-    return `proof-record-${item.target.recordId}-${inferProofField(item)}`;
-  }
-
-  return null;
+export function getReviewItemRecordCardId(item: ProfileSetupReviewItem) {
+  return profileRecordCardId(
+    item.target.domain,
+    getReviewItemFormRecordId(item),
+  );
 }

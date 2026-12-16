@@ -15,9 +15,10 @@ import {
 } from "@nestor/contracts";
 
 import type { ProfileContext } from "./profile-context";
+import { hasDocumentIdentityHold } from "./resume-identity";
 import { createUniqueId } from "./shared";
 
-export const RESUME_ANALYSIS_PROMPT_VERSION = "resume-analysis-prompts-v2";
+export const RESUME_ANALYSIS_PROMPT_VERSION = "resume-analysis-prompts-v7";
 export const RESUME_ANALYSIS_SCHEMA_VERSION = "resume-analysis-schema-v1";
 export const RESUME_ANALYSIS_POLICY_VERSION = "resume-analysis-policy-v2";
 export const RESUME_VISION_RENDER_VERSION = "resume-vision-render-v1";
@@ -137,10 +138,70 @@ export function resumeAnalysisCacheIdentitiesMatch(
   );
 }
 
+/**
+ * Matches the source bytes and analysis configuration (parser, providers,
+ * prompt/schema/policy versions) without requiring the profile/preferences
+ * context to be identical to before the first import.
+ */
+export function resumeAnalysisSourceIdentitiesMatch(
+  left: ResumeAnalysisCacheIdentity | null | undefined,
+  right: ResumeAnalysisCacheIdentity | null | undefined,
+): boolean {
+  if (!left || !right) {
+    return false;
+  }
+
+  return (
+    left.sourceSha256 === right.sourceSha256 &&
+    left.parserFingerprint === right.parserFingerprint &&
+    left.textProviderKind === right.textProviderKind &&
+    left.textProviderFingerprint === right.textProviderFingerprint &&
+    left.visionProviderKind === right.visionProviderKind &&
+    left.visionProviderFingerprint === right.visionProviderFingerprint &&
+    left.promptVersion === right.promptVersion &&
+    left.schemaVersion === right.schemaVersion &&
+    left.policyVersion === right.policyVersion
+  );
+}
+
 export interface CompatibleResumeAnalysisCacheEntry {
   run: ResumeImportRun;
   bundle: ResumeDocumentBundle;
   candidates: readonly ResumeImportFieldCandidate[];
+}
+
+function isReusableCompletedImportRun(
+  run: ResumeImportRun,
+  identity: ResumeAnalysisCacheIdentity,
+): boolean {
+  const roles = run.modelRoles;
+  const hasIncompleteTextStage =
+    run.timing?.textStages.some(
+      (stage) =>
+        stage.status !== "completed" ||
+        stage.providerKind !== identity.textProviderKind,
+    ) ?? false;
+  const hasIncompleteModelRole = [
+    roles?.text.status,
+    roles?.vision.status,
+    roles?.adjudication.status,
+  ].some(
+    (status) =>
+      status === "failed" || status === "timed_out" || status === "running",
+  );
+
+  return (
+    run.analysisProviderKind === identity.textProviderKind &&
+    (identity.visionProviderKind === null ||
+      run.visionProviderKind === identity.visionProviderKind) &&
+    !hasIncompleteTextStage &&
+    !hasIncompleteModelRole &&
+    !run.warnings.some((warning) =>
+      /(?:fell back|provider[^.]*failed|stage[^.]*failed|timed out)/iu.test(
+        warning,
+      ),
+    )
+  );
 }
 
 export async function findCompatibleResumeAnalysisCacheEntry(
@@ -155,35 +216,12 @@ export async function findCompatibleResumeAnalysisCacheEntry(
     statuses: ["applied", "review_ready"],
     limit: 100,
   });
-  const cachedRun = runs.find((run) => {
-    const roles = run.modelRoles;
-    const hasIncompleteTextStage =
-      run.timing?.textStages.some(
-        (stage) =>
-          stage.status !== "completed" ||
-          stage.providerKind !== identity.textProviderKind,
-      ) ?? false;
-    const hasFailedModelRole = [
-      roles?.text.status,
-      roles?.vision.status,
-      roles?.adjudication.status,
-    ].some((status) => status === "failed" || status === "timed_out");
-
-    return (
+  const cachedRun = runs.find(
+    (run) =>
       !run.analysisCacheHit &&
-      run.analysisProviderKind === identity.textProviderKind &&
-      (identity.visionProviderKind === null ||
-        run.visionProviderKind === identity.visionProviderKind) &&
-      !hasIncompleteTextStage &&
-      !hasFailedModelRole &&
-      !run.warnings.some((warning) =>
-        /(?:fell back|provider[^.]*failed|stage[^.]*failed|timed out)/iu.test(
-          warning,
-        ),
-      ) &&
-      resumeAnalysisCacheIdentitiesMatch(run.analysisCacheIdentity, identity)
-    );
-  });
+      isReusableCompletedImportRun(run, identity) &&
+      resumeAnalysisCacheIdentitiesMatch(run.analysisCacheIdentity, identity),
+  );
   if (!cachedRun) {
     return null;
   }
@@ -202,6 +240,78 @@ export async function findCompatibleResumeAnalysisCacheEntry(
     bundle: ResumeDocumentBundleSchema.parse(bundle),
     candidates: ResumeImportFieldCandidateSchema.array().parse(candidates),
   };
+}
+
+/**
+ * Walk this file's history newest first. A later upload can hold the person's
+ * decision even when it reused an older reading. Keep that decision if a
+ * provider change causes us to reuse an earlier analysis, or to read afresh.
+ * The file being replaced also supplies decisions about repeated facts, but
+ * its analysis is never reused for different bytes.
+ */
+export async function readResumeSourceHistory(
+  ctx: Pick<ProfileContext, "repository">,
+  input: {
+    identity: ResumeAnalysisCacheIdentity | null;
+    sourceSha256: string | null | undefined;
+    currentSourceResumeId: string | null;
+    expectedFullText: string | null;
+    supersededWarning: string;
+  },
+): Promise<{
+  cachedAnalysis: CompatibleResumeAnalysisCacheEntry | null;
+  priorSourceCandidates: ResumeImportFieldCandidate[];
+}> {
+  const priorSourceCandidates: ResumeImportFieldCandidate[] = [];
+  const sourceDigest = input.sourceSha256?.trim().toLowerCase() ?? "";
+  const hasDigest = /^[a-f0-9]{64}$/.test(sourceDigest);
+  if (!hasDigest && !input.currentSourceResumeId) {
+    return { cachedAnalysis: null, priorSourceCandidates };
+  }
+  const runs = await ctx.repository.listResumeImportRuns({
+    statuses: ["applied", "review_ready"],
+  });
+  const seenAnalyses = new Set<string>();
+  for (const run of runs) {
+    const analysisId = run.analysisCacheSourceRunId ?? run.id;
+    const sameBytes = hasDigest && run.analysisCacheIdentity?.sourceSha256 === sourceDigest;
+    const currentSource = run.sourceResumeId === input.currentSourceResumeId;
+    if (
+      (!sameBytes && !currentSource) ||
+      seenAnalyses.has(analysisId) ||
+      run.warnings.includes(input.supersededWarning)
+    )
+      continue;
+
+    const [[bundle], candidates] = await Promise.all([
+      ctx.repository.listResumeImportDocumentBundles({ runId: run.id }),
+      ctx.repository.listResumeImportFieldCandidates({ runId: run.id }),
+    ]);
+    if (!bundle || !candidates.length) continue;
+    const sameText = (bundle.fullText ?? "") === (input.expectedFullText ?? "");
+    // A run that cannot be reused still holds the person's decisions about
+    // this file, so it always joins the history a fresh reading is checked
+    // against.
+    if (
+      sameBytes &&
+      !candidates.some(hasDocumentIdentityHold) &&
+      sameText &&
+      input.identity &&
+      resumeAnalysisSourceIdentitiesMatch(
+        run.analysisCacheIdentity,
+        input.identity,
+      ) &&
+      isReusableCompletedImportRun(run, input.identity)
+    ) {
+      return {
+        cachedAnalysis: { run, bundle, candidates },
+        priorSourceCandidates,
+      };
+    }
+    seenAnalyses.add(analysisId);
+    priorSourceCandidates.push(...candidates);
+  }
+  return { cachedAnalysis: null, priorSourceCandidates };
 }
 
 export function cloneCachedResumeAnalysisArtifacts(input: {

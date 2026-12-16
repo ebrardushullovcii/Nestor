@@ -5,63 +5,32 @@ import path from "node:path";
 import { BrowserWindow } from "electron";
 import type { ResumeDraftProcessor } from "@nestor/contracts";
 import type { JobFinderDocumentManager } from "@nestor/job-finder";
-import JSZip from "jszip";
 import { getApplicationDocumentLibrary } from "../services/job-finder/application-document-library-instance";
 
-import { getPdfPageCount } from "./resume-document";
-import { inspectPdfLayout } from "./resume-document/pdf";
 import { createGeneratedResumeCleanup } from "./generated-resume-cleanup";
 import {
   listLocalResumeTemplates,
+  renderCoverLetterHtml,
   renderResumeTemplateHtml,
   sanitizeSegment,
 } from "../../shared/job-finder-resume-renderer";
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/gu, "&amp;")
-    .replace(/</gu, "&lt;")
-    .replace(/>/gu, "&gt;");
+// Previews and concurrent final renders can all request the parser at once.
+const importPdf = () => import("./resume-document/pdf");
+let pdfModule: ReturnType<typeof importPdf> | undefined;
+function loadPdf() {
+  return (pdfModule ??= importPdf().catch((error: unknown) => {
+    pdfModule = undefined;
+    throw error;
+  }));
 }
 
-/**
- * A letter on a page: the text, in paragraphs, with ordinary margins.
- *
- * Deliberately plain. A letter that looks like a letter is what an employer
- * expects; anything more decorative reads as generated.
- */
-function renderLetterHtml(text: string, authorName: string): string {
-  const paragraphs = text
-    .split(/\n{2,}/u)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean)
-    .map(
-      (paragraph) =>
-        `<p>${escapeHtml(paragraph).replace(/\n/gu, "<br />")}</p>`,
-    )
-    .join("\n");
-
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <title>${escapeHtml(authorName)} — cover letter</title>
-    <style>
-      @page { size: Letter; margin: 22mm 20mm; }
-      body {
-        font-family: Georgia, "Times New Roman", serif;
-        font-size: 11.5pt;
-        line-height: 1.55;
-        color: #111;
-        margin: 0;
-      }
-      p { margin: 0 0 12pt; }
-    </style>
-  </head>
-  <body>
-${paragraphs}
-  </body>
-</html>`;
+async function inspectLocalPdf(pdfPath: string) {
+  const { inspectPdfLayout } = await loadPdf();
+  return {
+    ...(await inspectPdfLayout(pdfPath)),
+    sha256: createHash("sha256").update(await readFile(pdfPath)).digest("hex"),
+  };
 }
 
 function escapeXml(value: string): string {
@@ -74,6 +43,7 @@ function escapeXml(value: string): string {
 }
 
 async function renderLetterDocx(text: string): Promise<Buffer> {
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const paragraphs = text
     .split(/\n{2,}/u)
@@ -333,6 +303,8 @@ function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
           maxConcurrentPdfRenders,
           controller.signal,
         );
+        const { getPdfPageCount } = await loadPdf();
+        throwIfPreviewAborted(controller.signal);
         const pageCount = await getPdfPageCount(pdfPath);
         throwIfPreviewAborted(controller.signal);
         counts.set(hash, pageCount);
@@ -362,10 +334,33 @@ function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
 /** "Jane Doe" + "resume" -> "jane-doe-resume"; never a storage id. */
 function employerFacingFileBaseName(
   fullName: string | null | undefined,
-  documentKind: "resume" | "cover-letter",
+  documentKind:
+    | "resume"
+    | "cover-letter"
+    | "motivation-letter"
+    | "supporting-statement",
 ): string {
   const name = sanitizeSegment(fullName ?? "");
   return name ? `${name}-${documentKind}` : documentKind;
+}
+
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+function sanitizeDocxFileName(
+  raw: string | null | undefined,
+  fallback: string,
+): string {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed.includes("\0")) return fallback;
+  const normalized = trimmed.replaceAll("\\", "/");
+  const base = path.posix.basename(normalized).trim();
+  if (!base || base === "." || base === ".." || /^[A-Za-z]:/u.test(base)) {
+    return fallback;
+  }
+  const stem = base.replace(/\.docx$/iu, "").trim();
+  if (!stem || stem === "." || stem === "..") return fallback;
+  return /\.docx$/iu.test(base) ? base : `${stem}.docx`;
 }
 
 export function createLocalJobFinderDocumentManager(
@@ -466,9 +461,15 @@ export function createLocalJobFinderDocumentManager(
         options.outputDirectory,
         `${Date.now()}_${randomUUID()}`,
       );
+      const purposeKind =
+        input.purpose === "motivation_letter"
+          ? "motivation-letter"
+          : input.purpose === "supporting_statement"
+            ? "supporting-statement"
+            : "cover-letter";
       const baseName = employerFacingFileBaseName(
         input.profile.fullName,
-        "cover-letter",
+        purposeKind,
       );
       if (input.fileType === "txt") {
         await mkdir(documentDirectory, { recursive: true });
@@ -505,7 +506,7 @@ export function createLocalJobFinderDocumentManager(
       const pdfPath = path.join(documentDirectory, `${baseName}.pdf`);
 
       await renderPdfFromHtml(
-        renderLetterHtml(input.text, input.profile.fullName ?? ""),
+        renderCoverLetterHtml(input.text, input.profile.fullName ?? ""),
         htmlPath,
         pdfPath,
         maxConcurrentPdfRenders,
@@ -533,7 +534,11 @@ export function createLocalJobFinderDocumentManager(
         `${Date.now()}_${randomUUID()}`,
       );
       await mkdir(directory, { recursive: true });
-      const fileName = `${employerFacingFileBaseName(input.profile.fullName, "resume")}.docx`;
+      const defaultFileName = `${employerFacingFileBaseName(
+        input.renderDocument.fullName?.trim() || input.profile.fullName,
+        "resume",
+      )}.docx`;
+      const fileName = sanitizeDocxFileName(input.fileName, defaultFileName);
       const storagePath = path.join(directory, fileName);
       const document = input.renderDocument;
       const text = [
@@ -569,8 +574,25 @@ export function createLocalJobFinderDocumentManager(
       return {
         ok: true,
         fileName,
-        mimeType:
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        mimeType: DOCX_MIME_TYPE,
+        storagePath,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+    },
+    async retainResumeDocxArtifact(input) {
+      const directory = path.join(
+        path.join(options.outputDirectory, "..", "applications"),
+        `${Date.now()}_${randomUUID()}`,
+      );
+      await mkdir(directory, { recursive: true });
+      const fileName = sanitizeDocxFileName(input.fileName, "resume.docx");
+      const storagePath = path.join(directory, fileName);
+      const bytes = Buffer.from(input.bytes);
+      await writeFile(storagePath, bytes);
+      return {
+        ok: true,
+        fileName,
+        mimeType: DOCX_MIME_TYPE,
         storagePath,
         sha256: createHash("sha256").update(bytes).digest("hex"),
       };
@@ -589,7 +611,7 @@ export function createLocalJobFinderDocumentManager(
         cleanup?.rendering(artifactDirectory);
       if (input.targetPath) cleanup?.renderingFile(input.targetPath);
       const artifactBaseName = employerFacingFileBaseName(
-        input.profile.fullName,
+        input.renderDocument.fullName?.trim() || input.profile.fullName,
         "resume",
       );
       const htmlFileName = `${artifactBaseName}.html`;
@@ -650,14 +672,7 @@ export function createLocalJobFinderDocumentManager(
       // parsing/hash work use the document worker too, leaving main to
       // coordinate files and approval writes.
       const { pageCount, lastPageFillRatio, lastPageLineCount, sha256 } =
-        options.inspectPdf
-          ? await options.inspectPdf(pdfPath)
-          : {
-              ...(await inspectPdfLayout(pdfPath)),
-              sha256: createHash("sha256")
-                .update(await readFile(pdfPath))
-                .digest("hex"),
-            };
+        await (options.inspectPdf ?? inspectLocalPdf)(pdfPath);
 
       return {
         fileName: outputFileName,

@@ -1,0 +1,96 @@
+import type { ReplyCheckAmbiguous, ReplyCheckState } from "@nestor/contracts";
+import { AlertCircle, ExternalLink, MailCheck, X } from "lucide-react";
+
+import { Button } from "@renderer/components/ui/button";
+
+import { ReplyTracking } from "./reply-tracking";
+
+export function ReplyCheckNotice(props: {
+  state: ReplyCheckState;
+  ambiguous: readonly ReplyCheckAmbiguous[];
+  onDismiss: () => void;
+  /**
+   * Opens the page's persistent Reply tracking dialog. The notice hides while
+   * a check runs (turning on automatic checks starts one), so a dialog of its
+   * own would close under the person.
+   */
+  onReview?: () => void;
+}) {
+  const { state, ambiguous, onDismiss } = props;
+  const toReview = state.changesToReview?.count ?? 0;
+  const changedNow = state.status === "completed" && state.undoId !== null && state.updatedApplications > 0;
+  const changed = changedNow || toReview > 0;
+  const earlier = !changedNow && toReview > 0
+    ? ` ${toReview} earlier ${toReview === 1 ? "update" : "updates"} from email to review.`
+    : "";
+  const needsBrowser =
+    state.availability === "signed_out" || state.availability === "unavailable";
+  const openBrowser = () => {
+    void window.nestor.browser.command({ type: "open" });
+  };
+  const message =
+    state.status === "unavailable" || state.status === "failed"
+      ? (state.summary ?? state.error ?? "Couldn't check your mailbox right now.")
+      : ambiguous.length > 0
+        ? ambiguous
+            .map((entry) => `${entry.company}: ${entry.reason}`)
+            .join(" · ")
+        : `${state.summary ??
+          (state.ambiguousCount
+            ? `${state.ambiguousCount} ${state.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${state.ambiguousCount === 1 ? "was" : "were"} left unchanged.`
+            : state.possibleMatches?.length
+              ? "Some replies could match more than one role."
+              : "")}${earlier}`.trim();
+
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-2 text-xs text-foreground-soft"
+      data-reply-check-notice
+      role="status"
+    >
+      {changed ? (
+        <MailCheck aria-hidden className="size-4 shrink-0 text-primary" />
+      ) : (
+        <AlertCircle aria-hidden className="size-4 shrink-0 text-(--warning-text)" />
+      )}
+      <p className="min-w-0 flex-1 break-words text-foreground">{message}</p>
+      {changed || state.possibleMatches?.length ? (
+        <ReplyTracking
+          review
+          adjacent={false}
+          updates={toReview || (changedNow ? state.updatedApplications : 0)}
+          possibleMatches={state.possibleMatches}
+          mailboxAvailability={state.availability}
+          {...(props.onReview
+            ? {
+                withDialog: false,
+                onOpenChange: (open: boolean) => {
+                  if (open) props.onReview?.();
+                },
+              }
+            : {})}
+        />
+      ) : null}
+      {needsBrowser ? (
+        <Button
+          onClick={openBrowser}
+          size="compact"
+          type="button"
+          variant="outline"
+        >
+          <ExternalLink aria-hidden />
+          Open Browser
+        </Button>
+      ) : null}
+      <Button
+        aria-label="Dismiss reply check notice"
+        onClick={onDismiss}
+        size="icon-sm"
+        type="button"
+        variant="ghost"
+      >
+        <X aria-hidden />
+      </Button>
+    </div>
+  );
+}

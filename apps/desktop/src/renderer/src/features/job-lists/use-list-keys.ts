@@ -2,6 +2,8 @@ import { useContext, useEffect, useRef } from "react";
 
 import { KeptRouteVisibilityContext } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
+import { prepareListRowTransition } from "./list-pane";
+
 function isTyping(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -63,7 +65,9 @@ export function useListKeys(keys: ListKeys): void {
           target.blur();
         return;
       }
-      if (document.querySelector('[aria-modal="true"]')) return;
+      for (const modal of document.querySelectorAll('[aria-modal="true"]')) {
+        if (!modal.closest('[data-kept-route="hidden"]')) return;
+      }
       const current = latest.current;
       const key = event.key.toLowerCase();
       const mod = event.ctrlKey || event.metaKey;
@@ -76,7 +80,10 @@ export function useListKeys(keys: ListKeys): void {
           Math.min(current.rows.length - 1, index + delta),
         );
         const row = current.rows[next];
-        if (row) current.setActiveId(row.id);
+        if (row && row.id !== current.activeId) {
+          prepareListRowTransition(row.id);
+          current.setActiveId(row.id);
+        }
         if (delta > 0 && next >= current.rows.length - 5) current.loadMore?.();
       };
       if (mod && key === "a") current.selectAll();
@@ -92,7 +99,15 @@ export function useListKeys(keys: ListKeys): void {
       else if ((key === "o" || key === "enter") && current.open) {
         if (current.activeId !== null) current.open(current.activeId);
       } else if (key === "/" && current.filterSelector) {
-        document.querySelector<HTMLElement>(current.filterSelector)?.focus();
+        const field = [
+          ...document.querySelectorAll<HTMLElement>(current.filterSelector),
+        ].find(
+          (node) =>
+            !node.closest('[data-kept-route="hidden"], [inert]') &&
+            !(node instanceof HTMLInputElement && node.disabled),
+        );
+        if (!field) return;
+        field.focus();
       } else {
         const action = current.actions?.[key];
         if (!action) return;

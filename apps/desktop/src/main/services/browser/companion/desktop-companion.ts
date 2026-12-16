@@ -1,0 +1,80 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { app, safeStorage, shell } from "electron";
+import {
+  externalBrowserPreferenceOf,
+  type CompanionLaunchResult,
+} from "@nestor/contracts";
+import { createPreferencesStore } from "@nestor/db/job-store";
+import { resolveDesktopUserDataDirectory } from "../../../setup/user-data-directory";
+import { getJobStore } from "../../job-store";
+import { CompanionRelay } from "./companion-relay";
+import { CompanionStore } from "./companion-store";
+import { detectBrowserProfiles } from "./companion-profiles";
+
+function extensionFolder() {
+  return app.isPackaged
+    ? join(process.resourcesPath, "browser-extension")
+    : join(app.getAppPath(), "browser-extension/dist");
+}
+
+function extensionAvailable() {
+  return existsSync(join(extensionFolder(), "manifest.json"));
+}
+
+export async function revealExtensionFolder(): Promise<CompanionLaunchResult> {
+  if (!extensionAvailable())
+    return {
+      launched: false,
+      detail: "The browser extension has not been built yet.",
+    };
+  try {
+    if (!(await shell.openPath(extensionFolder())))
+      return { launched: true, detail: "Opened the Nestor Companion folder." };
+  } catch {
+    /* Shell errors can include local paths. */
+  }
+  return {
+    launched: false,
+    detail: "Could not open the Nestor Companion folder.",
+  };
+}
+
+export async function startDesktopCompanion() {
+  const jobs = getJobStore();
+  const { settings } = createPreferencesStore(jobs);
+  const read = () =>
+    externalBrowserPreferenceOf({
+      externalBrowser: settings.read().externalBrowser ?? null,
+    });
+  let current = read();
+  const relay = await new CompanionRelay({
+    store: new CompanionStore(
+      resolveDesktopUserDataDirectory(app),
+      safeStorage,
+    ),
+    preference: () => current,
+    savePreference: (pref) => {
+      settings.patch({
+        fields: {
+          "externalBrowser.mode": pref.mode,
+          "externalBrowser.pinnedBrowserId": pref.pinnedBrowserId,
+          "externalBrowser.preferredFamily": pref.preferredFamily,
+          "externalBrowser.preferredProfileDirectory":
+            pref.preferredProfileDirectory,
+          "externalBrowser.preferredProfileLabel": pref.preferredProfileLabel,
+        },
+      });
+      current = read();
+    },
+    profiles: detectBrowserProfiles,
+    extensionAvailable,
+    revealExtensionFolder,
+  }).start();
+  const unsubscribe = jobs.onChange((change) => {
+    if (change.cause !== "settings") return;
+    current = read();
+    relay.notify();
+  });
+  return { relay, unsubscribe };
+}

@@ -101,10 +101,30 @@ const workspaceAliases = {
     currentDir,
     "../../packages/job-list-policy/src/index.ts",
   ),
+  "@nestor/ai-providers/access-state": path.resolve(
+    currentDir,
+    "../../packages/ai-providers/src/ai-provider-access-state.ts",
+  ),
+  "@nestor/ai-providers/assistant-model-route": path.resolve(
+    currentDir,
+    "../../packages/ai-providers/src/assistant-model-route.ts",
+  ),
+  "@nestor/ai-providers/model-usage-scope": path.resolve(
+    currentDir,
+    "../../packages/ai-providers/src/model-usage-scope.ts",
+  ),
+  "@nestor/ai-providers/route-env": path.resolve(
+    currentDir,
+    "../../packages/ai-providers/src/route-env.ts",
+  ),
   "@nestor/ai-providers": aiProvidersPath,
   "@nestor/browser-agent/listing-detail-extraction": path.resolve(
     currentDir,
     "../../packages/browser-agent/src/search/listing-detail-extraction.ts",
+  ),
+  "@nestor/browser-agent/public-board-feed": path.resolve(
+    currentDir,
+    "../../packages/browser-agent/src/search/public-board-feed.ts",
   ),
   "@nestor/browser-agent": browserAgentPath,
   "@nestor/browser-runtime/apply-page": path.resolve(
@@ -151,6 +171,26 @@ const workspaceAliases = {
   "@nestor/job-finder/applications": path.resolve(
     currentDir,
     "../../packages/job-finder/src/applications/index.ts",
+  ),
+  "@nestor/job-finder/replies": path.resolve(
+    currentDir,
+    "../../packages/job-finder/src/replies/index.ts",
+  ),
+  "@nestor/job-finder/application-identity": path.resolve(
+    currentDir,
+    "../../packages/job-finder/src/applications/application-identity.ts",
+  ),
+  "@nestor/job-finder/application-preparation-progress": path.resolve(
+    currentDir,
+    "../../packages/job-finder/src/internal/application-preparation-progress.ts",
+  ),
+  "@nestor/job-finder/assistant-host": path.resolve(
+    currentDir,
+    "../../packages/job-finder/src/assistant/host-entry.ts",
+  ),
+  "@nestor/job-finder/profile-service": path.resolve(
+    currentDir,
+    "../../packages/job-finder/src/profile-service.ts",
   ),
   "@nestor/job-finder/needs-you": path.resolve(
     currentDir,

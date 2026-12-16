@@ -1,8 +1,6 @@
 import type { ConversationModel } from "@nestor/agent-runtime";
-import {
-  withModelUsageContext,
-  type AssistantModelRoute,
-} from "@nestor/ai-providers";
+import type { AssistantModelRoute } from "@nestor/ai-providers";
+import { withModelUsageContext } from "@nestor/ai-providers/model-usage-scope";
 
 import { createScriptedAssistantModel } from "./scripted-model";
 import type { AssistantModelHandle } from "./session-host";
@@ -24,15 +22,22 @@ export function createAssistantModelHandle(
       conversationId: string,
     ): ConversationModel["chatWithTools"] =>
     (messages, tools, options) =>
-      withModelUsageContext({ purpose: "assistant" }, () =>
-        target.client.chatWithTools(messages, tools, {
+      withModelUsageContext({ purpose: "assistant" }, () => {
+        const systemContent =
+          messages[0]?.role === "system" &&
+          typeof messages[0].content === "string" &&
+          messages[0].content.length > 0
+            ? messages[0].content
+            : undefined;
+        return target.client.chatWithTools(messages, tools, {
           ...(options?.signal ? { signal: options.signal } : {}),
           ...(options?.onStreamEvent
             ? { onStreamEvent: options.onStreamEvent }
             : {}),
+          ...(systemContent ? { stableSystem: systemContent } : {}),
           conversationKey: `assistant:${conversationId}`,
-        }),
-      );
+        });
+      });
   return {
     name: route.model,
     scripted: false,

@@ -5,9 +5,10 @@ import {
   resetModelCredentialRejections,
 } from "./model-request-transport";
 import {
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
+  AiProviderNotConfiguredError,
   describeAiAccessFailure,
   resetAiAccessState,
-  runAiAccessRechecks,
   type AiAccessReason,
   type AiKeyOwner,
 } from "./ai-provider-access-state";
@@ -15,11 +16,17 @@ import {
 export {
   AI_ACCESS_MESSAGES,
   AI_ACCESS_STEPS,
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
   AI_SERVICE_PAUSED_MESSAGE,
+  AiProviderNotConfiguredError,
   LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS,
+  NO_AI_PROVIDER_REASON,
   aiAccessMessage,
+  aiProviderAccessReasonFromMessage,
+  checkAiAccessAgain,
   formatRetryAfterDuration,
   isLongRetryAfterAccountPause,
+  letAiCallsThroughNow,
   markAiKeyAsNestors,
   AI_ACCESS_RECHECK_MS,
   aiAccessBlocks,
@@ -51,24 +58,6 @@ export interface AiProviderAccessFailure {
 
 const MAX_CAUSE_DEPTH = 16;
 
-/**
- * Check the refused AI account again now, without waiting for the
- * transport's pause: the person says they topped it up or fixed the key.
- * True when waiting work started a call to find out.
- */
-export function checkAiAccessAgain(): boolean {
-  resetModelCredentialRejections();
-  return runAiAccessRechecks();
-}
-
-/**
- * The person started work again themselves: let its calls reach the
- * service now instead of answering from the transport's pause.
- */
-export function letAiCallsThroughNow(): void {
-  resetModelCredentialRejections();
-}
-
 /** Test seam: forget refused accounts, their listeners and the transport's pause. */
 export function resetAiAccessForTests(): void {
   resetAiAccessState();
@@ -96,6 +85,15 @@ export function getAiProviderAccessFailure(
             current.errorCode,
           );
           if (failure) return failure;
+        }
+        if (current instanceof AiProviderNotConfiguredError) {
+          return {
+            reason: "route",
+            owner: "person",
+            message: AI_MODEL_NOT_CONFIGURED_MESSAGE,
+            providerMessage: null,
+            actionUrl: null,
+          };
         }
         if (current instanceof AggregateError)
           for (const child of current.errors as unknown[]) next.push(child);

@@ -8,7 +8,10 @@ import {
   extractResumeDocument,
   shouldFallbackToEmbeddedDocxResponse,
 } from "./resume-document";
-import { buildBundleFromText } from "./resume-document-utils";
+import {
+  buildBundleFromText,
+  normalizeExtractedText,
+} from "./resume-document-utils";
 
 const tempDirectories: string[] = [];
 
@@ -59,6 +62,12 @@ afterEach(async () => {
       .splice(0)
       .map((directory) => rm(directory, { recursive: true, force: true })),
   );
+});
+
+test("closes detached punctuation without consuming line or paragraph breaks", () => {
+  expect(
+    normalizeExtractedText("Skills : SQL , .NET\r\n\r\n.NET Lead\r\n! Important"),
+  ).toBe("Skills: SQL, .NET\n\n.NET Lead\n! Important");
 });
 
 describe("resume document parser worker orchestration", () => {

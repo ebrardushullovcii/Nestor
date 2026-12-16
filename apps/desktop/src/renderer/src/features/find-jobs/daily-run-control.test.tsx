@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
-import type { DailyRunState, DesktopDailyRunBridge } from "@nestor/contracts";
+import type {
+  DailyRunCycle,
+  DailyRunState,
+  DesktopDailyRunBridge,
+} from "@nestor/contracts";
 import {
   cleanup,
   fireEvent,
@@ -13,11 +17,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@renderer/components/ui/toast";
 
-import { DailyRunControl } from "./daily-run-control";
+import { DailyRunControl, formatDailySendUsage } from "./daily-run-control";
 
 function LocationDisplay() {
   const loc = useLocation();
-  return <div data-testid="location">{`${loc.pathname}${loc.hash}`}</div>;
+  return (
+    <div data-testid="location">{`${loc.pathname}${loc.search}${loc.hash}`}</div>
+  );
 }
 
 function makeState(overrides: Partial<DailyRunState> = {}): DailyRunState {
@@ -37,6 +43,7 @@ function makeState(overrides: Partial<DailyRunState> = {}): DailyRunState {
     activeCycle: null,
     lastCycle: null,
     sentToday: 0,
+    heldToday: { uncertain: 0, sending: 0, review: 0, filling: 0 },
     applyMode: "confirm_before_submit",
     paused: false,
     pauseReason: null,
@@ -146,7 +153,252 @@ afterEach(() => {
   cleanup();
 });
 
+describe("formatDailySendUsage", () => {
+  const none = { uncertain: 0, sending: 0, review: 0, filling: 0 };
+
+  it("keeps the plain count when nothing is held", () => {
+    expect(formatDailySendUsage({ sentToday: 1, heldToday: none }, 2)).toEqual({
+      summary: "1 of 2 sent today",
+      detail: null,
+    });
+    expect(formatDailySendUsage({ sentToday: 1, heldToday: none }, null)).toEqual({
+      summary: "1 sent today · No daily send limit",
+      detail: null,
+    });
+  });
+
+  it("shows forms waiting for review as held slots, not sends", () => {
+    expect(
+      formatDailySendUsage({ sentToday: 0, heldToday: { ...none, review: 2 } }, 2),
+    ).toEqual({
+      summary: "2 of 2 daily slots used · 0 sent, 2 held",
+      detail: "Held by 2 Daily forms waiting for your review.",
+    });
+  });
+
+  it("names every held kind once and explains when an uncertain send counts", () => {
+    expect(
+      formatDailySendUsage(
+        { sentToday: 1, heldToday: { uncertain: 1, sending: 1, review: 1, filling: 2 } },
+        10,
+      ),
+    ).toEqual({
+      summary: "6 of 10 daily slots used · 1 sent, 5 held",
+      detail:
+        "Held by 1 send attempted today, not confirmed yet, 1 send in progress, 1 Daily form waiting for your review, 2 forms queued or being filled. A send confirmed later counts toward the day it was made.",
+    });
+  });
+
+  it("lists unconfirmed work without calling it held when there is no cap", () => {
+    expect(
+      formatDailySendUsage({ sentToday: 2, heldToday: { ...none, uncertain: 2 } }, null),
+    ).toEqual({
+      summary: "2 sent today · No daily send limit",
+      detail:
+        "Not counted as sent yet: 2 sends attempted today, not confirmed yet. A send confirmed later counts toward the day it was made.",
+    });
+  });
+
+  it("does not hide usage above the cap from sends made outside Daily", () => {
+    expect(
+      formatDailySendUsage({ sentToday: 3, heldToday: { ...none, filling: 1 } }, 2).summary,
+    ).toBe("4 of 2 daily slots used · 3 sent, 1 held");
+  });
+});
+
 describe("DailyRunControl", () => {
+  const cycle: DailyRunCycle = {
+    id: "run-2",
+    trigger: "manual",
+    status: "completed",
+    phase: "idle",
+    startedAt: "2026-11-11T10:00:00Z",
+    finishedAt: "2026-11-11T10:03:00Z",
+    searchId: "search-2",
+    foundCount: 12,
+    shortlistedCount: 2,
+    appliedCount: 2,
+    sentCount: 0,
+    needsYouCount: 0,
+    skippedBlockedEmployersCount: 1,
+    skippedCapCount: 3,
+    error: null,
+  };
+
+  it("explains unqueued jobs and follows the current job link from a later page", async () => {
+    const { action } = setupBridge(makeState({ lastCycle: cycle }));
+    const run = vi.fn((_name: string, query: { preparationOffset?: number }) =>
+      Promise.resolve({
+        cycle: { ...cycle, shortlistedCount: 23, appliedCount: 0, error: "The posting is region-ineligible: Only in Portugal" },
+        search: { added: 9, merged: 3, alreadySaved: 4 },
+        previousCycleId: null, nextCycleId: null, current: {},
+        attention: { applications: 0, questions: 0, files: 0, browserSteps: 0, parked: 0 },
+        sentAfterRun: 0, confirmedAfterRun: 0, total: 0, applications: [],
+        preparation: {
+          total: 21, missing: 2, counts: { place: 20, resume_failed: 1 },
+          jobs: query.preparationOffset
+            ? [{ jobId: 91, company: "Oak", title: "Backend Engineer",
+                stage: "shortlisted", reason: "resume_failed", detail: "PDF error", source: "run" }]
+            : Array.from({length:20},(_,i)=>({
+                jobId: i + 1, company: "Elm", title: `Engineer ${i+1}`,
+                stage: "hidden", reason: "place", detail: "Only in Portugal", source: "current",
+              })),
+        },
+      }),
+    );
+    Object.assign(window.nestor, { jobs: { run, onChange: () => () => undefined } });
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /Daily run/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "View run history" }));
+    await screen.findByText(/9 new jobs/);
+    expect(screen.queryByText(/region-ineligible/)).toBeNull();
+    fireEvent.click(screen.getByText("23 shortlisted jobs didn’t reach Apply"));
+    expect(screen.getByText("Location restrictions · 20")).toBeTruthy();
+    expect(screen.getByText("Writing failure · 1")).toBeTruthy();
+    expect(screen.getByText("No saved details for 2 jobs.")).toBeTruthy();
+    expect(screen.getAllByText("Only in Portugal")).toHaveLength(20);
+    fireEvent.click(screen.getByRole("button", { name: "More jobs" }));
+    fireEvent.click(await screen.findByText("Backend Engineer"));
+    expect(screen.getByText("PDF error")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open job" }));
+    expect(run.mock.calls[1]?.[1].preparationOffset).toBe(20);
+    await waitFor(() => expect(screen.getByTestId("location").textContent)
+      .toBe("/job-finder/review-queue?jobId=91"));
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it("shows the original queue counts and links to each application's current state", async () => {
+    const { action } = setupBridge(makeState({ lastCycle: cycle }));
+    const run = vi.fn(
+      (_name: string, query: { cycleId: string; state?: string }) => {
+        const earlier = query.cycleId === "run-1";
+        return Promise.resolve({
+          cycle: {
+            ...cycle,
+            id: query.cycleId,
+            needsYouCount: earlier ? 1 : 0,
+          },
+          previousCycleId: earlier ? null : "run-1",
+          nextCycleId: earlier ? "run-2" : null,
+          current: earlier ? {} : { submitted: 2, uncertain: 1 },
+          attention: {
+            applications: 0,
+            questions: 0,
+            files: 0,
+            browserSteps: 0,
+            parked: 0,
+          },
+          sentAfterRun: earlier ? 0 : 1,
+          confirmedAfterRun: earlier ? 0 : 1,
+          total: earlier ? 0 : 2,
+          applications: earlier
+            ? []
+            : [
+                {
+                  id: 5,
+                  jobId: 77,
+                  title: "Engineer",
+                  company: "Elm",
+                  state: "submitted",
+                },
+                {
+                  id: 6,
+                  jobId: 78,
+                  title: "Designer",
+                  company: "Oak",
+                  state: "uncertain",
+                },
+              ].filter((a) => !query.state || a.state === query.state),
+        });
+      },
+    );
+    Object.assign(window.nestor, {
+      jobs: { run, onChange: () => () => undefined },
+    });
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /Daily run/i }));
+    await screen.findByText(/Last run · 2 queued/);
+    expect(screen.queryByText(/2 applied/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View run history" }));
+    await screen.findByText("Applications now");
+    expect(screen.getByText("Confirmed sent by run end")).toBeTruthy();
+    expect(
+      screen.getByText("Sent during this run, confirmed after it ended · 1"),
+    ).toBeTruthy();
+    expect(screen.getByText("Sent after this run · 1")).toBeTruthy();
+    expect(screen.queryByText(/browser step/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Older run" }));
+    await screen.findByText("Only totals are available for this run.");
+    await screen.findByText(
+      /Applications needing attention at the end of this run · 1/,
+    );
+    expect(screen.queryByText("Sent after this run · 1")).toBeNull();
+    expect(screen.queryByText(/confirmed after it ended/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Newer run" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check submission 1" }),
+    );
+    await screen.findByText("Designer");
+    expect(
+      screen
+        .getByRole("button", { name: "Check submission 1" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.queryByText("Engineer")).toBeNull();
+    fireEvent.click(screen.getByText("Designer"));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/job-finder/applications?jobId=78",
+      ),
+    );
+    expect(action).not.toHaveBeenCalled();
+    expect(run.mock.calls.map(([name]) => name)).toEqual(
+      Array(4).fill("daily_run_report"),
+    );
+  });
+
+  it("shows held slots next to confirmed sends in the popover", async () => {
+    setupBridge(
+      makeState({
+        schedule: { ...makeState().schedule, dailySendCap: 2 },
+        sentToday: 0,
+        heldToday: { uncertain: 0, sending: 0, review: 2, filling: 0 },
+      }),
+    );
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /Daily run/i }));
+    expect(
+      await screen.findByText("2 of 2 daily slots used · 0 sent, 2 held"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Held by 2 Daily forms waiting for your review."),
+    ).toBeTruthy();
+    expect(screen.queryByText("0 of 2 sent today")).toBeNull();
+  });
+
+  it("opens the actual Needs you route from an account pause", async () => {
+    setupBridge(
+      makeState({
+        activeCycle: {
+          ...cycle,
+          status: "paused",
+          phase: "paused",
+          finishedAt: null,
+        },
+        paused: true,
+        pauseReason: "AI account needs you",
+      }),
+    );
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /Daily run/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Needs you" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/job-finder/actions",
+      ),
+    );
+  });
+
   it("starts off by default, defaults to 09:00 when enabled, edits dailySendCap, and links read-only authority to Settings > Applying", async () => {
     const { update } = setupBridge(
       makeState({
@@ -268,7 +520,7 @@ describe("DailyRunControl", () => {
     );
 
     renderControl();
-    await screen.findByText(/Applying · 3 sent, 1 needs you/);
+    await screen.findByText(/Applying · 3 sent, 1 needing attention/);
 
     fireEvent.click(screen.getByRole("button", { name: "Pause daily run" }));
     await waitFor(() =>

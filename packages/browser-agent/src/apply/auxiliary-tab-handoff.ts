@@ -27,7 +27,6 @@ import type {
   ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
-  ApplyProposal,
 } from "./types";
 
 const SESSION_SUBSTEP_PATH_RE =
@@ -218,6 +217,8 @@ export interface ReviewFieldOwner {
 }
 
 export interface ReviewFormBucket {
+  /** Writes to a still-mounted step before the site displays its panel. */
+  collapsedWrites?: Map<string, string>;
   reviewFilled: Map<string, ApplyAgentResult["filled"][number]>;
   reviewLabels: Map<string, string>;
   observedFields: Set<string>;
@@ -417,6 +418,26 @@ export function supersedeAuxiliarySlotOnUpload(input: {
   }
 }
 
+function collapsedPanelField(page: ApplyFormObservation, c: ApplyFormControl) {
+  return (
+    (page.step.index !== null || page.step.label) &&
+    !c.visible &&
+    c.visibility?.cssHidden &&
+    c.visibility.zeroSize
+  );
+}
+
+function mountedControl(page: ApplyFormObservation, c: ApplyFormControl) {
+  return JSON.stringify([
+    page.url?.split(/[?#]/u)[0],
+    c.frame,
+    c.scopeKey ?? c.formIndex,
+    c.kind,
+    c.nativeIdentity,
+    c.ref,
+  ]);
+}
+
 export function reconcileReviewFormBucket(input: {
   bucket: ReviewFormBucket;
   next: ApplyFormObservation;
@@ -496,15 +517,52 @@ export function reconcileReviewFormBucket(input: {
         (control.visible || !!questionLabel(control, "")),
     )
     .map((control) => ({ control, fieldKey: fieldKeyFor(next, control) }))
-    .filter(
-      ({ control, fieldKey }) =>
-        !!reviewLabel(control) || bucket.reviewLabels.has(fieldKey),
-    );
+    .filter(({ control, fieldKey }) => {
+      // A wizard can keep every panel mounted. A collapsed panel's values
+      // belong to its own step. Keep readback for fields already seen here,
+      // including controls the employer collapses after a choice.
+      if (collapsedPanelField(next, control) && !bucket.fieldOwners.has(fieldKey))
+        return false;
+      return !!reviewLabel(control) || bucket.reviewLabels.has(fieldKey);
+    });
+  // A batch can reach a later panel before navigation. Move that write to
+  // its displayed step, retaining its original source. Forget the association
+  // on unmount so a later form reusing a ref gets a separate record.
+  const early = bucket.collapsedWrites;
+  if (early?.size) {
+    const mounted = new Set(next.controls.map((c) => mountedControl(next, c)));
+    for (const id of early.keys()) if (!mounted.has(id)) early.delete(id);
+    for (const { control, fieldKey } of controls) {
+      if (!control.visible) continue;
+      const id = mountedControl(next, control);
+      const from = early.get(id);
+      if (!from) continue;
+      early.delete(id);
+      const write = bucket.reviewFilled.get(from);
+      if (!write || from === fieldKey) continue;
+      bucket.reviewFilled.delete(from);
+      bucket.reviewFilled.set(fieldKey, { ...write, fieldKey });
+    }
+  }
+  const currentScreenPrefix = `${screenKey(next)}|`;
+  const currentFieldKeys = new Set(controls.map(({ fieldKey }) => fieldKey));
   const checkedFields = new Set(
     controls
       .filter(({ control }) => control.checked)
       .map(({ fieldKey }) => fieldKey),
   );
+  const evictStaleSameScreenKeys = (activeFieldKey: string, label: string) => {
+    const normalized = normalizeFormQuestionPrompt(label);
+    if (!normalized) return;
+    for (const [staleKey, staleEntry] of bucket.reviewFilled) {
+      if (staleKey === activeFieldKey) continue;
+      if (!staleKey.startsWith(currentScreenPrefix)) continue;
+      if (currentFieldKeys.has(staleKey)) continue;
+      if (normalizeFormQuestionPrompt(staleEntry.label) === normalized) {
+        bucket.reviewFilled.delete(staleKey);
+      }
+    }
+  };
   for (const { control: c, fieldKey } of controls) {
     bucket.fieldOwners.set(fieldKey, {
       formIndex: c.formIndex,
@@ -558,6 +616,7 @@ export function reconcileReviewFormBucket(input: {
       continue;
     }
     const existing = bucket.reviewFilled.get(fieldKey);
+    evictStaleSameScreenKeys(fieldKey, label);
     if (existing?.answer.value === value) {
       bucket.reviewFilled.set(fieldKey, {
         ...existing,
@@ -627,40 +686,48 @@ export function reconcileReviewFormBucket(input: {
 export function recordBucketFilledWrite(input: {
   bucket: ReviewFormBucket;
   filledLog: ApplyAgentResult["filled"];
-  before: ApplyFormObservation;
+  observation: ApplyFormObservation;
   control: ApplyFormControl | undefined;
   fieldKey: string;
   entry: ApplyAgentResult["filled"][number];
-  proposal: ApplyProposal;
+  deliberatelyCleared: boolean;
   nonReadable: boolean;
   onWriteAccepted?: () => void;
 }): void {
   const {
     bucket,
     filledLog,
-    before,
+    observation,
     control,
     fieldKey,
     entry,
-    proposal,
+    deliberatelyCleared,
     nonReadable,
     onWriteAccepted,
   } = input;
   if (
     control &&
     (!isApplicantAnswerControl(control) ||
-      isBackingChoiceControl(control, before.controls))
+      isBackingChoiceControl(control, observation.controls))
   ) {
     return;
   }
   onWriteAccepted?.();
+  if (
+    control &&
+    collapsedPanelField(observation, control) &&
+    !bucket.fieldOwners.has(fieldKey)
+  ) {
+    const early = (bucket.collapsedWrites ??= new Map<string, string>());
+    const id = mountedControl(observation, control);
+    const prior = early.get(id);
+    if (prior && prior !== fieldKey) bucket.reviewFilled.delete(prior);
+    early.set(id, fieldKey);
+  }
   const latest = bucket.reviewFilled.get(fieldKey);
   filledLog.push(entry);
   const resolvedLabel = latest?.label ?? entry.label;
   const normalizedResolvedLabel = normalizeFormQuestionPrompt(resolvedLabel);
-  const deliberatelyCleared =
-    (proposal.tool === "type" && !proposal.text.trim()) ||
-    (proposal.tool === "set_checkbox" && !proposal.checked);
   if (deliberatelyCleared) {
     bucket.postSendClearedFieldKeys.add(fieldKey);
     if (normalizedResolvedLabel) {

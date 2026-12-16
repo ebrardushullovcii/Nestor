@@ -17,6 +17,7 @@ import type { CSSProperties, MouseEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { cn } from "@renderer/lib/cn";
+import { useEffectWhileKeptRouteShown } from "../../lib/kept-route-visibility";
 import { SHELL_SCROLLING_ROUTE_BOTTOM_GUTTER_CANCEL_CLASS } from "../../lib/job-finder-shell-gutters";
 import { PageHeaderStack } from "../../components/page-header";
 import {
@@ -36,11 +37,15 @@ import {
   useSettingsDirtySections,
 } from "./settings-dirty-sections";
 import { SettingsApplyingWritingSection } from "./settings-applying-writing-section";
+import { SettingsLeaveGuard } from "./settings-leave-guard";
 import { SettingsRuntimeSummary } from "./settings-runtime-summary";
 import { focusSettingsSection } from "./settings-section-anchor";
 import { SettingsSupportControls } from "./settings-support-controls";
 import { SettingsUnsavedChangesBar } from "./settings-unsaved-changes-bar";
 import { SettingsWorkspaceControls } from "./settings-workspace-controls";
+
+export const SETTINGS_PAGE_DESCRIPTION =
+  "Most settings save as you go: a choice when you pick it, typed text when you pause or leave the field. AI provider and key changes apply when you save them.";
 
 // `Application authority` was product vocabulary, not user vocabulary.
 // The boundary and every permission it describes are
@@ -52,6 +57,8 @@ export const SETTINGS_APPLICATION_AUTHORITY_LABEL =
 
 /** The nearest ancestor that scrolls vertically (the shell's main). */
 function scrollParentOf(element: HTMLElement): HTMLElement | null {
+  const shellScroller = element.closest<HTMLElement>(".screen-scroll-area");
+  if (shellScroller) return shellScroller;
   for (let node = element.parentElement; node; node = node.parentElement) {
     const overflow = getComputedStyle(node).overflowY;
     if (overflow === "auto" || overflow === "scroll") return node;
@@ -190,10 +197,29 @@ export function SettingsScreen(props: {
   );
   const location = useLocation();
   const { dirtySections, registry } = useSettingsDirtySections();
+  const [isResettingWorkspace, setIsResettingWorkspace] = useState(false);
+
+  const handleResetWorkspace = async () => {
+    setIsResettingWorkspace(true);
+    try {
+      const result = await onResetWorkspace();
+      if (result === false) setIsResettingWorkspace(false);
+      return result;
+    } catch (error) {
+      setIsResettingWorkspace(false);
+      throw error;
+    }
+  };
+
+  const locationHashRef = useRef(location.hash);
+  locationHashRef.current = location.hash;
 
   useLayoutEffect(() => {
     // A hash names a whole section or one group inside it (Find jobs links to
     // the search-pickiness group), and the nav marks the owning section.
+    if (rootRef.current?.closest('[data-kept-route="hidden"]')) {
+      return;
+    }
     const targetId = location.hash.slice(1);
     if (!targetId) {
       return;
@@ -214,7 +240,7 @@ export function SettingsScreen(props: {
   // sticky band's bottom edge: the heading that just slid under the band, not
   // whichever section happens to fill most of the window. At the very end of
   // the page the last section is current even if its top never got there.
-  useEffect(() => {
+  useEffectWhileKeptRouteShown(() => {
     const root = rootRef.current;
     const scroller = root ? scrollParentOf(root) : null;
     if (!root || !scroller) return undefined;
@@ -245,7 +271,12 @@ export function SettingsScreen(props: {
     };
     scroller.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
-    schedule();
+    // At scrollTop 0 the first section is already active; calling `update`
+    // immediately would measure every `content-visibility: auto` section below
+    // the fold and defeat deferred layout on first paint. When returning to
+    // a kept Settings page at the top without a hash, reset the active tab.
+    if (scroller.scrollTop > 0) schedule();
+    else if (!locationHashRef.current) setActiveSectionId(settingsTabs[0]!.id);
     return () => {
       scroller.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
@@ -280,8 +311,15 @@ export function SettingsScreen(props: {
   // The row scrolls sideways when it is wider than the page, so the current
   // section's link is brought into view as the page scrolls. Only the row's
   // own scrollLeft moves; the page's vertical scroll is never touched.
+  const subnavScrollInitializedRef = useRef(false);
   useEffect(() => {
     const row = subnavRowRef.current;
+    if (!subnavScrollInitializedRef.current) {
+      subnavScrollInitializedRef.current = true;
+      // On initial mount at the first tab, ResizeObserver paints the faded
+      // edges after layout without forcing a synchronous layout here.
+      if (activeSectionId === settingsTabs[0]?.id) return;
+    }
     const link = row?.querySelector<HTMLElement>('[aria-current="location"]');
     if (row && link) {
       const start = link.offsetLeft - row.offsetLeft;
@@ -298,23 +336,37 @@ export function SettingsScreen(props: {
   const hasUnsavedBar = dirtySections.length > 0;
   useEffect(() => {
     const bar = unsavedBarRef.current;
-    if (!bar || typeof ResizeObserver === "undefined") {
+    if (!bar) {
       return;
     }
-    const observer = new ResizeObserver(() => {
-      const height = bar.getBoundingClientRect().height;
-      // Unmeasured layouts (jsdom) report 0px; keep the wrap-aware floor so
-      // the last card can always be scrolled clear of the sticky bar.
-      if (height <= 0) {
-        return;
-      }
-      rootRef.current?.style.setProperty(
-        SETTINGS_UNSAVED_BAR_CLEARANCE_VARIABLE,
-        `${Math.ceil(height) + SETTINGS_UNSAVED_BAR_BOTTOM_GAP_PX}px`,
-      );
-    });
-    observer.observe(bar);
-    return () => observer.disconnect();
+    // Anything the browser scrolls into view (a focused control, a find, a
+    // Tab press) stops above the bar instead of under it: the inline
+    // Discard came to rest behind the bar and could not be clicked.
+    const root = rootRef.current;
+    const scroller = root ? scrollParentOf(root) : null;
+    const clearance = (px: number) => {
+      root?.style.setProperty(SETTINGS_UNSAVED_BAR_CLEARANCE_VARIABLE, `${px}px`);
+      if (scroller) scroller.style.scrollPaddingBottom = `${px}px`;
+    };
+    clearance(SETTINGS_UNSAVED_BAR_CLEARANCE_FALLBACK_PX);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            const height = bar.getBoundingClientRect().height;
+            // Unmeasured layouts (jsdom) report 0px; keep the wrap-aware
+            // floor so the last card can always be scrolled clear of the
+            // sticky bar.
+            if (height <= 0) {
+              return;
+            }
+            clearance(Math.ceil(height) + SETTINGS_UNSAVED_BAR_BOTTOM_GAP_PX);
+          });
+    observer?.observe(bar);
+    return () => {
+      observer?.disconnect();
+      if (scroller) scroller.style.scrollPaddingBottom = "";
+    };
   }, [hasUnsavedBar]);
 
   const handleSectionAnchorClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -368,12 +420,16 @@ export function SettingsScreen(props: {
         } as CSSProperties
       }
     >
+      <SettingsLeaveGuard
+        bypass={isResettingWorkspace}
+        dirtySections={dirtySections}
+      />
+
       <PageHeaderStack
-        // The save model, said once and the same as Profile's: every pick
-        // and switch saves the moment it changes, typed text when the person
-        // pauses or leaves the field (and when Settings closes). A Save
-        // button appears only to retry a save that failed.
-        description="Everything saves as you go: a choice when you pick it, typed text when you pause or leave the field."
+        // Honest save model: most choices save the moment they change and
+        // typed text saves on pause/blur/close; AI provider and key edits stay
+        // pending until explicitly saved (never auto-switched).
+        description={SETTINGS_PAGE_DESCRIPTION}
         title="Settings"
       />
 
@@ -460,6 +516,7 @@ export function SettingsScreen(props: {
       <SettingsDirtySectionsProvider registry={registry}>
         <section
           aria-labelledby="settings-ai-behavior-heading"
+          data-settings-first-section
           className="scroll-mt-(--settings-subnav-offset) min-w-0"
           id="settings-ai-behavior"
           tabIndex={-1}
@@ -583,7 +640,7 @@ export function SettingsScreen(props: {
           <h2 className="sr-only" id="settings-danger-zone-heading">
             Delete everything
           </h2>
-          <SettingsWorkspaceControls onResetWorkspace={onResetWorkspace} />
+          <SettingsWorkspaceControls onResetWorkspace={handleResetWorkspace} />
         </section>
       </SettingsDirtySectionsProvider>
 

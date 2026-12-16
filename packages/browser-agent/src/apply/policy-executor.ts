@@ -17,6 +17,7 @@ import type {
   ApplyWriteResult,
 } from "@nestor/contracts";
 import { meaningHash, meaningTargetHash } from "./answer-meaning";
+import { storedFacts } from "./application-facts";
 import { inferActionKind, normalizeSignal } from "./control-classification";
 import {
   formatBoundedOfferedOptions,
@@ -60,6 +61,10 @@ export function createApplyGuardState(
 }
 export interface ApplyExecutorDeps {
   seenObservation?: ApplyFormObservation;
+  /** True only when `seenObservation` came from an immediately preceding `observe()` with no intervening browser work. */
+  reuseSeenObservation?: boolean;
+  /** When true (inside a multi-field fill_fields batch), skip the post-write full-page observe() for succeeded non-lookup field writes; caller flushes one observe() after the batch. */
+  deferObserve?: boolean;
   config: ApplyAgentConfig;
   now: () => Date;
   guardState: ApplyGuardState;
@@ -83,6 +88,8 @@ export type ApplyExecutionOutcome =
       stateNote?: string;
       valueReadability?: ApplyControlValueReadability;
       observation: ApplyFormObservation;
+      /** True when the post-write full-page observe() was deferred for batch flushing. */
+      observationDeferred?: boolean;
     }
   | {
       kind: "attached";
@@ -265,6 +272,53 @@ export function buildPendingQuestion(input: {
     ...(note ? { note } : {}),
     submittedAnswer: null,
     status: "detected",
+  };
+}
+
+/** The record's phrase for a value the model entered without a stored source. */
+const CHOSEN_ANSWER_SOURCE = "chosen for this application";
+
+/**
+ * Resolve the source the model cited. The value on the page is recorded
+ * separately, since a source can be adapted or combined with other facts.
+ */
+export function citedStoredSource(
+  config: ApplyAgentConfig,
+  sourceId: string,
+): Pick<ApplyAnswer, "sourceKind" | "provenanceLabel"> | null {
+  if (sourceId.startsWith("employerAnswer.")) {
+    // The person's answer given for another role at this employer.
+    const earlier = config.earlierQuestionAnswers?.find(
+      (entry) => entry.storedFactId === sourceId && entry.priorRole,
+    );
+    return earlier?.priorRole
+      ? {
+          sourceKind: "answer_library",
+          provenanceLabel: `your answer for ${earlier.priorRole.title} at ${earlier.priorRole.company}`,
+        }
+      : null;
+  }
+  if (
+    !sourceId.startsWith("profile.") &&
+    !sourceId.startsWith("answerLibrary.")
+  )
+    return null;
+  const fact = storedFacts(config.sources, {
+    payDisclosed: config.authority.salaryDisclosure === "answer_from_profile",
+  }).find((entry) => entry.sourceId === sourceId);
+  if (!fact) return null;
+  const saved =
+    fact.sourceKind === "answer_library"
+      ? config.sources.reusableAnswers.find(
+          (answer) => `answerLibrary.${answer.id}` === sourceId,
+        )
+      : undefined;
+  return {
+    sourceKind: fact.sourceKind,
+    // The same words the review uses when a grounding note names this answer.
+    provenanceLabel: saved
+      ? `your saved answer "${saved.question}"`
+      : fact.provenanceLabel,
   };
 }
 
@@ -461,46 +515,34 @@ function readBackFilledValue(
     const observedItems = observedControl.selectedItems?.filter(
       (item) => item.trim().length > 0,
     );
-    if (proposal.tool === "select") {
-      if (observedControl.selectedItems !== undefined) {
-        return observedItems?.length ? formatReadbackItems(observedItems) : "";
-      }
-      if (!observedControl.answered) return "";
-      const observedLabel = observedControl.selectedOptionLabel.trim();
-      if (observedLabel) return observedLabel;
-      return readableValue(observedControl.value);
-    }
-    if (observedControl.selectedItems !== undefined) {
-      return observedItems?.length ? formatReadbackItems(observedItems) : "";
-    }
-    const observedValue = observedControl.value;
-    if (observedValue.trim()) {
-      if (
-        (observedControl.kind === "select" ||
-          observedControl.kind === "combobox") &&
-        isOpaqueControlValue(observedValue)
-      ) {
-        if (observedItems?.length) return formatReadbackItems(observedItems);
-        return observedControl.selectedOptionLabel.trim();
-      }
-      return observedValue;
-    }
-    if (observedItems?.length) return formatReadbackItems(observedItems);
+    if (observedItems)
+      return observedItems.length ? formatReadbackItems(observedItems) : "";
     const observedLabel = observedControl.selectedOptionLabel.trim();
-    if (observedLabel) return observedLabel;
-    return "";
+    if (proposal.tool === "select") {
+      if (!observedControl.answered) return "";
+      return observedLabel || readableValue(observedControl.value);
+    }
+    if (observedControl.kind === "combobox" && observedLabel)
+      return observedLabel;
+    const observedValue = observedControl.value;
+    if (
+      (observedControl.kind === "select" ||
+        observedControl.kind === "combobox") &&
+      isOpaqueControlValue(observedValue)
+    )
+      return observedLabel;
+    return observedValue.trim() ? observedValue : observedLabel;
   }
   const stateItems = result.controlState?.selectedItems?.filter(
     (item) => item.trim().length > 0,
   );
-  if (proposal.tool === "select") {
-    if (stateItems?.length) return formatReadbackItems(stateItems);
-    const stateOptions = result.controlState?.selectedOptions
-      ?.map((option) => option.trim())
-      .filter(Boolean);
-    if (stateOptions?.length) return formatReadbackItems(stateOptions);
-    return readableValue(result.observedValue);
-  }
+  if (stateItems)
+    return stateItems.length ? formatReadbackItems(stateItems) : "";
+  const stateOptions = result.controlState?.selectedOptions
+    ?.map((option) => option.trim())
+    .filter(Boolean);
+  if (stateOptions?.length) return formatReadbackItems(stateOptions);
+  if (proposal.tool === "select") return readableValue(result.observedValue);
   return result.observedValue;
 }
 
@@ -540,7 +582,14 @@ export async function executeApplyProposal(
         : {}),
       forPerson: proposal.forPerson ?? [],
     };
-  const observation = await config.hands.observe();
+  const observation =
+    deps.reuseSeenObservation &&
+    deps.seenObservation &&
+    proposal.tool !== "observe" &&
+    proposal.tool !== "read_text" &&
+    proposal.tool !== "submit_application"
+      ? deps.seenObservation
+      : await config.hands.observe();
   const failed = (
     reason: string,
     uploadFailed = false,
@@ -571,6 +620,7 @@ export async function executeApplyProposal(
       observation.controls.map((control) => [control.ref, control]),
     );
     const proposalQuery = proposal.query?.trim() || undefined;
+    let inspectedAny = false;
     for (const ref of new Set(proposal.refs)) {
       config.signal?.throwIfAborted();
       const control = controls.get(ref);
@@ -582,6 +632,7 @@ export async function executeApplyProposal(
         deps.onProgress?.();
         continue;
       }
+      inspectedAny = true;
       const label = questionPrompt(control);
       try {
         const inspectOptions =
@@ -621,7 +672,7 @@ export async function executeApplyProposal(
     return {
       kind: "read",
       text: JSON.stringify({ pickers }),
-      observation: await config.hands.observe(),
+      observation: inspectedAny ? await config.hands.observe() : observation,
     };
   }
   if (proposal.tool === "read_text")
@@ -710,12 +761,7 @@ export async function executeApplyProposal(
             "Attachment";
           uploadedAttachment = {
             documentId: document.id,
-            ...(document.kind === "resume" &&
-            document.mimeType === "application/pdf"
-              ? {
-                  savedSha256: createHash("sha256").update(bytes).digest("hex"),
-                }
-              : {}),
+            savedSha256: createHash("sha256").update(bytes).digest("hex"),
             fileName: document.fileName,
             label: document.label,
             controlLabel: targetLabel,
@@ -845,10 +891,7 @@ export async function executeApplyProposal(
         kind: "attached",
         attachment: {
           documentId: document.id,
-          ...(document.kind === "resume" &&
-          document.mimeType === "application/pdf"
-            ? { savedSha256: createHash("sha256").update(bytes).digest("hex") }
-            : {}),
+          savedSha256: createHash("sha256").update(bytes).digest("hex"),
           fileName: document.fileName,
           label: document.label,
           controlLabel: questionPrompt(control),
@@ -890,7 +933,40 @@ export async function executeApplyProposal(
               )
             : await config.hands.chooseOption(proposal.ref, value)
           : await config.hands.setToggle(proposal.ref, proposal.checked);
-    const after = await config.hands.observe();
+    const selectConfirmedFromState = (res: ApplyWriteResult): boolean => {
+      if (!res.ok) return false;
+      const cs = res.controlState;
+      if (!cs) return true;
+      if (cs.present === false) return false;
+      if (
+        cs.valueReadability === "opaque" ||
+        cs.valueReadability === "unreadable"
+      )
+        return true;
+      return Boolean(
+        cs.selectedOptions?.some((option) => option.trim()) ||
+          cs.selectedItems?.some((item) => item.trim()) ||
+          (cs.value !== undefined && cs.value.trim().length > 0),
+      );
+    };
+    const canDeferObserve = Boolean(
+      deps.deferObserve &&
+        result.ok &&
+        !isVerificationInput &&
+        result.controlState?.present !== false &&
+        control.nativePhoneCountry === undefined &&
+        !(
+          proposal.tool === "type" &&
+          (control.kind === "combobox" ||
+            control.selectedItems !== undefined ||
+            result.optionList !== undefined ||
+            result.controlState?.selectedItems !== undefined)
+        ) &&
+        !(proposal.tool === "select" && !selectConfirmedFromState(result)),
+    );
+    const after = canDeferObserve
+      ? observation
+      : await config.hands.observe();
     const factOptions = {
       query:
         proposal.tool === "type" || proposal.tool === "select"
@@ -917,9 +993,9 @@ export async function executeApplyProposal(
         ),
         observation: after,
       };
-    const observedControl = after.controls.find(
-      (entry) => entry.ref === proposal.ref,
-    );
+    const observedControl = canDeferObserve
+      ? undefined
+      : after.controls.find((entry) => entry.ref === proposal.ref);
     const valueReadability = observedControl
       ? observedControl.valueReadability
       : result.controlState?.valueReadability;
@@ -957,52 +1033,82 @@ export async function executeApplyProposal(
         progress: true,
       };
     deps.guardState.lastFieldLabel = questionPrompt(control);
-    const sourceId = proposal.storedFactId ?? `chosen.${control.ref}`;
-    const saved = config.sources.reusableAnswers.find(
-      (a) => `answerLibrary.${a.id}` === sourceId,
-    );
-    if (proposal.tool === "set_checkbox" && observedControl) {
+    // A redraw can remove the editor before either read. The keystrokes
+    // alone cannot tell us which item, if any, the picker kept.
+    if (
+      proposal.tool === "type" &&
+      proposal.text.trim() &&
+      !canDeferObserve &&
+      !observedControl &&
+      (control.selectedItems !== undefined ||
+        result.controlState?.selectedItems !== undefined) &&
+      !result.controlState?.selectedItems?.length &&
+      !result.controlState?.selectedOptions?.length
+    )
+      return {
+        kind: "moved",
+        note: "Entered search text. The picker changed before a selection could be read back.",
+        observation: after,
+        progress: true,
+      };
+    // A field may cite a single stored ID in groundedIn instead of the
+    // dedicated argument. Resolve only a complete ID supplied to the model.
+    // A list of several sources has no implicit primary source.
+    const reference = proposal.groundedIn?.length === 1
+      ? proposal.groundedIn[0]
+      : undefined;
+    const citedId = proposal.storedFactId ?? reference;
+    const source = citedId ? citedStoredSource(config, citedId) : null;
+    const sourceId = proposal.storedFactId ??
+      (source && reference ? reference : `chosen.${control.ref}`);
+    const checkedNow = observedControl
+      ? observedControl.checked
+      : result.controlState?.checked;
+    if (proposal.tool === "set_checkbox" && checkedNow !== undefined) {
       value =
         control.kind === "radio"
-          ? observedControl.checked
+          ? checkedNow
             ? control.label || control.value
             : ""
-          : observedControl.checked
+          : checkedNow
             ? "Yes"
             : "No";
     }
     const savedAnswersById = new Map(
       config.sources.reusableAnswers.map((a) => [a.id, a.question]),
     );
-    const provenanceLabel = saved
-      ? `your saved answer "${saved.question}"`
-      : "chosen for this application";
+    const entered =
+      proposal.tool === "type" || proposal.tool === "select"
+        ? readBackFilledValue(
+            proposal,
+            result,
+            observedControl,
+            valueReadability,
+          )
+        : value;
+    const provenanceLabel = source?.provenanceLabel ?? CHOSEN_ANSWER_SOURCE;
     const answer: ApplyAnswer = {
-      value:
-        proposal.tool === "type" || proposal.tool === "select"
-          ? readBackFilledValue(
-              proposal,
-              result,
-              observedControl,
-              valueReadability,
-            )
-          : value,
+      value: entered,
       kind: control.questionKind,
       sourceId,
-      sourceKind: saved
-        ? "answer_library"
-        : sourceId.startsWith("profile.")
-          ? "profile"
-          : "generated",
+      sourceKind: source?.sourceKind ?? "generated",
       provenanceLabel,
-      groundedIn: sanitizeReviewGroundingEntries(proposal.groundedIn, {
-        answerSource: provenanceLabel,
-        savedAnswersById,
-      }),
+      groundedIn: sanitizeReviewGroundingEntries(
+        proposal.groundedIn?.map((entry) =>
+          source && entry === sourceId ? provenanceLabel : entry,
+        ),
+        { answerSource: provenanceLabel, savedAnswersById },
+      ),
     };
     return {
       kind: "filled",
-      stateNote: writeFacts(result, after, proposal.ref, false, factOptions),
+      stateNote: writeFacts(
+        result,
+        canDeferObserve ? undefined : after,
+        proposal.ref,
+        false,
+        factOptions,
+      ),
       ...(valueReadability === "opaque" || valueReadability === "unreadable"
         ? { valueReadability }
         : {}),
@@ -1015,6 +1121,7 @@ export async function executeApplyProposal(
         at,
       },
       observation: after,
+      ...(canDeferObserve ? { observationDeferred: true } : {}),
     };
   }
   let pressNote = "";
@@ -1038,7 +1145,9 @@ export async function executeApplyProposal(
         : proposal.tool === "follow_link"
           ? await config.hands.followLink(proposal.ref)
           : proposal.tool === "navigate"
-            ? await config.hands.navigate(proposal.url)
+            ? proposal.fresh
+              ? await config.hands.navigate(proposal.url, { fresh: true })
+              : await config.hands.navigate(proposal.url)
             : await config.hands.goBack();
     if (proposal.tool === "click") {
       const written = result as ApplyWriteResult;

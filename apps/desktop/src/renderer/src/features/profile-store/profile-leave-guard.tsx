@@ -38,6 +38,8 @@ export function ProfileLeaveGuard(props: {
    * already under way.
    */
   onSave?: () => Promise<boolean>;
+  /** Called right before leaving when the person explicitly chooses to discard. */
+  onDiscard?: () => void;
 }) {
   const confirmation = useMemo<JobFinderLeaveConfirmation | null>(() => {
     const reasons = [
@@ -110,7 +112,10 @@ export function ProfileLeaveGuard(props: {
         if (blocker.state === "blocked") blocker.reset();
       }}
       onLeaveWithoutSaving={() => {
-        if (blocker.state === "blocked") blocker.proceed();
+        if (blocker.state === "blocked") {
+          latest.current.onDiscard?.();
+          blocker.proceed();
+        }
       }}
       onSave={async () => {
         savePressed.current = true;

@@ -44,31 +44,37 @@ function normalizeRecordDate(value: unknown): string {
     return "";
   }
 
-  const trimmed = value
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .replace(/\./g, "");
-  if (!trimmed) {
+  const raw = value.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!raw) {
     return "";
   }
 
-  if (trimmed === "present" || trimmed === "current") {
+  if (
+    raw === "present" ||
+    raw === "current" ||
+    raw === "ongoing" ||
+    raw === "now"
+  ) {
     return "present";
   }
 
-  const isoMonthMatch = trimmed.match(/^(\d{4})-(\d{2})(?:-\d{2})?$/);
+  const isoMonthMatch = raw.match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/);
   if (isoMonthMatch) {
-    return `${isoMonthMatch[1]}-${isoMonthMatch[2]}`;
+    const month = Number.parseInt(isoMonthMatch[2] ?? "", 10);
+    if (Number.isInteger(month) && month >= 1 && month <= 12) {
+      return `${isoMonthMatch[1]}-${String(month).padStart(2, "0")}`;
+    }
   }
 
-  const slashFullDateMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (slashFullDateMatch) {
-    const firstToken = slashFullDateMatch[1] ?? "";
-    const secondToken = slashFullDateMatch[2] ?? "";
+  const slashOrDotFullDateMatch = raw.match(
+    /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/,
+  );
+  if (slashOrDotFullDateMatch) {
+    const firstToken = slashOrDotFullDateMatch[1] ?? "";
+    const secondToken = slashOrDotFullDateMatch[2] ?? "";
     const first = Number.parseInt(firstToken, 10);
     const second = Number.parseInt(secondToken, 10);
-    const year = slashFullDateMatch[3] ?? "";
+    const year = slashOrDotFullDateMatch[3] ?? "";
     const month =
       first > 12
         ? second
@@ -83,14 +89,16 @@ function normalizeRecordDate(value: unknown): string {
     }
   }
 
-  const slashMonthMatch = trimmed.match(/^(\d{1,2})\/(\d{4})$/);
-  if (slashMonthMatch) {
-    const month = Number.parseInt(slashMonthMatch[1] ?? "", 10);
+  const slashOrDotMonthMatch = raw.match(/^(\d{1,2})[/.](\d{4})$/);
+  if (slashOrDotMonthMatch) {
+    const month = Number.parseInt(slashOrDotMonthMatch[1] ?? "", 10);
 
     if (Number.isInteger(month) && month >= 1 && month <= 12) {
-      return `${slashMonthMatch[2]}-${String(month).padStart(2, "0")}`;
+      return `${slashOrDotMonthMatch[2]}-${String(month).padStart(2, "0")}`;
     }
   }
+
+  const trimmed = raw.replace(/\./g, "");
 
   const monthByName: Record<string, string> = {
     jan: "01",

@@ -1,6 +1,7 @@
 import type { BrowserAgentPermissions } from "@nestor/contracts";
 import type {
   CandidateProfile,
+  EligibilityConflictBehavior,
   JobDiscoveryTarget,
   JobSearchPreferences,
   JobSearchRecord,
@@ -26,6 +27,7 @@ export interface JobSearchContext {
   sources: readonly JobDiscoveryTarget[];
   sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
   remoteCountsAsAnyLocation?: boolean;
+  eligibilityConflictBehavior?: EligibilityConflictBehavior;
   countryOptionFallbacks?: readonly SavedOptionFallback[];
   /** The person's confirmed saved answers: eligibility facts for fit. */
   savedAnswers?: readonly SavedFitAnswer[];
@@ -53,6 +55,19 @@ export interface JobSearchRunnerDeps {
    * person stopped by closing the browser may use it again.
    */
   onExplicitStart?: () => void;
+  /** Track one sign-in check until this site's reads settle, independently of other sites and Fit. */
+  onSourceCheck?(
+    sourceId: number,
+    sourceUrl: string,
+    signal: AbortSignal,
+  ): ((result: "resolved" | "sign_in" | "unconfirmed") => void) | undefined;
+  /** Attach this search's waiting page to the durable sign-in task. */
+  onSourceAccessRequested?(
+    sourceId: number,
+    taskId: number | null,
+    signal: AbortSignal,
+    sourceUrl: string,
+  ): void;
   /** Whether the AI account lets calls through; the app's own by default. */
   aiAccess?: AiAccessWatch;
   /**
@@ -93,6 +108,8 @@ export interface JobSearchRunner {
   /** Starts the quiet period if an edit initialized the runner. */
   scheduleProfileFit(): void;
   /** Scores new jobs and saved jobs that are due for a refresh. */
-  scoreUnscored(explicit?: boolean): Promise<number>;
+  scoreUnscored(explicit?: boolean, ids?: readonly number[]): Promise<number>;
+  /** Join normal Fit recovery and return the input revision the pass started with. */
+  refreshDailyFits(signal: AbortSignal): Promise<string>;
   prioritizeFit(ids: readonly number[]): void;
 }

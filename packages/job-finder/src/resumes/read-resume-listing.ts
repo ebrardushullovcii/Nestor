@@ -1,16 +1,25 @@
 import {
   getAiProviderAccessFailure,
   getRejectedModelRequest,
+  isAiProviderAccessMessage,
   isAiProviderRateLimited,
   isAiServiceBusy,
 } from "@nestor/ai-providers";
-import type { JobDetail } from "@nestor/contracts";
 import {
-  isSpecificApplyUrl,
-  type JobStore,
-  type ResumeStore,
-} from "@nestor/db/job-store";
-import type { PostingReader } from "../internal/browser-listing-read";
+  resumePostingMessage,
+  type JobDetail,
+  type ResumePostingResult,
+} from "@nestor/contracts";
+import type { JobStore, ResumeStore } from "@nestor/db/job-store";
+import {
+  listingIdentity,
+  PostingAccessBlockedError,
+  PostingAiAccessError,
+  type PostingReader,
+} from "../internal/browser-listing-read";
+import { recordEmployerPageLocation } from "../job-search/employer-page-location";
+
+export { PostingAccessBlockedError, PostingAiAccessError };
 
 const words = (value: string) =>
   value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -27,14 +36,45 @@ export function hasPostingText(
   return words(text).some((word) => !heading.has(word));
 }
 
+class PostingVerdictError extends Error {
+  readonly postingResult: ResumePostingResult;
+
+  constructor(
+    category: ResumePostingResult["category"],
+    detail: string | { reason: string; exclusionKind?: ResumePostingResult["exclusionKind"] },
+  ) {
+    const reason = typeof detail === "string" ? detail : detail.reason;
+    super(
+      typeof detail === "string"
+        ? detail
+        : resumePostingMessage({ category, reason }),
+    );
+    this.postingResult = {
+      category,
+      reason,
+      ...(category === "person_exclusion" && typeof detail !== "string" && detail.exclusionKind
+        ? { exclusionKind: detail.exclusionKind }
+        : {}),
+    };
+  }
+}
+
 /** The posting says it is closed; no resume is written for it. */
-export class PostingClosedError extends Error {
+export class PostingClosedError extends PostingVerdictError {
   override name = "PostingClosedError";
+
+  constructor(detail: string | { reason: string }) {
+    super("closed", detail);
+  }
 }
 
 /** The posting link opened a different role than requested; no resume is written for it. */
-export class PostingMismatchError extends Error {
+export class PostingMismatchError extends PostingVerdictError {
   override name = "PostingMismatchError";
+
+  constructor(detail: string | { reason: string }) {
+    super("mismatch", detail);
+  }
 }
 
 /** The posting could not be read or verified live (e.g. bot wall or error page). */
@@ -51,31 +91,40 @@ export class PostingVerificationTransientError extends Error {
   }
 }
 
-export type PostingIneligibleReasonKind =
-  | "waitlisted"
-  | "region_ineligible"
-  | "cooldown"
-  | "skipped";
-
 /**
  * The posting is waitlisted/closed-intake, region-ineligible, or excluded by
  * an active employer cooldown or cap; no resume is written for it.
  */
-export class PostingIneligibleError extends Error {
+export class PostingIneligibleError extends PostingVerdictError {
   override name = "PostingIneligibleError";
+  readonly exclusionKind?: "duplicate" | "cooldown" | "language" | undefined;
 
   constructor(
-    readonly reasonKind: PostingIneligibleReasonKind,
-    message: string,
+    category: ResumePostingResult["category"],
+    detail:
+      | string
+      | {
+          reason: string;
+          exclusionKind?: "duplicate" | "cooldown" | "language" | undefined;
+        },
   ) {
-    super(message);
+    super(category, detail);
+    if (typeof detail !== "string" && detail.exclusionKind) {
+      this.exclusionKind = detail.exclusionKind;
+    }
   }
 }
 
 /** True for recoverable live-read failures (unreadable bot walls / transient errors), never model verdicts. */
-export function isRecoverablePostingReadError(error: unknown): boolean {
+export function isRecoverablePostingReadError(
+  error: unknown,
+): error is
+  | PostingUnreadableError
+  | PostingAccessBlockedError
+  | PostingVerificationTransientError {
   return (
     error instanceof PostingUnreadableError ||
+    error instanceof PostingAccessBlockedError ||
     error instanceof PostingVerificationTransientError
   );
 }
@@ -93,7 +142,10 @@ export function isRecoverablePostingReadError(error: unknown): boolean {
  * is enabled so the Apply agent can judge on the live employer page.
  */
 export function createResumeListingReader(deps: {
-  store?: Pick<JobStore, "sql"> & Partial<Pick<JobStore, "notify">>;
+  store?: Pick<
+    JobStore,
+    "sql" | "getJob" | "transaction" | "recordEmployerPageLocation" | "notify"
+  >;
   resumes: Pick<ResumeStore, "saveListing">;
   readPosting?: PostingReader;
 }) {
@@ -127,7 +179,7 @@ export function createResumeListingReader(deps: {
     const closed = storedClosureRow
       ? Boolean(
           storedClosureRow.stage_note?.startsWith("Closed:") ||
-            storedClosureRow.hide_owner === "closed_listing",
+          storedClosureRow.hide_owner === "closed_listing",
         )
       : Boolean(job.stageNote?.startsWith("Closed:"));
     return {
@@ -147,6 +199,8 @@ export function createResumeListingReader(deps: {
        * bypasses real model verdicts, known-closed postings, or AI provider failures.
        */
       fallbackToSavedOnReadError?: boolean;
+      /** Shortlist writes own a lease. Apply reads before claiming one. */
+      assertCurrent?: () => void;
     } = {},
   ) {
     const saved = hasPostingText(job, job.description);
@@ -158,10 +212,12 @@ export function createResumeListingReader(deps: {
         );
       }
       if (saved) return job;
-      throw new Error("Browser reading is unavailable.");
+      throw new PostingVerificationTransientError(
+        "Browser reading is unavailable.",
+      );
     }
     try {
-      return await readListing(job, signal);
+      return await readListing(job, signal, options.assertCurrent);
     } catch (error) {
       signal.throwIfAborted();
       if (
@@ -182,8 +238,15 @@ export function createResumeListingReader(deps: {
     }
   };
 
-  async function readListing(job: JobDetail, signal: AbortSignal) {
-    if (!deps.readPosting) throw new Error("Browser reading is unavailable.");
+  async function readListing(
+    job: JobDetail,
+    signal: AbortSignal,
+    assertCurrent?: () => void,
+  ) {
+    if (!deps.readPosting)
+      throw new PostingVerificationTransientError(
+        "Browser reading is unavailable.",
+      );
     let posting;
     try {
       posting = await deps.readPosting(job, signal);
@@ -193,10 +256,13 @@ export function createResumeListingReader(deps: {
         error instanceof PostingClosedError ||
         error instanceof PostingIneligibleError ||
         error instanceof PostingMismatchError ||
+        error instanceof PostingAccessBlockedError ||
+        error instanceof PostingAiAccessError ||
         error instanceof PostingUnreadableError ||
         error instanceof PostingVerificationTransientError ||
         getRejectedModelRequest(error) ||
         getAiProviderAccessFailure(error) ||
+        (error instanceof Error && isAiProviderAccessMessage(error.message)) ||
         isAiProviderRateLimited(error) ||
         isAiServiceBusy(error)
       ) {
@@ -211,84 +277,60 @@ export function createResumeListingReader(deps: {
     // Check listing identity BEFORE searchRejection so a redirect to a
     // different rejected vacancy never closes or skips the requested job.
     if (posting.requestedListingMatch?.same === false)
-      throw new PostingMismatchError(
-        `The listing opened a different role: ${posting.requestedListingMatch.reason} Check the job link before writing its resume.`,
-      );
+      throw new PostingMismatchError(posting.requestedListingMatch);
+    const hasText = hasPostingText(job, posting.description);
+    const samePostingEstablished =
+      posting.requestedListingMatch?.same === true ||
+      listingIdentity(job).matchesKnownUrl(posting);
+    const evidence = posting.employerPageLocation;
+    const store = deps.store;
+    if (
+      store &&
+      (samePostingEstablished || posting.matchedByListingUrl) &&
+      evidence
+    ) {
+      // A restriction exits before saveListing. Record the same evidence for
+      // both outcomes, preserving a newer observation made during this read.
+      job = store.transaction(() => {
+        assertCurrent?.();
+        const current = store.getJob(job.id);
+        if (
+          !current ||
+          current.url !== job.url ||
+          current.applyUrl !== job.applyUrl ||
+          current.stageChangedAt !== job.stageChangedAt
+        )
+          return job;
+        if (
+          JSON.stringify(current.facts.employerPageLocation) !==
+          JSON.stringify(job.facts.employerPageLocation)
+        ) {
+          return current;
+        }
+        recordEmployerPageLocation(store, job.id, evidence);
+        return store.getJob(job.id)!;
+      });
+    } else {
+      assertCurrent?.();
+    }
     const rejection = posting.searchRejection;
     if (rejection) {
       if (rejection.category === "closed")
-        throw new PostingClosedError(
-          `The posting is closed: ${rejection.reason}`,
-        );
-      if (rejection.category === "not_a_listing")
-        throw new PostingIneligibleError(
-          "waitlisted",
-          `The posting is not accepting active applications: ${rejection.reason}`,
-        );
-      if (rejection.category === "place")
-        throw new PostingIneligibleError(
-          "region_ineligible",
-          `The posting is region-ineligible: ${rejection.reason}`,
-        );
-      if (rejection.category === "person_exclusion")
-        throw new PostingIneligibleError(
-          "cooldown",
-          `The posting is excluded for this candidate: ${rejection.reason}`,
-        );
+        throw new PostingClosedError(rejection);
+      if (
+        rejection.category === "not_a_listing" ||
+        rejection.category === "place" ||
+        rejection.category === "person_exclusion"
+      )
+        throw new PostingIneligibleError(rejection.category, rejection);
       if (rejection.category === "unreadable")
         throw new PostingUnreadableError(
           `The posting could not be verified: ${rejection.reason}`,
         );
     }
-    if (!hasPostingText(job, posting.description)) {
-      throw new PostingUnreadableError(
-        "The full listing could not be read. Try writing the resume again when the posting is available.",
-      );
+    if (!hasText) {
+      throw new PostingUnreadableError("The full listing could not be read.");
     }
-    const normalizeUrlKey = (
-      value: string | null | undefined,
-    ): string | null => {
-      if (!value?.trim()) return null;
-      try {
-        const parsed = new URL(value.trim());
-        // Preserve pathname case and non-empty hash routes (e.g. /jobs#/one vs /jobs#/two);
-        // only normalize scheme/host case and strip trailing slashes on non-root paths.
-        const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
-        const hash = parsed.hash.length > 1 ? parsed.hash : "";
-        return `${parsed.origin.toLowerCase()}${pathname}${parsed.search}${hash}`;
-      } catch {
-        return value.trim().replace(/\/+$/u, "");
-      }
-    };
-    const jobListingUrlKeys = new Set(
-      [job.url, ...job.sightings.map((s) => s.url)]
-        .map(normalizeUrlKey)
-        .filter((key): key is string => Boolean(key)),
-    );
-    const jobSpecificApplyUrlKeys = new Set(
-      [job.applyUrl, ...job.sightings.map((s) => s.applyUrl)]
-        .filter((url): url is string => Boolean(url && isSpecificApplyUrl(url)))
-        .map(normalizeUrlKey)
-        .filter((key): key is string => Boolean(key)),
-    );
-    const postingCanonicalKey = normalizeUrlKey(posting.canonicalUrl);
-    const postingApplyKey =
-      posting.applicationUrl && isSpecificApplyUrl(posting.applicationUrl)
-        ? normalizeUrlKey(posting.applicationUrl)
-        : null;
-    const postingUrlMatches =
-      Boolean(
-        postingCanonicalKey &&
-        (jobListingUrlKeys.has(postingCanonicalKey) ||
-          jobSpecificApplyUrlKeys.has(postingCanonicalKey)),
-      ) ||
-      Boolean(
-        postingApplyKey &&
-        (jobSpecificApplyUrlKeys.has(postingApplyKey) ||
-          jobListingUrlKeys.has(postingApplyKey)),
-      );
-    const samePostingEstablished =
-      posting.requestedListingMatch?.same === true || postingUrlMatches;
     const storedClosureRow = readStoredClosureRow(job.id);
     const isCurrentlyClosed = readKnownClosure(job, storedClosureRow).closed;
     if (isCurrentlyClosed && !samePostingEstablished) {

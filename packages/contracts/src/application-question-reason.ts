@@ -9,6 +9,16 @@ export const ApplicationQuestionAskReasonSchema = z.object({
   check: z.string().min(1).optional(),
   // The model's reason, often quoting the site's question: kept whole.
   detail: z.string().min(1),
+  /** The model's eligibility decision, separate from an answer on the form. */
+  eligibilityConflict: z
+    .object({
+      kind: z.enum(["work_authorization", "residence", "language", "place", "other"]),
+      requirement: z.string().trim().min(1),
+      applicantFact: z.string().trim().min(1).optional(),
+    })
+    .optional(),
+  /** Apply marked this decision as specific to the posting. */
+  roleSpecific: z.boolean().optional(),
   /** Context actually confirmed now; never a reconstructed historical fact. */
   eligibilityContext: z
     .object({

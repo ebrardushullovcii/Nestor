@@ -1,5 +1,6 @@
 import type { TrackedApplication } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
 /** One application in full, kept current as it or its history changes. */
 export function useApplication(jobId: number | null) {
@@ -11,9 +12,15 @@ export function useApplication(jobId: number | null) {
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(jobId);
   latest.current = jobId;
+  const dirtyWhileHidden = useRef(false);
+  const onShownChange = useRef<(() => void) | null>(null);
+  // Reads can finish out of order (a save, then Undo); only the newest counts.
+  const readSeq = useRef(0);
 
   const load = useCallback(async () => {
     const id = latest.current;
+    const seq = ++readSeq.current;
+    dirtyWhileHidden.current = false;
     if (id === null) {
       setApplication(null);
       setError(null);
@@ -23,11 +30,12 @@ export function useApplication(jobId: number | null) {
       const next = await window.nestor.tracker.run("get_application", {
         jobId: id,
       });
-      if (latest.current !== id) return;
+      if (latest.current !== id || seq !== readSeq.current) return;
       setApplication(next);
       setError(null);
     } catch (failure) {
-      if (latest.current === id) setError(describeError(failure));
+      if (latest.current === id && seq === readSeq.current)
+        setError(describeError(failure));
     }
   }, []);
 
@@ -41,11 +49,21 @@ export function useApplication(jobId: number | null) {
     () =>
       window.nestor.jobs.onChange((change) => {
         const id = latest.current;
-        if (id !== null && (change.ids === null || change.ids.includes(id)))
-          void load();
+        if (id !== null && (change.ids === null || change.ids.includes(id))) {
+          if (onShownChange.current) onShownChange.current();
+          else dirtyWhileHidden.current = true;
+        }
       }),
-    [load],
+    [],
   );
+
+  useEffectWhileKeptRouteShown(() => {
+    onShownChange.current = () => void load();
+    if (dirtyWhileHidden.current) void load();
+    return () => {
+      onShownChange.current = null;
+    };
+  }, [load]);
 
   return { application, error, reload: load };
 }

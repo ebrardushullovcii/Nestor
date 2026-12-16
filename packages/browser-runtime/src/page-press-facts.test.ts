@@ -523,3 +523,185 @@ test("compactResponseText strips scripts from inline HTML fragments and prefixed
   );
   expect(compactResponseText(jsonWithComment)).toBe(jsonWithComment);
 });
+
+// Live Batches 2 and 3: Wellfound's RudderStack beacon and Greenhouse's
+// Snowplow beacon go to the board's own subdomains and were stamped
+// finalSubmit beside the real application request.
+const RUDDERSTACK_TRACK = JSON.stringify({
+  channel: "web",
+  context: { library: { name: "RudderLabs JavaScript SDK", version: "3.0.0" } },
+  type: "track",
+  messageId: "f1c7c1b2-1a1b-4c4c-9d9d-000000000001",
+  originalTimestamp: "2026-12-15T03:17:20.000Z",
+  anonymousId: "anon-1",
+  userId: "",
+  event: "Application Submitted",
+  properties: { name: "Easy Apply", page: "/jobs/123" },
+  integrations: { All: true },
+  sentAt: "2026-12-15T03:17:20.100Z",
+});
+const RUDDERSTACK_BATCH = JSON.stringify({
+  batch: [JSON.parse(RUDDERSTACK_TRACK) as unknown],
+  sentAt: "2026-12-15T03:17:20.100Z",
+});
+const SNOWPLOW_TP2 = JSON.stringify({
+  schema:
+    "iglu:com.snowplowanalytics.snowplow/payload_data/jsonschema/1-0-4",
+  data: [{ e: "ue", url: "https://job-boards.greenhouse.io/acme/jobs/1", aid: "jben" }],
+});
+
+test.each([
+  {
+    name: "first-party page views",
+    page: "https://jobs.example.test/openings/41",
+    beacons: [
+      ["https://jobs.example.test/pageview", ""],
+      ["https://jobs.example.test/v1/page-views/", "{}"],
+      ["https://jobs.example.test/events", '{"event":"page_view","path":"/jobs/41"}'],
+    ],
+    submit: [
+      "https://jobs.example.test/pageview/applications",
+      '{"event":"page_view","path":"/jobs/41","answers":["Yes"]}',
+    ],
+  },
+  {
+    name: "Wellfound Easy Apply",
+    page: "https://wellfound.com/jobs/123-engineer",
+    beacons: [
+      ["https://rddrstck.wellfound.com/v1/track", RUDDERSTACK_TRACK],
+      ["https://rddrstck.wellfound.com/v1/batch", RUDDERSTACK_BATCH],
+    ],
+    submit: [
+      "https://wellfound.com/graphql",
+      JSON.stringify({
+        operationName: "SubmitApplication",
+        query:
+          "mutation SubmitApplication($input: ApplyInput!) { apply(input: $input) { id } }",
+        variables: { input: { jobId: "123", note: "Hello" } },
+      }),
+    ],
+  },
+  {
+    name: "Greenhouse",
+    page: "https://job-boards.greenhouse.io/acme/jobs/1",
+    beacons: [
+      [
+        "https://c.spl.greenhouse.io/com.snowplowanalytics.snowplow/tp2",
+        SNOWPLOW_TP2,
+      ],
+    ],
+    submit: [
+      "https://job-boards.greenhouse.io/acme/jobs/1/applications",
+      "first_name=Robin&last_name=Ashford&email=robin%40example.test",
+    ],
+  },
+] as const)(
+  "$name analytics beacons stay finalSubmit false while the real application send is final",
+  async ({ page: pageUrl, beacons, submit }) => {
+    const post = (url: string, body: string) => ({
+      method: () => "POST",
+      resourceType: () => "xhr",
+      url: () => url,
+      postData: () => body,
+    });
+    // During the Send press.
+    const page = Object.assign(new EventEmitter(), { url: () => pageUrl });
+    const press = watchPagePress(page as unknown as Page, {
+      applicationSend: true,
+    });
+    for (const [url, body] of [...beacons, submit]) {
+      const request = post(url, body);
+      page.emit("request", request);
+      page.emit("response", answer(request));
+      page.emit("requestfinished", request);
+    }
+    const { requestsAfterClick } = await press.finish();
+    const finals = SubmissionActionRequestSchema.array()
+      .parse(requestsAfterClick)
+      .filter((entry) => entry.finalSubmit)
+      .map(({ host, path }) => `${host}${path}`);
+    const submitUrl = new URL(submit[0]);
+    expect(finals).toEqual([`${submitUrl.host}${submitUrl.pathname}`]);
+    expect(requestsAfterClick).toHaveLength(beacons.length + 1);
+
+    // Between presses, the form watcher reads the same requests the same way.
+    const watched = Object.assign(new EventEmitter(), { isClosed: () => false });
+    const watch = watchFormMutations(
+      watched as unknown as Page,
+      new URL(pageUrl).origin,
+      () => true,
+    );
+    for (const [url, body] of [...beacons, submit]) {
+      const request = post(url, body);
+      watched.emit("request", request);
+      watched.emit("response", {
+        ...answer(request, 200),
+        text: () => Promise.resolve("{}"),
+      });
+    }
+    const batch = await watch.flush();
+    watch.stop();
+    expect(
+      batch
+        .filter((entry) => entry.finalSubmit)
+        .map(({ host, path }) => `${host}${path}`),
+    ).toEqual([`${submitUrl.host}${submitUrl.pathname}`]);
+  },
+);
+
+test("preserves the full opening observation window after an early 204 save so a delayed cross-site submit is captured", async () => {
+  vi.useFakeTimers();
+  const page = Object.assign(new EventEmitter(), {
+    url: () => "https://replica.test/apply",
+    isClosed: () => false,
+  });
+  const press = watchPagePress(page as unknown as Page, {
+    applicationSend: true,
+  });
+  const preliminarySave = {
+    url: () => "https://replica.test/apply/save",
+    method: () => "POST",
+    resourceType: () => "fetch",
+  };
+  const crossSiteSubmit = {
+    url: () => "https://ats.other.test/applications/submit",
+    method: () => "POST",
+    resourceType: () => "fetch",
+  };
+
+  page.emit("request", preliminarySave);
+  const factsPromise = press.finish();
+
+  await vi.advanceTimersByTimeAsync(5);
+  page.emit("response", answer(preliminarySave, 204, "text/plain"));
+  page.emit("requestfinished", preliminarySave);
+
+  await vi.advanceTimersByTimeAsync(315);
+  page.emit("request", crossSiteSubmit);
+  await vi.advanceTimersByTimeAsync(40);
+  page.emit("response", answer(crossSiteSubmit, 200));
+  page.emit("requestfinished", crossSiteSubmit);
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  const { requestsAfterClick } = await factsPromise;
+  expect(requestsAfterClick).toEqual([
+    {
+      method: "POST",
+      host: "replica.test",
+      path: "/apply/save",
+      status: 204,
+      failure: null,
+      finalSubmit: true,
+    },
+    {
+      method: "POST",
+      host: "ats.other.test",
+      path: "/applications/submit",
+      status: 200,
+      failure: null,
+      finalSubmit: false,
+    },
+  ]);
+  expect(page.eventNames()).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
+});

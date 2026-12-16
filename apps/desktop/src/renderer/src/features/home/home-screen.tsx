@@ -1,32 +1,49 @@
-import type {
-  AiAccountNeed,
-  HomeSummary,
-  HomeUpcoming,
-  JobSearchStatus,
-  ProfileSetupStatus,
-} from "@nestor/contracts";
 import {
-  formatDate,
-  formatDateTime,
-} from "@renderer/features/job-finder/lib/format-date";
+  TRACKER_QUIET_DAYS,
+  type AiAccountNeed,
+  type AssistantTrackerView,
+  type HomeSummary,
+  type HomeUpcoming,
+  type JobSearchStatus,
+  type ProfileSetupStatus,
+  type ResumePostingExclusionKind,
+  type ShortlistStatus,
+} from "@nestor/contracts";
+import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
 import {
   ArrowRight,
   Check,
   CalendarClock,
   ChartColumn,
+  Loader2,
+  MailCheck,
   MessagesSquare,
 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
+import { AiConnectionStatus } from "@renderer/features/job-finder/components/ai-connection-status";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
-import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import {
+  JOB_FINDER_ROUTE_PATHS,
+  JOB_FINDER_SETTINGS_AI_HREF,
+} from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import { takeLaunchList } from "@renderer/features/job-lists/use-list-continuity";
 import { plural } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
 
+import {
+  describeDue,
+  describeDueTime,
+} from "@renderer/features/applications/tracker-format";
+import { ReplyCheckNotice } from "@renderer/features/applications/reply-check-notice";
+import { useReplyCheck } from "@renderer/features/applications/use-reply-check";
+
+import { RecentUpdates } from "./recent-updates";
 import { ActivityChart, StandingBar } from "./home-charts";
 import { formatHomePercent } from "./home-percent";
+import { answeredInLastThirtyDays, sentInLastThirtyDays } from "./home-sent";
 import { markFirstScreenShown } from "@renderer/features/job-finder/lib/after-first-screen";
 import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
 
@@ -49,9 +66,355 @@ interface NextStep {
   detail?: string;
   action: string;
   to: string;
+  links?: { label: string; to: string }[];
 }
 
 const NEEDS_YOU_PATH = "/job-finder/actions";
+
+/**
+ * Shortlisted opened directly on a targeted tab and/or status filter, so a
+ * Home action lands on the exact rows it counts instead of an unfiltered list.
+ */
+export function shortlistedViewHref(
+  options: {
+    tab?: "shortlisted" | "approved";
+    shortlistStatus?: ShortlistStatus;
+  } = {},
+): string {
+  const params = new URLSearchParams();
+  if (options.tab) params.set("tab", options.tab);
+  if (options.shortlistStatus) params.set("status", options.shortlistStatus);
+  const query = params.toString();
+  return query
+    ? `${JOB_FINDER_ROUTE_PATHS.reviewQueue}?${query}`
+    : JOB_FINDER_ROUTE_PATHS.reviewQueue;
+}
+
+const POSTING_VERDICT_STATUSES = [
+  "closed",
+  "place",
+  "person_exclusion",
+  "not_a_listing",
+  "mismatch",
+] as const;
+type PostingVerdictStatus = (typeof POSTING_VERDICT_STATUSES)[number];
+
+const POSTING_VERDICT_CHIP_LABEL: Record<PostingVerdictStatus, string> = {
+  closed: "Posting closed",
+  place: "Location restriction",
+  person_exclusion: "Eligibility restriction",
+  not_a_listing: "Intake closed",
+  mismatch: "Different role",
+};
+
+const POSTING_VERDICT_SHORT_LABEL: Record<PostingVerdictStatus, string> = {
+  closed: "closed",
+  place: "location restriction",
+  person_exclusion: "eligibility restriction",
+  not_a_listing: "intake closed",
+  mismatch: "different role",
+};
+
+function formatExclusionKinds(
+  total: number,
+  exclusionKinds?: Partial<Record<ResumePostingExclusionKind, number>>,
+): string | null {
+  if (!exclusionKinds) return null;
+  const parts: string[] = [];
+  let known = 0;
+  for (const [kind, label] of [
+    ["duplicate", "already applied"],
+    ["cooldown", "employer cooldown"],
+    ["language", "language requirement"],
+  ] as const) {
+    const count = exclusionKinds[kind] ?? 0;
+    if (count > 0) {
+      known += count;
+      parts.push(`${count.toLocaleString()} ${label}`);
+    }
+  }
+  if (known === 0) return null;
+  const other = Math.max(0, total - known);
+  if (other > 0) parts.push(`${other.toLocaleString()} other`);
+  return parts.join(", ");
+}
+
+function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
+  const structured = summary.shortlisted;
+  if (!structured) {
+    if (summary.resumes.toReview > 0) {
+      // Fallback for older summaries without structured statusCounts.
+      const { toReview, writing, failed } = summary.resumes;
+      const shortlisted = toReview + writing + failed;
+      steps.push({
+        id: "review",
+        ...(shortlisted === toReview
+          ? {
+              text: `Read ${plural(toReview, "resume")} and approve ${toReview === 1 ? "it" : "them"}`,
+            }
+          : {
+              text: `Review ${plural(shortlisted, "shortlisted job")}`,
+              detail: [
+                `${toReview.toLocaleString()} ${toReview === 1 ? "resume" : "resumes"} ready to read`,
+                writing > 0
+                  ? `${writing.toLocaleString()} being written`
+                  : null,
+                failed > 0
+                  ? `${failed.toLocaleString()} failed to write`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")
+                .concat("."),
+            }),
+        action: "Review",
+        to: JOB_FINDER_ROUTE_PATHS.reviewQueue,
+      });
+    }
+    return;
+  }
+
+  const { statusCounts, approvedStatusCounts, exclusionKinds } = structured;
+  const approvedUncertain = approvedStatusCounts?.uncertain ?? 0;
+  const approvedFailed = approvedStatusCounts?.apply_failed ?? 0;
+  const uncertain = statusCounts.uncertain ?? 0;
+  const needsApproval = statusCounts.needs_approval ?? 0;
+  const resumeReady = statusCounts.resume_ready ?? 0;
+  const aiAccess = statusCounts.ai_access ?? 0;
+  const writeFailed = statusCounts.write_failed ?? 0;
+  const unverified = statusCounts.unverified ?? 0;
+  const applyFailed = statusCounts.apply_failed ?? 0;
+  const onDemand = statusCounts.on_demand ?? 0;
+  const paused = statusCounts.paused ?? 0;
+  const inProgress = (statusCounts.writing ?? 0) + (statusCounts.waiting ?? 0);
+
+  if (uncertain > 0 && !summary.unconfirmed)
+    steps.push({
+      id: "shortlisted-uncertain",
+      text: `Check ${plural(uncertain, "uncertain application")} on the site`,
+      detail:
+        "It’s unclear whether the employer received it. Check the site before retrying.",
+      action: "Check",
+      to: shortlistedViewHref({ shortlistStatus: "uncertain" }),
+    });
+
+  if (approvedUncertain > 0 && !summary.unconfirmed)
+    steps.push({
+      id: "approved-uncertain",
+      text: `Check the send result for ${plural(approvedUncertain, "approved job")}`,
+      detail:
+        "The send result is unconfirmed. Check the employer site before retrying.",
+      action: "Check",
+      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "uncertain" }),
+    });
+
+  for (const [tab, count] of [
+    ["shortlisted", statusCounts.apply_paused ?? 0],
+    ["approved", approvedStatusCounts?.apply_paused ?? 0],
+  ] as const) {
+    if (count > 0)
+      steps.push({
+        id: `${tab}-apply-paused`,
+        text: `${plural(count, "application")} waiting for AI access`,
+        detail:
+          "Apply will retry automatically when AI access returns. Open the job to check the account or model settings.",
+        action: "Open",
+        to: shortlistedViewHref({ tab, shortlistStatus: "apply_paused" }),
+      });
+  }
+
+  if (needsApproval > 0)
+    steps.push({
+      id: "shortlisted-needs-approval",
+      text: `Review and approve ${plural(needsApproval, "Aggressive resume")}`,
+      detail:
+        "Aggressive drafts require your individual review and approval before Apply can send them.",
+      action: "Review",
+      to: shortlistedViewHref({ shortlistStatus: "needs_approval" }),
+    });
+
+  if (resumeReady > 0) {
+    const detailParts = [
+      "Ready to review or apply directly",
+      inProgress > 0
+        ? `${inProgress.toLocaleString()} still being written`
+        : null,
+      paused > 0 ? `${paused.toLocaleString()} paused` : null,
+    ].filter(Boolean);
+    steps.push({
+      id: "review",
+      text: `Review ${plural(resumeReady, "resume")} or apply now`,
+      detail: `${detailParts.join(" · ")}.`,
+      action: "Review",
+      to: shortlistedViewHref({ shortlistStatus: "resume_ready" }),
+    });
+  }
+
+  if (aiAccess > 0)
+    steps.push({
+      id: "shortlisted-ai-access",
+      text: `Retry ${plural(aiAccess, "resume")} paused by AI access`,
+      detail:
+        "Writing or verification stopped on an AI account or model error. Retry them in Shortlisted once AI access is working.",
+      action: "Open",
+      to: shortlistedViewHref({ shortlistStatus: "ai_access" }),
+    });
+
+  if (writeFailed > 0)
+    steps.push({
+      id: "shortlisted-write-failed",
+      text: `Retry ${plural(writeFailed, "failed resume")}`,
+      detail:
+        "Writing stopped before a draft finished. Open Shortlisted to inspect or retry.",
+      action: "Review",
+      to: shortlistedViewHref({ shortlistStatus: "write_failed" }),
+    });
+
+  if (unverified > 0)
+    steps.push({
+      id: "shortlisted-unverified",
+      text: `Recheck ${plural(unverified, "unverified posting")}`,
+      detail:
+        "The live posting could not be read or verified. Recheck them in Shortlisted, or let Apply try on the site.",
+      action: "Recheck",
+      to: shortlistedViewHref({ shortlistStatus: "unverified" }),
+    });
+
+  if (applyFailed > 0)
+    steps.push({
+      id: "shortlisted-apply-failed",
+      text: `Review ${plural(applyFailed, "shortlisted job")} Apply could not finish`,
+      detail:
+        "An earlier application attempt stopped before sending. Open Shortlisted to inspect or retry.",
+      action: "Review",
+      to: shortlistedViewHref({ shortlistStatus: "apply_failed" }),
+    });
+
+  if (approvedFailed > 0)
+    steps.push({
+      id: "approved-apply-failed",
+      text: `Review ${plural(approvedFailed, "approved job")} Apply could not finish`,
+      detail: "Check what went wrong before trying again.",
+      action: "Review",
+      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "apply_failed" }),
+    });
+
+  if (onDemand > 0)
+    steps.push({
+      id: "shortlisted-on-demand",
+      text:
+        (statusCounts.can_apply ?? 0) > 0
+          ? `Apply to ${plural(onDemand, "shortlisted job")} on demand`
+          : `Write ${plural(onDemand, "shortlisted resume")}`,
+      detail:
+        (statusCounts.can_apply ?? 0) > 0
+          ? "Write-on-shortlist is off. Apply can prepare these resumes on demand, or open Shortlisted to write them first."
+          : "Write-on-shortlist is off. Open Shortlisted to write and approve these drafts before applying.",
+      action: "Open",
+      to: shortlistedViewHref({ shortlistStatus: "on_demand" }),
+    });
+
+  if (paused > 0 && resumeReady === 0)
+    steps.push({
+      id: "shortlisted-paused",
+      text: `Check ${plural(paused, "paused resume")}`,
+      detail:
+        "Resume writing paused on an earlier error. Open Shortlisted to inspect.",
+      action: "Open",
+      to: shortlistedViewHref({ shortlistStatus: "paused" }),
+    });
+
+  const verdicts = POSTING_VERDICT_STATUSES.map((status) => ({
+    status,
+    count: statusCounts[status] ?? 0,
+  })).filter((entry) => entry.count > 0);
+
+  if (verdicts.length === 1) {
+    const { status, count } = verdicts[0]!;
+    const exclusionDetail =
+      status === "person_exclusion"
+        ? formatExclusionKinds(count, exclusionKinds)
+        : null;
+    const singleCopy: Record<
+      PostingVerdictStatus,
+      { text: string; detail: string }
+    > = {
+      closed: {
+        text: `Review ${plural(count, "closed posting")} in Shortlisted`,
+        detail:
+          "The live posting check found these roles closed. Hide them or recheck if a listing reopened.",
+      },
+      place: {
+        text: `Review ${plural(count, "shortlisted job")} with a location restriction`,
+        detail:
+          "The live posting check found location or region limits. Open Shortlisted to inspect, hide, or recheck.",
+      },
+      person_exclusion: {
+        text: `Review ${plural(count, "shortlisted job")} with an eligibility restriction`,
+        detail: exclusionDetail
+          ? `${exclusionDetail}. Open Shortlisted to inspect, hide, or recheck.`
+          : "The live posting check found eligibility restrictions. Open Shortlisted to inspect, hide, or recheck.",
+      },
+      not_a_listing: {
+        text: `Review ${plural(count, "shortlisted job")} with intake closed`,
+        detail:
+          "The live posting is not accepting active applications. Open Shortlisted to inspect, hide, or recheck.",
+      },
+      mismatch: {
+        text: `Review ${plural(count, "shortlisted job")} that opened a different role`,
+        detail:
+          "The listing link opened a different role than saved. Check the job link in Shortlisted.",
+      },
+    };
+    steps.push({
+      id: `shortlisted-posting-${status}`,
+      ...singleCopy[status],
+      action: "Review",
+      to: shortlistedViewHref({ shortlistStatus: status }),
+    });
+  } else if (verdicts.length > 1) {
+    const total = verdicts.reduce((sum, entry) => sum + entry.count, 0);
+    const primary = verdicts.reduce((best, entry) =>
+      entry.count > best.count ? entry : best,
+    );
+    const detailParts = verdicts.map(({ status, count }) => {
+      if (status === "person_exclusion") {
+        const exclusionDetail = formatExclusionKinds(count, exclusionKinds);
+        if (exclusionDetail)
+          return `${count.toLocaleString()} eligibility restriction (${exclusionDetail})`;
+      }
+      return `${count.toLocaleString()} ${POSTING_VERDICT_SHORT_LABEL[status]}`;
+    });
+    steps.push({
+      id: "shortlisted-posting-verdicts",
+      text: `Review ${plural(total, "ruled-out shortlisted posting")}`,
+      detail: `${detailParts.join(" · ")}. Open a category in Shortlisted to inspect, hide, or recheck.`,
+      action: `Open ${POSTING_VERDICT_SHORT_LABEL[primary.status]}`,
+      to: shortlistedViewHref({ shortlistStatus: primary.status }),
+      links: verdicts.map(({ status, count }) => ({
+        label: `${POSTING_VERDICT_CHIP_LABEL[status]} (${count.toLocaleString()})`,
+        to: shortlistedViewHref({ shortlistStatus: status }),
+      })),
+    });
+  }
+}
+
+/**
+ * Applications opened on exactly the rows a Home number counts, through the
+ * same view link the Assistant uses, so the list never shows more or fewer.
+ */
+export function applicationsViewHref(view: AssistantTrackerView): string {
+  const full: AssistantTrackerView = {
+    statuses: [],
+    tag: null,
+    text: "",
+    due: false,
+    quietForDays: null,
+    archived: false,
+    ...view,
+  };
+  return `${JOB_FINDER_ROUTE_PATHS.applications}?applications=${encodeURIComponent(JSON.stringify(full))}`;
+}
 const SETUP_PATH = "/job-finder/profile/setup";
 
 const AI_ACCOUNT_STEP: Record<AiAccountNeed["reason"], string> = {
@@ -75,7 +438,10 @@ export function nextSteps(
   setupStatus: ProfileSetupStatus | null = null,
   live: {
     aiAccount?: readonly AiAccountNeed[];
-    search?: Pick<JobSearchStatus, "search" | "parked"> | null;
+    search?: Pick<
+      JobSearchStatus,
+      "search" | "parked" | "fitRunning" | "fitChecking" | "fitWaitingOnApply"
+    > | null;
   } = {},
 ): NextStep[] {
   const steps: NextStep[] = [];
@@ -115,11 +481,27 @@ export function nextSteps(
       to: SETUP_PATH,
     });
   const stopped = paused ? null : stoppedSearch(live.search);
+  const pendingFit =
+    !paused &&
+    live.search?.search?.state !== "running" &&
+    live.search?.fitRunning === false &&
+    !live.search?.fitWaitingOnApply
+      ? (live.search.fitChecking ?? 0)
+      : 0;
   if (stopped)
     steps.push({
       id: "search-stopped",
       text: "Your search stopped early",
-      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} finished; ${plural(stopped.unfinished, "site")} left to read. Jobs found so far are kept. Open Find jobs to continue unfinished sites.`,
+      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} finished; ${plural(stopped.unfinished, "site")} left to read. Jobs found so far are kept.${pendingFit > 0 ? ` ${plural(pendingFit, "saved job")} also ${pendingFit === 1 ? "needs" : "need"} a fit score.` : ""} Open Find jobs to continue unfinished sites.`,
+      action: "Open Find jobs",
+      to: JOB_FINDER_ROUTE_PATHS.discovery,
+    });
+  else if (pendingFit > 0)
+    steps.push({
+      id: "fit-pending",
+      text: `${plural(pendingFit, "found job")} still ${pendingFit === 1 ? "needs" : "need"} a fit score`,
+      detail:
+        "Saved listings are kept. Open Find jobs to judge fit without reading sites again.",
       action: "Open Find jobs",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     });
@@ -134,9 +516,10 @@ export function nextSteps(
     steps.push({
       id: "needs-you-questions",
       text: `Answer ${plural(questions, "question")} for your applications`,
-      detail: "Apply asked; it carries on once you answer.",
+      detail: "Save your answers and see which applications can continue.",
       action: "Answer",
-      to: `${NEEDS_YOU_PATH}?kind=question`,
+      // The Workbench shows these as cards; All items lists every raw item.
+      to: NEEDS_YOU_PATH,
     });
   if (signIns > 0)
     steps.push({
@@ -148,6 +531,28 @@ export function nextSteps(
           : `${signIns.toLocaleString()} sign-ins on ${signInSites === 1 ? "this site" : "these sites"}; searching or applying there waits until you sign in.`,
       action: "Sign in",
       to: `${NEEDS_YOU_PATH}?kind=sign_in`,
+    });
+  const signedOutBoards = summary.signedOutBoards ?? [];
+  if (signedOutBoards.length > 0) {
+    const listed =
+      signedOutBoards.length <= 3
+        ? signedOutBoards.join(", ")
+        : `${signedOutBoards.slice(0, 3).join(", ")} and ${signedOutBoards.length - 3} more`;
+    steps.push({
+      id: "signed-out-boards",
+      text: `Sign back in to ${plural(signedOutBoards.length, "job board")}`,
+      detail: `Reply checks found ${listed} signed out. Sign in under Job sites so Nestor can keep tracking your application history there.`,
+      action: "Open Job sites",
+      to: "/job-finder/profile?tab=sites",
+    });
+  }
+  if (summary.needsYou.siteProfiles)
+    steps.push({
+      id: "needs-you-site-profiles",
+      text: `Finish setting up ${plural(summary.needsYou.siteProfiles, "job site profile")}`,
+      detail: "See which details or sign-ins are still needed.",
+      action: "Open Needs you",
+      to: NEEDS_YOU_PATH,
     });
   if (checks > 0)
     steps.push({
@@ -169,37 +574,36 @@ export function nextSteps(
     steps.push({
       id: "follow-ups",
       text: `Follow up on ${plural(summary.followUpsDue, "application")}`,
-      detail: "Reminders and interviews that are due.",
+      detail:
+        summary.followUpsDue === 1
+          ? "A reminder or interview you set has come due. Log what happened, tick it done, or move its date."
+          : "Reminders or interviews you set have come due. Log what happened, tick them done, or move their dates.",
       action: "Follow up",
-      to: JOB_FINDER_ROUTE_PATHS.applications,
+      to: applicationsViewHref({ due: true, sort: "next" }),
     });
-  if (summary.resumes.toReview > 0) {
-    // The same number as Shortlisted's "N to review": every shortlisted
-    // job, with how many of their resumes are ready to read when some are
-    // still being written (or failed), never one count beside another.
-    const { toReview, writing, failed } = summary.resumes;
-    const shortlisted = toReview + writing + failed;
+  const quiet = summary.quietApplied ?? 0;
+  if (quiet > 0)
     steps.push({
-      id: "review",
-      ...(shortlisted === toReview
-        ? {
-            text: `Read ${plural(toReview, "resume")} and approve ${toReview === 1 ? "it" : "them"}`,
-          }
-        : {
-            text: `Review ${plural(shortlisted, "shortlisted job")}`,
-            detail: [
-              `${toReview.toLocaleString()} ${toReview === 1 ? "resume" : "resumes"} ready to read`,
-              writing > 0 ? `${writing.toLocaleString()} being written` : null,
-              failed > 0
-                ? `${failed.toLocaleString()} couldn’t be written`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")
-              .concat("."),
-          }),
+      id: "quiet",
+      text: `Check ${plural(quiet, "application")} with no news for ${TRACKER_QUIET_DAYS}+ days`,
+      detail:
+        "Still at Applied with nothing scheduled. A logged note doesn’t count as news. Follow up with the employer, or close them as No reply.",
       action: "Review",
-      to: JOB_FINDER_ROUTE_PATHS.reviewQueue,
+      to: applicationsViewHref({
+        quietForDays: TRACKER_QUIET_DAYS,
+        sort: "applied",
+      }),
+    });
+  appendShortlistedSteps(steps, summary);
+  if (summary.unconfirmed) {
+    // The tracker includes pending automatic checks as well as jobs on
+    // either shortlist tab. Link to one complete queue, once.
+    steps.push({
+      id: "unconfirmed",
+      text: `Check ${plural(summary.unconfirmed, "unconfirmed send")}`,
+      detail: "Review the receipt before retrying.",
+      action: "Check",
+      to: applicationsViewHref({ activity: "unconfirmed", layout: "list", sort: "recent" }),
     });
   }
   if (summary.readyToApply > 0)
@@ -207,7 +611,7 @@ export function nextSteps(
       id: "apply",
       text: `Apply to ${plural(summary.readyToApply, "approved job")}`,
       action: "Apply",
-      to: `${JOB_FINDER_ROUTE_PATHS.reviewQueue}?tab=approved`,
+      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "approved_ready" }),
     });
   if (summary.jobs.found > 0)
     steps.push({
@@ -233,6 +637,20 @@ export function HomeScreen() {
   const searchStatus = useSearchStatus();
   const aiAccount = useAiAccountNeeds();
   const navigate = useNavigate();
+  const hasSentApplications = Boolean(
+    summary &&
+    ((summary.sentTotal ?? 0) > 0 ||
+      summary.tracker.applied +
+        summary.tracker.replied +
+        summary.tracker.assessment +
+        summary.tracker.interview +
+        summary.tracker.offer +
+        summary.tracker.rejected +
+        summary.tracker.withdrawn +
+        summary.tracker.no_reply >
+        0),
+  );
+  const replyCheck = useReplyCheck(hasSentApplications);
   const shown = summary !== null;
   // Launch is measured to this mark: the first frame with Home's numbers.
   // Main holds its background services until then, so they never compete
@@ -242,8 +660,15 @@ export function HomeScreen() {
       performance.mark(HOME_SHOWN_MARK);
       markFirstScreenShown();
       window.nestor.firstScreenShown?.();
+      const lastList = takeLaunchList();
+      if (
+        lastList &&
+        (setupStatus === null || setupStatus === "completed") &&
+        window.location.hash === "#/job-finder/home"
+      )
+        void navigate(lastList, { replace: true });
     }
-  }, [shown]);
+  }, [shown, setupStatus, navigate]);
 
   if (!summary)
     return error ? (
@@ -278,19 +703,19 @@ export function HomeScreen() {
   const lastWeek = summary.days
     .slice(-14, -7)
     .reduce((sum, day) => sum + day.sent, 0);
-  const sentRecently = Object.entries(summary.recent)
-    .filter(([status]) => status !== "applying")
-    .reduce((sum, [, count]) => sum + count, 0);
-  const heardBack =
-    sentRecently -
-    summary.recent.applied -
-    summary.recent.no_reply -
-    summary.recent.withdrawn;
-  const interviewing = summary.tracker.assessment + summary.tracker.interview;
-  const { interviewsThisWeek } = summary;
-  // The charts only draw something once an application was sent; before
-  // that they were two empty axes and a hint to point at nothing.
-  const everSent =
+  const sentRecently = sentInLastThirtyDays(summary.recent);
+  const heardBack = answeredInLastThirtyDays(summary.recent);
+  const matches = replyCheck.state.possibleMatches?.length ?? 0;
+  if (matches)
+    steps.unshift({
+      id: "reply-matches",
+      text: `Match ${matches === 1 ? "1 reply" : `${matches} replies`} to the right role`,
+      action: "Match",
+      to: `${JOB_FINDER_ROUTE_PATHS.applications}?review=replies`,
+    });
+  // An application in progress needs a next step even before the first
+  // recorded send. Only the charts require activity in the displayed period.
+  const hasApplications =
     summary.days.some((day) => day.sent > 0 || day.replies > 0) ||
     sentRecently > 0 ||
     Object.values(summary.tracker).some((count) => count > 0);
@@ -300,23 +725,66 @@ export function HomeScreen() {
       <PageHeader
         actions={
           setupDone ? (
-            <Button
-              onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.discovery)}
-              size="toolbar"
-              variant="outline"
-            >
-              Find jobs
-            </Button>
+            <>
+              {hasSentApplications ? (
+                <Button
+                  aria-busy={replyCheck.isRunning || undefined}
+                  data-check-replies
+                  disabled={replyCheck.isRunning}
+                  onClick={() => void replyCheck.checkReplies()}
+                  size="toolbar"
+                  title="Check your signed-in mailbox for employer replies, interviews and rejections"
+                  variant="outline"
+                >
+                  {replyCheck.isRunning ? (
+                    <Loader2 aria-hidden className="animate-spin" />
+                  ) : (
+                    <MailCheck aria-hidden />
+                  )}
+                  {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
+                </Button>
+              ) : null}
+              <Button
+                onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.discovery)}
+                size="toolbar"
+                variant="outline"
+              >
+                Find jobs
+              </Button>
+            </>
           ) : null
         }
-        description={describeApply(summary)}
+        description={
+          summary.applyWorking ||
+          summary.applyWaiting.parked ||
+          !hasApplications
+            ? describeApply(summary)
+            : [
+                summary.followUpsDue
+                  ? `${plural(summary.followUpsDue, "follow-up")} due`
+                  : null,
+                summary.interviewsThisWeek
+                  ? `${plural(summary.interviewsThisWeek, "interview")} in the next 7 days`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "No follow-ups due"
+        }
         title="Home"
       />
+      {replyCheck.showNotice &&
+      (!matches ||
+        replyCheck.state.status === "failed" ||
+        replyCheck.state.status === "unavailable") ? (
+        <ReplyCheckNotice
+          ambiguous={replyCheck.ambiguous}
+          onDismiss={replyCheck.dismissNotice}
+          state={replyCheck.state}
+        />
+      ) : null}
 
-      {everSent ? (
+      {hasApplications ? (
         <HomeDashboard
-          interviewing={interviewing}
-          interviewsThisWeek={interviewsThisWeek}
           heardBack={heardBack}
           lastWeek={lastWeek}
           navigate={(to) => void navigate(to)}
@@ -327,6 +795,7 @@ export function HomeScreen() {
         />
       ) : (
         <FirstRunHome
+          hasAiAccountNeed={aiAccount.length > 0}
           navigate={(to) => void navigate(to)}
           searchStatus={searchStatus}
           setupStatus={setupStatus}
@@ -344,8 +813,17 @@ export function HomeScreen() {
  * are never counted as Apply's work.
  */
 export function describeApply(summary: HomeSummary): string {
-  const { needsYou, ready } = summary.applyWaiting;
-  const working = Math.max(0, summary.applyWorking - needsYou - ready);
+  const {
+    needsYou: waiting,
+    ready,
+    parked = 0,
+    resumeApproval = 0,
+  } = summary.applyWaiting;
+  const needsYou = waiting - parked;
+  const working = Math.max(
+    0,
+    summary.applyWorking - waiting - ready - resumeApproval,
+  );
   // A count that leads the line names what it counts ("3 applications
   // waiting on you"): alone under the header's Needs you badge, a bare "3
   // waiting on you" read as a different number from the same thing.
@@ -358,6 +836,12 @@ export function describeApply(summary: HomeSummary): string {
     needsYou > 0 ? `${count(needsYou, working === 0)} waiting on you` : null,
     ready > 0
       ? `${count(ready, working === 0 && needsYou === 0)} ready to send`
+      : null,
+    resumeApproval > 0
+      ? `${count(resumeApproval, working + needsYou + ready === 0)} awaiting resume approval`
+      : null,
+    parked > 0
+      ? `${count(parked, working + needsYou + ready + resumeApproval === 0)} parked`
       : null,
   ].filter(Boolean);
   return parts.length > 0
@@ -374,166 +858,219 @@ function HomeDashboard(props: {
   lastWeek: number;
   sentRecently: number;
   heardBack: number;
-  interviewing: number;
-  interviewsThisWeek: number;
 }) {
-  const {
-    steps,
-    summary,
-    navigate,
-    week,
-    lastWeek,
-    sentRecently,
-    heardBack,
-    interviewing,
-    interviewsThisWeek,
-  } = props;
+  const { steps, summary, navigate, week, lastWeek, sentRecently, heardBack } =
+    props;
+  const order = [
+    "ai-account",
+    "setup",
+    "needs-you-questions",
+    "needs-you-sign-ins",
+    "signed-out-boards",
+    "needs-you-site-profiles",
+    "needs-you-checks",
+    "needs-you-application-handoffs",
+    "shortlisted-needs-approval",
+    "reply-matches",
+    "follow-ups",
+    "unconfirmed",
+    "quiet",
+  ];
+  const priority = (step: NextStep) => {
+    const index = order.indexOf(step.id);
+    return index < 0 ? order.length : index;
+  };
+  const queue = [...steps].sort((a, b) => priority(a) - priority(b));
   return (
     <>
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
-        <section aria-labelledby="home-next" className={PANEL}>
-          <h2
-            className="mb-2 text-sm font-semibold text-(--text-headline)"
-            id="home-next"
-          >
-            Next up
-          </h2>
-          {steps.length === 0 ? (
-            <p className="py-2 text-sm text-foreground-soft">
-              Nothing is waiting on you.
-              {summary.resumes.writing > 0
-                ? ` ${plural(summary.resumes.writing, "resume")} being written.`
-                : ""}
-            </p>
-          ) : (
-            <ul className="grid">
-              {steps.map((step, index) => (
-                <li
-                  className="flex min-w-0 items-center justify-between gap-3 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
-                  key={step.id}
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-(--text-headline)">
-                      {step.text}
-                    </p>
-                    {step.detail ? (
-                      <p className="text-xs text-foreground-soft">
-                        {step.detail}
-                      </p>
-                    ) : null}
-                  </div>
-                  <Button
-                    onClick={() => navigate(step.to)}
-                    size="compact"
-                    variant={index === 0 ? "primary" : "outline"}
+      <div className={cn(PANEL, "@container/home")}>
+        <div className="grid min-w-0 gap-5 @2xl/home:grid-cols-2">
+          <div className="grid min-w-0 content-start gap-3">
+            <div
+              role="group"
+              aria-label="This week"
+              className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-xs text-foreground-soft"
+            >
+              <div>
+                <strong className="mr-1 text-(length:--text-heading-2) font-semibold tabular-nums text-(--text-headline)">
+                  {week.toLocaleString()}
+                </strong>
+                sent in 7 days
+              </div>
+              <span>
+                {week === lastWeek
+                  ? "Same as last week"
+                  : `${Math.abs(week - lastWeek).toLocaleString()} ${week > lastWeek ? "more" : "fewer"} than last week`}
+              </span>
+              {summary.sentTotal ? (
+                <span>{summary.sentTotal.toLocaleString()} sent in all</span>
+              ) : null}
+              <span className="w-full">
+                {sentRecently ? (
+                  // Any answer counts here, rejections included; the
+                  // pipeline's Heard back row is only the open replies.
+                  // Named apart so the two never read as one number.
+                  <>
+                    <strong className="text-foreground">
+                      {formatHomePercent(heardBack, sentRecently)}
+                    </strong>{" "}
+                    response rate · {heardBack.toLocaleString()} of the{" "}
+                    {sentRecently.toLocaleString()}{" "}
+                    {sentRecently === 1 ? "application" : "applications"} sent
+                    in the last 30 days got an answer, rejections included
+                  </>
+                ) : (
+                  "No applications recorded as sent in the last 30 days"
+                )}
+              </span>
+            </div>
+            {summary.days.some((day) => day.sent || day.replies) ? (
+              <ActivityChart
+                days={summary.days}
+                sentInRecentWindow={sentRecently}
+              />
+            ) : null}
+          </div>
+          {sentRecently ? (
+            <section
+              aria-label="Where they stand"
+              className="min-w-0 @2xl/home:border-l @2xl/home:border-(--surface-panel-border) @2xl/home:pl-5"
+            >
+              <StandingBar recent={summary.recent} />
+            </section>
+          ) : null}
+        </div>
+      </div>
+      <div className="@container/queues">
+        <div className="grid min-w-0 items-start gap-4 @3xl/queues:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+          <section aria-labelledby="home-next" className={PANEL}>
+            <h2
+              className="mb-2 text-sm font-semibold text-(--text-headline)"
+              id="home-next"
+            >
+              Needs you
+            </h2>
+            {queue.length === 0 ? (
+              <p className="py-2 text-sm text-foreground-soft">
+                Nothing is waiting on you.
+                {summary.resumes.writing > 0
+                  ? ` ${plural(summary.resumes.writing, "resume")} being written.`
+                  : ""}
+              </p>
+            ) : (
+              <ul className="grid min-w-0">
+                {queue.map((step, index) => (
+                  <li
+                    className="flex min-w-0 items-center justify-between gap-3 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
+                    key={step.id}
                   >
-                    {step.action}
-                    <ArrowRight aria-hidden />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-sm font-medium text-(--text-headline)">
+                        {step.text}
+                        {step.id === "follow-ups" ? (
+                          <span className="ml-2 inline-block whitespace-nowrap text-xs font-semibold text-(--warning-text)">
+                            Due now
+                          </span>
+                        ) : null}
+                      </p>
+                      {step.detail &&
+                      !step.id.startsWith("needs-you-") &&
+                      step.id !== "shortlisted-needs-approval" ? (
+                        <p className="mt-0.5 break-words text-xs text-foreground-soft">
+                          {step.detail}
+                        </p>
+                      ) : null}
+                      {step.links && step.links.length > 0 ? (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {step.links.map((link) => (
+                            <Button
+                              key={link.to}
+                              onClick={() => navigate(link.to)}
+                              size="compact"
+                              variant="outline"
+                            >
+                              {link.label}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                    <Button
+                      onClick={() => navigate(step.to)}
+                      size="compact"
+                      variant={index === 0 ? "primary" : "outline"}
+                    >
+                      {step.action}
+                      <ArrowRight aria-hidden />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
-        {/* With nothing coming up it is one quiet line beside Next up, not
+          <div className="grid min-w-0 gap-4">
+            <RecentUpdates
+              changes={summary.recentChanges ?? []}
+              navigate={navigate}
+            />
+            {/* With nothing coming up it is one quiet line beside Next up, not
             a second card of the same weight holding a single sentence. */}
-        <section
-          aria-labelledby="home-upcoming"
-          className={
-            summary.upcoming.length === 0 ? "min-w-0 px-4 py-4" : PANEL
-          }
-        >
-          <h2
-            className="mb-2 text-sm font-semibold text-(--text-headline)"
-            id="home-upcoming"
-          >
-            Coming up
-          </h2>
-          {summary.upcoming.length === 0 ? (
-            <p className="py-2 text-sm text-foreground-soft">
-              No interviews or reminders in the next 7 days.
-            </p>
-          ) : (
-            <ul className="grid">
-              {summary.upcoming.map((item) => (
-                <UpcomingItem
-                  item={item}
-                  key={`${item.jobId}:${item.at}:${item.what}`}
-                  onOpen={() =>
-                    navigate(
-                      `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${item.jobId}`,
-                    )
+            <section
+              aria-labelledby="home-upcoming"
+              className={
+                summary.upcoming.length === 0 ? "min-w-0 px-4 py-4" : PANEL
+              }
+            >
+              <h2
+                className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm font-semibold text-(--text-headline)"
+                id="home-upcoming"
+              >
+                <span>Coming up</span>
+                {summary.interviewsThisWeek > 0 ? (
+                  <span className="text-xs font-normal text-foreground-soft">
+                    {plural(summary.interviewsThisWeek, "interview")} in the
+                    next 7 days
+                  </span>
+                ) : null}
+              </h2>
+              {summary.upcoming.length === 0 ? (
+                <p className="py-2 text-sm text-foreground-soft">
+                  No interviews or reminders in the next 7 days.
+                </p>
+              ) : (
+                <ul className="grid min-w-0">
+                  {summary.upcoming.map((item) => (
+                    <UpcomingItem
+                      item={item}
+                      key={`${item.jobId}:${item.at}:${item.what}`}
+                      onOpen={() =>
+                        navigate(
+                          `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${item.jobId}`,
+                        )
+                      }
+                    />
+                  ))}
+                </ul>
+              )}
+              {/* Coming up shows the first few; the rest are one press away, in
+              Applications sorted by what is next, never silently dropped. */}
+              {(summary.upcomingTotal ?? 0) > summary.upcoming.length ? (
+                <Button
+                  className="mt-1"
+                  onClick={() =>
+                    navigate(applicationsViewHref({ sort: "next" }))
                   }
-                />
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-
-      {/* One divided strip, not four cards: the numbers are one reading. */}
-      <div
-        aria-label="This week"
-        className={cn(PANEL, "grid min-w-0 p-0 sm:grid-cols-2 xl:grid-cols-4")}
-        role="group"
-      >
-        <StatTile
-          detail={
-            lastWeek === week
-              ? "Same as the week before"
-              : `${week > lastWeek ? "▲" : "▼"} ${Math.abs(week - lastWeek).toLocaleString()} ${week > lastWeek ? "more" : "fewer"} than the week before`
-          }
-          label="Sent in the last 7 days"
-          value={week.toLocaleString()}
-        />
-        <StatTile
-          detail={
-            sentRecently === 0
-              ? "Nothing sent in the last 30 days"
-              : `${heardBack.toLocaleString()} of ${sentRecently.toLocaleString()} sent in 30 days`
-          }
-          label="Heard back"
-          value={
-            sentRecently === 0
-              ? "–"
-              : formatHomePercent(heardBack, sentRecently)
-          }
-        />
-        <StatTile
-          detail={
-            interviewsThisWeek > 0
-              ? `${plural(interviewsThisWeek, "interview")} in the next 7 days`
-              : "None scheduled this week"
-          }
-          label="Assessments and interviews"
-          value={interviewing.toLocaleString()}
-        />
-        <StatTile
-          detail={
-            summary.tracker.offer > 0
-              ? `${plural(summary.tracker.offer, "offer")} so far`
-              : "None yet"
-          }
-          label="Offers"
-          value={summary.tracker.offer.toLocaleString()}
-        />
-      </div>
-
-      {/* Side by side (xl) the two cards end on one line: the row is as
-          tall as "Where they stand", and the sent-per-day plot takes what
-          the chart's other parts leave (at least 4rem), instead of a fixed
-          10rem that ran the chart ~96px past its neighbour. */}
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)] xl:items-stretch">
-        <section
-          aria-label="Activity"
-          className={cn(PANEL, "xl:flex xl:flex-col")}
-        >
-          <ActivityChart days={summary.days} />
-        </section>
-        <section aria-label="Where they stand" className={PANEL}>
-          <StandingBar recent={summary.recent} />
-        </section>
+                  size="compact"
+                  variant="ghost"
+                >
+                  {`${((summary.upcomingTotal ?? 0) - summary.upcoming.length).toLocaleString()} more coming up`}
+                  <ArrowRight aria-hidden />
+                </Button>
+              ) : null}
+            </section>
+          </div>
+        </div>
       </div>
     </>
   );
@@ -608,6 +1145,7 @@ export function firstRunPath(
  * application.
  */
 function FirstRunHome(props: {
+  hasAiAccountNeed: boolean;
   steps: NextStep[];
   summary: HomeSummary;
   searchStatus: Pick<JobSearchStatus, "search" | "parked"> | null;
@@ -632,6 +1170,12 @@ function FirstRunHome(props: {
     // waiting ("–") for the first application. The first screen reads as
     // one composed page, not one card in a corner.
     <div className="grid min-w-0 gap-4" data-home-first-run>
+      {props.hasAiAccountNeed ? null : (
+        <AiConnectionStatus
+          onOpenSettings={() => props.navigate(JOB_FINDER_SETTINGS_AI_HREF)}
+          surface="home"
+        />
+      )}
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
         <div className="grid min-w-0 gap-4">
           {nextInPath && later.length === 0 ? null : (
@@ -653,6 +1197,20 @@ function FirstRunHome(props: {
                         {next.detail}
                       </p>
                     ) : null}
+                    {next.links && next.links.length > 0 ? (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {next.links.map((link) => (
+                          <Button
+                            key={link.to}
+                            onClick={() => props.navigate(link.to)}
+                            size="compact"
+                            variant="outline"
+                          >
+                            {link.label}
+                          </Button>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                   <Button onClick={() => props.navigate(next.to)}>
                     {next.action}
@@ -671,9 +1229,30 @@ function FirstRunHome(props: {
                       className="flex min-w-0 items-center justify-between gap-3 py-2"
                       key={step.id}
                     >
-                      <p className="min-w-0 text-sm text-(--text-headline)">
-                        {step.text}
-                      </p>
+                      <div className="min-w-0">
+                        <p className="text-sm text-(--text-headline)">
+                          {step.text}
+                        </p>
+                        {step.detail ? (
+                          <p className="mt-0.5 text-xs text-foreground-soft">
+                            {step.detail}
+                          </p>
+                        ) : null}
+                        {step.links && step.links.length > 0 ? (
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {step.links.map((link) => (
+                              <Button
+                                key={link.to}
+                                onClick={() => props.navigate(link.to)}
+                                size="compact"
+                                variant="outline"
+                              >
+                                {link.label}
+                              </Button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
                       <Button
                         onClick={() => props.navigate(step.to)}
                         size="compact"
@@ -787,8 +1366,8 @@ function FirstRunHome(props: {
             value="–"
           />
           <StatTile
-            detail="Replies within 30 days"
-            label="Heard back"
+            detail="Any answer within 30 days, rejections included"
+            label="Response rate"
             value="–"
           />
           <StatTile
@@ -907,9 +1486,9 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
   const overdue = at.getTime() < Date.now();
   const Icon = item.kind === "interview" ? MessagesSquare : CalendarClock;
   return (
-    <li className="border-t border-(--surface-panel-border) first:border-t-0">
+    <li className="min-w-0 border-t border-(--surface-panel-border) first:border-t-0">
       <button
-        className="flex w-full min-w-0 items-start gap-3 rounded-(--radius-small) py-2 text-left outline-none hover:bg-secondary/40 focus-ring"
+        className="flex w-full min-w-0 items-start gap-3 rounded-(--radius-small) px-1 py-2 text-left outline-none hover:bg-secondary/40 focus-ring"
         onClick={props.onOpen}
         type="button"
       >
@@ -918,23 +1497,40 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
           className="mt-0.5 size-4 shrink-0 text-foreground-soft"
         />
         <span className="grid min-w-0 flex-1">
-          <span className="truncate text-sm font-medium text-(--text-headline)">
+          <span
+            className="truncate text-sm font-medium text-(--text-headline)"
+            title={item.what}
+          >
             {item.what}
           </span>
-          <span className="truncate text-xs text-foreground-soft">
+          <span
+            className="truncate text-xs text-foreground-soft"
+            title={`${item.company} · ${item.title}`}
+          >
             {item.company} · {item.title}
           </span>
         </span>
-        <span
-          className={cn(
-            "shrink-0 text-xs tabular-nums",
-            overdue
-              ? "font-semibold text-(--warning-text)"
-              : "text-foreground-soft",
-          )}
+        {/* The Applications list's wording ("Today", "Tomorrow", "In 3
+            days", "Due now", "Due Nov 2"), with its time under it. */}
+        <time
+          className="grid shrink-0 justify-items-end text-xs tabular-nums"
+          data-upcoming-when
+          dateTime={item.at}
+          title={formatDateTime(at)}
         >
-          {overdue ? `Due ${formatDate(at)}` : formatDateTime(at)}
-        </span>
+          <span
+            className={cn(
+              overdue
+                ? "font-semibold text-(--warning-text)"
+                : "font-medium text-(--text-headline)",
+            )}
+          >
+            {describeDue(item.at)}
+          </span>
+          <span className="text-foreground-soft">
+            {describeDueTime(item.at)}
+          </span>
+        </time>
       </button>
     </li>
   );

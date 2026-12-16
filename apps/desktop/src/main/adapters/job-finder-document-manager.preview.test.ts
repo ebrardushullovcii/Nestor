@@ -27,8 +27,8 @@ vi.mock("node:fs/promises", () => ({
   writeFile: mocks.write,
   readFile: vi.fn((file: string) => Promise.resolve(mocks.files.get(file))),
 }));
-vi.mock("./resume-document", () => ({ getPdfPageCount: mocks.count }));
 vi.mock("./resume-document/pdf", () => ({
+  getPdfPageCount: mocks.count,
   inspectPdfLayout: async (file: string) => ({
     pageCount: (await mocks.count(file)) as number,
     lastPageFillRatio: 0.75,

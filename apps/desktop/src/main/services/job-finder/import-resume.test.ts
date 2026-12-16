@@ -47,7 +47,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 vi.mock("../../adapters/resume-document", () => ({
   detectResumeDocumentFileKind: (filePath: string) =>
-    filePath.endsWith(".pdf") ? "pdf" : "plain_text",
+    filePath.endsWith(".pdf")
+      ? "pdf"
+      : filePath.endsWith(".docx")
+        ? "docx"
+        : filePath.endsWith(".md")
+          ? "markdown"
+          : "plain_text",
   extractResumeDocument: mockExtractResumeDocument,
   getPdfPageCount: mockGetPdfPageCount,
 }));
@@ -176,6 +182,7 @@ function runtimeFor(service: {
 }) {
   let state: ImportedState | null = null;
   return {
+    aiClient: { getStatus: () => ({ ready: true }) },
     profileService: {
       runResumeImport: async (input: { baseResume: ResumeSourceDocument }) => {
         try {
@@ -207,9 +214,34 @@ afterEach(() => {
 });
 
 describe("importResumeFromSourcePath", () => {
+  test("keeps the working resume and profile intact without a configured writing model", async () => {
+    const { importResumeFromSourcePath } = await import("./import-resume");
+    const runResumeImport = vi.fn();
+    const getStatus = vi.fn((stage?: string) => ({
+      ready: stage !== "writing",
+    }));
+    mockStartJobFinderRuntime.mockResolvedValue({
+      ...runtimeFor({ runResumeImport }),
+      aiClient: { getStatus },
+    });
+    mockGetJobFinderDocumentsDirectory.mockReturnValue(os.tmpdir());
+    await expect(
+      importResumeFromSourcePath("/fixtures/minutes.pdf"),
+    ).rejects.toThrow(/Settings > AI.*manually/i);
+    expect(getStatus).toHaveBeenCalledWith("writing");
+    expect(mockCopyFile).not.toHaveBeenCalled();
+    expect(mockExtractResumeDocument).not.toHaveBeenCalled();
+    expect(runResumeImport).not.toHaveBeenCalled();
+  });
+
   test("skips local image generation when scripted comparison disables vision", async () => {
-    const { importResumeFromSourcePath, isDesktopResumeImportActive } =
-      await import("./import-resume");
+    const { isDesktopResumeImportActive } =
+      await import("./import-resume-state");
+    const imports = await import("./import-resume");
+    expect(imports.isDesktopResumeImportActive).toBe(
+      isDesktopResumeImportActive,
+    );
+    const { importResumeFromSourcePath } = imports;
     const { directory, filePath } = await createTempResumeFile();
     const targetDirectory = path.join(directory, "target");
     const bundle = createTestBundle("Jamie Rivers\nStaff Frontend Engineer");
@@ -445,6 +477,26 @@ describe("a damaged PDF", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  test("refuses empty text, whitespace markdown, and damaged DOCX files before replacing the working resume", async () => {
+    const { assertResumeFileOpens, ResumeImportUnreadableFileError } =
+      await import("./import-resume");
+
+    mockReadFile.mockResolvedValueOnce(Buffer.from(""));
+    await expect(
+      assertResumeFileOpens("/tmp/empty.txt", "empty.txt"),
+    ).rejects.toBeInstanceOf(ResumeImportUnreadableFileError);
+
+    mockReadFile.mockResolvedValueOnce(Buffer.from("   \n\t  \n"));
+    await expect(
+      assertResumeFileOpens("/tmp/blank.md", "blank.md"),
+    ).rejects.toBeInstanceOf(ResumeImportUnreadableFileError);
+
+    mockReadFile.mockResolvedValueOnce(Buffer.from("not a zip archive"));
+    await expect(
+      assertResumeFileOpens("/tmp/broken.docx", "broken.docx"),
+    ).rejects.toBeInstanceOf(ResumeImportUnreadableFileError);
+  });
 });
 
 describe("importing a stopped import's file again", () => {
@@ -646,6 +698,7 @@ test("a reset stops an import whose document read never finishes, at once", asyn
     path.join(directory, "documents"),
   );
   mockStartJobFinderRuntime.mockResolvedValue({
+    aiClient: { getStatus: () => ({ ready: true }) },
     profileService: { runResumeImport },
     repository: {},
   });
@@ -690,6 +743,7 @@ test("a reset waits for a resume copy that is still writing, so no file lands af
     path.join(directory, "documents"),
   );
   mockStartJobFinderRuntime.mockResolvedValue({
+    aiClient: { getStatus: () => ({ ready: true }) },
     profileService: { runResumeImport },
     repository: {},
   });

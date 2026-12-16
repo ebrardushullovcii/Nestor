@@ -53,6 +53,10 @@ export function createInstanceConversationKey(): string {
   return `instance:${randomUUID()}`;
 }
 
+export function modelAuthorization(apiKey: string): Record<string, string> {
+  return { Authorization: `Bearer ${apiKey}` };
+}
+
 export function buildModelRequestHeaders(input: {
   apiKey: string;
   baseUrl: string;
@@ -61,7 +65,7 @@ export function buildModelRequestHeaders(input: {
   contentType?: string | null;
 }): Record<string, string> {
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${input.apiKey}`,
+    ...modelAuthorization(input.apiKey),
     "User-Agent": JOB_FINDER_MODEL_CLIENT_USER_AGENT,
   };
   if (input.contentType !== null) {

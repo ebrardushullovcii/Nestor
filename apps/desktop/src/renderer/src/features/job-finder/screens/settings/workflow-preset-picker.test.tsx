@@ -80,10 +80,10 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
       applicationDefaults: { applicationAutomationMode: "autonomous_submit" },
       aiBehavior: {
         aiBehavior: { jobSearch: { selectivity: "balanced" } },
-        resumeApproach: "aggressive",
+        resumeApproach: "balanced",
       },
       dailyRun: { enabled: true, minFit: 65, dailySendCap: 30 },
-      resumeApproach: "aggressive",
+      resumeApproach: "balanced",
     });
 
     // In Settings, Apply at scale preserves the user's current tailoring choice
@@ -328,7 +328,8 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
         expect(jobsRun).toHaveBeenCalledWith("get_settings", {}),
       );
 
-      // In Onboarding, Apply at scale sets Aggressive tailoring + Daily run.
+      // In Onboarding, Apply at scale sets Tailored (balanced) + Daily run;
+      // Aggressive remains strictly opt-in because it requires draft approval.
       fireEvent.click(
         screen.getByRole("button", {
           name: /Apply at scale \(minimal effort\)/,
@@ -337,7 +338,7 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
       await waitFor(() => {
         expect(jobsCalls).toContainEqual({
           name: "set_resume_approach",
-          input: { approach: "aggressive" },
+          input: { approach: "balanced" },
         });
         expect(dailyRunUpdate).toHaveBeenCalledWith({
           enabled: true,

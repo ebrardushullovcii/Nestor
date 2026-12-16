@@ -21,6 +21,12 @@ import { cn } from "@renderer/lib/utils";
  * The caller decides whether a count exists at all; this primitive will not
  * silently paint a zero pill on its behalf.
  */
+let countFormatter: Intl.NumberFormat | null = null;
+function formatIntegerCount(value: number): string {
+  countFormatter ??= new Intl.NumberFormat();
+  return countFormatter.format(value);
+}
+
 /** A changed figure rises into place; the badge itself does not move. */
 const COUNT_CHANGE_FROM: Keyframe = {
   opacity: 0.2,
@@ -63,7 +69,7 @@ function Count({
   }
 
   // Thousands separated, as every other count in the app: "1,245".
-  const figure = rounded.toLocaleString();
+  const figure = formatIntegerCount(rounded);
   // The rail marker has the rail item's width and no more: exact to 9,999,
   // then the same number abbreviated ("12.3k"), with the exact figure in its
   // tooltip and for assistive technology.

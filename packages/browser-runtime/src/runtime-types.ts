@@ -9,6 +9,7 @@ import type {
   ApplicationPageReopenProgress,
   PreparedApplicationForm,
   PreparedFormAttachment,
+  PreparedFormSnapshot,
   AgentDiscoveryProgress,
   ApplicationAttestationKind,
   ApplicationAuthorityEnvelope,
@@ -31,6 +32,7 @@ import type {
   CandidateProfile,
   CandidateAssetKind,
   DiscoveryRunResult,
+  EligibilityConflictBehavior,
   JobFinderSettings,
   JobFinderSearchRequest,
   JobPosting,
@@ -119,6 +121,8 @@ export interface ApplicationAttachmentArtifact {
 }
 
 export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
+  /** A caller can use the browser for a different task on an existing form. */
+  activityLabel?: string;
   /** Main-owned exact-site autofill; returns no credentials. */
   prepareBrowserCredentials?: (url: string) => Promise<boolean>;
   readIntendedAccountEmail?: () => string | null | Promise<string | null>;
@@ -139,6 +143,13 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    */
   restorableByRefill?: boolean;
   /**
+   * Live eligibility check consulted when waiting-form reclamation considers
+   * closing or snapshotting this page under memory/cap pressure. Must return
+   * false for post-send verification / uncertain-send tabs, live site blockers
+   * or upload repairs, and paused tabs without durable recoverable state.
+   */
+  canReclaimWaitingPage?: (result: ApplyExecutionResult) => boolean;
+  /**
    * The caller may keep this exact bound page after a retryable preparation
    * failure. Evaluated before terminal cleanup, while the run still owns it.
    * Never applies to an unbound, submitted, cancelled or unsupported run and
@@ -154,6 +165,9 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    * what they ticked there is still ticked. Omitted means the job's link.
    */
   startingUrl?: string;
+  /** A known-lost form can be visited again at the recorded URL. Otherwise
+   * startingUrl with a binding key requires the original live page. */
+  reopenFromAddress?: boolean;
   /**
    * Stable logical execution key for a retry that may be recovered after a
    * process restart. Runtimes may use it to deduplicate safe intermediate
@@ -238,6 +252,18 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    */
   preApprovedAttestationKinds?: readonly ApplicationAttestationKind[];
   /**
+   * Person's explicit "Let Nestor represent me" preference: covers filling forms,
+   * drafting written answers in their voice, and accepting enabled declarations.
+   */
+  representMe?: boolean;
+  /**
+   * Effective eligibility-conflict policy for this application ("ask_once",
+   * "always_apply", or "skip"). Daily run always passes "skip".
+   */
+  eligibilityConflictPolicy?: EligibilityConflictBehavior;
+  /** True when the person already confirmed applying to this specific job despite a hard eligibility conflict. */
+  eligibilityConflictConfirmed?: boolean;
+  /**
    * What to do when a form asks what pay they expect. Omitted leaves it to
    * them, which is the safe answer.
    */
@@ -276,6 +302,13 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    * waits for one (a tab the person closes, or a sent application's page).
    */
   onWaitingForBrowserTab?: () => void | Promise<void>;
+  /**
+   * Called when this preparation's held scheduler site key changes (for
+   * example after a cross-site redirect or while temporarily suspended waiting
+   * for a browser tab), so the application queue can release the old site and
+   * avoid claiming a second run on the destination site.
+   */
+  onApplicationSiteKeyChange?: (siteKey: string | null) => void;
   captureVisualSnapshot?: (
     request: BrowserVisualSnapshotRequest,
   ) => Promise<BrowserVisualSnapshotRef>;
@@ -297,7 +330,43 @@ export interface ApplicationPreparationProgress {
   elapsedMs: number;
 }
 
+export type NativePreparedFormSyncInput =
+  | { status: "captured"; snapshot: PreparedFormSnapshot }
+  | { status: "unsupported" }
+  | { status: "sent" };
+
 export interface BrowserSessionRuntime {
+  /** Handles only tabs created by a search in the paired browser. */
+  discoveryTabs?: {
+    has(id: string): boolean;
+    focus(id: string): Promise<boolean>;
+    release(id: string): Promise<void>;
+    setChecking?(id: string, checking: boolean): void;
+    onContinue(id: string, retry: () => Promise<void>): void;
+    reopen?(
+      site: { id: number; label: string; url: string },
+      verification: boolean,
+      retry: () => Promise<void>,
+    ): Promise<string | null>;
+  };
+  /** Run in a fresh tab of the persistent browser. Only the host can park it. */
+  withTaskPage?<T>(
+    options: {
+      url: string;
+      label: string;
+      signal: AbortSignal;
+      /** Mark the task's primary page private so traces retain zero pixels or mailbox text. */
+      privatePage?: boolean;
+      /** The original task tab, while work is in progress. Never persisted. */
+      onTab?: (tabId: string) => void;
+      /** Main-process adapter hooks, scoped to this automation claim. */
+      host?: BrowserPageHost & { parkPage(page: Page): Promise<string | null> };
+    },
+    run: (
+      mechanics: ApplyRawPageHands,
+      signal: AbortSignal,
+    ) => Promise<{ value: T; keepOpen: boolean }>,
+  ): Promise<{ value: T; tabId: string | null }>;
   readRenderedPage?(
     url: string,
     options?: {
@@ -334,6 +403,8 @@ export interface BrowserSessionRuntime {
     input: ExecuteApplicationFlowInput,
     options?: BrowserApplicationExecutionOptions,
   ): Promise<ApplyExecutionResult>;
+  /** Earliest timestamp (ms) when a rate-limited application site can start again, or null. */
+  applicationSitePausedUntil?(url: string): number | null;
   /** Hold the exact prepared page and its site while a final action is checked and run. */
   withApplicationPageExecution?<T>(
     source: JobSource,
@@ -363,6 +434,8 @@ export interface BrowserSessionRuntime {
   ): Promise<boolean>;
   /** Browser Close ends ephemeral recovery as well as live pages. */
   clearApplicationPageRecovery?(): void;
+  /** Wake waiting application preparations when concurrency increases. */
+  wakeApplicationScheduler?(): void;
   /** Native destruction differs from a CDP detach during person handoff. */
   forgetClosedApplicationPage?(
     source: JobSource,
@@ -415,6 +488,17 @@ export interface BrowserSessionRuntime {
     source: JobSource,
     pageBindingKey: string,
   ): Promise<void | ApplyWriteResult>;
+  /** Mark a live native person-held binding as handed to the person without CDP. */
+  noteApplicationPageWithPerson?(
+    source: JobSource,
+    pageBindingKey: string,
+  ): void;
+  /** Persist a person-held native form's supported snapshot, or clear a stale/sent one. */
+  persistNativePreparedForm?(
+    source: JobSource,
+    pageBindingKey: string,
+    input: NativePreparedFormSyncInput,
+  ): Promise<void>;
   /**
    * Reads a prepared application page only while it is handed to the person
    * (after `handApplicationPageToPerson`, before it is locked again). Null
@@ -513,7 +597,7 @@ export interface BrowserApplicationExecutionOptions {
   onAutomationPage?: AutomationPageListener;
 }
 
-export interface AgentDiscoveryOptions {
+export interface BrowserPageHost {
   listSavedCredentials?: (url: string) => Promise<BrowserPasswordsList>;
   fillSavedCredential?: (input: {
     url: string;
@@ -521,13 +605,25 @@ export interface AgentDiscoveryOptions {
     credentialId: string;
   }) => Promise<boolean>;
   listAccountDrafts?: (url: string) => Promise<BrowserPasswordsList>;
-  fillAccountDraft?: AgentDiscoveryOptions["fillSavedCredential"];
+  fillAccountDraft?: BrowserPageHost["fillSavedCredential"];
   generateAccountCredential?: (
     input: BrowserGenerateAccountInput,
   ) => Promise<BrowserGeneratedLoginResult>;
   resolveAccountCredential?: (
     input: BrowserResolveAccountInput,
   ) => Promise<boolean>;
+  /** Main-owned exact-site autofill; returns no credentials. */
+  prepareBrowserCredentials?: (url: string) => Promise<boolean>;
+  /** Capacity waits happen before page navigation and do not fail a source. */
+  onWaitingForBrowserTab?: () => void;
+  onAutomationPage?: AutomationPageListener;
+}
+
+export interface AgentDiscoveryOptions extends BrowserPageHost {
+  /** Opaque runtime handle for resuming a parked search, never a browser tab number. */
+  resumeDiscoveryTabId?: string;
+  /** Interactive collection was requested after a rendered read was insufficient. */
+  afterRenderedRead?: boolean;
   requestedListing?: {
     url: string;
     title: string;
@@ -536,8 +632,6 @@ export interface AgentDiscoveryOptions {
   };
   savedAnswers?: readonly SavedFitAnswer[];
   countryOptionFallbacks?: readonly SavedOptionFallback[];
-  /** Main-owned exact-site autofill; returns no credentials. */
-  prepareBrowserCredentials?: (url: string) => Promise<boolean>;
   browserPermissions?: BrowserAgentPermissions;
   readIntendedAccountEmail?: () => string | null | Promise<string | null>;
   readBrowserPermissions?: () =>
@@ -546,8 +640,6 @@ export interface AgentDiscoveryOptions {
   /** Browser fallback collects cards; the new engine screens and reads them. */
   inventoryOnly?: boolean;
   lookupKnownUrls?: KnownJobUrlLookup;
-  /** Capacity waits happen before page navigation and do not fail a source. */
-  onWaitingForBrowserTab?: () => void;
   /** No person-specified result cap; retain every suitable posting found. */
   retainAllFound?: boolean;
   /** Public feed postings available for the model to inspect and select. */
@@ -600,7 +692,6 @@ export interface AgentDiscoveryOptions {
   skipSessionValidation?: boolean;
   aiClient?: JobFinderAiClient;
   onProgress?: (progress: AgentDiscoveryProgress) => void;
-  onAutomationPage?: AutomationPageListener;
   signal?: AbortSignal;
 }
 

@@ -6,8 +6,10 @@ import { PROFILE_SCHEMA } from "./profile-store";
 import { PREFERENCES_SCHEMA } from "./preferences-store";
 import { PROFILE_WORKFLOW_SCHEMA } from "./profile-workspace";
 import { SITE_INSTRUCTIONS_SCHEMA } from "./site-instructions";
+import { REPLY_SCHEDULE_SCHEMA } from "./reply-schedule";
 import { ACTIVITY_CONTROL_SCHEMA } from "./activity-control";
 import { SEND_GUARDS_SCHEMA } from "./send-guards";
+import { SENT_POSTING_INDEX_SCHEMA } from "./sent-postings";
 import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
 /**
  * The Job Finder store: one SQLite file, one row per job.
@@ -32,7 +34,15 @@ import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
 import type { DatabaseSync } from "node:sqlite";
 
 import { JOB_SITES_SCHEMA } from "./job-sites";
-import { isSpecificApplyUrl, normalizeUrl } from "./found-jobs";
+import {
+  isNonPostingApplyUrl,
+  isSpecificApplyUrl,
+  normalizeUrl,
+  POSTING_FACTS_INDEX_SCHEMA,
+  sameApplyPosting,
+  savedRequisitionsConflict,
+} from "./found-jobs";
+import { createStatements } from "./statements";
 import { TRACKER_SCHEMA, TRACKER_TABLE } from "./tracker-schema";
 import {
   APPLICATION_SCHEMA,
@@ -44,6 +54,8 @@ import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
 import { PROOF_BANK_BACKFILL_SCHEMA } from "./proof-bank-backfill";
 import { DAILY_RUN_SCHEMA } from "./daily-run";
 import { AI_USAGE_SCHEMA } from "./ai-usage";
+import { FIT_HISTORY_SCHEMA } from "./fit-history";
+import { ACTIVE_OR_OPEN_APPLICATION, ALWAYS_TERMINAL_FIT_OUTCOME } from "./fit";
 import { AI_PROVIDER_SETTINGS_SCHEMA } from "./ai-provider-settings";
 
 /**
@@ -70,6 +82,11 @@ export interface AddedColumn {
 /** Columns added to tables after their release, in the order they came. */
 export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   {
+    table: "application_receipt_checks",
+    column: "interruption",
+    definition: "TEXT CHECK(interruption IN ('stopped','failed'))",
+  },
+  {
     table: "applications",
     column: "posting_closed",
     definition: "INTEGER NOT NULL DEFAULT 0",
@@ -79,11 +96,17 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "fit_stale",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  { table: "jobs", column: "last_seen_by", definition: "TEXT" },
+  {
+    table: "jobs",
+    column: "location_fit_pending",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
   {
     table: "jobs",
     column: "hide_owner",
     definition:
-      "TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing'))",
+      "TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing','ineligible_listing'))",
   },
   {
     table: "jobs",
@@ -109,6 +132,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   { table: "form_answers", column: "option_fallback_json", definition: "TEXT" },
   { table: "needs_you", column: "blocked_url", definition: "TEXT" },
+  { table: "needs_you_drafts", column: "workbench_json", definition: "TEXT" },
   { table: "needs_you", column: "page_url", definition: "TEXT" },
   {
     table: "application_needs_you",
@@ -139,6 +163,22 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   // Empty means Standard (speedLevelOf), as in a file that never had it.
   { table: "profile_settings", column: "speed_level", definition: "TEXT" },
+  // Optional exact concurrency overrides; NULL uses the active speed preset.
+  {
+    table: "profile_settings",
+    column: "speed_limits_search_pages",
+    definition: "INTEGER",
+  },
+  {
+    table: "profile_settings",
+    column: "speed_limits_apply_at_once",
+    definition: "INTEGER",
+  },
+  {
+    table: "profile_settings",
+    column: "speed_limits_waiting_pages",
+    definition: "INTEGER",
+  },
   // Empty means off, as in a file from before the browser permissions.
   {
     table: "profile_settings",
@@ -191,6 +231,18 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   { table: "profile", column: "date_of_birth", definition: "TEXT" },
   // Per-application timestamp when a saved answer matched an open question.
   { table: "applications", column: "answer_recheck_at", definition: "INTEGER" },
+  // The facts revision the model last reviewed for a waiting form, and the
+  // revision whose review reopened it.
+  {
+    table: "applications",
+    column: "facts_triaged",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  {
+    table: "applications",
+    column: "answer_recheck_revision",
+    definition: "INTEGER",
+  },
   // Optional backup phone used when a form's picker omits or mislists the primary calling code; empty in older files.
   { table: "profile", column: "backup_phone", definition: "TEXT" },
   // 1 when shortlist pre-writer verification hit a recoverable read error (bot wall / transient error), keeping the job appliable.
@@ -199,6 +251,8 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "recoverable_read",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // NULL for legacy rows, JSON null for a new failure without a posting verdict.
+  { table: "resumes", column: "posting_result_json", definition: "TEXT" },
   // Snapshot of the previous terminal verdict/reason preserved when applyJobs or retryPreparation reuses the applications row.
   {
     table: "applications",
@@ -270,8 +324,21 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "quiet_needs_you",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // 1 when queued directly from an untouched Daily run shortlist.
+  {
+    table: "applications",
+    column: "daily_run_owned",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  // 1 when an untouched application was paused before attempting due to a site quota cooldown.
+  {
+    table: "applications",
+    column: "site_quota_paused",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
   // Needs you workbench: optional fact links the apply model gives at ask time; empty in older rows.
   { table: "needs_you", column: "answer_scope", definition: "TEXT" },
+  { table: "needs_you", column: "question_employer_key", definition: "TEXT" },
   { table: "needs_you", column: "profile_target", definition: "TEXT" },
   { table: "needs_you", column: "fact_key", definition: "TEXT" },
   { table: "needs_you", column: "same_as_task_id", definition: "INTEGER" },
@@ -303,16 +370,168 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   { table: "job_sites", column: "batch_id", definition: "TEXT" },
   { table: "job_sites", column: "added_reason", definition: "TEXT" },
   { table: "job_sites", column: "added_request_summary", definition: "TEXT" },
+  { table: "job_sites", column: "site_profile_json", definition: "TEXT" },
+  // Employer scope and reset semantics for site_quota_cooldowns.
+  {
+    table: "site_quota_cooldowns",
+    column: "employer_key",
+    definition: "TEXT NOT NULL DEFAULT ''",
+  },
+  { table: "site_quota_cooldowns", column: "employer", definition: "TEXT" },
+  {
+    table: "site_quota_cooldowns",
+    column: "reset_kind",
+    definition: "TEXT NOT NULL DEFAULT 'unknown'",
+  },
+  { table: "site_quota_cooldowns", column: "reset_at", definition: "INTEGER" },
+  {
+    table: "site_quota_cooldowns",
+    column: "window_hours",
+    definition: "INTEGER",
+  },
+  // Explicit opt-in "Let Nestor represent me" setting (NULL -> false in older files) and selected-job eligibility conflict preference (default ask_once).
+  {
+    table: "profile_settings",
+    column: "ai_behavior_applying_represent_me",
+    definition: "INTEGER",
+  },
+  {
+    table: "profile_settings",
+    column: "ai_behavior_applying_eligibility_conflict_behavior",
+    definition: "TEXT DEFAULT 'ask_once'",
+  },
+  // 1 when the person confirmed applying to this specific job despite a hard eligibility conflict.
+  {
+    table: "applications",
+    column: "eligibility_conflict_confirmed",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  // Applying permissions snapshot (representMe, preApprovedDeclarations, salaryDisclosure); NULL in older snapshots.
+  {
+    table: "application_facts_snapshot",
+    column: "permissions_json",
+    definition: "TEXT",
+  },
+  // Epoch ms when a model-scheduled receipt check becomes due; NULL means due immediately.
+  {
+    table: "application_receipt_checks",
+    column: "check_at",
+    definition: "INTEGER",
+  },
+  // Reply tracking attribution & manual-edit preservation on tracker rows and events.
+  {
+    table: "tracker",
+    column: "status_source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'manual' CHECK (status_source IN ('apply', 'manual', 'mailbox'))",
+  },
+  {
+    table: "tracker",
+    column: "manual_status_at",
+    definition: "INTEGER",
+  },
+  {
+    table: "tracker_events",
+    column: "source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox'))",
+  },
+  {
+    table: "tracker_events",
+    column: "edited_at",
+    definition: "INTEGER",
+  },
+  {
+    table: "tracker_events",
+    column: "message_fingerprint",
+    definition: "TEXT",
+  },
+  // Mailbox events whose delivery time the mailbox did not show: 'day' when
+  // only the calendar day is known, 'unknown' when not even that. NULL: exact.
+  {
+    table: "tracker_events",
+    column: "at_precision",
+    definition: "TEXT CHECK (at_precision IN ('day', 'unknown'))",
+  },
+  // Which automatic check made a reply-tracking change. The original source
+  // CHECKs allow only 'mailbox' for automatic changes and SQLite cannot widen
+  // a CHECK without rebuilding the table, so automatic rows keep
+  // source/status_source 'mailbox' and these name the check: 'board' when a
+  // signed-in job board showed it. NULL (older rows) and 'mailbox': mail.
+  {
+    table: "tracker",
+    column: "status_reply_source",
+    definition: "TEXT CHECK (status_reply_source IN ('mailbox', 'board'))",
+  },
+  {
+    table: "tracker_events",
+    column: "reply_source",
+    definition: "TEXT CHECK (reply_source IN ('mailbox', 'board'))",
+  },
+  {
+    table: "tracker_reply_changes",
+    column: "source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'mailbox' CHECK (source IN ('mailbox', 'board'))",
+  },
+  {
+    table: "board_check_schedule",
+    column: "reviewed_through",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  { table: "tracker_reply_checks", column: "mailbox_url", definition: "TEXT" },
+  {
+    table: "tracker_reply_checks",
+    column: "full_check_started_at",
+    definition: "INTEGER",
+  },
+  { table: "tracker_reply_candidates", column: "fingerprint", definition: "TEXT" },
+  {
+    table: "tracker_reply_checks",
+    column: "reviewed_through",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  {
+    table: "tracker_reply_changes",
+    column: "assigned",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  // External browser companion mode & pinned profile preference; NULL in older files defaults to built_in_only.
+  {
+    table: "profile_settings",
+    column: "external_browser_mode",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_pinned_browser_id",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_preferred_family",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_preferred_profile_directory",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_preferred_profile_label",
+    definition: "TEXT",
+  },
 ];
 
-const JOBS = `
+const JOBS_TABLE = `
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY,
   stage TEXT NOT NULL CHECK (stage IN ('found', 'hidden', 'shortlisted', 'resume', 'applied')),
   stage_at INTEGER NOT NULL,
   -- why it is in its stage when the app put it there (a search hid it)
   stage_note TEXT,
-  hide_owner TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing')),
+  hide_owner TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing','ineligible_listing')),
   closed_from_stage TEXT CHECK (closed_from_stage IN ('found','shortlisted','resume')),
   verified_open_at INTEGER,
   title TEXT NOT NULL,
@@ -331,11 +550,15 @@ CREATE TABLE IF NOT EXISTS jobs (
   found_at INTEGER NOT NULL,
   seen_at INTEGER NOT NULL,
   found_by TEXT,
+  last_seen_by TEXT,
+  location_fit_pending INTEGER NOT NULL DEFAULT 0,
   source_label TEXT NOT NULL,
   source_count INTEGER NOT NULL DEFAULT 1,
   url TEXT NOT NULL,
   apply_url TEXT
-);
+);`;
+
+const JOBS = `${JOBS_TABLE}
 CREATE INDEX IF NOT EXISTS jobs_by_fit ON jobs (stage, fit_score DESC, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_found ON jobs (stage, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_posted ON jobs (stage, posted_at DESC, found_at DESC, id DESC);
@@ -399,6 +622,9 @@ CREATE TABLE IF NOT EXISTS job_details (
   facts_json TEXT NOT NULL DEFAULT '{}',
   fit_json TEXT
 );
+CREATE INDEX IF NOT EXISTS job_details_followed_url
+  ON job_details (job_id)
+  WHERE instr(facts_json, 'applyLinkFollowedUrl') > 0;
 CREATE TRIGGER IF NOT EXISTS listing_fit_stale AFTER UPDATE OF description, seniority, employment_type, salary_min, salary_max, salary_currency ON job_details
 WHEN OLD.description IS NOT NEW.description OR OLD.seniority IS NOT NEW.seniority OR OLD.employment_type IS NOT NEW.employment_type OR OLD.salary_min IS NOT NEW.salary_min OR OLD.salary_max IS NOT NEW.salary_max OR OLD.salary_currency IS NOT NEW.salary_currency
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
@@ -410,6 +636,9 @@ WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.f
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER IF NOT EXISTS listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.card.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.card.text')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.detail.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.detail.text')
+ OR json_extract(OLD.facts_json, '$.employerPosting') IS NOT json_extract(NEW.facts_json, '$.employerPosting')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER IF NOT EXISTS listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
@@ -488,6 +717,7 @@ CREATE TABLE IF NOT EXISTS resumes (
   updated_at INTEGER NOT NULL,
   error TEXT,
   recoverable_read INTEGER NOT NULL DEFAULT 0,
+  posting_result_json TEXT,
   draft_json TEXT,
   -- What the last level change replaced, for its Undo: {level, draft, approvedAt, pdfPath}
   previous_json TEXT,
@@ -518,124 +748,74 @@ CREATE TABLE IF NOT EXISTS resume_pdf_assets (
 ${RESUME_SOURCE_REFS_SCHEMA}
 `;
 
+// Most saved URL keys are ordinary posting links. Only parse possible
+// non-postings, using the very same URL rules as discovery and the ledger.
+const NON_POSTING_URL_CANDIDATE_RE =
+  /oops|404|not[_-]?found|error=|blog|log[_-]?in|sign[_-]?in|sign[_-]?up|log[_-]?out|auth|register|session|step[_-]?\d|applications|applied|userhome|jobtasks|account\.|accounts\.|sso\./iu;
+
+function isReconcileNonPostingUrl(raw: unknown): number {
+  if (typeof raw !== "string" || !NON_POSTING_URL_CANDIDATE_RE.test(raw)) {
+    return 0;
+  }
+  const url = raw.trim();
+  return Number(isNonPostingApplyUrl(url.includes("://") ? url : `https://${url}`));
+}
+
+const HEX_32_RE = /^[0-9a-f]{32}$/iu;
+const UUID_36_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
 /**
- * Source-generic SQL predicate matching non-posting login/auth/error/blog URLs
- * that must not be stored as `apply_url` or `job_keys` dedupe keys.
+ * Rebuilds a legacy mixed-case or trailing `/application` url:/alias: key to
+ * match canonical `normalizeUrl`, returning null when already normalized.
  */
-function nonPostingUrlSql(expr: string): string {
-  return `EXISTS (
-    WITH raw(v) AS (
-      SELECT lower(trim(${expr}))
-    ),
-    no_scheme(v) AS (
-      SELECT CASE
-        WHEN v LIKE 'https://%' THEN substr(v, 9)
-        WHEN v LIKE 'http://%' THEN substr(v, 8)
-        ELSE v
-      END
-      FROM raw
-      WHERE v LIKE 'http://%' OR v LIKE 'https://%' OR instr(v, '://') = 0
-    ),
-    no_hash(v) AS (
-      SELECT CASE WHEN instr(v, '#') > 0 THEN substr(v, 1, instr(v, '#') - 1) ELSE v END
-      FROM no_scheme
-    ),
-    split(host, raw_path, query_amp) AS (
-      SELECT
-        CASE
-          WHEN instr(v, '/') > 0 AND (instr(v, '?') = 0 OR instr(v, '/') < instr(v, '?'))
-            THEN substr(v, 1, instr(v, '/') - 1)
-          WHEN instr(v, '?') > 0
-            THEN substr(v, 1, instr(v, '?') - 1)
-          ELSE v
-        END,
-        CASE
-          WHEN instr(v, '/') > 0 AND (instr(v, '?') = 0 OR instr(v, '/') < instr(v, '?'))
-            THEN CASE
-              WHEN instr(v, '?') > 0 THEN substr(v, instr(v, '/') + 1, instr(v, '?') - instr(v, '/') - 1)
-              ELSE substr(v, instr(v, '/') + 1)
-            END
-          ELSE ''
-        END,
-        CASE
-          WHEN instr(v, '?') > 0 THEN '&' || substr(v, instr(v, '?') + 1) || '&'
-          ELSE ''
-        END
-      FROM no_hash
-    ),
-    parts(host, path_seg, query_amp) AS (
-      SELECT
-        host,
-        CASE
-          WHEN trim(raw_path, '/') = '' THEN '/'
-          ELSE '/' || trim(raw_path, '/') || '/'
-        END,
-        query_amp
-      FROM split
-    )
-    SELECT 1 FROM parts
-    WHERE path_seg LIKE '%/oops/%'
-       OR path_seg LIKE '%/404/%'
-       OR path_seg LIKE '%/404.html/%'
-       OR path_seg LIKE '%/not-found/%'
-       OR path_seg LIKE '%/not_found/%'
-       OR path_seg LIKE '%/page-not-found/%'
-       OR path_seg LIKE '%/job-not-found/%'
-       OR path_seg LIKE '%/blog/%'
-       OR path_seg LIKE '%/login/%'
-       OR path_seg LIKE '%/log-in/%'
-       OR path_seg LIKE '%/log_in/%'
-       OR path_seg LIKE '%/signin/%'
-       OR path_seg LIKE '%/sign-in/%'
-       OR path_seg LIKE '%/sign_in/%'
-       OR path_seg LIKE '%/signup/%'
-       OR path_seg LIKE '%/sign-up/%'
-       OR path_seg LIKE '%/sign_up/%'
-       OR path_seg LIKE '%/logout/%'
-       OR path_seg LIKE '%/log-out/%'
-       OR path_seg LIKE '%/oauth/%'
-       OR path_seg LIKE '/auth/%'
-       OR path_seg = '/register/'
-       OR path_seg LIKE '%/account/register/%'
-       OR path_seg LIKE '%/account/login/%'
-       OR path_seg LIKE '%/account/signin/%'
-       OR path_seg LIKE '%/account/signup/%'
-       OR path_seg LIKE '%/auth/register/%'
-       OR path_seg LIKE '%/users/register/%'
-       OR path_seg LIKE '%/user/register/%'
-       OR path_seg LIKE '%/session/new/%'
-       OR path_seg LIKE '%/sessions/new/%'
-       OR query_amp LIKE '%&not_found=true&%'
-       OR query_amp LIKE '%&not_found=1&%'
-       OR query_amp LIKE '%&notfound=true&%'
-       OR query_amp LIKE '%&notfound=1&%'
-       OR (
-         (
-           host LIKE 'account.%'
-           OR host LIKE 'accounts.%'
-           OR host LIKE 'auth.%'
-           OR host LIKE 'login.%'
-           OR host LIKE 'signin.%'
-           OR host LIKE 'sso.%'
-         )
-         AND (
-           path_seg = '/'
-           OR query_amp LIKE '%&continue=%'
-           OR query_amp LIKE '%&redirect=%'
-           OR query_amp LIKE '%&redirect_uri=%'
-           OR query_amp LIKE '%&redirect_url=%'
-           OR query_amp LIKE '%&return_to=%'
-           OR query_amp LIKE '%&returnto=%'
-           OR query_amp LIKE '%&next=%'
-           OR query_amp LIKE '%&destination=%'
-           OR query_amp LIKE '%&callback=%'
-           OR query_amp LIKE '%&service=%'
-           OR path_seg LIKE '%/authorize/%'
-           OR path_seg LIKE '%/authenticate/%'
-           OR path_seg LIKE '%/servicelogin/%'
-         )
-       )
-  )`;
+function reconcileNormJobKey(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const hashIdx = raw.indexOf("#");
+  if (hashIdx >= 0) {
+    const afterHash = raw[hashIdx + 1];
+    if (afterHash === "/" || afterHash === "!") return null;
+  }
+  const lower = raw.toLowerCase();
+  if (
+    raw === lower &&
+    !lower.includes("/application") &&
+    hashIdx < 0 &&
+    !raw.endsWith("/")
+  ) {
+    return null;
+  }
+  const prefix = raw.startsWith("alias:") ? "alias:" : "url:";
+  const rest = raw.slice(prefix.length);
+  const restHash = rest.indexOf("#");
+  const body = restHash >= 0 ? rest.slice(0, restHash) : rest;
+  const qIdx = body.indexOf("?");
+  let base = (qIdx >= 0 ? body.slice(0, qIdx) : body).replace(/\/+$/u, "");
+  const query = qIdx >= 0 ? body.slice(qIdx) : "";
+  if (base.toLowerCase().endsWith("/application")) {
+    let slashes = 0;
+    for (let i = 0; i < base.length; i += 1) {
+      if (base.charCodeAt(i) === 47) slashes += 1;
+    }
+    if (slashes >= 3) {
+      base = base.slice(0, -12).replace(/\/+$/u, "");
+    }
+  }
+  const lastSlash = base.lastIndexOf("/");
+  let rebuilt: string;
+  if (lastSlash < 0) {
+    rebuilt = `${prefix}${base.toLowerCase()}/${query}`;
+  } else {
+    const head = base.slice(0, lastSlash + 1).toLowerCase();
+    const tail = base.slice(lastSlash + 1);
+    const normalizedTail =
+      (tail.length === 32 && HEX_32_RE.test(tail)) ||
+      (tail.length === 36 && UUID_36_RE.test(tail))
+        ? tail.toLowerCase()
+        : tail;
+    rebuilt = `${prefix}${head}${normalizedTail}${query}`;
+  }
+  return rebuilt !== raw ? rebuilt : null;
 }
 
 /** SQL expression stripping trailing " — Select..." / " - Select..." combobox placeholder suffixes. */
@@ -655,6 +835,65 @@ function stripSelectSuffixSql(expr: string): string {
   )`;
 }
 
+/**
+ * A confirmed record a later revision of the same send call superseded (the
+ * person or a check reopened it as uncertain, or recorded it not sent) is
+ * history, not a duplicate: a later confirmation must never delete it.
+ */
+function revisedSubmittedRecord(alias: string, exceptId?: string): string {
+  return `EXISTS (
+    SELECT 1 FROM send_outcomes later
+    WHERE later.job_id = ${alias}.job_id
+      AND later.rowid > ${alias}.rowid
+      ${exceptId ? `AND later.id <> ${exceptId}` : ""}
+      AND json_valid(later.value)
+      AND json_extract(later.value, '$.outcome') <> 'submitted'
+      AND json_extract(later.value, '$.idempotencyKey') = json_extract(${alias}.value, '$.idempotencyKey')
+  )`;
+}
+
+function sendOutcomesDedupeTrigger(name: string, event: string): string {
+  return `DROP TRIGGER IF EXISTS ${name};
+CREATE TRIGGER ${name}
+AFTER ${event} ON send_outcomes
+WHEN json_valid(NEW.value)
+  AND json_extract(NEW.value, '$.outcome') = 'submitted'
+  AND (
+    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+  )
+BEGIN
+  DELETE FROM send_outcomes
+  WHERE id <> NEW.id
+    AND job_id = NEW.job_id
+    AND json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND (
+      (
+        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
+      )
+      OR (
+        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
+      )
+    )
+    AND NOT ${revisedSubmittedRecord("send_outcomes", "NEW.id")};
+END;
+`;
+}
+
+// Recreated on every open so existing databases stop deleting revised history.
+const SEND_OUTCOMES_DEDUPE_TRIGGERS =
+  sendOutcomesDedupeTrigger(
+    "send_outcomes_dedupe_submitted_insert",
+    "INSERT",
+  ) +
+  sendOutcomesDedupeTrigger(
+    "send_outcomes_dedupe_submitted_update",
+    "UPDATE OF value",
+  );
+
 const JOB_STORE_DEDUPE_TRIGGERS = `
 CREATE TRIGGER IF NOT EXISTS application_needs_you_dedupe_insert AFTER INSERT ON application_needs_you BEGIN
   DELETE FROM application_needs_you
@@ -668,57 +907,7 @@ CREATE TRIGGER IF NOT EXISTS application_needs_you_dedupe_update AFTER UPDATE OF
     AND task_id = NEW.task_id
     AND field_key <> NEW.field_key;
 END;
-CREATE TRIGGER IF NOT EXISTS send_outcomes_dedupe_submitted_insert
-AFTER INSERT ON send_outcomes
-WHEN json_valid(NEW.value)
-  AND json_extract(NEW.value, '$.outcome') = 'submitted'
-  AND (
-    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-  )
-BEGIN
-  DELETE FROM send_outcomes
-  WHERE id <> NEW.id
-    AND job_id = NEW.job_id
-    AND json_valid(value)
-    AND json_extract(value, '$.outcome') = 'submitted'
-    AND (
-      (
-        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
-      )
-      OR (
-        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
-      )
-    );
-END;
-CREATE TRIGGER IF NOT EXISTS send_outcomes_dedupe_submitted_update
-AFTER UPDATE OF value ON send_outcomes
-WHEN json_valid(NEW.value)
-  AND json_extract(NEW.value, '$.outcome') = 'submitted'
-  AND (
-    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-  )
-BEGIN
-  DELETE FROM send_outcomes
-  WHERE id <> NEW.id
-    AND job_id = NEW.job_id
-    AND json_valid(value)
-    AND json_extract(value, '$.outcome') = 'submitted'
-    AND (
-      (
-        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
-      )
-      OR (
-        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
-      )
-    );
-END;
-`;
+${SEND_OUTCOMES_DEDUPE_TRIGGERS}`;
 
 /**
  * Idempotent startup reconciliation for pre-fix rows that contradict current
@@ -868,25 +1057,44 @@ WHERE health = 'needs_sign_in'
   );
 
 -- 3b. Resolve stale source-access sign_in cards whose site is already healthy/signed_in
--- or whose prompt describes a search truncation or Cloudflare check rather than sign-in.
+-- or whose prompt describes a search truncation or Cloudflare check rather than sign-in,
+-- and resolve stale source-access captcha cards whose site is already healthy.
 UPDATE needs_you
 SET resolved_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
 WHERE resolved_at IS NULL
-  AND kind = 'sign_in'
   AND answer_key LIKE 'source-access:%'
   AND (
-    prompt LIKE '%Stopped early after reading%'
-    OR prompt LIKE '%Cloudflare%'
-    OR EXISTS (
-      SELECT 1 FROM job_sites s
-      WHERE (
-        needs_you.answer_key = 'source-access:' || s.id
+    (
+      kind = 'sign_in'
+      AND (
+        prompt LIKE '%Stopped early after reading%'
+        OR prompt LIKE '%Cloudflare%'
         OR EXISTS (
-          SELECT 1 FROM source_needs_you sn
-          WHERE sn.task_id = needs_you.id AND sn.source_id = s.id
+          SELECT 1 FROM job_sites s
+          WHERE (
+            needs_you.answer_key = 'source-access:' || s.id
+            OR EXISTS (
+              SELECT 1 FROM source_needs_you sn
+              WHERE sn.task_id = needs_you.id AND sn.source_id = s.id
+            )
+          )
+            AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
         )
       )
-        AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
+    )
+    OR (
+      kind = 'captcha'
+      AND EXISTS (
+        SELECT 1 FROM job_sites s
+        WHERE (
+          needs_you.answer_key = 'source-access:' || s.id
+          OR EXISTS (
+            SELECT 1 FROM source_needs_you sn
+            WHERE sn.task_id = needs_you.id AND sn.source_id = s.id
+          )
+        )
+          AND s.health = 'healthy'
+      )
     )
   );
 `;
@@ -939,19 +1147,19 @@ const RECONCILE_JUNK_APPLY_URLS_SQL = `
 UPDATE jobs
 SET apply_url = NULL
 WHERE apply_url IS NOT NULL
-  AND ${nonPostingUrlSql("apply_url")};
+  AND is_reconcile_non_posting_url(apply_url) = 1;
 
 UPDATE job_sightings
 SET apply_url = NULL
 WHERE apply_url IS NOT NULL
-  AND ${nonPostingUrlSql("apply_url")};
+  AND is_reconcile_non_posting_url(apply_url) = 1;
 
 DELETE FROM job_keys
 WHERE (
     (key >= 'url:' AND key < 'url;')
     OR (key >= 'alias:' AND key < 'alias;')
   )
-  AND ${nonPostingUrlSql("CASE WHEN key LIKE 'alias:%' THEN substr(key, 7) ELSE substr(key, 5) END")}
+  AND is_reconcile_non_posting_url(CASE WHEN key LIKE 'alias:%' THEN substr(key, 7) ELSE substr(key, 5) END) = 1
   AND NOT EXISTS (
     SELECT 1 FROM jobs j
     WHERE j.id = job_keys.job_id
@@ -966,217 +1174,54 @@ WHERE (
   );
 `;
 
-const RECONCILE_MIXED_CASE_JOB_KEYS_SQL = `
--- 6b. Rebuild legacy mixed-case / trailing-/application url: and alias: job_keys
--- to match canonical normalizeUrl (lowercased host + prefix segments + hex UUID leaf,
--- preserving case on opaque short leaf tokens). Leave hash routes intact.
--- Higher-progress jobs claim collisions.
-WITH RECURSIVE
-raw_keys(old_key, job_id, prefix, rest, stage_rank) AS (
-  SELECT
-    k.key,
-    k.job_id,
-    CASE WHEN k.key LIKE 'alias:%' THEN 'alias:' ELSE 'url:' END,
-    CASE WHEN k.key LIKE 'alias:%' THEN substr(k.key, 7) ELSE substr(k.key, 5) END,
-    CASE j.stage
-      WHEN 'applied' THEN 5
-      WHEN 'resume' THEN 4
-      WHEN 'shortlisted' THEN 3
-      WHEN 'found' THEN 2
-      ELSE CASE WHEN j.hide_owner = 'person' OR j.hide_owner IS NULL THEN 1 ELSE 0 END
-    END
-  FROM job_keys k
-  JOIN jobs j ON j.id = k.job_id
-  WHERE ((k.key >= 'url:' AND k.key < 'url;') OR (k.key >= 'alias:' AND k.key < 'alias;'))
-    AND substr(k.key, instr(k.key, '#'), 2) NOT IN ('#/', '#!')
-    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR instr(k.key, '#') > 0 OR k.key LIKE '%/')
-),
-no_hash(old_key, job_id, prefix, body, stage_rank) AS (
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    CASE WHEN instr(rest, '#') > 0 THEN substr(rest, 1, instr(rest, '#') - 1) ELSE rest END,
-    stage_rank
-  FROM raw_keys
-),
-split_q(old_key, job_id, prefix, base, query, stage_rank) AS (
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    rtrim(
-      CASE WHEN instr(body, '?') > 0 THEN substr(body, 1, instr(body, '?') - 1) ELSE body END,
-      '/'
-    ),
-    CASE WHEN instr(body, '?') > 0 THEN substr(body, instr(body, '?')) ELSE '' END,
-    stage_rank
-  FROM no_hash
-),
-stripped(old_key, job_id, prefix, base, query, stage_rank) AS (
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    CASE
-      WHEN lower(base) LIKE '%/application'
-        AND (length(base) - length(replace(base, '/', ''))) >= 3
-      THEN rtrim(substr(base, 1, length(base) - 12), '/')
-      ELSE base
-    END,
-    query,
-    stage_rank
-  FROM split_q
-),
-walk(old_key, job_id, prefix, head, tail, query, stage_rank) AS (
-  SELECT old_key, job_id, prefix, '', base, query, stage_rank
-  FROM stripped
-  UNION ALL
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    head || lower(substr(tail, 1, instr(tail, '/'))),
-    substr(tail, instr(tail, '/') + 1),
-    query,
-    stage_rank
-  FROM walk
-  WHERE instr(tail, '/') > 0
-),
-rebuilt(old_key, norm_key, job_id, stage_rank) AS (
-  SELECT
-    old_key,
-    prefix || (
-      CASE
-        WHEN head = '' THEN lower(tail) || '/'
-        WHEN (
-          (length(tail) = 32 AND lower(tail) NOT GLOB '*[^0-9a-f]*')
-          OR (
-            length(tail) = 36
-            AND substr(tail, 9, 1) = '-'
-            AND substr(tail, 14, 1) = '-'
-            AND substr(tail, 19, 1) = '-'
-            AND substr(tail, 24, 1) = '-'
-            AND lower(replace(tail, '-', '')) NOT GLOB '*[^0-9a-f]*'
-          )
-        )
-        THEN head || lower(tail)
-        ELSE head || tail
-      END
-    ) || query,
-    job_id,
-    stage_rank
-  FROM walk
-  WHERE instr(tail, '/') = 0
-)
-INSERT OR IGNORE INTO job_keys (key, job_id)
-SELECT norm_key, job_id
-FROM rebuilt
-WHERE norm_key <> old_key
-ORDER BY stage_rank DESC, job_id ASC;
-
-WITH RECURSIVE
-raw_keys(old_key, job_id, prefix, rest) AS (
-  SELECT
-    k.key,
-    k.job_id,
-    CASE WHEN k.key LIKE 'alias:%' THEN 'alias:' ELSE 'url:' END,
-    CASE WHEN k.key LIKE 'alias:%' THEN substr(k.key, 7) ELSE substr(k.key, 5) END
-  FROM job_keys k
-  WHERE ((k.key >= 'url:' AND k.key < 'url;') OR (k.key >= 'alias:' AND k.key < 'alias;'))
-    AND substr(k.key, instr(k.key, '#'), 2) NOT IN ('#/', '#!')
-    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR instr(k.key, '#') > 0 OR k.key LIKE '%/')
-),
-no_hash(old_key, job_id, prefix, body) AS (
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    CASE WHEN instr(rest, '#') > 0 THEN substr(rest, 1, instr(rest, '#') - 1) ELSE rest END
-  FROM raw_keys
-),
-split_q(old_key, job_id, prefix, base, query) AS (
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    rtrim(
-      CASE WHEN instr(body, '?') > 0 THEN substr(body, 1, instr(body, '?') - 1) ELSE body END,
-      '/'
-    ),
-    CASE WHEN instr(body, '?') > 0 THEN substr(body, instr(body, '?')) ELSE '' END
-  FROM no_hash
-),
-stripped(old_key, job_id, prefix, base, query) AS (
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    CASE
-      WHEN lower(base) LIKE '%/application'
-        AND (length(base) - length(replace(base, '/', ''))) >= 3
-      THEN rtrim(substr(base, 1, length(base) - 12), '/')
-      ELSE base
-    END,
-    query
-  FROM split_q
-),
-walk(old_key, job_id, prefix, head, tail, query) AS (
-  SELECT old_key, job_id, prefix, '', base, query
-  FROM stripped
-  UNION ALL
-  SELECT
-    old_key,
-    job_id,
-    prefix,
-    head || lower(substr(tail, 1, instr(tail, '/'))),
-    substr(tail, instr(tail, '/') + 1),
-    query
-  FROM walk
-  WHERE instr(tail, '/') > 0
-),
-rebuilt(old_key, norm_key) AS (
-  SELECT
-    old_key,
-    prefix || (
-      CASE
-        WHEN head = '' THEN lower(tail) || '/'
-        WHEN (
-          (length(tail) = 32 AND lower(tail) NOT GLOB '*[^0-9a-f]*')
-          OR (
-            length(tail) = 36
-            AND substr(tail, 9, 1) = '-'
-            AND substr(tail, 14, 1) = '-'
-            AND substr(tail, 19, 1) = '-'
-            AND substr(tail, 24, 1) = '-'
-            AND lower(replace(tail, '-', '')) NOT GLOB '*[^0-9a-f]*'
-          )
-        )
-        THEN head || lower(tail)
-        ELSE head || tail
-      END
-    ) || query
-  FROM walk
-  WHERE instr(tail, '/') = 0
-)
-DELETE FROM job_keys
-WHERE key IN (SELECT old_key FROM rebuilt WHERE norm_key <> old_key);
-`;
+function reconcileMixedCaseJobKeys(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT k.key AS old_key, reconcile_norm_job_key(k.key) AS norm_key, k.job_id,
+         CASE j.stage
+           WHEN 'applied' THEN 5
+           WHEN 'resume' THEN 4
+           WHEN 'shortlisted' THEN 3
+           WHEN 'found' THEN 2
+           ELSE CASE WHEN j.hide_owner = 'person' OR j.hide_owner IS NULL THEN 1 ELSE 0 END
+         END AS stage_rank
+       FROM job_keys k
+       JOIN jobs j ON j.id = k.job_id
+       WHERE ((k.key >= 'url:' AND k.key < 'url;') OR (k.key >= 'alias:' AND k.key < 'alias;'))
+         AND reconcile_norm_job_key(k.key) IS NOT NULL
+       ORDER BY stage_rank DESC, k.job_id ASC`,
+    )
+    .all() as {
+    old_key: string;
+    norm_key: string;
+    job_id: number;
+    stage_rank: number;
+  }[];
+  if (rows.length === 0) return;
+  const insert = db.prepare(
+    "INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)",
+  );
+  const del = db.prepare("DELETE FROM job_keys WHERE key = ?");
+  for (const row of rows) insert.run(row.norm_key, row.job_id);
+  for (const row of rows) del.run(row.old_key);
+}
 
 const RECONCILE_DUPLICATE_JOBS_SQL = `
 -- 6. Retire active duplicates while keeping their application history.
 -- A legacy duplicate with no application can also follow an in-flight posting.
-WITH raw_urls(job_id, raw_url) AS (
-  SELECT id, url FROM jobs
+-- A shared hide timestamp says nothing about which old duplicates were
+-- erroneous. Leave previously hidden jobs and the person's moves intact.
+WITH raw_urls(job_id, raw_url, listing) AS (
+  SELECT id, url, 1 FROM jobs
   UNION ALL
-  SELECT id, apply_url FROM jobs WHERE apply_url IS NOT NULL
+  SELECT id, apply_url, 0 FROM jobs WHERE apply_url IS NOT NULL
   UNION ALL
-  SELECT job_id, url FROM job_sightings
+  SELECT job_id, url, 1 FROM job_sightings
   UNION ALL
-  SELECT job_id, apply_url FROM job_sightings WHERE apply_url IS NOT NULL
+  SELECT job_id, apply_url, 0 FROM job_sightings WHERE apply_url IS NOT NULL
 ),
-posting_keys(job_id, norm_url) AS MATERIALIZED (
-  SELECT DISTINCT job_id, job_posting_key(raw_url)
+posting_keys(job_id, norm_url, listing) AS MATERIALIZED (
+  SELECT DISTINCT job_id, job_posting_key(raw_url), listing
   FROM raw_urls
 ),
 duplicates(job_id, already_applied) AS (
@@ -1185,8 +1230,13 @@ duplicates(job_id, already_applied) AS (
   JOIN posting_keys existing_key ON existing_key.job_id = existing_app.job_id
   JOIN posting_keys candidate ON candidate.norm_url = existing_key.norm_url
   JOIN jobs ON jobs.id = candidate.job_id
+  JOIN jobs prior ON prior.id = existing_app.job_id
   WHERE candidate.job_id <> existing_app.job_id
     AND jobs.stage IN ('found', 'shortlisted', 'resume')
+    AND ((candidate.listing AND existing_key.listing) OR same_apply_posting(
+      jobs.company, jobs.title, jobs.url, prior.company, prior.title, prior.url, candidate.norm_url
+    ))
+    AND NOT saved_requisitions_conflict(candidate.job_id, existing_app.job_id)
   GROUP BY candidate.job_id
 )
 UPDATE jobs
@@ -1284,6 +1334,7 @@ WITH ranked_submitted AS (
   FROM send_outcomes
   WHERE json_valid(value)
     AND json_extract(value, '$.outcome') = 'submitted'
+    AND NOT ${revisedSubmittedRecord("send_outcomes")}
     AND COALESCE(
       NULLIF(json_extract(value, '$.preflightId'), ''),
       NULLIF(json_extract(value, '$.idempotencyKey'), '')
@@ -1334,6 +1385,7 @@ WITH ranked_submitted AS (
   FROM send_outcomes
   WHERE json_valid(value)
     AND json_extract(value, '$.outcome') = 'submitted'
+    AND NOT ${revisedSubmittedRecord("send_outcomes")}
     AND COALESCE(
       NULLIF(json_extract(value, '$.preflightId'), ''),
       NULLIF(json_extract(value, '$.idempotencyKey'), '')
@@ -1378,6 +1430,7 @@ WITH ranked_submitted AS (
   FROM send_outcomes
   WHERE json_valid(value)
     AND json_extract(value, '$.outcome') = 'submitted'
+    AND NOT ${revisedSubmittedRecord("send_outcomes")}
     AND COALESCE(
       NULLIF(json_extract(value, '$.preflightId'), ''),
       NULLIF(json_extract(value, '$.idempotencyKey'), '')
@@ -1413,6 +1466,7 @@ WITH confirmed_outcomes AS (
       json_extract(so.value, '$.applicationRecordId') IS NULL
       OR json_extract(so.value, '$.applicationRecordId') = 'application_' || a.id
     )
+    AND NOT ${revisedSubmittedRecord("so")}
     AND NOT EXISTS (
       SELECT 1 FROM send_keys sk
       WHERE json_valid(sk.value)
@@ -1507,6 +1561,7 @@ const RECONCILE_STALE_RESUMES_SQL = `
 UPDATE resumes
 SET state = 'ready',
     error = NULL,
+    posting_result_json = NULL,
     updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
 WHERE state = 'failed'
   AND EXISTS (
@@ -1541,24 +1596,24 @@ const RECONCILE_LEGACY_SCORER_STALE_FIT_SQL = `
 -- preserving cached fit_score/fit_summary/fit_json and leaving fit_stale = 1, 2, 4 intact.
 UPDATE jobs
 SET fit_stale = 0
-WHERE fit_stale = 3;
+WHERE stage IN ('found', 'hidden', 'shortlisted', 'resume', 'applied')
+  AND fit_stale = 3;
 
 -- 13. Clear stuck fit_stale flags on rows past 'found' (shortlisted/resume/applied)
 -- or holding an active/open application so mid-lifecycle fit scores never drift.
 UPDATE jobs
 SET fit_stale = 0
-WHERE fit_stale <> 0
-  AND (
-    stage IN ('shortlisted', 'resume', 'applied')
-    OR EXISTS (
-      SELECT 1 FROM applications a
-      WHERE a.job_id = jobs.id
-        AND (
-          a.submitted_at IS NOT NULL
-          OR a.state IN ('queued', 'running', 'submitting', 'needs_you', 'ready', 'submitted', 'uncertain')
-        )
-    )
-  );
+WHERE stage IN ('shortlisted', 'resume', 'applied')
+  AND fit_stale <> 0;
+
+UPDATE jobs
+SET fit_stale = 0
+WHERE id IN (
+    SELECT a.job_id FROM applications a
+    WHERE a.submitted_at IS NOT NULL
+      OR a.state IN ('queued', 'running', 'submitting', 'needs_you', 'ready', 'submitted', 'uncertain')
+  )
+  AND fit_stale <> 0;
 `;
 
 function tableHasRows(db: DatabaseSync, table: string): boolean {
@@ -1583,6 +1638,9 @@ WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.f
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.card.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.card.text')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.detail.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.detail.text')
+ OR json_extract(OLD.facts_json, '$.employerPosting') IS NOT json_extract(NEW.facts_json, '$.employerPosting')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
@@ -1611,6 +1669,11 @@ function upgradeListingFitStaleTriggers(db: DatabaseSync): void {
            OR sql NOT LIKE '%stage NOT IN (''shortlisted'',''resume'',''applied'')%'
            OR sql NOT LIKE '%''submitting''%'
            OR sql NOT LIKE '%hide_owner IS NOT ''closed_listing''%'
+           OR (name='listing_card_fit_stale' AND (
+             sql NOT LIKE '%$.employerPosting%'
+             OR sql NOT LIKE '%$.postingDateEvidence.card.text%'
+             OR sql NOT LIKE '%$.postingDateEvidence.detail.text%'
+           ))
          )
        LIMIT 1`,
     )
@@ -1639,14 +1702,58 @@ export function reconcileLegacyJobStore(db: DatabaseSync): void {
   if (tableHasRows(db, "application_needs_you"))
     db.exec(RECONCILE_APP_NEEDS_YOU_DEDUPE_SQL);
   if (hasJobs) {
+    db.function(
+      "is_reconcile_non_posting_url",
+      { deterministic: true },
+      isReconcileNonPostingUrl,
+    );
     db.exec(RECONCILE_JUNK_APPLY_URLS_SQL);
-    if (tableHasRows(db, "job_keys"))
-      db.exec(RECONCILE_MIXED_CASE_JOB_KEYS_SQL);
+    if (tableHasRows(db, "job_keys")) {
+      db.function(
+        "reconcile_norm_job_key",
+        { deterministic: true },
+        reconcileNormJobKey,
+      );
+      reconcileMixedCaseJobKeys(db);
+    }
     if (hasApplications) {
+      const conflictSql = createStatements(db);
       db.function("job_posting_key", { deterministic: true }, (url) =>
         typeof url === "string" && isSpecificApplyUrl(url)
           ? normalizeUrl(url)
           : null,
+      );
+      db.function(
+        "same_apply_posting",
+        { deterministic: true },
+        (company, title, url, otherCompany, otherTitle, otherUrl, target) =>
+          Number(
+            sameApplyPosting(
+              {
+                company: String(company),
+                title: String(title),
+                url: String(url),
+              },
+              {
+                company: String(otherCompany),
+                title: String(otherTitle),
+                url: String(otherUrl),
+              },
+              String(target),
+            ),
+          ),
+      );
+      db.function(
+        "saved_requisitions_conflict",
+        { deterministic: true },
+        (leftId, rightId) =>
+          Number(
+            savedRequisitionsConflict(
+              conflictSql,
+              Number(leftId),
+              Number(rightId),
+            ),
+          ),
       );
       db.exec(RECONCILE_DUPLICATE_JOBS_SQL);
     }
@@ -1720,6 +1827,59 @@ export function migrateTrackerStatuses(db: DatabaseSync): void {
   }
 }
 
+/**
+ * Idempotently widens `jobs.hide_owner` CHECK constraint on existing databases
+ * to include `'ineligible_listing'`, preserving all rows, rowids and child
+ * foreign keys inside a transaction. Indexes and triggers on `jobs` are
+ * recreated by `JOB_STORE_SCHEMA`.
+ */
+export function migrateJobHideOwners(db: DatabaseSync): void {
+  const table = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'",
+    )
+    .get() as { sql: string } | undefined;
+  if (!table || table.sql.includes("'ineligible_listing'")) return;
+  const ownTransaction = !db.isTransaction;
+  if (ownTransaction) {
+    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+  }
+  try {
+    db.exec(JOBS_TABLE.replace("IF NOT EXISTS jobs", "jobs_expanded"));
+    const targetColumns = new Set(
+      (
+        db
+          .prepare("SELECT name FROM pragma_table_info('jobs_expanded')")
+          .all() as { name: string }[]
+      ).map((col) => col.name),
+    );
+    const sharedColumns = (
+      db.prepare("SELECT name FROM pragma_table_info('jobs')").all() as {
+        name: string;
+      }[]
+    )
+      .map((col) => col.name)
+      .filter((name) => targetColumns.has(name));
+    const columnList = sharedColumns.join(", ");
+    db.exec(`
+      INSERT INTO jobs_expanded (${columnList}) SELECT ${columnList} FROM jobs;
+      PRAGMA legacy_alter_table = ON;
+      DROP TABLE jobs;
+      ALTER TABLE jobs_expanded RENAME TO jobs;
+      PRAGMA legacy_alter_table = OFF;
+    `);
+    if (ownTransaction) {
+      db.exec("COMMIT; PRAGMA foreign_keys = ON");
+    }
+  } catch (error) {
+    if (ownTransaction) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+    throw error;
+  }
+}
+
 /** One row per Needs you workbench action: what Undo restores. */
 const NEEDS_YOU_BULK_SCHEMA = `CREATE TABLE IF NOT EXISTS needs_you_bulk_undo(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1727,16 +1887,43 @@ const NEEDS_YOU_BULK_SCHEMA = `CREATE TABLE IF NOT EXISTS needs_you_bulk_undo(
   action TEXT NOT NULL,
   items_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS needs_you_fact_key ON needs_you(fact_key, country) WHERE resolved_at IS NULL AND fact_key IS NOT NULL;`;
+CREATE INDEX IF NOT EXISTS needs_you_fact_key ON needs_you(fact_key, country) WHERE resolved_at IS NULL AND fact_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS needs_you_parked ON needs_you(id) WHERE resolved_at IS NULL AND parked_at IS NOT NULL;`;
+
+// A locked job keeps its score while Apply reads the employer page. Either
+// lock may be released last. Keep the evidence pending until setFit commits,
+// including if the person shortlists the job again before Fit runs.
+const wakeLocationFit = (
+  id: "NEW.id" | "OLD.job_id",
+) => `UPDATE jobs SET fit_stale = 1
+  WHERE id IN (
+    SELECT j.id FROM jobs j WHERE j.id = ${id}
+      AND j.location_fit_pending = 1 AND j.fit_stale NOT IN (1, 2, 5)
+      AND j.stage = 'found' AND j.hide_owner IS NOT 'closed_listing'
+      AND NOT ${ACTIVE_OR_OPEN_APPLICATION} AND NOT ${ALWAYS_TERMINAL_FIT_OUTCOME}
+  );`;
+
+const LOCATION_FIT_SCHEMA = `
+CREATE TRIGGER IF NOT EXISTS location_fit_return AFTER UPDATE OF stage ON jobs
+WHEN NEW.stage = 'found' AND OLD.stage <> 'found' AND NEW.location_fit_pending = 1
+BEGIN ${wakeLocationFit("NEW.id")} END;
+CREATE TRIGGER IF NOT EXISTS location_fit_application AFTER UPDATE OF state, submitted_at ON applications
+WHEN OLD.state IS NOT NEW.state OR OLD.submitted_at IS NOT NEW.submitted_at
+BEGIN ${wakeLocationFit("OLD.job_id")} END;
+CREATE TRIGGER IF NOT EXISTS location_fit_removed AFTER DELETE ON applications
+BEGIN ${wakeLocationFit("OLD.job_id")} END;
+`;
 
 export const JOB_STORE_SCHEMA: readonly string[] = [
   JOBS,
+  FIT_HISTORY_SCHEMA,
   SEARCHES,
   RESUMES,
   APPLICATION_SCHEMA,
   SEEN_CARDS_SCHEMA,
   LISTING_CARD_EVIDENCE_SCHEMA,
   TRACKER_SCHEMA,
+  LOCATION_FIT_SCHEMA,
   JOB_SITES_SCHEMA,
   SOURCE_ACCESS_SCHEMA,
   SEARCH_SOURCES_SCHEMA,
@@ -1748,6 +1935,7 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   PROFILE_IMPORT_SCHEMA,
   SITE_INSTRUCTIONS_SCHEMA,
   ACTIVITY_CONTROL_SCHEMA,
+  REPLY_SCHEDULE_SCHEMA,
   SEND_GUARDS_SCHEMA,
   PREPARED_FORMS_SCHEMA,
   DAILY_RUN_SCHEMA,
@@ -1756,4 +1944,6 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   NEEDS_YOU_BULK_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,
+  SENT_POSTING_INDEX_SCHEMA,
+  POSTING_FACTS_INDEX_SCHEMA,
 ];

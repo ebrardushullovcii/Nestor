@@ -1,4 +1,4 @@
-import type { CandidateProfile, JobSiteCounts } from "@nestor/contracts";
+import type { JobSiteCounts, ProfileSetupReadiness } from "@nestor/contracts";
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
@@ -22,7 +22,7 @@ interface BuildProfileScreenViewModelInput {
   companyBlacklist: SearchPreferencesEditorValues["companyBlacklist"];
   companyWhitelist: SearchPreferencesEditorValues["companyWhitelist"];
   educationValues: ProfileEditorValues["records"]["education"] | undefined;
-  siteCounts: Pick<JobSiteCounts, "all" | "enabled">;
+  siteCounts: Pick<JobSiteCounts, "all" | "enabled"> | null;
   eligibilityValues: ProfileEditorValues["eligibility"] | undefined;
   employmentTypes: SearchPreferencesEditorValues["employmentTypes"];
   excludedLocations: SearchPreferencesEditorValues["excludedLocations"];
@@ -34,7 +34,7 @@ interface BuildProfileScreenViewModelInput {
   locations: SearchPreferencesEditorValues["locations"];
   minimumSalaryUsd: SearchPreferencesEditorValues["minimumSalaryUsd"];
   narrativeValues: ProfileEditorValues["narrative"] | undefined;
-  profile: CandidateProfile;
+  readiness: Pick<ProfileSetupReadiness, "hasCoreIdentity" | "hasContactPath">;
   profileSkillValues: ProfileEditorValues["profileSkills"] | undefined;
   proofBankValues: ProfileEditorValues["proofBank"] | undefined;
   projectValues: ProfileEditorValues["projects"] | undefined;
@@ -50,8 +50,10 @@ interface BuildProfileScreenViewModelInput {
 }
 
 export function buildJobSourceProgress(
-  counts: Pick<JobSiteCounts, "all" | "enabled">,
+  counts: Pick<JobSiteCounts, "all" | "enabled"> | null,
 ): SectionProgress {
+  // An unread site list says nothing about whether a site is missing.
+  if (!counts) return { filled: 0, total: 0, percent: 0 };
   const total = counts.all,
     filled = counts.enabled;
 
@@ -67,7 +69,6 @@ export function buildJobSourceProgress(
 export function buildProfileScreenViewModel(
   input: BuildProfileScreenViewModelInput,
 ): {
-  overviewProfile: CandidateProfile;
   sections: Array<{
     id: ProfileSection;
     label: string;
@@ -76,45 +77,9 @@ export function buildProfileScreenViewModel(
     needsConfirmationCount?: number;
   }>;
 } {
-  const snapshotDisplayName =
-    input.identityValues?.preferredDisplayName || null;
-  const snapshotFullName =
-    [
-      input.identityValues?.firstName,
-      input.identityValues?.middleName,
-      input.identityValues?.lastName,
-    ]
-      .filter(Boolean)
-      .join(" ") ||
-    input.profile.fullName ||
-    null;
-  const snapshotHeadline =
-    input.identityValues?.headline || input.profile.headline || null;
-  const snapshotLocation =
-    input.identityValues?.currentLocation ||
-    input.profile.currentLocation ||
-    null;
-  const snapshotYearsExperience = input.identityValues?.yearsExperience;
-  const parsedSnapshotYearsExperience = Number.parseInt(
-    snapshotYearsExperience ?? "",
-    10,
-  );
-
-  const overviewProfile: CandidateProfile = {
-    ...input.profile,
-    preferredDisplayName: snapshotDisplayName,
-    fullName: snapshotFullName,
-    headline: snapshotHeadline,
-    currentLocation: snapshotLocation,
-    yearsExperience: Number.isFinite(parsedSnapshotYearsExperience)
-      ? parsedSnapshotYearsExperience
-      : input.profile.yearsExperience,
-  };
-
   const sectionProgress = buildProfileSectionProgress(input);
 
   return {
-    overviewProfile,
     sections: [
       {
         id: "basics",
@@ -172,45 +137,16 @@ export function buildProfileScreenViewModel(
   };
 }
 
-function hasAnyText(values: readonly (string | undefined)[]): string {
-  return values.find((value) => (value ?? "").trim().length > 0) ?? "";
-}
-
 function buildProfileSectionProgress(
   input: BuildProfileScreenViewModelInput,
 ): Record<ProfileSection, SectionProgress> {
-  // Minimal required set per section: what discovery, resume drafts, and
-  // applications actually depend on. Everything else stays optional and only
-  // feeds the thin overall progress bar.
+  // Use the same name and contact requirements as Finish. A stored name
+  // does not have to be split, and history and targeting are optional.
   const basicsRequired = [
-    input.identityValues?.firstName,
-    input.identityValues?.lastName,
-    input.identityValues?.headline,
-    input.identityValues?.currentLocation,
-    hasAnyText([input.identityValues?.email, input.identityValues?.phone]),
-    hasAnyText([
-      input.summaryValues?.shortValueProposition,
-      input.summaryValues?.fullSummary,
-    ]),
+    input.readiness.hasCoreIdentity ? "name" : "",
+    input.readiness.hasContactPath ? "contact" : "",
   ];
   const experienceRecords = input.experienceValues ?? [];
-  const experienceRequired =
-    experienceRecords.length === 0
-      ? [""]
-      : experienceRecords.flatMap((record) => [
-          record.title,
-          record.companyName,
-          record.startDate,
-        ]);
-  // Guided Setup allows completing without selecting workModes, so only target
-  // roles / job families are required here; workModes stays optional in
-  // preferencesOverall to avoid contradicting "Core setup is ready".
-  const preferencesRequired = [
-    input.targetRoles.length > 0 || input.jobFamilies.length > 0
-      ? "targets"
-      : "",
-  ];
-
   const basicsOverall = countFilledFields([
     input.identityValues?.firstName,
     input.identityValues?.lastName,
@@ -248,10 +184,10 @@ function buildProfileSectionProgress(
   ]);
   const basics = withRequiredProgress(basicsOverall, basicsRequired);
 
-  const experience = withRequiredProgress(
-    countFilledRecordFields(experienceRecords, ["id", "isCurrent"]),
-    experienceRequired,
-  );
+  const experience = countFilledRecordFields(experienceRecords, [
+    "id",
+    "isCurrent",
+  ]);
 
   const background = combineSectionProgress(
     countFilledRecordFields(input.educationValues ?? [], ["id"]),
@@ -265,7 +201,7 @@ function buildProfileSectionProgress(
     countFilledRecordFields(input.proofBankValues ?? [], ["id"]),
   );
 
-  const preferencesOverall = combineSectionProgress(
+  const preferences = combineSectionProgress(
     countFilledFields([
       input.eligibilityValues?.authorizedWorkCountries,
       input.eligibilityValues?.requiresVisaSponsorship,
@@ -295,10 +231,6 @@ function buildProfileSectionProgress(
       input.minimumSalaryUsd,
       input.targetSalaryUsd,
     ]),
-  );
-  const preferences = withRequiredProgress(
-    preferencesOverall,
-    preferencesRequired,
   );
 
   const sources = buildJobSourceProgress(input.siteCounts);

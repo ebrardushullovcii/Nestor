@@ -8,6 +8,7 @@
   },
   "files": ["out/**/*", "assets/**/*", "node_modules/**/*", "package.json"],
   "extraResources": [
+    { "from": "browser-extension/dist", "to": "browser-extension" },
     {
       "from": "dist/resume-parser-sidecar",
       "to": "resume-parser-sidecar",

@@ -29,19 +29,96 @@ function documentName(
 }
 
 /**
+ * Apply's handle for one control on the page (`c3`, `c12`), quoted in its
+ * narration: "The prior-employment question (c3) is required". The person
+ * never sees those handles, so a quoted one is dropped with its brackets,
+ * and "control c3" / "field c3" reads as "this field".
+ */
+// Handles are lowercase: "(C1)" is a language level, never a control.
+const QUOTED_CONTROL =
+  /\s*[([]\s*(?:(?:[Cc]ontrol|[Ff]ield|[Rr]ef|[Ii][Dd])\s*[:#]?\s*)?c\d{1,4}\s*[)\]]/gu;
+const NAMED_CONTROL =
+  /\b(?:[Tt]he\s+)?(?:[Cc]ontrol|[Ff]ield|[Rr]ef)\s+[:#]?c\d{1,4}\b/gu;
+
+/** Text without Apply's control handles, with spacing and punctuation intact. */
+export function withoutControlRefs(text: string): string {
+  return text
+    .replace(QUOTED_CONTROL, "")
+    .replace(NAMED_CONTROL, "this field")
+    .replace(/[ \t]+([,.;:!?])/gu, "$1")
+    .replace(/[ \t]{2,}/gu, " ");
+}
+
+/**
+ * Profile and posting field names older Apply runs quoted in what they stored
+ * for the person ("willing to relocate to Poland (preferredRelocationRegions
+ * includes Poland)"). Apply is now told to write plain words, but rows saved
+ * before that still hold the raw names, so they are read in words here.
+ */
+const SCHEMA_FIELD_WORDS: Readonly<Record<string, string>> = {
+  authorizedWorkCountries: "your authorized work countries",
+  preferredRelocationRegions: "your preferred relocation regions",
+  limitedWorkPermissions: "your limited work permissions",
+  requiresVisaSponsorship: "your visa sponsorship answer",
+  willingToRelocate: "your relocation answer",
+  willingToTravel: "your travel answer",
+  remoteEligible: "your remote work answer",
+  noticePeriodDays: "your notice period",
+  availableStartDate: "your available start date",
+  securityClearance: "your security clearance",
+  workAuthorizationInOwnWords: "your work permission in your own words",
+  workEligibility: "your work eligibility",
+  applicantLocationRequirements: "location requirements",
+  jobLocationType: "job location type",
+};
+
+// An optional possessive before the name ("their preferredRelocationRegions")
+// is folded into the phrase, and so is a dotted parent
+// ("workEligibility.authorizedWorkCountries"). A plural phrase takes
+// "include", not the singular verb written after the one-word name.
+const SCHEMA_FIELD = new RegExp(
+  `(?:\\b(?:your|their|his|her|the (?:person|applicant|candidate)['’]s)\\s+)?` +
+    `\\b(?:workEligibility\\.)?(${Object.keys(SCHEMA_FIELD_WORDS).join("|")})\\b` +
+    `(\\s+includes\\b)?`,
+  "gu",
+);
+
+/** Text with stored profile and posting field names in the person's words. */
+export function withoutSchemaFieldNames(text: string): string {
+  return text.replace(
+    SCHEMA_FIELD,
+    (match, key: string, includes: string | undefined, offset: number) => {
+      let words = SCHEMA_FIELD_WORDS[key] ?? match;
+      if (includes) words += words.endsWith("s") ? " include" : " includes";
+      const before = text.slice(0, offset);
+      return before.trim() === "" || /[.!?]\s+$/u.test(before)
+        ? words.charAt(0).toUpperCase() + words.slice(1)
+        : words;
+    },
+  );
+}
+
+/**
  * What Apply handed over, in words for the person: each internal file handle
  * becomes the file's name (or what it is, when the name is not known), and
- * internal saved-answer keys never leak raw.
+ * internal saved-answer keys, profile field names and control handles never
+ * leak raw.
  */
 export function handoffText(
   text: string,
   record: ApplicationDetails | null | undefined,
 ): string {
   return sanitizeReviewUserLabel(
-    text.replace(DOCUMENT_ID, (id) => documentName(id, record)),
+    withoutSchemaFieldNames(withoutControlRefs(text)).replace(
+      DOCUMENT_ID,
+      (id) => documentName(id, record),
+    ),
     { resolveDocumentName: (id) => documentName(id, record) },
   );
 }
+
+/** A question or step as the person reads it on a card. */
+export const plainText = (text: string): string => handoffText(text, null);
 
 /** Format answer/letter `groundedIn` notes for the person without raw internal keys. */
 export function formatReviewGrounding(
@@ -49,7 +126,12 @@ export function formatReviewGrounding(
   answerSource: string | null | undefined,
   record: ApplicationDetails | null | undefined,
 ): string[] {
-  return sanitizeReviewGroundingEntries(entries, {
+  // Older runs packed the fact key and its source into a single entry.
+  // Split those labels before humanizing, so equivalent names deduplicate.
+  const notes = entries?.flatMap((entry) =>
+    entry.split(/\bstored_fact\b/u).map((part) => part.trim()).filter(Boolean),
+  );
+  return sanitizeReviewGroundingEntries(notes, {
     answerSource,
     resolveDocumentName: (id) => documentName(id, record),
     humanizeFactKeys: true,

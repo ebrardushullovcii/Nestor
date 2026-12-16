@@ -1255,12 +1255,12 @@
 /* Scroll areas keep their scrollbar's room whether or not they scroll, so
    content never jumps sideways when a list grows past the fold. One rule for
    every vertical scroll region (panes, panels, dialogs, the board's columns,
-   the resume window), not a list of opted-in ones. Option lists, menus and
-   the side navigation (`data-scroll-gutter="none"`) are exempt: their highlighted row runs edge to edge
-   (the menu's labels keep their width), and a field's own text box keeps
-   its padding. */
-[data-locked-pane-scroll-region],
-[data-locked-screen-scroll-area],
+   the resume window), not a list of opted-in ones. Option lists, menus, the
+   side navigation and shared Job Finder list panes (`data-scroll-gutter="none"`)
+   are exempt: their highlighted rows run edge to edge, and a field's own text
+   box keeps its padding. */
+[data-locked-pane-scroll-region]:not([data-scroll-gutter="none"]),
+[data-locked-screen-scroll-area]:not([data-scroll-gutter="none"]),
 :where(.overflow-auto, .overflow-y-auto, .overflow-y-scroll):not(
   textarea,
   [data-scroll-gutter="none"],
@@ -1268,6 +1268,96 @@
   [role="menu"]
 ) {
   scrollbar-gutter: stable;
+}
+
+/* Shared Job Finder list panes (`ListPane`): keep native scrolling while
+   suppressing the classic layout-consuming scrollbar gutter so row fills,
+   dividers and column headers extend cleanly to the panel's right edge on
+   both short and long lists across overlay and non-overlay platforms.
+   `ListScrollbar` renders the matching overlay thumb in the rightmost 8px
+   padding lane whenever the list overflows. */
+[data-list-scroll-region]::-webkit-scrollbar {
+  display: none;
+}
+
+/* Inset the 2px keyboard focus ring on full-bleed list rows so all four edges
+   remain crisp inside the panel's `overflow-hidden` clip. */
+[data-list-scroll-region] [data-slot="selectable-row"]:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Suppress the duplicate trailing 1px hairline when the last row sits flush
+   against the panel's bottom border, keeping the exact 1px border box so row
+   height and virtualizer metrics never shift. */
+[data-list-scroll-frame][data-scrollable="true"]
+  [data-list-flush-end]
+  > [data-list-last-row]
+  > [data-slot="selectable-row"] {
+  border-bottom-color: transparent;
+}
+
+@container app (width >= 80rem) {
+  [data-fit-content]
+    [data-list-flush-end]
+    > [data-list-last-row]
+    > [data-slot="selectable-row"] {
+    border-bottom-color: transparent;
+  }
+}
+
+@container app (64rem <= width < 80rem) {
+  :root:not([data-assistant-sidebar="docked"])
+    [data-fit-content]
+    [data-list-flush-end]
+    > [data-list-last-row]
+    > [data-slot="selectable-row"] {
+    border-bottom-color: transparent;
+  }
+}
+
+[data-list-scrollbar] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  z-index: 20;
+  width: 8px;
+  touch-action: none;
+  user-select: none;
+}
+
+[data-list-scrollbar][data-scrollable="false"] {
+  display: none;
+}
+
+[data-list-scrollbar-thumb] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  background-color: transparent;
+  background-clip: padding-box;
+  transition: background-color var(--duration-base) var(--ease-standard);
+}
+
+[data-list-scroll-frame]:is(:hover, :focus-within)
+  > [data-list-scrollbar]
+  [data-list-scrollbar-thumb],
+[data-list-scroll-region]:is(
+    [data-scroll-hover],
+    [data-scroll-focus],
+    [data-scrolling]
+  )
+  + [data-list-scrollbar]
+  [data-list-scrollbar-thumb],
+[data-list-scrollbar][data-dragging="true"] [data-list-scrollbar-thumb] {
+  background-color: var(--scrollbar-thumb);
+}
+
+[data-list-scrollbar] [data-list-scrollbar-thumb]:hover,
+[data-list-scrollbar][data-dragging="true"] [data-list-scrollbar-thumb] {
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 /* The assistant transcript, scrolled away from its start, slides under an
@@ -1383,6 +1473,14 @@
   animation: button-pending-rail-slide 1.05s linear infinite;
 }
 
+/* Find jobs and Shortlisted keep their layout and scroll position between
+   visits. Their work continues, but only the visible screen needs motion. */
+[data-kept-route="hidden"] .progress-indeterminate,
+[data-kept-route="hidden"] .skeleton::after,
+[data-kept-route="hidden"] .button-pending-rail {
+  animation: none;
+}
+
 /* The Resume Studio Assistant folds into, and unfolds out of, its own
    bottom-right corner. The reduced-motion block below zeroes it. */
 @keyframes guided-edits-panel-enter {
@@ -1402,9 +1500,184 @@
   transform-origin: bottom right;
 }
 
+/* A screen arriving in the content area (a kept list shown again, or a
+   screen mounted fresh) settles in over 140 ms: it starts at 60% opacity and
+   2 px low, never blank, and never more than 2 px off its place, so the
+   heading under the pointer barely moves. Opacity and transform only, run by
+   the compositor; nothing waits for it, and the click lands in the same
+   frame as before. A transform makes the screen the containing block of its
+   fixed descendants, so while a details sheet is laid over the assistant
+   (its box is `position: fixed`) the screen only fades. */
+@keyframes route-enter {
+  from {
+    opacity: 0.6;
+    transform: translateY(2px);
+  }
+}
+
+@keyframes route-enter-fade {
+  from {
+    opacity: 0.6;
+  }
+}
+
+[data-job-finder-route-container] > [data-kept-route="shown"],
+[data-job-finder-route-container] > :not([data-kept-route]) {
+  animation: route-enter 140ms var(--ease-standard);
+}
+
+:root[data-reading-over-assistant]
+  [data-job-finder-route-container]
+  > [data-kept-route="shown"],
+:root[data-reading-over-assistant]
+  [data-job-finder-route-container]
+  > :not([data-kept-route]) {
+  animation-name: route-enter-fade;
+}
+
+/* An opened disclosure grows open under its summary (the chevron already
+   turns) while its content fades in with a 2 px drop, all over the same
+   160 ms: the summary stays put, and the rows below move down with the
+   opening edge rather than jumping to make room in one frame. While it
+   grows (or folds shut) the content is clipped to the opening, so it never
+   draws over the rows below; once open it is not clipped, so focus rings
+   and shadows at its foot show whole. The height eases in and out (the
+   fade keeps the standard curve): a long description would otherwise grow
+   by a whole pane in its first frame and the rows below would seem to jump
+   rather than move. */
+@keyframes disclosure-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+[data-slot="disclosure"][open] > [data-slot="disclosure-content"] {
+  animation: disclosure-reveal var(--duration-base) var(--ease-standard);
+}
+
+[data-slot="disclosure"]::details-content {
+  interpolate-size: allow-keywords;
+  block-size: 0;
+  overflow: visible clip;
+  transition:
+    block-size var(--duration-base) ease-in-out,
+    content-visibility var(--duration-base) allow-discrete;
+}
+
+[data-slot="disclosure"][open]::details-content {
+  block-size: auto;
+  overflow: visible;
+  transition:
+    block-size var(--duration-base) ease-in-out,
+    content-visibility var(--duration-base) allow-discrete,
+    overflow 0s var(--duration-base) allow-discrete;
+}
+
+/* A toast arrives with a short fade and drifts 2 px into its place (down
+   into the header's middle, up over the bottom of the content), 160 ms.
+   The direction is a variable, so a toast moving between the two places
+   while it shows is not drawn in a second time. */
+@keyframes toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--toast-enter-y));
+  }
+}
+
+[data-toast] {
+  --toast-enter-y: 2px;
+  animation: toast-enter var(--duration-base) var(--ease-standard);
+}
+
+[data-toast][data-toast-compact] {
+  --toast-enter-y: -2px;
+}
+
+/* The segmented thumb (or the tabs' underline) glides from the old choice
+   to the new one. While it glides the chosen segment draws its thumb on
+   ::before (lib/motion.ts moves it by transform), so the real thumb is
+   painted once, in motion; the attribute goes when the glide ends. The
+   track is the stacking context, so the moving thumb (z-index -1) passes
+   over the track's own fill and under every segment's label, never over a
+   neighbour's words. */
+[data-slot="segmented-control"] {
+  isolation: isolate;
+}
+
+/* The hand-off (set on the track for the glide and the frame it ends in):
+   only the labels' colour may ease. The old choice's own thumb or underline
+   goes the frame the glide starts, rather than fading beside the moving
+   one, and the new choice's draws whole the frame the glide ends, rather
+   than fading back in after it. */
+[data-slot="segmented-control"][data-thumb-handoff]
+  > [data-slot="segmented-control-segment"] {
+  transition-property: color;
+}
+
+[data-slot="segmented-control-segment"][data-thumb-glide] {
+  position: relative;
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+[data-slot="segmented-control-segment"][data-thumb-glide]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  transform-origin: left center;
+}
+
+[data-variant="segmented"]
+  > [data-slot="segmented-control-segment"][data-thumb-glide]::before {
+  inset: -1px;
+  border: 1px solid var(--segment-thumb-border);
+  border-radius: inherit;
+  background: var(--segment-thumb);
+  box-shadow: var(--elevation-raised);
+}
+
+[data-variant="tabs"]
+  > [data-slot="segmented-control-segment"][data-thumb-glide]::before {
+  inset-inline: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--primary);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  [data-row-entering] {
-    animation-delay: 0s !important;
+  /* No animation at all, not the 0.01ms one below: Chromium paints the
+     first frame of even a 0.01ms animation at its start value (a dialog
+     at 0 opacity and 0.98 scale, a toast unseen). Nothing waits on these
+     ending. */
+  [data-job-finder-route-container] > *,
+  [data-slot="disclosure"][open] > [data-slot="disclosure-content"],
+  [data-dialog-motion],
+  [data-scrim-motion],
+  [data-toast] {
+    animation: none !important;
+  }
+
+  /* The universal rule below reaches no ::details-content: open at once. */
+  [data-slot="disclosure"]::details-content {
+    transition: none !important;
+  }
+
+  /* No press shrink: the pressed colour alone answers the click. */
+  [data-slot="button"]:active {
+    scale: none !important;
+  }
+
+  [data-row-entering],
+  [data-row-moving],
+  [data-exiting] {
+    animation: none !important;
+  }
+
+  [data-exiting] {
+    display: none;
   }
 
   *,

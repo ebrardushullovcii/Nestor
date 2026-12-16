@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { Badge } from "@renderer/components/ui/badge";
 import { cn } from "@renderer/lib/cn";
@@ -27,6 +27,7 @@ export function ProfileRecordCard({
   title,
   statusLabel,
 }: ProfileRecordCardProps) {
+  const titleId = useId();
   const [isOpen, setIsOpen] = useState(defaultOpen);
   // A closed card's fields are mounted the first time it opens, not before:
   // Work history and Background drew every role's full editor up front
@@ -45,6 +46,7 @@ export function ProfileRecordCard({
   return (
     <details
       id={id}
+      aria-labelledby={titleId}
       className={cn(
         "surface-card-tint group rounded-(--radius-panel) border border-(--surface-panel-border) p-4 [&_summary::-webkit-details-marker]:hidden",
         className,
@@ -71,7 +73,10 @@ export function ProfileRecordCard({
           className="mt-1 size-4 shrink-0 text-foreground-soft opacity-75 transition-transform duration-(--duration-base) ease-(--ease-standard) [details[open]>summary>&]:rotate-90"
         />
         <span className="grid min-w-0 gap-1">
-          <span className="text-base font-semibold text-(--text-headline)">
+          <span
+            id={titleId}
+            className="text-base font-semibold text-(--text-headline)"
+          >
             {title}
           </span>
           {statusLabel ? <Badge variant="status">{statusLabel}</Badge> : null}
@@ -81,7 +86,7 @@ export function ProfileRecordCard({
         </span>
       </summary>
 
-      <div className="mt-4 grid gap-4 border-t border-(--surface-panel-border) pt-4">
+      <div className="mt-4 grid gap-4 border-t border-(--surface-panel-border) pt-4 [&_button[role]:focus]:outline-2 [&_button[role]:focus]:outline-offset-2 [&_button[role]:focus]:outline-ring">
         {isOpen || hasOpened ? children : null}
       </div>
     </details>

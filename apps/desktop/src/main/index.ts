@@ -1,5 +1,5 @@
 import { registerNeedsYouRoutes } from "./routes/needs-you";
-import { app, BaseWindow, BrowserWindow, Menu, ipcMain } from "electron";
+import { app, BaseWindow, BrowserWindow, ipcMain } from "electron";
 import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,10 +18,12 @@ import { resolveBrandIconPaths } from "./setup/brand-icons";
 import { createMainWindow } from "./setup/window-shell";
 import { registerFinishedWorkWindow } from "./setup/finished-work-notifier-instance";
 import { createDeferredBackgroundInitController } from "./setup/deferred-background-init";
+import { importJobFinderServices } from "./setup/import-job-finder-services";
 import { createQuitLifecycleController } from "./setup/quit-lifecycle";
 import { getMainWindowCloseGuard } from "./setup/main-window-close-guard";
 import { closeJobStore, getJobStore } from "./services/job-store";
 import {
+  attachJobStoreWatchers,
   beginJobSearchShutdown,
   registerJobRoutes,
   suspendJobSearch,
@@ -43,7 +45,6 @@ import { stopRegisteredServices } from "./services/service-stoppers";
 import type * as InterviewOverlayApi from "./setup/interview-overlay-windows";
 import type * as InterviewSessionControlsApi from "./setup/interview-session-controls";
 import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-asset-library-instance";
-import type * as JobFinderServicesApi from "./services/job-finder";
 import type * as LiveAssistantApi from "./services/live-assistant";
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
 
@@ -82,13 +83,14 @@ function recordStartupDiagnostic(message: string, error?: unknown) {
 const jobFinderShutdownTimeoutMs = 15_000;
 const advancedInterviewSurfacesEnabled = areAdvancedInterviewSurfacesEnabled();
 
-type JobFinderServices = typeof JobFinderServicesApi;
 type CandidateAssetLibraryModule = typeof CandidateAssetLibraryApi;
 type LiveAssistantModule = typeof LiveAssistantApi;
 type InterviewOverlayModule = typeof InterviewOverlayApi;
 type InterviewSessionControlsModule = typeof InterviewSessionControlsApi;
 
-let jobFinderServicesPromise: Promise<JobFinderServices> | null = null;
+let jobFinderServicesPromise: ReturnType<
+  typeof importJobFinderServices
+> | null = null;
 let candidateAssetLibraryModulePromise: Promise<CandidateAssetLibraryModule> | null =
   null;
 let liveAssistantModulePromise: Promise<LiveAssistantModule> | null = null;
@@ -98,7 +100,7 @@ let interviewSessionControlsModulePromise: Promise<InterviewSessionControlsModul
   null;
 
 function loadJobFinderServices() {
-  jobFinderServicesPromise ??= import("./services/job-finder");
+  jobFinderServicesPromise ??= importJobFinderServices();
   return jobFinderServicesPromise;
 }
 
@@ -338,12 +340,7 @@ if (hasSingleInstanceLock) {
     ensureJobFinderAssetRoutesReady,
     ensureLiveAssistantRoutesReady,
   );
-  try {
-    // Opens the job store too, before the window asks for its first page.
-    registerJobRoutes(ipcMain);
-  } catch (error) {
-    console.error("[Desktop] The Job Finder store failed to open.", error);
-  }
+  registerJobRoutes(ipcMain, { deferStoreOpen: true });
   registerResumeRoutes(ipcMain);
   registerNeedsYouRoutes(ipcMain);
   registerTrackerRoutes(ipcMain);
@@ -387,13 +384,19 @@ void app
       const brandIcons = resolveBrandIconPaths(app.getAppPath());
       if (brandIcons) app.dock?.setIcon(brandIcons.appIcon);
     }
-    Menu.setApplicationMenu(null);
     recordStartupDiagnostic("creating main window");
     const mainWindow = createMainWindowSafely();
     if (!mainWindow) {
       return;
     }
     recordStartupDiagnostic("main window created");
+    // Open SQLite and attach change watchers right after `loadFile` has started
+    // so main-process DB open overlaps with Chromium booting the renderer.
+    try {
+      attachJobStoreWatchers();
+    } catch (error) {
+      console.error("[Desktop] The Job Finder store failed to open.", error);
+    }
     // Background services share main's thread with the first screen, so
     // they start once it is usable (whichever window says so first).
     ipcMain.on("system:first-screen-shown", () =>

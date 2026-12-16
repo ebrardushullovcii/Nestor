@@ -1,5 +1,12 @@
-import type { ApplicationDetails, NeedsYouTask } from "@nestor/contracts";
+import {
+  isEligibilityConflictConfirmKey,
+  type ApplicationDetails,
+  type NeedsYouTask,
+} from "@nestor/contracts";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 
+import { formProgress } from "./form-progress";
+import { receiptCheckedBy } from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
 
 /**
@@ -24,7 +31,7 @@ export type ActionNeededTask = Pick<
   NeedsYouTask,
   "kind" | "prompt" | "input" | "scope"
 > &
-  Partial<Pick<NeedsYouTask, "askReason" | "blockedUrl" | "pageUrl">>;
+  Partial<Pick<NeedsYouTask, "key" | "askReason" | "blockedUrl" | "pageUrl">>;
 
 const STEP_PROMPT = /^Press (.+) on the site, then continue$/u;
 const UPLOAD_PROMPT = /^(.+) — upload (failed|not confirmed)$/u;
@@ -87,6 +94,11 @@ export function taskAction(
       ? "The site blocked Nestor’s browser. Check whether the application was received before sending again."
       : "The site blocked Nestor’s browser. Open the job in your own browser to continue.";
   if (task.kind === "question") {
+    if (task.askReason?.eligibilityConflict || (task.key && isEligibilityConflictConfirmKey(task.key))) {
+      const requirement = task.askReason?.eligibilityConflict?.requirement;
+      const detail = requirement ? ` ${sentence(requirement)}` : "";
+      return `Decide whether to apply anyway${here}.${detail}`;
+    }
     const step = STEP_PROMPT.exec(prompt);
     // Nestor already pressed it once and the page did not confirm the step.
     if (step && task.askReason?.check === "step_not_confirmed")
@@ -118,8 +130,8 @@ export function taskAction(
   if (options.promptInBody) {
     const detail = accessDetail ? sentence(accessDetail) : "";
     if (detail && detail !== sentence(prompt))
-      return `${summary}. ${detail} Then press “Check again”${options.onApplication ? here : ""}.`;
-    return `${summary}, then press “Check again”${options.onApplication ? here : ""}.`;
+      return `${summary}. ${detail} Then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
+    return `${summary}, then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
   }
   const reason = [sentence(prompt), accessDetail ? sentence(accessDetail) : ""]
     .filter((part, index, parts) => part && parts.indexOf(part) === index)
@@ -130,23 +142,23 @@ export function taskAction(
       : task.kind === "mfa"
         ? "Enter the verification code in the browser."
         : "Finish this step on the site in the browser.";
-  return `${reason || fallback} Then press “Check again”${options.onApplication ? here : ""}.`;
+  return `${reason || fallback} Then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
 }
 
-/** Where the person acts: the item's site when it names one, else the employer. */
+/** Questions belong to the employer. Browser steps belong to the site. */
 export function actionSite(
   task:
     | (Pick<ActionNeededTask, "scope"> &
-        Partial<Pick<ActionNeededTask, "pageUrl" | "blockedUrl">>)
+        Partial<Pick<ActionNeededTask, "kind" | "pageUrl" | "blockedUrl">>)
     | null,
   applications: readonly { company: string }[],
 ): string {
   // Read defensively: a partial record must not take the pane down.
   const origin = task?.scope?.siteOrigin || task?.pageUrl || task?.blockedUrl;
   const host = origin ? hostOf(origin) : null;
-  if (host) return host;
   const [first] = applications;
-  if (!first) return "this application";
+  if (host && (task?.kind !== "question" || task.blockedUrl)) return host;
+  if (!first?.company.trim()) return host ?? "this application";
   const more = applications.length - 1;
   return more > 0 ? `${first.company} and ${more} more` : first.company;
 }
@@ -281,17 +293,23 @@ export function doneSoFar(details: ApplicationDetails): string {
         ? `filled ${plural(filledFieldCount, "field", "fields")}`
         : null,
       attachedFileNames.length > 0
-        ? `attached ${[...new Set(attachedFileNames)].join(", ")}`
+        ? `had ${[...new Set(attachedFileNames)].join(", ")} on the form`
         : null,
     ].filter(Boolean);
     return `the attempt that pressed Send ${parts.join(" and ")}.`;
   }
   if (!card) return "nothing is recorded on the form yet.";
   const parts: string[] = [];
-  if (card.answers.length > 0)
-    parts.push(`filled ${plural(card.answers.length, "field", "fields")}`);
-  const files = [...new Set(card.attachments.map((file) => file.fileName))];
-  if (files.length > 0) parts.push(`attached ${files.join(", ")}`);
+  const { answers } = formProgress(card);
+  if (answers.length > 0)
+    parts.push(`filled ${plural(answers.length, "field", "fields")}`);
+  const attached = new Set<string>();
+  const retained = new Set<string>();
+  for (const file of card.attachments)
+    (file.retained ? retained : attached).add(file.fileName);
+  if (attached.size) parts.push(`attached ${[...attached].join(", ")}`);
+  if (retained.size)
+    parts.push(`already on the form: ${[...retained].join(", ")}`);
   if (card.letter) parts.push("added a cover letter");
   return parts.length > 0
     ? `${parts.join(", ")} (${formatWhen(card.preparedAt)}).`
@@ -305,20 +323,28 @@ export function doneSoFar(details: ApplicationDetails): string {
  */
 export function sentStatus(details: ApplicationDetails): string {
   const { application, receipt, reviewCard: card } = details;
-  if (receipt?.outcome === "submitted" || application.submittedAt) {
-    const by = receipt?.evidence.some(
-      (entry) => entry.kind === "operator_confirmation",
-    )
-      ? "you confirmed"
-      : "site confirmed";
+  if (
+    receipt?.outcome === "submitted" ||
+    (!receipt && application.submittedAt)
+  ) {
+    // Who recorded it, from the receipt's structure: a page note is not the
+    // employer's own confirmation.
+    const by = receipt ? receiptCheckedBy(receipt) : "recorded";
     const when = receipt?.verifiedAt ?? application.submittedAt;
-    return `yes, ${receipt ? by : "recorded"}${when ? ` ${formatWhen(when)}` : ""}.`;
+    return `yes, ${by}${when ? ` ${formatWhen(when)}` : ""}.`;
   }
+  if (
+    receipt?.outcome === "outcome_uncertain" &&
+    receipt.browserAction?.reason === "reopened_for_check"
+  )
+    // The record that was reopened may have been a page note with no
+    // checker, so it is "the earlier record", never a confirmation.
+    return "unconfirmed (reopened — the earlier record is in Send history).";
   if (
     receipt?.outcome === "outcome_uncertain" ||
     application.state === "uncertain"
   )
-    return `unknown. Nestor pressed send${receipt ? ` (${formatWhen(receipt.attemptedAt)})` : ""}, but the site has not confirmed receipt. Nestor will not send it again by itself.`;
+    return "unknown. There’s no confirmation from the employer.";
   if (receipt?.outcome === "not_submitted")
     return `no, the application was not sent${receipt.verifiedAt ? ` (checked ${formatWhen(receipt.verifiedAt)})` : ""}.`;
   if (card?.intermediateSaved)

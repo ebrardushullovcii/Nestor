@@ -1,7 +1,11 @@
 import {
+  APPLICATION_NOT_SENT_BY_PERSON,
   CLOSED_TRACKER_STATUSES,
+  TRACKER_QUIET_DAYS,
   TRACKER_STATUS_LABEL,
+  type ApplicationModelWait,
   type ApplicationWorkState,
+  type JobChange,
   type TrackerFilterStatus,
   type TrackerRow,
   type TrackerStatus,
@@ -11,10 +15,25 @@ import {
 import {
   formatDate,
   formatDateTime,
+  formatTime,
 } from "@renderer/features/job-finder/lib/format-date";
 import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
 import { effectiveApplicationWorkState } from "@renderer/features/job-finder/lib/application-work-state";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
+import { aiAccessWait } from "./ai-access-wait";
+
+/** The tracker includes queued/unsent applications as well as sent ones. */
+export function affectsTracker(change: JobChange): boolean | "immediate" {
+  // Keep edits, Undo and receipt checks in sync with the detail pane.
+  // Frequent form edits and model progress still use the coalesced refresh.
+  if (change.cause === "tracker" || change.deliveryChanged) return "immediate";
+  return (
+    change.cause === "application" ||
+    change.cause === "application_progress" ||
+    change.stages.includes("resume") ||
+    change.stages.includes("applied")
+  );
+}
 
 /** The board's columns and the list's status chips, in pipeline order. */
 export const STAGE_GROUPS: readonly {
@@ -23,6 +42,8 @@ export const STAGE_GROUPS: readonly {
   statuses: readonly TrackerFilterStatus[];
   /** Shown only while it has applications (a chip, an option, a column). */
   onlyWhenAny?: boolean;
+  /** What its count counts, where a nearby number could read as the same. */
+  hint?: string;
 }[] = [
   { id: "applying", label: "Applying", statuses: ["applying"] },
   {
@@ -36,16 +57,21 @@ export const STAGE_GROUPS: readonly {
     label: "Needs you",
     statuses: ["needs_you"],
     onlyWhenAny: true,
+    hint: "Applications waiting on your answer or step in Needs you, and sends to check on the employer’s site",
   },
-  // Apply could not finish it and nothing was sent: its own place, never
-  // counted as "Applying".
+  // Terminal attempts have their own place, separate from active work.
   {
     id: "not_sent",
-    label: "Could not apply",
+    label: TRACKER_STATUS_LABEL.not_sent,
     statuses: ["not_sent"],
     onlyWhenAny: true,
   },
-  { id: "applied", label: "Applied", statuses: ["applied"] },
+  {
+    id: "applied",
+    label: "Awaiting reply",
+    statuses: ["applied"],
+    hint: "Sent applications still awaiting a reply, interview, or decision. Sidebar counts all recorded applications.",
+  },
   { id: "replied", label: "Heard back", statuses: ["replied"] },
   { id: "assessment", label: "Assessment", statuses: ["assessment"] },
   { id: "interview", label: "Interview", statuses: ["interview"] },
@@ -119,7 +145,7 @@ export function shownGroups(counts: TrackerStatusCounts) {
 /** True when an unarchived Applied row has gone quiet for at least `quietDays`. */
 export function isQuietAppliedRow(
   row: Pick<TrackerRow, "status" | "statusAt" | "archivedAt">,
-  quietDays = 14,
+  quietDays = TRACKER_QUIET_DAYS,
   nowMs = Date.now(),
 ): boolean {
   if (row.archivedAt || row.status !== "applied") return false;
@@ -135,12 +161,12 @@ export function isQuietAppliedRow(
  * "Since Nov 2".
  */
 export function describeSince(
-  row: Pick<TrackerRow, "status" | "work" | "statusAt"> &
-    Partial<Pick<TrackerRow, "workError">>,
+  row: Pick<TrackerRow, "status" | "work" | "statusAt" | "statusAtPrecision"> &
+    Partial<Pick<TrackerRow, "attemptedAt" | "workError" | "resumeApprovalRequired">>,
 ): string {
   const day = formatDate(row.statusAt);
   if (row.status !== "applying" && row.status !== "not_sent")
-    return `Since ${day}`;
+    return row.statusAtPrecision === "unknown" ? `Recorded ${day}` : `Since ${day}`;
   const work = effectiveApplicationWorkState({
     state: row.work,
     error: row.workError,
@@ -148,6 +174,9 @@ export function describeSince(
   switch (work) {
     case "failed":
     case "uncertain":
+      if (row.attemptedAt) return `Tried ${formatDate(row.attemptedAt)}`;
+      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) return `Marked not sent ${day}`;
+      if (work === "uncertain") return `Since ${day}`;
       return `Tried ${day}`;
     case "skipped":
       return `Checked ${day}`;
@@ -156,6 +185,10 @@ export function describeSince(
     case "blocked":
       return `Blocked ${day}`;
     case "stopped":
+      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) {
+        if (row.attemptedAt) return `Tried ${formatDate(row.attemptedAt)}`;
+        return `Marked not sent ${day}`;
+      }
       return `Stopped ${day}`;
     case "submitted":
       return `Applied ${day}`;
@@ -174,12 +207,33 @@ const WORK_LABEL: Record<ApplicationWorkState, string> = {
   submitting: "Sending",
   submitted: "Applied",
   stopped: "Stopped",
-  // Apply's model found this posting already sent and did not send it.
-  skipped: "Already applied",
+  // A skip can also mean the posting was ineligible. Only the detail
+  // record has evidence of a previous application.
+  skipped: "Skipped",
   blocked: "Blocked",
   failed: "Could not apply",
   closed: "Posting closed",
   uncertain: "Sent? Check the site",
+};
+
+/**
+ * While Apply fills in a form and its AI request has no model output yet:
+ * the short chip, the Activity line and the sentence under the badge.
+ */
+export const MODEL_WAIT_WORDS: Record<
+  ApplicationModelWait,
+  { label: string; detail: string; hint: string }
+> = {
+  waiting: {
+    label: "Waiting for AI",
+    detail: "Waiting for the AI provider",
+    hint: "Apply is waiting for the AI provider to answer.",
+  },
+  reconnecting: {
+    label: "Reconnecting to AI",
+    detail: "Reconnecting to the AI provider",
+    hint: "An AI request failed. Apply is reconnecting to the AI provider.",
+  },
 };
 
 /** What Apply's work state means for the person, under the badge. */
@@ -191,7 +245,7 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
   submitting: "Apply is sending it.",
   submitted: "Sent. It moves to Applied.",
   stopped: "Apply stopped.",
-  skipped: "Apply found an existing submission for this posting.",
+  skipped: "Apply skipped this posting.",
   blocked:
     "The site blocked this browser. Your card is waiting in Needs you with the application link and resume file to finish in your browser.",
   failed: "Apply couldn’t finish this application.",
@@ -202,7 +256,16 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
 
 export function describeStatus(
   row: Pick<TrackerRow, "status" | "work"> &
-    Partial<Pick<TrackerRow, "workError">>,
+    Partial<
+      Pick<
+        TrackerRow,
+        | "workError"
+        | "resumeApprovalRequired"
+        | "receiptCheckPending"
+        | "checkedNotSent"
+        | "modelWait"
+      >
+    >,
 ): {
   label: string;
   tone: BadgeTone;
@@ -212,6 +275,24 @@ export function describeStatus(
       state: row.work,
       error: row.workError,
     });
+    if (work === "uncertain" && row.receiptCheckPending)
+      return { label: "Receipt check", tone: "active" };
+    if (work === "failed" && row.checkedNotSent)
+      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "warning" };
+    if (work === "queued" && row.resumeApprovalRequired)
+      return { label: "Needs resume approval", tone: "warning" };
+    if (work === "running" && row.modelWait)
+      return {
+        label: MODEL_WAIT_WORDS[row.modelWait].label,
+        tone: APPLICATION_WORK_TONE.running,
+      };
+    const paused = work === "failed" && aiAccessWait(row.workError);
+    if (paused) return { label: paused.label, tone: "warning" };
+    if (
+      (work === "failed" || work === "stopped") &&
+      row.workError === APPLICATION_NOT_SENT_BY_PERSON
+    )
+      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "neutral" };
     if (work) {
       return { label: WORK_LABEL[work], tone: APPLICATION_WORK_TONE[work] };
     }
@@ -241,14 +322,42 @@ export function formatWhen(iso: string | null): string {
   return formatDateTime(iso);
 }
 
-/** "Due now", "in 3 days", "tomorrow": how soon the next thing is. */
+/** The person's calendar day a moment falls on, as a whole day number. */
+function localDay(ms: number): number {
+  const date = new Date(ms);
+  return (
+    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
+  );
+}
+
+/**
+ * How soon the next thing is, by the person's calendar days rather than
+ * 24-hour spans: "Today" (later today), "Tomorrow", "In 3 days"; "Due now"
+ * once its time today has passed, and "Due Nov 2" when an earlier day's
+ * reminder is still open, so a weeks-old one never reads as just due.
+ */
 export function describeDue(iso: string | null, now = Date.now()): string {
   if (!iso) return "";
-  const days = Math.round((Date.parse(iso) - now) / 86_400_000);
-  if (Date.parse(iso) <= now) return "Due now";
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const days = localDay(at) - localDay(now);
+  if (at <= now) return days < 0 ? `Due ${formatDate(at)}` : "Due now";
   if (days <= 0) return "Today";
   if (days === 1) return "Tomorrow";
   return `In ${days} days`;
+}
+
+/**
+ * The clock time to show under {@link describeDue}'s word, so the two read
+ * as one "when": "10:00 AM" when the word already names the day (Today,
+ * Tomorrow, Due now, Due Nov 2), "Nov 16, 10:00 AM" under "In 3 days".
+ */
+export function describeDueTime(iso: string | null, now = Date.now()): string {
+  if (!iso) return "";
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const days = localDay(at) - localDay(now);
+  return at > now && days > 1 ? formatDateTime(at) : formatTime(at);
 }
 
 /** What comes next on an application with nothing scheduled, by its stage. */
@@ -260,10 +369,10 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
     ready: { text: "Review it and send", act: true },
     submitting: { text: "Apply is sending it", act: false },
     submitted: { text: "Moves to Applied", act: false },
-    stopped: { text: "Stopped before sending", act: false },
-    skipped: { text: "Already applied to this posting", act: false },
+    stopped: { text: "Review details", act: true },
+    skipped: { text: "Review details", act: false },
     blocked: { text: "Finish in your browser from Needs you", act: true },
-    failed: { text: "Try again or apply by hand", act: true },
+    failed: { text: "Review details", act: true },
     closed: { text: "Posting closed", act: false },
     uncertain: { text: "Check the site", act: true },
   };
@@ -275,11 +384,23 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
  */
 export function describeNext(
   row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle"> &
-    Partial<Pick<TrackerRow, "workError">>,
+    Partial<
+      Pick<
+        TrackerRow,
+        | "workError"
+        | "statusAt"
+        | "archivedAt"
+        | "resumeApprovalRequired"
+        | "receiptCheckPending"
+        | "receiptCheckAt"
+        | "modelWait"
+      >
+    >,
+  now = Date.now(),
 ): { text: string; act: boolean } | null {
   if (row.nextAt)
     return {
-      text: `${describeDue(row.nextAt)}: ${row.nextTitle ?? ""}`.replace(
+      text: `${describeDue(row.nextAt, now)}: ${row.nextTitle ?? ""}`.replace(
         /: $/u,
         "",
       ),
@@ -290,11 +411,45 @@ export function describeNext(
       state: row.work,
       error: row.workError,
     });
+    if (work === "uncertain" && row.receiptCheckPending) {
+      const checkAtMs = row.receiptCheckAt ? Date.parse(row.receiptCheckAt) : Number.NaN;
+      return {
+        text:
+          Number.isFinite(checkAtMs) && checkAtMs > now
+            ? `Checks delivery after ${describeDueTime(row.receiptCheckAt!, now)}`
+            : "Nestor checks delivery automatically",
+        act: false,
+      };
+    }
+    if (work === "running" && row.modelWait)
+      return { text: "Apply continues when AI responds", act: false };
+    if (work === "queued" && row.resumeApprovalRequired)
+      return { text: "Review in Shortlisted", act: true };
+    const paused = work === "failed" && aiAccessWait(row.workError);
+    if (paused) return { text: paused.next, act: paused.needsAction };
     if (work) return WORK_NEXT[work];
     return row.status === "not_sent" ? null : WORK_NEXT.queued;
   }
-  if (row.status === "applied")
+  if (row.status === "applied") {
+    // The "Quiet" filter's rows: weeks without news are the person's call,
+    // to follow up or close as No reply.
+    if (
+      row.statusAt &&
+      isQuietAppliedRow(
+        {
+          status: row.status,
+          statusAt: row.statusAt,
+          archivedAt: row.archivedAt ?? null,
+        },
+        TRACKER_QUIET_DAYS,
+        now,
+      )
+    ) {
+      const days = Math.floor((now - Date.parse(row.statusAt)) / 86_400_000);
+      return { text: `No news for ${days} days`, act: true };
+    }
     return { text: "Waiting for a reply", act: false };
+  }
   if (CLOSED_TRACKER_STATUSES.includes(row.status)) return null;
   return { text: "No next step set", act: false };
 }

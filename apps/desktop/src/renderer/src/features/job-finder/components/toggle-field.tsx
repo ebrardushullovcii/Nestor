@@ -1,8 +1,9 @@
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import { Switch } from "@renderer/components/ui/switch";
 import { cn } from "@renderer/lib/utils";
 
 interface ToggleFieldProps {
+  action?: ReactNode;
   checked: boolean;
   className?: string;
   description: string;
@@ -19,6 +20,7 @@ interface ToggleFieldProps {
  * them (`border-t` on every row after the first).
  */
 export function ToggleField({
+  action,
   checked,
   className,
   description,
@@ -59,6 +61,7 @@ export function ToggleField({
             </span>
           ) : null}
         </span>
+        {action ? <div className="mt-2 min-w-0">{action}</div> : null}
       </div>
       <Switch
         aria-describedby={descriptionId}

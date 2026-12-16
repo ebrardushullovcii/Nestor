@@ -1,3 +1,5 @@
+import { RESUME_IMPORT_AI_UNAVAILABLE } from "@nestor/contracts";
+
 /**
  * One error voice for Job Finder.
  *
@@ -33,6 +35,8 @@ export type FailureKind =
   | "site_blocked"
   | "assistant_unavailable"
   | "invalid_details"
+  | "unreadable_resume_file"
+  | "resume_import_ai_unavailable"
   | "unusable_resume"
   | "file_missing"
   | "paused"
@@ -65,6 +69,9 @@ export const FAILURE_SENTENCES = {
   ai_refused:
     "The AI did not answer, so nothing changed. If Needs you shows a step for your AI account, finish it there and this carries on by itself; otherwise try again in a few minutes.",
   unknown: "Something went wrong and this did not finish. Try again.",
+  resume_import_ai_unavailable: RESUME_IMPORT_AI_UNAVAILABLE,
+  unreadable_resume_file:
+    "This file could not be opened because it looks damaged, incomplete, or empty. Your current resume is unchanged. Save or export it again, or choose another file.",
   unusable_resume:
     "No resume details were found in this file. Choose another file.",
   file_missing:
@@ -241,6 +248,16 @@ const AI_REFUSED_PATTERNS: readonly RegExp[] = [
   /\bThe AI connection failed, so your resume could not be read\b/i,
 ];
 
+/** A damaged, truncated, empty, or unsupported resume file refused before import. */
+const UNREADABLE_RESUME_FILE_PATTERNS: readonly RegExp[] = [
+  /\bResumeImportUnreadableFileError\b/i,
+  /could not be opened as a (?:PDF|DOCX)/i,
+  /looks damaged or incomplete/i,
+  /is empty and has no resume text to import/i,
+  /Drop a PDF, DOCX, TXT or Markdown file/i,
+  /That file could not be read\. Choose it instead\./i,
+];
+
 const KIND_PATTERNS: readonly (readonly [
   Exclude<FailureKind, "unknown">,
   readonly RegExp[],
@@ -254,6 +271,7 @@ const KIND_PATTERNS: readonly (readonly [
   ["site_blocked", SITE_BLOCKED_PATTERNS],
   ["timed_out", TIMEOUT_PATTERNS],
   ["offline", OFFLINE_PATTERNS],
+  ["unreadable_resume_file", UNREADABLE_RESUME_FILE_PATTERNS],
   ["file_missing", FILE_MISSING_PATTERNS],
   ["not_found", NOT_FOUND_PATTERNS],
   ["assistant_unavailable", ASSISTANT_UNAVAILABLE_PATTERNS],
@@ -271,6 +289,9 @@ export function classifyFailure(error: unknown): FailureKind {
 
   if (detail === null) {
     return "unknown";
+  }
+  if (detail === RESUME_IMPORT_AI_UNAVAILABLE) {
+    return "resume_import_ai_unavailable";
   }
 
   for (const [kind, patterns] of KIND_PATTERNS) {

@@ -3,13 +3,16 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { ChevronRight, Sparkles } from "lucide-react";
 import {
+  needsYouWorkload,
   normalizeEmployerKey,
+  type ApplicationListPage,
   type ApplicationRow,
   type EmployerNeedsYouSummary,
   type NeedsYouCounts,
@@ -21,8 +24,10 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAssistantNeedsView } from "@renderer/features/job-lists/use-assistant-list-view";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { useToast } from "@renderer/components/ui/toast";
+import { useToast, type ToastInput } from "@renderer/components/ui/toast";
+import { HOLD_MS } from "../job-lists/use-store-list";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import {
@@ -48,17 +53,40 @@ import {
   besideList,
 } from "@renderer/features/job-lists";
 import { handoffText } from "./handoff-text";
-import { TaskPane, describeError } from "./task-pane";
-import { SavedAnswerPane } from "./saved-answer-pane";
+import { TaskPane, describeError, type AnswerReceipt } from "./task-pane";
+import {
+  AnswerProgressRows,
+  useAnswerProgress,
+  type AnswerFollowUp,
+  type AnsweredWith,
+  type AnswerRecipient,
+  type RetainedAnswer,
+} from "./answer-progress";
+import { runTriage, useTriage, useUndoableAction } from "./use-triage";
+import {
+  EmployerAnswersSection,
+  splitEmployerAnswers,
+  useEmployerAnswers,
+} from "./employer-answers";
+import { SavedAnswerPane, savedAnswerOptions } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
+import { SiteProfileStepsNotice } from "./site-profile-steps";
 import {
   NeedsYouWorkbenchScreen,
   SavedAnswersLink,
+  workbenchWorkload,
   type NeedsYouView,
 } from "./needs-you-workbench-screen";
-import { countOpenNeedsYouTasks } from "./use-needs-you-count";
+import { onApplicationChanges } from "./application-changes";
+import {
+  beginNeedsYouPage,
+  countOpenNeedsYouTasks,
+  refreshNeedsYouCounts,
+  useNeedsYouCounts,
+  useSiteProfileSteps,
+} from "./use-needs-you-count";
 import { useNeedsSelection } from "./use-needs-selection";
 import {
   currentWorkItem,
@@ -68,6 +96,7 @@ import {
   type WorkItem,
 } from "./work-through";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
+import { unclearReceiptCheck } from "@renderer/features/applications/receipt-basis";
 import { ApplicationDetail } from "@renderer/features/applications/application-detail";
 import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
@@ -81,10 +110,14 @@ import {
 import { cn } from "@renderer/lib/cn";
 import { ListEmpty } from "@renderer/features/job-lists/list-empty";
 
-/** Job sites on one host share one sign-in, so they are one row. */
+/**
+ * Job sites on one host share one sign-in, so sign-ins merge by host.
+ * Security checks stay separate from sign-in and one per source.
+ */
 interface SiteRow {
   /** The first task's id: the row's id in the list and the selection. */
   id: number;
+  kind: "sign_in" | "captcha";
   host: string;
   label: string;
   tasks: NeedsYouTask[];
@@ -136,21 +169,27 @@ function siteName(url: string | null | undefined): string | undefined {
 }
 
 function mergeSites(tasks: readonly NeedsYouTask[]): SiteRow[] {
-  const byHost = new Map<string, SiteRow>();
+  const byKey = new Map<string, SiteRow>();
   for (const task of tasks) {
     if (!task.source) continue;
     const host = siteName(task.source.url) ?? task.source.url;
-    const row = byHost.get(host);
+    const siteKind = task.kind === "captcha" ? "captcha" : "sign_in";
+    const key =
+      siteKind === "captcha"
+        ? `captcha:${task.source.id}`
+        : `sign_in:${host}`;
+    const row = byKey.get(key);
     if (row) row.tasks.push(task);
     else
-      byHost.set(host, {
+      byKey.set(key, {
         id: task.id,
+        kind: siteKind,
         host,
         label: task.source.label,
         tasks: [task],
       });
   }
-  return [...byHost.values()];
+  return [...byKey.values()];
 }
 
 /**
@@ -194,6 +233,7 @@ function toWorkItem(row: NeedsYouTask | SiteRow): WorkItem {
     ? {
         id: row.id,
         kind: "site",
+        siteKind: row.kind,
         label: row.label,
         taskIds: row.tasks.map((task) => task.id),
         sources: row.tasks.flatMap((task) =>
@@ -212,113 +252,258 @@ function toWorkItem(row: NeedsYouTask | SiteRow): WorkItem {
 const plural = (count: number, one: string, many: string) =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
 
-/**
- * Filled forms waiting for the person's Send. They are not blocked, so they
- * are not counted in Needs you; they are listed so nothing waits unseen.
- */
-function useReadyForms() {
-  const [ready, setReady] = useState<{
-    rows: ApplicationRow[];
-    more: boolean;
-  }>({ rows: [], more: false });
-  useEffect(() => {
-    let live = true;
-    const read = async () => {
-      try {
-        const page = await window.nestor.jobFinder.listApplications({
-          state: "ready",
-          limit: 50,
+/** The list and workbench share these application queues. A late read
+ * must not bring a settled send or a closed form back onto the screen. */
+function useApplicationNeeds(state: "ready" | "uncertain") {
+  const [rows, setRows] = useState<ApplicationRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const latest = useRef(0);
+  const refresh = useCallback(async () => {
+    const read = ++latest.current;
+    const list = window.nestor.jobFinder?.listApplications;
+    if (!list) {
+      setLoading(false);
+      return;
+    }
+    try {
+      const next = new Map<number, ApplicationRow>();
+      let cursor: string | null = null;
+      do {
+        const page: ApplicationListPage = await list({
+          state,
+          limit: state === "ready" ? 50 : 20,
+          ...(cursor ? { cursor } : {}),
         });
-        const candidateRows = page.rows.filter(
-          (row) => row.state === "ready" && !isUnfilledDeclinedApplication(row),
-        );
-        const getDetails = window.nestor.jobFinder.getApplicationDetails;
-        const rows =
-          typeof getDetails === "function" && candidateRows.length > 0
-            ? (
-                await Promise.all(
-                  candidateRows.map(async (row) => {
-                    try {
-                      const details = await getDetails({ id: row.id });
-                      return details && isUnfilledDeclinedApplication(details)
-                        ? null
-                        : row;
-                    } catch {
-                      return row;
-                    }
-                  }),
-                )
-              ).filter((row): row is ApplicationRow => row !== null)
-            : candidateRows;
-        if (live) setReady({ rows, more: page.nextCursor !== null });
-      } catch {
-        /* Keep the last list; the next change reads again. */
-      }
-    };
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "application") void read();
-    });
-    void read();
+        if (read !== latest.current) return;
+        for (const row of page.rows)
+          if (
+            (row.state === state ||
+              (state === "uncertain" && row.uncertainSendCount)) &&
+            !row.unfilledReady &&
+            !isUnfilledDeclinedApplication(row)
+          )
+            next.set(row.id, row);
+        cursor = page.nextCursor;
+      } while (cursor);
+      setRows([...next.values()]);
+      setError(null);
+    } catch (failure) {
+      if (read === latest.current) setError(describeError(failure));
+    } finally {
+      if (read === latest.current) setLoading(false);
+    }
+  }, [state]);
+  useEffect(() => {
+    const unsubscribe = onApplicationChanges(refresh, () => latest.current++, [
+      "tracker",
+    ]);
+    void refresh();
     return () => {
-      live = false;
+      latest.current++;
       unsubscribe();
     };
+  }, [refresh]);
+  const remove = useCallback((id: number) => {
+    latest.current++;
+    setRows((previous) => previous.filter((row) => row.id !== id));
   }, []);
-  return ready;
+  return { rows, loading, error, remove, refresh };
 }
 
-/**
- * Sends Nestor pressed without site confirmation. Surfaced here so they do
- * not sit forgotten in Applications; settling them never sends anything.
- */
-function useUncertainSends() {
-  const [uncertain, setUncertain] = useState<{
-    rows: ApplicationRow[];
-    more: boolean;
-  }>({ rows: [], more: false });
-  const readRef = useRef<() => Promise<void>>(() => Promise.resolve());
-  useEffect(() => {
-    let live = true;
-    const read = async () => {
-      const listApplications = window.nestor.jobFinder?.listApplications;
-      if (typeof listApplications !== "function") return;
-      try {
-        const page = await listApplications({
-          state: "uncertain",
-          limit: 20,
+function useOpenReady() {
+  const { showToast } = useToast();
+  const [opening, setOpening] = useState<number | null>(null);
+  const openReady = async (id: number) => {
+    setOpening(id);
+    try {
+      if (!(await openPreparedApplication(id, showToast)))
+        showToast({
+          title: "This form is no longer open. Find it in Applications.",
+          tone: "warning",
         });
-        const rows = page.rows.filter((row) => row.state === "uncertain");
-        if (live) setUncertain({ rows, more: page.nextCursor !== null });
-      } catch {
-        /* Keep the last list; the next change reads again. */
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setOpening(null);
+    }
+  };
+  return { opening, openReady };
+}
+
+type NeedsViewProps = {
+  onView: (view: NeedsYouView) => void;
+  followUp: AnswerFollowUp;
+};
+
+// Keep a live progress row until the corresponding action is actually visible.
+// A later send or a new question can move it back out of these queues.
+function useAnsweredQueues(
+  recipients: readonly AnswerRecipient[],
+  uncertain: ApplicationRow[],
+  ready?: ApplicationRow[],
+) {
+  return useMemo(() => {
+    const answered = new Map(recipients.map((role) => [role.id, role.jobId]));
+    const shown = new Set<number>();
+    const recentFirst = (rows: ApplicationRow[]) => {
+      if (!answered.size) return rows;
+      const recent = [];
+      const rest = [];
+      for (const row of rows) {
+        if (answered.get(row.id) === row.jobId) {
+          shown.add(row.id);
+          recent.push(row);
+        } else rest.push(row);
       }
+      return recent.length ? [...recent, ...rest] : rows;
     };
-    readRef.current = read;
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "application") void read();
-    });
-    void read();
-    return () => {
-      live = false;
-      readRef.current = () => Promise.resolve();
-      unsubscribe();
+    return {
+      ready: recentFirst(ready ?? []),
+      uncertain: recentFirst(uncertain),
+      shown,
+      progress: shown.size
+        ? recipients.filter((role) => !shown.has(role.id))
+        : recipients,
     };
-  }, []);
-  const remove = useCallback((id: number) => {
-    setUncertain((previous) => ({
-      ...previous,
-      rows: previous.rows.filter((row) => row.id !== id),
-    }));
-  }, []);
-  const refresh = useCallback(() => {
-    void readRef.current();
-  }, []);
-  return { ...uncertain, remove, refresh };
+  }, [recipients, uncertain, ready]);
+}
+
+function Workbench(
+  props: NeedsViewProps & {
+    byApplication: boolean;
+    workbench: ReturnType<typeof useTriage>;
+  },
+) {
+  const ready = useApplicationNeeds("ready");
+  const uncertain = useApplicationNeeds("uncertain");
+  const queues = useAnsweredQueues(
+    props.followUp.recipients,
+    uncertain.rows,
+    ready.rows,
+  );
+  const { opening, openReady } = useOpenReady();
+  const navigate = useNavigate();
+  const review = (jobId: number) =>
+    void navigate(`/job-finder/applications?jobId=${jobId}`);
+  const pending = ready.loading || uncertain.loading;
+  const failed = ready.error || uncertain.error;
+  const hasOpenWorkbenchWork = props.workbench.triage
+    ? workbenchWorkload(props.workbench.triage).cards > 0
+    : false;
+  return (
+    <NeedsYouWorkbenchScreen
+      workbench={props.workbench}
+      key={props.byApplication ? "application" : "workbench"}
+      byApplication={props.byApplication}
+      followUp={
+        props.byApplication
+          ? props.followUp
+          : { ...props.followUp, recipients: queues.progress }
+      }
+      applicationCount={
+        pending || failed ? null : ready.rows.length + uncertain.rows.length
+      }
+      onView={props.onView}
+      applicationNeeds={
+        pending || failed || ready.rows.length || uncertain.rows.length ? (
+          <div className="grid min-w-0 gap-4">
+            {failed ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center gap-2 text-sm"
+              >
+                Couldn’t refresh applications. {failed}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void ready.refresh();
+                    void uncertain.refresh();
+                  }}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : pending && (props.workbench.triage || props.workbench.error) ? (
+              <LoadingPlaceholder>
+                <p role="status" className="text-sm text-foreground-soft">
+                  Checking applications…
+                </p>
+              </LoadingPlaceholder>
+            ) : null}
+            {uncertain.rows.length ? (
+              <UncertainSendsCard
+                compact={hasOpenWorkbenchWork}
+                rows={queues.uncertain}
+                answered={queues.shown}
+                onOpen={review}
+                onRefresh={() => void uncertain.refresh()}
+                onSettled={uncertain.remove}
+              />
+            ) : null}
+            {ready.rows.length ? (
+              <section
+                aria-label="Ready for you to send"
+                data-needs-group="ready"
+                className="grid min-w-0 gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
+              >
+                <h2 className="font-medium">
+                  Ready to send · {ready.rows.length}
+                </h2>
+                <ul className="grid max-h-[min(22rem,40vh)] min-w-0 divide-y divide-(--surface-panel-border) overflow-y-auto">
+                  {queues.ready.map((row) => (
+                    <li
+                      key={row.id}
+                      data-ready-application-id={row.id}
+                      data-answer-application={
+                        queues.shown.has(row.id) ? row.id : undefined
+                      }
+                      className="flex min-w-0 flex-wrap items-center gap-2 py-2"
+                    >
+                      <div className="min-w-0 flex-1 basis-52 text-sm [overflow-wrap:anywhere]">
+                        <p>
+                          {[row.company, row.title].filter(Boolean).join(" · ")}
+                        </p>
+                        {queues.shown.has(row.id) ? (
+                          <p className="font-medium" role="status">
+                            Ready to review
+                          </p>
+                        ) : null}
+                        {row.error ? (
+                          <p className="text-xs text-foreground-soft">
+                            {handoffText(row.error, null)}
+                          </p>
+                        ) : null}
+                      </div>
+                      <Button size="sm" onClick={() => review(row.jobId)}>
+                        Review application
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        pending={opening === row.id}
+                        disabled={opening !== null}
+                        onClick={() => void openReady(row.id)}
+                      >
+                        Open form
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </div>
+        ) : null
+      }
+    />
+  );
 }
 
 function UncertainSendsCard(props: {
+  compact?: boolean;
   rows: readonly ApplicationRow[];
-  more: boolean;
+  answered: ReadonlySet<number>;
   onOpen: (jobId: number) => void;
   onSettled: (id: number) => void;
   onRefresh: () => void;
@@ -337,6 +522,9 @@ function UncertainSendsCard(props: {
   const [findings, setFindings] = useState<Readonly<Record<number, string>>>(
     {},
   );
+  const [checkedUncertainIds, setCheckedUncertainIds] = useState<
+    ReadonlySet<number>
+  >(() => new Set());
   const stopAllRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -346,8 +534,16 @@ function UncertainSendsCard(props: {
       stopAllRef.current = true;
     };
   }, []);
-  const label = `${props.rows.length}${props.more ? "+" : ""}`;
+  const sendCount = props.rows.reduce(
+    (total, row) => total + (row.uncertainSendCount ?? 1),
+    0,
+  );
+  const label =
+    sendCount === props.rows.length
+      ? sendCount
+      : `${sendCount} across ${plural(props.rows.length, "application", "applications")}`;
   const busy = settling !== null || checkingId !== null || checkingAll !== null;
+  const [expanded, setExpanded] = useState(false);
 
   async function settle(id: number, sent: boolean) {
     const resolve =
@@ -408,13 +604,15 @@ function UncertainSendsCard(props: {
       if (!result.checked) {
         if (!options.silentToast) {
           showToast({
-            title:
-              "This application had already moved on. Check it in Applications.",
+            title: result.summary
+              ? "Couldn’t finish the receipt check."
+              : "This application had already moved on. Check it in Applications.",
+            ...(result.summary ? { description: result.summary } : {}),
             tone: "warning",
           });
         }
         props.onRefresh();
-        return "skipped";
+        return result.summary ? "error" : "skipped";
       }
       if (result.outcome === "submitted") {
         props.onSettled(id);
@@ -422,6 +620,12 @@ function UncertainSendsCard(props: {
           setFindings((prev) => {
             const next = { ...prev };
             delete next[id];
+            return next;
+          });
+          setCheckedUncertainIds((prev) => {
+            if (!prev.has(id)) return prev;
+            const next = new Set(prev);
+            next.delete(id);
             return next;
           });
         }
@@ -443,6 +647,12 @@ function UncertainSendsCard(props: {
             delete next[id];
             return next;
           });
+          setCheckedUncertainIds((prev) => {
+            if (!prev.has(id)) return prev;
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
         }
         if (!options.silentToast) {
           showToast({
@@ -454,8 +664,11 @@ function UncertainSendsCard(props: {
         props.onRefresh();
         return "not_submitted";
       }
-      if (mountedRef.current && result.summary) {
-        setFindings((prev) => ({ ...prev, [id]: result.summary! }));
+      if (mountedRef.current) {
+        setCheckedUncertainIds((prev) => new Set(prev).add(id));
+        if (result.summary) {
+          setFindings((prev) => ({ ...prev, [id]: result.summary! }));
+        }
       }
       if (!options.silentToast) {
         showToast({
@@ -518,8 +731,8 @@ function UncertainSendsCard(props: {
       ].filter(Boolean);
       showToast({
         title: stopAllRef.current
-          ? `Stopped after checking ${completed} of ${targets.length} uncertain sends.`
-          : `Checked ${completed} uncertain ${completed === 1 ? "send" : "sends"}.`,
+          ? `Stopped after checking ${completed} of ${targets.length} applications.`
+          : `Checked ${plural(completed, "application", "applications")}.`,
         ...(parts.length > 0 ? { description: parts.join(" · ") } : {}),
         tone:
           stillUncertain > 0 || failed > 0 || stopAllRef.current
@@ -531,24 +744,58 @@ function UncertainSendsCard(props: {
     }
   }
 
+  const isAiCheckedUnclear = (row: ApplicationRow) =>
+    checkedUncertainIds.has(row.id) ||
+    Boolean(findings[row.id]) ||
+    Boolean(row.receiptCheck && !row.receiptCheckInterruption);
+  const allAiCheckedUnclear =
+    props.rows.length > 0 && props.rows.every(isAiCheckedUnclear);
+  const showReceipts = !props.compact || expanded || busy;
   return (
     <section
       aria-label="Check uncertain sends"
-      className="grid gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2.5"
+      className={cn(
+        "grid rounded-(--radius-panel) border border-(--surface-panel-border) px-3",
+        showReceipts ? "gap-2 py-2.5" : "py-2",
+      )}
       data-needs-uncertain
+      data-needs-uncertain-compact={!showReceipts ? "true" : undefined}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="grid min-w-0 flex-1 gap-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className={
+            showReceipts
+              ? "grid min-w-0 flex-1 gap-0.5"
+              : "flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5"
+          }
+        >
           <h2 className="text-sm font-medium text-foreground">
             Check uncertain sends ({label})
           </h2>
-          <p className="text-xs text-foreground-soft">
-            Nestor pressed send, but the site did not confirm receipt. Let AI
-            check your email and the employer site, or mark each one — Nestor
-            will not send them again by itself.
-          </p>
+          {showReceipts ? (
+            <p className="text-xs text-foreground-soft">
+              Ask AI to look for a receipt, or mark what you verified. Each
+              answer covers all unconfirmed sends for that application. Checking
+              won’t send it again.
+            </p>
+          ) : (
+            <p className="text-xs text-foreground-soft">
+              Checking won’t send again.
+            </p>
+          )}
         </div>
-        {props.rows.length > 1 ? (
+        {props.compact ? (
+          <Button
+            aria-expanded={showReceipts}
+            disabled={busy}
+            size="toolbar"
+            variant="ghost"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {showReceipts ? "Hide receipts" : "Show receipts"}
+          </Button>
+        ) : null}
+        {showReceipts && props.rows.length > 1 ? (
           <div className="flex shrink-0 items-center gap-2">
             {checkingAll ? (
               <>
@@ -579,7 +826,7 @@ function UncertainSendsCard(props: {
                 disabled={busy}
                 onClick={() => void checkAllWithAi()}
                 size="toolbar"
-                variant="outline"
+                variant={allAiCheckedUnclear ? "ghost" : "outline"}
               >
                 <Sparkles aria-hidden />
                 Check all with AI
@@ -588,6 +835,7 @@ function UncertainSendsCard(props: {
           </div>
         ) : null}
       </div>
+      {showReceipts ? (
       <ul
         className="m-0 flex max-h-[min(28rem,50vh)] list-none flex-col divide-y divide-(--surface-panel-border) overflow-y-auto p-0 pr-1"
         data-uncertain-list
@@ -599,67 +847,134 @@ function UncertainSendsCard(props: {
           const rowBusy = settling?.id === row.id;
           const rowChecking = checkingId === row.id;
           const finding = findings[row.id];
+          const aiAlreadyChecked = isAiCheckedUnclear(row);
+          const checkDescription = unclearReceiptCheck(
+            row.receiptCheck,
+            row.receiptCheckInterruption,
+          );
+          const checkWithAiButton = (
+            <Button
+              data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
+              disabled={busy}
+              onClick={() => void checkOneWithAi(row.id)}
+              pending={rowChecking}
+              size="toolbar"
+              variant={aiAlreadyChecked ? "ghost" : "outline"}
+            >
+              <Sparkles aria-hidden />
+              Check with AI
+            </Button>
+          );
+          const openInApplicationsButton = (
+            <Button
+              disabled={busy}
+              onClick={() => props.onOpen(row.jobId)}
+              size="toolbar"
+              variant={aiAlreadyChecked ? "outline" : "ghost"}
+            >
+              Open in Applications
+            </Button>
+          );
           return (
             <li
               key={row.id}
               className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
               data-uncertain-application-id={row.id}
+              data-answer-application={
+                props.answered.has(row.id) ? row.id : undefined
+              }
             >
-              <div className="grid min-w-0 flex-1 gap-0.5">
+              <div className="grid min-w-0 flex-[1_1_16rem] gap-0.5">
                 <span
-                  className="truncate text-sm text-foreground"
+                  className="break-words text-sm font-medium text-foreground"
                   title={itemLabel}
                 >
                   {itemLabel}
                 </span>
+                {row.uncertainSendCount ? (
+                  <span className="text-xs text-foreground-soft">
+                    {row.state === "closed"
+                      ? "Posting closed · "
+                      : row.state === "stopped"
+                        ? "Stopped · "
+                        : ""}
+                    {plural(
+                      row.uncertainSendCount,
+                      "unconfirmed send",
+                      "unconfirmed sends",
+                    )}
+                  </span>
+                ) : null}
+                {checkDescription && !finding ? (
+                  <span className="text-xs text-foreground-soft">
+                    {checkDescription}
+                  </span>
+                ) : null}
+                {row.receiptCheckNote && !finding && !row.receiptCheckInterruption ? (
+                  <span className="break-words text-xs text-foreground-soft">
+                    AI’s note: {row.receiptCheckNote}
+                  </span>
+                ) : null}
                 {finding ? (
                   <span className="text-xs text-foreground-soft">
                     {finding}
                   </span>
                 ) : null}
               </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                <Button
-                  disabled={busy}
-                  onClick={() => void checkOneWithAi(row.id)}
-                  pending={rowChecking}
-                  size="toolbar"
-                  variant="outline"
-                >
-                  <Sparkles aria-hidden />
-                  Check with AI
-                </Button>
-                <Button
-                  disabled={busy}
-                  onClick={() => props.onOpen(row.jobId)}
-                  size="toolbar"
-                  variant="ghost"
-                >
-                  Open in Applications
-                </Button>
-                <Button
-                  disabled={busy}
-                  onClick={() => void settle(row.id, true)}
-                  pending={rowBusy && settling.sent}
-                  size="toolbar"
-                  variant="outline"
-                >
-                  Sent
-                </Button>
-                <Button
-                  disabled={busy}
-                  onClick={() => void settle(row.id, false)}
-                  pending={rowBusy && !settling.sent}
-                  size="toolbar"
-                  variant="outline"
-                >
-                  Not sent
-                </Button>
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                {aiAlreadyChecked ? (
+                  <>
+                    {openInApplicationsButton}
+                    <Button
+                      disabled={busy}
+                      onClick={() => void settle(row.id, true)}
+                      pending={rowBusy && settling.sent}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      Sent
+                    </Button>
+                    <Button
+                      disabled={busy}
+                      onClick={() => void settle(row.id, false)}
+                      pending={rowBusy && !settling.sent}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      Not sent
+                    </Button>
+                    {checkWithAiButton}
+                  </>
+                ) : (
+                  <>
+                    {checkWithAiButton}
+                    {openInApplicationsButton}
+                    <Button
+                      disabled={busy}
+                      onClick={() => void settle(row.id, true)}
+                      pending={rowBusy && settling.sent}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      Sent
+                    </Button>
+                    <Button
+                      disabled={busy}
+                      onClick={() => void settle(row.id, false)}
+                      pending={rowBusy && !settling.sent}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      Not sent
+                    </Button>
+                  </>
+                )}
               </div>
             </li>
           );
         })}
       </ul>
+      ) : null}
     </section>
   );
 }
@@ -713,28 +1028,158 @@ function GroupHeader(props: {
  * Needs you opens on the workbench. A link to one kind or employer, an
  * Assistant view, or `?view=list` opens the full list of items.
  */
+/** The empty list's note on what still waits above it, in plain words. */
+export function describeWaitingAbove(above: {
+  aiAccount: boolean;
+  siteSetup: boolean;
+  uncertain: boolean;
+}): string {
+  const later =
+    "Questions from forms and site sign-ins also wait here when they come up.";
+  if (above.uncertain && !above.aiAccount && !above.siteSetup)
+    return `Check the uncertain sends above. ${later}`;
+  const parts = [
+    above.aiAccount ? "your AI account" : null,
+    above.siteSetup ? "job site setup" : null,
+    above.uncertain ? "uncertain sends" : null,
+  ].filter((part): part is string => part !== null);
+  if (!parts.length)
+    return "When a form asks something your profile cannot answer, or a site needs you to sign in, it waits here. Applications keep running meanwhile.";
+  const listed =
+    parts.length === 1
+      ? parts[0]!
+      : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)!}`;
+  return `${listed.charAt(0).toUpperCase()}${listed.slice(1)}, above, ${parts.length > 1 ? "are the only things" : "is the only thing"} waiting on you. ${later}`;
+}
+
 export function NeedsYouScreen() {
+  const [recent, setRecent] = useState<AnswerRecipient[]>([]);
+  const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const view = searchParams.get("view");
   const list =
     view === "list" ||
     (view !== "workbench" &&
+      view !== "application" &&
       ["kind", "employer", "needs"].some((key) => searchParams.has(key)));
+  const workbench = useTriage(list);
+  const { progress, refresh } = workbench;
+  // Show the reply right away, including a partial answer which hasn't
+  // queued a run. Once queued, SQLite owns its lifetime, including Undo.
+  useEffect(() => {
+    if (!progress.length || !recent.length) return;
+    const persisted = new Set(progress.map((role) => role.id));
+    const remaining = recent.filter((role) => !persisted.has(role.id));
+    if (remaining.length !== recent.length) setRecent(remaining);
+  }, [progress, recent]);
+  const recipients = useMemo(() => {
+    if (!recent.length) return progress;
+    const persisted = new Set(progress.map((role) => role.id));
+    const partial = recent.filter((role) => !persisted.has(role.id));
+    return partial.length ? [...partial, ...progress] : progress;
+  }, [recent, progress]);
+  const dismiss = (shown: readonly AnswerRecipient[]) => {
+    // The first frame after saving can precede the workbench refresh.
+    // Dismiss only these updates, never a separate Review or receipt card.
+    const hide = async () => {
+      const missing = new Set(
+        shown.filter((r) => !r.progressId).map((r) => r.id),
+      );
+      const progressIds = shown.flatMap((r) =>
+        r.progressId ? [r.progressId] : [],
+      );
+      if (missing.size) {
+        for (const row of await runTriage("answer_progress", {}))
+          if (missing.has(row.id)) progressIds.push(row.progressId);
+      }
+      if (progressIds.length)
+        await runTriage("dismiss_answer_progress", { progressIds });
+      setRecent((current) => current.filter((role) => !shown.includes(role)));
+      await refresh();
+    };
+    void hide().catch((reason: unknown) =>
+      showToast({
+        title:
+          "Couldn’t dismiss application progress. " + describeError(reason),
+        tone: "warning",
+      }),
+    );
+  };
+  // Partial answers have no durable queue row. A delayed Undo must remove
+  // only its own preview, even when two saves were for the same role.
+  const recentEdit = useRef<number | null>(null);
+  // The answer each Undo would withdraw, to name it on any form that keeps it.
+  const answeredBy = useRef(
+    new Map<number, { answered: AnsweredWith; ids: number[] }>(),
+  );
+  const [retained, setRetained] = useState<RetainedAnswer | null>(null);
+  const setRecipients = useCallback<AnswerFollowUp["setRecipients"]>(
+    (roles, undoId, answered) => {
+      recentEdit.current = undoId;
+      setRecent(roles);
+      if (undoId && answered)
+        answeredBy.current.set(undoId, {
+          answered,
+          ids: roles.map((role) => role.id),
+        });
+    },
+    [],
+  );
+  const onUndo = useCallback<NonNullable<AnswerFollowUp["onUndo"]>>(
+    (undoId, outcome) => {
+      if ((outcome?.changed ?? 1) > 0 && recentEdit.current === undoId)
+        setRecent([]);
+      const source = answeredBy.current.get(undoId);
+      answeredBy.current.delete(undoId);
+      if (outcome?.alreadyResumed && source)
+        setRetained({
+          ...source.answered,
+          undoId,
+          applicationIds: new Set(source.ids),
+        });
+    },
+    [],
+  );
+  const dismissAll = (shown: readonly AnswerRecipient[]) => {
+    if (retained && shown.some((role) => retained.applicationIds.has(role.id)))
+      setRetained(null);
+    dismiss(shown);
+  };
+  const followUp = {
+    recipients,
+    setRecipients,
+    dismiss: dismissAll,
+    onUndo,
+    retained,
+  };
   const onView = useCallback(
     (next: NeedsYouView) =>
       setSearchParams(
-        next === "list" ? new URLSearchParams({ view: "list" }) : {},
+        next === "workbench" ? {} : new URLSearchParams({ view: next }),
       ),
     [setSearchParams],
   );
   return list ? (
-    <NeedsYouList onView={onView} />
+    <NeedsYouList onView={onView} followUp={followUp} workbench={workbench} />
   ) : (
-    <NeedsYouWorkbenchScreen onView={onView} />
+    <Workbench
+      workbench={workbench}
+      byApplication={view === "application"}
+      onView={onView}
+      followUp={followUp}
+    />
   );
 }
 
-function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
+function NeedsYouList(
+  props: NeedsViewProps & { workbench: ReturnType<typeof useTriage> },
+) {
+  const {
+    checkingProgress,
+    refreshAfterAnswer,
+    error: progressError,
+  } = props.workbench;
+  const { recipients, setRecipients } = props.followUp;
   const { showToast } = useToast();
   const [tab, setTab] = useState<"tasks" | "saved">("tasks");
   const [searchParams, setRouteParams] = useSearchParams();
@@ -783,55 +1228,23 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
   const [creating, setCreating] = useState(false);
   const navigateTo = useNavigate();
   const pinned = useRef<number | null>(null);
-  const [counts, setCounts] = useState(EMPTY_COUNTS);
+  // Undo can return to the answered question after automatic advancement.
+  // Leave the person where they are once they choose or edit something else.
+  const returnToAnswer = useRef<AnswerReceipt | null>(null);
+  const snapshot = useNeedsYouCounts();
   const accountNeeds = useAiAccountNeeds();
+  // Job site setup steps: one item each, apart from tasks and applications.
+  const siteSteps = useSiteProfileSteps();
+  const standalone = accountNeeds.length + siteSteps.length;
   // Until the counts are read they are unknown ("–"), never 0.
-  const [countsKnown, setCountsKnown] = useState(false);
-  // Read the counts again (Try again on the list reads them with it).
-  const refreshCounts = useRef<() => void>(() => undefined);
-  useEffect(() => {
-    let live = true;
-    let reading = false;
-    let again = false;
-    const refresh = async () => {
-      if (reading) {
-        again = true;
-        return;
-      }
-      reading = true;
-      try {
-        do {
-          again = false;
-          const value = await window.nestor.needsYou.run(
-            "needs_you_counts",
-            {},
-          );
-          if (live) {
-            setCounts(value);
-            setCountsKnown(true);
-          }
-        } while (live && again);
-      } catch {
-        /* A later store change retries the read; keep the last known count. */
-      } finally {
-        reading = false;
-      }
-    };
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "application") void refresh();
-    });
-    refreshCounts.current = () => void refresh();
-    void refresh();
-    return () => {
-      live = false;
-      refreshCounts.current = () => undefined;
-      unsubscribe();
-    };
-  }, []);
-  const list = useStoreList<
+  const countsKnown = snapshot !== null;
+  const refreshed = useStoreList<
     Item,
     NeedsYouCounts,
-    { employerSummaries?: EmployerNeedsYouSummary[] | undefined }
+    {
+      employerSummaries?: EmployerNeedsYouSummary[] | undefined;
+      publishCounts?: () => void;
+    }
   >({
     key: JSON.stringify([tab, text, kind, employer]),
     emptyCounts: EMPTY_COUNTS,
@@ -840,6 +1253,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     load: async ({ cursor, limit }) => {
       const after = cursor ? Number(cursor) : 0;
       if (tab === "tasks") {
+        const publishCounts = beginNeedsYouPage();
         const page = await window.nestor.needsYou.run("list_needs_you", {
           after,
           limit,
@@ -850,6 +1264,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
         });
         return {
           ...page,
+          publishCounts: () => publishCounts(page.counts),
           nextCursor: page.nextCursor === null ? null : String(page.nextCursor),
         };
       }
@@ -866,11 +1281,62 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
       };
     },
   });
+  // Keep the outgoing row and editor together until the incoming editor
+  // has read its draft. Undo may arrive before Save has finished advancing.
+  const [pending, setPending] = useState<{
+    before: typeof refreshed;
+    id: number;
+  } | null>(null);
+  const [editor, setEditor] = useState(0);
+  const list = pending?.before ?? refreshed;
+  // Publishing in the IPC callback wakes the sidebar and summary before
+  // React can show the rows, including while Undo prepares a restored draft.
+  useLayoutEffect(() => list.publishCounts?.(), [list.publishCounts]);
+  const counts = pending?.before.counts ?? snapshot ?? EMPTY_COUNTS;
+  const undoable = useUndoableAction(list.refresh);
+  const refreshAnswer = useCallback(() => {
+    void refreshAfterAnswer();
+    return list.refresh();
+  }, [list.refresh, refreshAfterAnswer]);
+  // A success toast in the header must not precede the rows it describes.
+  // A slow read must not keep the Undo action away from the person either.
+  const receipts = useRef<ToastInput[]>([]);
+  const [receiptVersion, setReceiptVersion] = useState(0);
+  const mounted = useRef(false);
+  const deliver = useCallback(() => {
+    for (const receipt of receipts.current.splice(0)) showToast(receipt);
+  }, [showToast]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      deliver();
+    };
+  }, [deliver]);
+  const announce = useCallback((receipt: ToastInput) => {
+    if (!mounted.current) return showToast(receipt);
+    receipts.current.push(receipt);
+    setReceiptVersion((value) => value + 1);
+  }, [showToast]);
+  useLayoutEffect(() => {
+    if (!receipts.current.length) return;
+    if (!pending && !checkingProgress) return deliver();
+    const timer = setTimeout(deliver, HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [pending, checkingProgress, receiptVersion, deliver]);
+  const answerUndoable = useUndoableAction(refreshAnswer, props.followUp.onUndo, announce);
+  // Answers kept to one employer or role: listed with saved answers, never
+  // mixed into the every-site or one-site ones.
+  const employerAnswers = useEmployerAnswers(
+    tab === "saved" ? text : null,
+    employer,
+  );
+  const employerAnswerRows = splitEmployerAnswers(employerAnswers.rows);
   const employerSummaries = list.employerSummaries ?? [];
   // A list read that lands while the counts are still unknown reads them
   // again too, so a recovered list never sits under "–" tabs.
   useEffect(() => {
-    if (list.countsKnown && !countsKnown) refreshCounts.current();
+    if (list.countsKnown && !countsKnown) void refreshNeedsYouCounts();
   }, [list.countsKnown, list.rows, countsKnown]);
   // Sign-ins for job sites search could not read, after the items holding
   // up applications; sites on one host merge into one row.
@@ -931,8 +1397,8 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     if (sitesPending && !sites.loading) void loadMoreSites();
   }, [sitesPending, sites.loading, sites.rows, loadMoreSites]);
   const siteCount = sites.nextCursor === null ? siteRows.length : sites.total;
-  const ready = useReadyForms();
-  const uncertain = useUncertainSends();
+  const ready = useApplicationNeeds("ready");
+  const uncertain = useApplicationNeeds("uncertain");
   const { walk, checks } = useWorkThrough();
   const walkItem = currentWorkItem(walk);
   const walkThroughState = useRef(walk);
@@ -945,7 +1411,15 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     setCreating(false);
     setSitesExpanded(null);
     pinned.current = null;
+    returnToAnswer.current = null;
+    setPending(null);
   }, [tab, text, kind, employer]);
+  useEffect(() => {
+    if (editing || creating) {
+      returnToAnswer.current = null;
+      setPending(null);
+    }
+  }, [editing, creating]);
   useEffect(() => {
     if (
       pinned.current !== null &&
@@ -967,6 +1441,8 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
   // list instead of below it on a scrolling page.
   const sheet = useDetailSheet();
   const activate = useCallback((id: number) => {
+    returnToAnswer.current = null;
+    setPending(null);
     setEditing(false);
     setReadyId(null);
     setActiveId(id);
@@ -986,7 +1462,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     current: { tab, text, kind },
     setSelection,
     setFocus: (id) => {
-      activate(id);
+      openRow(id);
       pinned.current = id;
     },
     applyView: (view) => {
@@ -1009,9 +1485,9 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     walkItem?.kind === "task" && !walk?.paused ? walkItem.id : null;
   useEffect(() => {
     if (walkTaskId === null) return;
-    activate(walkTaskId);
+    openRow(walkTaskId);
     pinned.current = walkTaskId;
-  }, [walkTaskId, activate]);
+  }, [walkTaskId, openRow]);
   const toggle = (id: number, shift: boolean) =>
     setSelection((value) => toggleSelection(value, id, shift, rows));
   const resolvedSelection = useNeedsSelection({
@@ -1059,45 +1535,65 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
         : sites.loadMore()),
     filterSelector: "#needs-you-filter",
   });
-  const latest = useRef({
+  const currentList = {
     list,
     rows,
     selection: visibleSelection,
-    activeId,
-    total,
-  });
-  latest.current = {
-    list,
-    rows,
-    selection: visibleSelection,
-    activeId,
+    activeId: readyId === null && !creating ? activeId : null,
+    tab,
     total,
   };
+  const latest = useRef(currentList);
+  latest.current = currentList;
   const resolved = useCallback(
-    (id: number, message: string) => {
-      const { list, rows, selection } = latest.current;
+    (id: number, message: string, answer?: AnswerReceipt) => {
+      if (answer)
+        setRecipients(
+          answer.result.recipients ?? answer.roles,
+          answer.result.undoId,
+          answer.answered,
+        );
+      const { list, rows, selection, activeId, tab } = latest.current;
       const next =
         rows.find((row) => row.id !== id && isSelected(selection, row.id)) ??
         rows.find((row) => row.id > id) ??
         rows.find((row) => row.id !== id);
-      list.removeRows((value) => value === id);
+      if (tab === "tasks") list.removeRows((value) => value === id);
       // A walk on this question moves on to its own next item.
-      if (currentWorkItem(walkThroughState.current)?.id === id)
-        workThrough.finished(id);
-      else setActiveId(next?.id ?? null);
-      setEditing(false);
-      setSelection((value) =>
-        value.all
-          ? value
-          : {
-              ...value,
-              ids: new Set([...value.ids].filter((value) => value !== id)),
-            },
-      );
-      showToast({ title: message, tone: "success" });
-      void list.refresh();
+      const walking = currentWorkItem(walkThroughState.current)?.id === id;
+      if (walking) workThrough.finished(id);
+      if (tab === "tasks" && activeId === id) {
+        returnToAnswer.current = answer && !walking ? answer : null;
+        if (answer && !walking && next && !isSite(next))
+          setPending({ before: list, id: next.id });
+        else if (!walking) setActiveId(next?.id ?? null);
+        setEditing(false);
+      }
+      if (tab === "tasks")
+        setSelection((value) =>
+          value.all
+            ? value
+            : {
+                ...value,
+                ids: new Set([...value.ids].filter((value) => value !== id)),
+              },
+        );
+      if (answer) {
+        void answerUndoable(
+          answer.result,
+          () => ({ title: message, description: answer.description }),
+          () => {
+            if (returnToAnswer.current !== answer) return;
+            returnToAnswer.current = null;
+            setPending({ before: latest.current.list, id });
+          },
+        );
+      } else {
+        showToast({ title: message, tone: "success" });
+        void list.refresh();
+      }
     },
-    [showToast],
+    [showToast, setRecipients, answerUndoable],
   );
   async function forget(ids: number[], everything = false) {
     const { forgotten } = await window.nestor.needsYou.run(
@@ -1147,76 +1643,161 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     workThrough.start(items);
   }
   const totalTasks = countOpenNeedsYouTasks(counts);
-  const openReady = (id: number) =>
-    void openPreparedApplication(id, showToast)
-      .then((opened) => {
-        if (!opened)
-          showToast({
-            title: "This form is no longer open. Find it in Applications.",
-            tone: "warning",
-          });
-      })
-      .catch((error: unknown) =>
-        showToast({ title: describeError(error), tone: "warning" }),
+  const applicationCount =
+    ready.loading || uncertain.loading || ready.error || uncertain.error
+      ? counts.applicationActions
+      : ready.rows.length + uncertain.rows.length;
+  const allItems = totalTasks + standalone + (applicationCount ?? 0);
+  const allItemsKnown = countsKnown && applicationCount !== undefined;
+  // The Workbench and the badge count cards: a question one answer covers
+  // is one, however many items in this list it links.
+  const workbenchCount =
+    needsYouWorkload(counts).cards +
+    standalone +
+    (applicationCount ?? 0);
+  const { openReady } = useOpenReady();
+  const [visibleReadyRows, visibleUncertainRows] = useMemo(() => {
+    if (!employer) return [ready.rows, uncertain.rows] as const;
+    const employerFilterKey = normalizeEmployerKey(employer);
+    const matches = (row: ApplicationRow) => {
+      const trimmed = row.company?.trim() ?? "";
+      if (!trimmed) return false;
+      if (trimmed.toLowerCase() === employer.toLowerCase()) return true;
+      return Boolean(
+        employerFilterKey &&
+        normalizeEmployerKey(trimmed) === employerFilterKey,
       );
-  const employerFilterKey = employer ? normalizeEmployerKey(employer) : "";
-  const matchesEmployerFilter = (company: string | null | undefined) => {
-    if (!employer) return true;
-    const trimmed = company?.trim() ?? "";
-    if (!trimmed) return false;
-    if (trimmed.toLowerCase() === employer.toLowerCase()) return true;
-    const companyKey = normalizeEmployerKey(trimmed);
-    return Boolean(
-      employerFilterKey && companyKey && companyKey === employerFilterKey,
-    );
-  };
-  const visibleReadyRows = employer
-    ? ready.rows.filter((row) => matchesEmployerFilter(row.company))
-    : ready.rows;
-  const visibleUncertainRows = employer
-    ? uncertain.rows.filter((row) => matchesEmployerFilter(row.company))
-    : uncertain.rows;
+    };
+    return [
+      ready.rows.filter(matches),
+      uncertain.rows.filter(matches),
+    ] as const;
+  }, [ready.rows, uncertain.rows, employer]);
+  // Here the ready list selects a side pane. Keep its direct review shortcut.
+  const queues = useAnsweredQueues(recipients, visibleUncertainRows);
+  const showProgress =
+    tab === "tasks" && !!window.nestor.jobFinder?.applicationsForJobs;
+  const progress = useAnswerProgress(
+    showProgress && !checkingProgress && !progressError
+      ? queues.progress
+      : null,
+  );
+  const pendingProgress =
+    showProgress &&
+    !progressError &&
+    (checkingProgress ||
+      (queues.progress.length > 0 && progress.rows === undefined));
   // A form that was sent or stopped leaves the list, and its details with it.
   const readyRow =
     tab === "tasks" && readyId !== null
       ? visibleReadyRows.find((row) => row.id === readyId)
       : undefined;
   const selectReady = (id: number) => {
+    returnToAnswer.current = null;
+    setPending(null);
     setEditing(false);
     setCreating(false);
     setReadyId(id);
     sheet.openIfStacked();
   };
+  const taskPane = (id: number, preparing: boolean) => (
+    <TaskPane
+      key={`task:${preparing ? editor + 1 : editor}:${id}:${searchParams.get("applicationId") ?? ""}`}
+      id={id}
+      onPrepared={
+        preparing
+          ? (available) => {
+              setPending(null);
+              if (!available) return;
+              pinned.current = id;
+              setEditor((value) => value + 1);
+              setActiveId(id);
+            }
+          : undefined
+      }
+      pendingProgress={pendingProgress}
+      forApplicationId={
+        Number(searchParams.get("stepId")) === id
+          ? Number(searchParams.get("applicationId")) || null
+          : null
+      }
+      onEditing={setEditing}
+      onMissing={missing}
+      onPark={async (id, parked) => {
+        const result = await undoable(
+          () => runTriage("park_needs_you", { taskIds: [id], parked }),
+          ({ changed }) =>
+            !changed
+              ? {
+                  title: "This item already changed.",
+                  tone: "warning",
+                }
+              : parked
+                ? "Parked for later."
+                : "Back in Needs you.",
+        );
+        return result !== null;
+      }}
+      onResolved={resolved}
+    />
+  );
   const readyCount = visibleReadyRows.length;
-  const readyLabel = `${readyCount}${!employer && ready.more ? "+" : ""}`;
+  const readyLabel = readyCount.toLocaleString();
   const uncertainCount = visibleUncertainRows.length;
-  const uncertainLabel = `${uncertainCount}${!employer && uncertain.more ? "+" : ""}`;
+  const uncertainLabel = uncertainCount.toLocaleString();
   const walkSites = () =>
     workThrough.start(siteRows.map((row) => toWorkItem(row)));
+  const hasSignInSites = siteRows.some((row) => row.kind === "sign_in");
+  const hasCaptchaSites = siteRows.some((row) => row.kind === "captcha");
+  const sitesOnlySignIn = !hasCaptchaSites && kind !== "captcha";
+  const sitesOnlyCaptcha =
+    (hasCaptchaSites && !hasSignInSites) ||
+    (kind === "captcha" && !hasSignInSites);
   const sitesHeader = (inList: boolean) => (
     <GroupHeader
-      action={walk ? null : { label: "Sign in to each", onClick: walkSites }}
+      action={
+        walk
+          ? null
+          : {
+              label: sitesOnlySignIn
+                ? "Sign in to each"
+                : sitesOnlyCaptcha
+                  ? "Verify each"
+                  : "Open each site",
+              onClick: walkSites,
+            }
+      }
       group="sites"
       inList={inList}
-      // Counted as the rows: one job site per host. Until every site page
-      // is read (or after one failed) the sites are not counted, so the
-      // label never states the raw number of sign-in tasks as sites.
+      // Counted as the rows: sign-ins merge per host and security checks stay
+      // per source. Until every site page is read (or after one failed) the
+      // sites are not counted, so the label never states the raw count.
       label={
         sitesUnresolved
-          ? `Job sites need you to sign in · ${sitesFailed ? "couldn’t count them" : "counting…"}`
-          : `${plural(siteRows.length, "job site needs", "job sites need")} you to sign in`
+          ? `${
+              sitesOnlySignIn
+                ? "Job sites need you to sign in"
+                : sitesOnlyCaptcha
+                  ? "Job sites need verification"
+                  : "Job sites need you"
+            } · ${sitesFailed ? "couldn’t count them" : "counting…"}`
+          : sitesOnlySignIn
+            ? `${plural(siteRows.length, "job site needs", "job sites need")} you to sign in`
+            : sitesOnlyCaptcha
+              ? `${plural(siteRows.length, "job site needs", "job sites need")} verification`
+              : `${plural(siteRows.length, "job site needs", "job sites need")} you`
       }
       onToggle={() => setSitesExpanded(!sitesOpen)}
       open={sitesOpen}
     />
   );
   const showGroups = tab === "tasks" && !text && !employer;
-  // The list's count in the tab's own terms: the items holding things up
-  // (the same number as the tab and the header badge), and the filled-in
-  // forms as their own collection beside it.
+  // The list also includes parked tasks. Ready and uncertain forms have
+  // their own sections and do not participate in task pagination.
   // Until the counts are read, the rows read so far are the only count
   // there is: never an all-clear beside items that wait.
   const blocked = text || kind || employer || !countsKnown ? total : totalTasks;
+  const hasProgress = queues.progress.length > 0;
   const summary =
     tab === "tasks" ? (
       <span className="tabular-nums">
@@ -1224,9 +1805,17 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
           ? list.loading
             ? "Reading what needs you…"
             : "Not read yet"
-          : blocked + (employer ? 0 : accountNeeds.length) === 0
-            ? "Nothing needs you"
-            : `${plural(blocked + (employer ? 0 : accountNeeds.length), "item needs", "items need")} you`}
+          : !text &&
+              !kind &&
+              !employer &&
+              allItemsKnown &&
+              (counts.parked || readyCount || uncertainCount)
+            ? `${plural(allItems, "item", "items")}${counts.parked ? ` · ${counts.parked} parked` : ""}`
+            : blocked + (employer ? 0 : standalone) === 0
+              ? readyCount || uncertainCount || hasProgress
+                ? "No blocked steps"
+                : "Nothing needs you"
+              : `${plural(blocked + (employer ? 0 : standalone), "item needs", "items need")} you`}
         {/* The badge counts every waiting item; sign-ins on one host are
             one row and one step: say how many Work through takes when the
             two differ. */}
@@ -1244,12 +1833,35 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
         {uncertainCount > 0 ? ` · ${uncertainLabel} uncertain` : ""}
       </span>
     ) : (
-      <span className="tabular-nums">
-        {plural(total, "saved answer", "saved answers")}
+      // The two lists below, as filtered: answers for any employer, and
+      // those kept for one employer that later forms still use. Withdrawn
+      // ones are records, not answers.
+      <span className="tabular-nums" data-saved-summary>
+        {employerAnswers.rows === null
+          ? plural(total, "saved answer", "saved answers")
+          : `${plural(
+              total + employerAnswerRows.inUse.length,
+              "saved answer",
+              "saved answers",
+            )} · ${total.toLocaleString()} for any employer · ${employerAnswerRows.inUse.length.toLocaleString()} kept for one employer${
+              employerAnswerRows.withdrawn.length
+                ? ` · ${employerAnswerRows.withdrawn.length.toLocaleString()} withdrawn`
+                : ""
+            }`}
       </span>
     );
+  const showingSheet =
+    sheet.open && (activeId !== null || creating || Boolean(readyRow));
   const footer =
-    tab !== "tasks" ? null : (
+    tab !== "tasks" ? (
+      <div className="border-t border-(--surface-panel-border) px-4 py-5">
+        <EmployerAnswersSection
+          answers={employerAnswers}
+          filtered={!!text}
+          headingLevel={2}
+        />
+      </div>
+    ) : (
       <>
         {appsLoaded && !sitesOpen && siteRows.length > 0
           ? sitesHeader(false)
@@ -1328,7 +1940,11 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
             actions={
               tab === "tasks" ? (
                 <SavedAnswersLink
-                  count={countsKnown ? counts.saved : undefined}
+                  count={
+                    countsKnown
+                      ? counts.saved + (counts.employerAnswers ?? 0)
+                      : undefined
+                  }
                 />
               ) : tab === "saved" ? (
                 <Button
@@ -1353,23 +1969,39 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
             variant="tabs"
             value={tab}
             onValueChange={(value) =>
-              value === "workbench" ? props.onView("workbench") : setTab(value)
+              value === "workbench" || value === "application"
+                ? props.onView(value)
+                : setTab(value)
             }
             options={[
-              { value: "workbench" as const, label: "Workbench" },
+              {
+                value: "workbench" as const,
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    Workbench
+                    <CountFigure
+                      count={workbenchCount}
+                      known={allItemsKnown}
+                      slot="needs-you:workbench"
+                    />
+                  </span>
+                ),
+                ariaLabel: `Workbench ${countText(workbenchCount, allItemsKnown)}`,
+              },
+              { value: "application" as const, label: "By application" },
               {
                 value: "tasks",
                 label: (
                   <span className="flex items-center gap-1.5">
                     All items
                     <CountFigure
-                      count={totalTasks + accountNeeds.length}
-                      known={countsKnown}
+                      count={allItems}
+                      known={allItemsKnown}
                       slot="needs-you:tasks"
                     />
                   </span>
                 ),
-                ariaLabel: `All items ${countText(totalTasks + accountNeeds.length, countsKnown)}`,
+                ariaLabel: `All items ${countText(allItems, allItemsKnown)}`,
               },
               // Saved answers live in Profile › Answers; an Assistant link
               // to the full manager still opens it here.
@@ -1381,18 +2013,38 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                         <span className="flex items-center gap-1.5">
                           Saved answers
                           <CountFigure
-                            count={counts.saved}
+                            count={counts.saved + (counts.employerAnswers ?? 0)}
                             known={countsKnown}
                             slot="needs-you:saved"
                           />
                         </span>
                       ),
-                      ariaLabel: `Saved answers ${countText(counts.saved, countsKnown)}`,
+                      ariaLabel: `Saved answers ${countText(counts.saved + (counts.employerAnswers ?? 0), countsKnown)}`,
                     },
                   ]
                 : []),
             ]}
           />
+          {showProgress && progressError ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
+              Couldn’t check application progress.{" "}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refreshAfterAnswer()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : showProgress && (checkingProgress || queues.progress.length > 0) && (
+            <AnswerProgressRows
+              {...progress}
+              recipients={queues.progress}
+              compact={list.total > 0 || uncertainCount > 0 || standalone > 0}
+              onDismiss={() => props.followUp.dismiss(queues.progress)}
+              retained={props.followUp.retained}
+            />
+          )}
           {tab === "tasks"
             ? accountNeeds.map((need) => (
                 <AiAccountNeedItem
@@ -1404,18 +2056,20 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                 />
               ))
             : null}
+          {tab === "tasks" ? <SiteProfileStepsNotice steps={siteSteps} /> : null}
           {tab === "tasks" && uncertainCount > 0 ? (
             <UncertainSendsCard
-              more={!employer && uncertain.more}
+              compact={showingSheet || searchParams.has("stepId") || list.total > 0}
               onOpen={(jobId) =>
                 void navigateTo(`/job-finder/applications?jobId=${jobId}`)
               }
-              onRefresh={uncertain.refresh}
+              onRefresh={() => void uncertain.refresh()}
               onSettled={uncertain.remove}
-              rows={visibleUncertainRows}
+              rows={queues.uncertain}
+              answered={queues.shown}
             />
           ) : null}
-          {tab === "tasks" && (employerSummaries.length > 0 || employer) ? (
+          {tab === "tasks" && !showingSheet && (employerSummaries.length > 0 || employer) ? (
             <div
               aria-label="Filter by employer"
               className="flex flex-wrap items-center gap-1.5"
@@ -1437,6 +2091,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                   <Button
                     key={entry.employerKey}
                     aria-pressed={selected}
+                    className="max-w-full"
                     onClick={() =>
                       setEmployerFilter(selected ? "" : entry.company)
                     }
@@ -1444,7 +2099,9 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                     title={`${entry.company}: ${entry.openTaskCount} unresolved across ${entry.waitingApplicationCount} waiting ${entry.waitingApplicationCount === 1 ? "application" : "applications"}`}
                     variant={selected ? "primary" : "outline"}
                   >
-                    {`${entry.company} · ${entry.openTaskCount} (${entry.waitingApplicationCount})`}
+                    <span className="max-w-56 truncate">
+                      {`${entry.company} · ${entry.openTaskCount} ${entry.openTaskCount === 1 ? "step" : "steps"}`}
+                    </span>
                   </Button>
                 );
               })}
@@ -1456,11 +2113,13 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
               ) ? (
                 <Button
                   aria-pressed
+                  className="max-w-full"
                   onClick={() => setEmployerFilter("")}
                   size="toolbar"
+                  title={employer}
                   variant="primary"
                 >
-                  {`${employer} ×`}
+                  <span className="max-w-56 truncate">{`${employer} ×`}</span>
                 </Button>
               ) : null}
             </div>
@@ -1503,7 +2162,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                 <>
                   <span>
                     {walkItem.kind === "site"
-                      ? `Signing in · ${walkItem.label} · `
+                      ? `${walkItem.siteKind === "captcha" ? "Verifying" : "Signing in"} · ${walkItem.label} · `
                       : "Working through "}
                     {walk.index + 1} of {walk.items.length}
                   </span>
@@ -1548,15 +2207,18 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
       }
     >
       <ListDetailLayout
+        detailId={LIST_DETAIL_REGION_ID}
         sheet={{
-          open:
-            sheet.open && (activeId !== null || creating || Boolean(readyRow)),
+          open: showingSheet,
           onClose: sheet.close,
         }}
         list={
           <ListPane<Item>
             activeId={readyRow ? null : activeId}
             fillStacked
+            // The first read paints its rows' placeholders at once; later
+            // tab and filter switches keep the short wait.
+            immediatePlaceholder={!list.countsKnown}
             label={
               tab === "tasks" ? "Things needing you" : "Saved form answers"
             }
@@ -1575,7 +2237,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
               // and tabs never stay behind the rows they describe.
               void list.refresh();
               void sites.refresh();
-              refreshCounts.current();
+              void refreshNeedsYouCounts();
             }}
             hasMore={
               !editing &&
@@ -1705,7 +2367,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                     onClick: () => setEmployerFilter(""),
                   }}
                   detail={`No unresolved Needs you items remain for ${employer}.`}
-                  title={`All caught up for ${employer}`}
+                  title={hasProgress ? `No more questions or site steps for ${employer}` : `All caught up for ${employer}`}
                 />
               ) : tab === "tasks" && readyCount > 0 ? (
                 <div
@@ -1713,39 +2375,44 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                   data-needs-ready-summary
                 >
                   <p>
-                    Nothing is blocked.{" "}
-                    {readyCount === 1 && !ready.more
+                    {!hasProgress && "Nothing is blocked. "}
+                    {readyCount === 1
                       ? "1 application is"
                       : `${readyLabel} applications are`}{" "}
                     filled in and waiting for your Send, listed below.
                   </p>
                   <Button
                     onClick={() => {
-                      selectReady(ready.rows[0]!.id);
-                      openReady(ready.rows[0]!.id);
+                      selectReady(visibleReadyRows[0]!.id);
+                      void openReady(visibleReadyRows[0]!.id);
                     }}
                     size="sm"
                   >
                     Review and send
                   </Button>
                 </div>
+              ) : tab === "tasks" && hasProgress ? (
+                <ListEmpty
+                  action={{
+                    label: "See applications",
+                    onClick: () => void navigateTo("/job-finder/applications"),
+                  }}
+                  title="No more questions or site steps"
+                  detail="See the applications above for the next step on each form."
+                />
               ) : tab === "tasks" ? (
                 <ListEmpty
                   action={{
                     label: "See applications",
                     onClick: () => void navigateTo("/job-finder/applications"),
                   }}
-                  detail={
-                    accountNeeds.length > 0 && uncertainCount > 0
-                      ? "Your AI account and uncertain sends, above, are the only things waiting on you. Questions from forms and site sign-ins also wait here when they come up."
-                      : accountNeeds.length > 0
-                        ? "Your AI account, above, is the only thing waiting on you. Questions from forms and site sign-ins also wait here when they come up."
-                        : uncertainCount > 0
-                          ? "Check the uncertain sends above. Questions from forms and site sign-ins also wait here when they come up."
-                          : "When a form asks something your profile cannot answer, or a site needs you to sign in, it waits here. Applications keep running meanwhile."
-                  }
+                  detail={describeWaitingAbove({
+                    aiAccount: accountNeeds.length > 0,
+                    siteSetup: siteSteps.length > 0,
+                    uncertain: uncertainCount > 0,
+                  })}
                   title={
-                    accountNeeds.length > 0 || uncertainCount > 0
+                    standalone > 0 || uncertainCount > 0
                       ? "Nothing else needs you"
                       : "You're all caught up"
                   }
@@ -1760,8 +2427,16 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                       setSelection(NO_SELECTION);
                     },
                   }}
-                  detail="Answers you save fill the same question on later forms. Save one from a question, or add one now."
-                  title="No saved answers yet"
+                  detail={
+                    employerAnswers.rows?.length
+                      ? "Answers kept for one employer are below. Answers you save for any employer fill the same question on later forms."
+                      : "Answers you save fill the same question on later forms. Save one from a question, or add one now."
+                  }
+                  title={
+                    employerAnswers.rows?.length
+                      ? "No answers saved for any employer"
+                      : "No saved answers yet"
+                  }
                 />
               )
             }
@@ -1772,20 +2447,27 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                   <ListRowFrame
                     {...state}
                     id={row.id}
-                    title={`Sign in to ${row.label}`}
+                    title={
+                      row.kind === "captcha"
+                        ? `Verify ${row.label}`
+                        : `Sign in to ${row.label}`
+                    }
                     meta={
                       row.tasks.length > 1
                         ? // Sign-ins, the unit of the items: the group
                           // header counts job sites (hosts), so "51 sites"
                           // under "2 job sites" read as a contradiction.
-                          `${row.host} · ${row.tasks.length.toLocaleString()} sign-ins`
+                          `${row.host} · ${row.tasks.length.toLocaleString()} ${row.kind === "captcha" ? "checks" : "sign-ins"}`
                         : row.host
                     }
                     status={
                       {
                         checking: "Checking…",
                         still: "Still can't read it",
-                        none: "Search couldn't read this site",
+                        none:
+                          row.kind === "captcha"
+                            ? "Security check blocked search"
+                            : "Search couldn't read this site",
                       }[
                         siteCheck(
                           checks,
@@ -1822,7 +2504,11 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                         ? row.source.label
                         : "waitingFor" in row && row.waitingFor
                           ? waitingLabel(row.waitingFor)
-                          : [row.scope.country, row.scope.siteOrigin]
+                          : [
+                              row.scope.country,
+                              row.scope.siteOrigin,
+                              "preview" in row && savedAnswerOptions(row.options),
+                            ]
                               .filter(Boolean)
                               .join(" · ") ||
                             ("preview" in row
@@ -1839,9 +2525,11 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                         ? row.needsConfirmation
                           ? "Review saved answer"
                           : row.preview
-                        : row.blockedUrl
-                          ? "Blocked"
-                          : KIND[row.kind]
+                        : row.parkedAt
+                          ? "Parked"
+                          : row.blockedUrl
+                            ? "Blocked"
+                            : KIND[row.kind]
                     }
                     onActivate={openRow}
                     onToggle={toggle}
@@ -1890,8 +2578,10 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
               </EmptyPane>
             ) : tab === "tasks" && site ? (
               <section
-                id="list-detail"
-                aria-label="Site sign-in"
+                id={LIST_DETAIL_REGION_ID}
+                aria-label={
+                  site.kind === "captcha" ? "Site verification" : "Site sign-in"
+                }
                 data-needs-detail-id={activeId}
                 className="surface-panel-shell overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
               >
@@ -1902,17 +2592,12 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                     site.tasks.map((task) => task.id),
                   )}
                   host={site.host}
+                  prompt={site.tasks[0]?.prompt}
                   site={toWorkItem(site)}
                 />
               </section>
             ) : tab === "tasks" ? (
-              <TaskPane
-                key={`task:${activeId}`}
-                id={activeId}
-                onEditing={setEditing}
-                onMissing={missing}
-                onResolved={resolved}
-              />
+              taskPane(activeId, false)
             ) : (
               <SavedAnswerPane
                 key={`answer:${activeId}`}
@@ -1926,6 +2611,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                 onForget={forget}
               />
             )}
+            {pending && taskPane(pending.id, true)}
           </div>
         }
       />

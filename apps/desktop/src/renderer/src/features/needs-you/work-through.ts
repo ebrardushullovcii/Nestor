@@ -10,6 +10,8 @@ export interface WorkItem {
   /** The Needs you row: a task id, or a merged site's first task id. */
   id: number;
   kind: "task" | "site";
+  /** For a site: whether the site needs sign-in or a security check (captcha). */
+  siteKind?: "sign_in" | "captcha";
   label: string;
   /** For a site: the Needs you tasks and job sites its row stands for. */
   taskIds: readonly number[];

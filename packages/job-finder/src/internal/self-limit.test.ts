@@ -97,12 +97,15 @@ test("resume claim evidence and research preserve the complete record", () => {
   expect(safeSnippet("x".repeat(300))).toHaveLength(300);
   expect(hits(log)).toEqual([]);
 });
-test("literal resume header windows are visible even when extraction succeeds", () => {
+test("removed literal resume header windows stay quiet and preserve facts past block 12", () => {
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const text = Array.from(
-    { length: 20 },
-    (_, i) => `Synthetic section line ${i}`,
-  ).join("\n");
+  const text = [
+    ...Array.from({ length: 14 }, (_, i) => `Header metadata ${i}`),
+    "Jordan Rivera",
+    "Berlin, Germany | Remote",
+    "Experience",
+    "Senior Software Engineer",
+  ].join("\n");
   const bundle = ResumeDocumentBundleSchema.parse({
     id: "bundle",
     runId: "run",
@@ -120,9 +123,21 @@ test("literal resume header windows are visible even when extraction succeeds", 
       readingOrder: i,
     })),
   });
-  extractLiteralCandidates("run", bundle, "2026-11-06T00:00:00Z");
-  expect(hits(log).some((hit) => hit.value === 8)).toBe(true);
-  expect(hits(log).some((hit) => hit.value === 12)).toBe(true);
+  const candidates = extractLiteralCandidates(
+    "run",
+    bundle,
+    "2026-11-06T00:00:00Z",
+  );
+  expect(candidates.find((c) => c.target.key === "fullName")?.value).toBe(
+    "Jordan Rivera",
+  );
+  expect(
+    candidates.find((c) => c.target.key === "currentLocation")?.value,
+  ).toBe("Berlin, Germany");
+  expect(candidates.find((c) => c.target.key === "workModes")?.value).toEqual([
+    "remote",
+  ]);
+  expect(hits(log)).toEqual([]);
 });
 test("source-intelligence validation reports its schema error while warning facts stay visible", () => {
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});

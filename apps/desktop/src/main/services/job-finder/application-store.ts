@@ -6,8 +6,33 @@ import {
 import { BrowserWindow } from "electron";
 
 import { getJobStore } from "../job-store";
+import type { EmbeddedBrowser } from "../browser/embedded-browser";
+import { createSourceHandoffs } from "./source-handoffs";
 
 const stores = new WeakMap<ReturnType<typeof getJobStore>, ApplicationStore>();
+const sourceHandoffs = new WeakMap<
+  ReturnType<typeof getJobStore>,
+  ReturnType<typeof createSourceHandoffs>
+>();
+
+/** Discovery and open_need share ownership even when either starts first. */
+export function getSourceHandoffs(browser: EmbeddedBrowser) {
+  const jobs = getJobStore();
+  let handoffs = sourceHandoffs.get(jobs);
+  if (!handoffs) {
+    const applications = getApplicationStore();
+    handoffs = createSourceHandoffs({
+      browser,
+      task: (id) => applications.needsYou.details(id)?.task ?? null,
+    });
+    const { reconcile } = handoffs;
+    jobs.onChange(({ cause }) => {
+      if (cause === "application" || cause === "sites") reconcile();
+    });
+    sourceHandoffs.set(jobs, handoffs);
+  }
+  return handoffs;
+}
 
 export function getApplicationStore(): ApplicationStore {
   const jobs = getJobStore();

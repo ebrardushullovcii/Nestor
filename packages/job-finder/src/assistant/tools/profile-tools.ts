@@ -1,4 +1,5 @@
 import { buildProfileSetupReviewItems } from "../../internal/profile-setup-review-items";
+import { isFinishedResumeImportRunStatus } from "../../internal/profile-workspace-state";
 import { guardResumeEditor } from "../resume-command-receipts";
 import type { AssistantPersonalState } from "../store-reads";
 import { findBulletsOnTwoCards } from "@nestor/ai-providers";
@@ -19,12 +20,14 @@ import {
   type JobSearchPreferences,
   type ProfileCopilotPatchOperation,
   type ResumeImportFieldCandidate,
+  type ResumeTimelineRepairProposal,
 } from "@nestor/contracts";
 import { z } from "zod";
 import { defaultResumeLevelLabel, plainFieldName } from "../prompt";
 import { profileProposalPreview } from "../proposal-preview";
 import {
   AssistantToolError,
+  RESULT_DATA_LIMIT_CHARS,
   argText,
   defineTool,
   describeZodIssues,
@@ -56,12 +59,40 @@ export const PROFILE_EDITING_RULES = [
   "Form answers are read and saved only in Needs you: list_needs_you, answer_need and the Needs you saved-answer commands. Keep structured eligibility and resume facts in Profile. Never invent personal answers or save them for later without the person choosing it.",
   "The resume level for jobs shortlisted from now on is set_resume_approach: original_resume, conservative (Light), balanced (Tailored) or aggressive.",
   "Never invent experience, credentials, dates, pay currency or metrics.",
-  "Setup readiness comes from the setup data returned by read_profile and edit_profile. Before saying setup is finished, check its blockers and required review items. Fill a missing headline from the person's stated target focus when setting up their profile; do not invent past experience. Tell them any remaining required step plainly; a phone number is not required when an email is saved. When the person asks to finish a ready setup, call finish_profile_setup; it saves completion without starting a search.",
-  "For setup eligibility, ask only for setup.missingWorkEligibilityAnswers: where the person is legally authorized to work and whether employer visa sponsorship is needed. Existing explicit saved answers count; never ask for an answered item again. Relocation, notice period, availability, remote eligibility and work-mode preferences are optional and must never be described as required setup answers.",
+  "Setup readiness comes from the setup data returned by read_profile and edit_profile. When setup.status is completed, guided setup is already finished and nothing is required to finish it; any unfilled profile details are optional for future applications. Otherwise check setup.blockers and setup.requiredReviewItems before saying setup is ready to finish. Fill a missing headline from the person's stated target focus when setting up their profile; do not invent past experience. Tell them any remaining required step plainly; a phone number is not required when an email is saved. When the person asks to finish a ready setup, call finish_profile_setup; it saves completion without starting a search.",
+  "During unfinished setup, ask only for setup.missingWorkEligibilityAnswers: where the person is legally authorized to work and whether employer visa sponsorship is needed. Existing explicit saved answers count; never ask for an answered item again. Relocation, notice period, availability, remote eligibility and work-mode preferences are optional and must never be described as required setup answers.",
   "For a scanned resume, read_profile section review returns the visual extraction's values and evidence for both saved and pending details, even when read_document has no text. Inspect those results before saying the scan is unreadable. Zero pending suggestions means none needs review; inspect the current import outcome counts and saved profile before reporting what was extracted. Use resolve_import_suggestion for explicit authorized, unambiguous confirmations; leave conflicts or uncertain values for the person rather than accepting every scan suggestion automatically.",
-  "Resume import supports PDF, DOCX, TXT and Markdown. Scanned image PDFs have no readable text; visual extraction may read them when available but is not guaranteed. Standalone PNG/JPG images are not supported resume imports. For an unsupported or empty import, ask for a supported file or pasted text, not another photo.",
-  'Exact shapes (field replacements take a value object of only the fields that change; set_resume_approach takes a scalar string): {"operation":"replace_identity_fields","value":{"headline":"Staff designer"}}; {"operation":"replace_profile_list_fields","value":{"skills":["Figma","Accessibility"]}} (send the whole new list); {"operation":"replace_profile_list_fields","value":{"targetRoles":["Frontend Engineer","Platform Engineer"]}}; {"operation":"remove_profile_list_entries","field":"skills","values":["Sketch"]}; {"operation":"replace_work_eligibility_fields","value":{"requiresVisaSponsorship":false}}; {"operation":"replace_professional_summary_fields","value":{"fullSummary":"…"}}; {"operation":"set_resume_approach","value":"aggressive"}; {"operation":"upsert_experience_record","record":{"id":"<card id>","endDate":"2024-06","isCurrent":false}}; {"operation":"remove_experience_record","recordId":"<card id>"}.',
+  "Resume import supports PDF, DOCX, TXT and Markdown. Image-only PDFs lack embedded text. OCR or visual extraction may help, but success is not guaranteed. Standalone PNG/JPG images are not supported resume imports. For an unsupported or empty import, ask for a supported file or pasted text, not another photo.",
+  'Exact shapes (field replacements take a value object of only the fields that change; set_resume_approach takes a scalar string): {"operation":"replace_identity_fields","value":{"headline":"Staff designer"}}; {"operation":"replace_profile_list_fields","value":{"skills":["Figma","Accessibility"]}} (send the whole new list); {"operation":"replace_profile_list_fields","value":{"targetRoles":["Frontend Engineer","Platform Engineer"]}}; {"operation":"remove_profile_list_entries","field":"skills","values":["Sketch"]}; {"operation":"replace_search_preferences_fields","value":{"locations":["Lisbon, Portugal","Remote (EU)"],"excludedLocations":["Spain"],"workModes":["remote"]}} (Locations, Excluded locations and Work modes; send each named list whole, and put every preference the person named in this one value); {"operation":"replace_work_eligibility_fields","value":{"requiresVisaSponsorship":false}}; {"operation":"replace_professional_summary_fields","value":{"fullSummary":"…"}}; {"operation":"set_resume_approach","value":"aggressive"}; {"operation":"upsert_experience_record","record":{"id":"<card id>","endDate":"2024-06","isCurrent":false}}; {"operation":"remove_experience_record","recordId":"<card id>"}.',
 ].join(" ");
+
+/** Retired answer-bank operations are rejected by parseOperations; omit them from the model's schema. */
+const RETIRED_PROFILE_OPERATIONS = new Set([
+  "replace_answer_bank_fields",
+  "upsert_reusable_answer",
+  "remove_reusable_answer",
+]);
+
+/** Profile > Preferences labels for the search-preference fields people name. */
+const PREFERENCE_LABELS: Record<string, string> = {
+  targetRoles: "Target roles (whole list).",
+  locations: "Locations to search (whole list).",
+  excludedLocations: "Excluded locations: places to leave out (whole list).",
+  workModes: "Work modes.",
+  jobFamilies: "Related role areas (whole list).",
+  seniorityLevels: "Seniority levels.",
+  targetIndustries: "Industries.",
+  targetCompanyStages: "Company stages.",
+  companyBlacklist: "Companies to avoid.",
+  companyWhitelist: "Preferred companies.",
+  minimumSalaryUsd: "Minimum yearly pay in USD; null clears it.",
+  targetSalaryUsd: "Target yearly pay in USD; null clears it.",
+};
+const PREFERENCE_ORDER = Object.keys(PREFERENCE_LABELS);
+function preferenceRank(key: string): number {
+  const rank = PREFERENCE_ORDER.indexOf(key);
+  return rank < 0 ? PREFERENCE_ORDER.length : rank;
+}
 
 /** Keep the model's field names and types tied to the canonical contracts. */
 function profileOperationJsonSchema(
@@ -75,15 +106,40 @@ function profileOperationJsonSchema(
     );
   if (schema instanceof z.ZodEffects)
     return profileOperationJsonSchema(schema.innerType() as z.ZodType<unknown>);
-  if (schema instanceof z.ZodNullable)
+  if (schema instanceof z.ZodNullable) {
+    const inner = profileOperationJsonSchema(
+      schema.unwrap() as z.ZodType<unknown>,
+    );
+    if (
+      typeof inner.type === "string" &&
+      !("anyOf" in inner) &&
+      !("const" in inner) &&
+      !("enum" in inner)
+    ) {
+      return { ...inner, type: [inner.type, "null"] };
+    }
     return {
-      anyOf: [
-        profileOperationJsonSchema(schema.unwrap() as z.ZodType<unknown>),
-        { type: "null" },
-      ],
+      anyOf: [inner, { type: "null" }],
     };
+  }
   if (schema instanceof z.ZodObject) {
-    const shape = schema.shape as Record<string, z.ZodType<unknown>>;
+    // Job sites have their own commands; edit_profile refuses `discovery`,
+    // so its large nested shape is not offered as an editable field.
+    const entries = Object.entries(
+      schema.shape as Record<string, z.ZodType<unknown>>,
+    ).filter(([key]) => key !== "discovery");
+    // Search preferences list the fields people name first, under the
+    // labels they see in Profile > Preferences. In the 2026-12-14 whole-hunt
+    // run the model sent only the last fields of the old alphabetical list
+    // three times, leaving Locations and Excluded locations unsaved.
+    const preferences = entries.some(([key]) => key === "excludedLocations");
+    const shape = Object.fromEntries(
+      preferences
+        ? [...entries].sort(
+            ([left], [right]) => preferenceRank(left) - preferenceRank(right),
+          )
+        : entries,
+    );
     return {
       type: "object",
       properties: Object.fromEntries(
@@ -94,9 +150,11 @@ function profileOperationJsonSchema(
             ...(key === "employmentTypes" || key === "employmentType"
               ? {
                   description:
-                    "Built-in labels: Full-time, Part-time, Contract, Internship, Temporary. Use these spellings for standard types, not full_time/part_time. Custom wording is allowed when the person requests it.",
+                    "Standard labels: Full-time, Part-time, Contract, Internship, Temporary (not snake_case); custom wording allowed.",
                 }
-              : {}),
+              : preferences && PREFERENCE_LABELS[key]
+                ? { description: PREFERENCE_LABELS[key] }
+                : {}),
           },
         ]),
       ),
@@ -113,9 +171,16 @@ function profileOperationJsonSchema(
     };
   if (schema instanceof z.ZodDiscriminatedUnion || schema instanceof z.ZodUnion)
     return {
-      anyOf: (schema.options as z.ZodType<unknown>[]).map(
-        profileOperationJsonSchema,
-      ),
+      anyOf: (schema.options as z.ZodType<unknown>[])
+        .map(profileOperationJsonSchema)
+        .filter((option) => {
+          const op = (option.properties as Record<string, unknown> | undefined)
+            ?.operation as { const?: unknown } | undefined;
+          return !(
+            typeof op?.const === "string" &&
+            RETIRED_PROFILE_OPERATIONS.has(op.const)
+          );
+        }),
     };
   if (schema instanceof z.ZodEnum)
     return { type: "string", enum: schema.options };
@@ -201,6 +266,7 @@ function unknownProfileFields(
 }
 
 const SECTIONS = [
+  "applications",
   "basics",
   "experience",
   "background",
@@ -243,6 +309,7 @@ function experience(profile: CandidateProfile) {
   return {
     experiences: profile.experiences.map((entry) => ({
       id: entry.id,
+      isDraft: entry.isDraft,
       title: entry.title,
       companyName: entry.companyName,
       location: entry.location,
@@ -288,17 +355,30 @@ function preferences(searchPreferences: JobSearchPreferences) {
 }
 
 function setupReadiness(snapshot: AssistantPersonalState) {
+  const completed = snapshot.profileSetupState.status === "completed";
   const readiness = evaluateProfileSetupReadiness(
     snapshot.profile,
     snapshot.searchPreferences,
     snapshot.enabledSiteCount,
   );
   readiness.hasDiscoverySource = snapshot.enabledSiteCount > 0;
-  const blockers = getProfileSetupReadinessBlockers(readiness);
-  const missingWorkEligibilityAnswers = [
-    ...(!snapshot.profile.workEligibility.authorizedWorkCountries.some(
+  const hasWorkAuthorizationLocation =
+    snapshot.profile.workEligibility.authorizedWorkCountries.some(
       (country) => country.trim().length > 0,
-    )
+    ) ||
+    Boolean(
+      snapshot.profile.workEligibility.limitedWorkPermissions?.some(
+        (permission) =>
+          permission.country.trim().length > 0 &&
+          permission.conditions.trim().length > 0,
+      ),
+    ) ||
+    Boolean(
+      snapshot.profile.workEligibility.workAuthorizationInOwnWords?.trim()
+        .length,
+    );
+  const missingEligibilityFacts = [
+    ...(!hasWorkAuthorizationLocation
       ? [
           {
             field: "authorizedWorkCountries",
@@ -316,6 +396,29 @@ function setupReadiness(snapshot: AssistantPersonalState) {
         ]
       : []),
   ];
+  if (completed) {
+    return {
+      status: snapshot.profileSetupState.status,
+      completed: true,
+      completedAt: snapshot.profileSetupState.completedAt,
+      canFinish: true,
+      blockers: [] as ReturnType<typeof getProfileSetupReadinessBlockers>,
+      missingWorkEligibilityAnswers: [] as typeof missingEligibilityFacts,
+      optionalMissingFacts: missingEligibilityFacts,
+      requiredReviewItems: [] as {
+        id: string;
+        label: string;
+        reason: string;
+        step: string;
+      }[],
+      requiredReviewItemCount: 0,
+      note:
+        missingEligibilityFacts.length > 0
+          ? "Guided setup is already completed; nothing is left or required to finish setup. Any items in optionalMissingFacts (as well as relocation, notice period, availability, remote eligibility and work-mode preferences) are optional Profile details you can fill in later for applications, not unfinished guided-setup steps. Search and application readiness are separate."
+          : "Guided setup is already completed; nothing is left or required to finish setup. Relocation, notice period, availability, remote eligibility and work-mode preferences are optional. Search and application readiness are separate.",
+    };
+  }
+  const blockers = getProfileSetupReadinessBlockers(readiness);
   // Built as the Profile screen builds them, from the latest import's open
   // candidates: without them a pending item on an empty field was dropped
   // and Finish looked possible.
@@ -326,6 +429,11 @@ function setupReadiness(snapshot: AssistantPersonalState) {
     candidates: snapshot.latestResumeImportReviewCandidates,
     documentBundle: snapshot.latestResumeImportBundle,
     now: snapshot.generatedAt,
+    currentRunId: isFinishedResumeImportRunStatus(
+      snapshot.latestResumeImportRun?.status,
+    )
+      ? (snapshot.latestResumeImportRun?.id ?? null)
+      : null,
   })
     .filter(isProfileSetupFinishBlockingReviewItem)
     .map((item) => ({
@@ -336,12 +444,47 @@ function setupReadiness(snapshot: AssistantPersonalState) {
     }));
   return {
     status: snapshot.profileSetupState.status,
+    completed: false,
+    completedAt: null,
     canFinish: blockers.length === 0 && requiredReviewItems.length === 0,
     blockers,
-    missingWorkEligibilityAnswers,
+    missingWorkEligibilityAnswers: missingEligibilityFacts,
+    optionalMissingFacts: [] as typeof missingEligibilityFacts,
     requiredReviewItems: requiredReviewItems.slice(0, 40),
     requiredReviewItemCount: requiredReviewItems.length,
-    note: "Only these canonical blockers and critical review items prevent finishing guided setup. The only eligibility answers that can block Finish are the missing authorization and sponsorship answers listed here. Relocation, notice period, availability, remote eligibility and work-mode preferences are optional. Search and application readiness are separate.",
+    note: "Guided setup is not finished yet. Only these canonical blockers and critical review items prevent finishing guided setup. The only eligibility answers that can block Finish are the missing authorization and sponsorship answers listed here. Relocation, notice period, availability, remote eligibility and work-mode preferences are optional. Search and application readiness are separate.",
+  };
+}
+
+function timelineRepairProposalForModel(
+  proposal: ResumeTimelineRepairProposal,
+) {
+  const summarizeRole = (
+    entry: ResumeTimelineRepairProposal["beforeExperiences"][number],
+  ) => ({
+    id: entry.id,
+    title: entry.title,
+    companyName: entry.companyName,
+    startDate: entry.startDate,
+    endDate: entry.endDate,
+    isCurrent: entry.isCurrent,
+  });
+  return {
+    proposalId: proposal.id,
+    runId: proposal.runId,
+    issueKind: proposal.issueKind,
+    certainty: proposal.certainty,
+    status: proposal.status,
+    title: proposal.title,
+    explanation: proposal.explanation,
+    affectedExperienceIds: proposal.affectedExperienceIds,
+    beforeExperiences: proposal.beforeExperiences.map(summarizeRole),
+    proposedExperiences: proposal.proposedExperiences.map(summarizeRole),
+    evidence: proposal.evidence.map((entry) => ({
+      candidateId: entry.candidateId,
+      excerpt: entry.excerpt.slice(0, 600),
+      sourceBlockIds: entry.sourceBlockIds,
+    })),
   };
 }
 
@@ -368,6 +511,7 @@ function paginateProfileReview(
     importOffset?: number | undefined;
     limit?: number | undefined;
   },
+  pageChars = RESULT_DATA_LIMIT_CHARS,
 ) {
   const reviewRows = data.reviewItems as Record<string, unknown>[];
   const importRows = data.importCandidates as Record<string, unknown>[];
@@ -407,7 +551,7 @@ function paginateProfileReview(
         : null;
   }
   function fits() {
-    return JSON.stringify(data).length < 11_000;
+    return JSON.stringify(data).length < pageChars - 1_000;
   }
   function add(key: keyof typeof rows, compact = false) {
     const index = offsets[key] + pages[key].length;
@@ -507,24 +651,24 @@ export const readProfileTool = defineTool({
   name: "read_profile",
   group: "profile",
   description:
-    "Reads the saved profile and setup readiness by section: basics, experience, background, preferences, review, or all. Form answers live in Needs you. Review provides byte-bounded pages of current imported values and text/visual evidence, for both saved and pending details including scans. Follow returned nextRead arguments until null before claiming every section or imported detail was checked. all returns counts and points to dedicated review pages for evidence.",
+    "Reads profile sections (basics, experience, background, preferences, review, applications, all) and setup state. applications adds original résumé and standing answers. review pages import/scan evidence (follow nextRead). experience, review and all include timelineRepairProposals (runId, proposalId for action_apply_resume_timeline_repair_action).",
   parameters: json.object({
     section: json.enumOf(SECTIONS),
     reviewOffset: {
       type: "integer",
       minimum: 0,
-      description: "Pending review offset from nextRead.",
+      description: "Review offset from nextRead.",
     },
     importOffset: {
       type: "integer",
       minimum: 0,
-      description: "Current import evidence offset from nextRead.",
+      description: "Import offset from nextRead.",
     },
     limit: {
       type: "integer",
       minimum: 1,
       maximum: 40,
-      description: "Maximum rows per list; the byte budget may return fewer.",
+      description: "Max rows per list.",
     },
   }),
   input: z.object({
@@ -549,6 +693,8 @@ export const readProfileTool = defineTool({
       setup: setupReadiness(snapshot),
       resumeImport: work.resumeImport,
     };
+    let latestTimelineProposals: readonly ResumeTimelineRepairProposal[] =
+      snapshot.latestResumeImportRun?.timelineRepairProposals ?? [];
     if (input.section === "review" || input.section === "all") {
       const importState = await service.getResumeImportState();
       const currentRun =
@@ -556,6 +702,7 @@ export const readProfileTool = defineTool({
         [...importState.resumeImportRuns].sort((left, right) =>
           right.startedAt.localeCompare(left.startedAt),
         )[0];
+      latestTimelineProposals = currentRun?.timelineRepairProposals ?? [];
       const runCandidates = importState.resumeImportFieldCandidates.filter(
         (candidate) => candidate.runId === currentRun?.id,
       );
@@ -577,6 +724,9 @@ export const readProfileTool = defineTool({
               (candidate) => candidate.resolution === "auto_applied",
             ).length,
             pendingDetailCount: currentCandidates.length,
+            pendingTimelineRepairCount: latestTimelineProposals.filter(
+              (proposal) => proposal.status === "pending",
+            ).length,
             rejectedDetailCount: runCandidates.filter(
               (candidate) => candidate.resolution === "rejected",
             ).length,
@@ -612,15 +762,40 @@ export const readProfileTool = defineTool({
         data.nextRead = { section: "review", reviewOffset: 0, importOffset: 0 };
       }
     }
-    if (input.section === "basics" || input.section === "all")
-      data.basics = basics(profile);
-    if (input.section === "experience" || input.section === "all")
+    const forApplications = input.section === "applications";
+    const combined = input.section === "all" || forApplications;
+    if (input.section === "basics" || combined) data.basics = basics(profile);
+    if (input.section === "experience" || combined)
       data.experience = experience(profile);
-    if (input.section === "background" || input.section === "all")
+    if (
+      (input.section === "experience" ||
+        input.section === "review" ||
+        input.section === "all") &&
+      latestTimelineProposals.length > 0
+    ) {
+      data.timelineRepairProposals = latestTimelineProposals.map(
+        timelineRepairProposalForModel,
+      );
+      data.timelineRepairGuidance =
+        "Use action_apply_resume_timeline_repair_action with runId, proposalId and action (accept, reject or undo). deterministic_normalization proposals are reversible evidence-preserving repairs. review_only proposals (such as ambiguous_dates, overlapping_dates, timeline_gap, missing_employer, missing_title) preserve source values without guessing; leave ambiguous or uncertain dates for the person to confirm rather than inventing dates.";
+    }
+    if (input.section === "background" || combined)
       data.background = background(profile);
-    if (input.section === "preferences" || input.section === "all") {
+    if (input.section === "preferences" || combined) {
       data.preferences = preferences(searchPreferences);
       data.resumeApproach = defaultResumeLevelLabel(snapshot);
+    }
+    if (combined) {
+      data.applicationFacts = profile.applicationFacts ?? null;
+      data.answerBank = profile.answerBank;
+      data.answerGuidance =
+        "The person's standing answers are in applicationFacts. isDraft, needsConfirmation and unsaved editor changes are not confirmed facts. Compare the exact question, date and scope with the saved form answers. An omitted skill does not establish lack of experience. willingToTravel records the answer to 'Would you travel for work?' and willingToRelocate covers openness to moving. Look for separate evidence of any specific schedule, destination or commitment.";
+    }
+    if (forApplications) {
+      data.originalResume = {
+        label: "Original imported résumé, before tailoring",
+        text: profile.baseResume.textContent,
+      };
     }
     const editor = session.context?.editor;
     if (editor?.editor === "profile" && editor.dirtyFields.length > 0) {
@@ -630,7 +805,7 @@ export const readProfileTool = defineTool({
         note: "The person has edited these fields on screen without saving. Treat the on-screen values as what they see; do not overwrite these fields unless they ask you to.",
       };
     }
-    if (await session.firstProfileRead()) {
+    if (!forApplications && (await session.firstProfileRead())) {
       data.editingRules = PROFILE_EDITING_RULES;
     }
     if (input.section === "review") {
@@ -645,10 +820,13 @@ export const readProfileTool = defineTool({
             reason: item.reason.slice(0, 400),
           })),
       };
-      paginateProfileReview(data, input);
+      paginateProfileReview(data, input, session.readPageChars);
     }
+    const pendingTimelineRepairs = latestTimelineProposals.filter(
+      (proposal) => proposal.status === "pending",
+    ).length;
     return {
-      summary: `Profile for ${profile.fullName || "the person"}: ${plural(profile.experiences.length, "role")}, ${plural(profile.skills.length, "skill")}, ${plural(pendingReview.length, "import suggestion")} waiting.`,
+      summary: `Profile for ${profile.fullName || "the person"}: ${plural(profile.experiences.filter((entry) => !entry.isDraft).length, "role")}, ${plural(profile.skills.length, "skill")}, ${plural(pendingReview.length, "import suggestion")} waiting${pendingTimelineRepairs > 0 ? `, ${plural(pendingTimelineRepairs, "timeline repair")} waiting` : ""}.`,
       data,
     };
   },
@@ -658,7 +836,7 @@ export const finishProfileSetupTool = defineTool({
   name: "finish_profile_setup",
   group: "profile",
   description:
-    "Finishes guided setup when the person asks, using the same saved readiness and required review checks as the Finish control. Reports remaining requirements without changing anything when blocked. Does not start a search or application.",
+    "Finishes guided setup when asked, using saved readiness and required review checks. Reports remaining requirements without changing anything when blocked; never starts a search or application.",
   parameters: json.object({}),
   input: z.object({}).strict(),
   label: () => "Finishing profile setup",
@@ -848,6 +1026,24 @@ function parseOperations(
   return operations;
 }
 
+/** "Locations: Portugal, Remote (EU); Excluded locations: Spain" from the change card. */
+function savedValues(parts: readonly AssistantMessagePart[]): string {
+  const values = new Map<string, string>();
+  for (const part of parts) {
+    if (part.type !== "change") continue;
+    for (const entry of part.preview) {
+      const after =
+        entry.after === null || entry.after === ""
+          ? "cleared"
+          : entry.after.length > 160
+            ? `${entry.after.slice(0, 157).trimEnd().replaceAll("\n", "; ")}…`
+            : entry.after.replaceAll("\n", "; ");
+      values.set(entry.label, `${entry.label}: ${after}`);
+    }
+  }
+  return [...values.values()].join("; ");
+}
+
 async function recordEditChanges(
   context: AssistantToolContext,
   changes: readonly {
@@ -889,7 +1085,7 @@ export const editProfileTool = defineTool({
   name: "edit_profile",
   group: "profile",
   description:
-    "Changes the saved profile or search preferences with typed operations (see the editing rules returned by read_profile). mode apply commits at once with a per-change Undo, for what the person asked you to change; mode suggest leaves the changes as a proposal the person accepts or rejects, for improvements they did not ask for. Returns the exact fields changed.",
+    "Edits Profile basics, skills, work eligibility, experience, education, certifications, background (projects, links, spoken languages, proof points), preferences and resume approach in one atomic call with Undo (mode apply commits; mode suggest creates a proposal). Returns exact fields changed.",
   parameters: json.object(
     {
       summary: json.string("What this change does, in a few plain words."),
@@ -972,9 +1168,12 @@ export const editProfileTool = defineTool({
         data: { setup },
       };
     }
+    // A finished turn shows this summary as the reply, so it states what the
+    // records now say, never the call's own description of its intent: a
+    // request can name a field its operations left out.
     return {
       canFinish: result.invalidatedApprovedResumeJobIds.length === 0,
-      summary: `Saved: ${input.summary}. Changed ${recorded.fields.join(", ")}.${
+      summary: `Saved ${savedValues(recorded.parts) || recorded.fields.join(", ")}.${
         result.invalidatedApprovedResumeJobIds.length > 0
           ? ` This cleared approval on ${plural(result.invalidatedApprovedResumeJobIds.length, "resume")}; those resumes are being written again from the new facts, and Apply takes them once they are ready.`
           : ""
@@ -997,24 +1196,55 @@ export const undoChangeTool = defineTool({
   name: "undo_change",
   group: "profile",
   description:
-    "Undoes one earlier assistant change by its receipt id (from a change you made, or 'undo that'). Later edits by the person or by you are kept; fields changed again since are named and left alone.",
-  parameters: json.object({ receiptId: json.string() }, ["receiptId"]),
-  input: z.object({ receiptId: Id }),
+    "Undoes one earlier assistant change (profile, preferences, job sites, job moves, settings, tracker, resume or saved answers) directly without loading other tools. Pass receiptId, or omit receiptId to undo the latest undoable change in this conversation. Later edits are kept; fields changed again since are named and left alone.",
+  parameters: json.object({
+    receiptId: json.string(
+      "Receipt id from context or an earlier change; omit to undo the latest reversible change in this conversation.",
+    ),
+  }),
+  input: z.object({ receiptId: Id.optional() }),
   label: () => "Undoing a change",
   effect: "local_write",
   async execute(input, context) {
-    const receipt = await context.session.getReceipt(input.receiptId);
+    const reversibleReceipts = async () =>
+      (await context.session.listReceipts())
+        .filter(
+          (entry) =>
+            entry.status === "applied" || entry.status === "partially_undone",
+        )
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const receipt = input.receiptId
+      ? await context.session.getReceipt(input.receiptId)
+      : (await reversibleReceipts())[0] ?? null;
     if (!receipt) {
+      if (!input.receiptId) {
+        throw new AssistantToolError(
+          "not_found",
+          "There is no earlier undoable change in this conversation.",
+        );
+      }
+      const recentReceipts = (await reversibleReceipts())
+        .slice(0, 8)
+        .map((entry) => ({
+          receiptId: entry.id,
+          summary: entry.summary,
+          status: entry.status,
+          createdAt: entry.createdAt,
+        }));
       throw new AssistantToolError(
         "not_found",
-        "No change with that receipt id in this conversation.",
+        recentReceipts.length > 0
+          ? "No change with that receipt id in this conversation. Choose one of recentReceipts."
+          : "No change with that receipt id in this conversation.",
+        recentReceipts.length > 0 ? { recentReceipts } : undefined,
       );
     }
     context.session.assertCurrent();
     const outcome = await undoReceipt(context, receipt.id);
     return {
+      canFinish: outcome.receipt.status === "undone",
       summary: outcome.message,
-      data: { status: outcome.receipt.status },
+      data: { receiptId: receipt.id, status: outcome.receipt.status },
     };
   },
 });
@@ -1157,7 +1387,7 @@ export async function undoReceipt(
       : "";
   const message =
     undone.length > 0
-      ? `Undid "${receipt.summary}".${conflictText}`
+      ? `Undid "${receipt.summary.replace(/\.$/u, "")}".${conflictText}`
       : `Nothing was undone.${conflictText}`;
   return { receipt: next, message };
 }
@@ -1243,7 +1473,7 @@ export const readDocumentTool = defineTool({
   name: "read_document",
   group: "files",
   description:
-    "Reads the text of one of the person's files by id in character-offset pages. Follow nextRead until null to read the rest; omittedCount counts the remaining tail. Resume import supports PDF, DOCX, TXT and Markdown. Scanned image PDFs have no readable text; visual extraction may be available in read_profile section review, but is not guaranteed. Standalone PNG/JPG images are not supported resume imports; recommend a text-based file, pasted text or manual entry when unreadable.",
+    "Reads the text of one of the person's files by id in character-offset pages. Follow nextRead until null to read the rest; omittedCount counts the remaining tail. Resume import supports PDF, DOCX, TXT and Markdown. Image-only PDFs lack embedded text. Check for OCR text or visual evidence in read_profile section review. Extraction can fail. Standalone PNG/JPG images are not supported resume imports; recommend a text-based file, pasted text or manual entry when unreadable.",
   parameters: json.object(
     {
       documentId: json.string(),
@@ -1294,7 +1524,7 @@ export const importResumeTool = defineTool({
   name: "import_resume",
   group: "files",
   description:
-    "Imports a PDF, DOCX, TXT or Markdown file by id as the person's resume: usable details fill the profile, with suggestions left for review. Scanned image PDFs have no readable text; visual extraction may read them when available, but success is not guaranteed. Check the result before claiming anything was extracted. Standalone PNG/JPG images are unsupported resume imports. Empty or unsupported imports need a text-based file, pasted text or manual entry. Only when the person asks to use the file for their profile.",
+    "Imports a PDF, DOCX, TXT or Markdown file by id as the person's resume: usable details fill the profile, with suggestions left for review. Image-only PDFs lack embedded text. OCR or visual extraction may help, but success is not guaranteed. Check the result before claiming anything was extracted. Standalone PNG/JPG images are unsupported resume imports. Empty or unsupported imports need a text-based file, pasted text or manual entry. Only when the person asks to use the file for their profile.",
   parameters: json.object({ documentId: json.string() }, ["documentId"]),
   input: z.object({ documentId: Id }),
   label: () => "Importing the resume into your profile",
@@ -1351,10 +1581,15 @@ export const importResumeTool = defineTool({
         reviewSuggestionCount: review,
         savedIdentity: basics(snapshot.profile),
         savedCollections: {
-          experiences: snapshot.profile.experiences.length,
-          education: snapshot.profile.education.length,
+          experiences: snapshot.profile.experiences.filter(
+            (entry) => !entry.isDraft,
+          ).length,
+          education: snapshot.profile.education.filter(
+            (entry) => !entry.isDraft,
+          ).length,
           skills: snapshot.profile.skills.length,
-          links: snapshot.profile.links.length,
+          links: snapshot.profile.links.filter((entry) => !entry.isDraft)
+            .length,
           spokenLanguages: snapshot.profile.spokenLanguages,
         },
         completenessNote:

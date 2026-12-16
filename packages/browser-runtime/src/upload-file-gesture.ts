@@ -17,7 +17,36 @@ import {
   confirmSyntheticDropEffect,
   readUploadTargetSnapshot,
 } from "./file-attachment";
-import { boundControlRefForNode } from "./page-control-refs";
+import {
+  boundControlLocator,
+  boundControlRefForNode,
+} from "./page-control-refs";
+
+const primedUploadTargetFields = new WeakMap<
+  Page,
+  { ref: string; field: string | null | false }
+>();
+
+/** Reuse the just-read upload target field across the immediately following gesture. */
+export function primeUploadTargetField(
+  page: Page,
+  ref: string,
+  field: string | null | false,
+): void {
+  primedUploadTargetFields.set(page, { ref, field });
+}
+
+/** A named input, an unnamed input or custom trigger, or an absent handle. */
+export function uploadTargetField(
+  target: Locator,
+): Promise<string | null | false> {
+  return target.evaluateAll(([element]) => {
+    if (!element) return false;
+    return element instanceof HTMLInputElement && element.type === "file"
+      ? element.name || element.id || null
+      : null;
+  });
+}
 
 /**
  * Execute one upload gesture against an observed ref (native `<input type="file">`,
@@ -36,24 +65,29 @@ export async function executeUploadFileGesture(input: {
   if (!closedShadow && !locator) {
     return {
       ok: false,
-      error: `No control named ${ref} on this page.`,
+      error: `No control named ${ref} on this page. Observe again.`,
       controlState: { present: false },
     };
   }
-  let rollbackRemembered: (() => void) | undefined;
-  let rollbackBoundRemembered: (() => void) | undefined;
+  let selection: ReturnType<typeof rememberAttachedFile> | undefined;
   try {
     // Read before the file goes in: some widgets remove the input the
     // moment it changes.
-    const field = locator
-      ? await locator
-          .evaluate((element) =>
-            element instanceof HTMLInputElement && element.type === "file"
-              ? element.name || element.id || null
-              : null,
-          )
-          .catch(() => null)
-      : null;
+    const primed = primedUploadTargetFields.get(page);
+    primedUploadTargetFields.delete(page);
+    const field =
+      primed && primed.ref === ref
+        ? primed.field
+        : locator
+          ? await uploadTargetField(locator)
+          : null;
+    if (field === false) {
+      return {
+        ok: false,
+        error: `Stale upload control ${ref}. Observe again for the current file input or chooser.`,
+        controlState: { present: false },
+      };
+    }
     const beforeSnapshot = locator
       ? await readUploadTargetSnapshot(locator, file.name)
       : null;
@@ -68,7 +102,7 @@ export async function executeUploadFileGesture(input: {
       })
       .catch(() => undefined);
     const sha256 = createHash("sha256").update(file.bytes).digest("hex");
-    rollbackRemembered = rememberAttachedFile(page, ref, {
+    selection = rememberAttachedFile(page, ref, {
       field,
       name: file.name,
       size: file.bytes.byteLength,
@@ -89,41 +123,8 @@ export async function executeUploadFileGesture(input: {
       outcome.boundInputNodeRef,
       "c",
     );
-    if (attachedControlRef && attachedControlRef !== ref) {
-      rollbackBoundRemembered = rememberAttachedFile(page, attachedControlRef, {
-        field: outcome.boundInputField ?? field,
-        name: file.name,
-        size: file.bytes.byteLength,
-        sha256,
-      });
-    }
-    if (
-      locator &&
-      beforeSnapshot &&
-      !(await confirmSyntheticDropEffect({
-        locator,
-        fileName: file.name,
-        outcome,
-        before: beforeSnapshot,
-        hasCorrelatedRequest: () =>
-          hasCorrelatedUploadActivity(page, ref) ||
-          (attachedControlRef !== undefined &&
-            attachedControlRef !== ref &&
-            hasCorrelatedUploadActivity(page, attachedControlRef)),
-      }))
-    ) {
-      rollbackRemembered();
-      rollbackBoundRemembered?.();
-      return {
-        ok: false,
-        error:
-          'Dropping the file onto this control did not confirm attachment (no file state, attachment UI, or upload request changed). Try method "chooser" or "input".',
-      };
-    }
-    const settleRefs =
-      attachedControlRef && attachedControlRef !== ref
-        ? [ref, attachedControlRef]
-        : [ref];
+    const selectedRef = attachedControlRef ?? ref;
+    selection.bind(selectedRef, outcome.boundInputField ?? field);
     let expectAsyncUpload =
       outcome.heldInInput === false ||
       Boolean(outcome.targetDisconnected) ||
@@ -137,17 +138,48 @@ export async function executeUploadFileGesture(input: {
         expectAsyncUpload = true;
       }
     }
-    await waitForPendingUploadSettle(page, settleRefs, {
-      startWaitMs: expectAsyncUpload ? 400 : 50,
+    await waitForPendingUploadSettle(page, [selectedRef], {
+      startWaitMs: expectAsyncUpload ? 400 : 15,
     });
+    // A drop handler can read the file asynchronously before making its
+    // first request. Keep observing it through the same settle as a chooser.
+    if (
+      locator &&
+      beforeSnapshot &&
+      !(await confirmSyntheticDropEffect({
+        locator,
+        fileName: file.name,
+        outcome,
+        before: beforeSnapshot,
+        hasCorrelatedRequest: () =>
+          hasCorrelatedUploadActivity(page, selectedRef),
+      }))
+    ) {
+      selection.rollback();
+      return {
+        ok: false,
+        error:
+          'Dropping the file onto this control did not confirm attachment (no file state, attachment UI, or upload request changed). Try method "chooser" or "input".',
+      };
+    }
+    // A handler can clear the FileList while awaiting its server response.
+    // Read the bound node without auto-waiting for a removed input to return.
+    const native = boundControlLocator(page, selectedRef, "c");
+    const controlState = await native
+      ?.evaluateAll(([element]) =>
+        element instanceof HTMLInputElement && element.type === "file"
+          ? { present: true, value: element.files?.[0]?.name ?? "" }
+          : { present: false },
+      )
+      .catch(() => undefined);
     return {
       ok: true,
-      observedValue: file.name,
+      observedValue: controlState?.value ?? "",
+      ...(controlState ? { controlState } : {}),
       ...(attachedControlRef ? { attachedControlRef } : {}),
     };
   } catch (error) {
-    rollbackRemembered?.();
-    rollbackBoundRemembered?.();
+    selection?.rollback();
     return {
       ok: false,
       error: describeBrowserError(error, "The file would not attach."),

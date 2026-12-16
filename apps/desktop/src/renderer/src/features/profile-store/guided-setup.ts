@@ -1,14 +1,13 @@
 import type { NavigateFunction } from "react-router-dom";
 import {
   evaluateProfileSetupReadiness,
-  getProfileSetupReadinessBlockers,
   type CandidateProfile,
   type JobSearchPreferences,
   type ProfileEditBatch,
   type ProfileSetupState,
   type ProfileSetupStep,
 } from "@nestor/contracts";
-import { isFinishBlockingReviewItem } from "@renderer/features/job-finder/components/profile/setup/profile-setup-screen-helpers";
+import { buildProfileSetupReadinessPresentation } from "@renderer/features/job-finder/components/profile/setup/profile-setup-screen-helpers";
 import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import type { ProfileWorkflow } from "./use-profile-workflow";
 
@@ -22,18 +21,40 @@ const NOT_STARTED: ProfileSetupState = {
   lastResumedAt: null,
 };
 
+export interface ResumeGuidedSetupOptions {
+  importPending?: boolean;
+}
+
 /** Opens guided setup at `step`, or where the person left it. */
 export async function resumeGuidedSetup(
   workflow: Pick<ProfileWorkflow, "state" | "saveSetupState">,
   navigate: NavigateFunction,
   pathname: string,
   step?: ProfileSetupStep,
+  options?: ResumeGuidedSetupOptions,
 ): Promise<void> {
   const current = workflow.state?.profileSetupState ?? NOT_STARTED;
+  const importActive =
+    options?.importPending === true ||
+    workflow.state?.resumeImportActive === true;
+  const targetStep = step ?? current.currentStep;
+  // Pure navigation once setup is already underway (or while a resume import
+  // is running) must not write `save_setup_state`: persisting navigation bumps
+  // `profile_revision`, mutating setup before a refused upload or racing a
+  // replacement import's finalization.
+  if (importActive || current.status !== "not_started") {
+    if (pathname !== SETUP_PATH) {
+      void navigate(
+        SETUP_PATH,
+        step ? { state: { initialStep: targetStep } } : undefined,
+      );
+    }
+    return;
+  }
   const saved = await workflow.saveSetupState({
     ...current,
-    status: current.status === "completed" ? "completed" : "in_progress",
-    currentStep: step ?? current.currentStep,
+    status: "in_progress",
+    currentStep: targetStep,
     lastResumedAt: new Date().toISOString(),
   });
   // Navigating to the setup URL it is already on would remount the editor
@@ -52,7 +73,8 @@ export function hasProfileEdits(batch: ProfileEditBatch): boolean {
     changed(batch.goals?.lists) ||
     batch.upsert.length > 0 ||
     batch.remove.length > 0 ||
-    batch.workPermissions !== undefined
+    batch.workPermissions !== undefined ||
+    batch.resumeIdentityChoice !== undefined
   );
 }
 
@@ -114,8 +136,8 @@ export function nextSetupState(input: {
   const completed =
     options.finishSetup === true &&
     readiness.materiallyComplete &&
-    getProfileSetupReadinessBlockers(readiness).length === 0 &&
-    !reviewItems.some(isFinishBlockingReviewItem);
+    buildProfileSetupReadinessPresentation({ readiness, reviewItems })
+      .remainingBlockerCount === 0;
   return {
     ...current,
     reviewItems,

@@ -17,7 +17,6 @@ import type {
   RequestNeedsYouInput,
   CandidateReusableAnswer,
   CandidateAnswerKind,
-  RememberFormAnswerInput,
   SavedOptionFallback,
   CandidateProfile,
 } from "@nestor/contracts";
@@ -46,6 +45,8 @@ export type FormQuestion = Pick<
   | "answerOptions"
   | "inputConstraints"
   | "repeatedAtDifferentStep"
+  | "eligibilityCountry"
+  | "roleSpecific"
   | "currentFieldBinding"
 > &
   Partial<Pick<ApplicationAttemptQuestion, "id" | "profileTarget">>;
@@ -155,6 +156,7 @@ export function describeLegacyFormQuestion(
       reusePrompt: false,
     };
   const jobSpecific =
+    question.roleSpecific ||
     question.kind === "cover_letter" ||
     question.repeatedAtDifferentStep === true ||
     (typeof question.id === "string" && question.id.startsWith("named_"));
@@ -193,11 +195,13 @@ export function eligibilityQuestionContext(
         : null;
   if (!kind) return null;
   const country =
+    question.eligibilityCountry ??
     explicitApplicationCountry(question.prompt) ??
     resolveListingCountry(job.location);
   const conditional = Boolean(
     question.repeatedAtDifferentStep ||
-    profile?.workEligibility.limitedWorkPermissions?.length,
+    (question.roleSpecific ??
+      profile?.workEligibility.limitedWorkPermissions?.length),
   );
   return {
     kind,
@@ -211,14 +215,11 @@ export function describeFormQuestion(
   question: FormQuestion,
   job: { id: number; location: string },
   profile?: Pick<CandidateProfile, "workEligibility">,
-): ReturnType<typeof describeLegacyFormQuestion> {
+): ReturnType<typeof describeLegacyFormQuestion> & { country?: string } {
   const legacy = describeLegacyFormQuestion(question, job);
   const eligibility = eligibilityQuestionContext(question, job, profile);
   if (!eligibility) return legacy;
-  const country =
-    eligibility.country ??
-    explicitApplicationCountry(question.prompt) ??
-    resolveListingCountry(job.location);
+  const { country } = eligibility;
   const context =
     eligibility.jobId !== null
       ? `job ${job.id}|${country ?? "unknown"}`
@@ -227,6 +228,7 @@ export function describeFormQuestion(
         : `location ${normalize(job.location)}`;
   return {
     ...legacy,
+    ...(country && eligibility.jobId === null ? { country } : {}),
     key: `question:${digest(`${normalize(question.prompt)}|${legacy.input}|${legacy.options.map(normalize).sort().join("|")}|${context}`)}`,
     reusePrompt: false,
   };
@@ -291,27 +293,7 @@ export function legacyEligibilityDraft(
     : null;
 }
 
-export function describeSavedFormAnswer(
-  prompt: string,
-  answer: string,
-): Pick<RememberFormAnswerInput, "key" | "input" | "options" | "answer"> {
-  const input = /^(?:yes|no)$/iu.test(answer)
-    ? "boolean"
-    : /^[-+]?\d+(?:\.\d+)?$/u.test(answer)
-      ? "number"
-      : "text";
-  return {
-    key: `question:${digest(`${normalize(prompt)}|${input}|`)}`,
-    input,
-    options: [],
-    answer:
-      input === "boolean"
-        ? answer.toLowerCase() === "yes"
-          ? "Yes"
-          : "No"
-        : answer,
-  };
-}
+export { describeSavedFormAnswer } from "./saved-form-answer";
 
 export function toKnownFormAnswer(
   input: {
@@ -324,7 +306,7 @@ export function toKnownFormAnswer(
     roleFamilies?: string[];
     proofEntryIds?: string[];
   },
-  question: FormQuestion,
+  question: Pick<FormQuestion, "kind" | "currentFieldBinding">,
   location: string,
   applicationId: number,
 ): CandidateReusableAnswer {

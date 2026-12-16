@@ -33,6 +33,8 @@ export interface ParsedEvidenceLinkedText {
   text: string;
   evidenceRefs: string[];
   inferred: boolean;
+  assumption: string | null;
+  jobRef: string | null;
   sourceAchievementIds: string[];
 }
 
@@ -88,7 +90,7 @@ export function buildResumeGenerationEvidenceCatalog(
   addProfileEvidence(
     "profile:yearsExperience",
     input.profile.yearsExperience !== null && input.profile.yearsExperience > 0
-      ? `${input.profile.yearsExperience} years of professional experience.`
+      ? `Total professional experience across roles: ${input.profile.yearsExperience} years.`
       : null,
   );
   addProfileEvidence(
@@ -154,7 +156,71 @@ export function buildResumeGenerationEvidenceCatalog(
     );
   }
 
+  // These records also appear in the outline. Give the writer a precise
+  // source to cite even when the selected resume leaves a qualification out.
+  for (const record of input.profile.spokenLanguages) {
+    addProfileEvidence(
+      `language:${record.id}`,
+      [record.language, record.proficiency, record.notes]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+  for (const record of input.profile.education) {
+    addProfileEvidence(
+      `education:${record.id}`,
+      [
+        record.degree,
+        record.fieldOfStudy,
+        record.schoolName,
+        record.startDate && `Start: ${record.startDate}`,
+        record.endDate && `End: ${record.endDate}`,
+        record.summary,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+  for (const record of input.profile.certifications) {
+    addProfileEvidence(
+      `certification:${record.id}`,
+      [
+        record.name,
+        record.issuer,
+        record.issueDate && `Issued: ${record.issueDate}`,
+        record.expiryDate && `Expires: ${record.expiryDate}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+
   input.profile.experiences.forEach((experience) => {
+    pushEvidenceItem(items, seenIds, {
+      id: `experience:${experience.id}:role`,
+      text: [
+        experience.title,
+        experience.companyName,
+        experience.employmentType,
+        experience.startDate && `Start: ${experience.startDate}`,
+        experience.endDate && `End: ${experience.endDate}`,
+        experience.isCurrent && "Current role",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      scope: "experience",
+      profileRecordId: experience.id,
+    });
+    // Give scope its own citation. Owning a delivery and managing the people
+    // on it are separate facts even when the same person did both.
+    for (const field of ["ownershipScope", "peopleManagementScope"] as const) {
+      pushEvidenceItem(items, seenIds, {
+        id: `experience:${experience.id}:${field}`,
+        text: experience[field],
+        scope: "experience",
+        profileRecordId: experience.id,
+      });
+    }
     pushEvidenceItem(items, seenIds, {
       id: `experience:${experience.id}:summary`,
       text: experience.summary,
@@ -187,6 +253,12 @@ export function buildResumeGenerationEvidenceCatalog(
   });
 
   input.profile.projects.forEach((project) => {
+    pushEvidenceItem(items, seenIds, {
+      id: `project:${project.id}:role`,
+      text: project.role,
+      scope: "project",
+      profileRecordId: project.id,
+    });
     pushEvidenceItem(items, seenIds, {
       id: `project:${project.id}:summary`,
       text: project.summary,
@@ -272,15 +344,580 @@ export function buildResumeGenerationEvidenceCatalog(
   return items;
 }
 
+const TIMELINE_MONTH_BY_NAME: Readonly<Record<string, number>> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+interface ParsedTimelineDate {
+  year: number;
+  month: number | null;
+  precision: "month" | "year";
+  isCurrentToken?: boolean;
+}
+
+function parseTimelineDate(
+  value: string | null | undefined,
+): ParsedTimelineDate | null {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) return null;
+  if (/^(?:present|current|now)$/iu.test(trimmed)) {
+    return { year: 0, month: null, precision: "month", isCurrentToken: true };
+  }
+  const iso = /^(\d{4})(?:-(\d{2})(?:-\d{2})?)?$/u.exec(trimmed);
+  if (iso) {
+    const year = Number(iso[1]);
+    if (!iso[2]) return { year, month: null, precision: "year" };
+    const month = Number(iso[2]);
+    return month >= 1 && month <= 12
+      ? { year, month, precision: "month" }
+      : null;
+  }
+  const slash = /^(\d{1,2})\/(\d{4})$/u.exec(trimmed);
+  if (slash) {
+    const month = Number(slash[1]);
+    const year = Number(slash[2]);
+    return month >= 1 && month <= 12
+      ? { year, month, precision: "month" }
+      : null;
+  }
+  const named = /^([A-Za-z]+)\.?\s+(\d{4})$/u.exec(trimmed);
+  if (named) {
+    const month = TIMELINE_MONTH_BY_NAME[named[1]!.toLowerCase()] ?? null;
+    const year = Number(named[2]);
+    return month ? { year, month, precision: "month" } : null;
+  }
+  return null;
+}
+
+function formatMonthsDuration(totalMonths: number): string {
+  if (totalMonths <= 0) return "< 1 month";
+  const years = Math.floor(totalMonths / 12);
+  const months = totalMonths % 12;
+  const parts: string[] = [];
+  if (years > 0) parts.push(`${years} ${years === 1 ? "year" : "years"}`);
+  if (months > 0) parts.push(`${months} ${months === 1 ? "month" : "months"}`);
+  return parts.join(" ");
+}
+
+function formatMonthStamp(monthIndex: number): string {
+  const year = Math.floor(monthIndex / 12);
+  const month = (monthIndex % 12) + 1;
+  return `${year}-${String(month).padStart(2, "0")}`;
+}
+
+function toMonthIndex(year: number, month: number): number {
+  return year * 12 + (month - 1);
+}
+
+interface TimelineRoleInput {
+  startDate?: string | null;
+  endDate?: string | null;
+  isCurrent?: boolean;
+}
+
+function resolveRoleInterval(
+  role: TimelineRoleInput,
+  asOfDate: string,
+): {
+  duration: string | null;
+  monthInterval: readonly [number, number] | null;
+} {
+  const start = parseTimelineDate(role.startDate);
+  if (!start || start.isCurrentToken) {
+    return { duration: null, monthInterval: null };
+  }
+  const asOf = parseTimelineDate(asOfDate);
+  const parsedEnd = parseTimelineDate(role.endDate);
+  const endsAtPresent = Boolean(role.isCurrent || parsedEnd?.isCurrentToken);
+  const end = endsAtPresent ? asOf : parsedEnd;
+  if (!end) {
+    return { duration: null, monthInterval: null };
+  }
+
+  if (
+    start.precision === "month" &&
+    start.month !== null &&
+    end.precision === "month" &&
+    end.month !== null
+  ) {
+    const startIdx = toMonthIndex(start.year, start.month);
+    const endIdxExclusive =
+      toMonthIndex(end.year, end.month) + (endsAtPresent ? 0 : 1);
+    const months = endIdxExclusive - startIdx;
+    if (months < 0) return { duration: null, monthInterval: null };
+    const effectiveMonths = months === 0 && endsAtPresent ? 1 : months;
+    const base = formatMonthsDuration(effectiveMonths);
+    return {
+      duration: endsAtPresent ? `${base} as of ${asOfDate}` : base,
+      monthInterval: [startIdx, Math.max(startIdx + 1, endIdxExclusive)],
+    };
+  }
+
+  if (end.year < start.year) return { duration: null, monthInterval: null };
+  if (endsAtPresent) {
+    const approxYears = end.year - start.year;
+    return {
+      duration:
+        approxYears > 0
+          ? `~${approxYears} ${approxYears === 1 ? "year" : "years"} (${start.year} to ${asOfDate}, year-only start)`
+          : `started in ${start.year} (as of ${asOfDate}, year-only start)`,
+      monthInterval: null,
+    };
+  }
+  return {
+    duration: `${start.year} to ${end.year} (year-only dates)`,
+    monthInterval: null,
+  };
+}
+
+function computeNonOverlappingDatedSpan(
+  intervals: readonly (readonly [number, number])[],
+  asOfDate: string,
+  hasCurrentRole: boolean,
+): string | null {
+  if (intervals.length === 0) return null;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of sorted) {
+    const prev = merged.at(-1);
+    if (!prev || start > prev[1]) {
+      merged.push([start, end]);
+    } else if (end > prev[1]) {
+      prev[1] = end;
+    }
+  }
+  const totalMonths = merged.reduce((sum, [start, end]) => sum + (end - start), 0);
+  if (totalMonths <= 0) return null;
+  const earliest = formatMonthStamp(merged[0]![0]);
+  const latestEndIdx = merged.at(-1)![1];
+  const latestLabel = hasCurrentRole
+    ? asOfDate
+    : formatMonthStamp(Math.max(0, latestEndIdx - 1));
+  return `${formatMonthsDuration(totalMonths)} (${earliest} to ${latestLabel})`;
+}
+
+function uniqueSkillsCaseInsensitive(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function skillAppearsInRoleText(roleText: string, skill: string): boolean {
+  const trimmed = skill.trim();
+  if (!trimmed || !roleText) return false;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const flags = trimmed.length === 1 ? "u" : "iu";
+  return new RegExp(
+    `(^|[^A-Za-z0-9+#])${escaped}(?![A-Za-z0-9+#])`,
+    flags,
+  ).test(roleText);
+}
+
+function resolveRoleStatus(role: TimelineRoleInput): "current" | "ended" {
+  const parsedEnd = parseTimelineDate(role.endDate);
+  return role.isCurrent || parsedEnd?.isCurrentToken ? "current" : "ended";
+}
+
+export interface CareerTimelineSkillSpan {
+  skill: string;
+  datedSpan: string | null;
+  roleRefs: string[];
+  spansAllDatedRoles: boolean;
+}
+
+export interface CareerTimelineRoleSpan {
+  experienceId: string;
+  evidenceRef: string;
+  title: string | null;
+  companyName: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  isCurrent: boolean;
+  status: "current" | "ended";
+  duration: string | null;
+  namedSkills?: string[];
+}
+
+export interface CareerTimelineFacts {
+  asOfDate: string;
+  recordedOverallYears: number | null;
+  datedNonOverlappingSpan: string | null;
+  roleSpans: CareerTimelineRoleSpan[];
+  datedSkillSpans?: CareerTimelineSkillSpan[];
+  undatedProfileSkills?: string[];
+}
+
+export function buildCareerTimelineFacts(input: {
+  experiences: readonly {
+    id: string;
+    title: string | null;
+    companyName: string | null;
+    startDate: string | null;
+    endDate: string | null;
+    isCurrent: boolean;
+    isDraft?: boolean;
+    summary?: string | null;
+    achievements?: readonly string[];
+    skills?: readonly string[];
+  }[];
+  yearsExperience: number | null;
+  skills?: readonly string[];
+  asOfDate?: string;
+}): CareerTimelineFacts {
+  const asOfDate = input.asOfDate ?? new Date().toISOString().slice(0, 10);
+  const intervals: Array<readonly [number, number]> = [];
+  let hasCurrentWithInterval = false;
+  const roleSpans: CareerTimelineRoleSpan[] = [];
+  const candidateSkills = uniqueSkillsCaseInsensitive([
+    ...(input.skills ?? []),
+    ...input.experiences.flatMap((exp) => (exp.isDraft ? [] : (exp.skills ?? []))),
+  ]);
+  const roleRecords: Array<{
+    evidenceRef: string;
+    isCurrent: boolean;
+    monthInterval: readonly [number, number] | null;
+    namedSkillKeys: Set<string>;
+  }> = [];
+
+  for (const exp of input.experiences) {
+    if (exp.isDraft) continue;
+    const { duration, monthInterval } = resolveRoleInterval(exp, asOfDate);
+    const status = resolveRoleStatus(exp);
+    if (monthInterval) {
+      intervals.push(monthInterval);
+      if (status === "current") hasCurrentWithInterval = true;
+    }
+    const evidenceRef = `experience:${exp.id}:role`;
+    let namedSkills: string[] | undefined;
+    const namedSkillKeys = new Set<string>();
+    if (candidateSkills.length > 0) {
+      const explicitKeys = new Set(
+        (exp.skills ?? []).map((skill) => skill.trim().toLowerCase()),
+      );
+      const roleText = [
+        exp.title,
+        exp.summary,
+        ...(exp.achievements ?? []),
+      ]
+        .filter((part): part is string => Boolean(part?.trim()))
+        .join("\n");
+      namedSkills = candidateSkills.filter((skill) => {
+        const key = skill.toLowerCase();
+        const matched =
+          explicitKeys.has(key) || skillAppearsInRoleText(roleText, skill);
+        if (matched) namedSkillKeys.add(key);
+        return matched;
+      });
+    }
+    roleRecords.push({
+      evidenceRef,
+      isCurrent: status === "current",
+      monthInterval,
+      namedSkillKeys,
+    });
+    roleSpans.push({
+      experienceId: exp.id,
+      evidenceRef,
+      title: exp.title,
+      companyName: exp.companyName,
+      startDate: exp.startDate,
+      endDate: exp.endDate,
+      isCurrent: exp.isCurrent,
+      status,
+      duration,
+      ...(namedSkills !== undefined ? { namedSkills } : {}),
+    });
+  }
+
+  let datedSkillSpans: CareerTimelineSkillSpan[] | undefined;
+  let undatedProfileSkills: string[] | undefined;
+  if (candidateSkills.length > 0) {
+    const totalDatedRoles = roleRecords.filter(
+      (record) => record.monthInterval !== null,
+    ).length;
+    datedSkillSpans = [];
+    undatedProfileSkills = [];
+    for (const skill of candidateSkills) {
+      const key = skill.toLowerCase();
+      const matching = roleRecords.filter((record) =>
+        record.namedSkillKeys.has(key),
+      );
+      if (matching.length === 0) {
+        undatedProfileSkills.push(skill);
+        continue;
+      }
+      const matchingIntervals = matching
+        .map((record) => record.monthInterval)
+        .filter(
+          (interval): interval is readonly [number, number] =>
+            interval !== null,
+        );
+      const matchingHasCurrent = matching.some(
+        (record) => record.monthInterval !== null && record.isCurrent,
+      );
+      datedSkillSpans.push({
+        skill,
+        datedSpan: computeNonOverlappingDatedSpan(
+          matchingIntervals,
+          asOfDate,
+          matchingHasCurrent,
+        ),
+        roleRefs: matching.map((record) => record.evidenceRef),
+        spansAllDatedRoles:
+          totalDatedRoles > 0 && matchingIntervals.length === totalDatedRoles,
+      });
+    }
+  }
+
+  return {
+    asOfDate,
+    recordedOverallYears: input.yearsExperience,
+    datedNonOverlappingSpan: computeNonOverlappingDatedSpan(
+      intervals,
+      asOfDate,
+      hasCurrentWithInterval,
+    ),
+    roleSpans,
+    ...(datedSkillSpans && datedSkillSpans.length > 0
+      ? { datedSkillSpans }
+      : {}),
+    ...(undatedProfileSkills && undatedProfileSkills.length > 0
+      ? { undatedProfileSkills }
+      : {}),
+  };
+}
+
+export interface DraftTimelineSkillSpan {
+  skill: string;
+  datedSpan: string | null;
+  entryIds: string[];
+  spansAllDatedRoles: boolean;
+}
+
+export interface DraftTimelineRoleSpan {
+  entryId: string;
+  title: string | null;
+  subtitle: string | null;
+  dateRange: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  isCurrent: boolean;
+  status: "current" | "ended";
+  duration: string | null;
+  namedSkills?: string[];
+}
+
+export interface DraftTimelineFacts {
+  asOfDate: string;
+  datedNonOverlappingSpan: string | null;
+  roleSpans: DraftTimelineRoleSpan[];
+  datedSkillSpans?: DraftTimelineSkillSpan[];
+}
+
+export function buildDraftTimelineFacts(
+  sections: readonly {
+    id?: string;
+    label?: string;
+    kind: string;
+    included?: boolean;
+    bullets?: readonly {
+      text: string;
+      included?: boolean;
+    }[];
+    entries: readonly {
+      id: string;
+      included?: boolean;
+      title: string | null;
+      subtitle: string | null;
+      dateRange: string | null;
+      startDate: string | null;
+      endDate: string | null;
+      isCurrent: boolean;
+      summary?: string | null;
+      bullets?: readonly {
+        text: string;
+        included?: boolean;
+      }[];
+    }[];
+  }[],
+  asOfDate = new Date().toISOString().slice(0, 10),
+): DraftTimelineFacts {
+  const intervals: Array<readonly [number, number]> = [];
+  let hasCurrentWithInterval = false;
+  const roleSpans: DraftTimelineRoleSpan[] = [];
+  const draftSkills = uniqueSkillsCaseInsensitive(
+    sections.flatMap((section) => {
+      if (section.included === false) return [];
+      if (section.kind !== "skills" && section.kind !== "keywords") return [];
+      const isLanguageSection =
+        section.id === "section_languages" ||
+        (section.label ?? "").trim().toLowerCase().includes("language");
+      if (isLanguageSection) return [];
+      return (section.bullets ?? [])
+        .filter((bullet) => bullet.included !== false)
+        .map((bullet) => bullet.text);
+    }),
+  );
+  const roleRecords: Array<{
+    entryId: string;
+    isCurrent: boolean;
+    monthInterval: readonly [number, number] | null;
+    namedSkillKeys: Set<string>;
+  }> = [];
+
+  for (const section of sections) {
+    if (section.kind !== "experience" || section.included === false) continue;
+    for (const entry of section.entries) {
+      if (entry.included === false) continue;
+      const { duration, monthInterval } = resolveRoleInterval(entry, asOfDate);
+      const status = resolveRoleStatus(entry);
+      if (monthInterval) {
+        intervals.push(monthInterval);
+        if (status === "current") hasCurrentWithInterval = true;
+      }
+      let namedSkills: string[] | undefined;
+      const namedSkillKeys = new Set<string>();
+      if (draftSkills.length > 0) {
+        const roleText = [
+          entry.title,
+          entry.summary,
+          ...(entry.bullets ?? [])
+            .filter((bullet) => bullet.included !== false)
+            .map((bullet) => bullet.text),
+        ]
+          .filter((part): part is string => Boolean(part?.trim()))
+          .join("\n");
+        namedSkills = draftSkills.filter((skill) => {
+          const matched = skillAppearsInRoleText(roleText, skill);
+          if (matched) namedSkillKeys.add(skill.toLowerCase());
+          return matched;
+        });
+      }
+      roleRecords.push({
+        entryId: entry.id,
+        isCurrent: status === "current",
+        monthInterval,
+        namedSkillKeys,
+      });
+      roleSpans.push({
+        entryId: entry.id,
+        title: entry.title,
+        subtitle: entry.subtitle,
+        dateRange: entry.dateRange,
+        startDate: entry.startDate,
+        endDate: entry.endDate,
+        isCurrent: entry.isCurrent,
+        status,
+        duration,
+        ...(namedSkills !== undefined ? { namedSkills } : {}),
+      });
+    }
+  }
+
+  let datedSkillSpans: DraftTimelineSkillSpan[] | undefined;
+  if (draftSkills.length > 0) {
+    const totalDatedRoles = roleRecords.filter(
+      (record) => record.monthInterval !== null,
+    ).length;
+    datedSkillSpans = [];
+    for (const skill of draftSkills) {
+      const key = skill.toLowerCase();
+      const matching = roleRecords.filter((record) =>
+        record.namedSkillKeys.has(key),
+      );
+      if (matching.length === 0) continue;
+      const matchingIntervals = matching
+        .map((record) => record.monthInterval)
+        .filter(
+          (interval): interval is readonly [number, number] =>
+            interval !== null,
+        );
+      const matchingHasCurrent = matching.some(
+        (record) => record.monthInterval !== null && record.isCurrent,
+      );
+      datedSkillSpans.push({
+        skill,
+        datedSpan: computeNonOverlappingDatedSpan(
+          matchingIntervals,
+          asOfDate,
+          matchingHasCurrent,
+        ),
+        entryIds: matching.map((record) => record.entryId),
+        spansAllDatedRoles:
+          totalDatedRoles > 0 && matchingIntervals.length === totalDatedRoles,
+      });
+    }
+  }
+
+  return {
+    asOfDate,
+    datedNonOverlappingSpan: computeNonOverlappingDatedSpan(
+      intervals,
+      asOfDate,
+      hasCurrentWithInterval,
+    ),
+    roleSpans,
+    ...(datedSkillSpans && datedSkillSpans.length > 0
+      ? { datedSkillSpans }
+      : {}),
+  };
+}
+
 export function buildGroundedResumeRewriteModelPayload(
   input: ResumeGenerationInput,
 ) {
+  const asOfDate = new Date().toISOString().slice(0, 10);
+  const profileSkills = uniqueSkillsCaseInsensitive([
+    ...input.profile.skills,
+    ...input.profile.skillGroups.coreSkills,
+    ...input.profile.skillGroups.tools,
+    ...input.profile.skillGroups.languagesAndFrameworks,
+    ...input.profile.skillGroups.highlightedSkills,
+  ]);
   return {
     ...(input.resumeText?.trim() ? { baseResumeText: input.resumeText } : {}),
     groundingEvidence: {
       version: 1,
       items: buildResumeGenerationEvidenceCatalog(input),
     },
+    careerTimeline: buildCareerTimelineFacts({
+      experiences: input.profile.experiences,
+      yearsExperience: input.profile.yearsExperience,
+      skills: profileSkills,
+      asOfDate,
+    }),
+    asOfDate,
     ...("language" in input
       ? {
           targetLanguage:
@@ -293,6 +930,7 @@ export function buildGroundedResumeRewriteModelPayload(
     targetJob: {
       title: input.job.title,
       company: input.job.company,
+      summary: input.job.summary,
       description: compactJobDescriptionForModel(input.job.description),
       responsibilities: input.job.responsibilities,
       minimumQualifications: input.job.minimumQualifications,
@@ -301,6 +939,15 @@ export function buildGroundedResumeRewriteModelPayload(
       keywordSignals: input.job.keywordSignals,
       listingRequestedSkills: collectListingRequestedSkills(input.job),
     },
+    ...("currentResume" in input && input.currentResume
+      ? {
+          currentResume: input.currentResume,
+          currentResumeTimeline: buildDraftTimelineFacts(
+            input.currentResume.sections,
+            asOfDate,
+          ),
+        }
+      : {}),
     ...("researchContext" in input && input.researchContext
       ? { researchContext: input.researchContext }
       : {}),
@@ -326,12 +973,22 @@ export function parseEvidenceLinkedText(
   const sourceIds = z
     .array(EvidenceReferenceSchema)
     .safeParse(structured?.sourceAchievementIds ?? []);
+  const assumption =
+    structured?.inferred === false
+      ? null
+      : normalizeNullableText(structured?.assumption);
+  const inferred =
+    structured?.inferred === false
+      ? false
+      : structured?.inferred === true || Boolean(assumption);
   return {
     text,
     evidenceRefs: parsedRefs.success
       ? Array.from(new Set(parsedRefs.data))
       : [],
-    inferred: structured?.inferred === true,
+    inferred,
+    assumption,
+    jobRef: normalizeNullableText(structured?.jobRef),
     sourceAchievementIds: sourceIds.success
       ? Array.from(new Set(sourceIds.data))
       : [],
@@ -843,11 +1500,11 @@ export function describeAggressiveResumeEditPolicy(
     return null;
   }
   return [
-    "This draft uses aggressive tailoring to help the resume clear screening for a first interview.",
-    "Keep bounded stretches of saved evidence: you may state evidenced years of experience one year higher when the listing itself asks for that figure, and you may name an adjacent technology, library, framework, or tool the listing asks for — required or preferred, including technologies named only in qualifications — in both the prose and the skills section, whenever the saved evidence shows professional experience in the same field and the candidate's stack makes it credible.",
-    "Never move the person into a different profession, claim licensed, clinical, or safety-critical duties, give a student or junior a director-level title, or invent employers, dates, past-role titles, degrees, credentials, certifications, licenses, team size, leadership, or a technology absent from both the saved evidence and the job listing.",
-    "Keep every real role with at least one real bullet, keep the person's real skills and languages alongside the job's, and use a posting phrase once rather than in every bullet.",
-    "The candidate reviews and takes responsibility for every stretch before export; state what you changed plainly, do not remove a stretch the person chose, and do not lecture.",
+    "This draft uses opt-in Aggressive tailoring to help land the first interview, and the candidate reviews and explicitly approves this exact draft before Apply can use it.",
+    "Preserve and propose bold, job-specific claims that go meaningfully further than Tailored wherever the candidate's real background provides a credible bridge: adjacent skills, frameworks, libraries, and tools the listing asks for (required or preferred, in responsibilities or qualifications), realistic adjacent responsibilities and implementation details anchored to their real roles, and inferred durations grounded in their real employment timeline.",
+    "Mark every line that goes beyond literal saved Profile facts with inferred:true and a concise plain-language assumption note so the candidate can review, edit, or remove assumptions in one pass before approving; never present an inferred claim as verified or write it into their permanent Profile.",
+    "Never move the person into an unrelated profession, claim licensed, clinical, or safety-critical duties, give a student or junior a director-level title, copy the hiring company's product or customers into past work, or invent employers, employment dates, past-role titles, degrees, certifications, licenses, team size, leadership, unrelated metrics, or a technology absent from both the saved evidence and the job listing.",
+    "Keep every real role with at least one strong bullet, keep the person's real skills and languages alongside the job's, and do not remove a stretch the person chose or lecture them.",
   ].join(" ");
 }
 

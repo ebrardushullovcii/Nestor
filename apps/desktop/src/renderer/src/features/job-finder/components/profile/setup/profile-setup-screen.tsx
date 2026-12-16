@@ -65,6 +65,8 @@ import {
   getUnreadImportSetupSteps,
 } from "./profile-setup-import-sections";
 import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
+import { AiConnectionStatus } from "../../ai-connection-status";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "../../../lib/job-finder-route-hrefs";
 
 // Guided setup is always one column: the step editor owns the full width and
 // the review queue renders full-width beneath it. A second column used to
@@ -124,6 +126,9 @@ export function getProfileSetupContentClassName(
 
 export function ProfileSetupScreen(props: {
   actionState: { message: string | null };
+  /** Sticky refusal from the last failed resume upload/analysis. */
+  importError?: string | null;
+  onDismissImportError?: () => void;
   importResumeGuardMessage: string | null;
   isImportResumePending: boolean;
   isProfileSetupPending: boolean;
@@ -185,6 +190,8 @@ export function ProfileSetupScreen(props: {
 }) {
   const {
     actionState,
+    importError = null,
+    onDismissImportError,
     importResumeGuardMessage,
     isImportResumePending: localImportPending,
     isProfileSetupPending,
@@ -222,7 +229,9 @@ export function ProfileSetupScreen(props: {
 
   const {
     backgroundArrays,
+    clearOwnSave,
     markOwnSave,
+    reconcileOwnSave,
     saveBaseline,
     backgroundMergeNotice,
     discardEditsAndReloadCanonical,
@@ -289,12 +298,18 @@ export function ProfileSetupScreen(props: {
     hasUnsavedChanges: hasUnsavedSetupChanges,
     onContinueToProfile,
     onResumeSetup,
-    onSaveSetupStep: (nextProfile, nextPreferences, nextStep, options) => {
+    onSaveSetupStep: async (nextProfile, nextPreferences, nextStep, options) => {
       markOwnSave(nextProfile, nextPreferences);
-      return onSaveSetupStep(nextProfile, nextPreferences, nextStep, {
+      const result = await onSaveSetupStep(nextProfile, nextPreferences, nextStep, {
         ...options,
         baseline: saveBaseline(),
       });
+      if (result === false) {
+        clearOwnSave(nextProfile, nextPreferences);
+      } else {
+        reconcileOwnSave(nextProfile, nextPreferences);
+      }
+      return result !== false;
     },
     resumeApplicationMode: selectedResumeApplicationMode,
     preferencesFormValues: () => preferencesForm.getValues(),
@@ -501,6 +516,7 @@ export function ProfileSetupScreen(props: {
       latestResumeImportReviewCandidates={latestResumeImportReviewCandidates}
       onApplyReviewAction={onApplyProfileSetupReviewAction}
       onEditReviewItem={handleEditReviewItem}
+      profile={profile}
     />
   );
 
@@ -582,6 +598,11 @@ export function ProfileSetupScreen(props: {
             }
           />
 
+          <AiConnectionStatus
+            onOpenSettings={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
+            surface="setup"
+          />
+
           {isPristineSetup ? null : (
             <ProfileSetupPathCard
               currentStep={profileSetupState.currentStep}
@@ -631,6 +652,8 @@ export function ProfileSetupScreen(props: {
           {isPristineSetup ||
           profileSetupState.currentStep === "import" ? null : (
             <ProfileSetupImportNotice
+              importError={importError}
+              {...(onDismissImportError ? { onDismissImportError } : {})}
               onImportResume={onImportResume}
               onOpenNeedsYou={() => void navigate("/job-finder/actions")}
               resumeImportProgress={resumeImportProgress}
@@ -674,6 +697,8 @@ export function ProfileSetupScreen(props: {
             >
               <ProfileSetupSummaryCards
                 actionMessage={actionState.message}
+                importError={importError}
+                {...(onDismissImportError ? { onDismissImportError } : {})}
                 interruptedImportMessage={interruptedImportMessage}
                 interruptedImportFileName={interruptedImportFileName}
                 {...(onRetryInterruptedImport
@@ -744,6 +769,8 @@ export function ProfileSetupScreen(props: {
                 hasUnsavedChanges={hasUnsavedSetupChanges}
                 inlineFooter={false}
                 importDisabledReason={importResumeGuardMessage ?? null}
+                importError={importError}
+                {...(onDismissImportError ? { onDismissImportError } : {})}
                 interruptedImportMessage={interruptedImportMessage}
                 interruptedImportFileName={interruptedImportFileName}
                 {...(onRetryInterruptedImport

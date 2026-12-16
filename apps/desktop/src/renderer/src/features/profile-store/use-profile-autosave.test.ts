@@ -71,3 +71,35 @@ it("saveNow waits for a write under way, then reports it", async () => {
   await expect(saved).resolves.toBe(true);
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+it("does not flush on unmount when flushOnUnmount is false or cancel() was called", async () => {
+  const saveConflict = vi.fn(() => Promise.resolve(true));
+  const first = renderHook(() =>
+    useProfileAutosave({
+      value: { name: "Conflicted" },
+      blocked: true,
+      flushOnUnmount: false,
+      save: saveConflict,
+    }),
+  );
+  first.unmount();
+  await Promise.resolve();
+  expect(saveConflict).not.toHaveBeenCalled();
+
+  const saveDiscarded = vi.fn(() => Promise.resolve(true));
+  const preserveDiscarded = vi.fn(() => Promise.resolve());
+  const second = renderHook(() =>
+    useProfileAutosave({
+      value: { name: "Discarded" },
+      blocked: false,
+      preserve: preserveDiscarded,
+      save: saveDiscarded,
+    }),
+  );
+  act(() => {
+    second.result.current.cancel();
+  });
+  second.unmount();
+  await Promise.resolve();
+  expect(saveDiscarded).not.toHaveBeenCalled();
+});

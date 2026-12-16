@@ -72,8 +72,20 @@ export function SitePicker(props: {
   useEffect(() => {
     if (!sites.loading && !sites.error) onEnabledTotal?.(total);
   }, [onEnabledTotal, sites.error, sites.loading, total]);
+  // Before the first read the count is unknown. A bar about as wide as
+  // "All 20 sites" holds the button's size, so the search row does not shift
+  // when the number lands; its name stays "Your sites".
   const label =
-    sites.loading && total === 0
+    sites.loading && !sites.loaded ? (
+      <>
+        <span
+          aria-hidden="true"
+          className="skeleton block h-3 w-[4.5rem]"
+          data-site-picker-placeholder
+        />
+        <span className="sr-only">Your sites</span>
+      </>
+    ) : sites.loading && total === 0
       ? "Your sites"
       : total === 0
         ? "No sites yet"

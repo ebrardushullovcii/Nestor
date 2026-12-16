@@ -18,10 +18,37 @@ export const FACT_FOR_LABEL = [
   [/linkedin|professional profile/iu, /linkedin/iu],
 ];
 
-function lastPageView(messages) {
-  return messages.findLast((message) =>
+// Apply sends only changes after the first page. Keep unchanged controls
+// (including the submit button) and use the new values and handles.
+function currentPage(messages) {
+  const at = messages.findLastIndex((message) =>
     /Page: http\S*\n/u.test(message.content ?? ""),
-  )?.content;
+  );
+  if (at < 0) return null;
+  const page = parseView(messages[at].content);
+  const fields = new Map(page.fields.map((field) => [field.ref, field]));
+  for (const message of messages.slice(at + 1)) {
+    const content = String(message.content ?? "");
+    if (!content.includes("Page update:")) continue;
+    const changed = parseView(content);
+    const previous = new Map(fields);
+    const removed = content.match(/^Removed fields [^:]+: ([^.\n]+)/mu)?.[1];
+    for (const ref of removed?.split(", ") ?? []) fields.delete(ref);
+    for (const [, from, to] of content.matchAll(
+      /\b([ac]\d+) → ([ac]\d+)\b/gu,
+    )) {
+      const field = previous.get(from);
+      if (!field) continue;
+      fields.delete(from);
+      fields.set(to, { ...field, ref: to });
+    }
+    for (const field of changed.fields) fields.set(field.ref, field);
+    if (/^Buttons:/mu.test(content)) {
+      page.next = changed.next;
+      page.submit = changed.submit;
+    }
+  }
+  return { ...page, fields: [...fields.values()] };
 }
 
 function catalog(messages) {
@@ -40,6 +67,31 @@ function catalog(messages) {
       if (typeof fact?.value === "string") facts.set(fact.id, fact.value);
   }
   return facts;
+}
+
+// The scripted provider receives a compact JSON catalog alongside the first
+// page. A newer catalog supersedes earlier choices, even when it has no CV.
+function resumeDocumentId(messages) {
+  for (const message of messages.toReversed()) {
+    const content = String(message.content ?? "");
+    const catalog = content.match(
+      /^Available application documents[^\n]*\n([^\n]*)/mu,
+    );
+    if (catalog) {
+      try {
+        const documents = JSON.parse(catalog[1]);
+        return documents.find((file) => file.kind === "resume")?.id;
+      } catch {
+        return undefined;
+      }
+    }
+    // Older recordings describe the resume as the first bullet.
+    const legacy = content.match(
+      /^Available documents for this application[^\n]*\n- ([^:\s]+):/mu,
+    );
+    if (legacy) return legacy[1];
+  }
+  return undefined;
 }
 
 function parseView(view) {
@@ -73,26 +125,34 @@ function parseView(view) {
 
 /** One tool call for this turn: { name, args }. */
 export function decideApplyAction(messages) {
-  const view = lastPageView(messages);
-  if (!view) return { name: "observe", args: {} };
-  const page = parseView(view);
+  const page = currentPage(messages);
+  if (!page) return { name: "observe", args: {} };
   const facts = catalog(messages);
-  // After submit_application Job Finder either sent the form or stopped it
-  // for the person; either way this run is over.
+  // This scripted model knows the exact success page served by the local
+  // load fixture. A button press alone isn't evidence of delivery.
   const lastCall = messages
     .findLast((m) => m.role === "assistant" && m.tool_calls?.length)
     ?.tool_calls?.at(-1)?.function.name;
-  if (lastCall === "submit_application")
+  if (lastCall === "submit_application") {
+    const confirmation = "Thank you! Your application has been received.";
+    const confirmed =
+      messages.at(-1)?.role === "tool" &&
+      messages.at(-1)?.content?.includes(confirmation);
+    const evidence = confirmed
+      ? confirmation
+      : "No replica receipt was visible after the press.";
     return {
       name: "finish",
-      args: { reason: "The form is complete; Job Finder has the send." },
+      args: {
+        reason: evidence,
+        sendOutcome: {
+          outcome: confirmed ? "confirmed" : "uncertain",
+          evidence,
+        },
+      },
     };
-  const documentId = messages
-    .map((m) => m.content ?? "")
-    .join("\n")
-    .match(
-      /Available documents for this application[^\n]*\n- ([^:\s]+):/u,
-    )?.[1];
+  }
+  const documentId = resumeDocumentId(messages);
   // A step this script already filled twice: what is left needs the person.
   let viewKey = null;
   let triesHere = 0;
@@ -152,12 +212,24 @@ export function decideApplyAction(messages) {
     }
     return { name: "fill_fields", args };
   }
-  if (leftForPerson.length > 0 || triesHere >= 2)
+  if (entries.length)
     return {
       name: "finish",
       args: {
-        reason: `Filled what the profile answers; ${leftForPerson.length || "some"} required question(s) need the person.`,
+        reason: "The replica form did not keep its filled fields.",
+        stuck: true,
+      },
+    };
+  if (leftForPerson.length > 0)
+    return {
+      name: "finish",
+      args: {
+        reason: "The profile does not answer every required question.",
         needsPerson: true,
+        forPerson: leftForPerson.map(({ ref, label }) => ({
+          ref,
+          question: label,
+        })),
       },
     };
   if (page.next && !page.submit)
@@ -165,9 +237,12 @@ export function decideApplyAction(messages) {
       name: "click",
       args: { ref: page.next.ref, reason: "Go to the next step." },
     };
-  // Complete: say so with the form's own send button. Job Finder presses it
-  // only when the person allowed sending; otherwise it stops, ready.
-  if (page.submit)
+  const fillOnly = messages.some(
+    (message) =>
+      message.role === "system" &&
+      message.content?.includes("Mode: Fill in for me."),
+  );
+  if (page.submit && !fillOnly)
     return { name: "submit_application", args: { ref: page.submit.ref } };
   return {
     name: "finish",

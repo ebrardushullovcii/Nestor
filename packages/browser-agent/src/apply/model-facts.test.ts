@@ -42,6 +42,288 @@ function makeSources(
   };
 }
 
+it("keeps draft profile records out of the owner message and catalog, preserving the original resume and dated suggestions", () => {
+  const sources = makeSources([]);
+  sources.profile = CandidateProfileSchema.parse({
+    ...sources.profile,
+    experiences: [
+      { id: "draft-job", companyName: "Draft Employer", isDraft: true },
+      { id: "confirmed-job", companyName: "Confirmed Employer" },
+    ],
+    education: [
+      { id: "draft-school", schoolName: "Draft School", isDraft: true },
+    ],
+    certifications: [
+      { id: "draft-cert", name: "Draft Certificate", isDraft: true },
+    ],
+    links: [
+      { id: "draft-link", url: "https://draft.example.test", isDraft: true },
+    ],
+    baseResume: {
+      ...sources.profile.baseResume,
+      textContent: "Original resume evidence",
+    },
+  });
+  sources.reusableAnswers = [
+    {
+      id: "draft-answer",
+      kind: "work_authorization",
+      label: "Permission",
+      question: "Authorized?",
+      answer: "Unconfirmed response",
+      needsConfirmation: true,
+      context: { scope: "global", country: "DE", savedAt: 123 },
+      roleFamilies: [],
+      proofEntryIds: [],
+    },
+  ];
+  const messages = applicationModelFactsMessages(sources, false);
+  expect(messages.owner).toContain("Confirmed Employer");
+  expect(messages.owner).toContain("Original resume evidence");
+  expect(messages.owner).not.toMatch(
+    /Draft Employer|Draft School|Draft Certificate|draft\.example|Unconfirmed response/u,
+  );
+  expect(messages.savedAnswers).toContain('"needsConfirmation":true');
+  expect(messages.savedAnswers).toContain('"savedAt":123');
+  expect(sources.profile.experiences).toHaveLength(2);
+});
+
+it("shows all related jobs beside the current, confirmed and uncertain application records", () => {
+  const at = "2026-12-01T10:00:00.000Z";
+  const sources = makeSources(
+    (["running", "submitted", "uncertain"] as const).map((state, i) => ({
+      source: "applications",
+      id: i + 1,
+      jobId: 100 + i,
+      mode: "autonomous_submit",
+      title: "Senior Engineer",
+      company: i === 2 ? "Earlier board label" : "Acme Corp",
+      location: "Remote",
+      state,
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: state === "submitted" ? at : null,
+      error: null,
+      url: `https://jobs.example.test/roles/${100 + i}`,
+      applyUrl: null,
+      submissionOutcome: i
+        ? {
+            outcome: i === 1 ? "submitted" : "outcome_uncertain",
+            attemptedAt: at,
+            verifiedAt: i === 1 ? at : null,
+            evidence: [],
+          }
+        : null,
+    })),
+  );
+  sources.history!.tracker.push({
+    source: "tracker",
+    jobId: 103,
+    title: "Senior Engineer",
+    company: "Earlier board label",
+    status: "applied",
+    statusAt: at,
+    appliedAt: at,
+    events: [],
+  });
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    id: 101 + i,
+    company: "Acme Corp",
+    title: "Senior Engineer",
+    location: `Region ${i + 1}`,
+    stage: "found" as const,
+    fitScore: i || null,
+    url: `https://jobs.example.test/roles/${101 + i}`,
+  }));
+  sources.relatedPostings = rows.map((row) => ({
+    ...row,
+    url: row.url + "?token=private-value",
+  }));
+  const { job } = applicationModelFactsMessages(sources, false, "application_1");
+  expect(job).not.toContain("private-value");
+  expect(job).toContain("employer's requisition IDs");
+  expect(job).toContain("Treat distinct requisitions separately");
+  expect(JSON.parse(job.slice(job.indexOf("{")))).toMatchObject({
+    relatedPostings: rows,
+    currentApplication: { id: 1, jobId: 100 },
+    alreadySentToEmployer: [{ applicationId: 2 }],
+    unresolvedPriorSends: [{ applicationId: 3 }],
+    sameEmployerHistory: [
+      { jobId: 101, submissionOutcome: { outcome: "submitted" } },
+      { jobId: 102, submissionOutcome: { outcome: "outcome_uncertain" } },
+      { jobId: 103, source: "tracker" },
+    ],
+  });
+});
+
+it("keeps prior employer choices tied to their posting even when another role has the same title", () => {
+  const at = "2026-12-01T10:00:00.000Z";
+  const choice = { question: "Do you live in the stated location?", answer: "Yes" };
+  const sources = makeSources(
+    ["Remote - Europe", "Germany"].map((location, i) => ({
+      source: "applications",
+      id: i + 1,
+      jobId: i + 100,
+      mode: "autonomous_submit",
+      title: "Senior Engineer",
+      company: "Acme Corp",
+      location,
+      state: "submitted",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: at,
+      error: null,
+      url: `https://jobs.example.test/roles/${i}`,
+      applyUrl: null,
+      reviewChoices: [choice],
+      sendForms: [{ sendCallId: `send-${i}`, attempt: 1, choices: [choice] }],
+      submissionOutcome: null,
+    })),
+  );
+  sources.posting.location = "United Kingdom";
+  const { job } = applicationModelFactsMessages(sources, false);
+  const prior = { ...choice, roleLocation: "Remote - Europe" };
+  expect(JSON.parse(job.slice(job.indexOf("{")))).toMatchObject({
+    sameEmployerHistory: [
+      { reviewChoices: [prior], sendForms: [{ choices: [prior] }] },
+      { reviewChoices: [{ ...choice, roleLocation: "Germany" }] },
+    ],
+  });
+  const applications = sources.history!.applications;
+  applications.push({ ...applications[0], id: 3, jobId: 102, location: "United Kingdom" });
+  const message = applicationResumeFactsMessage({
+    sources,
+    application: { applicationRecordId: "application_3" },
+    earlierQuestionAnswers: [{
+      priorRole: { company: "Acme Corp", title: "Senior Engineer" },
+      prompt: choice.question,
+      answer: choice.answer,
+      options: ["Yes", "No"],
+      siteOrigin: "https://jobs.example.test",
+      country: "",
+      savedAt: 1,
+    }],
+  }, "");
+  expect(message).toContain('"matchingRoleLocations":["Remote - Europe","Germany"]');
+});
+
+it("shows Apply a confirmed send to the same board posting under its earlier title", () => {
+  const at = "2026-12-10T09:00:00.000Z";
+  const record = (
+    id: number,
+    jobId: number,
+    title: string,
+    url: string,
+    state: "running" | "submitted",
+  ) => ({
+    source: "applications" as const,
+    id,
+    jobId,
+    mode: "autonomous_submit" as const,
+    title,
+    company: "Capmo",
+    location: "Remote (Everywhere)",
+    state,
+    attempt: 1,
+    queuedAt: at,
+    updatedAt: at,
+    submittedAt: state === "submitted" ? at : null,
+    error: null,
+    url,
+    applyUrl: url,
+    submissionOutcome:
+      state === "submitted"
+        ? {
+            outcome: "submitted" as const,
+            attemptedAt: at,
+            verifiedAt: at,
+            evidence: [],
+          }
+        : null,
+  });
+  const office =
+    "https://wellfound.com/jobs/4420223-senior-fullstack-engineer-event-driven-systems-3-days-in-the-office";
+  const remote =
+    "https://wellfound.com/jobs/4420223-senior-product-engineer-with-ai-remote";
+  const sources = makeSources([
+    record(
+      7,
+      1952,
+      "Senior Fullstack Engineer (3 days in the office)",
+      office,
+      "running",
+    ),
+    record(
+      692,
+      10315,
+      "Senior Product Engineer with AI (remote)",
+      remote,
+      "submitted",
+    ),
+    record(
+      693,
+      20001,
+      "Engineering Manager",
+      "https://wellfound.com/jobs/5133312-engineering-manager",
+      "submitted",
+    ),
+  ]);
+  sources.posting = {
+    title: "Senior Fullstack Engineer (3 days in the office)",
+    company: "Capmo",
+    location: "Berlin, Germany",
+    description: "Build construction software.",
+  };
+  sources.relatedPostings = [
+    {
+      id: 10315,
+      title: "Senior Product Engineer with AI (remote)",
+      company: "Capmo",
+      location: "Remote (Everywhere)",
+      stage: "applied",
+      fitScore: 90,
+      url: remote,
+      sharedPostingNumber: "4420223",
+    },
+  ];
+  const { job } = applicationModelFactsMessages(
+    sources,
+    false,
+    "application_7",
+    undefined,
+    office,
+  );
+  expect(job).toContain("sharedPostingNumber");
+  const facts = JSON.parse(job.slice(job.indexOf("{"))) as {
+    relatedPostings: unknown;
+    alreadySentToEmployer: unknown;
+  };
+  expect(facts.relatedPostings).toEqual([
+    expect.objectContaining({ id: 10315, sharedPostingNumber: "4420223" }),
+  ]);
+  // The send to the same board posting comes first, though its title and
+  // address differ; another posting of this employer is not marked.
+  expect(facts.alreadySentToEmployer).toEqual([
+    {
+      applicationId: 692,
+      title: "Senior Product Engineer with AI (remote)",
+      location: "Remote (Everywhere)",
+      submittedAt: at,
+      sameTitle: false,
+      sharedPostingNumber: "4420223",
+    },
+    {
+      applicationId: 693,
+      title: "Engineering Manager",
+      location: "Remote (Everywhere)",
+      submittedAt: at,
+      sameTitle: false,
+    },
+  ]);
+});
+
 describe("model-facts URL sanitization", () => {
   it("omits rejected URLs (javascript:, file:, mailbox, mailto:) instead of falling back to raw record.url", () => {
     const at = "2026-12-01T10:00:00.000Z";
@@ -155,6 +437,99 @@ describe("model-facts URL sanitization", () => {
     expect(otherEntry).toBeDefined();
     expect("url" in otherEntry!).toBe(false);
     expect(otherEntry!.applyUrl).toBeNull();
+  });
+
+  it("identifies prior uploads by version and format when the employer keeps the same filename", () => {
+    const old = {
+      field: "CV",
+      fileName: "resume.docx",
+      documentId: "document_asset_resume_7_old_docx",
+      savedSha256: "a".repeat(64),
+      label: "Your CV",
+    };
+    const doc = {
+      id: "document_asset_resume_7_new_docx",
+      sha256: "b".repeat(64),
+      label: "Approved Word version",
+      kind: "resume" as const,
+      fileName: old.fileName,
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      loadBytes: () => Promise.resolve(new Uint8Array()),
+    };
+    const message = applicationResumeFactsMessage({
+      sources: { documents: [doc] },
+      priorUploadReceipts: [old],
+      earlierAttachments: [{...old, documentId: doc.id, savedSha256: doc.sha256}],
+    }, "The site shows resume.docx");
+    expect(message).toContain('"version":"different"');
+    expect(message).toContain('"version":"current"');
+    expect(message).toContain('"selectedDocumentId":"document_asset_resume_7_new_docx"');
+    expect(message).toContain("Replace an obsolete resume");
+  });
+
+  it("distinguishes this employer's work history from an empty application history on the form", () => {
+    const message = applicationResumeFactsMessage(
+      { sources: makeSources([]), earlierQuestionAnswers: [] },
+      "Have you ever worked here?",
+    );
+    expect(message).toContain('Employer for this form (data): "Acme Corp"');
+    expect(message).toContain("Never infer No from a missing record");
+    expect(message).toContain("ask via forPerson if required");
+    expect(message).toContain("their standing instruction for unlisted employment");
+  });
+
+  it("shows how to credit the actual earlier employer answer on a batched choice", () => {
+    const entry = {
+      priorRole: { company: "Acme Corp", title: "Engineer" },
+      storedFactId: "employerAnswer.23",
+      prompt: "Have you worked for us before?",
+      answer: "Yes",
+      options: ["Yes", "No"],
+      siteOrigin: "https://acme.example",
+      country: "",
+      savedAt: 123,
+      correctedAt: 456,
+    };
+    const render = (answer: typeof entry & { withdrawnAt?: number }) =>
+      applicationResumeFactsMessage(
+        { sources: makeSources([]), earlierQuestionAnswers: [answer] },
+        "Have you previously worked here?",
+      );
+    expect(render(entry)).toContain('"storedFactId":"employerAnswer.23"');
+    expect(render(entry)).toContain('"correctedAt":456');
+    expect(render(entry)).toContain("In fill_fields put storedFactId inside");
+    expect(render({ ...entry, withdrawnAt: 789 })).not.toContain("In fill_fields put storedFactId inside");
+  });
+
+  it("separates a former question's assumptions from current form requirements and recorded facts", () => {
+    const text = applicationResumeFactsMessage(
+      {
+        pendingQuestions: [{
+          id: 71,
+          prompt: "Can you work local hours? This is required.",
+          input: "text",
+          options: [],
+          openedAt: "2026-12-12T12:00:00.000Z",
+          scope: { country: "", siteOrigin: "https://employer.example" },
+          description: "Overlap with our team",
+          previousField: {
+            prompt: "Please confirm!",
+            isRequired: false,
+            answerControlType: "text",
+            answerOptions: null,
+            kind: "other",
+          },
+        }],
+      },
+      "Overlap with our team (optional)",
+    );
+    expect(text).toContain("This is required.");
+    expect(text).toContain('"isRequired":false');
+    expect(text).toContain("Earlier questions are model requests");
+    expect(text).toContain("current field and its validation");
+    expect(text).toContain("optional");
+    expect(text).toContain("settledQuestionIds");
+    expect(text).not.toContain("Keep questions that still ask for a missing fact or separate commitment open");
   });
 
   it("omits rejected postingUrl in priorSiteSends on applicationResumeFactsMessage", () => {
@@ -572,7 +947,11 @@ describe("model-facts proof-bank employer provenance", () => {
     expect(staleMessage).toContain("live tab probe: tab_missing");
     expect(staleMessage).toContain("Alex-Rivera-Resume.pdf");
     expect(staleMessage).toContain("do not re-tailor or re-ask");
-    expect(staleMessage).toContain("application_closed");
+    for (const message of [liveMessage, staleMessage]) {
+      expect(message).toContain("call finish with applicationClosed: true");
+      expect(message).toContain("evidence in reason");
+      expect(message).not.toContain("application_closed");
+    }
   });
 
   it("injects profile applicationFacts, standingFacts, global saved answers, and structured openNeedsYouQuestions into apply model messages", () => {
@@ -673,8 +1052,30 @@ describe("model-facts proof-bank employer provenance", () => {
     expect(messages.savedAnswers).toContain('context.scope "global"');
     expect(messages.savedAnswers).toContain('"scope":"global"');
     expect(messages.savedAnswers).toContain('"country":"DE"');
-    expect(messages.job).toContain(JSON.stringify(openNeedsYouQuestions));
-    expect(messages.job).toContain("sameAsTaskId");
+    expect(messages.openQuestions).toContain(
+      JSON.stringify(openNeedsYouQuestions),
+    );
+    expect(messages.job).not.toContain(JSON.stringify(openNeedsYouQuestions));
+
+    // Across two different employers, owner + completeHistory + savedAnswers +
+    // openQuestions stay byte-identical ahead of per-job facts for KV caching.
+    const secondEmployer = applicationModelFactsMessages(
+      {
+        ...sources,
+        posting: {
+          ...sources.posting,
+          company: "OtherCorp",
+          title: "Principal Engineer",
+        },
+      },
+      true,
+      "application_2",
+      openNeedsYouQuestions,
+    );
+    expect(secondEmployer.owner).toBe(messages.owner);
+    expect(secondEmployer.savedAnswers).toBe(messages.savedAnswers);
+    expect(secondEmployer.openQuestions).toBe(messages.openQuestions);
+    expect(messages.openQuestions).toContain("sameAsTaskId");
 
     // Long standingFacts and workAuthorizationInOwnWords dereference via JSON Pointer `at`.
     const longStanding =
@@ -712,6 +1113,7 @@ describe("model-facts proof-bank employer provenance", () => {
     ).toEqual({
       id: "profile.applicationFacts.standingFacts.0",
       at: "/applicationFacts/standingFacts/0",
+      label: "your standing application facts",
     });
     expect(longOwner.applicationFacts.standingFacts[0]).toBe(
       longStanding.trim(),
@@ -724,9 +1126,200 @@ describe("model-facts proof-bank employer provenance", () => {
     ).toEqual({
       id: "profile.workEligibility.workAuthorizationInOwnWords",
       at: "/workEligibility/workAuthorizationInOwnWords",
+      label: "your work authorization",
     });
     expect(longOwner.workEligibility.workAuthorizationInOwnWords).toBe(
       longWorkAuth.trim(),
     );
   });
+
+  it("keeps each stored fact's meaning and scope beside its value in the catalog", () => {
+    const sources = makeSources([]);
+    sources.profile = CandidateProfileSchema.parse({
+      ...sources.profile,
+      workEligibility: {
+        authorizedWorkCountries: ["Kosovo"],
+        requiresVisaSponsorship: true,
+        willingToRelocate: true,
+        preferredRelocationRegions: ["Berlin"],
+        remoteEligible: true,
+      },
+    });
+    const messages = applicationModelFactsMessages(sources, false);
+    const owner = JSON.parse(
+      messages.owner.slice(messages.owner.indexOf("{")),
+    ) as {
+      eligibilityInterpretation: string;
+      storedFactCatalog: Array<{
+        id: string;
+        value?: string;
+        at?: string;
+        label: string;
+        scope?: string;
+      }>;
+    };
+    const entry = (id: string) =>
+      owner.storedFactCatalog.find((fact) => fact.id === id);
+
+    expect(entry("profile.workEligibility.requiresVisaSponsorship")).toEqual({
+      id: "profile.workEligibility.requiresVisaSponsorship",
+      value: "Yes",
+      label: "whether you require visa sponsorship",
+      scope:
+        "Applies to work in a country outside workEligibility.authorizedWorkCountries. In a listed country the person can work without sponsorship; a limitedWorkPermissions entry or workAuthorizationInOwnWords statement for a country governs that country.",
+    });
+    const relocation = entry("profile.workEligibility.willingToRelocate");
+    expect(relocation).toMatchObject({
+      value: "Yes",
+      label:
+        "whether you are willing to relocate within your chosen destinations",
+    });
+    expect(relocation?.scope).toContain(
+      "Covers only the places in workEligibility.preferredRelocationRegions",
+    );
+    expect(entry("profile.workEligibility.remoteEligible")?.scope).toContain(
+      "not permission to work from or in other countries",
+    );
+    // Every catalog entry says what it is.
+    for (const fact of owner.storedFactCatalog)
+      expect(fact.label.length).toBeGreaterThan(0);
+    // The sponsorship reading is given even without limited permits.
+    expect(owner.eligibilityInterpretation).toContain(
+      "requiresVisaSponsorship is about work outside authorizedWorkCountries",
+    );
+    expect(owner.eligibilityInterpretation).not.toContain(
+      "Limited permissions",
+    );
+    expect(messages.owner).toContain(
+      "label says what each fact is; scope, when present, says where it holds",
+    );
+  });
+});
+
+it("shows every spoken language, native ones included, with a plain instruction to list all of them", () => {
+  const sources = makeSources([]);
+  sources.profile = CandidateProfileSchema.parse({
+    ...sources.profile,
+    spokenLanguages: [
+      { id: "lang-en", language: "English", proficiency: "Fluent (C2)" },
+      { id: "lang-sq", language: "Albanian", proficiency: "Native" },
+      { id: "lang-de", language: "German", proficiency: "Basic (A2)" },
+    ],
+  });
+  const { owner } = applicationModelFactsMessages(sources, false);
+  for (const value of [
+    "English",
+    "Fluent (C2)",
+    "Albanian",
+    "Native",
+    "German",
+    "Basic (A2)",
+  ])
+    expect(owner).toContain(`"${value}"`);
+  expect(owner).toContain(
+    "spokenLanguages lists every language the person speaks, native languages included, each with its recorded level. When a form asks which languages the person speaks, give all of them, not only the posting's language.",
+  );
+
+  // No languages recorded: no instruction about a list that is not there.
+  expect(applicationModelFactsMessages(makeSources([]), false).owner).not.toContain(
+    "spokenLanguagesGuidance",
+  );
+});
+
+it("lets work history at a listed subsidiary confirm prior employment while a missing record stays unknown", () => {
+  const message = applicationResumeFactsMessage(
+    { sources: makeSources([]), earlierQuestionAnswers: [] },
+    "Have you previously worked for Acme Corp or any of its subsidiaries?",
+  );
+  expect(message).toContain(
+    "A role there, or at a subsidiary or former name the question lists, confirms Yes.",
+  );
+  expect(message).toContain("work history can be partial.");
+  expect(message).toContain("answer No for an unlisted employer without asking");
+  expect(message).toContain("separate from past applications and interviews");
+  expect(message).toContain("Never infer No from a missing record");
+});
+
+it("gives Apply an earlier one-role decision as dated context, never as consent for this role", () => {
+  const oneRole = {
+    scope: "one_role_only" as const,
+    priorRole: { company: "Acme Corp", title: "Full Stack Engineer" },
+    prompt: "How do you feel about joining as an independent contractor?",
+    answer: "I'd like to learn more about the contractor conditions, I might consider it.",
+    options: [
+      "I'd like to work as an independent contractor.",
+      "I'd like to learn more about the contractor conditions, I might consider it.",
+      "I'd only proceed for roles under an employment contract.",
+    ],
+    siteOrigin: "https://acme.example",
+    country: "",
+    savedAt: 1_796_071_244_844,
+  };
+  const message = applicationResumeFactsMessage(
+    { sources: makeSources([]), earlierQuestionAnswers: [oneRole] },
+    "Which of the three contractor options matches how you want to proceed?",
+  );
+  // The exact original scope reaches the model with the person's choice.
+  expect(message).toContain('"scope":"one_role_only"');
+  expect(message).toContain(
+    '"priorRole":{"company":"Acme Corp","title":"Full Stack Engineer"}',
+  );
+  expect(message).toContain('"savedAt":1796071244844');
+  expect(message).toContain(JSON.stringify(oneRole.answer));
+  expect(message).toContain(
+    "never assume it for this role's offer, contract, commitment or employer terms",
+  );
+  expect(message).toContain(
+    "Reuse one directly only when it states a confirmed general fact about the person",
+  );
+  expect(message).toContain(
+    "quote that earlier choice with its role and date in forPerson",
+  );
+  // Nothing to cite as an employer answer: it is not offered for reuse.
+  expect(message).not.toContain("In fill_fields put storedFactId inside");
+});
+
+it("lets a confirmed personal fact saved on one site hold on every site, while employer-bound answers stay put", () => {
+  const sources = makeSources([]);
+  sources.reusableAnswers = [
+    {
+      id: "form_answer_22",
+      kind: "other",
+      label: "Pronouns",
+      question: "What are your pronouns?",
+      answer: "he/him",
+      context: {
+        scope: "site",
+        siteOrigin: "https://jobs.board-one.example.test",
+        givenBy: "person",
+      },
+      roleFamilies: [],
+      proofEntryIds: [],
+    },
+  ];
+  const { savedAnswers } = applicationModelFactsMessages(sources, false);
+  expect(savedAnswers).toContain(
+    "A confirmed personal fact such as pronouns or spoken languages travels across sites.",
+  );
+  expect(savedAnswers).toContain(
+    "An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site.",
+  );
+  expect(savedAnswers).toContain(
+    "An interview or personal connection with one employer says nothing about a different employer on the same platform.",
+  );
+  expect(savedAnswers).toContain("compare jurisdiction, time window, events covered and exceptions");
+  expect(savedAnswers).toContain("preserve currency, period and tax basis");
+  expect(savedAnswers).not.toContain("Site answers retain their recorded siteOrigin.");
+  expect(savedAnswers).toContain('"siteOrigin":"https://jobs.board-one.example.test"');
+});
+
+it("forbids raw JSON-LD/schema keys in user-facing text and accurately describes question-only tab closure on settle", () => {
+  const sources = makeSources([]);
+  const { job } = applicationModelFactsMessages(sources, false);
+  expect(job).toContain(
+    "never expose raw schema, API, or internal property names such as applicantLocationRequirements",
+  );
+  expect(job).toContain(
+    "When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab.",
+  );
 });

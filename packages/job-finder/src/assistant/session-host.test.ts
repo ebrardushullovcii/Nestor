@@ -1,4 +1,8 @@
-import { AI_ACCESS_STEPS, ModelRequestHttpError } from "@nestor/ai-providers";
+import {
+  AI_ACCESS_STEPS,
+  AiProviderNotConfiguredError,
+  ModelRequestHttpError,
+} from "@nestor/ai-providers";
 import { assistantTestReads } from "./store-reads.test-support";
 import {
   ApplicationDetailsSchema,
@@ -30,6 +34,10 @@ import {
 } from "@nestor/agent-runtime";
 
 import { assembleModelInput } from "./context-assembly";
+import {
+  needsYouCommandTools,
+  type RunNeedsYouCommand,
+} from "./needs-you-commands";
 import { ASSISTANT_SYSTEM_PROMPT, buildProfileDigest } from "./prompt";
 import { buildAssistantToolCatalog } from "./tools";
 import {
@@ -146,6 +154,7 @@ describe("assistant session host", () => {
       budgetOverrideTokens?: number;
       seed?: ReturnType<typeof createSeed>;
       modelHandle?: AssistantModelHandle;
+      watchIntervalMs?: number;
     } = {},
   ) {
     const harness = createProfileServiceHarness(
@@ -167,7 +176,7 @@ describe("assistant session host", () => {
       publish: (event) => events.push(event),
       budgetOverrideTokens: options.budgetOverrideTokens ?? null,
       stallAfterMs: 60_000,
-      watchIntervalMs: 50,
+      watchIntervalMs: options.watchIntervalMs ?? 50,
       log: () => undefined,
     });
     hosts.push(host);
@@ -192,6 +201,166 @@ describe("assistant session host", () => {
     );
     return result;
   }
+
+  it("defers host commands until the first turn and reuses the loaded catalog", async () => {
+    const descriptions: (string | undefined)[] = [];
+    const { host, ports, events } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools(_messages, tools) {
+            descriptions.push(
+              tools.find((tool) => tool.function.name === "finish_profile_setup")
+                ?.function.description,
+            );
+            return Promise.resolve({ content: "Ready." });
+          },
+        }),
+      },
+    });
+    const profileCommand = buildAssistantToolCatalog({
+      mode: "flat",
+      browserAvailable: false,
+    }).find((tool) => tool.name === "finish_profile_setup")!;
+    ports.loadCommands = vi.fn(() =>
+      Promise.resolve([
+        { ...profileCommand, description: "Host profile command" },
+      ]),
+    );
+    await host.recover();
+    expect(host.getStatus()).toMatchObject({ available: true, scripted: true });
+    expect((await host.listConversations()).conversations).toEqual([]);
+    expect(ports.loadCommands).not.toHaveBeenCalled();
+
+    const first = await sendAndWait(host, "Hello");
+    await sendAndWait(host, "Again", context(), first.conversationId);
+    expect(
+      events.some(
+        ({ turnId, payload }) =>
+          turnId === first.turnId &&
+          payload.type === "turn_updated" &&
+          payload.turn.status === "completed",
+      ),
+    ).toBe(true);
+    expect(ports.loadCommands).toHaveBeenCalledTimes(1);
+    expect(descriptions).toEqual([
+      "Host profile command",
+      "Host profile command",
+    ]);
+  });
+
+  it("leaves an interrupted turn alone if the app closes during a command load", async () => {
+    const { host, ports, repository } = setup();
+    let release!: () => void;
+    ports.loadCommands = () =>
+      new Promise((resolve) => {
+        release = () => resolve([]);
+      });
+    const read = vi.spyOn(ports, "readPersonalState");
+    const sent = await host.sendMessage({
+      conversationId: null,
+      clientMessageId: "close_during_load",
+      text: "Hello",
+      context: context(),
+    });
+    await host.shutdown();
+    release();
+    await vi.dynamicImportSettled();
+    expect(read).not.toHaveBeenCalled();
+    expect(await repository.listTurnsByStatus(["interrupted"])).toMatchObject([
+      { id: sent.turnId },
+    ]);
+  });
+
+  it("finishes a failed first command load and retries on the next turn", async () => {
+    const { host, ports, events } = setup();
+    ports.loadCommands = vi
+      .fn(() => Promise.resolve([]))
+      .mockRejectedValueOnce(new Error("Load failed"));
+    const first = await sendAndWait(host, "Hello");
+    await sendAndWait(host, "Hello again", context(), first.conversationId);
+    expect(ports.loadCommands).toHaveBeenCalledTimes(2);
+    expect(
+      events.flatMap(({ payload }) =>
+        payload.type === "turn_updated" && payload.turn.endedAt
+          ? [payload.turn.status]
+          : [],
+      ),
+    ).toEqual(["failed", "completed"]);
+  });
+
+  it("persists a comparison without probing, adding sites or issuing an Undo receipt", async () => {
+    const card = {
+      summary: "Design teams hiring in Europe",
+      sources: [
+        {
+          url: "https://careers.example.test/jobs",
+          label: "Design studio",
+          reason: "Lists design roles in your region",
+          region: "Europe",
+          example: {
+            title: "Designer",
+            url: "https://careers.example.test/jobs/45",
+            location: "Berlin",
+          },
+        },
+        ...Array.from({ length: 30 }, (_, id) => ({
+          url: `https://community.example.test/board/${id}`,
+        })),
+        { url: "https://community.example.test/openings" },
+      ],
+    };
+    const calls = [
+      {
+        name: "load_tools",
+        arguments: JSON.stringify({ names: ["recommend_job_sources"] }),
+      },
+      { name: "recommend_job_sources", arguments: JSON.stringify(card) },
+    ];
+    const prompts: string[] = [];
+    const { host, ports, repository } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools(messages) {
+            prompts.push(messages.map((message) => message.content).join("\n"));
+            const action = calls.shift();
+            return Promise.resolve(
+              action
+                ? {
+                    toolCalls: [
+                      {
+                        id: action.name,
+                        type: "function" as const,
+                        function: action,
+                      },
+                    ],
+                  }
+                : { content: "Choose the sites you want to save." },
+            );
+          },
+        }),
+      },
+    });
+    const batchManage =
+      vi.fn<NonNullable<AssistantHostPorts["batchManageJobSources"]>>();
+    ports.batchManageJobSources = batchManage;
+    const { conversationId } = await sendAndWait(host, "Compare job sites");
+    const { messages } = await repository.listMessages(conversationId, {});
+    const reply = messages.find((message) => message.role === "assistant");
+    expect(
+      reply?.parts.find((part) => part.type === "recommended_sources"),
+    ).toEqual({ type: "recommended_sources", ...card });
+    expect(reply?.parts.map((part) => part.type)).toEqual([
+      "text",
+      "recommended_sources",
+      "activity",
+    ]);
+    expect(batchManage).not.toHaveBeenCalled();
+    expect(await repository.listChangeReceipts(conversationId)).toEqual([]);
+    await sendAndWait(host, "Which was last?", context(), conversationId);
+    expect(prompts.at(-1)).toContain("https://community.example.test/openings");
+  });
 
   it("offers every saved job to mention, but not one from an excluded employer in Find jobs", async () => {
     const seed = createSeed();
@@ -1141,7 +1310,9 @@ describe("assistant session host", () => {
       Promise.resolve(
         name === "application_needs"
           ? [{ id: needId, prompt: "Sign in to continue" }]
-          : value,
+          : name === "get_need"
+            ? null
+            : value,
       ),
     ) as unknown as AssistantHostPorts["readCommand"];
     const conversation = await host.createConversation();
@@ -1186,13 +1357,25 @@ describe("assistant session host", () => {
     const value = storedApplication();
     ports.readCommand = vi.fn((name: string) =>
       Promise.resolve(
-        name === "application_needs" ? [{ id: 11, prompt: "Sign in" }] : value,
+        name === "application_needs"
+          ? [{ id: 11, prompt: "Sign in" }]
+          : name === "get_need"
+            ? null
+            : value,
       ),
     ) as unknown as AssistantHostPorts["readCommand"];
     const first = await host.createConversation();
     const second = await host.createConversation();
     await installApplicationWatch(host, first.id);
     await installApplicationWatch(host, second.id);
+    // Each chat hears the sign-in once before the app closes.
+    await host.checkWatches();
+    for (const conversation of [first, second])
+      await waitFor(
+        () => host.readConversation({ conversationId: conversation.id }),
+        (view) => view.activeTurn === null,
+      );
+    expect(chat).toHaveBeenCalledTimes(2);
     await host.shutdown();
     const options = (
       host as unknown as {
@@ -1203,7 +1386,7 @@ describe("assistant session host", () => {
     hosts.push(recovered);
     await recovered.recover();
     await recovered.checkWatches();
-    expect(chat).not.toHaveBeenCalled();
+    expect(chat).toHaveBeenCalledTimes(2);
     value.application.state = "running";
     await recovered.checkWatches();
     value.application.state = "uncertain";
@@ -1213,7 +1396,7 @@ describe("assistant session host", () => {
         () => recovered.readConversation({ conversationId: conversation.id }),
         (view) => view.activeTurn === null,
       );
-    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat).toHaveBeenCalledTimes(4);
     for (const conversation of [first, second]) {
       const notes = JSON.stringify(
         (await repository.listMessages(conversation.id, { limit: 100 }))
@@ -1221,6 +1404,275 @@ describe("assistant session host", () => {
       );
       expect(notes).toContain("do not send again");
     }
+  });
+
+  /**
+   * Application 7 waits on a sign-in (step 11) the person started elsewhere;
+   * `pending` is whether Apply has yet to claim its page check.
+   */
+  function signInWorld(ports: ReturnType<typeof setup>["ports"]) {
+    const value = storedApplication();
+    const world = { value, pending: true };
+    ports.readCommand = vi.fn((name: string) =>
+      Promise.resolve(
+        name === "application_needs"
+          ? value.application.state === "needs_you"
+            ? [{ id: 11, kind: "sign_in", prompt: "Sign in" }]
+            : []
+          : name === "get_need"
+            ? {
+                applications: [
+                  {
+                    id: 7,
+                    state: value.application.state,
+                    ...(world.pending ? { checkPending: true } : {}),
+                  },
+                ],
+              }
+            : value,
+      ),
+    ) as unknown as AssistantHostPorts["readCommand"];
+    const executeAction = vi.fn(() => Promise.resolve(undefined));
+    ports.executeAction = executeAction;
+    return { world, executeAction };
+  }
+
+  function stopApplicationCalls(executeAction: ReturnType<typeof vi.fn>) {
+    return executeAction.mock.calls.filter(
+      ([action]) => action === "stop-application",
+    );
+  }
+
+  async function followApplication(
+    host: AssistantSessionHost,
+    conversationId: string,
+  ) {
+    const input = {
+      conversationId,
+      run: { kind: "apply_run" as const, id: "7", jobIds: ["3"] },
+      note: "Apply's page check for Needs you step 11",
+      sourceMessageId: null,
+      turnId: "turn_check",
+      follow: true,
+    };
+    await (
+      host as unknown as { watch: (value: typeof input) => Promise<void> }
+    ).watch(input);
+  }
+
+  it("follows a check_need recheck without owning the application: Stop and delete leave it running", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const calls = [
+      { name: "load_tools", arguments: JSON.stringify({ names: ["check_need"] }) },
+      { name: "check_need", arguments: JSON.stringify({ id: 11 }) },
+    ];
+    // The turn stays live after check_need until the test lets it answer.
+    let answer: (() => void) | null = null;
+    const chat = vi.fn(() => {
+      const action = calls.shift();
+      if (!action)
+        return new Promise<{ content: string }>((resolve) => {
+          answer = () => resolve({ content: "Apply is checking that page." });
+        });
+      return Promise.resolve({
+        toolCalls: [
+          { id: action.name, type: "function" as const, function: action },
+        ],
+      });
+    });
+    const { host, ports, repository } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({ chatWithTools: chat }),
+      },
+    });
+    const { world, executeAction } = signInWorld(ports);
+    const run = vi.fn((name: string) =>
+      Promise.resolve(
+        name === "check_need"
+          ? false
+          : {
+              checkPending: true,
+              applications: [
+                {
+                  id: 7,
+                  jobId: 3,
+                  title: "Designer",
+                  company: "Synthetic",
+                  state: "needs_you",
+                  checkPending: true,
+                },
+              ],
+            },
+      ),
+    );
+    ports.commands = needsYouCommandTools(
+      run as unknown as RunNeedsYouCommand,
+    );
+    const { conversationId } = await host.sendMessage({
+      conversationId: null,
+      clientMessageId: "c_check_need",
+      text: "Is my sign-in clear?",
+      context: context(),
+    });
+    await waitFor(
+      () => answer,
+      (value) => value !== null,
+    );
+    expect(run).toHaveBeenCalledWith("get_need", { id: 11 });
+    const [operation] = await repository.listOperations(conversationId, {
+      runOnly: true,
+    });
+    expect(operation).toMatchObject({
+      status: "started",
+      run: { kind: "apply_run", id: "7", followOnly: true },
+    });
+    const turns = chat.mock.calls.length;
+    // Still waiting for Apply to claim the page: not a result.
+    await host.checkWatches();
+    expect(chat).toHaveBeenCalledTimes(turns);
+    // Stop, while the turn that followed it is still live, ends the
+    // follow-up; the person's application is not stopped.
+    await host.stop(conversationId);
+    answer!();
+    await waitFor(
+      () => host.readConversation({ conversationId }),
+      (view) => view.activeTurn === null,
+    );
+    expect(stopApplicationCalls(executeAction)).toEqual([]);
+    const ended = await repository.getOperation(operation!.id);
+    expect(ended?.status).toBe("cancelled");
+    expect(ended?.resultSummary).toContain("was not stopped");
+    world.pending = false;
+    await host.checkWatches();
+    expect(chat).toHaveBeenCalledTimes(turns);
+    // Nothing comes back after a restart either.
+    await host.recover();
+    expect(
+      (host as unknown as { watches: Map<string, unknown> }).watches.size,
+    ).toBe(0);
+    // Following again, then deleting the chat, still leaves Apply alone.
+    await followApplication(host, conversationId);
+    await host.deleteConversation(conversationId);
+    expect(stopApplicationCalls(executeAction)).toEqual([]);
+  });
+
+  it("reports a followed check on the first poll after it settles, once", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const chat = vi.fn(() => Promise.resolve({ content: "Still a sign-in." }));
+    const { host, ports } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({ chatWithTools: chat }),
+      },
+    });
+    const { world } = signInWorld(ports);
+    const conversation = await host.createConversation();
+    await followApplication(host, conversation.id);
+    const check = async () => {
+      await host.checkWatches();
+      await waitFor(
+        () => host.readConversation({ conversationId: conversation.id }),
+        (view) => view.activeTurn === null,
+      );
+    };
+    await check();
+    expect(chat).not.toHaveBeenCalled();
+    // Apply claimed and read the page between two polls; the site still asks
+    // to sign in. That is the result, with no grace period.
+    world.pending = false;
+    world.value.application.attempt = 3;
+    await check();
+    expect(chat).toHaveBeenCalledTimes(1);
+    await check();
+    // A second check_need on the same step joins the same watch and reports
+    // the next result once.
+    await followApplication(host, conversation.id);
+    world.value.application.state = "submitted";
+    await check();
+    await check();
+    expect(chat).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels only a run the chat owns, per conversation, including after a restart", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { host, ports, repository } = setup();
+    const { executeAction } = signInWorld(ports);
+    const following = await host.createConversation();
+    const owning = await host.createConversation();
+    await followApplication(host, following.id);
+    await installApplicationWatch(host, owning.id);
+    await host.shutdown();
+    const options = (
+      host as unknown as {
+        options: ConstructorParameters<typeof AssistantSessionHost>[0];
+      }
+    ).options;
+    const recovered = new AssistantSessionHost(options);
+    hosts.push(recovered);
+    await recovered.recover();
+    await recovered.stop(following.id);
+    expect(stopApplicationCalls(executeAction)).toEqual([]);
+    await recovered.stop(owning.id);
+    expect(stopApplicationCalls(executeAction)).toEqual([
+      ["stop-application", { id: 7 }],
+    ]);
+    // Owning wins when one chat both follows and starts work on a run.
+    const both = await recovered.createConversation();
+    await followApplication(recovered, both.id);
+    await installApplicationWatch(recovered, both.id);
+    const [operation] = await repository.listOperations(both.id, {
+      runOnly: true,
+    });
+    expect(operation?.run).not.toHaveProperty("followOnly");
+    await recovered.deleteConversation(both.id);
+    expect(stopApplicationCalls(executeAction)).toHaveLength(2);
+  });
+
+  it("after a restart, reports a followed step that settled unreported and never repeats a reported one", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const chat = vi.fn(() => Promise.resolve({ content: "Still a sign-in." }));
+    const { host, ports } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({ chatWithTools: chat }),
+      },
+    });
+    const { world } = signInWorld(ports);
+    const unreported = await host.createConversation();
+    const reported = await host.createConversation();
+    await followApplication(host, unreported.id);
+    await followApplication(host, reported.id);
+    // Only the second chat heard the result before the app closed.
+    (
+      host as unknown as { watches: Map<string, unknown> }
+    ).watches.delete(`${unreported.id}:application:7`);
+    world.pending = false;
+    world.value.application.attempt = 3;
+    await host.checkWatches();
+    await waitFor(
+      () => host.readConversation({ conversationId: reported.id }),
+      (view) => view.activeTurn === null,
+    );
+    expect(chat).toHaveBeenCalledTimes(1);
+    await host.shutdown();
+    const options = (
+      host as unknown as {
+        options: ConstructorParameters<typeof AssistantSessionHost>[0];
+      }
+    ).options;
+    const recovered = new AssistantSessionHost(options);
+    hosts.push(recovered);
+    await recovered.recover();
+    await recovered.checkWatches();
+    for (const conversation of [unreported, reported])
+      await waitFor(
+        () => recovered.readConversation({ conversationId: conversation.id }),
+        (view) => view.activeTurn === null,
+      );
+    expect(chat).toHaveBeenCalledTimes(2);
+    await recovered.checkWatches();
+    expect(chat).toHaveBeenCalledTimes(2);
   });
 
   it("never lets a note from Job Finder authorize applications", async () => {
@@ -1445,6 +1897,25 @@ describe("assistant session host", () => {
       kind: "outage",
       text: `${AI_ACCESS_STEPS.funding} Your message is kept; send it again once that is done.`,
     });
+  });
+
+  it("distinguishes a missing AI configuration from an HTTP 404", async () => {
+    const { host } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: () => Promise.reject(new AiProviderNotConfiguredError()),
+        }),
+      },
+    });
+    const { conversationId } = await sendAndWait(host, "Hello");
+    const { messages } = await host.readConversation({ conversationId });
+    const notice = reply(messages).parts[0];
+    expect(notice).toMatchObject({
+      type: "notice",
+      text: expect.stringContaining("Settings > AI") as unknown,
+    });
+    expect(JSON.stringify(notice)).not.toContain("404");
   });
 
   it("reports an unavailable model as an outage, never as setup", async () => {
@@ -1675,5 +2146,767 @@ describe("assistant session host", () => {
       new Error("That application was not found."),
     );
     await expect(noteChange!("7", "Phone")).resolves.toBeUndefined();
+  });
+
+  it("preserves focused role, mentions and reversible receipts across navigation and restart without duplicate entries", async () => {
+    const { repository, harness, ports } = setup();
+    const host = new AssistantSessionHost({
+      repository,
+      service: harness.service,
+      ports,
+      resolveModel: () => ({
+        kind: "ready",
+        handle: createScriptedAssistantModelHandle(),
+      }),
+      publish: () => undefined,
+      log: () => undefined,
+    });
+    hosts.push(host);
+
+    const focusedContext = context({
+      screen: "discovery",
+      route: "/job-finder/discovery?job=15",
+      focus: { kind: "job", id: "15", label: "Staff Designer" },
+      list: {
+        listKind: "jobs",
+        selectedIds: [],
+        displayedIds: ["15"],
+        filteredIds: ["15"],
+        totalFilteredCount: 1,
+        filterSummary: null,
+        campaignId: null,
+      },
+      mentions: [{ kind: "job", id: "22", label: "Lead Designer" }],
+    });
+    const first = await host.sendMessage({
+      conversationId: null,
+      clientMessageId: "nav_focus_1",
+      text: "What is my headline?",
+      context: focusedContext,
+    });
+    await waitFor(
+      () => host.readConversation({ conversationId: first.conversationId }),
+      (view) => view.activeTurn === null,
+    );
+    // Repeat on the same screen, then make an editable change so a receipt exists.
+    await host.sendMessage({
+      conversationId: first.conversationId,
+      clientMessageId: "nav_focus_2",
+      text: "Change my headline to Principal Designer",
+      context: focusedContext,
+    });
+    await waitFor(
+      () => host.readConversation({ conversationId: first.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.filter((m) => m.role === "assistant").length >= 2,
+    );
+    await host.shutdown();
+
+    // Restart on the same repository and check pinned lists & reversible receipts.
+    const restarted = new AssistantSessionHost({
+      repository,
+      service: harness.service,
+      ports,
+      resolveModel: () => ({
+        kind: "ready",
+        handle: createScriptedAssistantModelHandle(),
+      }),
+      publish: () => undefined,
+      log: () => undefined,
+    });
+    hosts.push(restarted);
+    await restarted.recover();
+
+    const pinned = await (
+      restarted as unknown as {
+        describeOrderedLists: (id: string) => Promise<string | null>;
+      }
+    ).describeOrderedLists(first.conversationId);
+    expect(pinned).toContain("Focused on screen");
+    expect(pinned).toContain("[15]");
+    expect(pinned).toContain("Mentioned in message");
+    expect(pinned).toContain("[22]");
+    // Repeated sends on the same focused/mentioned screen should deduplicate.
+    expect(pinned?.match(/Focused on screen/gu)).toHaveLength(1);
+    expect(pinned?.match(/Mentioned in message/gu)).toHaveLength(1);
+    expect(pinned).toContain("Recent reversible changes");
+    expect(pinned).toContain("Change the headline");
+  });
+
+  it("shows reversible receiptId directly in context so 'Undo that' completes in one model call without load_tools", async () => {
+    let seenContext = "";
+    let calls = 0;
+    let offeredTools: string[] = [];
+    const { host, harness } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: (messages, tools) => {
+            calls += 1;
+            const lastUser = messages.filter((m) => m.role === "user").at(-1)!
+              .content;
+            if (calls === 1) {
+              return Promise.resolve({
+                toolCalls: [
+                  {
+                    id: "call_edit",
+                    type: "function" as const,
+                    function: {
+                      name: "edit_profile",
+                      arguments: JSON.stringify({
+                        summary: "Update headline",
+                        mode: "apply",
+                        complete: true,
+                        operations: [
+                          {
+                            operation: "replace_identity_fields",
+                            value: { headline: "Temporary headline" },
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              });
+            }
+            seenContext = lastUser;
+            offeredTools = tools.map((t) => t.function.name);
+            const match =
+              /Reversible changes \(undo_change receiptId, newest first\): ([^\s(]+)/u.exec(
+                lastUser,
+              );
+            return Promise.resolve({
+              toolCalls: [
+                {
+                  id: "call_undo",
+                  type: "function" as const,
+                  function: {
+                    name: "undo_change",
+                    arguments: JSON.stringify({
+                      receiptId: match?.[1],
+                      complete: true,
+                    }),
+                  },
+                },
+              ],
+            });
+          },
+        }),
+      },
+    });
+    const original = (await harness.service.read()).profile.headline;
+    const first = await sendAndWait(
+      host,
+      "Change my headline to Temporary headline",
+      context({ screen: "home" }),
+    );
+    expect((await harness.service.read()).profile.headline).toBe(
+      "Temporary headline",
+    );
+    expect(calls).toBe(1);
+
+    const second = await sendAndWait(
+      host,
+      "Undo that",
+      context({ screen: "home" }),
+      first.conversationId,
+    );
+    expect(calls).toBe(2);
+    expect(offeredTools).toContain("undo_change");
+    expect(offeredTools).not.toContain("edit_profile");
+    expect(seenContext).toContain("Reversible changes (undo_change receiptId");
+    expect((await harness.service.read()).profile.headline).toBe(original);
+    const view = await host.readConversation({
+      conversationId: second.conversationId,
+    });
+    expect(reply(view.messages).parts[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("Undid") as unknown,
+    });
+  });
+
+  it("tracks an apply_batch watch with live activity, deduplicated milestone notice, restart recovery, and one completion summary", async () => {
+    const jobIds = [101, 102, 103, 104];
+    const states: Record<number, string> = {
+      101: "submitted",
+      102: "running",
+      103: "queued",
+      104: "queued",
+    };
+    const stoppedIds: number[] = [];
+    const continuations: string[] = [];
+    const { host, repository, harness, ports } = setup({
+      watchIntervalMs: 60_000,
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: (messages) => {
+            const last = messages.filter((m) => m.role === "user").at(-1)!
+              .content;
+            if (last.includes("[Job Finder, not the person]")) {
+              continuations.push(last);
+              return Promise.resolve({
+                content: "Batch finished: 2 sent, 2 ready to send.",
+              });
+            }
+            return Promise.resolve({ content: "Started the batch." });
+          },
+        }),
+      },
+    });
+    const baseRead = ports.readCommand;
+    ports.readCommand = ((name: string, input: unknown) => {
+      if (name === "applications_for_jobs") {
+        const requested = (input as { jobIds: number[] }).jobIds;
+        return Promise.resolve(
+          requested.map((jobId, index) => ({
+            id: 500 + index,
+            jobId,
+            title: `Engineer ${jobId}`,
+            company: `Co ${jobId}`,
+            location: "Remote",
+            state: states[jobId],
+            receiptCheckPending: false,
+            attempt: 1,
+            mode: "autonomous_submit",
+            queuedAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:01:00.000Z",
+            submittedAt: null,
+            error: null,
+          })),
+        );
+      }
+      return baseRead(name as never, input as never);
+    }) as typeof ports.readCommand;
+    ports.executeAction = vi.fn((actionId: string, input: unknown) => {
+      if (actionId === "stop-application") {
+        stoppedIds.push((input as { id: number }).id);
+      }
+      return Promise.resolve(true);
+    });
+
+    const sent = await sendAndWait(host, "Apply to top 4");
+    const batchSetId = "result_set_bulk_4";
+    await repository.upsertResultSet({
+      id: batchSetId,
+      conversationId: sent.conversationId,
+      kind: "jobs",
+      label: "Apply batch (4 jobs)",
+      itemIds: jobIds.map(String),
+      source: "tool_query",
+      coverage: null,
+      pageItems: [],
+      pageUrl: null,
+      createdAt: "2026-12-15T10:00:00.000Z",
+    });
+    await (
+      host as unknown as {
+        watch: (input: {
+          conversationId: string;
+          run: { kind: "apply_batch"; id: string; jobIds: string[] };
+          note: string;
+          sourceMessageId: string | null;
+          turnId: string;
+        }) => Promise<void>;
+      }
+    ).watch({
+      conversationId: sent.conversationId,
+      run: {
+        kind: "apply_batch",
+        id: batchSetId,
+        jobIds: jobIds.map(String),
+      },
+      note: "The filtered Apply batch the person started",
+      sourceMessageId: sent.message.id,
+      turnId: sent.turnId ?? "turn_1",
+    });
+
+    // 1/4 settled -> liveActivity visible in readConversation, no milestone spam.
+    await host.checkWatches();
+    const duringEarly = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(duringEarly.activity).toMatchObject({
+      toolName: "watch_run",
+      label: expect.stringContaining("1/4 settled") as unknown,
+    });
+
+    // 2/4 settled -> halfway milestone notice posted once even across repeated polls.
+    states[102] = "ready";
+    await host.checkWatches();
+    await host.checkWatches();
+    const duringHalf = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    const milestoneNotices = duringHalf.messages.filter((m) =>
+      m.parts.some(
+        (part) =>
+          part.type === "notice" &&
+          part.kind === "continued" &&
+          part.text.includes("Apply batch progress (2/4 settled)"),
+      ),
+    );
+    expect(milestoneNotices).toHaveLength(1);
+    expect(continuations).toHaveLength(0);
+
+    // Recover after restart restores the batch jobIds from its persisted result set.
+    await host.shutdown();
+    const restarted = new AssistantSessionHost({
+      repository,
+      service: harness.service,
+      ports,
+      watchIntervalMs: 60_000,
+      resolveModel: () => ({
+        kind: "ready",
+        handle: {
+          ...createScriptedAssistantModelHandle(),
+          createModel: () => ({
+            chatWithTools: (messages) => {
+              const last = messages.filter((m) => m.role === "user").at(-1)!
+                .content;
+              continuations.push(last);
+              return Promise.resolve({
+                content: "Batch finished: 2 sent, 2 ready to send.",
+              });
+            },
+          }),
+        },
+      }),
+      publish: () => undefined,
+      log: () => undefined,
+    });
+    hosts.push(restarted);
+    await restarted.recover();
+
+    // Finish remaining 2 jobs -> ONE completion continuation turn, activity cleared.
+    states[103] = "submitted";
+    states[104] = "ready";
+    await restarted.checkWatches();
+    await waitFor(
+      () => restarted.readConversation({ conversationId: sent.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.some((m) =>
+          m.parts.some(
+            (part) =>
+              part.type === "text" &&
+              part.text.includes("Batch finished: 2 sent, 2 ready to send."),
+          ),
+        ),
+    );
+    expect(continuations).toHaveLength(1);
+    expect(continuations[0]).toContain(
+      "Apply batch finished (4 jobs): 2 sent, 2 ready to send.",
+    );
+    const settledView = await restarted.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(settledView.activity).toBeNull();
+    expect(stoppedIds).toEqual([]);
+  });
+
+  it("clears background watch activity immediately when watched applications settle to needs_you or any terminal state, without duplicate handoff notices or cards", async () => {
+    const apps: Record<
+      number,
+      {
+        id: number;
+        jobId: number;
+        title: string;
+        company: string;
+        state: string;
+        attempt: number;
+        updatedAt: string;
+        needs: Array<{ id: number; kind: string; prompt: string; options: string[] }>;
+      }
+    > = {
+      755: {
+        id: 755,
+        jobId: 6187,
+        title: "Staff Product Engineer",
+        company: "Parloa",
+        state: "running",
+        attempt: 1,
+        updatedAt: "2026-12-15T16:38:00.000Z",
+        needs: [],
+      },
+      756: {
+        id: 756,
+        jobId: 9353,
+        title: "Senior Software Engineer",
+        company: "Aras Corporation",
+        state: "running",
+        attempt: 1,
+        updatedAt: "2026-12-15T16:38:00.000Z",
+        needs: [],
+      },
+    };
+    const publishedEvents: Array<{ conversationId: string; sequence: number; payload: { type: string; activity?: unknown } }> = [];
+    let callNum = 0;
+    const { host, ports } = setup({
+      watchIntervalMs: 60_000,
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: (messages) => {
+            const last = messages.filter((m) => m.role === "user").at(-1)!.content;
+            if (!last.includes("[Job Finder, not the person]")) {
+              return Promise.resolve({ content: "Started Parloa and Aras." });
+            }
+            callNum += 1;
+            if (callNum === 1) {
+              return Promise.resolve({
+                toolCalls: [
+                  {
+                    id: "ask_aras",
+                    type: "function" as const,
+                    function: {
+                      name: "ask_person",
+                      arguments: JSON.stringify({
+                        question: "Aras Corporation requires Poland eligibility. Apply anyway?",
+                        options: [
+                          "Apply anyway (this job)",
+                          "Always apply to jobs I pick",
+                          "Skip this job",
+                        ],
+                        needsYouRequestId: "361",
+                      }),
+                    },
+                  },
+                ],
+              });
+            }
+            return Promise.resolve({
+              toolCalls: [
+                {
+                  id: "ask_both",
+                  type: "function" as const,
+                  function: {
+                    name: "ask_person",
+                    arguments: JSON.stringify({
+                      questions: [
+                        {
+                          question: "Parloa requires Berlin/London eligibility. Apply anyway?",
+                          options: [
+                            "Apply anyway (this job)",
+                            "Always apply to jobs I pick",
+                            "Skip this job",
+                          ],
+                          needsYouRequestId: "360",
+                        },
+                        // Duplicate of already-open Aras card must be deduplicated.
+                        {
+                          question: "Aras Corporation requires Poland eligibility. Apply anyway?",
+                          options: [
+                            "Apply anyway (this job)",
+                            "Always apply to jobs I pick",
+                            "Skip this job",
+                          ],
+                          needsYouRequestId: "361",
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            });
+          },
+        }),
+      },
+    });
+    const origPublish = (
+      host as unknown as { options: { publish: (e: unknown) => void } }
+    ).options.publish;
+    (
+      host as unknown as { options: { publish: (e: unknown) => void } }
+    ).options.publish = (event: unknown) => {
+      publishedEvents.push(
+        event as (typeof publishedEvents)[number],
+      );
+      origPublish(event);
+    };
+    const baseRead = ports.readCommand;
+    ports.readCommand = ((name: string, input: unknown) => {
+      if (name === "get_application_details") {
+        const app = apps[(input as { id: number }).id];
+        return Promise.resolve(
+          app
+            ? {
+                application: {
+                  id: app.id,
+                  jobId: app.jobId,
+                  title: app.title,
+                  company: app.company,
+                  location: "Remote",
+                  state: app.state,
+                  receiptCheckPending: false,
+                  attempt: app.attempt,
+                  mode: "autonomous_submit",
+                  queuedAt: "2026-12-15T16:37:00.000Z",
+                  updatedAt: app.updatedAt,
+                  submittedAt: null,
+                  error: null,
+                },
+                summary: null,
+                detail: null,
+                reviewCard: null,
+                receipt: null,
+                resumeFileName: null,
+              }
+            : null,
+        );
+      }
+      if (name === "application_needs") {
+        const app = apps[(input as { id: number }).id];
+        return Promise.resolve(app?.needs ?? []);
+      }
+      if (name === "get_need") {
+        const needId = (input as { id: number }).id;
+        const found = Object.values(apps)
+          .flatMap((app) => app.needs)
+          .find((need) => need.id === needId);
+        return Promise.resolve(found ? { task: found, applications: [] } : null);
+      }
+      return baseRead(name as never, input as never);
+    }) as typeof ports.readCommand;
+
+    const sent = await sendAndWait(host, "Apply to Parloa and Aras");
+    const watchFn = (
+      host as unknown as {
+        watch: (input: {
+          conversationId: string;
+          run: { kind: "apply_run"; id: string; jobIds: string[] };
+          note: string;
+          sourceMessageId: string | null;
+          turnId: string;
+        }) => Promise<void>;
+      }
+    ).watch.bind(host);
+    await watchFn({
+      conversationId: sent.conversationId,
+      run: { kind: "apply_run", id: "755", jobIds: ["6187"] },
+      note: "The application the person asked for",
+      sourceMessageId: sent.message.id,
+      turnId: sent.turnId ?? "turn_1",
+    });
+    await watchFn({
+      conversationId: sent.conversationId,
+      run: { kind: "apply_run", id: "756", jobIds: ["9353"] },
+      note: "The application the person asked for",
+      sourceMessageId: sent.message.id,
+      turnId: sent.turnId ?? "turn_1",
+    });
+
+    // While both run, live activity shows Parloa running.
+    await host.checkWatches();
+    const whileRunning = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(whileRunning.activity).toMatchObject({
+      toolName: "watch_run",
+      label: "Staff Product Engineer at Parloa: running",
+    });
+
+    // Aras settles to needs_you while Parloa still runs.
+    apps[756]!.state = "needs_you";
+    apps[756]!.needs = [
+      {
+        id: 361,
+        kind: "question",
+        prompt: "Aras requires Poland eligibility. Apply anyway?",
+        options: [
+          "Apply anyway (this job)",
+          "Always apply to jobs I pick",
+          "Skip this job",
+        ],
+      },
+    ];
+    await host.checkWatches();
+    await waitFor(
+      () => host.readConversation({ conversationId: sent.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.some((m) =>
+          m.parts.some(
+            (p) => p.type === "question" && p.needsYouRequestId === "361",
+          ),
+        ),
+    );
+    // Parloa is still running so live activity stays on Parloa.
+    const afterFirstSettled = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(afterFirstSettled.activity).toMatchObject({
+      toolName: "watch_run",
+      label: "Staff Product Engineer at Parloa: running",
+    });
+
+    // Now Parloa settles to needs_you too -> activity MUST clear to null immediately!
+    apps[755]!.state = "needs_you";
+    apps[755]!.needs = [
+      {
+        id: 360,
+        kind: "question",
+        prompt: "Parloa requires Berlin/London eligibility. Apply anyway?",
+        options: [
+          "Apply anyway (this job)",
+          "Always apply to jobs I pick",
+          "Skip this job",
+        ],
+      },
+    ];
+    await host.checkWatches();
+    await waitFor(
+      () => host.readConversation({ conversationId: sent.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.some((m) =>
+          m.parts.some(
+            (p) => p.type === "question" && p.needsYouRequestId === "360",
+          ),
+        ),
+    );
+
+    // Zero stuck spinner immediately after settlement AND across follow-up polls.
+    const afterBothSettled = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(afterBothSettled.activity).toBeNull();
+    await host.checkWatches();
+    const afterRecheck = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(afterRecheck.activity).toBeNull();
+    expect(
+      publishedEvents.some(
+        (e) =>
+          e.conversationId === sent.conversationId &&
+          e.payload.type === "activity" &&
+          e.payload.activity === null,
+      ),
+    ).toBe(true);
+
+    // The following reply may take time. Its status describes the new turn,
+    // separate from the completed application work or a new user message.
+    const activities = publishedEvents
+      .filter((e) => e.conversationId === sent.conversationId && e.payload.type === "activity")
+      .map((e) => e.payload.activity);
+    expect(activities).toContainEqual(
+      expect.objectContaining({
+        label: "Reviewing the latest results",
+        toolName: null,
+      }),
+    );
+
+    // No duplicate verbatim handoff notices above question cards.
+    const handoffNotices = afterBothSettled.messages.filter((m) =>
+      m.parts.some(
+        (p) =>
+          p.type === "notice" &&
+          p.kind === "continued" &&
+          p.text.includes("waiting on the person"),
+      ),
+    );
+    expect(handoffNotices).toHaveLength(0);
+
+    // Exactly ONE card for Aras (361) and ONE card for Parloa (360), each with inline options.
+    const allQuestions = afterBothSettled.messages.flatMap((m) =>
+      m.parts.filter(
+        (p): p is Extract<(typeof m.parts)[number], { type: "question" }> =>
+          p.type === "question",
+      ),
+    );
+    expect(allQuestions.map((q) => q.needsYouRequestId)).toEqual(["361", "360"]);
+    expect(allQuestions[0]!.options).toEqual([
+      "Apply anyway (this job)",
+      "Always apply to jobs I pick",
+      "Skip this job",
+    ]);
+    expect(allQuestions[1]!.options).toEqual([
+      "Apply anyway (this job)",
+      "Always apply to jobs I pick",
+      "Skip this job",
+    ]);
+  });
+
+  it("emits separate inline action cards for two waiting roles in one ask_person turn and deduplicates repeated requests", async () => {
+    const { host } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: () =>
+            Promise.resolve({
+              toolCalls: [
+                {
+                  id: "ask_multi",
+                  type: "function" as const,
+                  function: {
+                    name: "ask_person",
+                    arguments: JSON.stringify({
+                      questions: [
+                        {
+                          question: "Parloa requires Berlin/London eligibility. Apply anyway?",
+                          options: ["Apply anyway (this job)", "Always apply to jobs I pick", "Skip this job"],
+                          needsYouRequestId: "360",
+                        },
+                        {
+                          question: "Parloa duplicate should collapse",
+                          options: ["Apply anyway (this job)"],
+                          needsYouRequestId: "360",
+                        },
+                        {
+                          question: "Aras Corporation requires Poland eligibility. Apply anyway?",
+                          options: ["Apply anyway (this job)", "Always apply to jobs I pick", "Skip this job"],
+                          needsYouRequestId: "361",
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+        }),
+      },
+    });
+    const sent = await sendAndWait(host, "Check my waiting roles");
+    const view = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    const questions = reply(view.messages).parts.filter(
+      (p): p is Extract<AssistantMessage["parts"][number], { type: "question" }> =>
+        p.type === "question",
+    );
+    expect(questions).toHaveLength(2);
+    expect(questions.map((q) => q.needsYouRequestId)).toEqual(["360", "361"]);
+    expect(questions.every((q) => q.options.length === 3)).toBe(true);
+  });
+
+  it("publishes a live-only conversation_updated event on selectConversation so mounted sidebars sync immediately", async () => {
+    const published: Array<{ conversationId: string; sequence: number; payload: { type: string } }> = [];
+    const { host, repository } = setup();
+    (
+      host as unknown as { options: { publish: (e: unknown) => void } }
+    ).options.publish = (event: unknown) => {
+      published.push(event as (typeof published)[number]);
+    };
+    const first = await host.createConversation();
+    const second = await host.createConversation();
+    const seqBefore = await repository.getLastSequence(first.id);
+    published.length = 0;
+
+    await host.selectConversation(first.id);
+    expect(await repository.getCurrentConversationId()).toBe(first.id);
+    expect(await repository.getLastSequence(first.id)).toBe(seqBefore);
+    expect(published).toEqual([
+      expect.objectContaining({
+        conversationId: first.id,
+        sequence: 0,
+        payload: {
+          type: "conversation_updated",
+          conversation: expect.objectContaining({ id: first.id }) as unknown,
+        },
+      }),
+    ]);
+    expect(second.id).not.toBe(first.id);
   });
 });

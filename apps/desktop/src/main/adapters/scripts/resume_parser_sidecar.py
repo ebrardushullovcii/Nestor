@@ -47,6 +47,28 @@ def hydrate_bundled_sys_path() -> None:
 hydrate_bundled_sys_path()
 
 
+def executor_version(parser_kind: str) -> str:
+    # PyInstaller extracts into a different directory on every launch.
+    # Fingerprint the executable itself, or the script and its parser library
+    # when running directly from Python.
+    frozen = getattr(sys, "frozen", False)
+    source = pathlib.Path(sys.executable if frozen else __file__)
+    digest = hashlib.sha256()
+    with source.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if not frozen:
+        module = {
+            "local_docx": "docx",
+            "local_pdf_layout": "pdfplumber",
+            "local_pdf_text_probe": "pypdf",
+        }.get(parser_kind)
+        if module:
+            version = getattr(sys.modules.get(module), "__version__", "")
+            digest.update(f"{module}@{version}".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def normalize_inline_text(value: str) -> str:
     return re.sub(r"\s+", " ", value.replace("\u00A0", " ").strip())
 
@@ -867,10 +889,10 @@ def extract_docx_text(file_path: str) -> Tuple[Optional[str], str, List[str]]:
 def repair_pdf_token_wraps(text: str) -> str:
     # A slash attached to the next year is still part of the same numeric date.
     text = re.sub(r"\b(\d{1,2})[ \t]*\n[ \t]*(/\d{4})\b", r"\1\2", text)
-    # Only a standalone lowercase path continuation can extend a URL. Do not
-    # consume the next heading or an ordinary sentence following a contact row.
+    # A second URL on its own row is not a continuation of the first path.
+    url_start = r"(?:https?://[^\s/]+/|www\.[^\s/]+/|[\w.-]+\.[a-z]{2,}/)"
     return re.sub(
-        r"((?:https?://[^\s/]+/|www\.[^\s/]+/|[\w.-]+\.[a-z]{2,}/)[^\s]*)\n([a-z0-9][a-z0-9_/?%&=+#.~-]*)(?=\n|$)",
+        rf"({url_start}\S*)\n(?!{url_start})([a-z0-9][a-z0-9_/?%&=+#.~-]*)(?=\n|$)",
         lambda match: match[0] if match[2].upper() in RESUME_HEADINGS else match[1] + match[2],
         text,
     )
@@ -1158,8 +1180,6 @@ def build_response(request: Dict[str, Any]) -> Dict[str, Any]:
         image_coverage_ratio=image_coverage_ratio,
         invalid_unicode_ratio=compute_invalid_unicode_ratio(text),
     )
-    script_path = get_runtime_root()
-
     return {
         "requestId": request["requestId"],
         "ok": True,
@@ -1178,7 +1198,7 @@ def build_response(request: Dict[str, Any]) -> Dict[str, Any]:
             "runtimeLabel": f"python {sys.version_info.major}.{sys.version_info.minor}",
             "availableCapabilities": ["routing_manifest", *metadata["availableCapabilities"]],
             "executorVersions": {
-                parser_kind: str(script_path.stat().st_mtime_ns),
+                parser_kind: executor_version(parser_kind),
             },
         },
         "quality": quality,

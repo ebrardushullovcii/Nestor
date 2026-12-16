@@ -341,14 +341,17 @@ function initializeProfileStore(store: JobStore) {
           ["email", "applicationIdentity.preferredEmail"],
           ["phone", "applicationIdentity.preferredPhone"],
         ] as const) {
-          if (nextFields[primary] !== undefined)
+          // A full replacement (including an older workspace) supplies the
+          // person's actual overrides. Null explicitly means inherit.
+          if (
+            nextFields[primary] !== undefined &&
+            nextFields[preferred] === undefined
+          )
             nextFields[preferred] = followPrimaryContact({
               before: before[primary] as string | null,
               after: nextFields[primary],
               preferred: before[preferred] as string | null,
-              nextPreferred: Object.hasOwn(nextFields, preferred)
-                ? (nextFields[preferred] ?? null)
-                : (before[preferred] as string | null),
+              nextPreferred: before[preferred] as string | null,
               phone: primary === "phone",
             });
         }

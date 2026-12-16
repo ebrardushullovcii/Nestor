@@ -1,10 +1,12 @@
 import type {
   ApplyPersonRequest,
   ApplyAlreadyApplied,
+  ApplyEligibilityConflictConfirmation,
   ApplySiteQuotaReached,
   ApplySendOutcomeDecision,
   ApplyFinishSendOutcome,
   ApplicationAfterPressObservation,
+  EligibilityConflictBehavior,
   EmployerPageLocationEvidence,
   SiteQuotaCooldown,
   SubmissionActionRequest,
@@ -40,6 +42,8 @@ import type {
   CandidateApplicationHistory,
   CandidateReusableAnswer,
   CoverLetterPreference,
+  JobDetail,
+  JobSiteProfileReport,
   JobSearchPreferences,
   NeedsYouTask,
   RawApplyPage,
@@ -86,6 +90,7 @@ export type ApplyAnswerEvidencePolicy =
   | "eligibility";
 
 export interface ApplyFormControl {
+  interaction?: RawApplyControl["interaction"];
   visibility?: RawApplyControl["visibility"];
   /** Native identity behind this page-local ref. */
   nativeIdentity?: string;
@@ -333,6 +338,8 @@ export interface ApplyFormObservation {
 /** A file Job Finder already holds for this application. */
 export interface ApplyDocument {
   id: string;
+  /** Byte identity of a versioned résumé in the application catalog. */
+  sha256?: string;
   fileName: string;
   mimeType: string;
   /** What the file is, in the person's words ("Your CV", "Cover letter"). */
@@ -367,7 +374,7 @@ export interface ApplyPageHands {
   fillSavedCredential?: ApplyRawPageHands["fillSavedCredential"];
   clickAuthorizedFormAction?: ApplyRawPageHands["clickAuthorizedFormAction"];
   observe: () => Promise<ApplyFormObservation>;
-  navigate: (url: string) => Promise<ApplyNavigationResult>;
+  navigate: ApplyRawPageHands["navigate"];
   clickElement: (
     ref: string,
     options?: { applicationSend: boolean },
@@ -429,6 +436,7 @@ export interface ApplyAnswer {
 
 export interface ApplyAnswerSources {
   history?: CandidateApplicationHistory;
+  relatedPostings?: JobDetail["relatedPostings"];
   applicationAutomationMode?: ApplicationAutomationMode;
   /** Person-owned task/site notes, never text read from the employer page. */
   taskInstructions?: readonly string[] | undefined;
@@ -480,6 +488,18 @@ export interface ApplyAuthority {
   mode: ApplicationAutomationMode;
   /** Only ever true when the saved document covers this exact application. */
   submitAuthorized: boolean;
+  /**
+   * Explicit "Let Nestor represent me" preference covering drafting in the
+   * person's voice, form filling, and accepting enabled declarations.
+   */
+  representMe?: boolean;
+  /**
+   * Effective eligibility-conflict policy for this application. Daily run
+   * always uses "skip".
+   */
+  eligibilityConflictPolicy?: EligibilityConflictBehavior;
+  /** True when the person already confirmed applying to this specific job despite a hard eligibility conflict. */
+  eligibilityConflictConfirmed?: boolean;
   preApprovedAttestationKinds: readonly ApplicationAttestationKind[];
   salaryDisclosure: ApplicationSalaryDisclosureRule;
   /** Exact origins where the final application may be sent. */
@@ -633,6 +653,8 @@ export type ApplyAgentOutcome =
 
 export interface ApplyAgentResult {
   employerPageLocation?: EmployerPageLocationEvidence;
+  /** One-time confirmation requested on an explicitly selected job with a hard eligibility conflict where the form accepts honest answers. */
+  eligibilityConflictConfirmation?: ApplyEligibilityConflictConfirmation;
   /** Account-wide or site-wide application quota refusal observed on the site. */
   siteQuotaReached?: ApplySiteQuotaReached;
   /** The original send is consumed; its open email-verification step is unfinished. */
@@ -703,7 +725,7 @@ export type ApplyProposal =
   | { tool: "observe" }
   | { tool: "inspect_pickers"; refs: string[]; query?: string }
   | { tool: "read_text"; ref?: string }
-  | { tool: "navigate"; url: string; reason?: string }
+  | { tool: "navigate"; url: string; reason?: string; fresh?: boolean }
   | { tool: "follow_link"; ref: string; reason?: string }
   | { tool: "click"; ref: string; reason?: string }
   | {
@@ -736,12 +758,13 @@ export type ApplyProposal =
   | { tool: "scroll"; direction: "down" | "up" | "top" | "bottom" }
   | { tool: "wait"; milliseconds: number }
   | { tool: "go_back" }
-  | { tool: "submit_application"; ref: string }
+  | { tool: "submit_application"; ref: string; savedResume?: string }
   | {
       tool: "finish";
       outcome?: "declined";
       sendOutcome?: ApplyFinishSendOutcome;
       employerPageLocation?: EmployerPageLocationEvidence;
+      eligibilityConflictConfirmation?: ApplyEligibilityConflictConfirmation;
       siteQuotaReached?: ApplySiteQuotaReached;
       reason: string;
       stuck?: boolean;
@@ -781,11 +804,14 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         > & {
           siteOrigin: string;
           country?: string;
+          eligibilityKind?: "work_authorization" | "visa_sponsorship";
+          roleSpecific?: boolean;
           applications: ReadonlyArray<{
             id: number;
             jobId: number;
             title: string;
             company: string;
+            location?: string;
           }>;
         }
       >
@@ -794,11 +820,51 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
     | ReadonlyArray<
         Pick<
           NeedsYouTask,
-          "id" | "prompt" | "input" | "options" | "askReason"
+          | "id"
+          | "prompt"
+          | "input"
+          | "options"
+          | "askReason"
+          | "scope"
+          | "openedAt"
         > & {
           description: string | null;
+          previousField?: Pick<
+            ApplicationAttemptQuestion,
+            | "prompt"
+            | "answerControlType"
+            | "inputConstraints"
+            | "isRequired"
+            | "kind"
+          > & {
+            siteOrigin?: string;
+            /** Null means no choices were recorded on this field. */
+            answerOptions: string[] | null;
+          };
         }
       >
+    | undefined;
+  /** Dated responses without a current field binding. Prior roles at this
+   * employer keep their provenance separate from the current application. */
+  earlierQuestionAnswers?:
+    | readonly {
+        priorRole?: { company: string; title: string };
+        /** The person kept this answer to priorRole alone. It is dated
+         * context for this role, never consent the person gave here. */
+        scope?: "one_role_only";
+        /** Pass as storedFactId when this answer is used on the form. */
+        storedFactId?: string;
+        prompt: string;
+        answer: string;
+        options: string[];
+        siteOrigin: string;
+        country: string;
+        savedAt: number;
+        /** The person corrected the answer for later forms at this time. */
+        correctedAt?: number;
+        /** The person withdrew it from later forms at this time. */
+        withdrawnAt?: number;
+      }[]
     | undefined;
   /** Existing local checkpoints retained when this application is continued. */
   earlierActivity?: readonly ApplicationAttemptCheckpoint[];
@@ -823,6 +889,16 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         filledValues?: ApplicationAttemptProgress["filledValues"];
       }[]
     | undefined;
+  /** Earlier delivery reports by the person, distinct from a site rejection. */
+  reportedNonDeliveries?:
+    | readonly {
+        sendCallId: string;
+        attemptedAt: string;
+        reportedAt: string;
+        actionIssued: boolean | null;
+        destination: SubmissionOutcomeRecord["evidence"][number]["destination"];
+      }[]
+    | undefined;
   /** Unresolved non-waiting send call IDs from earlier attempts for this posting. */
   priorUncertainSendIds?: readonly string[] | undefined;
   /** Verification-only receipt check: never execute fresh sends or send continuations. */
@@ -837,6 +913,16 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
           SubmissionOutcomeRecord["browserAction"]
         >["verificationForm"];
       }
+    | undefined;
+  /** A coherent application and ledger snapshot, reused while unchanged. */
+  readApplicationHistory?:
+    | ((origin: string) => Promise<{
+        history: CandidateApplicationHistory;
+        openNeedsYouQuestions?: ApplyAgentConfig["openNeedsYouQuestions"];
+        priorSiteSendOutcomes: Awaited<
+          ReturnType<NonNullable<ApplyAgentConfig["readPriorSiteSendOutcomes"]>>
+        >;
+      }>)
     | undefined;
   readPriorSiteSendOutcomes?:
     | ((origin: string) => Promise<
@@ -860,6 +946,14 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   saveAttemptProgress?:
     | ((progress: ApplicationAttemptProgress) => void)
     | undefined;
+  /** The saved job board associated with this listing, which can differ from
+   * the employer hosting the actual application. */
+  siteProfile?: {
+    label: string;
+    url: string;
+    original?: ApplyDocument | undefined;
+    save: (report: JobSiteProfileReport, uploadedDocumentId?: string) => boolean;
+  } | undefined;
   saveSendObservation?:
     | ((
         sendCallId: string,
@@ -910,7 +1004,7 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   modelQuestionClassification?: boolean;
   /** Reuse complete, identical model question reads within this AI client. */
   questionReadCacheScope?: object;
-  /** Latest saved answers while other applications in this batch are open. */
+  /** With no questions, returns the complete current library and application answers, including edits and excluding deletions. */
   readReusableAnswers?: (
     questions: readonly Pick<
       ApplicationAttemptQuestion,
@@ -977,6 +1071,9 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
     resultId?: string;
     applicationRecordId?: string;
     startingUrl: string;
+    /** Origin of the selected posting's application link, independent of
+     * the tab retained from a previous receipt investigation. */
+    applicationOrigin?: string;
     /** Current application guidance and the person's exact answers on resumption. */
     instructions?: readonly string[];
     /** The live page belongs to a paused application that is being continued. */

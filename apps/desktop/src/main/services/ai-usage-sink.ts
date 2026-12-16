@@ -1,7 +1,7 @@
 import {
   registerModelUsageSink,
   type ModelUsageContext,
-} from "@nestor/ai-providers";
+} from "@nestor/ai-providers/model-usage-scope";
 import {
   estimateAiUsageCostUsd,
   type AiUsageStatus,

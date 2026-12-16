@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   CandidateProfile,
   JobSearchPreferences,
@@ -15,8 +15,14 @@ import {
   buildSearchPreferencesPayload,
 } from "../../../lib/profile-editor";
 import { getJobFinderScrollBehavior } from "../../../lib/job-finder-scroll-behavior";
-import { revealBelowShellHeader } from "../../../lib/job-finder-scroll-reveal";
-import { getReviewItemScrollTargetId } from "./profile-setup-review-scroll-targets";
+import {
+  focusProfileRecord,
+  openProfileDisclosures,
+} from "../profile-record-focus";
+import {
+  getReviewItemRecordCardId,
+  getReviewItemScrollTargetId,
+} from "./profile-setup-review-scroll-targets";
 import {
   PROFILE_SETUP_VALIDATION_ALERT_ID,
   type ProfileSetupReviewItemDisplay,
@@ -53,15 +59,25 @@ function normalizeSetupProfileValues(
   // States" into City "Remote - United States" with the other two emptied.
   const storesOwnLocation =
     persistedLocation.length > 0 &&
-    !hasProfileSetupPlaceholderValue("currentLocation", profile.currentLocation);
-  const locationChanged = !storesOwnLocation && setupLocation !== persistedLocation;
+    !hasProfileSetupPlaceholderValue(
+      "currentLocation",
+      profile.currentLocation,
+    );
+  const locationChanged =
+    !storesOwnLocation && setupLocation !== persistedLocation;
   const locationParts = setupLocation
     .split(",")
     .map((part) => part.trim())
     .filter(Boolean);
   const summary = values.identity.summary.trim();
   const persistedSummary = profile.summary?.trim() ?? "";
-  const summaryChanged = summary !== persistedSummary;
+  // The shared Basics editor writes both summary fields. Only the older
+  // compact editor wrote the plain summary alone. Editing the long summary
+  // must never replace a separate short introduction.
+  const summaryChanged =
+    summary !== persistedSummary &&
+    values.summary.fullSummary ===
+      (profile.professionalSummary.fullSummary ?? "");
 
   return {
     ...values,
@@ -204,76 +220,41 @@ export function useProfileSetupScreenActions(input: {
     [input.draftAwareReviewItems, input.profileSetupCurrentStep],
   );
 
-  function openAndScrollToReviewTarget(targetId: string) {
-    const target = document.getElementById(targetId);
+  // Each click owns one reveal. Editing a field rebuilds the review queue,
+  // which must never pull focus back from the next field the person chose.
+  const pendingEdit = useRef<ProfileSetupReviewItemDisplay | null>(null);
+  useLayoutEffect(() => {
+    const item = pendingEdit.current;
+    if (!item || item.step !== input.profileSetupCurrentStep) return;
+    pendingEdit.current = null;
 
-    if (!target) {
-      return;
+    const fieldId = getReviewItemScrollTargetId(item);
+    const cardId = getReviewItemRecordCardId(item);
+    const card = cardId && document.getElementById(cardId);
+    if (card instanceof HTMLDetailsElement) {
+      // A long animated jump from the queue leaves keyboard focus offscreen
+      // while the editor is already accepting input.
+      return focusProfileRecord(card, fieldId, "instant");
     }
 
-    const parentDetails = target.closest("details");
-    if (parentDetails instanceof HTMLDetailsElement) {
-      parentDetails.open = true;
-    }
-
-    if (target instanceof HTMLDetailsElement) {
-      target.open = true;
-    }
-
-    target.scrollIntoView({
+    const target =
+      (fieldId ? document.getElementById(fieldId) : null) ??
+      (item.target.domain === "experience"
+        ? document.getElementById("profile-setup-experience")
+        : null);
+    if (!target) return;
+    openProfileDisclosures(target);
+    const control = target.matches("input, textarea, select, button")
+      ? target
+      : target.querySelector<HTMLElement>(
+          'input, textarea, select, button, [tabindex]:not([tabindex="-1"])',
+        );
+    control?.focus({ preventScroll: true });
+    (control ?? target).scrollIntoView?.({
       behavior: getJobFinderScrollBehavior(),
       block: "center",
     });
-    const view = target.ownerDocument.defaultView;
-    if (view) {
-      // Native centering gets a lower target into view; the shared reveal
-      // helper then corrects the final position below the fixed shell header
-      // and its 16px breathing gap without scrolling the window directly.
-      revealBelowShellHeader(target, view);
-    }
-
-    window.requestAnimationFrame(() => {
-      const focusTarget =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        target instanceof HTMLButtonElement
-          ? target
-          : target.querySelector<HTMLElement>(
-              'input, textarea, select, button, [tabindex]:not([tabindex="-1"])',
-            );
-
-      focusTarget?.focus({ preventScroll: true });
-    });
-  }
-
-  useEffect(() => {
-    if (!focusedReviewItemId) {
-      return;
-    }
-
-    const focusedItem = input.draftAwareReviewItems.find(
-      (item) => item.id === focusedReviewItemId,
-    );
-    if (!focusedItem || focusedItem.step !== input.profileSetupCurrentStep) {
-      return;
-    }
-
-    const targetId = getReviewItemScrollTargetId(focusedItem);
-    if (!targetId) {
-      return;
-    }
-
-    const frame = window.requestAnimationFrame(() => {
-      openAndScrollToReviewTarget(targetId);
-    });
-
-    return () => window.cancelAnimationFrame(frame);
-  }, [
-    focusedReviewItemId,
-    input.draftAwareReviewItems,
-    input.profileSetupCurrentStep,
-  ]);
+  }, [focusedReviewRequestKey, input.profileSetupCurrentStep]);
 
   /** Saves the draft; resolves false when it is invalid or was refused. */
   async function handleSaveStep(
@@ -385,22 +366,13 @@ export function useProfileSetupScreenActions(input: {
   }
 
   function handleEditReviewItem(item: ProfileSetupReviewItemDisplay) {
+    pendingEdit.current = item;
     setFocusedReviewItemId(item.id);
     setFocusedReviewRequestKey((current) => current + 1);
 
     if (item.step !== input.profileSetupCurrentStep) {
       goToStep(item.step);
-      return;
     }
-
-    const targetId = getReviewItemScrollTargetId(item);
-    if (!targetId) {
-      return;
-    }
-
-    window.requestAnimationFrame(() => {
-      openAndScrollToReviewTarget(targetId);
-    });
   }
 
   function openProfile() {

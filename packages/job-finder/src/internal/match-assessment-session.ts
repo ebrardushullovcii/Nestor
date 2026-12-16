@@ -64,7 +64,8 @@ import {
 // and the supported Muse route samples at zero. Replace old verdicts on demand.
 // Version 18: evidence points within the absolute bands. Revision 15 and 16
 // hashed identical evidence; their model verdicts remain current automatically.
-export const MATCH_ASSESSMENT_SCORER_VERSION = 18;
+// Version 19: distinguish accepted alternatives from cumulative requirements.
+export const MATCH_ASSESSMENT_SCORER_VERSION = 19;
 
 /** Only the rubric changed between these two stamps, not their hashed inputs. */
 export function sameFitEvidenceFingerprint(

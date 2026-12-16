@@ -1,4 +1,10 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { isDeepStrictEqual } from "node:util";
+import type Anthropic from "@anthropic-ai/sdk";
+import {
+  APIConnectionError,
+  APIError,
+  APIUserAbortError,
+} from "@anthropic-ai/sdk/core/error";
 import { transformJSONSchema } from "@anthropic-ai/sdk/lib/transform-json-schema";
 import type {
   BetaContentBlockParam,
@@ -151,12 +157,31 @@ function parseToolInput(argumentsText: string): Record<string, unknown> {
   return {};
 }
 
-/** Text and tool calls the app reads from a stored assistant turn. */
-function assistantShape(message: {
-  content: string;
-  toolCalls: Array<{ id: string; name: string; input: unknown }>;
-}): string {
-  return JSON.stringify(message);
+const NON_WHITESPACE_RE = /\S/;
+const toolInputSchemaCache = new WeakMap<
+  object,
+  Anthropic.Beta.Messages.BetaTool.InputSchema
+>();
+const transformedJsonSchemaCache = new WeakMap<
+  object,
+  ReturnType<typeof transformJSONSchema>
+>();
+type AnthropicSdkModule = { default: typeof Anthropic };
+let anthropicSdkPromise: Promise<AnthropicSdkModule> | null = null;
+
+function loadAnthropicSdk(): Promise<AnthropicSdkModule> {
+  anthropicSdkPromise ??= import("@anthropic-ai/sdk");
+  return anthropicSdkPromise;
+}
+
+function cachedTransformJSONSchema(
+  schema: Record<string, unknown>,
+): ReturnType<typeof transformJSONSchema> {
+  const cached = transformedJsonSchemaCache.get(schema);
+  if (cached) return cached;
+  const transformed = transformJSONSchema(schema);
+  transformedJsonSchemaCache.set(schema, transformed);
+  return transformed;
 }
 
 /**
@@ -168,42 +193,51 @@ function assistantContentBlocks(
   message: CompatibleMessage,
 ): BetaContentBlockParam[] {
   const text = contentText(message.content);
-  const toolCalls = (message.tool_calls ?? []).map((call) => ({
-    id: call.id,
-    name: call.function.name,
-    input: parseToolInput(call.function.arguments),
-  }));
+  const rawCalls = message.tool_calls ?? [];
   const stored = message.anthropic_content;
   if (Array.isArray(stored) && stored.length > 0) {
     const blocks = stored.filter(isRecord);
-    const storedText = blocks
-      .flatMap((block) =>
-        block.type === "text" && typeof block.text === "string"
-          ? [block.text]
-          : [],
-      )
-      .join("");
-    const storedCalls = blocks.flatMap((block) =>
-      block.type === "tool_use" &&
-      typeof block.id === "string" &&
-      typeof block.name === "string"
-        ? [{ id: block.id, name: block.name, input: block.input }]
-        : [],
-    );
-    if (
-      assistantShape({ content: storedText, toolCalls: storedCalls }) ===
-      assistantShape({ content: text, toolCalls })
-    )
-      return blocks as unknown as BetaContentBlockParam[];
+    let storedText = "";
+    const storedCalls: Array<{ id: string; name: string; input: unknown }> = [];
+    for (const block of blocks) {
+      if (block.type === "text" && typeof block.text === "string") {
+        storedText += block.text;
+      } else if (
+        block.type === "tool_use" &&
+        typeof block.id === "string" &&
+        typeof block.name === "string"
+      ) {
+        storedCalls.push({ id: block.id, name: block.name, input: block.input });
+      }
+    }
+    if (storedText === text && storedCalls.length === rawCalls.length) {
+      let matches = true;
+      for (let i = 0; i < rawCalls.length; i += 1) {
+        const storedCall = storedCalls[i]!;
+        const call = rawCalls[i]!;
+        if (
+          storedCall.id !== call.id ||
+          storedCall.name !== call.function.name ||
+          !isDeepStrictEqual(
+            storedCall.input,
+            parseToolInput(call.function.arguments),
+          )
+        ) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) return blocks as unknown as BetaContentBlockParam[];
+    }
   }
   return [
     ...textBlocks(text),
-    ...toolCalls.map(
+    ...rawCalls.map(
       (call): BetaContentBlockParam => ({
         type: "tool_use",
         id: call.id,
-        name: call.name,
-        input: call.input,
+        name: call.function.name,
+        input: parseToolInput(call.function.arguments),
       }),
     ),
   ];
@@ -231,8 +265,13 @@ export function messagesToolInputSchema(
   parameters: unknown,
 ): Anthropic.Beta.Messages.BetaTool.InputSchema {
   if (!isRecord(parameters)) return { type: "object", properties: {} };
-  if (!SCHEMA_COMBINATORS.some((key) => key in parameters))
-    return parameters as Anthropic.Beta.Messages.BetaTool.InputSchema;
+  const cached = toolInputSchemaCache.get(parameters);
+  if (cached) return cached;
+  if (!SCHEMA_COMBINATORS.some((key) => key in parameters)) {
+    const result = parameters as Anthropic.Beta.Messages.BetaTool.InputSchema;
+    toolInputSchemaCache.set(parameters, result);
+    return result;
+  }
   const { allOf, anyOf, oneOf, ...rest } = parameters;
   const properties: Record<string, unknown> = isRecord(rest.properties)
     ? { ...rest.properties }
@@ -289,13 +328,15 @@ export function messagesToolInputSchema(
   ]
     .filter(Boolean)
     .join("\n");
-  return {
+  const result = {
     ...rest,
     type: "object",
     properties,
     ...(required.size > 0 ? { required: [...required] } : {}),
     description,
   } as Anthropic.Beta.Messages.BetaTool.InputSchema;
+  toolInputSchemaCache.set(parameters, result);
+  return result;
 }
 
 type BuiltMessage =
@@ -506,7 +547,7 @@ export function buildMessagesRequestBody(input: {
               ? {
                   format: {
                     type: "json_schema" as const,
-                    schema: transformJSONSchema(input.jsonSchema.schema),
+                    schema: cachedTransformJSONSchema(input.jsonSchema.schema),
                   },
                 }
               : {}),
@@ -683,6 +724,10 @@ export async function streamMessagesAttempt(input: {
         !/^(authorization|x-api-key|content-type|accept)$/iu.test(name),
     ),
   );
+  // Job Finder starts the shared transport even with no Messages work.
+  // Only a Messages request needs the SDK client and its resource modules.
+  const { default: Anthropic } = await loadAnthropicSdk();
+  input.signal.throwIfAborted();
   const client = new Anthropic({
     apiKey: apiKeyFromHeaders(input.headers),
     baseURL: messagesSdkBaseUrl(input.url),
@@ -738,7 +783,7 @@ export async function streamMessagesAttempt(input: {
         input.emit?.({ type: "reasoning_delta", text: delta.thinking });
       } else if (
         delta.type === "input_json_delta" &&
-        delta.partial_json.trim()
+        NON_WHITESPACE_RE.test(delta.partial_json)
       ) {
         input.emit?.({ type: "tool_call_delta", index: event.index });
       }
@@ -774,10 +819,10 @@ export function describeMessagesError(error: unknown):
   | { kind: "network"; message: string }
   | { kind: "abort" }
   | null {
-  if (error instanceof Anthropic.APIUserAbortError) return { kind: "abort" };
-  if (error instanceof Anthropic.APIConnectionError)
+  if (error instanceof APIUserAbortError) return { kind: "abort" };
+  if (error instanceof APIConnectionError)
     return { kind: "network", message: error.message };
-  if (!(error instanceof Anthropic.APIError)) return null;
+  if (!(error instanceof APIError)) return null;
   const body = isRecord(error.error) ? error.error : null;
   const detail = body && isRecord(body.error) ? body.error : body;
   const type = typeof detail?.type === "string" ? detail.type : null;

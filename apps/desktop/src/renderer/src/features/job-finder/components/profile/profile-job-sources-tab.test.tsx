@@ -122,6 +122,60 @@ test("900 sites stay paged; finding, editing and switching one never loads or sa
   ).toBe(true);
 });
 
+test("another page or search replaces the rows without leaving the last ones folding away as blank strips", async () => {
+  // With motion on, rows that leave a list fold away in place. Another page
+  // of sites is another list: none of its predecessors may linger.
+  vi.stubGlobal(
+    "matchMedia",
+    (query: string) =>
+      ({
+        matches: false,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList,
+  );
+  try {
+    const sites = createJobSitesStore(store);
+    sites.add({
+      text: Array.from(
+        { length: 134 },
+        (_, index) =>
+          `https://board-${String(index).padStart(3, "0")}.example.test/jobs`,
+      ).join("\n"),
+    });
+    const { container } = render(<ProfileJobSourcesTab {...props} />);
+    const shown = () =>
+      [...container.querySelectorAll("[data-list-row-id]")].map((row) => ({
+        id: row.getAttribute("data-list-row-id"),
+        exiting: row.hasAttribute("data-exiting"),
+      }));
+    await waitFor(() => expect(shown()).toHaveLength(25));
+    const firstPage = shown().map((row) => row.id);
+    for (const step of [
+      () => fireEvent.click(screen.getByRole("button", { name: "Next sites" })),
+      () =>
+        fireEvent.click(
+          screen.getByRole("button", { name: "Previous sites" }),
+        ),
+      () =>
+        fireEvent.change(screen.getByRole("textbox", { name: "Find a site" }), {
+          target: { value: "board-1" },
+        }),
+    ]) {
+      const before = shown().map((row) => row.id).join();
+      step();
+      await waitFor(() =>
+        expect(shown().map((row) => row.id).join()).not.toBe(before),
+      );
+      expect(shown().filter((row) => row.exiting)).toEqual([]);
+    }
+    expect(firstPage).toHaveLength(25);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 test("verified sites show a Site Check badge in both the list row and detail header with non-overlapping full-width form layout", async () => {
   const sites = createJobSitesStore(store);
   sites.add({
@@ -262,9 +316,102 @@ test("Find sites with Assistant CTA opens assistant with a tailored prefilled pr
   expect(state.prefill?.text).toContain("TypeScript Engineer / AI Engineer");
   expect(state.prefill?.text).toContain("remote");
   expect(state.prefill?.text).toContain("Berlin");
-  // Overlapping saved location + currentLocation ("Berlin" & "Berlin, Germany") stays deduped.
+  expect(state.prefill?.text).toContain("I live in Berlin, Germany.");
+  expect(state.prefill?.text).toContain("Leave my sites unchanged");
   expect(state.prefill?.text).not.toContain("Berlin / Berlin, Germany");
 
   // Empty profile still yields a clean starter prompt.
   expect(buildFindJobSitesStarterPrompt()).toContain("Read my profile");
+});
+
+test("site research keeps home distinct from every preferred place and role", () => {
+  const prompt = buildFindJobSitesStarterPrompt({
+    targetRoles: ["Designer", "Artist", "Strategist", "Producer"],
+    locations: ["Vienna", "London", "Madrid", "Dublin"],
+    currentLocation: "Prague",
+  });
+  expect(prompt).toContain("Producer");
+  expect(prompt).toContain("I live in Prague.");
+  expect(prompt).toContain("Dublin");
+  expect(prompt).not.toContain("find and add");
+});
+
+test("the selected site's detail offers its site account and profile setup above the fold", async () => {
+  createJobSitesStore(store).add({ text: "https://first.example.test/jobs" });
+  render(<ProfileJobSourcesTab {...props} />);
+  const card = await screen.findByTestId("site-account-card");
+  const detail = screen.getByRole("region", { name: "Site details" });
+  expect(detail.contains(card)).toBe(true);
+  expect(card.getAttribute("data-status")).toBe("none");
+  expect(
+    detail.querySelector("header")?.nextElementSibling?.firstElementChild,
+  ).toBe(card);
+  expect(
+    screen.getByRole("button", { name: "Set up with AI" }).getAttribute("type"),
+  ).toBe("button");
+  expect(screen.getByRole("button", { name: "Sign in yourself" })).toBeTruthy();
+});
+
+test("a linked site opens its account card even off the first page and outside the filter", async () => {
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: Array.from(
+      { length: 60 },
+      (_, index) =>
+        `https://board-${String(index).padStart(3, "0")}.example.test/jobs`,
+    ).join("\n"),
+  });
+  const page = await window.nestor.jobs.run("list_sites", {
+    text: "board-055",
+    filter: "all",
+    sort: "label",
+    limit: 25,
+  });
+  const target = page.rows[0]!;
+  const first = (
+    await window.nestor.jobs.run("list_sites", {
+      text: "",
+      filter: "all",
+      sort: "label",
+      limit: 25,
+    })
+  ).rows[0]!;
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  render(
+    <MemoryRouter
+      initialEntries={[`/job-finder/profile?section=sources&site=${target.id}`]}
+    >
+      <ProfileJobSourcesTab {...props} requestedFilter="needs_attention" />
+    </MemoryRouter>,
+  );
+  // The empty pane holds the region until the site loads, so read it fresh.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("region", { name: "Site details" }).querySelector("h2")
+        ?.textContent,
+    ).toBe(target.label),
+  );
+  const card = await screen.findByRole("region", {
+    name: "Account and profile on this site",
+  });
+  await waitFor(() => expect(document.activeElement).toBe(card));
+  expect(scrollIntoView).toHaveBeenCalled();
+  expect(
+    requests.some(
+      (request) =>
+        request.name === "get_site" &&
+        (request.input as { id: number }).id === target.id,
+    ),
+  ).toBe(true);
+  // A new filter starts from its own first row, as before.
+  fireEvent.change(screen.getByRole("combobox", { name: "Site filter" }), {
+    target: { value: "all" },
+  });
+  await waitFor(() =>
+    expect(
+      screen.getByRole("region", { name: "Site details" }).querySelector("h2")
+        ?.textContent,
+    ).toBe(first.label),
+  );
 });

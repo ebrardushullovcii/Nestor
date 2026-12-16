@@ -1,4 +1,3 @@
-import { selfLimitSlice } from "@nestor/core";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -185,6 +184,7 @@ function selectRelevantEvidence(input: {
   evidence: ApplicationDocumentRevision["evidence"];
   job: SavedJob;
   question: ApplicationQuestionRecord | null;
+  maxEntries: number;
 }) {
   const targetTokens = tokenize(
     [
@@ -229,19 +229,17 @@ function selectRelevantEvidence(input: {
   const summary = ranked.find(
     ({ entry }) => entry.source === "profile_summary",
   );
-  const selected = [
+  const remainingLimit = Math.max(
+    0,
+    input.maxEntries - (summary ? 1 : 0),
+  );
+  return [
     ...(summary ? [summary.entry] : []),
     ...ranked
       .filter(({ entry }) => entry.id !== summary?.entry.id)
-      .slice(0, summary ? 2 : 3)
+      .slice(0, remainingLimit)
       .map(({ entry }) => entry),
   ];
-  return selfLimitSlice(
-    selected,
-    0,
-    3,
-    "apps/desktop/src/main/services/job-finder/application-document-library.ts:245",
-  );
 }
 
 function normalizeSentence(value: string) {
@@ -352,12 +350,7 @@ function composeGroundedSentences(
       }
     }
   }
-  return selfLimitSlice(
-    sentences,
-    0,
-    limit,
-    "apps/desktop/src/main/services/job-finder/application-document-library.ts:361",
-  );
+  return sentences.slice(0, limit);
 }
 
 function renderDocument(input: {
@@ -515,10 +508,12 @@ export class ApplicationDocumentLibrary {
           "The application record does not belong to the selected job.",
         );
       }
+      const hasWrittenContent = Boolean(input.writtenContent?.trim());
       const evidence = selectRelevantEvidence({
         evidence: collectGroundedEvidence(profile),
         job,
         question,
+        maxEntries: hasWrittenContent ? 8 : 3,
       });
       const timestamp = this.now().toISOString();
       const questionLineage: ApplicationDocumentQuestionLineage | null =

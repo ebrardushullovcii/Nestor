@@ -25,7 +25,16 @@ describe("Apply's failure line", () => {
     );
     expect(
       applyFailureCause("Playwright selector #apply timed out after 30000ms"),
-    ).toBe("The job’s page took too long, so Apply stopped.");
+    ).toBe("Apply timed out.");
+    expect(applyFailureCause("Saved draft not found. Try later.")).toBe(
+      "Saved draft not found.",
+    );
+    expect(applyFailureCause("ENOENT: no such file or directory")).toBe(
+      "Apply couldn’t open a file.",
+    );
+    expect(applyFailureCause("Could not read the form. CAPTCHA passed.")).toBe(
+      "Could not read the form.",
+    );
     expect(applyFailureCause("Runtime crashed in preparation")).toBe(
       "Runtime crashed in preparation.",
     );

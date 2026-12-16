@@ -284,6 +284,7 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
         {
           field: "Resume",
           fileName: "Alex-Synthetic.pdf",
+          documentId: `document_resume_${artifact.id}`,
           label: "Tailored resume",
         },
       ],
@@ -350,6 +351,33 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
       ok: true,
       sha256,
     });
+    const wordBytes = Buffer.from("PK\x03\x04Synthetic Word");
+    const docx = {
+      fileName: "Alex-Synthetic.docx",
+      filePath: path.join(dir, "Alex-Synthetic.docx"),
+      sha256: createHash("sha256").update(wordBytes).digest("hex"),
+    };
+    await writeFile(docx.filePath, wordBytes);
+    const wordVersion = { ...artifact, docx };
+    const wordCard = { ...reviewCard, attachments: [
+      { field: "Resume", label: "Word", fileName: docx.fileName, documentId: `document_asset_${artifact.id}_docx` },
+      { field: "Other", label: "Unknown", fileName: docx.fileName, retained: true as const },
+      { field: "Other", label: "Unidentified", fileName: artifact.fileName },
+    ]};
+    const job = { url: "https://jobs.replica.test/roles/42", applyUrl: "https://jobs.replica.test/roles/42/apply" };
+    const wordSnapshot = buildPreparedApplicationSnapshot({
+      job, reviewCard: wordCard, resumeArtifact: wordVersion, execution, preparedAt: snapshot.preparedAt,
+    });
+    expect(wordSnapshot.resumeArtifact).toMatchObject(docx);
+    expect(wordSnapshot.attachmentReceipts.map(file => file.savedSha256)).toEqual([docx.sha256,undefined,undefined]);
+    const migrated = readPreparedApplicationSnapshot({
+      execution: { ...execution, checkpoints }, reviewCard: wordCard, resumeArtifact: wordVersion,
+    }, job);
+    expect(migrated?.resumeArtifact).toMatchObject(docx);
+    expect(await verifyPreparedResumeArtifact(wordSnapshot)).toEqual({ok: true, sha256: docx.sha256});
+    await writeFile(docx.filePath, "other version");
+    expect((await verifyPreparedResumeArtifact(wordSnapshot)).ok).toBe(false);
+    expect((await verifyPreparedResumeArtifact(snapshot)).ok).toBe(true);
     await writeFile(pdfPath, Buffer.from("modified bytes"));
     expect((await verifyPreparedResumeArtifact(snapshot)).ok).toBe(false);
     // Mailbox URLs are never persisted in formUrl (no fallback bypass past sanitizeRecordedUrl).
@@ -771,6 +799,9 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
       expect(
         sendInput.instructions?.some((line) => line.includes("tab_missing")),
       ).toBe(true);
+      expect(sendInput.instructions?.join("\n")).toContain(
+        "call finish with applicationClosed: true",
+      );
       const sendReplay = harnessState.replays[1];
       expect(sendReplay?.preparedSnapshot).toMatchObject({
         liveness: "tab_missing",
@@ -830,6 +861,9 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
       const sent = await f.service.sendPrepared(f.row.id);
       expect(sent).toBe(true);
       expect(f.applications.getApplication(f.row.id)?.state).toBe("submitted");
+      expect(f.executeInputs[1]!.instructions?.join("\n")).toContain(
+        "call finish with applicationClosed: true",
+      );
       // Live multi-step review tab stays bound into executeApplicationFlow (keptPage = true).
       expect(f.releasedBeforeExecute[1]).toEqual([]);
       expect(harnessState.replays[1]?.attachments).toEqual([]);

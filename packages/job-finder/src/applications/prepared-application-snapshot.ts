@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   applicationPageUrl,
   normalizeFormQuestionPrompt,
+  resumeDocumentReference,
   type ApplicationAttemptCheckpoint,
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
@@ -16,6 +17,7 @@ import type {
   FormReplayPreparedLiveness,
   FormReplayPreparedSnapshot,
 } from "@nestor/browser-agent";
+import { resolveSendResume } from "./verified-upload-receipts";
 
 /**
  * Dedicated checkpoint ID inside `application_details.execution_json.checkpoints`
@@ -145,13 +147,17 @@ export function buildPreparedApplicationSnapshot(input: {
     }
   }
 
-  const resumeSha256 = resumeArtifact.sha256?.toLowerCase() ?? "";
+  const { file: preparedFile } = resolveSendResume(
+    resumeArtifact, reviewCard?.attachments, () => null,
+  );
   const attachmentReceipts: PreparedApplicationSnapshot["attachmentReceipts"] =
     (reviewCard?.attachments ?? []).map((file) => {
+      const ref = resumeDocumentReference(file.documentId, id => id === resumeArtifact.id);
+      const copy = ref?.format === "docx" ? resumeArtifact.docx : resumeArtifact;
       const normalizedSha =
         file.savedSha256?.toLowerCase() ??
-        (file.fileName === resumeArtifact.fileName && resumeSha256
-          ? resumeSha256
+        (!file.retained && ref?.artifactId === resumeArtifact.id && file.fileName === copy?.fileName
+          ? copy.sha256?.toLowerCase()
           : undefined);
       return {
         field: file.field,
@@ -168,9 +174,9 @@ export function buildPreparedApplicationSnapshot(input: {
     formUrl,
     resumeArtifact: {
       id: resumeArtifact.id,
-      filePath: resumeArtifact.filePath,
-      fileName: resumeArtifact.fileName,
-      sha256: resumeSha256,
+      filePath: preparedFile.filePath,
+      fileName: preparedFile.fileName,
+      sha256: preparedFile.sha256?.toLowerCase() ?? "",
       level: resumeArtifact.level ?? "tailored",
       source: resumeArtifact.source,
       approvedAt: resumeArtifact.approvedAt,
@@ -246,7 +252,22 @@ export function readPreparedApplicationSnapshot(
       const parsed = PreparedApplicationSnapshotSchema.safeParse(
         JSON.parse(checkpoint.detail),
       );
-      if (parsed.success) return parsed.data;
+      if (parsed.success) {
+        const saved = parsed.data.resumeArtifact;
+        const version = work.resumeArtifact;
+        if (version?.id === saved.id) {
+          // The store rebases paths when a workspace moves. Older checkpoints
+          // also used the PDF path for an upload of its Word companion.
+          const { file } = resolveSendResume(version, work.reviewCard?.attachments, () => null);
+          if (file.sha256 && (file.sha256.toLowerCase() === saved.sha256.toLowerCase() ||
+            (file === version.docx && version.sha256?.toLowerCase() === saved.sha256.toLowerCase()))) {
+            saved.fileName = file.fileName;
+            saved.filePath = file.filePath;
+            saved.sha256 = file.sha256.toLowerCase();
+          }
+        }
+        return parsed.data;
+      }
     } catch {
       // Fall through to deterministic reconstruction from reviewCard + artifact.
     }
@@ -272,7 +293,7 @@ export function readPreparedApplicationSnapshot(
 }
 
 /**
- * Verifies that the approved/prepared resume PDF recorded in the snapshot
+ * Verifies that the prepared résumé file recorded in the snapshot
  * still exists on disk with its exact SHA-256 hash so stale-tab replay never
  * needs to re-tailor or regenerate the resume.
  */
@@ -293,7 +314,7 @@ export async function verifyPreparedResumeArtifact(
       return {
         ok: false,
         sha256: actualSha,
-        reason: "Prepared resume PDF bytes changed on disk.",
+        reason: "Prepared resume bytes changed on disk.",
       };
     }
     return { ok: true, sha256: actualSha };
@@ -303,7 +324,7 @@ export async function verifyPreparedResumeArtifact(
       reason:
         error instanceof Error
           ? error.message
-          : "Prepared resume PDF is unavailable on disk.",
+          : "Prepared resume is unavailable on disk.",
     };
   }
 }
@@ -397,7 +418,7 @@ export function buildPreparedSnapshotSendInstruction(
   probe: PreparedTabLivenessProbe,
 ): string {
   if (probe.status === "live_unchanged") {
-    return `Prepared snapshot liveness check: live_unchanged (prepared at ${snapshot.preparedAt}, verified resume ${snapshot.resumeArtifact.fileName}). Inspect the live retained tab first: if the reviewed form is still intact and ready, submit once directly. If the retained tab instead shows an expired session, login gate, reset form, or stale CSRF/form token — or if submit_application returns a confirmed not_submitted failure — do not trap the person on "session expired": finish cleanly with blocker code "application_closed" if the posting expired, or navigate fresh to ${snapshot.jobUrl}, replay the saved answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}) without re-tailoring or re-asking, pause with needsPerson only if the employer added or materially changed required questions beyond preparedQuestions and profile facts, and submit once with a fresh callId (never replay after outcome_uncertain or submitted).`;
+    return `Prepared snapshot liveness check: live_unchanged (prepared at ${snapshot.preparedAt}, verified resume ${snapshot.resumeArtifact.fileName}). Inspect the live retained tab first: if the reviewed form is still intact and ready, submit once directly. If the retained tab instead shows an expired session, login gate, reset form, or stale CSRF/form token — or if submit_application returns a confirmed not_submitted failure — do not trap the person on "session expired": call finish with applicationClosed: true and the site’s evidence in reason if the posting expired, or navigate fresh to ${snapshot.jobUrl}, replay the saved answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}) without re-tailoring or re-asking, pause with needsPerson only if the employer added or materially changed required questions beyond preparedQuestions and profile facts, and submit once with a fresh callId (never replay after outcome_uncertain or submitted).`;
   }
-  return `Prepared snapshot replay (${probe.status}: ${probe.reason}). A fresh page was opened at ${snapshot.jobUrl} using the durable snapshot prepared at ${snapshot.preparedAt} (verified resume ${snapshot.resumeArtifact.fileName}, no re-tailoring). First check if the posting has expired or closed — if so, finish cleanly with blocker code "application_closed" so it is marked closed. Otherwise transparently replay the reviewed answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}), mapping any slightly shifted form labels or layouts without re-asking the person. Pause with needsPerson (surfacing the exact diff/questions) ONLY if the employer actually added or materially changed required questions not covered by the snapshot or profile. Once replayed and verified, call submit_application once.`;
+  return `Prepared snapshot replay (${probe.status}: ${probe.reason}). A fresh page was opened at ${snapshot.jobUrl} using the durable snapshot prepared at ${snapshot.preparedAt} (verified resume ${snapshot.resumeArtifact.fileName}, no re-tailoring). First check if the posting has expired or closed — if so, call finish with applicationClosed: true and the site’s evidence in reason so it is marked closed. Otherwise transparently replay the reviewed answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}), mapping any slightly shifted form labels or layouts without re-asking the person. Pause with needsPerson (surfacing the exact diff/questions) ONLY if the employer actually added or materially changed required questions not covered by the snapshot or profile. Once replayed and verified, call submit_application once.`;
 }

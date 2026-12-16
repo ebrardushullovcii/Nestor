@@ -1,12 +1,7 @@
-import { executeRegisteredAssistantAction } from "./tools/registered-action-tools";
-import { connectAssistantMcp } from "./mcp";
 import { readAssistantWorkState } from "./work-state";
 import { buildChangePreview } from "./change-diff";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  AI_ACCESS_STEPS,
-  getAiProviderAccessFailure,
-} from "@nestor/ai-providers";
+
 
 import {
   createTokenCalibrator,
@@ -29,6 +24,7 @@ import {
   AssistantSendMessageInputSchema,
   type AssistantActivity,
   type AssistantAnswerQuestionInput,
+  type AssistantCardReview,
   type AssistantChangeReceipt,
   type AssistantConversation,
   type AssistantConversationList,
@@ -61,23 +57,22 @@ import {
 } from "./context-assembly";
 import { createHandleStore } from "./handle-store";
 import type { AssistantBrowserLease, AssistantHostPorts } from "./ports";
-import { ASSISTANT_SYSTEM_PROMPT, buildContextBlock } from "./prompt";
+import type * as AssistantPrompt from "./prompt";
 import { readRunStatus } from "./run-watch";
 import { closeStoppedTurn } from "./turn-closure";
 import {
   AssistantToolError,
   assistantModelToolDefinition,
+  readPageCharacters,
   toConversationTool,
   type AssistantHandleStore,
+  type AssistantToolDefinition,
   type AssistantToolOutputs,
   type AssistantTurnSession,
   assistantToolGroupValues,
 } from "./tool-kit";
-import {
-  buildAssistantToolCatalog,
-  undoReceipt,
-  type AssistantCatalogMode,
-} from "./tools";
+import type { AssistantCatalogMode } from "./tools";
+import { describeModelFailure } from "./assistant-model-failure";
 
 /**
  * The assistant session host (ADR 0037).
@@ -154,11 +149,21 @@ interface RunWatch {
   note: string;
   operationId: string;
   sourceMessageId: string | null;
+  startedAt: string;
+  /**
+   * False when the chat only follows a run the person started elsewhere:
+   * Stop and deleting the chat end the follow-up and leave the run alone.
+   */
+  owned: boolean;
   /** Set for a run that is resuming after a pause (see watchRun). */
   resumedAt?: number;
   seenWorking?: boolean;
   /** A reported person-owned handoff remains quiet until this run changes. */
   reportedHandoff?: { key: string; resultKey: string | undefined };
+  /** Milestone keys already posted to chat so progress never spams. */
+  emittedMilestones?: Set<string>;
+  /** Last live activity label emitted for this watch while idle. */
+  lastActivityLabel?: string;
 }
 
 /** How long a resumed run may look ended before its end is believed. */
@@ -168,45 +173,8 @@ function runWatchKey(
   conversationId: string,
   run: Pick<AssistantRunRef, "kind" | "id">,
 ): string {
-  const kind =
-    run.kind === "apply_batch" || run.kind === "apply_run"
-      ? "application"
-      : run.kind;
+  const kind = run.kind === "apply_run" ? "application" : run.kind;
   return `${conversationId}:${kind}:${run.id}`;
-}
-
-const OUTAGE_TEXT =
-  "The assistant could not reach its AI service just now. Your message is kept; send it again in a moment.";
-
-/**
- * The failure the person reads names what actually happened: a reply cut off
- * for length is not an outage, and a service that went quiet is not the
- * person's internet.
- */
-function describeModelFailure(error: unknown): string {
-  // The AI account refused the call: only the person can fix that.
-  const access = getAiProviderAccessFailure(error);
-  if (access)
-    return access.owner === "nestor"
-      ? "Nestor's AI service is paused. Your message is kept; send it again when it is back."
-      : `${AI_ACCESS_STEPS[access.reason]} Your message is kept; send it again once that is done.`;
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : "";
-  if (
-    /\bincomplete\b|finish_reason[^a-z]*length|response:length|max(?:imum)?[\s_-]?(?:output[\s_-]?)?tokens/iu.test(
-      message,
-    )
-  ) {
-    return "The AI stopped before finishing its reply because the reply ran too long. Your message is kept; ask again, or ask for a shorter answer.";
-  }
-  if (/timed?\s?out|silence|idle/iu.test(message)) {
-    return "The AI service stopped answering partway through. Your message is kept; send it again in a moment.";
-  }
-  return OUTAGE_TEXT;
 }
 const EVENT_KEEP_LAST = 2_000;
 
@@ -214,6 +182,17 @@ const EVENT_KEEP_LAST = 2_000;
 export function shortChangeTitle(summary: string): string {
   const first = summary.split(/(?<=[.!?])\s/u)[0]?.trim() ?? summary;
   return first.length > 90 ? `${first.slice(0, 87).trimEnd()}…` : first;
+}
+
+function turnActivityLabel(trigger: AssistantTurn["trigger"]): string {
+  switch (trigger) {
+    case "continuation":
+      return "Reviewing the latest results";
+    case "recovery":
+      return "Resuming the conversation";
+    case "message":
+      return "Reading your message";
+  }
 }
 
 function hashArguments(value: string): string {
@@ -255,10 +234,14 @@ export class AssistantSessionHost {
   private readonly repository: AssistantRepository;
   private readonly service: AssistantWorkspaceCommands;
   private readonly ports: AssistantHostPorts;
+  private loadedCommandsPromise: Promise<
+    readonly AssistantToolDefinition[]
+  > | null = null;
   private readonly options: AssistantSessionHostOptions;
   private readonly live = new Map<string, LiveTurn>();
   private readonly watches = new Map<string, RunWatch>();
   private watchCheckInFlight: Promise<void> | null = null;
+  private watchCheckQueued = false;
   private readonly handles = new Map<string, AssistantHandleStore>();
   private readonly calibrators = new Map<string, TokenCalibrator>();
   private readonly contextParts = new Map<
@@ -293,6 +276,16 @@ export class AssistantSessionHost {
       options.createId ??
       ((prefix) =>
         `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 20)}`);
+  }
+
+  private async resolveHostPorts(): Promise<AssistantHostPorts> {
+    if (this.ports.commands || !this.ports.loadCommands) return this.ports;
+    this.loadedCommandsPromise ??= this.ports.loadCommands().catch((error) => {
+      this.loadedCommandsPromise = null;
+      throw error;
+    });
+    const commands = await this.loadedCommandsPromise;
+    return { ...this.ports, commands };
   }
 
   // ---------------------------------------------------------------------------
@@ -350,6 +343,21 @@ export class AssistantSessionHost {
     const conversation = await this.repository.getConversation(conversationId);
     if (!conversation) throw new Error("That conversation no longer exists.");
     await this.repository.setCurrentConversationId(conversationId);
+    // Live-only selection notice (sequence: 0): notifies mounted sidebars to
+    // reload and paint the selected conversation without polluting event replay.
+    await this.emit(
+      conversationId,
+      null,
+      {
+        type: "conversation_updated",
+        conversation,
+      },
+      false,
+    );
+  }
+
+  saveCardReview(input: AssistantCardReview): Promise<void> {
+    return this.repository.saveCardReview(input);
   }
 
   async readConversation(
@@ -367,9 +375,15 @@ export class AssistantSessionHost {
     return {
       conversation,
       messages: page.messages,
+      cardReviews: await this.repository.listCardReviews(
+        input.conversationId,
+        page.messages,
+      ),
       hasOlderMessages: page.hasOlder,
       activeTurn: live?.turn ?? null,
-      activity: live ? live.activity : null,
+      activity: live
+        ? live.activity
+        : this.activeWatchActivity(input.conversationId),
       draftText: live?.draftText || null,
       plans: await this.repository.listPlans({
         conversationId: input.conversationId,
@@ -399,13 +413,8 @@ export class AssistantSessionHost {
   }
 
   async deleteConversation(conversationId: string): Promise<void> {
+    // Stop cancels the runs this chat started and ends what it only follows.
     await this.stop(conversationId, "The conversation was deleted.");
-    for (const [key, watch] of this.watches) {
-      if (watch.conversationId === conversationId) {
-        await this.cancelRun(watch.run);
-        this.watches.delete(key);
-      }
-    }
     for (const lease of await this.repository.listLeases({
       conversationId,
       status: "active",
@@ -584,23 +593,23 @@ export class AssistantSessionHost {
   }
 
   /**
-   * Cancels the runs this conversation follows and closes their watch
-   * records, so recovery after a restart does not continue stopped work.
+   * Cancels the runs this conversation started and ends its follow-up of
+   * runs the person started elsewhere (those carry on), then closes the
+   * watch records, so recovery after a restart continues neither.
    */
   private async stopWatchedRuns(
     conversationId: string,
     startedThisTurn: readonly AssistantRunRef[],
   ): Promise<void> {
-    const runs = new Map<string, AssistantRunRef>();
+    const owned = new Map<string, AssistantRunRef>();
     for (const run of startedThisTurn)
-      runs.set(runWatchKey(conversationId, run), run);
-    for (const [key, watch] of this.watches) {
-      if (watch.conversationId === conversationId) runs.set(key, watch.run);
-    }
-    for (const [key, run] of runs) {
-      await this.cancelRun(run);
+      owned.set(runWatchKey(conversationId, run), run);
+    for (const [key, watch] of [...this.watches]) {
+      if (watch.conversationId !== conversationId) continue;
+      if (watch.owned) owned.set(key, watch.run);
       this.watches.delete(key);
     }
+    for (const run of owned.values()) await this.cancelRun(run);
     for (const operation of await this.repository.listOperations(
       conversationId,
       { runOnly: true },
@@ -609,7 +618,9 @@ export class AssistantSessionHost {
       await this.repository.upsertOperation({
         ...operation,
         status: "cancelled",
-        resultSummary: "Stopped by the person.",
+        resultSummary: operation.run?.followOnly
+          ? "The chat stopped following this. The application itself was not stopped."
+          : "Stopped by the person.",
         endedAt: this.now(),
       });
     }
@@ -624,9 +635,27 @@ export class AssistantSessionHost {
     try {
       if (run.kind === "discovery") {
         await this.ports.executeAction?.("stop-search", {});
-      } else if (
-        ["apply_batch", "apply_run", "apply_queue"].includes(run.kind)
-      ) {
+      } else if (run.kind === "apply_batch") {
+        const numericIds = [
+          ...new Set(
+            run.jobIds
+              .map(Number)
+              .filter((id) => Number.isSafeInteger(id) && id > 0),
+          ),
+        ];
+        for (let offset = 0; offset < numericIds.length; offset += 200) {
+          const rows = await this.ports.readCommand("applications_for_jobs", {
+            jobIds: numericIds.slice(offset, offset + 200),
+          });
+          for (const row of rows) {
+            if (["queued", "running", "submitting"].includes(row.state)) {
+              await this.ports.executeAction?.("stop-application", {
+                id: row.id,
+              });
+            }
+          }
+        }
+      } else if (run.kind === "apply_run") {
         await this.ports.executeAction?.("stop-application", {
           id: Number(run.id),
         });
@@ -703,9 +732,41 @@ export class AssistantSessionHost {
     const handle = resolution.handle;
     live.turn = { ...live.turn, model: handle.name };
 
+    const dependencies = await Promise.all([
+      this.resolveHostPorts(),
+      import("./tools"),
+      import("./mcp"),
+      import("./prompt"),
+    ]).catch((error: unknown) => {
+      this.log("Assistant tools could not load", error);
+      return null;
+    });
+    // Shutdown has already marked this turn interrupted and may close the store.
+    if (this.closed) return;
+    if (!dependencies) {
+      const text =
+        "The assistant couldn't load its tools. Your message is kept. Try again.";
+      await this.finishTurn(live, {
+        status: "failed",
+        error: text,
+        replyParts: [{ type: "notice", kind: "error", text }],
+      });
+      return;
+    }
+    const [
+      resolvedPorts,
+      { buildAssistantToolCatalog },
+      { connectAssistantMcp },
+      { ASSISTANT_SYSTEM_PROMPT, buildContextBlock },
+    ] = dependencies;
+
     // The person's message (or Job Finder's note about a finished run) goes
     // into the stored tail with its context block before the model sees it.
-    const opening = await this.buildOpeningMessage(live, hostNote);
+    const opening = await this.buildOpeningMessage(
+      live,
+      buildContextBlock,
+      hostNote,
+    );
     await this.repository.appendTranscript(conversationId, live.turn.id, [
       opening,
     ]);
@@ -714,9 +775,9 @@ export class AssistantSessionHost {
     const catalogMode = this.options.catalogMode ?? "grouped";
     const loadedToolNames = new Set<string>();
     const catalogOptions = {
-      commands: this.ports.commands ?? [],
+      commands: resolvedPorts.commands ?? [],
       mode: catalogMode,
-      browserAvailable: Boolean(this.ports.browser),
+      browserAvailable: Boolean(resolvedPorts.browser),
       screen: live.sourceMessage?.context?.screen ?? null,
       onLoadToolNames: (names: readonly string[]) => {
         for (const name of names) loadedToolNames.add(name);
@@ -728,14 +789,14 @@ export class AssistantSessionHost {
     });
     const mcp = await connectAssistantMcp(allTools, {
       service: this.service,
-      ports: this.ports,
+      ports: resolvedPorts,
       session,
     });
     const tools = mcp.tools.map((definition) =>
       this.withOperationRecord(
         toConversationTool(
           definition,
-          { service: this.service, ports: this.ports, session },
+          { service: this.service, ports: resolvedPorts, session },
           live.outputs,
         ),
         live,
@@ -762,12 +823,7 @@ export class AssistantSessionHost {
     try {
       result = await runConversationTurn({
         contextParts,
-        contextMaxChars: Math.floor(
-          (this.options.budgetOverrideTokens ??
-            (handle.capabilities.contextWindowTokens -
-              handle.capabilities.reservedOutputTokens) *
-              0.8) * 3.6,
-        ),
+        contextMaxChars: this.contextMaxChars(handle),
         model: {
           chatWithTools: async (messages, schemas, callOptions) => {
             const response = await model.chatWithTools(
@@ -818,7 +874,7 @@ export class AssistantSessionHost {
         },
         signal: live.controller.signal,
         isCurrent: () => live.generation === live.turn.generation,
-        takeSteering: () => this.takeSteering(live),
+        takeSteering: () => this.takeSteering(live, buildContextBlock),
         assembleMessages: async (turnMessages) => {
           const current = await this.readPersonalState();
           const currentContext = buildContextBlock({
@@ -830,9 +886,13 @@ export class AssistantSessionHost {
             work: readAssistantWorkState(this.ports, current),
             plan: await session.plans.active(),
             grants: await session.grants.list(),
+            recentReceipts: await this.recentReversibleReceipts(conversationId),
             pendingQuestions: [],
             now: contextTime,
           });
+          const toolSchemaTokens = estimateJsonTokens(
+            definitions().map(withStatusArgument),
+          );
           const messages = await assembleModelInput({
             losslessContextParts: true,
             repository: this.repository,
@@ -844,9 +904,7 @@ export class AssistantSessionHost {
             turnMessages,
             contextWindowTokens: handle.capabilities.contextWindowTokens,
             reservedOutputTokens: handle.capabilities.reservedOutputTokens,
-            toolSchemaTokens: estimateJsonTokens(
-              definitions().map(withStatusArgument),
-            ),
+            toolSchemaTokens,
             calibrator,
             summarize: handle.summarize
               ? (prompt) => handle.summarize!(conversationId, prompt)
@@ -866,9 +924,7 @@ export class AssistantSessionHost {
           });
           // Provider usage includes tools too; treating that as message-only
           // usage inflated the learned ratio and compacted history too early.
-          lastEstimate =
-            estimateTokens(messages) +
-            estimateJsonTokens(definitions().map(withStatusArgument));
+          lastEstimate = estimateTokens(messages) + toolSchemaTokens;
           return messages;
         },
         onEvent: (event) =>
@@ -953,7 +1009,7 @@ export class AssistantSessionHost {
     }
     if (result.ending === "model_failed") {
       this.log("Assistant model call failed", result.error);
-      const failureText = describeModelFailure(result.error);
+      const failureText = await describeModelFailure(result.error);
       await this.finishTurn(live, {
         status: "failed",
         error: failureText,
@@ -981,6 +1037,7 @@ export class AssistantSessionHost {
 
   private async buildOpeningMessage(
     live: LiveTurn,
+    buildContextBlock: typeof AssistantPrompt.buildContextBlock,
     hostNote?: string,
   ): Promise<AgentLoopMessage> {
     const conversationId = live.turn.conversationId;
@@ -1003,6 +1060,7 @@ export class AssistantSessionHost {
         work: readAssistantWorkState(this.ports, snapshot),
         plan,
         grants: await this.repository.listGrants(conversationId),
+        recentReceipts: await this.recentReversibleReceipts(conversationId),
         pendingQuestions: [],
         now: this.now(),
       }),
@@ -1020,7 +1078,10 @@ export class AssistantSessionHost {
     };
   }
 
-  private async takeSteering(live: LiveTurn): Promise<string[]> {
+  private async takeSteering(
+    live: LiveTurn,
+    buildContextBlock: typeof AssistantPrompt.buildContextBlock,
+  ): Promise<string[]> {
     const conversationId = live.turn.conversationId;
     const ids = await this.repository.listPendingMessageIds(conversationId);
     if (ids.length === 0) return [];
@@ -1045,6 +1106,7 @@ export class AssistantSessionHost {
           work: readAssistantWorkState(this.ports, snapshot),
           plan: null,
           grants: [],
+          recentReceipts: await this.recentReversibleReceipts(conversationId),
           pendingQuestions: [],
           now: this.now(),
         });
@@ -1082,7 +1144,7 @@ export class AssistantSessionHost {
                   0,
                   200,
                 )
-              : "Reading your message",
+              : turnActivityLabel(live.turn.trigger),
             toolName: null,
             startedAt: live.turn.startedAt,
           });
@@ -1107,7 +1169,7 @@ export class AssistantSessionHost {
           live.draftText = "";
           if (live.activity?.label === "Waiting for the AI provider")
             await this.setActivity(live, {
-              label: "Reading your message",
+              label: turnActivityLabel(live.turn.trigger),
               toolName: null,
               startedAt: live.turn.startedAt,
             });
@@ -1162,6 +1224,7 @@ export class AssistantSessionHost {
     live: LiveTurn,
     activity: AssistantActivity | null,
   ) {
+    if (this.live.get(live.turn.conversationId) !== live) return;
     live.activity = activity;
     await this.emit(live.turn.conversationId, live.turn.id, {
       type: "activity",
@@ -1298,6 +1361,13 @@ export class AssistantSessionHost {
     if (this.live.get(conversationId) === live)
       this.live.delete(conversationId);
     await this.clearIdleActivity(conversationId);
+    if (
+      [...this.watches.values()].some(
+        (watch) => watch.conversationId === conversationId,
+      )
+    ) {
+      void this.checkWatches();
+    }
     await this.repository.pruneEvents(conversationId, EVENT_KEEP_LAST);
     this.ports.publishWorkspaceUpdate();
     // Messages that arrived after the last tool boundary start the next turn.
@@ -1436,6 +1506,15 @@ export class AssistantSessionHost {
   // The per-turn session tools work through
   // ---------------------------------------------------------------------------
 
+  private contextMaxChars(handle: AssistantModelHandle) {
+    return Math.floor(
+      (this.options.budgetOverrideTokens ??
+        (handle.capabilities.contextWindowTokens -
+          handle.capabilities.reservedOutputTokens) *
+          0.8) * 3.6,
+    );
+  }
+
   private createTurnSession(
     live: LiveTurn,
     handle: AssistantModelHandle,
@@ -1470,6 +1549,7 @@ export class AssistantSessionHost {
       now: this.now,
       createId: this.createId,
       handles: this.handleStoreFor(conversationId),
+      readPageChars: readPageCharacters(this.contextMaxChars(handle)),
       createResultSet: async (input) => {
         const resultSet: AssistantResultSet = {
           id: this.createId("result_set"),
@@ -1508,7 +1588,7 @@ export class AssistantSessionHost {
               ),
             ),
           ].slice(0, 60),
-          entries: [...input.entries].slice(0, 600),
+          entries: [...input.entries],
           ...(input.undoCommand ? { undoCommand: input.undoCommand } : {}),
           createdAt: this.now(),
           status: "applied",
@@ -1610,7 +1690,9 @@ export class AssistantSessionHost {
         save: (plan) => this.savePlan(plan),
       },
       watchRun: async (run, note, options) => {
-        live.runsStarted.push(run);
+        const follow = options?.follow === true;
+        // Stop cancels what this turn started, never what it only follows.
+        if (!follow) live.runsStarted.push(run);
         await this.watch({
           conversationId,
           run,
@@ -1618,27 +1700,62 @@ export class AssistantSessionHost {
           sourceMessageId: live.sourceMessage?.id ?? null,
           turnId: live.turn.id,
           resumed: options?.resumed === true,
+          follow,
         });
       },
-      askQuestion: (prompt, options, needsYouRequestId) => {
+      askQuestion: async (prompt, options, needsYouRequestId) => {
+        const cleanOptions = options.slice(0, 8);
+        const normalizedRequestId = needsYouRequestId?.trim() || null;
+        const normalizedPrompt = prompt
+          .replace(/\s+/gu, " ")
+          .trim()
+          .toLowerCase();
+        const optionsSignature = JSON.stringify(cleanOptions);
+        const matchesQuestion = (
+          part: AssistantMessagePart,
+        ): part is Extract<AssistantMessagePart, { type: "question" }> => {
+          if (part.type !== "question" || part.status !== "open") return false;
+          if (
+            normalizedRequestId &&
+            part.needsYouRequestId?.trim() === normalizedRequestId
+          ) {
+            return true;
+          }
+          return (
+            part.prompt.replace(/\s+/gu, " ").trim().toLowerCase() ===
+              normalizedPrompt &&
+            JSON.stringify(part.options) === optionsSignature
+          );
+        };
+        const existingInTurn = live.outputs.parts.find(matchesQuestion);
+        if (existingInTurn) return existingInTurn.questionId;
+        const recent = await this.repository.listMessages(conversationId, {
+          limit: 40,
+        });
+        for (let i = recent.messages.length - 1; i >= 0; i -= 1) {
+          const message = recent.messages[i]!;
+          if (message.role !== "assistant") continue;
+          const existing = message.parts.find(matchesQuestion);
+          if (existing) return existing.questionId;
+        }
         const questionId = this.createId("assistant_question");
         live.outputs.parts.push({
           type: "question",
           questionId,
           prompt,
-          options: options.slice(0, 8),
+          options: cleanOptions,
           status: "open",
           answer: null,
-          needsYouRequestId: needsYouRequestId ?? null,
+          needsYouRequestId: normalizedRequestId,
         });
-        if (needsYouRequestId) {
+        if (normalizedRequestId) {
           this.linkedQuestions.set(`${conversationId}:${questionId}`, {
             conversationId,
             questionId,
-            requestId: needsYouRequestId,
+            requestId: normalizedRequestId,
           });
         }
-        return Promise.resolve(questionId);
+        return questionId;
       },
       reportProgress: async (text) => {
         await this.emit(conversationId, live.turn.id, {
@@ -1794,7 +1911,8 @@ export class AssistantSessionHost {
                 "get_application_details",
                 { id: Number(recordId) },
               );
-              const command = this.ports.commands?.find(
+              const resolvedPorts = await this.resolveHostPorts();
+              const command = resolvedPorts.commands?.find(
                 (command) => command.name === "add_event",
               );
               if (application && command)
@@ -1805,7 +1923,7 @@ export class AssistantSessionHost {
                     title: "Prepared form edited",
                     body: `Assistant changed ${field.slice(0, 160)} in the prepared form. Nothing was sent.`,
                   },
-                  { service: this.service, ports: this.ports, session },
+                  { service: this.service, ports: resolvedPorts, session },
                 );
             } catch (error) {
               this.log("Could not note a prepared-form edit", error);
@@ -1910,26 +2028,35 @@ export class AssistantSessionHost {
     sourceMessageId: string | null;
     turnId: string;
     resumed?: boolean;
+    /** The chat only follows this run; see `AssistantTurnSession.watchRun`. */
+    follow?: boolean;
   }): Promise<void> {
     const key = runWatchKey(input.conversationId, input.run);
     const existing = this.watches.get(key);
-    if (
-      existing &&
-      (input.run.kind === "apply_batch" || input.run.kind === "apply_run")
-    ) {
+    if (existing && input.run.kind === "apply_run") {
       // Answering Needs you follows the original application, even when its
       // tool names the watch differently. Keep its operation and source.
       existing.run = {
         ...existing.run,
         jobIds: [...new Set([...existing.run.jobIds, ...input.run.jobIds])],
       };
-      if (input.resumed) {
+      if (input.follow) {
+        // The caller just read this run as pending or under way, so its next
+        // end is news, even if it repeats a step reported before.
+        existing.seenWorking = true;
+      } else if (input.resumed) {
         existing.resumedAt = Date.now();
         existing.seenWorking = false;
+      }
+      if (!input.follow && !existing.owned) {
+        // The chat now started work on a run it only followed: Stop cancels it.
+        existing.owned = true;
+        await this.saveWatchRun(existing);
       }
       return;
     }
     const operationId = this.createId("assistant_run_watch");
+    const startedAt = this.now();
     await this.repository.upsertOperation({
       id: operationId,
       conversationId: input.conversationId,
@@ -1939,8 +2066,13 @@ export class AssistantSessionHost {
       status: "started",
       resultSummary: input.note.slice(0, 2_000),
       receiptId: input.sourceMessageId,
-      run: { kind: input.run.kind, id: input.run.id },
-      startedAt: this.now(),
+      run: {
+        kind: input.run.kind,
+        id: input.run.id,
+        ...(input.follow ? { followOnly: true as const } : {}),
+        reportedHandoff: null,
+      },
+      startedAt,
       endedAt: null,
     });
     this.watches.set(key, {
@@ -1949,9 +2081,36 @@ export class AssistantSessionHost {
       note: input.note,
       operationId,
       sourceMessageId: input.sourceMessageId,
-      ...(input.resumed ? { resumedAt: Date.now(), seenWorking: false } : {}),
+      startedAt,
+      owned: !input.follow,
+      emittedMilestones: new Set(),
+      // A followed run was just read as pending or under way: its first end
+      // is the result, reported on the next check with no grace period.
+      ...(input.follow
+        ? {}
+        : input.resumed
+          ? { resumedAt: Date.now(), seenWorking: false }
+          : {}),
     });
     this.ensureWatchTimer();
+  }
+
+  /** Saves a watch's ownership and last reported step on its record. */
+  private async saveWatchRun(watch: RunWatch): Promise<void> {
+    const operation = await this.repository.getOperation(watch.operationId);
+    if (!operation?.run || operation.status !== "started") return;
+    await this.repository.upsertOperation({
+      ...operation,
+      run: {
+        kind: operation.run.kind,
+        id: operation.run.id,
+        ...(watch.owned ? {} : { followOnly: true as const }),
+        // Hashed: a restart compares it with the run's current step.
+        reportedHandoff: watch.reportedHandoff
+          ? { key: hashArguments(watch.reportedHandoff.key) }
+          : null,
+      },
+    });
   }
 
   private ensureWatchTimer(): void {
@@ -1961,10 +2120,29 @@ export class AssistantSessionHost {
     }, this.options.watchIntervalMs ?? 4_000);
   }
 
+  /** Returns a live activity line for an active background watch when no turn is running. */
+  private activeWatchActivity(conversationId: string): AssistantActivity | null {
+    for (const watch of this.watches.values()) {
+      if (watch.conversationId !== conversationId) continue;
+      if (watch.reportedHandoff && !watch.seenWorking) continue;
+      if (watch.lastActivityLabel) {
+        return {
+          label: watch.lastActivityLabel,
+          toolName: "watch_run",
+          startedAt: watch.startedAt,
+        };
+      }
+    }
+    return null;
+  }
+
   /** Clears the activity line once nothing runs in this conversation. */
   private async clearIdleActivity(conversationId: string): Promise<void> {
     if (this.live.has(conversationId) || this.closed) return;
-    await this.emit(conversationId, null, { type: "activity", activity: null });
+    await this.emit(conversationId, null, {
+      type: "activity",
+      activity: this.activeWatchActivity(conversationId),
+    });
   }
 
   /** Called by the host whenever the workspace changed. */
@@ -1976,14 +2154,19 @@ export class AssistantSessionHost {
         void this.closeQuestionsAnsweredElsewhere();
       }, 300);
     }
-    if (this.watches.size === 0 || this.watchCheckPending) return;
+    if (this.watches.size === 0) return;
+    if (this.watchCheckInFlight) {
+      this.watchCheckQueued = true;
+      return;
+    }
+    if (this.watchCheckPending) return;
     this.watchCheckPending = true;
     setTimeout(
       () => {
         this.watchCheckPending = false;
         void this.checkWatches();
       },
-      Math.max(750, this.watchCheckRestUntil - Date.now()),
+      Math.max(150, Math.min(1_000, this.watchCheckRestUntil - Date.now())),
     );
   }
 
@@ -2040,10 +2223,14 @@ export class AssistantSessionHost {
     const startedAt = Date.now();
     const check = this.checkWatchesOnce().finally(() => {
       this.watchCheckInFlight = null;
-      // Coalesce bursts of updates while following only each watch's store rows.
+      // Coalesce bursts of updates while clearing settled runs promptly.
       const finishedAt = Date.now();
       this.watchCheckRestUntil =
-        finishedAt + Math.min(8_000, 2 * (finishedAt - startedAt));
+        finishedAt + Math.min(1_000, 2 * (finishedAt - startedAt));
+      if (this.watchCheckQueued && this.watches.size > 0 && !this.closed) {
+        this.watchCheckQueued = false;
+        void this.checkWatches();
+      }
     });
     this.watchCheckInFlight = check;
     return check;
@@ -2063,10 +2250,48 @@ export class AssistantSessionHost {
       } catch {
         continue;
       }
+      // Stop or deleting the chat while the run was read ends the watch.
+      if (this.watches.get(key) !== watch) continue;
       if (status.jobIds) watch.run.jobIds = status.jobIds;
       if (!status.done) {
         if (watch.resumedAt !== undefined || watch.reportedHandoff)
           watch.seenWorking = true;
+        if (status.liveActivity) {
+          const nextLabel = status.liveActivity.slice(0, 200);
+          if (watch.lastActivityLabel !== nextLabel) {
+            watch.lastActivityLabel = nextLabel;
+            if (!this.live.has(watch.conversationId) && !this.closed) {
+              await this.emit(
+                watch.conversationId,
+                null,
+                {
+                  type: "activity",
+                  activity: {
+                    label: nextLabel,
+                    toolName: "watch_run",
+                    startedAt: watch.startedAt,
+                  },
+                },
+                false,
+              );
+            }
+          }
+        } else if (watch.lastActivityLabel !== undefined) {
+          delete watch.lastActivityLabel;
+          await this.clearIdleActivity(watch.conversationId);
+        }
+        if (status.milestone) {
+          watch.emittedMilestones ??= new Set();
+          if (!watch.emittedMilestones.has(status.milestone.key)) {
+            watch.emittedMilestones.add(status.milestone.key);
+            await this.appendNotice(
+              watch.conversationId,
+              null,
+              "continued",
+              status.milestone.text,
+            );
+          }
+        }
         continue;
       }
       if (
@@ -2076,6 +2301,10 @@ export class AssistantSessionHost {
           (!status.pendingHandoffKey &&
             status.resultKey === watch.reportedHandoff.resultKey))
       ) {
+        if (watch.lastActivityLabel !== undefined) {
+          delete watch.lastActivityLabel;
+          await this.clearIdleActivity(watch.conversationId);
+        }
         continue;
       }
       if (
@@ -2084,6 +2313,10 @@ export class AssistantSessionHost {
         !watch.reportedHandoff &&
         Date.now() - watch.resumedAt < RESUME_GRACE_MS
       ) {
+        if (watch.lastActivityLabel !== undefined) {
+          delete watch.lastActivityLabel;
+          await this.clearIdleActivity(watch.conversationId);
+        }
         continue;
       }
       if (status.pendingHandoffKey) {
@@ -2095,10 +2328,17 @@ export class AssistantSessionHost {
         };
         watch.seenWorking = false;
         delete watch.resumedAt;
-        await this.continueAfterRun(watch, status.summary, status.details);
+        delete watch.lastActivityLabel;
+        // Saved first, so a restart never reports this step a second time.
+        await this.saveWatchRun(watch);
+        await this.clearIdleActivity(watch.conversationId);
+        await this.continueAfterRun(watch, status.summary, status.details, {
+          hasPendingHandoff: true,
+        });
         continue;
       }
       this.watches.delete(key);
+      await this.clearIdleActivity(watch.conversationId);
       const operation = await this.repository.getOperation(watch.operationId);
       if (operation) {
         await this.repository.upsertOperation({
@@ -2116,6 +2356,7 @@ export class AssistantSessionHost {
     watch: RunWatch,
     summary: string,
     details: unknown,
+    options?: { hasPendingHandoff?: boolean },
   ): Promise<void> {
     const conversation = await this.repository.getConversation(
       watch.conversationId,
@@ -2146,10 +2387,23 @@ export class AssistantSessionHost {
               "; ",
             )}. Carry on with what they ask for the jobs above (for example, send what is prepared and covered by a send instruction) until it is done or a step needs the person; don't ask again for what they already asked.`
         : null;
+    const hasBatchNeedsYou =
+      watch.run.kind === "apply_batch" &&
+      typeof details === "object" &&
+      details !== null &&
+      "counts" in details &&
+      typeof (details as { counts?: { needsYou?: unknown } }).counts
+        ?.needsYou === "number" &&
+      ((details as { counts: { needsYou: number } }).counts.needsYou ?? 0) > 0;
+    const handoffInstruction =
+      options?.hasPendingHandoff || hasBatchNeedsYou
+        ? "Present each waiting role/question with ask_person, passing its exact options and needsYouRequestId. If multiple waiting roles need a decision in this turn, pass all of them in ask_person's questions array so every waiting role gets its own inline action card — never bundle a second waiting role as plain trailing text without action buttons, and never repeat a question card already open earlier in this chat."
+        : null;
     const note = [
       `${watch.note}: ${summary}`,
       details ? `Details: ${JSON.stringify(details).slice(0, 6_000)}` : null,
       instructionLine,
+      handoffInstruction,
       plans.length > 0
         ? "Carry on with the checklist: do the next steps the person already asked for, then report."
         : instructionLine
@@ -2174,12 +2428,14 @@ export class AssistantSessionHost {
     };
     // Kept for the record and for steering, not shown as the person's words.
     await this.repository.upsertMessage(message);
-    await this.appendNotice(
-      watch.conversationId,
-      null,
-      "continued",
-      `${summary}`,
-    );
+    if (!options?.hasPendingHandoff) {
+      await this.appendNotice(
+        watch.conversationId,
+        null,
+        "continued",
+        `${summary}`,
+      );
+    }
     if (this.live.has(watch.conversationId)) {
       await this.repository.addPendingMessage(watch.conversationId, message.id);
       return;
@@ -2260,13 +2516,18 @@ export class AssistantSessionHost {
       const session = this.detachedSession(input.conversationId, message.id);
       if (proposal.kind === "job_finder_action") {
         if (proposal.status !== "pending") return message;
+        const [resolvedPorts, { executeRegisteredAssistantAction }] =
+          await Promise.all([
+            this.resolveHostPorts(),
+            import("./tools/registered-action-tools"),
+          ]);
         for (const item of chosen) {
           const work = () =>
             executeRegisteredAssistantAction(
               item.payload,
               {
                 service: this.service,
-                ports: this.ports,
+                ports: resolvedPorts,
                 session,
               },
               true,
@@ -2364,8 +2625,12 @@ export class AssistantSessionHost {
       ...this.detachedSession(conversationId, null),
       context: context ?? null,
     };
+    const [resolvedPorts, { undoReceipt }] = await Promise.all([
+      this.resolveHostPorts(),
+      import("./tools"),
+    ]);
     const result = await undoReceipt(
-      { service: this.service, session, ports: this.ports },
+      { service: this.service, session, ports: resolvedPorts },
       receiptId,
     );
     // The model did not see the card press; tell it, so later turns do not
@@ -2673,12 +2938,31 @@ export class AssistantSessionHost {
         left.startedAt.localeCompare(right.startedAt),
       )) {
         if (operation.status !== "started" || !operation.run) continue;
-        const run = { ...operation.run, jobIds: [] };
+        const saved = operation.run;
+        let restoredJobIds: string[] = [];
+        if (saved.kind === "apply_batch" || saved.kind === "apply_queue") {
+          const savedSet = await this.repository.getResultSet(saved.id);
+          if (!savedSet || savedSet.itemIds.length === 0) {
+            await this.repository.upsertOperation({
+              ...operation,
+              status: "committed",
+              resultSummary:
+                "This batch watch could not be restored because its job list was no longer saved.",
+              endedAt: this.now(),
+            });
+            continue;
+          }
+          restoredJobIds = [...savedSet.itemIds];
+        }
+        const run = { kind: saved.kind, id: saved.id, jobIds: restoredJobIds };
+        const owned = saved.followOnly !== true;
         const key = runWatchKey(conversation.id, run);
-        if (
-          this.watches.has(key) &&
-          (run.kind === "apply_batch" || run.kind === "apply_run")
-        ) {
+        const existing = this.watches.get(key);
+        if (existing && run.kind === "apply_run") {
+          if (owned && !existing.owned) {
+            existing.owned = true;
+            await this.saveWatchRun(existing);
+          }
           await this.repository.upsertOperation({
             ...operation,
             status: "committed",
@@ -2695,7 +2979,6 @@ export class AssistantSessionHost {
         > | null = null;
         try {
           applicationStatus =
-            operation.run.kind === "apply_batch" ||
             operation.run.kind === "apply_run"
               ? await readRunStatus(this.ports, run)
               : null;
@@ -2708,13 +2991,23 @@ export class AssistantSessionHost {
           });
           continue;
         }
+        // A step waiting on the person now is quiet only if the chat already
+        // reported it. Records saved before that was kept assume it was.
+        const pendingKey = applicationStatus?.pendingHandoffKey;
+        const alreadyReported =
+          pendingKey !== undefined &&
+          (saved.reportedHandoff === undefined ||
+            saved.reportedHandoff?.key === hashArguments(pendingKey));
         this.watches.set(key, {
           conversationId: conversation.id,
           run,
           note: operation.resultSummary ?? "A background run",
           operationId: operation.id,
           sourceMessageId: operation.receiptId,
-          ...(applicationStatus?.pendingHandoffKey
+          startedAt: operation.startedAt,
+          owned,
+          emittedMilestones: new Set(),
+          ...(applicationStatus?.pendingHandoffKey && alreadyReported
             ? {
                 reportedHandoff: {
                   key: applicationStatus.pendingHandoffKey,
@@ -2768,28 +3061,24 @@ export class AssistantSessionHost {
     conversationId: string,
     context: AssistantMessage["context"],
   ): Promise<string[]> {
-    const list = context?.list;
-    if (!list) return [];
-    const kind =
-      list.listKind === "applications"
-        ? "applications"
-        : list.listKind === "companies"
-          ? "companies"
-          : "jobs";
+    if (!context) return [];
     const make = async (
+      kind: AssistantResultSet["kind"],
       source: AssistantResultSet["source"],
       label: string,
       itemIds: readonly string[],
+      coverage: string | null = null,
     ) => {
-      if (itemIds.length === 0) return null;
+      const unique = [...new Set(itemIds)];
+      if (unique.length === 0) return null;
       const resultSet: AssistantResultSet = {
         id: this.createId("result_set"),
         conversationId,
         kind,
         label,
-        itemIds: [...itemIds].slice(0, 3000),
+        itemIds: unique.slice(0, 3000),
         source,
-        coverage: list.filterSummary,
+        coverage,
         pageItems: [],
         pageUrl: null,
         createdAt: this.now(),
@@ -2797,32 +3086,126 @@ export class AssistantSessionHost {
       await this.repository.upsertResultSet(resultSet);
       return resultSet.id;
     };
-    const ids = await Promise.all([
-      make("screen_selection", "Selected on screen", list.selectedIds),
-      make("screen_displayed", "Shown on screen", list.displayedIds),
-      make("screen_filter", "All in the current filter", list.filteredIds),
-    ]);
+    const pending: Promise<string | null>[] = [];
+    const list = context.list;
+    if (list) {
+      const kind =
+        list.listKind === "applications"
+          ? "applications"
+          : list.listKind === "companies"
+            ? "companies"
+            : "jobs";
+      pending.push(
+        make(
+          kind,
+          "screen_selection",
+          "Selected on screen",
+          list.selectedIds,
+          list.filterSummary,
+        ),
+        make(
+          kind,
+          "screen_displayed",
+          "Shown on screen",
+          list.displayedIds,
+          list.filterSummary,
+        ),
+        make(
+          kind,
+          "screen_filter",
+          "All in the current filter",
+          list.filteredIds,
+          list.filterSummary,
+        ),
+      );
+    }
+    // Freeze the focused record and explicit @mentions so follow-ups after
+    // navigation or restart keep exact identity without confusing them with
+    // ticked screen_selection rows.
+    const focused =
+      context.focus &&
+      (context.focus.kind === "job" || context.focus.kind === "application")
+        ? {
+            kind:
+              context.focus.kind === "application"
+                ? ("applications" as const)
+                : ("jobs" as const),
+            id: context.focus.id,
+          }
+        : context.editor?.editor === "resume"
+          ? { kind: "jobs" as const, id: context.editor.jobId }
+          : null;
+    if (
+      focused &&
+      !(
+        list &&
+        list.selectedIds.length === 1 &&
+        list.selectedIds[0] === focused.id
+      )
+    ) {
+      pending.push(
+        make(focused.kind, "tool_query", "Focused on screen", [focused.id]),
+      );
+    }
+    const mentionedJobs = context.mentions
+      .filter((entry) => entry.kind === "job")
+      .map((entry) => entry.id);
+    if (mentionedJobs.length > 0) {
+      pending.push(
+        make("jobs", "tool_query", "Mentioned in message", mentionedJobs),
+      );
+    }
+    const mentionedApps = context.mentions
+      .filter((entry) => entry.kind === "application")
+      .map((entry) => entry.id);
+    if (mentionedApps.length > 0) {
+      pending.push(
+        make(
+          "applications",
+          "tool_query",
+          "Mentioned in message",
+          mentionedApps,
+        ),
+      );
+    }
+    const ids = await Promise.all(pending);
     return ids.filter((id): id is string => id !== null);
   }
 
   /**
    * The lists this conversation showed, in their fixed order, so "the second
    * one" keeps pointing at the same record after older messages are
-   * summarized (plan: Long thread).
+   * summarized (plan: Long thread), plus recent reversible change receipts so
+   * "undo that" survives navigation, compaction and restart.
    */
   private async describeOrderedLists(
     conversationId: string,
   ): Promise<string | null> {
-    const sets = (await this.repository.listResultSets(conversationId))
+    const rawSets = (await this.repository.listResultSets(conversationId))
       .filter(
         (entry) =>
           entry.source === "tool_query" ||
           entry.source === "page_collection" ||
           entry.source === "screen_selection",
       )
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const seenKeys = new Set<string>();
+    const sets: AssistantResultSet[] = [];
+    for (const set of rawSets) {
+      const key = `${set.kind}|${set.label}|${set.itemIds.join(",")}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      sets.push(set);
+      if (sets.length >= 6) break;
+    }
+    const receipts = (await this.repository.listChangeReceipts(conversationId))
+      .filter(
+        (receipt) =>
+          receipt.status === "applied" || receipt.status === "partially_undone",
+      )
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-      .slice(0, 6);
-    if (sets.length === 0) return null;
+      .slice(0, 4);
+    if (sets.length === 0 && receipts.length === 0) return null;
     const titles = new Map<string, string>();
     await Promise.all(
       sets.flatMap((set) =>
@@ -2846,20 +3229,50 @@ export class AssistantSessionHost {
         }),
       ),
     );
-    const lines = [
-      "Lists shown earlier, newest first. Their order is fixed: position n always means the same record.",
-    ];
-    for (const set of sets) {
-      lines.push(`${set.label} (result set ${set.id}, ${set.createdAt}):`);
-      set.itemIds.slice(0, 12).forEach((id, index) => {
-        const title = titles.get(`${set.kind}:${id}`);
-        lines.push(`  ${index + 1}. ${title ? `${title} ` : ""}[${id}]`);
-      });
-      if (set.itemIds.length > 12) {
-        lines.push(`  … ${set.itemIds.length - 12} more (read_result).`);
+    const lines: string[] = [];
+    if (sets.length > 0) {
+      lines.push(
+        "Lists shown earlier, newest first. Their order is fixed: position n always means the same record.",
+      );
+      for (const set of sets) {
+        lines.push(`${set.label} (result set ${set.id}, ${set.createdAt}):`);
+        set.itemIds.slice(0, 12).forEach((id, index) => {
+          const title = titles.get(`${set.kind}:${id}`);
+          lines.push(`  ${index + 1}. ${title ? `${title} ` : ""}[${id}]`);
+        });
+        if (set.itemIds.length > 12) {
+          lines.push(`  … ${set.itemIds.length - 12} more (read_result).`);
+        }
+      }
+    }
+    if (receipts.length > 0) {
+      lines.push(
+        "Recent reversible changes (undo_change by receiptId, newest first):",
+      );
+      for (const receipt of receipts) {
+        lines.push(
+          `- ${receipt.id}: ${receipt.summary} (${receipt.status})`,
+        );
       }
     }
     return lines.join("\n").slice(0, 8_000);
+  }
+
+  private async recentReversibleReceipts(
+    conversationId: string,
+  ): Promise<{ id: string; summary: string; status: string }[]> {
+    return (await this.repository.listChangeReceipts(conversationId))
+      .filter(
+        (receipt) =>
+          receipt.status === "applied" || receipt.status === "partially_undone",
+      )
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .slice(0, 4)
+      .map((receipt) => ({
+        id: receipt.id,
+        summary: receipt.summary,
+        status: receipt.status,
+      }));
   }
 
   private async resultSetsFor(

@@ -132,6 +132,13 @@ export const JobSiteYieldMetricsSchema = z.object({
   aiCalls: z.number().int().nonnegative(),
   jobsFound: z.number().int().nonnegative(),
   fit65Found: z.number().int().nonnegative(),
+  /**
+   * Jobs in jobsFound that no other job site listed: the openings this site
+   * alone added. Absent from older responses.
+   */
+  jobsOnlyHere: z.number().int().nonnegative().optional(),
+  /** fit65Found jobs that no other job site listed. */
+  fit65OnlyHere: z.number().int().nonnegative().optional(),
   costPerFit65Usd: z.number().finite().nonnegative().nullable(),
   applicationsStarted: z.number().int().nonnegative(),
   applicationsSubmitted: z.number().int().nonnegative(),
@@ -225,30 +232,72 @@ interface ModelTokenRatesPerMillion {
   output: number;
 }
 
+function isOpenCodeZenProvider(provider: string): boolean {
+  if (!provider) return false;
+  if (provider === "opencode_zen" || provider.includes("opencode_zen")) {
+    return true;
+  }
+  if (!provider.includes("opencode.ai")) {
+    return false;
+  }
+  const hasGoSegment =
+    provider.includes("/go/") || provider.endsWith("/go");
+  return (
+    !hasGoSegment &&
+    (provider.includes("/zen") || provider.includes("/inference"))
+  );
+}
+
 function resolveModelRates(input: {
   provider?: string | null | undefined;
   model: string;
 }): ModelTokenRatesPerMillion | null {
-  const model = input.model.trim().toLowerCase();
+  const fullModel = input.model.trim().toLowerCase();
   const provider = (input.provider ?? "").trim().toLowerCase();
-  if (!model) return null;
-  if (model.endsWith("-free") || model.endsWith(":free")) {
+  if (!fullModel) return null;
+  if (fullModel.endsWith("-free") || fullModel.endsWith(":free")) {
     return { uncachedInput: 0, cachedInput: 0, output: 0 };
+  }
+  const slashIndex = fullModel.indexOf("/");
+  const model = slashIndex >= 0 ? fullModel.slice(slashIndex + 1) : fullModel;
+  if (model === "muse-ember-1.1" || model.startsWith("muse-ember-1.1-")) {
+    return { uncachedInput: 0.07, cachedInput: 0.002, output: 0.35 };
+  }
+  if (model === "muse-ember-1.0" || model === "muse-ember") {
+    return { uncachedInput: 0.1, cachedInput: 0.004, output: 0.5 };
   }
   if (model.startsWith("muse-ember")) {
     return { uncachedInput: 0.07, cachedInput: 0.002, output: 0.35 };
   }
   if (model.startsWith("deepseek-v4") || model.includes("deepseek-v4")) {
+    if (model.includes("ultra-fast")) {
+      return { uncachedInput: 1.2, cachedInput: 0.024, output: 4.8 };
+    }
+    if (model.includes("-fast")) {
+      return { uncachedInput: 0.6, cachedInput: 0.012, output: 2.4 };
+    }
+    if (model.includes("-pro")) {
+      return { uncachedInput: 1.74, cachedInput: 0.145, output: 3.48 };
+    }
+    if (isOpenCodeZenProvider(provider)) {
+      return { uncachedInput: 0.12, cachedInput: 0.0024, output: 0.48 };
+    }
     return { uncachedInput: 0.15, cachedInput: 0.003, output: 0.6 };
   }
   if (model.startsWith("deepseek")) {
-    if (provider.includes("opencode.ai")) {
+    if (isOpenCodeZenProvider(provider)) {
+      return { uncachedInput: 0.12, cachedInput: 0.0024, output: 0.48 };
+    }
+    if (provider.includes("opencode.ai") || provider.includes("opencode_go")) {
       return { uncachedInput: 0.15, cachedInput: 0.003, output: 0.6 };
     }
     return { uncachedInput: 0.28, cachedInput: 0.028, output: 0.42 };
   }
   if (model.startsWith("muse-spark")) {
-    return { uncachedInput: 0.15, cachedInput: 0.003, output: 0.6 };
+    if (model.includes("-contributor")) {
+      return { uncachedInput: 0.1, cachedInput: 0.002, output: 0.2 };
+    }
+    return { uncachedInput: 1.25, cachedInput: 0.15, output: 4.25 };
   }
   if (
     model.startsWith("gpt-6") ||

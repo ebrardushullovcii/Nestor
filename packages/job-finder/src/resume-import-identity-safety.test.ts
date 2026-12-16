@@ -93,6 +93,46 @@ function createIdentityCandidate(input: {
 }
 
 describe("resume import identity and revision safety", () => {
+  test("the original can match Basics while applications use another name, email and phone", () => {
+    const profile = createCaseyProfile();
+    profile.preferredDisplayName = "C. Rowan";
+    profile.phone = "+1 202 555 0115";
+    profile.applicationIdentity.preferredEmail = "applications@example.test";
+    profile.applicationIdentity.preferredPhone = "+1 202 555 0128";
+    const candidates = [
+      ["fullName", "Casey Rowan"],
+      ["email", "casey@example.com"],
+      ["phone", "+1 202 555 0115"],
+    ].map(([key, value]) => createIdentityCandidate({ id: key!, key: key!, value: value! }));
+    expect(findResumeImportIdentityConflicts(profile, candidates).size).toBe(0);
+    expect(resolveResumeIdentity(profile, candidates)).toMatchObject({
+      identity: {
+        fullName: "C. Rowan",
+        email: "applications@example.test",
+        phone: "+1 202 555 0128",
+      },
+      mismatchReasons: [],
+    });
+    profile.baseResume.sourceIdentity = {
+      fullName: "Other Person",
+      email: "other@example.test",
+    };
+    expect(resolveResumeIdentity(profile).mismatchReasons).toHaveLength(2);
+  });
+
+  test("a compound given name and family name match their full name", () => {
+    const profile = createCaseyProfile();
+    profile.firstName = "Inês Maria";
+    profile.lastName = "Carvalho Moreira";
+    profile.preferredDisplayName = null;
+    profile.fullName = "Inês Maria Carvalho Moreira";
+    profile.baseResume.sourceIdentity = { fullName: profile.fullName, email: profile.email };
+    expect(resolveResumeIdentity(profile)).toMatchObject({
+      identity: { fullName: profile.fullName },
+      mismatchReasons: [],
+    });
+  });
+
   test("keeps a manual profile edit when a delayed import finalizer becomes stale", async () => {
     const seed = createSeed();
     const caseyProfile = createCaseyProfile();

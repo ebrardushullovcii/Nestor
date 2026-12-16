@@ -23,10 +23,12 @@ type SendSettlementReader = {
     jobId?: string;
   }) => Promise<readonly ListedSendOutcomeRecord[]>;
   getSubmissionIdempotencyRecord?: SendGuards["getSubmissionIdempotencyRecord"];
+  listSubmissionIdempotencyRecords?: SendGuards["listSubmissionIdempotencyRecords"];
 };
 
 type SendSettlementRepository = SendSettlementReader & {
   resolveSubmissionOutcome?: SendGuards["resolveSubmissionOutcome"];
+  reviseKeylessSubmissionOutcome?: SendGuards["reviseKeylessSubmissionOutcome"];
 };
 
 export function isWaitingSendOutcome(
@@ -142,6 +144,12 @@ export async function readPartitionedApplicationSends(
     {
       getSubmissionIdempotencyRecord:
         repository.getSubmissionIdempotencyRecord.bind(repository),
+      ...(repository.listSubmissionIdempotencyRecords
+        ? {
+            listSubmissionIdempotencyRecords:
+              repository.listSubmissionIdempotencyRecords.bind(repository),
+          }
+        : {}),
     },
     await repository.listSubmissionOutcomeRecords({ jobId: input.jobId }),
   );
@@ -171,6 +179,8 @@ interface SettleAllUnsettledApplicationSendsInput {
   primarySendCallId?: string | null;
   excludeOutcomeIds?: ReadonlySet<string>;
   excludeSendCallIds?: ReadonlySet<string>;
+  /** A receipt check can only settle sibling revisions it investigated. */
+  expectedOutcomeIds?: ReadonlySet<string>;
   /**
    * Waiting OTP keys (`awaiting_email_verification`) are skipped by default so
    * settling a different uncertain key never overwrites an active OTP step.
@@ -214,7 +224,8 @@ export async function settleAllUnsettledApplicationSends(
   if (
     typeof input.repository.listSubmissionOutcomeRecords !== "function" ||
     typeof input.repository.getSubmissionIdempotencyRecord !== "function" ||
-    typeof input.repository.resolveSubmissionOutcome !== "function"
+    (typeof input.repository.resolveSubmissionOutcome !== "function" &&
+      typeof input.repository.reviseKeylessSubmissionOutcome !== "function")
   ) {
     return {
       primaryOutcome: null,
@@ -236,6 +247,7 @@ export async function settleAllUnsettledApplicationSends(
     : partitioned.unsettledNonWaiting;
   const unsettled = candidatePool.filter(
     (entry) =>
+      (!input.expectedOutcomeIds || input.expectedOutcomeIds.has(entry.id)) &&
       !input.excludeOutcomeIds?.has(entry.id) &&
       !input.excludeSendCallIds?.has(entry.idempotencyKey),
   );
@@ -267,11 +279,30 @@ export async function settleAllUnsettledApplicationSends(
   const settledOutcomes: SubmissionOutcomeRecord[] = [];
   let failedCount = 0;
 
-  for (const entry of unsettled) {
+  // A sibling's non-submission depends on the primary confirmation. Write
+  // that first even when the selected call is older. If its ledger revision
+  // changed or the write failed, leave the other calls uncertain for retry.
+  const targets = primary
+    ? [primary, ...unsettled.filter((entry) => entry !== primary)]
+    : unsettled;
+  for (const entry of targets) {
+    if (primary && entry !== primary && !settledOutcomes.length) {
+      failedCount += 1;
+      continue;
+    }
     const ledger = await input.repository.getSubmissionIdempotencyRecord(
       entry.idempotencyKey,
     );
-    if (!ledger || ledger.outcomeId !== entry.id) {
+    if (ledger && ledger.outcomeId !== entry.id) {
+      failedCount += 1;
+      continue;
+    }
+    if (
+      (ledger &&
+        typeof input.repository.resolveSubmissionOutcome !== "function") ||
+      (!ledger &&
+        typeof input.repository.reviseKeylessSubmissionOutcome !== "function")
+    ) {
       failedCount += 1;
       continue;
     }
@@ -285,6 +316,18 @@ export async function settleAllUnsettledApplicationSends(
       continue;
     }
 
+    const entryFloorMs = [
+      Date.parse(at),
+      Date.parse(entry.attemptedAt),
+      entry.verifiedAt ? Date.parse(entry.verifiedAt) : Number.NaN,
+      ...entry.evidence.map((item) => Date.parse(item.observedAt)),
+    ].reduce(
+      (max, candidate) =>
+        Number.isFinite(candidate) && candidate > max ? candidate : max,
+      0,
+    );
+    const entryAt = new Date(entryFloorMs).toISOString();
+
     const entryOutcome: "submitted" | "not_submitted" =
       primary && entry.id === primary.id ? "submitted" : "not_submitted";
     const baseOutcomeId = entry.id.replace(/(?:_model_[0-9a-f-]+)+$/iu, "");
@@ -296,12 +339,12 @@ export async function settleAllUnsettledApplicationSends(
       ...entry,
       id: nextId,
       outcome: entryOutcome,
-      verifiedAt: at,
+      verifiedAt: entryAt,
       evidence: [
         {
           id: `${input.evidenceKind === "operator_confirmation" ? "evidence" : "model"}_${randomUUID()}`,
           kind: input.evidenceKind,
-          observedAt: at,
+          observedAt: entryAt,
           destination: entryDestination,
           artifactRefId: null,
           summary:
@@ -326,12 +369,18 @@ export async function settleAllUnsettledApplicationSends(
           }
         : {}),
     });
-    const recorded = await input.repository.resolveSubmissionOutcome({
-      expectedOutcomeId: entry.id,
-      expectedIdempotencyRevision: ledger.revision,
-      revisedAt: at,
-      outcome: receipt,
-    });
+    const recorded = ledger
+      ? await input.repository.resolveSubmissionOutcome!({
+          expectedOutcomeId: entry.id,
+          expectedIdempotencyRevision: ledger.revision,
+          revisedAt: entryAt,
+          outcome: receipt,
+        })
+      : await input.repository.reviseKeylessSubmissionOutcome!({
+          previousOutcome: entry,
+          revisedAt: entryAt,
+          outcome: receipt,
+        });
     if (recorded.status === "recorded" || recorded.status === "duplicate") {
       const committed = recorded.outcome ?? receipt;
       settledOutcomes.push(committed);

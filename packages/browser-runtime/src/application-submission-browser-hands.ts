@@ -63,8 +63,15 @@ export type ApplicationFinalActionBlockReason =
   | "account_window_open"
   | "ambiguous_final_controls"
   | "no_final_control"
+  /**
+   * The page could not be read just before the press, so nothing was
+   * pressed. Distinct from a stale control: the target may still be there.
+   */
+  | "observation_failed"
   | "origin_drift"
   | "stale_control"
+  /** The observed control matched, but the browser could not reach a press point. */
+  | "control_unreachable"
   | "stale_observation"
   | "vetoed"
   /**
@@ -719,7 +726,7 @@ export async function executeExactlyOneFinalAction(
       observation = await observeApplicationForm(page);
     } catch {
       return blockedResult({
-        reason: "stale_control",
+        reason: "observation_failed",
         observation: null,
         facts: initialFacts,
       });

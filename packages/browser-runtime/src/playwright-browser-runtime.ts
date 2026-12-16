@@ -2,15 +2,21 @@ import { setTimeout as waitForConnection } from "node:timers/promises";
 import { withNavigationLiveness } from "./browser-navigation";
 import {
   activeTaskPage,
+  closeTaskAuxiliaryTabs,
   configureTaskPageOwner,
   taskSendPage,
 } from "./task-page-tabs";
-import { traceEvent, withTraceScope } from "@nestor/core/run-trace";
+import {
+  isVerificationMailboxUrl,
+  traceEvent,
+  withTraceScope,
+} from "@nestor/core/run-trace";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import {
   bindTracePage,
   traceFinalPage,
   configureTraceCapture,
+  markPrivateTracePage,
   tracePage,
   pageTraceIsPrivate,
   verificationInputMasks,
@@ -38,12 +44,11 @@ import { join } from "node:path";
 import type { Browser, BrowserContext, CDPSession, Page } from "playwright";
 import {
   ApplyExecutionResultSchema,
-  ApplyVisualCheckpointSchema,
-  BrowserVisualEvidenceSummarySchema,
   BrowserVisualSnapshotRefSchema,
   BrowserVisualSnapshotRequestSchema,
   BrowserSessionStateSchema,
   DiscoveryRunResultSchema,
+  ParkedBrowserTabReferenceSchema,
   toJobSearchGoals,
   type ApplicationPageState,
   type ApplicationPageReopenProgress,
@@ -64,18 +69,22 @@ import {
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
+  BOT_CHECK_CHALLENGE_SELECTOR,
   createApplyPageHands,
   createSearchResultCache,
   readCachedSearchResult,
   runJobSearchAgent,
   type AgentConfig,
-  type AgentResult,
   type AgentExtractorPageType,
+  type AgentResult,
   type LLMClient,
+  type PageApiReadResult,
 } from "@nestor/browser-agent";
 import type {
   AgentDiscoveryOptions,
+  BrowserPageHost,
   BrowserSessionRuntime,
+  NativePreparedFormSyncInput,
   PreparedApplicationFormStore,
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
@@ -84,6 +93,7 @@ import { ApplicationNavigationError } from "./application-navigation-error";
 import {
   capturePreparedForm,
   describePreparedFormAttachments,
+  matchRecoveryFile,
   restorePreparedForm,
   type PreparedFormSnapshot,
   type RecoveryFile,
@@ -142,6 +152,12 @@ import {
   selectLiveHttpPage,
   validateJobPostings,
 } from "./playwright-browser-runtime-utils";
+import { buildApplyVisualDiagnostics } from "./apply-visual-diagnostics";
+
+export const DISCOVERY_BOT_CHECK_CHALLENGE_SELECTOR =
+  BOT_CHECK_CHALLENGE_SELECTOR;
+
+export type DiscoveryPageApiReadResult = PageApiReadResult;
 
 export interface JobPageExtractionInput {
   pageText: string;
@@ -163,6 +179,466 @@ export interface JobPageExtractionInput {
 export type JobPageExtractor = (
   input: JobPageExtractionInput,
 ) => Promise<JobPosting[]>;
+
+export function createJobPageExtractorBridge(jobExtractor: JobPageExtractor) {
+  return {
+    extractJobsFromPage: async (input: {
+      pageText: string;
+      pageUrl: string;
+      pageType: AgentExtractorPageType;
+      maxJobs: number;
+      excludedCanonicalUrls?: readonly string[];
+      selectionContext?: string;
+      signal?: AbortSignal;
+      onStreamEvent?: JobPageExtractionInput["onStreamEvent"];
+    }) => {
+      const extractionInput: JobPageExtractionInput = {
+        pageText: input.pageText,
+        pageUrl: input.pageUrl,
+        pageType: input.pageType,
+        maxJobs: input.maxJobs,
+        ...(input.excludedCanonicalUrls
+          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
+          : {}),
+        ...(input.selectionContext
+          ? { selectionContext: input.selectionContext }
+          : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
+      };
+
+      const jobs = validateJobPostings(
+        await jobExtractor(extractionInput),
+        input.pageUrl,
+      );
+
+      return jobs.map((job) => ({
+        needsRenderedPage: job.needsRenderedPage,
+        sourceJobId: job.sourceJobId,
+        canonicalUrl: job.canonicalUrl,
+        applicationUrl: job.applicationUrl,
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        description: job.description,
+        summary: job.summary,
+        postedAt: job.postedAt,
+        postedAtText: job.postedAtText,
+        providerUpdatedAt: job.providerUpdatedAt,
+        salaryText: job.salaryText,
+        workMode: job.workMode,
+        applyPath: job.applyPath,
+        easyApplyEligible: job.easyApplyEligible,
+        keySkills: job.keySkills,
+        responsibilities: job.responsibilities,
+        minimumQualifications: job.minimumQualifications,
+        preferredQualifications: job.preferredQualifications,
+        seniority: job.seniority,
+        employmentType: job.employmentType,
+        department: job.department,
+        team: job.team,
+        employerWebsiteUrl: job.employerWebsiteUrl,
+        employerDomain: job.employerDomain,
+        benefits: job.benefits,
+        ...(job.searchRejection
+          ? { searchRejection: job.searchRejection }
+          : {}),
+      }));
+    },
+  };
+}
+
+export function createAgentChatWithToolsBridge(
+  chatWithTools: NonNullable<JobFinderAiClient["chatWithTools"]>,
+): LLMClient {
+  return {
+    chatWithTools,
+  };
+}
+
+/**
+ * ADR 0013 compact-first discovery can finish without model tools. When the
+ * configured client lacks `chatWithTools`, keep a rejecting stub so escalation
+ * fails with the same honest warning instead of skipping the page scan.
+ */
+export function resolveAgentDiscoveryChatWithTools(
+  chatWithTools: JobFinderAiClient["chatWithTools"] | undefined,
+): NonNullable<JobFinderAiClient["chatWithTools"]> {
+  return (
+    chatWithTools ??
+    (() =>
+      Promise.reject(
+        new Error(
+          "AI client does not support tool calling. Cannot run agent discovery.",
+        ),
+      ))
+  );
+}
+
+/** Resolve control references on the current page. Only the host handles secrets. */
+export function createSitePageMechanics(
+  mechanics: ApplyRawPageHands,
+  host: BrowserPageHost,
+): ApplyRawPageHands {
+  const targetFor = (
+    raw: Awaited<ReturnType<ApplyRawPageHands["readPage"]>>,
+    ref: string,
+  ) => {
+    const control = raw.controls.find(
+      (entry) => (entry.ref ?? `c${entry.index}`) === ref,
+    );
+    return control
+      ? {
+          controlIndex: control.index,
+          id: control.id,
+          name: control.name,
+          ...(control.frame ? { frame: control.frame } : {}),
+        }
+      : null;
+  };
+  const fillCredential =
+    (fill: BrowserPageHost["fillSavedCredential"]) =>
+    async (ref: string, credentialId: string) => {
+      const raw = await mechanics.readPage();
+      const target = targetFor(raw, ref);
+      return target && fill
+        ? fill({ url: raw.url ?? "", credentialId, target })
+        : false;
+    };
+  const listCredentials =
+    (list: BrowserPageHost["listSavedCredentials"]) => async () =>
+      list?.((await mechanics.readPage()).url ?? "") ?? {
+        available: false,
+        credentials: [],
+        message: "The vault is unavailable.",
+      };
+  return {
+    ...mechanics,
+    listSavedCredentials: listCredentials(host.listSavedCredentials),
+    fillSavedCredential: fillCredential(host.fillSavedCredential),
+    listAccountDrafts: listCredentials(host.listAccountDrafts),
+    fillAccountDraft: fillCredential(host.fillAccountDraft),
+    generateAccountCredential: async ({ username, passwordRefs }) => {
+      const raw = await mechanics.readPage();
+      const targets = passwordRefs.flatMap((ref) => targetFor(raw, ref) ?? []);
+      if (
+        !host.generateAccountCredential ||
+        targets.length !== passwordRefs.length
+      )
+        return {
+          ok: false,
+          credentialId: null,
+          origin: null,
+          username,
+          message:
+            "The vault or named password fields are unavailable; observe again or report the app error.",
+        };
+      return host.generateAccountCredential({
+        url: raw.url ?? "",
+        username,
+        targets,
+      });
+    },
+    ...(host.resolveAccountCredential
+      ? { resolveAccountCredential: host.resolveAccountCredential }
+      : {}),
+  };
+}
+
+export function buildAgentDiscoveryConfig(
+  source: JobSource,
+  agentOptions: AgentDiscoveryOptions,
+): AgentConfig {
+  return {
+    source,
+    ...(agentOptions.requestedListing
+      ? { requestedListing: agentOptions.requestedListing }
+      : {}),
+    ...(agentOptions.savedAnswers
+      ? { savedAnswers: agentOptions.savedAnswers }
+      : {}),
+    ...(agentOptions.countryOptionFallbacks
+      ? { countryOptionFallbacks: agentOptions.countryOptionFallbacks }
+      : {}),
+    ...(agentOptions.browserPermissions
+      ? { browserPermissions: agentOptions.browserPermissions }
+      : {}),
+    ...(agentOptions.prepareBrowserCredentials
+      ? {
+          prepareBrowserCredentials: agentOptions.prepareBrowserCredentials,
+        }
+      : {}),
+    ...(agentOptions.readIntendedAccountEmail
+      ? { readIntendedAccountEmail: agentOptions.readIntendedAccountEmail }
+      : {}),
+    ...(agentOptions.readBrowserPermissions
+      ? { readBrowserPermissions: agentOptions.readBrowserPermissions }
+      : {}),
+    ...(agentOptions.inventoryOnly ? { inventoryOnly: true } : {}),
+    ...(agentOptions.lookupKnownUrls
+      ? { lookupKnownUrls: agentOptions.lookupKnownUrls }
+      : {}),
+    ...(agentOptions.sourceCatalog
+      ? {
+          sourceCatalog: agentOptions.sourceCatalog,
+          sourceCatalogComplete: agentOptions.sourceCatalogComplete === true,
+        }
+      : {}),
+    ...(agentOptions.retainAllFound ? { retainAllFound: true } : {}),
+    maxSteps: agentOptions.maxSteps,
+    ...(agentOptions.runControl ? { runControl: agentOptions.runControl } : {}),
+    ...(agentOptions.resumeCheckpoint
+      ? { resumeCheckpoint: agentOptions.resumeCheckpoint }
+      : {}),
+    ...(agentOptions.onCheckpoint
+      ? { onCheckpoint: agentOptions.onCheckpoint }
+      : {}),
+    targetJobCount: agentOptions.targetJobCount,
+    userProfile: agentOptions.userProfile,
+    searchPreferences: toJobSearchGoals(agentOptions.searchPreferences),
+    startingUrls: agentOptions.startingUrls,
+    navigationPolicy: {
+      allowedHostnames: agentOptions.navigationHostnames,
+      allowSubdomains: true,
+    },
+    promptContext: {
+      siteLabel: agentOptions.siteLabel,
+      ...(agentOptions.searchMode
+        ? { searchMode: agentOptions.searchMode }
+        : {}),
+      ...(agentOptions.searchRequest
+        ? { searchRequest: agentOptions.searchRequest }
+        : {}),
+      ...(agentOptions.searchGuidance
+        ? { searchGuidance: agentOptions.searchGuidance }
+        : {}),
+      ...(agentOptions.siteInstructions
+        ? { siteInstructions: agentOptions.siteInstructions }
+        : {}),
+      ...(agentOptions.toolUsageNotes
+        ? { toolUsageNotes: agentOptions.toolUsageNotes }
+        : {}),
+      ...(agentOptions.taskPacket
+        ? { taskPacket: agentOptions.taskPacket }
+        : {}),
+    },
+  };
+}
+
+export function buildMissingJobExtractorDiscoveryResult(
+  source: JobSource,
+  startedAt: string,
+  agentOptions: AgentDiscoveryOptions,
+): DiscoveryRunResult {
+  return DiscoveryRunResultSchema.parse({
+    source,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    querySummary: buildQuerySummary(
+      agentOptions.searchPreferences.targetRoles,
+      agentOptions.searchPreferences.locations,
+      agentOptions.siteLabel,
+    ),
+    warning: "No job extractor configured. Cannot run agent discovery.",
+    inventoryCompleteness: "unknown",
+    jobs: [],
+  });
+}
+
+export function buildAgentDiscoveryResult(input: {
+  source: JobSource;
+  startedAt: string;
+  agentOptions: AgentDiscoveryOptions;
+  result: AgentResult;
+  parkedTabTitle?: string | null;
+}): DiscoveryRunResult {
+  const { source, startedAt, agentOptions, result } = input;
+  const trimmedTitle = input.parkedTabTitle?.trim() || null;
+  const parkedTabCandidate = result.parkedPageUrl
+    ? ParkedBrowserTabReferenceSchema.safeParse({
+        tabId: null,
+        url: result.parkedPageUrl,
+        title: trimmedTitle ? trimmedTitle.slice(0, 240) : null,
+      })
+    : null;
+  return DiscoveryRunResultSchema.parse({
+    source,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    querySummary: buildQuerySummary(
+      agentOptions.searchPreferences.targetRoles,
+      agentOptions.searchPreferences.locations,
+      agentOptions.siteLabel,
+    ),
+    // Never states a SAVED count for board searches; single-job listing
+    // verification uses single-posting copy rather than search-stage text.
+    warning: formatDiscoveryWarning({
+      requestedListing: Boolean(agentOptions.requestedListing),
+      incomplete: Boolean(result.incomplete),
+      jobsReadCount: result.jobs.length,
+      accessBlockerReason: result.accessBlockerReason ?? null,
+      warning: result.warning ?? null,
+      error: result.error ?? null,
+    }),
+    inventoryCompleteness: "partial",
+    jobs: result.jobs,
+    agentMetadata: {
+      steps: result.steps,
+      incomplete: result.incomplete ?? false,
+      transcriptMessageCount: result.transcriptMessageCount,
+      reviewTranscript: result.reviewTranscript ?? [],
+      compactionState: result.compactionState ?? null,
+      compactionUsedFallbackTrigger:
+        result.compactionUsedFallbackTrigger ?? false,
+      phaseCompletionMode: result.phaseCompletionMode ?? null,
+      phaseCompletionReason: result.phaseCompletionReason ?? null,
+      listingIndexUrl: result.listingIndexUrl,
+      coveredPageUrls: result.coveredPageUrls,
+      deferredListingPageUrls: result.deferredListingPageUrls,
+      duplicateListingPageUrls: result.duplicateListingPageUrls,
+      duplicateListings: result.duplicateListings,
+      unreadableListings: result.unreadableListings,
+      ...(result.pagesCovered !== undefined
+        ? { pagesCovered: result.pagesCovered }
+        : {}),
+      ...(result.outsideWindowCount !== undefined
+        ? { outsideWindowCount: result.outsideWindowCount }
+        : {}),
+      ...(result.stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+      phaseEvidence: result.phaseEvidence ?? null,
+      debugFindings: result.debugFindings ?? null,
+      accessBlockerReason: result.accessBlockerReason ?? null,
+      parkedTab: parkedTabCandidate?.success ? parkedTabCandidate.data : null,
+    },
+  });
+}
+
+export function isAgentDiscoveryAbortError(
+  error: unknown,
+  signal?: AbortSignal,
+): boolean {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    Boolean(signal?.aborted)
+  );
+}
+
+export function buildAgentDiscoveryFailureResult(input: {
+  source: JobSource;
+  startedAt: string;
+  agentOptions: AgentDiscoveryOptions;
+  error: unknown;
+}): DiscoveryRunResult {
+  const { source, startedAt, agentOptions, error } = input;
+  const detail =
+    error instanceof Error
+      ? error.message
+      : "Unknown error during agent discovery";
+  // The AI account refusing the request is a step only the person can
+  // take (Needs you carries the service's own words and link).
+  const accessFailure = getAiProviderAccessFailure(error);
+
+  return DiscoveryRunResultSchema.parse({
+    source,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    querySummary: buildQuerySummary(
+      agentOptions.searchPreferences.targetRoles,
+      agentOptions.searchPreferences.locations,
+      agentOptions.siteLabel,
+    ),
+    warning: accessFailure
+      ? accessFailure.message
+      : /Close a browser tab before opening another/i.test(detail)
+        ? "The browser tab limit is reached. Close finished tabs, then run this search again."
+        : `Agent discovery failed: ${detail}`,
+    inventoryCompleteness: "unknown",
+    jobs: [],
+    agentMetadata: null,
+  });
+}
+
+/**
+ * Shared agent-discovery invocation over host-supplied raw page hands.
+ * Used by non-Playwright hosts (such as Companion) without adding a second
+ * browser-runtime -> browser-agent import edge.
+ */
+export async function runAgentDiscoveryOnHands(input: {
+  source: JobSource;
+  options: AgentDiscoveryOptions;
+  mechanics: ApplyRawPageHands;
+  readRenderedDocument?: () => Promise<{ url: string; html: string }>;
+  readPageApi?: (
+    url: string,
+    signal?: AbortSignal,
+  ) => Promise<DiscoveryPageApiReadResult>;
+  hasChallengeElement?: () => Promise<boolean>;
+  readParkedTabTitle?: () => string | null;
+}): Promise<DiscoveryRunResult> {
+  const { source, options, mechanics } = input;
+  const startedAt = new Date().toISOString();
+  const aiClient = options.aiClient;
+  const jobExtractor: JobPageExtractor | null =
+    aiClient && typeof aiClient.extractJobsFromPage === "function"
+      ? (extractionInput) => aiClient.extractJobsFromPage(extractionInput)
+      : null;
+
+  if (!jobExtractor) {
+    return buildMissingJobExtractorDiscoveryResult(source, startedAt, options);
+  }
+
+  options.signal?.throwIfAborted();
+
+  const chatWithTools = resolveAgentDiscoveryChatWithTools(
+    aiClient?.chatWithTools
+      ? (messages, tools, chatOptions) =>
+          aiClient.chatWithTools!(messages, tools, chatOptions)
+      : undefined,
+  );
+  const agentConfig = buildAgentDiscoveryConfig(source, options);
+  const modelContextWindowTokens =
+    typeof aiClient?.getStatus === "function"
+      ? (aiClient.getStatus().modelContextWindowTokens ?? undefined)
+      : undefined;
+
+  try {
+    const result = await runJobSearchAgent({
+      modelContextWindowTokens,
+      hands: createApplyPageHands(createSitePageMechanics(mechanics, options)),
+      ...(input.readRenderedDocument
+        ? { readRenderedDocument: input.readRenderedDocument }
+        : {}),
+      ...(input.readPageApi ? { readPageApi: input.readPageApi } : {}),
+      ...(input.hasChallengeElement
+        ? { hasChallengeElement: input.hasChallengeElement }
+        : {}),
+      config: agentConfig,
+      llmClient: createAgentChatWithToolsBridge(chatWithTools),
+      jobExtractor: createJobPageExtractorBridge(jobExtractor),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    return buildAgentDiscoveryResult({
+      source,
+      startedAt,
+      agentOptions: options,
+      result,
+      parkedTabTitle: input.readParkedTabTitle?.() ?? null,
+    });
+  } catch (error) {
+    if (isAgentDiscoveryAbortError(error, options.signal)) {
+      throw error;
+    }
+
+    return buildAgentDiscoveryFailureResult({
+      source,
+      startedAt,
+      agentOptions: options,
+      error,
+    });
+  }
+}
 
 export function selectPreparedApplicationPage<
   TPage extends Pick<Page, "isClosed">,
@@ -270,101 +746,6 @@ async function markManagedChromeProfileExitedCleanly(
   }
 }
 
-export function createJobPageExtractorBridge(jobExtractor: JobPageExtractor) {
-  return {
-    extractJobsFromPage: async (input: {
-      pageText: string;
-      pageUrl: string;
-      pageType: AgentExtractorPageType;
-      maxJobs: number;
-      excludedCanonicalUrls?: readonly string[];
-      selectionContext?: string;
-      signal?: AbortSignal;
-      onStreamEvent?: JobPageExtractionInput["onStreamEvent"];
-    }) => {
-      const extractionInput: JobPageExtractionInput = {
-        pageText: input.pageText,
-        pageUrl: input.pageUrl,
-        pageType: input.pageType,
-        maxJobs: input.maxJobs,
-        ...(input.excludedCanonicalUrls
-          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
-          : {}),
-        ...(input.selectionContext
-          ? { selectionContext: input.selectionContext }
-          : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
-      };
-
-      const jobs = validateJobPostings(
-        await jobExtractor(extractionInput),
-        input.pageUrl,
-      );
-
-      return jobs.map((job) => ({
-        needsRenderedPage: job.needsRenderedPage,
-        sourceJobId: job.sourceJobId,
-        canonicalUrl: job.canonicalUrl,
-        applicationUrl: job.applicationUrl,
-        title: job.title,
-        company: job.company,
-        location: job.location,
-        description: job.description,
-        summary: job.summary,
-        postedAt: job.postedAt,
-        postedAtText: job.postedAtText,
-        providerUpdatedAt: job.providerUpdatedAt,
-        salaryText: job.salaryText,
-        workMode: job.workMode,
-        applyPath: job.applyPath,
-        easyApplyEligible: job.easyApplyEligible,
-        keySkills: job.keySkills,
-        responsibilities: job.responsibilities,
-        minimumQualifications: job.minimumQualifications,
-        preferredQualifications: job.preferredQualifications,
-        seniority: job.seniority,
-        employmentType: job.employmentType,
-        department: job.department,
-        team: job.team,
-        employerWebsiteUrl: job.employerWebsiteUrl,
-        employerDomain: job.employerDomain,
-        benefits: job.benefits,
-        ...(job.searchRejection
-          ? { searchRejection: job.searchRejection }
-          : {}),
-      }));
-    },
-  };
-}
-
-export function createAgentChatWithToolsBridge(
-  chatWithTools: NonNullable<JobFinderAiClient["chatWithTools"]>,
-): LLMClient {
-  return {
-    chatWithTools,
-  };
-}
-
-/**
- * ADR 0013 compact-first discovery can finish without model tools. When the
- * configured client lacks `chatWithTools`, keep a rejecting stub so escalation
- * fails with the same honest warning instead of skipping the page scan.
- */
-export function resolveAgentDiscoveryChatWithTools(
-  chatWithTools: JobFinderAiClient["chatWithTools"] | undefined,
-): NonNullable<JobFinderAiClient["chatWithTools"]> {
-  return (
-    chatWithTools ??
-    (() =>
-      Promise.reject(
-        new Error(
-          "AI client does not support tool calling. Cannot run agent discovery.",
-        ),
-      ))
-  );
-}
-
 function buildUnsupportedApplyResult(input: {
   job: ExecuteEasyApplyInput["job"];
   startedAt: string;
@@ -422,122 +803,6 @@ function buildUnsupportedApplyResult(input: {
       },
     ],
   });
-}
-
-async function buildApplyVisualDiagnostics(input: {
-  job: ExecuteApplicationFlowInput["job"];
-  mode: ExecuteApplicationFlowInput["mode"];
-  targetUrl: string | null;
-  captureVisualSnapshot?: ExecuteApplicationFlowInput["captureVisualSnapshot"];
-  analyzeVisualSnapshot?: ExecuteApplicationFlowInput["analyzeVisualSnapshot"];
-}): Promise<{
-  visualEvidence: NonNullable<ApplyExecutionResult["visualEvidence"]>;
-  visualObservationSets: NonNullable<
-    ApplyExecutionResult["visualObservationSets"]
-  >;
-  visualCheckpoints: NonNullable<ApplyExecutionResult["visualCheckpoints"]>;
-}> {
-  if (!input.captureVisualSnapshot || !input.analyzeVisualSnapshot) {
-    return {
-      visualEvidence: [],
-      visualObservationSets: [],
-      visualCheckpoints: [],
-    };
-  }
-
-  try {
-    const snapshot = await input.captureVisualSnapshot({
-      purpose: "apply_checkpoint",
-      mode: "viewport",
-      label: "Apply page visual checkpoint",
-      reason:
-        "Classify visible application page state before stopping the safe non-submitting apply flow.",
-      region: null,
-      retention: {
-        retention: "temporary",
-        redactionLevel: "sensitive",
-        reason:
-          "Temporary apply visual analysis input; screenshots are not persisted by default.",
-        expiresAt: null,
-      },
-    });
-    const observationSet = await input.analyzeVisualSnapshot({
-      snapshot,
-      context: {
-        purpose: "apply_checkpoint",
-        taskGoal:
-          "Classify visible application form state, blockers, field/control hints, validation errors, and recovery context without directing browser actions.",
-        pageUrl: snapshot.url ?? input.targetUrl,
-        pageTitle: snapshot.pageTitle,
-        visibleTextSample: null,
-        domSignals: [
-          input.mode === "prepare_only"
-            ? "Safe apply flow is running in prepare-only mode."
-            : "Safe apply flow is not authorized for live final submit.",
-        ],
-        sourceDebug: null,
-        apply: {
-          jobTitle: input.job.title,
-          company: input.job.company,
-          checkpointLabel: "Apply page visual checkpoint",
-          recoveryMode: false,
-        },
-      },
-    });
-    const summary =
-      observationSet.summary ??
-      observationSet.blockers[0] ??
-      observationSet.fieldControls[0] ??
-      observationSet.validationErrors[0] ??
-      observationSet.recoveryNotes[0] ??
-      "Visual apply checkpoint captured no strong visible blocker.";
-    const evidence = BrowserVisualEvidenceSummarySchema.parse({
-      snapshotId: snapshot.id,
-      observationSetId: observationSet.id,
-      summary,
-      capturedAt: snapshot.capturedAt,
-      storagePath: snapshot.storagePath,
-      retention: snapshot.retention.retention,
-      redactionLevel: snapshot.retention.redactionLevel,
-      confidence:
-        observationSet.observations[0]?.confidence ??
-        observationSet.reconciliations[0]?.confidence ??
-        0.6,
-      reconciliationStatus: observationSet.reconciliations[0]?.status ?? null,
-    });
-    const checkpoint = ApplyVisualCheckpointSchema.parse({
-      id: `apply_visual_checkpoint_${input.job.id}_${snapshot.id}`,
-      label: "Apply page visual checkpoint",
-      purpose: snapshot.purpose,
-      snapshotId: snapshot.id,
-      observationSetId: observationSet.id,
-      summary,
-      capturedAt: snapshot.capturedAt,
-      retained: snapshot.retention.retention !== "temporary",
-      storagePath: snapshot.storagePath,
-      blockers: observationSet.blockers,
-      fieldControls: observationSet.fieldControls,
-      validationErrors: observationSet.validationErrors,
-      buttonStates: observationSet.buttonStates,
-      questionContextIds: observationSet.questionContexts.map(
-        (context) => context.id,
-      ),
-      reconciliations: observationSet.reconciliations,
-    });
-
-    return {
-      visualEvidence: [evidence],
-      visualObservationSets: [observationSet],
-      visualCheckpoints: [checkpoint],
-    };
-  } catch {
-    // Return empty results instead of fabricated evidence with dangling IDs
-    return {
-      visualEvidence: [],
-      visualObservationSets: [],
-      visualCheckpoints: [],
-    };
-  }
 }
 
 export interface BrowserAgentRuntimeOptions {
@@ -1377,6 +1642,20 @@ export function createDiscoveryPageAbortBinding(signal?: AbortSignal): {
  */
 const PERSON_HANDOFF_WINDOW_MS = 12 * 60 * 60 * 1000;
 
+/** Keeps form-recovery closures decoupled from executeApplicationFlow's async frame. */
+function createLiveReclaimCheck(
+  check: ((result: ApplyExecutionResult) => boolean) | undefined,
+  result: ApplyExecutionResult,
+): (() => boolean) | undefined {
+  return check ? () => check(result) : undefined;
+}
+
+function createResumeByteLoader(
+  artifact: ExecuteApplicationFlowInput["resumeArtifact"],
+): () => Promise<Uint8Array> {
+  return () => loadVerifiedResumeBytes(artifact);
+}
+
 /** The person pressed this form's Send; a page it cannot read counts too. */
 async function sendPressedOn(page: Page): Promise<boolean> {
   return page
@@ -1504,31 +1783,175 @@ export function createBrowserAgentRuntime(
       saved?: PreparedApplicationForm;
       /** The caller can refill this form, so its page may close without a snapshot. */
       refillable?: boolean;
+      /** Paused Needs-you forms refill on resume and do not use exact snapshot reopen. */
+      refillOnly?: boolean;
+      /** Live caller check: returns false if closing would lose unrecoverable or post-send state. */
+      canReclaim?: () => boolean;
     }
   >();
   const recoveryUnavailable = new Set<string>();
   const recoveringForms = new Map<string, Promise<void>>();
+  const hibernatingForms = new Set<string>();
+  const formSaveChains = new Map<string, Promise<void>>();
+
+  function runFormSave(
+    key: string,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const previous = formSaveChains.get(key) ?? Promise.resolve();
+    const next = previous
+      .catch(() => undefined)
+      .then(work)
+      .finally(() => {
+        if (formSaveChains.get(key) === next) formSaveChains.delete(key);
+      });
+    formSaveChains.set(key, next);
+    return next;
+  }
 
   async function saveReviewedPreparedForm(
     key: string,
     page: Page,
   ): Promise<void> {
-    const recovery = formRecovery.get(key);
-    if (!preparedFormStore || !recovery?.saved || page.isClosed()) return;
-    const snapshot = await capturePreparedForm(page).catch(() => null);
-    const attachments =
-      snapshot &&
-      describePreparedFormAttachments(snapshot, recovery.attachments);
-    if (!snapshot || !attachments) return;
-    recovery.snapshot = snapshot;
-    recovery.saved = {
-      ...recovery.saved,
-      snapshot,
-      attachments,
-      reason: null,
-      savedAt: new Date().toISOString(),
-    };
-    await preparedFormStore.save(recovery.saved);
+    await runFormSave(key, async () => {
+      const recovery = formRecovery.get(key);
+      if (
+        !preparedFormStore ||
+        !recovery?.saved ||
+        recovery.saved.id !== key ||
+        page.isClosed()
+      )
+        return;
+      let snapshot: PreparedFormSnapshot | null;
+      try {
+        snapshot = await capturePreparedForm(page);
+      } catch {
+        return;
+      }
+      const attachments =
+        snapshot &&
+        describePreparedFormAttachments(snapshot, recovery.attachments);
+      if (
+        formRecovery.get(key) !== recovery ||
+        recovery.saved.id !== key ||
+        preparedApplicationPages.get(key) !== page ||
+        page.isClosed()
+      )
+        return;
+      if (!snapshot || !attachments) {
+        if (recovery.saved.snapshot !== null) {
+          recovery.saved = {
+            ...recovery.saved,
+            snapshot: null,
+            attachments: [],
+            reason: snapshot ? "attachment_unavailable" : "unsupported_form",
+            savedAt: new Date().toISOString(),
+          };
+          await preparedFormStore.save(recovery.saved);
+        }
+        return;
+      }
+      if (
+        recovery.saved.snapshot &&
+        recovery.saved.reason === null &&
+        JSON.stringify(recovery.saved.snapshot) === JSON.stringify(snapshot) &&
+        JSON.stringify(recovery.saved.attachments) ===
+          JSON.stringify(attachments)
+      )
+        return;
+      // Keep recovery.snapshot unset while the page remains live; it marks an
+      // evicted or cold-loaded form that must be restored before reuse.
+      recovery.saved = {
+        ...recovery.saved,
+        snapshot,
+        attachments,
+        reason: null,
+        savedAt: new Date().toISOString(),
+      };
+      await preparedFormStore.save(recovery.saved);
+    });
+  }
+
+  async function persistNativePreparedForm(
+    key: string,
+    input: NativePreparedFormSyncInput,
+  ): Promise<void> {
+    await runFormSave(key, async () => {
+      if (input.status === "sent") {
+        formRecovery.delete(key);
+        recoveryUnavailable.delete(key);
+        await preparedFormStore?.delete(key);
+        return;
+      }
+      const recovery = formRecovery.get(key);
+      if (!preparedFormStore || !recovery?.saved || recovery.saved.id !== key)
+        return;
+      // Do not overwrite from a native read while automation holds a live CDP
+      // Page, or while the form is evicted, hibernating, or recovering.
+      const livePage = preparedApplicationPages.get(key);
+      if (
+        (livePage && !livePage.isClosed()) ||
+        recovery.snapshot ||
+        hibernatingForms.has(key) ||
+        recoveringForms.has(key)
+      )
+        return;
+      if (input.status === "unsupported") {
+        if (recovery.saved.snapshot !== null) {
+          recovery.saved = {
+            ...recovery.saved,
+            snapshot: null,
+            attachments: [],
+            reason: "unsupported_form",
+            savedAt: new Date().toISOString(),
+          };
+          await preparedFormStore.save(recovery.saved);
+        }
+        return;
+      }
+      const attachments = describePreparedFormAttachments(
+        input.snapshot,
+        recovery.attachments,
+      );
+      if (
+        formRecovery.get(key) !== recovery ||
+        recovery.saved.id !== key ||
+        recovery.snapshot
+      )
+        return;
+      if (!attachments) {
+        if (recovery.saved.snapshot !== null) {
+          recovery.saved = {
+            ...recovery.saved,
+            snapshot: null,
+            attachments: [],
+            reason: "attachment_unavailable",
+            savedAt: new Date().toISOString(),
+          };
+          await preparedFormStore.save(recovery.saved);
+        }
+        return;
+      }
+      if (
+        recovery.saved.snapshot &&
+        recovery.saved.reason === null &&
+        JSON.stringify(recovery.saved.snapshot) ===
+          JSON.stringify(input.snapshot) &&
+        JSON.stringify(recovery.saved.attachments) ===
+          JSON.stringify(attachments)
+      )
+        return;
+      // Keep recovery.snapshot unset while the page remains live; it marks an
+      // evicted or cold-loaded form that must be restored before reuse.
+      recovery.saved = {
+        ...recovery.saved,
+        snapshot: input.snapshot,
+        attachments,
+        reason: null,
+        savedAt: new Date().toISOString(),
+      };
+      await preparedFormStore.save(recovery.saved);
+    });
   }
 
   async function loadSavedForm(
@@ -1542,6 +1965,7 @@ export function createBrowserAgentRuntime(
         attachments: saved.attachments,
         files: saved.attachments.map((file) => ({
           name: file.name,
+          sha256: file.sha256.toLowerCase(),
           load: async () => {
             const bytes = await preparedFormStore!.loadAttachment(file);
             if (
@@ -1617,18 +2041,24 @@ export function createBrowserAgentRuntime(
       .catch(() => undefined);
   }
 
-  async function readPreparedPageMark(page: Page): Promise<string | null> {
+  async function readPreparedPageMark(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
     if (typeof page.evaluate !== "function") return null;
-    return withBrowserReadLiveness(page, () =>
-      page.evaluate((mark) => {
-        const value = (window as unknown as Record<string, unknown>)[mark];
-        if (typeof value === "string") return value;
-        try {
-          return window.sessionStorage.getItem(mark);
-        } catch {
-          return null;
-        }
-      }, PREPARED_PAGE_MARK),
+    return withBrowserReadLiveness(
+      page,
+      () =>
+        page.evaluate((mark) => {
+          const value = (window as unknown as Record<string, unknown>)[mark];
+          if (typeof value === "string") return value;
+          try {
+            return window.sessionStorage.getItem(mark);
+          } catch {
+            return null;
+          }
+        }, PREPARED_PAGE_MARK),
+      signal,
     ).catch(() => null);
   }
 
@@ -1730,19 +2160,37 @@ export function createBrowserAgentRuntime(
       .getOpenBrowser()
       .catch(() => null);
     if (!browser) return;
-    for (const context of browser.contexts()) {
-      for (const page of context.pages()) {
-        if (page.isClosed()) continue;
-        if ((await readPreparedPageMark(page)) !== key) continue;
-        preparedApplicationPages.set(key, page);
-        // The in-page half of the prepare-only guard lives in the tab and
-        // survived; its network half went with the old connection.
-        await ensurePrepareOnlyMutationGuard(page, false).catch(
-          () => undefined,
-        );
-        return;
+    const candidates = browser
+      .contexts()
+      .flatMap((context) => context.pages())
+      .filter((page) => !page.isClosed());
+    if (!candidates.length) return;
+    const probe = new AbortController();
+    const matched = await new Promise<Page | null>((resolve) => {
+      let remaining = candidates.length;
+      let settled = false;
+      for (const page of candidates) {
+        void readPreparedPageMark(page, probe.signal).then((mark) => {
+          if (settled) return;
+          if (mark === key) {
+            settled = true;
+            probe.abort();
+            resolve(page);
+            return;
+          }
+          remaining -= 1;
+          if (remaining === 0) {
+            settled = true;
+            resolve(null);
+          }
+        });
       }
-    }
+    });
+    if (!matched || matched.isClosed()) return;
+    bindPreparedApplicationPage(key, matched);
+    // The in-page half of the prepare-only guard lives in the tab and
+    // survived; its network half went with the old connection.
+    await ensurePrepareOnlyMutationGuard(matched, false).catch(() => undefined);
   }
 
   /** Move only key-scoped recovery state; native ownership needs no CDP Page. */
@@ -1751,11 +2199,6 @@ export function createBrowserAgentRuntime(
     nextKey: string,
   ): Promise<void> {
     if (previousKey === nextKey) return;
-    const saved = await preparedFormStore?.get(previousKey);
-    if (saved) {
-      await preparedFormStore!.save({ ...saved, id: nextKey });
-      await preparedFormStore!.delete(previousKey);
-    }
     const recovery = formRecovery.get(previousKey);
     formRecovery.delete(previousKey);
     if (recovery) {
@@ -1774,17 +2217,24 @@ export function createBrowserAgentRuntime(
       bindPreparedApplicationPage(nextKey, page);
       await markPreparedPage(nextKey, page);
     }
+    await formSaveChains.get(previousKey)?.catch(() => undefined);
+    const saved = await preparedFormStore?.get(previousKey);
+    if (saved) {
+      await preparedFormStore!.save({ ...saved, id: nextKey });
+      await preparedFormStore!.delete(previousKey);
+    }
   }
 
   /** Forgets a finished application's page and closes its exact retained tab. */
   async function releaseApplicationPage(key: string): Promise<void> {
     takeExecutionHandoff(key)?.release();
-    await preparedFormStore?.delete(key);
-    // Completing an evicted application must not reopen it just to close it.
-    if (!formRecovery.get(key)?.snapshot)
-      await rebindPreparedApplicationPage(key);
+    const hadSnapshot = Boolean(formRecovery.get(key)?.snapshot);
     formRecovery.delete(key);
     recoveryUnavailable.delete(key);
+    await formSaveChains.get(key)?.catch(() => undefined);
+    await preparedFormStore?.delete(key);
+    // Completing an evicted application must not reopen it just to close it.
+    if (!hadSnapshot) await rebindPreparedApplicationPage(key);
     const page = preparedApplicationPages.get(key);
     preparedApplicationPages.delete(key);
     markedPreparedApplicationKeys.delete(key);
@@ -1794,6 +2244,9 @@ export function createBrowserAgentRuntime(
       // application by email, is the final evidence when it is still open.
       const sendPage = taskSendPage(page);
       await traceFinalPage(sendPage ?? page);
+      await closeTaskAuxiliaryTabs(page, { keepSendTab: false }).catch(
+        () => undefined,
+      );
       await sendPage?.close().catch(() => undefined);
       await page.close().catch(() => undefined);
     }
@@ -2586,9 +3039,9 @@ export function createBrowserAgentRuntime(
         onReadyPage((page) =>
           createPlaywrightApplyPageMechanics(page).followLink(ref),
         ),
-      navigate: (url) =>
+      navigate: (...args) =>
         onReadyPage((page) =>
-          createPlaywrightApplyPageMechanics(page).navigate(url),
+          createPlaywrightApplyPageMechanics(page).navigate(...args),
         ),
       clickElement: (ref, options) =>
         onReadyPage((page) =>
@@ -2661,6 +3114,86 @@ export function createBrowserAgentRuntime(
   }
 
   return {
+    async withTaskPage({ url, signal, host, privatePage }, run) {
+      signal.throwIfAborted();
+      const context = await getContext(signal);
+      const releaseReservation = usesEmbeddedBrowserHost
+        ? await reserveEmbeddedApplicationTab(
+            context,
+            signal,
+            undefined,
+            host?.onWaitingForBrowserTab,
+            hostTabCount,
+            hostWorkingTabCount,
+            hostHasCapacity,
+          )
+        : undefined;
+      const abort = createDiscoveryPageAbortBinding(signal);
+      // Track only pages created by this task, including site-opened windows.
+      // A context can also contain personal tabs and live application drafts.
+      const owned = new Map<Page, () => void>();
+      const track = (page: Page) => {
+        if (owned.has(page)) return;
+        owned.set(page, usePage(page));
+        page.on("popup", track);
+      };
+      const claim = async (page: Page) => {
+        track(page);
+        signal.throwIfAborted();
+        await host?.onAutomationPage?.(page);
+        signal.throwIfAborted();
+      };
+      let parked = false;
+      try {
+        signal.throwIfAborted();
+        const page = await context.newPage();
+        releaseReservation?.();
+        if (privatePage || isVerificationMailboxUrl(url)) {
+          markPrivateTracePage(page);
+        }
+        abort.onPageResolved(page);
+        await claim(page);
+        // The session keeps live popup openers intact across account redirects.
+        const session = createPlaywrightApplyPageSession({
+          page,
+          signal,
+          onPage: claim,
+        });
+        await navigatePageToTarget({ page, targetUrl: url, timeout: 0, signal });
+        signal.throwIfAborted();
+        const hands = createSitePageMechanics(session, host ?? {});
+        if (host?.prepareBrowserCredentials)
+          hands.prepareBrowserCredentials = host.prepareBrowserCredentials;
+        const { value, keepOpen } = await run(hands, signal);
+        signal.throwIfAborted();
+        if (!keepOpen || page.isClosed()) return { value, tabId: null };
+        // Leave the original page and its sign-in flow, never a temporary
+        // tab opened by the model (for example a mailbox).
+        await hands.closeAuxiliaryTabs?.();
+        signal.throwIfAborted();
+        const tabId = (await host?.parkPage(page)) ?? null;
+        signal.throwIfAborted();
+        parked = true;
+        return { value, tabId };
+      } catch (error) {
+        signal.throwIfAborted();
+        throw error;
+      } finally {
+        abort.dispose();
+        releaseReservation?.();
+        for (const [page, release] of owned) {
+          page.off("popup", track);
+          release();
+        }
+        if (!parked) {
+          await Promise.all(
+            [...owned.keys()].map(async (page) => {
+              if (!page.isClosed()) await page.close().catch(() => undefined);
+            }),
+          );
+        }
+      }
+    },
     async readRenderedPage(url, readOptions) {
       return readRenderedPageHtml(
         await getContext(readOptions?.signal),
@@ -2814,6 +3347,9 @@ export function createBrowserAgentRuntime(
       preparedPagesWithPerson.clear();
       preparedApplicationPages.clear();
     },
+    wakeApplicationScheduler() {
+      applicationPreparationScheduler.wake();
+    },
     forgetClosedApplicationPage(_source, key) {
       preparedApplicationPages.delete(key);
       if (formRecovery.get(key)?.snapshot) return false;
@@ -2824,46 +3360,71 @@ export function createBrowserAgentRuntime(
       return true;
     },
     async hibernateApplicationPageBinding(_source, key, canDiscard) {
+      if (hibernatingForms.has(key)) return false;
       const recovery = formRecovery.get(key);
       const page = preparedApplicationPages.get(key);
+      const pageIsFree = () =>
+        formRecovery.get(key) === recovery &&
+        preparedApplicationPages.get(key) === page &&
+        !recovery?.snapshot &&
+        canDiscard() &&
+        (!recovery?.canReclaim || recovery.canReclaim()) &&
+        Boolean(page) &&
+        !page!.isClosed() &&
+        !pagesInUse.has(page!);
+      const pageStillFreeToClose = async (): Promise<boolean> => {
+        if (!pageIsFree()) return false;
+        // A Ready form is handed to the person for their own Send as soon as
+        // it is filled, which alone does not keep its page: Open hands it
+        // over again. The person on the page keeps it (canDiscard), and so
+        // does a Send they pressed, until Job Finder has read what it did.
+        if (preparedPagesWithPerson.has(key) && (await sendPressedOn(page!)))
+          return false;
+        return pageIsFree();
+      };
       if (
         !recovery ||
         recovery.snapshot ||
         (recoveryUnavailable.has(key) && !recovery.refillable) ||
         !page ||
-        page.isClosed() ||
-        pagesInUse.has(page) ||
-        !canDiscard() ||
-        // A Ready form is handed to the person for their own Send as soon as
-        // it is filled, which alone does not keep its page: Open hands it
-        // over again. The person on the page keeps it (canDiscard), and so
-        // does a Send they pressed, until Job Finder has read what it did.
-        (preparedPagesWithPerson.has(key) && (await sendPressedOn(page)))
+        !(await pageStillFreeToClose())
       )
         return false;
-      // A form the caller can refill (Ready or Needs you, filled or not)
-      // loses nothing when its page closes: Open or a continue fills it again
-      // from what the caller kept. Used whenever the exact snapshot below
-      // cannot be made or checked; only a page nobody is using right now.
-      const closeForRefill = async (): Promise<boolean> => {
-        if (
-          !recovery.refillable ||
-          !canDiscard() ||
-          page.isClosed() ||
-          pagesInUse.has(page)
-        )
-          return false;
-        formRecovery.delete(key);
-        recoveryUnavailable.delete(key);
-        preparedPagesWithPerson.delete(key);
-        preparedApplicationPages.delete(key);
-        markedPreparedApplicationKeys.delete(key);
-        await page.close({ runBeforeUnload: false });
-        return true;
-      };
-      if (recoveryUnavailable.has(key)) return closeForRefill();
+      hibernatingForms.add(key);
       let duplicate: Page | null = null;
       try {
+        // A form the caller can refill (Ready or Needs you, filled or not)
+        // loses nothing when its page closes: Open or a continue fills it again
+        // from what the caller kept. Used whenever the exact snapshot below
+        // cannot be made or checked; only a page nobody is using right now.
+        const closeForRefill = async (
+          invalidReason:
+            | "form_changed"
+            | "unsupported_form" = "unsupported_form",
+        ): Promise<boolean> => {
+          if (!recovery.refillable || !(await pageStillFreeToClose()))
+            return false;
+          if (recovery.saved?.snapshot && preparedFormStore) {
+            recovery.saved = {
+              ...recovery.saved,
+              snapshot: null,
+              attachments: [],
+              reason: invalidReason,
+              savedAt: new Date().toISOString(),
+            };
+            await preparedFormStore.save(recovery.saved);
+            if (!(await pageStillFreeToClose())) return false;
+          }
+          formRecovery.delete(key);
+          recoveryUnavailable.delete(key);
+          preparedPagesWithPerson.delete(key);
+          preparedApplicationPages.delete(key);
+          markedPreparedApplicationKeys.delete(key);
+          await page.close({ runBeforeUnload: false });
+          return true;
+        };
+        if (recoveryUnavailable.has(key) || recovery.refillOnly)
+          return await closeForRefill();
         const snapshot = await capturePreparedForm(page).catch(() => null);
         // A form saved for restarts must carry its files' identities, or it
         // would come back unable to attach them; keep the live page instead.
@@ -2875,9 +3436,7 @@ export function createBrowserAgentRuntime(
           (preparedFormStore && !attachments) ||
           snapshot.fields.some((field) =>
             field.files.some(
-              (saved) =>
-                recovery.files.filter((file) => file.name === saved.name)
-                  .length !== 1,
+              (saved) => !matchRecoveryFile(recovery.files, saved),
             ),
           )
         ) {
@@ -2886,44 +3445,73 @@ export function createBrowserAgentRuntime(
           recoveryUnavailable.add(key);
           return false;
         }
+        const restoreOutcome: {
+          failure: "form_changed" | "attachment_unavailable" | "reopen_failed";
+        } = { failure: "reopen_failed" };
         duplicate = await restorePreparedForm({
           context: page.context(),
           snapshot,
           files: recovery.files,
           guard: recovery.guard,
+          onFailure: (reason) => {
+            restoreOutcome.failure = reason;
+          },
         });
         if (!duplicate) {
-          // A temporary navigation or capacity failure does not establish
-          // that this form can never be restored exactly; a refill still can.
-          return closeForRefill();
+          // A temporary navigation/capacity failure or missing attachment file
+          // keeps the live page instead of discarding exact recovery for an AI refill.
+          if (restoreOutcome.failure === "form_changed")
+            return await closeForRefill("form_changed");
+          return false;
         }
-        const pageIsFree = () =>
-          canDiscard() && !page.isClosed() && !pagesInUse.has(page);
+        // Verification already succeeded inside restorePreparedForm; release
+        // the temporary duplicate renderer immediately so it never overlaps
+        // with the final readback, store write, or original page close.
+        await duplicate
+          .close({ runBeforeUnload: false })
+          .catch(() => undefined);
+        duplicate = null;
         if (!pageIsFree()) return false;
         if (
           JSON.stringify(await capturePreparedForm(page).catch(() => null)) !==
           JSON.stringify(snapshot)
-        )
-          return closeForRefill();
-        if (recovery.saved && preparedFormStore) {
-          recovery.saved = {
-            ...recovery.saved,
-            snapshot,
-            attachments: attachments ?? [],
-            reason: null,
-            savedAt: new Date().toISOString(),
-          };
-          await preparedFormStore.save(recovery.saved);
+        ) {
+          // The live page changed while verifying (for example, post-review
+          // edits). Keep it live so nothing is lost; a later pass can capture it.
+          return false;
         }
-        // The readback and save awaited: a Send or the person may have taken
-        // the page since. Close it only if it is still free right now.
-        if (!pageIsFree()) return false;
+        if (recovery.saved && preparedFormStore) {
+          const nextAttachments = attachments ?? [];
+          const unchanged =
+            recovery.saved.snapshot !== null &&
+            recovery.saved.reason === null &&
+            JSON.stringify(recovery.saved.snapshot) ===
+              JSON.stringify(snapshot) &&
+            JSON.stringify(recovery.saved.attachments) ===
+              JSON.stringify(nextAttachments);
+          if (!unchanged) {
+            recovery.saved = {
+              ...recovery.saved,
+              snapshot,
+              attachments: nextAttachments,
+              reason: null,
+              savedAt: new Date().toISOString(),
+            };
+            await preparedFormStore.save(recovery.saved);
+          }
+        }
+        // The readback and save awaited: a Send, ownership move, or the person
+        // may have taken the page since. Close it only if it is still free right now.
+        if (!(await pageStillFreeToClose())) return false;
         recovery.snapshot = snapshot;
+        // Release the live-reclaim closure and executionResult once hibernated.
+        delete recovery.canReclaim;
         preparedApplicationPages.delete(key);
         preparedPagesWithPerson.delete(key);
         await page.close({ runBeforeUnload: false });
         return true;
       } finally {
+        hibernatingForms.delete(key);
         await duplicate
           ?.close({ runBeforeUnload: false })
           .catch(() => undefined);
@@ -3064,15 +3652,39 @@ export function createBrowserAgentRuntime(
     },
     async handApplicationPageToPerson(_source, pageBindingKey) {
       await rebindPreparedApplicationPage(pageBindingKey);
+      const live = preparedApplicationPages.get(pageBindingKey);
+      if (
+        (!live || live.isClosed()) &&
+        options.browserHost?.applicationPageWithPerson?.(pageBindingKey)
+      ) {
+        const owned = await options.browserHost
+          .ownedApplicationPage?.(pageBindingKey)
+          .catch(() => null);
+        if (owned && !owned.page) {
+          preparedPagesWithPerson.add(pageBindingKey);
+          return;
+        }
+      }
       const page = selectPreparedApplicationPage(
         preparedApplicationPages,
         pageBindingKey,
       );
       if (hasActiveAccountWindow(page))
         return { ok: false, error: ACCOUNT_WINDOW_OPEN_MESSAGE };
-      await saveReviewedPreparedForm(pageBindingKey, page);
-      await openPrepareOnlyFinalActionWindow(page, PERSON_HANDOFF_WINDOW_MS);
+      const releasePageUse = usePage(page);
+      try {
+        await saveReviewedPreparedForm(pageBindingKey, page);
+        await openPrepareOnlyFinalActionWindow(page, PERSON_HANDOFF_WINDOW_MS);
+        preparedPagesWithPerson.add(pageBindingKey);
+      } finally {
+        releasePageUse();
+      }
+    },
+    noteApplicationPageWithPerson(_source, pageBindingKey) {
       preparedPagesWithPerson.add(pageBindingKey);
+    },
+    persistNativePreparedForm(_source, pageBindingKey, input) {
+      return persistNativePreparedForm(pageBindingKey, input);
     },
     async readApplicationPageWithPerson(_source, pageBindingKey) {
       if (!preparedPagesWithPerson.has(pageBindingKey)) return null;
@@ -3175,6 +3787,9 @@ export function createBrowserAgentRuntime(
         }),
       );
     },
+    applicationSitePausedUntil(url: string): number | null {
+      return applicationPreparationScheduler.pausedUntil(url);
+    },
     executeApplicationFlow(
       source,
       input: ExecuteApplicationFlowInput,
@@ -3191,11 +3806,14 @@ export function createBrowserAgentRuntime(
         const preparationLease = await applicationPreparationScheduler.acquire(
           requestedUrl,
           options?.signal,
+          "normal",
+          input.onApplicationSiteKeyChange,
         );
         console.info(
           `[apply] timing application=${input.applicationPageBindingKey ?? "unbound"} stage=preparation_queue startedAt=${new Date(queuedAt).toISOString()} completedAt=${new Date().toISOString()} durationMs=${Date.now() - queuedAt}`,
         );
         let handedOff = false;
+        let applicationPageForVisuals: Page | null = null;
         try {
           const executionStartedAtMs = Date.now();
           const startedAt = new Date(executionStartedAtMs).toISOString();
@@ -3217,7 +3835,8 @@ export function createBrowserAgentRuntime(
           // from a listing through several wizard URLs before the checkpoint is
           // written. Requiring the binding also prevents restart recovery from
           // creating a fresh, empty same-URL form and calling it continuation.
-          const isContinuation = isHttpUrlLike(input.startingUrl ?? "");
+          const hasStartAddress = isHttpUrlLike(input.startingUrl ?? "");
+          const isContinuation = hasStartAddress && !input.reopenFromAddress;
           if (input.applicationPageBindingKey) {
             await rebindPreparedApplicationPage(
               input.applicationPageBindingKey,
@@ -3243,7 +3862,7 @@ export function createBrowserAgentRuntime(
             isHttpUrlLike(retainedContinuationPage.url())
               ? retainedContinuationPage.url()
               : null) ??
-            (isContinuation ? input.startingUrl : null) ??
+            (hasStartAddress ? input.startingUrl : null) ??
             input.job.applicationUrl ??
             input.job.canonicalUrl;
           await preparationLease.moveTo(targetUrl);
@@ -3253,7 +3872,6 @@ export function createBrowserAgentRuntime(
             : false;
           let executionResult: ApplyExecutionResult;
           let applicationPageOpened = false;
-          let applicationPageForVisuals: Page | null = null;
 
           if (
             input.resumeArtifact.jobId !== input.job.id ||
@@ -3303,6 +3921,9 @@ export function createBrowserAgentRuntime(
             const closeWorkingPageOnAbort = () => {
               if (workingPage && workingPageOwnedByRun) {
                 void accountSession?.closeAccountWindow();
+                void closeTaskAuxiliaryTabs(workingPage, {
+                  keepSendTab: false,
+                }).catch(() => undefined);
                 void workingPage.close().catch(() => undefined);
               }
             };
@@ -3736,9 +4357,18 @@ export function createBrowserAgentRuntime(
           recordExecutionTiming("total", executionStartedAtMs);
           const lastCheckpointIndex = executionResult.checkpoints.length - 1;
 
+          const liveReclaimCheck = createLiveReclaimCheck(
+            input.canReclaimWaitingPage,
+            executionResult,
+          );
+          // Uncertain sends live in the ledger and are covered by the live
+          // caller check. Execution outcomes here are application stages.
+          const safeForWaitingRecovery = executionResult.outcome !== "submitted";
+
           if (
             input.applicationPageBindingKey &&
             executionResult.state === "ready" &&
+            safeForWaitingRecovery &&
             preparedApplicationPages.has(input.applicationPageBindingKey)
           ) {
             const resumeArtifact = input.resumeArtifact;
@@ -3770,15 +4400,20 @@ export function createBrowserAgentRuntime(
               files: [
                 {
                   name: resumeArtifact.fileName,
-                  load: () => loadVerifiedResumeBytes(resumeArtifact),
+                  ...(resumeArtifact.sha256
+                    ? { sha256: resumeArtifact.sha256.toLowerCase() }
+                    : {}),
+                  load: createResumeByteLoader(resumeArtifact),
                 },
                 ...attachments.map((file) => ({
                   name: file.fileName,
+                  sha256: file.sha256.toLowerCase(),
                   load: file.loadVerifiedBytes,
                 })),
               ],
               attachments: available,
               guard: (page) => ensurePrepareOnlyMutationGuard(page, false),
+              ...(liveReclaimCheck ? { canReclaim: liveReclaimCheck } : {}),
             });
             recoveryUnavailable.delete(input.applicationPageBindingKey);
             if (preparedFormStore) {
@@ -3816,23 +4451,32 @@ export function createBrowserAgentRuntime(
           }
 
           // A Ready or Needs-you form the caller can refill may have its page
-          // closed to save memory, snapshot or not.
+          // closed to save memory only when no send outcome or live blocker is
+          // active and the live caller check confirms durable recoverable state.
           if (
             input.applicationPageBindingKey &&
             input.restorableByRefill === true &&
+            safeForWaitingRecovery &&
             (executionResult.state === "ready" ||
               executionResult.state === "paused") &&
             preparedApplicationPages.has(input.applicationPageBindingKey)
           ) {
             const recovery = formRecovery.get(input.applicationPageBindingKey);
-            if (recovery) recovery.refillable = true;
-            else
+            if (recovery) {
+              recovery.refillable = true;
+              if (liveReclaimCheck) recovery.canReclaim = liveReclaimCheck;
+            } else {
               formRecovery.set(input.applicationPageBindingKey, {
                 files: [],
                 attachments: [],
                 guard: (page) => ensurePrepareOnlyMutationGuard(page, false),
                 refillable: true,
+                ...(executionResult.state === "paused"
+                  ? { refillOnly: true }
+                  : {}),
+                ...(liveReclaimCheck ? { canReclaim: liveReclaimCheck } : {}),
               });
+            }
           }
 
           let retainFailedPage = false;
@@ -3855,6 +4499,7 @@ export function createBrowserAgentRuntime(
           }
           if (
             executionResult.state === "submitted" ||
+            executionResult.state === "cancelled" ||
             (executionResult.state === "failed" && !retainFailedPage) ||
             executionResult.state === "unsupported"
           ) {
@@ -3863,8 +4508,23 @@ export function createBrowserAgentRuntime(
             else if (
               applicationPageForVisuals &&
               !applicationPageForVisuals.isClosed()
-            )
+            ) {
+              await closeTaskAuxiliaryTabs(applicationPageForVisuals, {
+                keepSendTab: false,
+              }).catch(() => undefined);
               await applicationPageForVisuals.close().catch(() => undefined);
+            }
+          } else if (
+            applicationPageForVisuals &&
+            !applicationPageForVisuals.isClosed()
+          ) {
+            // Settled or paused application tabs keep only the main form tab
+            // (and an active send tab if any); close leftover auxiliary tabs
+            // such as verification mailbox tabs so they cannot leak renderers
+            // or block waiting-form reclamation.
+            await closeTaskAuxiliaryTabs(applicationPageForVisuals, {
+              keepSendTab: true,
+            }).catch(() => undefined);
           }
           const result = ApplyExecutionResultSchema.parse({
             ...executionResult,
@@ -3895,6 +4555,15 @@ export function createBrowserAgentRuntime(
           }
           return result;
         } finally {
+          if (
+            !handedOff &&
+            applicationPageForVisuals &&
+            !applicationPageForVisuals.isClosed()
+          ) {
+            await closeTaskAuxiliaryTabs(applicationPageForVisuals, {
+              keepSendTab: true,
+            }).catch(() => undefined);
+          }
           if (!handedOff) preparationLease.release();
         }
       })();
@@ -3910,19 +4579,11 @@ export function createBrowserAgentRuntime(
       const aiClient = agentOptions.aiClient ?? runtimeAiClient;
 
       if (!jobExtractor) {
-        return DiscoveryRunResultSchema.parse({
+        return buildMissingJobExtractorDiscoveryResult(
           source,
           startedAt,
-          completedAt: new Date().toISOString(),
-          querySummary: buildQuerySummary(
-            agentOptions.searchPreferences.targetRoles,
-            agentOptions.searchPreferences.locations,
-            agentOptions.siteLabel,
-          ),
-          warning: "No job extractor configured. Cannot run agent discovery.",
-          inventoryCompleteness: "unknown",
-          jobs: [],
-        });
+          agentOptions,
+        );
       }
 
       // ADR 0013: compact-first observation can finish without any model.
@@ -3933,142 +4594,14 @@ export function createBrowserAgentRuntime(
         aiClient?.chatWithTools,
       );
 
-      const agentConfig: AgentConfig = {
-        source,
-        ...(agentOptions.requestedListing
-          ? { requestedListing: agentOptions.requestedListing }
-          : {}),
-        ...(agentOptions.savedAnswers
-          ? { savedAnswers: agentOptions.savedAnswers }
-          : {}),
-        ...(agentOptions.countryOptionFallbacks
-          ? { countryOptionFallbacks: agentOptions.countryOptionFallbacks }
-          : {}),
-        ...(agentOptions.browserPermissions
-          ? { browserPermissions: agentOptions.browserPermissions }
-          : {}),
-        ...(agentOptions.prepareBrowserCredentials
-          ? {
-              prepareBrowserCredentials: agentOptions.prepareBrowserCredentials,
-            }
-          : {}),
-        ...(agentOptions.readIntendedAccountEmail
-          ? { readIntendedAccountEmail: agentOptions.readIntendedAccountEmail }
-          : {}),
-        ...(agentOptions.readBrowserPermissions
-          ? { readBrowserPermissions: agentOptions.readBrowserPermissions }
-          : {}),
-        ...(agentOptions.inventoryOnly ? { inventoryOnly: true } : {}),
-        ...(agentOptions.lookupKnownUrls
-          ? { lookupKnownUrls: agentOptions.lookupKnownUrls }
-          : {}),
-        ...(agentOptions.sourceCatalog
-          ? {
-              sourceCatalog: agentOptions.sourceCatalog,
-              sourceCatalogComplete:
-                agentOptions.sourceCatalogComplete === true,
-            }
-          : {}),
-        ...(agentOptions.retainAllFound ? { retainAllFound: true } : {}),
-        maxSteps: agentOptions.maxSteps,
-        ...(agentOptions.runControl
-          ? { runControl: agentOptions.runControl }
-          : {}),
-        ...(agentOptions.resumeCheckpoint
-          ? { resumeCheckpoint: agentOptions.resumeCheckpoint }
-          : {}),
-        ...(agentOptions.onCheckpoint
-          ? { onCheckpoint: agentOptions.onCheckpoint }
-          : {}),
-        targetJobCount: agentOptions.targetJobCount,
-        userProfile: agentOptions.userProfile,
-        searchPreferences: toJobSearchGoals(agentOptions.searchPreferences),
-        startingUrls: agentOptions.startingUrls,
-        navigationPolicy: {
-          allowedHostnames: agentOptions.navigationHostnames,
-          allowSubdomains: true,
-        },
-        promptContext: {
-          siteLabel: agentOptions.siteLabel,
-          ...(agentOptions.searchMode
-            ? { searchMode: agentOptions.searchMode }
-            : {}),
-          ...(agentOptions.searchRequest
-            ? { searchRequest: agentOptions.searchRequest }
-            : {}),
-          ...(agentOptions.searchGuidance
-            ? { searchGuidance: agentOptions.searchGuidance }
-            : {}),
-          ...(agentOptions.siteInstructions
-            ? { siteInstructions: agentOptions.siteInstructions }
-            : {}),
-          ...(agentOptions.toolUsageNotes
-            ? { toolUsageNotes: agentOptions.toolUsageNotes }
-            : {}),
-          ...(agentOptions.taskPacket
-            ? { taskPacket: agentOptions.taskPacket }
-            : {}),
-        },
-      };
-
-      const toDiscoveryResult = (result: AgentResult): DiscoveryRunResult => {
-        return DiscoveryRunResultSchema.parse({
+      const agentConfig = buildAgentDiscoveryConfig(source, agentOptions);
+      const toDiscoveryResult = (result: AgentResult): DiscoveryRunResult =>
+        buildAgentDiscoveryResult({
           source,
           startedAt,
-          completedAt: new Date().toISOString(),
-          querySummary: buildQuerySummary(
-            agentOptions.searchPreferences.targetRoles,
-            agentOptions.searchPreferences.locations,
-            agentOptions.siteLabel,
-          ),
-          // Never states a SAVED count for board searches; single-job listing
-          // verification uses single-posting copy rather than search-stage text.
-          warning: formatDiscoveryWarning({
-            requestedListing: Boolean(agentOptions.requestedListing),
-            incomplete: Boolean(result.incomplete),
-            jobsReadCount: result.jobs.length,
-            accessBlockerReason: result.accessBlockerReason ?? null,
-            warning: result.warning ?? null,
-            error: result.error ?? null,
-          }),
-          inventoryCompleteness: "partial",
-          jobs: result.jobs,
-          agentMetadata: {
-            steps: result.steps,
-            incomplete: result.incomplete ?? false,
-            transcriptMessageCount: result.transcriptMessageCount,
-            reviewTranscript: result.reviewTranscript ?? [],
-            compactionState: result.compactionState ?? null,
-            compactionUsedFallbackTrigger:
-              result.compactionUsedFallbackTrigger ?? false,
-            phaseCompletionMode: result.phaseCompletionMode ?? null,
-            phaseCompletionReason: result.phaseCompletionReason ?? null,
-            listingIndexUrl: result.listingIndexUrl,
-            coveredPageUrls: result.coveredPageUrls,
-            deferredListingPageUrls: result.deferredListingPageUrls,
-            duplicateListingPageUrls: result.duplicateListingPageUrls,
-            duplicateListings: result.duplicateListings,
-            unreadableListings: result.unreadableListings,
-            ...(result.pagesCovered !== undefined
-              ? { pagesCovered: result.pagesCovered }
-              : {}),
-            ...(result.outsideWindowCount !== undefined
-              ? { outsideWindowCount: result.outsideWindowCount }
-              : {}),
-            ...(result.stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
-            phaseEvidence: result.phaseEvidence ?? null,
-            debugFindings: result.debugFindings ?? null,
-            accessBlockerReason: result.accessBlockerReason ?? null,
-            parkedTab: result.parkedPageUrl
-              ? {
-                  tabId: null,
-                  url: result.parkedPageUrl,
-                  title: null,
-                }
-              : null,
-          },
+          agentOptions,
+          result,
         });
-      };
       agentOptions.signal?.throwIfAborted();
       const reused = await readCachedSearchResult(
         searchResultCache,
@@ -4166,99 +4699,17 @@ export function createBrowserAgentRuntime(
           }
         }
 
-        const searchMechanics = createPlaywrightApplyPageMechanics(
-          page,
-          agentOptions.signal,
-        );
-        const fillCredential =
-          (fill: AgentDiscoveryOptions["fillSavedCredential"]) =>
-          async (ref: string, credentialId: string) => {
-            const raw = await searchMechanics.readPage();
-            const control = raw.controls.find(
-              (entry) => (entry.ref ?? `c${entry.index}`) === ref,
-            );
-            return control && fill
-              ? fill({
-                  url: raw.url ?? "",
-                  credentialId,
-                  target: {
-                    controlIndex: control.index,
-                    id: control.id,
-                    name: control.name,
-                    ...(control.frame ? { frame: control.frame } : {}),
-                  },
-                })
-              : false;
-          };
         configureTaskPageOwner(page, agentOptions.onAutomationPage);
         const result = await runJobSearchAgent({
           modelContextWindowTokens:
             aiClient?.getStatus().modelContextWindowTokens ?? undefined,
           resultCache: searchResultCache,
-          hands: createApplyPageHands({
-            ...searchMechanics,
-            listSavedCredentials: async () =>
-              agentOptions.listSavedCredentials?.(
-                (await searchMechanics.readPage()).url ?? "",
-              ) ?? {
-                available: false,
-                credentials: [],
-                message: "The vault is unavailable.",
-              },
-            fillSavedCredential: fillCredential(
-              agentOptions.fillSavedCredential,
+          hands: createApplyPageHands(
+            createSitePageMechanics(
+              createPlaywrightApplyPageMechanics(page, agentOptions.signal),
+              agentOptions,
             ),
-            listAccountDrafts: async () =>
-              agentOptions.listAccountDrafts?.(
-                (await searchMechanics.readPage()).url ?? "",
-              ) ?? {
-                available: false,
-                credentials: [],
-                message: "The vault is unavailable.",
-              },
-            fillAccountDraft: fillCredential(agentOptions.fillAccountDraft),
-            generateAccountCredential: async ({ username, passwordRefs }) => {
-              const raw = await searchMechanics.readPage();
-              const targets = passwordRefs.flatMap((ref) => {
-                const c = raw.controls.find(
-                  (entry) => (entry.ref ?? `c${entry.index}`) === ref,
-                );
-                return c
-                  ? [
-                      {
-                        controlIndex: c.index,
-                        id: c.id,
-                        name: c.name,
-                        ...(c.frame ? { frame: c.frame } : {}),
-                      },
-                    ]
-                  : [];
-              });
-              if (
-                !agentOptions.generateAccountCredential ||
-                targets.length !== passwordRefs.length
-              )
-                return {
-                  ok: false,
-                  credentialId: null,
-                  origin: null,
-                  username,
-                  message:
-                    "The vault or named password fields are unavailable; observe again or report the app error.",
-                };
-              return agentOptions.generateAccountCredential({
-                url: raw.url ?? "",
-                username,
-                targets,
-              });
-            },
-            ...(agentOptions.resolveAccountCredential
-              ? {
-                  resolveAccountCredential:
-                    agentOptions.resolveAccountCredential,
-                }
-              : {}),
-          }),
+          ),
           page,
           config: agentConfig,
           llmClient: createAgentChatWithToolsBridge(chatWithTools),
@@ -4272,38 +4723,15 @@ export function createBrowserAgentRuntime(
 
         return toDiscoveryResult(result);
       } catch (error) {
-        if (
-          (error instanceof DOMException && error.name === "AbortError") ||
-          agentOptions.signal?.aborted
-        ) {
+        if (isAgentDiscoveryAbortError(error, agentOptions.signal)) {
           throw error;
         }
 
-        const detail =
-          error instanceof Error
-            ? error.message
-            : "Unknown error during agent discovery";
-        // The AI account refusing the request is a step only the person can
-        // take (Needs you carries the service's own words and link).
-        const accessFailure = getAiProviderAccessFailure(error);
-
-        return DiscoveryRunResultSchema.parse({
+        return buildAgentDiscoveryFailureResult({
           source,
           startedAt,
-          completedAt: new Date().toISOString(),
-          querySummary: buildQuerySummary(
-            agentOptions.searchPreferences.targetRoles,
-            agentOptions.searchPreferences.locations,
-            agentOptions.siteLabel,
-          ),
-          warning: accessFailure
-            ? accessFailure.message
-            : /Close a browser tab before opening another/i.test(detail)
-              ? "The browser tab limit is reached. Close finished tabs, then run this search again."
-              : `Agent discovery failed: ${detail}`,
-          inventoryCompleteness: "unknown",
-          jobs: [],
-          agentMetadata: null,
+          agentOptions,
+          error,
         });
       } finally {
         releaseReservedTab?.();
@@ -4321,6 +4749,9 @@ export function createBrowserAgentRuntime(
         // person (sign-in, a challenge) stays open: the host binds it to the
         // request, and closing the request closes it.
         if (!pageParkedForPerson && page && !page.isClosed()) {
+          await closeTaskAuxiliaryTabs(page, { keepSendTab: false }).catch(
+            () => undefined,
+          );
           await page.close().catch(() => undefined);
         }
       }

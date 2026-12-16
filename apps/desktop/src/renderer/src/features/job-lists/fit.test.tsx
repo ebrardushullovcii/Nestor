@@ -63,4 +63,21 @@ describe("Fit", () => {
     );
     expect(getByText("Good fit").className).toContain("sr-only");
   });
+
+  it("keeps earlier scores visibly distinct when the row drops its fit label", () => {
+    const { container, getByText, rerender } = render(
+      <Fit labelClassName="sr-only @xs/row:not-sr-only" score={72} stale />,
+    );
+    expect(container.textContent).toBe("72, Earlier score");
+    expect(getByText("Earlier").className).not.toContain("sr-only");
+    expect(getByText("score").className).toContain("sr-only");
+    expect(
+      container.querySelector("[data-fit-meter]")?.classList.contains("hidden"),
+    ).toBe(true);
+    rerender(<Fit score={72} size="detail" stale />);
+    expect(getByText("Earlier score")).toBeTruthy();
+    expect(
+      container.querySelector("[data-fit-meter]")?.classList.contains("hidden"),
+    ).toBe(false);
+  });
 });

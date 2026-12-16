@@ -1,5 +1,8 @@
 import { useStageCounts } from "@renderer/features/job-lists/use-stage-counts";
-import { useNeedsYouCount } from "@renderer/features/needs-you/use-needs-you-count";
+import {
+  useNeedsYouBlocked,
+  useNeedsYouCount,
+} from "@renderer/features/needs-you/use-needs-you-count";
 import { AssistantProvider } from "../features/job-finder/assistant/assistant-provider";
 import { JobFinderShell } from "@renderer/features/job-finder/components/job-finder-shell";
 import {
@@ -20,6 +23,7 @@ import type { LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
 import { useDismissToastsOnScreenChange } from "@renderer/components/ui/toast";
 import { JobFinderWindowCloseGuard } from "./job-finder-window-close-guard";
 import { JobFinderKeptRoutesOutlet } from "./job-finder-kept-routes";
@@ -176,6 +180,7 @@ export function JobFinderPage() {
   useDismissToastsOnScreenChange(location.pathname);
   const stageCounts = useStageCounts();
   const needsYouCount = useNeedsYouCount();
+  const needsYouBlocked = useNeedsYouBlocked();
   const startupContext = useLaunchReads().context;
   const shellMarkedRef = useRef(false);
 
@@ -194,6 +199,10 @@ export function JobFinderPage() {
   }, []);
 
   useEffect(() => {
+    // A deep link already chose the first screen. Going Home after that
+    // is deliberate, even if Home has never mounted in this session.
+    if (!["/job-finder", "/job-finder/", "/job-finder/home"].includes(location.pathname))
+      markGuidedSetupAutoOpenSpent();
     markJobFinderTiming(`job-finder:route:${location.pathname}:committed`);
   }, [location.pathname]);
 
@@ -203,6 +212,7 @@ export function JobFinderPage() {
     >
       <AssistantProvider>
         <MemoizedJobFinderShell
+          needsYouBlocked={needsYouBlocked}
           needsYouCount={needsYouCount}
           onNavigate={navigateDirectly}
           platform={INITIAL_PLATFORM}

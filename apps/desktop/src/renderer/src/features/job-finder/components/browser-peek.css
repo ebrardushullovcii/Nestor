@@ -139,6 +139,10 @@
 .browser-peek-backdrop {
   position: fixed;
   inset: 0;
+  /* Leave the left-rail navigation uncovered while in peek mode so clicks on
+     Applications, Needs you, etc. land directly on the rail instead of being
+     swallowed by the scrim. Expanded mode reclaims left: 0 below. */
+  left: var(--job-finder-side-width, 0px);
   /* The assistant sidebar docks beside the browser; the native page never
      paints under it (ADR 0038). */
   right: var(--assistant-sidebar-reserved, 0px);
@@ -179,6 +183,7 @@
     var(--elevation-overlay);
 }
 .browser-peek-backdrop:has(.is-expanded) {
+  left: 0;
   padding: 0;
 }
 /* The backdrop blurs the header only as far as the sidebar, so a sidebar
@@ -193,6 +198,14 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
     linear-gradient(var(--shell-header-bg), var(--shell-header-bg)),
     var(--background);
 }
+/* On Windows the window's own caption buttons (8.5rem, job-finder-shell.tsx)
+   stay above the sidebar at the window's top right; its header keeps clear of
+   them so New chat, History, Search and Close stay reachable. */
+html:has(.browser-peek-backdrop):has([data-window-controls])
+  aside[data-assistant-sidebar]
+  > header {
+  padding-inline-end: calc(8.5rem + 0.25rem);
+}
 /* Fill the window edge to edge. The toolbar keeps clear of the native macOS
    traffic lights, which paint above everything; the shell passes that inset
    as --browser-chrome-inset-start and drops it in native fullscreen. */
@@ -204,6 +217,13 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-peek.is-expanded .browser-toolbar {
   padding-inline-start: var(--browser-chrome-inset-start, 2px);
+}
+/* Windows: with no Assistant docked beside it, the expanded toolbar reaches
+   the window's right edge, under its caption buttons. */
+html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
+  .browser-peek.is-expanded
+  .browser-toolbar {
+  padding-inline-end: calc(8.5rem + 2px);
 }
 .browser-peek button {
   cursor: pointer;
@@ -369,6 +389,26 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   color: var(--primary-fill-foreground);
   filter: brightness(1.06);
 }
+.browser-window-actions > .browser-hide {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 9px 0 7px;
+  border-radius: var(--radius-button);
+  border: 1px solid var(--control-border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.browser-window-actions > .browser-hide:hover {
+  background: var(--secondary);
+  border-color: var(--control-border-hover);
+  color: var(--foreground);
+}
 .browser-menu {
   position: relative;
 }
@@ -512,6 +552,12 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
     var(--control-border)
   );
   background: color-mix(in srgb, var(--warning-text) 10%, var(--secondary));
+}
+.browser-notice-text {
+  min-width: 0;
+  max-height: 6em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 .browser-notice strong {
   font-weight: 620;
@@ -707,6 +753,31 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   align-items: center;
   gap: 6px;
 }
+.browser-welcome-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: min(760px, 100%);
+  margin-top: 14px;
+  text-align: left;
+}
+.browser-welcome-summary > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--control-border);
+  background: var(--surface-panel);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.browser-welcome-summary strong {
+  color: var(--foreground);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
 
 /* Import picker */
 .browser-password-row {
@@ -731,7 +802,7 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   animation: browser-fade var(--duration-fast) ease-out;
 }
 .browser-import-card {
-  width: min(480px, 100%);
+  width: min(576px, 100%);
   max-height: 100%;
   overflow-y: auto;
   display: flex;
@@ -781,6 +852,8 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   gap: 4px;
   list-style: none;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   max-height: 320px;
   margin: 0 -4px;
   padding: 0 4px;
@@ -803,9 +876,14 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   background: var(--secondary);
   border-color: var(--control-border);
 }
-.browser-import-source:disabled {
-  opacity: 0.55;
+.browser-peek .browser-import-source:disabled {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--secondary) 50%, transparent);
+  opacity: 1;
   cursor: not-allowed;
+}
+.browser-import-source:disabled .browser-brand-mark {
+  filter: grayscale(1);
 }
 .browser-import-source > svg:last-child {
   color: var(--muted-foreground);
@@ -832,6 +910,13 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.browser-import-source-text > small.browser-import-source-note {
+  color: var(--foreground);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.4;
 }
 .browser-brand-mark {
   display: grid;
@@ -888,8 +973,33 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-import-result-body {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+}
+.browser-import-outcome-title {
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+}
+.browser-import-outcome-title strong {
+  color: var(--foreground);
+  font-weight: 620;
+}
+.browser-import-summary {
+  color: var(--foreground);
+  font-size: var(--text-tiny);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.browser-import-verify-note {
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+}
+.browser-import-foot-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 220px;
 }
 .browser-import-counts {
   display: grid;
@@ -925,8 +1035,35 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   text-align: right;
   color: var(--foreground);
 }
+.browser-import-unavailable {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--control-border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.browser-import-unavailable h4 {
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.browser-import-unavailable p {
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.5;
+}
+.browser-import-unavailable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
 .browser-import-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -936,6 +1073,8 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-import-google-step {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   justify-items: start;
   gap: 12px;
   padding: 14px;
@@ -957,6 +1096,7 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-import-actions {
   display: flex;
+  flex-wrap: wrap;
   flex-shrink: 0;
   gap: 8px;
 }
@@ -1074,6 +1214,9 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   .browser-welcome-notes {
     flex-direction: column;
     gap: 8px;
+  }
+  .browser-welcome-summary {
+    grid-template-columns: 1fr;
   }
   .browser-address-status {
     max-width: 150px;

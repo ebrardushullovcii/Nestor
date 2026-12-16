@@ -5,6 +5,7 @@ import type {
   ModelUsagePayload,
 } from "./openai-compatible-transport";
 import { normalizeModelUsage } from "./model-token-usage";
+import { scopedModelRequestPurpose } from "./model-usage-scope";
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -27,20 +28,40 @@ export function createModelRequestUsage(
 ) {
   let provider = "unknown";
   try {
-    provider = new URL(input.url).origin;
+    const parsed = new URL(input.url);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.toLowerCase();
+    if (
+      (host === "opencode.ai" || host.endsWith(".opencode.ai")) &&
+      (pathname.startsWith("/zen") || pathname.startsWith("/inference")) &&
+      !pathname.includes("/go/") &&
+      !pathname.endsWith("/go")
+    ) {
+      provider = `${parsed.origin}/zen`;
+    } else {
+      provider = parsed.origin;
+    }
   } catch {
     /* No URL text in logs. */
   }
-  const inputBytes = Buffer.byteLength(
-    JSON.stringify({
-      messages: input.body.messages ?? input.body.input,
-      system: input.body.system,
-      instructions: input.body.instructions,
-      tools: input.body.tools,
-      response_format: input.body.response_format ?? input.body.text,
-    }),
-    "utf8",
-  );
+  // Only serialize the request body to estimate input tokens if the provider
+  // omits usage counters; most providers report exact prompt/input tokens.
+  let cachedInputBytes: number | undefined;
+  const estimateInputBytes = (): number => {
+    if (cachedInputBytes === undefined) {
+      cachedInputBytes = Buffer.byteLength(
+        JSON.stringify({
+          messages: input.body.messages ?? input.body.input,
+          system: input.body.system,
+          instructions: input.body.instructions,
+          tools: input.body.tools,
+          response_format: input.body.response_format ?? input.body.text,
+        }),
+        "utf8",
+      );
+    }
+    return cachedInputBytes;
+  };
   let usage: ModelUsagePayload = {};
   let providerReportedCostUsd: number | undefined;
   const reasoningEffort =
@@ -58,13 +79,14 @@ export function createModelRequestUsage(
     startedAt: new Date().toISOString(),
     provider,
     model: typeof input.body.model === "string" ? input.body.model : "unknown",
-    purpose: input.purpose ?? "unspecified",
+    purpose: scopedModelRequestPurpose(input.purpose) ?? "unspecified",
     attempt,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   };
   let deltaBytes = 0;
   let outputBytes = 0;
   const items = new Map<string | number, number>();
+  let itemsBytesTotal = 0;
   const itemBytes = (item: Record<string, unknown>) =>
     bytes(item.arguments) +
     (Array.isArray(item.content)
@@ -188,13 +210,15 @@ export function createModelRequestUsage(
           : typeof payload.output_index === "number"
             ? payload.output_index
             : "unknown";
-      items.set(id, itemBytes(payload.item));
+      const nextItemBytes = itemBytes(payload.item);
+      itemsBytesTotal += nextItemBytes - (items.get(id) ?? 0);
+      items.set(id, nextItemBytes);
     }
     outputBytes = Math.max(
       outputBytes,
       snapshotBytes,
       deltaBytes,
-      [...items.values()].reduce((a, b) => a + b, 0),
+      itemsBytesTotal,
     );
   };
   return {
@@ -209,7 +233,9 @@ export function createModelRequestUsage(
     } {
       const inputMissing = usage.prompt_tokens === undefined;
       const outputMissing = usage.completion_tokens === undefined;
-      const estimatedInput = inputMissing ? Math.ceil(inputBytes / 4) : 0;
+      const estimatedInput = inputMissing
+        ? Math.ceil(estimateInputBytes() / 4)
+        : 0;
       const estimatedOutput = outputMissing ? Math.ceil(outputBytes / 4) : 0;
       const payload: ModelUsagePayload = {
         ...usage,

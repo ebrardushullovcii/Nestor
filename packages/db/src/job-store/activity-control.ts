@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS activity_control(id INTEGER PRIMARY KEY CHECK(id=1),p
 
 const INSERT_CONTROL = `INSERT INTO activity_control(id,paused,paused_at,reason,pause_behavior) VALUES(1,?,?,?,?)`;
 
+// The profile service and Daily use separate handles to the same workspace.
+const listeners = new WeakMap<JobStore, Set<() => void>>();
+
 function controlRow(control: JobFinderActivityControl) {
   const row = JobFinderActivityControlSchema.parse(control);
   return [
@@ -24,6 +27,12 @@ function controlRow(control: JobFinderActivityControl) {
 export function createActivityControlStore(store: JobStore) {
   const { sql } = store;
   return {
+    onChange(listener: () => void): () => void {
+      const current = listeners.get(store) ?? new Set<() => void>();
+      listeners.set(store, current);
+      current.add(listener);
+      return () => current.delete(listener);
+    },
     read(): JobFinderActivityControl {
       const row = sql(
         "SELECT paused,paused_at,reason,pause_behavior FROM activity_control WHERE id=1",
@@ -46,6 +55,7 @@ export function createActivityControlStore(store: JobStore) {
         `${INSERT_CONTROL}
         ON CONFLICT(id) DO UPDATE SET paused=excluded.paused,paused_at=excluded.paused_at,reason=excluded.reason,pause_behavior=excluded.pause_behavior`,
       ).run(...controlRow(control));
+      for (const listener of listeners.get(store) ?? []) listener();
     },
   };
 }

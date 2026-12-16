@@ -421,7 +421,8 @@ describe("selectBlocksForResumeImportStage", () => {
 
     expect(educationCandidate?.value).toMatchObject({
       schoolName: "Technical University of Berlin",
-      degree: "Bachelor of Science in Computer Science",
+      degree: "Bachelor of Science",
+      fieldOfStudy: "Computer Science",
     });
     expect(educationCandidate?.sourceBlockIds).toEqual([
       "education_school",

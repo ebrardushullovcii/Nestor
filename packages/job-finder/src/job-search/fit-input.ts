@@ -3,14 +3,15 @@ import { createHash } from "node:crypto";
 import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
-// Retires previous judgments when the listing-fit instructions change.
-export const LISTING_FIT_SCORER_VERSION = 22;
+// A rubric-only bump keeps saved scores until an explicit rescore.
+export const LISTING_FIT_SCORER_VERSION = 28;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function fitWireContext(context: JobSearchContext) {
   return {
     profile: context.profile,
+    eligibilityConflictBehavior: context.eligibilityConflictBehavior ?? "ask_once",
     goals: toJobSearchGoals({
       ...context.searchPreferences,
       remoteCountsAsAnyLocation: context.remoteCountsAsAnyLocation ?? true,
@@ -21,7 +22,10 @@ export function fitWireContext(context: JobSearchContext) {
 }
 
 export function fitContextInput(context: JobSearchContext, request = "") {
-  const { profile, ...evidence } = fitWireContext(context);
+  // Conflict handling travels to the model, but changing what happens at
+  // Apply does not change eligibility or invalidate a saved Fit judgment.
+  const { profile, eligibilityConflictBehavior, ...evidence } = fitWireContext(context);
+  void eligibilityConflictBehavior;
   return {
     scorerVersion: LISTING_FIT_SCORER_VERSION,
     person: buildListingFitPerson(profile),
@@ -105,7 +109,13 @@ export function fitInputFingerprint(
     salaryText: job.salaryText,
     seniority: job.seniority,
     postedAt: job.postedAt,
+    // A new observation time alone should never invalidate a saved assessment.
+    cardDateLabel: job.facts.postingDateEvidence?.card?.text,
+    detailDateLabel: job.facts.postingDateEvidence?.detail?.text,
     fullListingRead: job.facts.fullListingRead ?? null,
+    atsProvider: job.facts.atsProvider ?? null,
+    employerDomain: job.facts.employerDomain ?? null,
+    employerPosting: job.facts.employerPosting,
     listingLocation: job.facts.listingLocation,
     listingCardText: job.facts.listingCardText,
     employerPageLocation: job.facts.employerPageLocation,

@@ -32,6 +32,65 @@ function job(n: number): FoundJob {
   };
 }
 
+test("a locked employer location refresh waits for return to Found, then clears on scoring", () => {
+  const [id] = store.saveFoundJobs({ searchId: null, jobs: [job(1)] })
+    .added as [number];
+  const fit = { id, score: 18, summary: "Fit", reasons: [], gaps: [] };
+  store.setFit([fit]);
+  const move = store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+  const evidence = {
+    pageUrl: "https://employer.example.test/job",
+    quote: "Remote, Canada",
+  };
+  store.recordEmployerPageLocation(id, evidence);
+  expect(store.unscoredJobIds(10)).toEqual([]);
+  expect(store.getJob(id)?.fitStale).toBe(false);
+  store.undoMove(move.moveId!);
+  expect(store.getJobForFit(id)?.facts.employerPageLocation).toEqual(evidence);
+  store.setFit([{ ...fit, score: 83 }]);
+  store.setStage([id], "shortlisted");
+  store.recordEmployerPageLocation(id, evidence);
+  store.moveJobs({ selection: { ids: [id] }, to: "found" });
+  expect(store.unscoredJobIds(10)).toEqual([]);
+});
+
+test.each(["stage", "application", "removal"])(
+  "an employer location change becomes due only when the last lock clears (%s)",
+  (last) => {
+    const [id] = store.saveFoundJobs({ searchId: null, jobs: [job(1)] })
+      .added as [number];
+    store.setFit([{ id, score: 96, summary: "Fit", reasons: [], gaps: [] }]);
+    store.setStage([id], "shortlisted");
+    // Returning to Found stops ordinary running work. A submission in
+    // progress keeps the application lock until its outcome is recorded.
+    store
+      .sql(
+        `INSERT INTO applications (job_id,mode,state,queued_at,updated_at)
+         VALUES (?, 'autonomous_submit', 'submitting', 1, 1)`,
+      )
+      .run(id);
+    store.recordEmployerPageLocation(id, {
+      pageUrl: "https://employer.example.test/job",
+      quote: "Remote, Canada",
+    });
+    const releaseApplication = () =>
+      store
+        .sql(
+          last === "removal"
+            ? "DELETE FROM applications WHERE job_id = ?"
+            : "UPDATE applications SET state = 'stopped' WHERE job_id = ?",
+        )
+        .run(id);
+    if (last === "stage") releaseApplication();
+    else store.setStage([id], "found");
+    expect(store.getJob(id)?.fitStale).toBe(false);
+    expect(store.unscoredJobIds(10)).toEqual([]);
+    if (last === "stage") store.setStage([id], "found");
+    else releaseApplication();
+    expect(store.unscoredJobIds(10)).toEqual([id]);
+  },
+);
+
 test("scorer-version bump leaves shortlisted/resume locked and found/hidden cached (fit_stale=0), preserving existing listing-edit and unscored found rows", () => {
   const saved = store.saveFoundJobs({
     searchId: null,
@@ -815,4 +874,507 @@ test("syncFitContext, listing triggers, and invalidateEmployerFits lock all shor
   store.sql("UPDATE jobs SET fit_stale=0 WHERE id=?").run(shortlistedRow);
   expect(store.syncFitContext("ctx-v22-edit-2", "inputsC:22")).toBe(true);
   expect(staleOf(shortlistedRow)).toBe(4);
+});
+
+test("a Fit judgment that confirms the vacancy closed retires only an unlocked Found job", () => {
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2, 3, 4, 5, 6, 7].map(job),
+  }).added as [number, number, number, number, number, number, number];
+  const [found, open, shortlisted, personHidden, queued, submitted, aged] =
+    saved;
+  store.setStage([shortlisted], "shortlisted");
+  store.setStage([personHidden], "hidden");
+  store
+    .sql(
+      `UPDATE jobs SET stage='hidden', hide_owner='age_retention', stage_note='Posted more than 30 days ago; this search kept newer listings. You can show it again.' WHERE id=?`,
+    )
+    .run(aged);
+  const insertApplication = store.sql(
+    `INSERT INTO applications (job_id,mode,state,queued_at,updated_at,submitted_at)
+     VALUES (?, 'autonomous_submit', ?, 1, 1, ?)`,
+  );
+  insertApplication.run(queued, "queued", null);
+  insertApplication.run(submitted, "submitted", 1);
+  const changes: { cause: string; stages: readonly string[] }[] = [];
+  const stop = store.onChange((change) => changes.push(change));
+  const closedFit = (id: number) => ({
+    id,
+    score: 0,
+    closed: true,
+    summary:
+      "React match, but the employer ATS returned 404 for this posting.",
+    short: "React match; ATS gone",
+    reasons: [],
+    gaps: [],
+  });
+  store.setFit([
+    closedFit(found),
+    { ...closedFit(open), score: 72, closed: false },
+    closedFit(shortlisted),
+    closedFit(personHidden),
+    closedFit(queued),
+    closedFit(submitted),
+    closedFit(aged),
+  ]);
+  stop();
+  const row = (id: number) =>
+    store
+      .sql(
+        "SELECT stage, hide_owner, closed_from_stage, stage_note, fit_score FROM jobs WHERE id = ?",
+      )
+      .get(id) as {
+      stage: string;
+      hide_owner: string | null;
+      closed_from_stage: string | null;
+      stage_note: string | null;
+      fit_score: number;
+    };
+  expect(row(found)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "closed_listing",
+    closed_from_stage: "found",
+    stage_note: "Closed: this vacancy is no longer accepting applications.",
+    fit_score: 0,
+  });
+  expect(store.getJob(found)?.fit?.closed).toBe(true);
+  expect(row(aged)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "closed_listing",
+    closed_from_stage: "found",
+  });
+  expect(row(open)).toMatchObject({ stage: "found", hide_owner: null });
+  expect(store.getJob(open)?.fit?.closed).toBe(false);
+  expect(row(shortlisted)).toMatchObject({
+    stage: "shortlisted",
+    hide_owner: null,
+  });
+  expect(row(personHidden)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "person",
+  });
+  expect(row(queued).stage).toBe("found");
+  expect(row(submitted).stage).toBe("found");
+  // A retired job leaves the queue and is never scored again in the background.
+  expect(store.unscoredJobIds(10)).not.toContain(found);
+  expect(changes).toContainEqual(
+    expect.objectContaining({ cause: "stage", stages: ["found", "hidden"] }),
+  );
+});
+
+test("a Fit judgment with eligibility.assessment === 'blocked' auto-hides only unlocked Found/age_retention jobs and never touches protected stages", () => {
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(job),
+  }).added as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const [
+    foundBlocked,
+    foundCompatible,
+    foundReview,
+    shortlisted,
+    resumeStage,
+    applied,
+    personHidden,
+    closedHidden,
+    queued,
+    submitted,
+    aged,
+  ] = saved;
+  store.setStage([shortlisted], "shortlisted");
+  store.setStage([resumeStage], "resume");
+  store.setStage([applied], "applied");
+  store.setStage([personHidden], "hidden");
+  store
+    .sql(
+      `UPDATE jobs SET stage='hidden', hide_owner='closed_listing', closed_from_stage='found', stage_note='Closed: this vacancy is no longer accepting applications.' WHERE id=?`,
+    )
+    .run(closedHidden);
+  store
+    .sql(
+      `UPDATE jobs SET stage='hidden', hide_owner='age_retention', stage_note='Posted more than 30 days ago; this search kept newer listings. You can show it again.' WHERE id=?`,
+    )
+    .run(aged);
+  const insertApplication = store.sql(
+    `INSERT INTO applications (job_id,mode,state,queued_at,updated_at,submitted_at)
+     VALUES (?, 'autonomous_submit', ?, 1, 1, ?)`,
+  );
+  insertApplication.run(queued, "queued", null);
+  insertApplication.run(submitted, "submitted", 1);
+
+  expect(store.stageCounts()).toMatchObject({
+    found: 5,
+    hidden: 3,
+    shortlisted: 1,
+    resume: 1,
+    applied: 1,
+  });
+
+  const changes: { cause: string; stages: readonly string[]; ids: number[] | null }[] = [];
+  const stop = store.onChange((change) => changes.push(change));
+  const blockedFit = (id: number, explanation = "Requires US work authorization without sponsorship.") => ({
+    id,
+    score: 12,
+    summary: "Strong stack match, but restricted to US-authorized residents.",
+    short: "US authorization required",
+    reasons: ["React/TypeScript match"],
+    gaps: ["US work authorization"],
+    limit: { kind: "eligibility" as const, countries: ["US"] },
+    eligibility: {
+      assessment: "blocked" as const,
+      explanation,
+      quote: "Must be authorized to work in the United States without sponsorship.",
+      kind: "country_remote",
+      countries: ["US"],
+    },
+  });
+  store.setFit([
+    blockedFit(foundBlocked),
+    {
+      ...blockedFit(foundCompatible),
+      score: 84,
+      summary: "Strong match and EU-eligible.",
+      eligibility: {
+        assessment: "compatible",
+        explanation: "Remote across Europe, matching your work authorization.",
+        quote: "Remote (Europe)",
+        kind: "broader_remote",
+        countries: ["EU"],
+      },
+    },
+    {
+      ...blockedFit(foundReview),
+      score: 68,
+      summary: "Good match; confirm timezone.",
+      eligibility: {
+        assessment: "review",
+        explanation: "Timezone overlap needs confirmation.",
+        quote: "CET +/- 2h",
+        kind: "unknown",
+        countries: [],
+      },
+    },
+    blockedFit(shortlisted),
+    blockedFit(resumeStage),
+    blockedFit(applied),
+    blockedFit(personHidden),
+    blockedFit(closedHidden),
+    blockedFit(queued),
+    blockedFit(submitted),
+    blockedFit(aged),
+  ]);
+  stop();
+
+  const row = (id: number) =>
+    store
+      .sql(
+        "SELECT stage, hide_owner, closed_from_stage, stage_note, fit_score FROM jobs WHERE id = ?",
+      )
+      .get(id) as {
+      stage: string;
+      hide_owner: string | null;
+      closed_from_stage: string | null;
+      stage_note: string | null;
+      fit_score: number;
+    };
+
+  expect(row(foundBlocked)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "ineligible_listing",
+    closed_from_stage: null,
+    stage_note: "Not eligible: Requires US work authorization without sponsorship.",
+    fit_score: 12,
+  });
+  expect(store.getJob(foundBlocked)).toMatchObject({
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: Requires US work authorization without sponsorship.",
+  });
+  expect(row(aged)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "ineligible_listing",
+    closed_from_stage: null,
+    stage_note: "Not eligible: Requires US work authorization without sponsorship.",
+  });
+  expect(row(foundCompatible)).toMatchObject({
+    stage: "found",
+    hide_owner: null,
+    stage_note: null,
+  });
+  expect(row(foundReview)).toMatchObject({
+    stage: "found",
+    hide_owner: null,
+    stage_note: null,
+  });
+  expect(row(shortlisted)).toMatchObject({ stage: "shortlisted", hide_owner: null });
+  expect(row(resumeStage)).toMatchObject({ stage: "resume", hide_owner: null });
+  expect(row(applied)).toMatchObject({ stage: "applied", hide_owner: null });
+  expect(row(personHidden)).toMatchObject({ stage: "hidden", hide_owner: "person" });
+  expect(row(closedHidden)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "closed_listing",
+    closed_from_stage: "found",
+  });
+  expect(row(queued)).toMatchObject({ stage: "found", hide_owner: null });
+  expect(row(submitted)).toMatchObject({ stage: "found", hide_owner: null });
+
+  expect(store.stageCounts()).toMatchObject({
+    found: 4,
+    hidden: 4,
+    shortlisted: 1,
+    resume: 1,
+    applied: 1,
+  });
+  const actualCounts = store
+    .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+    .all();
+  const storedCounts = store
+    .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+    .all();
+  expect(storedCounts).toEqual(actualCounts);
+  expect(changes).toContainEqual(
+    expect.objectContaining({
+      cause: "stage",
+      stages: ["found", "hidden"],
+      ids: [foundBlocked, aged],
+    }),
+  );
+});
+
+test("closed: true takes precedence over eligibility.assessment === 'blocked' and supersedes an existing ineligible_listing hide", () => {
+  const [closedAndBlocked, previouslyIneligible] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2].map(job),
+  }).added as [number, number];
+
+  store.setFit([
+    {
+      id: previouslyIneligible,
+      score: 10,
+      summary: "Blocked on location.",
+      reasons: [],
+      gaps: ["Location"],
+      eligibility: {
+        assessment: "blocked",
+        explanation: "Onsite in Tokyo only.",
+        quote: "Tokyo onsite",
+        kind: "onsite",
+        countries: ["JP"],
+      },
+    },
+  ]);
+  expect(store.getJob(previouslyIneligible)).toMatchObject({
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+  });
+
+  store.setFit([
+    {
+      id: closedAndBlocked,
+      score: 0,
+      closed: true,
+      summary: "Closed and US-only.",
+      reasons: [],
+      gaps: [],
+      eligibility: {
+        assessment: "blocked",
+        explanation: "US-only role.",
+        quote: "US only",
+        kind: "country_remote",
+        countries: ["US"],
+      },
+    },
+    {
+      id: previouslyIneligible,
+      score: 0,
+      closed: true,
+      summary: "Posting now returns 404.",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+
+  for (const id of [closedAndBlocked, previouslyIneligible]) {
+    expect(
+      store
+        .sql(
+          "SELECT stage, hide_owner, closed_from_stage, stage_note FROM jobs WHERE id = ?",
+        )
+        .get(id),
+    ).toEqual({
+      stage: "hidden",
+      hide_owner: "closed_listing",
+      closed_from_stage: "found",
+      stage_note: "Closed: this vacancy is no longer accepting applications.",
+    });
+  }
+});
+
+test("rescoring an ineligible_listing job restores it to Found when no longer blocked, refreshes note when still blocked, and never touches person-hidden jobs", () => {
+  const [ineligibleJob, stillBlockedJob, personHiddenJob] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2, 3].map(job),
+  }).added as [number, number, number];
+  store.setStage([personHiddenJob], "hidden");
+
+  store.setFit([
+    {
+      id: ineligibleJob,
+      score: 15,
+      summary: "Blocked before relocation update.",
+      reasons: [],
+      gaps: ["Germany relocation"],
+      eligibility: {
+        assessment: "blocked",
+        explanation: "Requires relocation to Germany.",
+        quote: "Berlin onsite",
+        kind: "onsite",
+        countries: ["DE"],
+      },
+    },
+    {
+      id: stillBlockedJob,
+      score: 12,
+      summary: "Blocked on US citizenship.",
+      reasons: [],
+      gaps: ["US citizenship"],
+      eligibility: {
+        assessment: "blocked",
+        explanation: "Requires US citizenship.",
+        quote: "US citizens only",
+        kind: "country_remote",
+        countries: ["US"],
+      },
+    },
+    {
+      id: personHiddenJob,
+      score: 40,
+      summary: "Earlier score.",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+
+  expect(store.stageCounts()).toMatchObject({ found: 0, hidden: 3 });
+
+  // Simulate user editing relocation / work permissions -> syncFitContext marks hidden jobs stale (fit_stale = 4).
+  expect(store.syncFitContext("profile-with-germany", "inputs:de")).toBe(true);
+  expect(
+    store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(ineligibleJob),
+  ).toEqual({ fit_stale: 4 });
+
+  // Rescoring stillBlockedJob with updated blocked explanation refreshes stage_note without firing a stage move.
+  const refreshChanges: { cause: string }[] = [];
+  const stopRefresh = store.onChange((c) => refreshChanges.push(c));
+  store.setFit([
+    {
+      id: stillBlockedJob,
+      score: 10,
+      summary: "Still blocked.",
+      reasons: [],
+      gaps: ["US security clearance"],
+      eligibility: {
+        assessment: "blocked",
+        explanation: "Requires active US security clearance.",
+        quote: "US clearance required",
+        kind: "country_remote",
+        countries: ["US"],
+      },
+    },
+  ]);
+  stopRefresh();
+  expect(store.getJob(stillBlockedJob)).toMatchObject({
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: Requires active US security clearance.",
+  });
+  expect(refreshChanges.some((c) => c.cause === "stage")).toBe(false);
+
+  // Rescoring ineligibleJob and personHiddenJob as compatible restores only ineligibleJob back to Found.
+  const restoreChanges: { cause: string; stages: readonly string[]; ids: number[] | null }[] = [];
+  const stopRestore = store.onChange((c) => restoreChanges.push(c));
+  store.setFit([
+    {
+      id: ineligibleJob,
+      score: 86,
+      summary: "Great fit now that Germany relocation is enabled.",
+      reasons: ["Relocation matches Berlin"],
+      gaps: [],
+      eligibility: {
+        assessment: "compatible",
+        explanation: "Berlin onsite matches your accepted relocation countries.",
+        quote: "Berlin onsite",
+        kind: "onsite",
+        countries: ["DE"],
+      },
+    },
+    {
+      id: personHiddenJob,
+      score: 90,
+      summary: "Strong fit, but hidden by the person.",
+      reasons: ["Great role"],
+      gaps: [],
+      eligibility: {
+        assessment: "compatible",
+        explanation: "Eligible.",
+        quote: "Remote",
+        kind: "broader_remote",
+        countries: [],
+      },
+    },
+  ]);
+  stopRestore();
+
+  expect(store.getJob(ineligibleJob)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+    fitScore: 86,
+  });
+  expect(store.getJob(ineligibleJob)?.hideOwner).toBeUndefined();
+  expect(
+    store.sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?").get(ineligibleJob),
+  ).toEqual({ stage: "found", hide_owner: null, stage_note: null });
+  expect(
+    store.sql("SELECT stage, hide_owner FROM jobs WHERE id = ?").get(personHiddenJob),
+  ).toEqual({ stage: "hidden", hide_owner: "person" });
+  expect(store.stageCounts()).toMatchObject({ found: 1, hidden: 2 });
+  expect(restoreChanges).toContainEqual(
+    expect.objectContaining({
+      cause: "stage",
+      stages: ["found", "hidden"],
+      ids: [ineligibleJob],
+    }),
+  );
+
+  // Manual Unhide ("Show again") moves stillBlockedJob back to Found cleanly, and Undo restores it.
+  const unhide = store.moveJobs({
+    selection: { ids: [stillBlockedJob] },
+    to: "found",
+  });
+  expect(unhide.moved).toBe(1);
+  expect(unhide.counts).toMatchObject({ found: 2, hidden: 1 });
+  expect(
+    store.sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?").get(stillBlockedJob),
+  ).toEqual({ stage: "found", hide_owner: null, stage_note: null });
+
+  store.undoMove(unhide.moveId!);
+  expect(
+    store.sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?").get(stillBlockedJob),
+  ).toEqual({
+    stage: "hidden",
+    hide_owner: "ineligible_listing",
+    stage_note: "Not eligible: Requires active US security clearance.",
+  });
+  expect(store.stageCounts()).toMatchObject({ found: 1, hidden: 2 });
 });

@@ -258,7 +258,7 @@ describe("what the last import left behind, on whichever step setup opens", () =
     expect(onRetryInterruptedImport).toHaveBeenCalledOnce();
     // The first screen says what setup needs, including the two answers.
     expect(document.body.textContent).toContain(
-      "whether you would need visa sponsorship",
+      "whether you need visa sponsorship",
     );
   });
   // R3-041: a selected file remains retryable after a service failure.
@@ -302,6 +302,35 @@ describe("what the last import left behind, on whichever step setup opens", () =
     );
     expect(onImportResume).toHaveBeenCalledOnce();
     expect(onRetryInterruptedImport).not.toHaveBeenCalled();
+  });
+
+  it("shows a refused-upload alert on non-Import steps even when the previous run succeeded", () => {
+    const onImportResume = vi.fn();
+    const onDismissImportError = vi.fn();
+    const previousReadyRun = ResumeImportRunSchema.parse({
+      ...interruptedRun,
+      status: "review_ready",
+      failureKind: null,
+      errorMessage: null,
+    });
+    render(
+      <ProfileSetupImportNotice
+        latestResumeImportRun={previousReadyRun}
+        profile={profile}
+        isImportResumePending={false}
+        isAnalyzeProfilePending={false}
+        importDisabledReason={null}
+        importError="This file could not be opened because it looks damaged, incomplete, or empty. Your current resume is unchanged."
+        onImportResume={onImportResume}
+        onDismissImportError={onDismissImportError}
+      />,
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("damaged, incomplete, or empty");
+    fireEvent.click(screen.getByRole("button", { name: "Choose another file" }));
+    expect(onImportResume).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss import error" }));
+    expect(onDismissImportError).toHaveBeenCalledOnce();
   });
   it("replaces a retry notice with progress while reading on another setup step", () => {
     render(

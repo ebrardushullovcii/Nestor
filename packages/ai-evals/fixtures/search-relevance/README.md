@@ -7,7 +7,7 @@ are kept with each response. `corpus.json` checksums the gzip recordings.
 
 ```sh
 pnpm search:eval
-pnpm search:eval --live --tape .tmp/new-search-tape.json --out .tmp/new-search-report.json
+pnpm search:eval --live --max-calls 100 --tape .tmp/new-search-tape.json --out .tmp/new-search-report.json
 ```
 
 The default command replays `fit-quality-tape.json.gz` with all network access
@@ -50,8 +50,9 @@ keeps cost attribution exact; the app can batch across boards, so this is not a
 900-site cost projection. Provider retries may add usage not present in the
 successful reply. Collection is replayed over the full recorded inventories;
 missing recordings are explicit failures. A source claiming complete coverage
-with no reads or no observed vacancies fails coverage honesty. An empty public
-careers page must report incomplete coverage under this conservative invariant.
+without any observed reads fails coverage honesty. Reporting a complete
+inventory of zero requires explicit evidence of an empty board, such as the
+employer’s own empty job feed. Missing recorded detail reads also fail the run.
 
 When refreshing, save only public response bodies and selected observed cards
 in the existing recording format, update checksums, then review every sampled
@@ -72,6 +73,48 @@ The committed tapes and reports use gzip. The CLI reads JSON or JSON.gz and
 writes readable JSON reports. The [original baseline](baseline-2026-10-26.md)
 preserves the earlier results. New tapes pin `assessmentDate`, so replay uses the
 same eligibility date rather than silently changing the fit request each day.
+
+## December 16, 2026
+
+The default tape covers the engine at `95bc68b2e` (with the current integration
+search changes) on the same frozen corpus and independent labels (`corpusDigest`
+`a7f9ca84a81825a2b729d952e540aedb9d6387cdbcaed959d17b6f9457126c5b`). Muse Ember
+1.1 (`muse-ember-1.1`, Responses API, `high` effort on every task) recorded 51
+fresh provider calls and 3 replayed calls in one session (`393.14s` active
+engine time). An exact offline replay reproduces all 118 dispositions, scores
+and ranks in 54 logical calls with no provider access. The prior December 14
+recording (`45e7a986e`) is preserved as `fit-quality-45e7a986e-*.json.gz`.
+
+| Search | Relevant jobs recovered including collection | Relevant in top ten | Input and output tokens |
+| --- | ---: | ---: | ---: |
+| High volume | 22/22 | 10/10 | 272,310 |
+| Close matches | 8/8 | 8/10 | 240,386 |
+
+## December 14, 2026
+
+The December 14 tape (preserved as `fit-quality-45e7a986e-*.json.gz`) covers the
+engine at `45e7a986e` after the language and fit prompt changes. Ember 1.1 Free
+at high effort recorded 56 provider calls across two sessions. An offline replay
+reproduced all 118 dispositions, scores and ranks in 58 logical calls with no
+provider access. The earlier December recording is preserved as
+`fit-quality-230179ad9-*.json.gz`. The November recording is preserved as
+`fit-quality-2026-11-06-*.json.gz`.
+
+The labels, personas, sample cards and posting details are unchanged. Seven
+public responses from December 14 supplement the October collection recordings
+for Runware, Automattic and 37signals. This mixed-date corpus tests those
+collection paths and the original labelled sample. Use a separate live run to
+measure current vacancies. The 37signals feed explicitly confirmed zero openings.
+
+Use the example above for a fresh recording. The default allowance of 40
+calls is too small for this route.
+
+| Search | Relevant jobs recovered including collection | Relevant in top ten | Input and output tokens |
+| --- | ---: | ---: | ---: |
+| High volume | 22/22 | 10/10 | 261,033 |
+| Close matches | 8/8 | 8/10 | 257,412 |
+
+## November 6, 2026
 
 The 2026-11-06 fit refresh uses the same frozen listings, personas, labels and
 screen/read replies before and after the fit change. The configured route was
@@ -99,7 +142,7 @@ screen/read calls and all fit repairs, were:
 | High-volume   |            16,311.5 |             16,108 |      209,376 |     202,926 |
 | Close-matches |              15,627 |           15,451.5 |      271,918 |     202,402 |
 
-These include the empty board. The current medians exceed the former 10k target;
+These include the empty board. The November medians exceed the former 10k target;
 the earlier 2026-10 medians used older prompts and route settings. A small
 stratified cohort is not a cost projection for all configured job sources.
 

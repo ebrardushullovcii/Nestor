@@ -1,4 +1,9 @@
 import {
+  AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+  APPLICATION_NOT_SENT_BY_PERSON,
+  APPLICATION_STOP_REASONS,
+  type ApplicationModelWait,
+  type ApplicationStopCause,
   UpsertSavedFormAnswerInputSchema,
   SavedOptionFallbackSchema,
   sameSavedChoice,
@@ -8,12 +13,12 @@ import {
   ApplicationApplyModeSchema,
   DEFAULT_APPLICATION_APPLY_MODE,
   NESTOR_REQUEST_REJECTED_MESSAGE,
+  isAiProviderAccessMessage,
   ApplicationPreparationUpdateSchema,
   ApplicationAttemptProgressSchema,
   ApplicationResumeArtifactSchema,
   ApplicationReviewCardSchema,
   ApplyExecutionResultSchema,
-  SiteQuotaCooldownSchema,
   SubmissionOutcomeRecordSchema,
   ApplyJobsInputSchema,
   JobSelectionSchema,
@@ -54,13 +59,17 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
-import { APPLICATION_NOT_SENT_BY_PERSON } from "./application-schema";
+import {
+  applicationHistoryUrls,
+  applyHistorySnapshot,
+} from "./application-history";
 import {
   finalizeConfirmedSubmissionProjection,
   getResumeArtifactFromStore,
   invalidateEmployerFits,
   isExecutionSubmitted,
   parseRebasedResumeArtifact as parseRebasedResumeArtifactWithDir,
+  rebaseResumeArtifactPaths,
 } from "./confirmed-submission-details";
 export { invalidateEmployerFits } from "./confirmed-submission-details";
 import {
@@ -86,18 +95,44 @@ import {
   normalizeEmployerKey as normalizeNeedsYouEmployerKey,
   readOpenEmployerNeedsYouRows,
 } from "./employer-needs-you";
-import { CAN_QUEUE_BULK_APPLICATION, HAS_APPLY_READY_RESUME } from "./resumes";
+import {
+  ensureFactsSnapshot,
+  factsRecheckReview,
+  HAS_OPEN_ACCESS_HANDOFF,
+  HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM,
+  HAS_PENDING_PERSONAL_WORK,
+  NOT_ELIGIBILITY_CONFLICT_CONFIRM,
+  recordFactsRecheck,
+} from "./answer-recheck";
+import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
+import { applicationModelWaits, modelWaitFor } from "./application-model-waits";
+import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
+import {
+  CAN_QUEUE_BULK_APPLICATION,
+  DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
+  HAS_APPLY_READY_RESUME,
+  readResumePostingResult,
+} from "./resumes";
 import {
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
   rebaseResumePdfPath,
 } from "./document-paths";
+import {
+  applicationSendReviews,
+  IN_SEND_REVIEW,
+  REVIEWABLE_APPLICATION,
+  isOwnApplicationAttemptLineage,
+  reviewQueue,
+} from "./application-send-review";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
 import {
   createPacingAndQuotaMethods,
+  findMatchingSiteQuotaCooldown,
   formatEmployerPacingSkipDetail,
   formatSiteQuotaSkipDetail,
   normalizeHttpOrigin,
+  readActiveSiteQuotaCooldowns,
   readEmployerPacingUsageMap,
 } from "./pacing-and-quota";
 
@@ -122,6 +157,10 @@ type Row = {
   company: string;
   location: string;
   state: ApplicationRow["state"];
+  resume_approval_required: number;
+  receipt_check_pending: number;
+  receipt_check_at: number | null;
+  receipt_check_interruption: "stopped" | "failed" | null;
   attempt: number;
   queued_at: number;
   updated_at: number;
@@ -130,9 +169,26 @@ type Row = {
 };
 
 const COLUMNS = `a.id, a.job_id, a.mode, j.title, j.company, j.location, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state,
-  a.attempt, a.queued_at, a.updated_at, a.submitted_at, a.error`;
+  a.attempt, a.queued_at, a.updated_at, a.submitted_at, a.error,
+  ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
+  ${RECEIPT_CHECK_AT} AS receipt_check_at,
+  CASE WHEN a.state = 'uncertain' THEN (SELECT interruption FROM application_receipt_checks
+    WHERE application_id=a.id AND attempt=a.attempt) END AS receipt_check_interruption,
+  ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
-function toRow(row: Row): ApplicationRow {
+// Match the detail view's empty-review evidence without loading a resume or
+// execution. getWork exposes a card only with an execution (which always has
+// a nonempty summary). A receipt takes precedence over an empty review.
+const READY_REVIEW = `CASE
+  WHEN a.submission_outcome_json IS NOT NULL THEN 'receipt'
+  WHEN d.execution_json IS NULL OR d.review_json IS NULL THEN 'none'
+  WHEN json_array_length(d.review_json, '$.answers') > 0
+    OR json_array_length(d.review_json, '$.attachments') > 0
+    OR json_extract(d.review_json, '$.letter') IS NOT NULL
+    OR json_extract(d.review_json, '$.intermediateSaved') THEN 'filled'
+  ELSE 'empty' END AS ready_review`;
+
+function toStoredRow(row: Row): ApplicationRow {
   return {
     id: row.id,
     jobId: row.job_id,
@@ -141,6 +197,14 @@ function toRow(row: Row): ApplicationRow {
     company: row.company,
     location: row.location,
     state: row.state,
+    ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+    ...(row.receipt_check_pending && row.receipt_check_at !== null
+      ? { receiptCheckAt: toIso(row.receipt_check_at) }
+      : {}),
+    ...(row.receipt_check_interruption
+      ? { receiptCheckInterruption: row.receipt_check_interruption }
+      : {}),
+    ...(row.resume_approval_required ? { resumeApprovalRequired: true } : {}),
     attempt: row.attempt,
     queuedAt: toIso(row.queued_at),
     updatedAt: toIso(row.updated_at),
@@ -155,25 +219,21 @@ function historyOutcome(
   if (!receipt) return null;
   const { outcome, attemptedAt, verifiedAt, evidence } = receipt;
   return {
+    idempotencyKey: receipt.idempotencyKey,
     outcome,
     attemptedAt,
     verifiedAt,
-    evidence: evidence.map(({ kind, observedAt, destination, summary }) => ({
-      kind,
-      observedAt,
-      destination,
-      summary,
-    })),
+    evidence: evidence.map(
+      ({ kind, observedAt, destination, summary, receiptCheck }) => ({
+        ...(receiptCheck ? { receiptCheck } : {}),
+        kind,
+        observedAt,
+        destination,
+        summary,
+      }),
+    ),
   };
 }
-
-/** These commands write only the selected rows, inside the shared transaction. */
-/**
- * Job `j` has an approved resume: the person's own marker (the Approved tab),
- * never a condition for applying.
- */
-export const HAS_APPROVED_RESUME = `EXISTS (
-  SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.approved_at IS NOT NULL)`;
 
 /** Apply's filter choices: one Shortlisted tab, exactly as stored. */
 const APPLY_FILTER_STAGES: ReadonlySet<string> = new Set([
@@ -183,16 +243,33 @@ const APPLY_FILTER_STAGES: ReadonlySet<string> = new Set([
 
 type FactsRecheck = { settledBy: number; activeIds: Iterable<number> };
 
+/** The queue needs routing and pacing facts, never the full form or résumé. */
+export interface ClaimableApplication {
+  id: number;
+  attempt: number;
+  mode: ApplicationApplyMode;
+  state: "queued" | "needs_you";
+  queuedAt: number;
+  queuedInBulk: number;
+  personSend: number;
+  company: string;
+  title: string;
+  url: string;
+  applyUrl: string | null;
+}
+
+// A waiting form reads its facts again only when an answer linked to it
+// arrived or the model named it after a change of facts (answer-recheck.ts).
 const CLAIMABLE_APPLICATION = `(a.state = 'queued' OR (a.state='needs_you' AND (
   a.id IN (SELECT application_id FROM application_details WHERE access_recheck=2)
   OR (a.posting_closed=0 AND a.disposition IS NULL AND a.submitted_at IS NULL
-    AND (
-      EXISTS (SELECT 1 FROM application_facts_revision f
-        WHERE f.id=1 AND f.revision>a.facts_revision AND f.changed_at<=?)
-      OR (a.answer_recheck_at IS NOT NULL AND a.answer_recheck_at<=?)
-    )
+    AND a.answer_recheck_at IS NOT NULL AND a.answer_recheck_at<=?
+    AND NOT ${HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM}
+    AND NOT ${HAS_OPEN_ACCESS_HANDOFF}
     AND EXISTS (SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
-      WHERE n.application_id=a.id AND t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL))
+      WHERE n.application_id=a.id AND t.kind='question' AND t.input<>'file'
+        AND t.resolved_at IS NULL AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM})
+    AND NOT ${HAS_PENDING_PERSONAL_WORK})
 ))) AND ${HAS_APPLY_READY_RESUME}
 AND a.id NOT IN (SELECT value FROM json_each(?))
 AND (a.error IS NOT ? OR a.id NOT IN (SELECT value FROM json_each(?)))`;
@@ -208,7 +285,6 @@ function claimParameters(
     for (const id of deferredIds) skipIds.add(id);
   }
   return [
-    settledBy,
     settledBy,
     JSON.stringify([...skipIds]),
     NESTOR_REQUEST_REJECTED_MESSAGE,
@@ -228,13 +304,15 @@ function settlesUncertainSend(
 ): boolean {
   return (
     row.submittedAt === null &&
-    (row.state === "uncertain" ||
+    ((row.state === "uncertain" &&
+      (!receipt || receipt.outcome === "outcome_uncertain")) ||
       // A hand-off, stopped, failed, or closed row still carrying an unconfirmed
       // send can still be settled by the person's check on the employer site.
       ((row.state === "needs_you" ||
         row.state === "blocked" ||
         row.state === "stopped" ||
         row.state === "failed" ||
+        row.state === "skipped" ||
         row.state === "closed") &&
         receipt?.outcome === "outcome_uncertain"))
   );
@@ -256,31 +334,6 @@ function isOwnSendLineage(
   );
 }
 
-function isOwnApplicationAttemptLineage(
-  row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
-  outcome: Pick<
-    SubmissionOutcomeRecord,
-    "jobId" | "applicationRecordId" | "runId" | "resultId"
-  >,
-): boolean {
-  if (
-    outcome.jobId !== String(row.jobId) ||
-    outcome.applicationRecordId !== `application_${row.id}` ||
-    outcome.runId !== `application_run_${row.id}`
-  ) {
-    return false;
-  }
-  const match = /^application_(\d+)_attempt_(\d+)$/u.exec(outcome.resultId);
-  if (!match) return false;
-  const attempt = Number(match[2]);
-  return (
-    Number(match[1]) === row.id &&
-    Number.isSafeInteger(attempt) &&
-    attempt >= 0 &&
-    attempt <= row.attempt
-  );
-}
-
 export function createApplicationStore(store: JobStore) {
   // Retired approvals must be revoked before any Apply reader can queue them,
   // including callers that have not opened Profile or the workspace yet.
@@ -290,7 +343,7 @@ export function createApplicationStore(store: JobStore) {
   const dataDir = profileDataDirectory(store);
   const parseRebasedResumeArtifact = (
     rawJson: string,
-  ): ApplicationResumeArtifact =>
+  ): ApplicationResumeArtifact | null =>
     parseRebasedResumeArtifactWithDir(rawJson, dataDir);
 
   const getResumeArtifact = (
@@ -323,13 +376,25 @@ export function createApplicationStore(store: JobStore) {
       submittedAtMs,
     });
   };
-  const changed = (ids: number[] | null = null) =>
+  const changed = (ids: number[] | null = null, deliveryChanged = false) =>
     store.notify({
       cause: "application",
+      ...(deliveryChanged ? { deliveryChanged: true } : {}),
       stages: ["resume", "applied"],
       ids,
       searchId: null,
     });
+  const deliveryChanged = (jobId: number) => changed([jobId], true);
+  const modelWaits = applicationModelWaits(store);
+  const toRow = (row: Row): ApplicationRow => ({
+    ...toStoredRow(row),
+    ...modelWaitFor(store, {
+      id: row.id,
+      state: row.state,
+      attempt: row.attempt,
+      receiptCheckPending: row.receipt_check_pending,
+    }),
+  });
 
   const getApplication = (id: number): ApplicationRow | null => {
     const row = sql(
@@ -339,19 +404,47 @@ export function createApplicationStore(store: JobStore) {
   };
 
   return {
+    applyHistory() {
+      return applyHistorySnapshot(store, () => this.history(), historyOutcome);
+    },
+
     /** All stored application and hiring history, without list-view limits. */
     history(): CandidateApplicationHistory {
+      const steps = new Map<
+        number,
+        NonNullable<CandidateApplicationHistory["applications"][number]["openSteps"]>
+      >();
+      const tasks = readOpenEmployerNeedsYouRows(store, { includeParked: true });
+      const prompts = traceSafe(
+        tasks.map((task) => prepareFitEvidenceText(task.prompt)),
+      ) as string[];
+      for (const [index, task] of tasks.entries()) {
+        const open = steps.get(task.applicationId) ?? [];
+        open.push({
+          taskId: task.taskId,
+          kind: task.kind,
+          siteOrigin: task.siteOrigin
+            ? normalizeHttpOrigin(task.siteOrigin)
+            : null,
+          prompt: finishFitEvidenceText(prompts[index]!),
+          openedAt: task.openedAt,
+          parked: task.parked,
+        });
+        steps.set(task.applicationId, open);
+      }
+      const reviews = applicationSendReviews(sql);
+      const historyUrls = applicationHistoryUrls(store);
       const applications = (
-        sql(`SELECT ${COLUMNS}, j.url, j.apply_url, a.submission_outcome_json, d.execution_json, d.review_json
+        sql(`SELECT ${COLUMNS}, j.url, j.apply_url, a.submission_outcome_json,
+          COALESCE(h.revision, 0) AS journal_revision
         FROM applications a
         JOIN jobs j ON j.id = a.job_id
-        LEFT JOIN application_details d ON d.application_id = a.id
+        LEFT JOIN temp.history_journals h ON h.id = a.id
         ORDER BY a.id`).all() as (Row & {
           url: string;
           apply_url: string | null;
           submission_outcome_json: string | null;
-          execution_json: string | null;
-          review_json: string | null;
+          journal_revision: number;
         })[]
       ).map((record) => {
         const safeUrl = sanitizeRecordedUrl(record.url) ?? "";
@@ -363,24 +456,28 @@ export function createApplicationStore(store: JobStore) {
             .filter((value): value is string => Boolean(value))
             .map(normalizeUrl),
         );
-        const recordedUrls = extractRecordedApplicationUrls({
-          executionJson: record.execution_json,
-          reviewJson: record.review_json,
-          outcomeJson: record.submission_outcome_json,
-        }).filter((url) => !known.has(normalizeUrl(url)));
+        const recordedUrls = historyUrls(record).filter(
+          (url) => !known.has(normalizeUrl(url)),
+        );
         return {
           ...toRow(record),
           source: "applications" as const,
+          ...(steps.has(record.id) ? { openSteps: steps.get(record.id)! } : {}),
           url: safeUrl,
           applyUrl: safeApplyUrl,
           ...(recordedUrls.length ? { recordedUrls } : {}),
           submissionOutcome: historyOutcome(
-            this.getSubmissionReceipt(record.id),
+            reviews.get(record.id)?.receipt ??
+              (record.submission_outcome_json
+                ? SubmissionOutcomeRecordSchema.parse(
+                    JSON.parse(record.submission_outcome_json),
+                  )
+                : null),
           ),
         };
       });
       const events = new Map<number, TrackerEvent[]>();
-      for (const event of sql(
+      const eventRows = sql(
         "SELECT * FROM tracker_events ORDER BY at DESC, id DESC",
       ).all() as {
         job_id: number;
@@ -392,18 +489,27 @@ export function createApplicationStore(store: JobStore) {
         due_at: number | null;
         done_at: number | null;
         place: string | null;
-      }[]) {
+      }[];
+      // traceSafe builds its secret matchers once per call. Batch the fields
+      // on each read so newly observed mailbox text is still redacted.
+      const fields = traceSafe(
+        eventRows.map(({ title, body, place }) => [
+          prepareFitEvidenceText(title),
+          body === null
+            ? null
+            : prepareFitEvidenceText(body, { trackerBody: true }),
+          place === null ? null : prepareFitEvidenceText(place),
+        ]),
+      ) as [string, string | null, string | null][];
+      for (const [index, event] of eventRows.entries()) {
+        const [title, body, place] = fields[index]!;
         const recorded: TrackerEvent = {
           id: event.id,
           kind: event.kind,
           at: toIso(event.at),
-          title: compactFitEvidenceText(event.title),
-          body:
-            event.body === null
-              ? null
-              : compactFitEvidenceText(event.body, { trackerBody: true }),
-          place:
-            event.place === null ? null : compactFitEvidenceText(event.place),
+          title: compactRedactedEvidence(title),
+          body: body === null ? null : compactRedactedEvidence(body),
+          place: place === null ? null : compactRedactedEvidence(place),
           dueAt: event.due_at === null ? null : toIso(event.due_at),
           doneAt: event.done_at === null ? null : toIso(event.done_at),
         };
@@ -513,38 +619,12 @@ export function createApplicationStore(store: JobStore) {
             ? rawEmployerLimit
             : null;
         const activeCooldowns = isBulkWave
-          ? new Map(
-              (
-                sql(
-                  `SELECT origin, quote, scope, reset_hint, recorded_at, expires_at, source_application_id
-                   FROM site_quota_cooldowns WHERE expires_at > ?`,
-                ).all(now) as Array<{
-                  origin: string;
-                  quote: string;
-                  scope: "account" | "site";
-                  reset_hint: string | null;
-                  recorded_at: number;
-                  expires_at: number;
-                  source_application_id: number | null;
-                }>
-              ).map((entry) => [
-                entry.origin,
-                SiteQuotaCooldownSchema.parse({
-                  origin: entry.origin,
-                  quote: entry.quote,
-                  scope: entry.scope,
-                  resetHint: entry.reset_hint,
-                  recordedAt: toIso(entry.recorded_at),
-                  expiresAt: toIso(entry.expires_at),
-                  sourceApplicationId: entry.source_application_id,
-                }),
-              ]),
-            )
-          : new Map<string, SiteQuotaCooldown>();
+          ? readActiveSiteQuotaCooldowns(sql, now)
+          : [];
 
         if (
           (skipEmployersWithOpenNeedsYou && openEmployerRows.length > 0) ||
-          activeCooldowns.size > 0 ||
+          activeCooldowns.length > 0 ||
           employerLimit !== null
         ) {
           const candidates = sql(
@@ -584,13 +664,15 @@ export function createApplicationStore(store: JobStore) {
                 continue;
               }
             }
-            if (activeCooldowns.size > 0) {
+            if (activeCooldowns.length > 0) {
               const targetOrigin =
                 normalizeHttpOrigin(candidate.apply_url) ??
                 normalizeHttpOrigin(candidate.url);
-              const cooldown = targetOrigin
-                ? activeCooldowns.get(targetOrigin)
-                : undefined;
+              const cooldown = findMatchingSiteQuotaCooldown(
+                activeCooldowns,
+                targetOrigin,
+                candidate.company,
+              );
               if (cooldown) {
                 siteQuotaBlockedByJob.set(candidate.id, cooldown);
                 continue;
@@ -630,11 +712,22 @@ export function createApplicationStore(store: JobStore) {
         const queuedInBulkFlag = isBulkWave ? 1 : 0;
         const quietNeedsYouFlag = quietNeedsYou ? 1 : 0;
         const result = sql(
-          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, queued_in_bulk, quiet_needs_you)
-           SELECT j.id, ?, 'queued', ?, ?, ?, ? FROM jobs j
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, queued_in_bulk, quiet_needs_you, daily_run_owned, site_quota_paused)
+           SELECT j.id, ?, 'queued', ?, ?, ?, ?,
+             CASE
+               WHEN ? = 1 AND ? = 1 AND EXISTS (
+                 SELECT 1 FROM daily_run_shortlist d
+                 WHERE d.job_id = j.id AND d.cycle_id IS NOT NULL
+               ) THEN 1
+               ELSE 0
+             END,
+             0
+           FROM jobs j
            WHERE ${insertWhere}
            ON CONFLICT(job_id) DO UPDATE SET
              prior_verdict_json = CASE
+               WHEN applications.site_quota_paused = 1 AND applications.attempt = 0
+                 THEN applications.prior_verdict_json
                WHEN applications.posting_closed = 1
                  OR applications.disposition IS NOT NULL
                  OR COALESCE(trim(applications.error), '') <> ''
@@ -653,7 +746,9 @@ export function createApplicationStore(store: JobStore) {
              mode = excluded.mode, state = 'queued', queued_at = excluded.queued_at,
              updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0,
              queued_in_bulk = excluded.queued_in_bulk,
-             quiet_needs_you = excluded.quiet_needs_you
+             quiet_needs_you = excluded.quiet_needs_you,
+             daily_run_owned = excluded.daily_run_owned,
+             site_quota_paused = 0
            WHERE applications.state IN ('stopped', 'failed')
              AND applications.submitted_at IS NULL
              AND COALESCE(json_extract(applications.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain' RETURNING id, job_id`,
@@ -661,6 +756,8 @@ export function createApplicationStore(store: JobStore) {
           mode,
           now,
           now,
+          queuedInBulkFlag,
+          quietNeedsYouFlag,
           queuedInBulkFlag,
           quietNeedsYouFlag,
           ...insertParams,
@@ -731,16 +828,33 @@ export function createApplicationStore(store: JobStore) {
         }
         let skipped: ApplyJobSkip[] = [];
         if (queued < total) {
-          skipped = sql(`SELECT j.id AS jobId, j.title, j.company,
+          const skippedRows = sql(`SELECT j.id AS jobId, j.title, j.company,
               CASE
                 WHEN j.stage NOT IN ('shortlisted', 'resume') THEN 'job_moved'
                 WHEN r.state = 'failed' THEN 'resume_failed'
+                WHEN (r.level = 'aggressive' AND r.state = 'ready' AND r.approved_at IS NULL)
+                  OR (
+                    NOT (${HAS_APPLY_READY_RESUME})
+                    AND COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0
+                    AND (r.level = 'aggressive' OR (r.job_id IS NULL AND ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE}))
+                  )
+                  THEN 'resume_approval_required'
                 WHEN NOT (${HAS_APPLY_READY_RESUME}) THEN 'resume_waiting'
                 ELSE 'application_exists'
               END AS reason,
               CASE WHEN a.posting_closed = 1 THEN 'closed'
                 ELSE COALESCE(a.disposition, a.state) END AS applicationState,
-              CASE WHEN NOT (${HAS_APPLY_READY_RESUME}) THEN r.error ELSE a.error END AS detail
+              r.posting_result_json,
+              CASE
+                WHEN r.level = 'aggressive' AND r.state = 'ready' AND r.approved_at IS NULL
+                  THEN 'Review the proposed assumptions and approve this Aggressive resume before applying.'
+                WHEN NOT (${HAS_APPLY_READY_RESUME})
+                  AND COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0
+                  AND (r.level = 'aggressive' OR (r.job_id IS NULL AND ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE}))
+                  THEN 'Write, review, and approve this Aggressive resume before applying.'
+                WHEN NOT (${HAS_APPLY_READY_RESUME}) THEN r.error
+                ELSE a.error
+              END AS detail
               FROM jobs j
               LEFT JOIN resumes r ON r.job_id = j.id
               LEFT JOIN applications a ON a.job_id = j.id
@@ -748,7 +862,16 @@ export function createApplicationStore(store: JobStore) {
               ORDER BY j.id`).all(
             ...params,
             JSON.stringify(queuedJobIds),
-          ) as ApplyJobSkip[];
+          ) as (Omit<ApplyJobSkip, "postingResult"> & {
+            posting_result_json: string | null;
+          })[];
+          skipped = skippedRows.map(({ posting_result_json, ...entry }) => {
+            const postingResult =
+              entry.reason === "resume_failed"
+                ? readResumePostingResult(posting_result_json, entry.detail)
+                : undefined;
+            return postingResult ? { ...entry, postingResult } : entry;
+          });
           if (
             employerBlockedByJob.size > 0 ||
             siteQuotaBlockedByJob.size > 0 ||
@@ -840,9 +963,37 @@ export function createApplicationStore(store: JobStore) {
         : null;
     },
 
+    /**
+     * What a running attempt's AI request waits on (null once the model
+     * answers or the request ends). Memory only, so nothing is written.
+     */
+    setModelWait(
+      id: number,
+      attempt: number,
+      wait: ApplicationModelWait | null,
+    ): void {
+      const current = modelWaits.get(id);
+      if (current && current.attempt !== attempt && !wait) return;
+      if (current?.attempt === attempt && current.wait === wait) return;
+      if (!current && !wait) return;
+      // A late provider event must not replace the next attempt's label.
+      // Still release our own entry after the attempt ends or is removed.
+      const row = sql(
+        "SELECT job_id FROM applications WHERE id = ? AND attempt = ? AND state = 'running'",
+      ).get(id, attempt) as { job_id: number } | undefined;
+      if (!wait) modelWaits.delete(id);
+      if (!row) return;
+      if (wait) modelWaits.set(id, { attempt, wait });
+      store.notify({
+        cause: "application_progress",
+        stages: [],
+        ids: [row.job_id],
+        searchId: null,
+      });
+    },
+
     forJobs(jobIds: readonly number[]): ApplicationRow[] {
-      if (jobIds.length > 200)
-        throw new Error("Read applications for one page of jobs at a time.");
+      // A Daily run can span many UI pages. json_each uses one bound parameter.
       return (
         sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
         WHERE a.job_id IN (SELECT value FROM json_each(?))`).all(
@@ -851,10 +1002,181 @@ export function createApplicationStore(store: JobStore) {
       ).map(toRow);
     },
 
+    /** Remember an interrupted or scheduled-release send, including across a quit before it settles. */
+    scheduleReceiptCheck(
+      id: number,
+      attempt: number,
+      options?: { checkAt?: number | null; reschedule?: boolean },
+    ): boolean {
+      const hasCheckAt =
+        options?.checkAt !== undefined && options.checkAt !== null;
+      const checkAt =
+        hasCheckAt && Number.isFinite(options.checkAt)
+          ? Math.trunc(options.checkAt!)
+          : null;
+      // A reopened send can belong to an earlier attempt of this same
+      // application. Reconstruct its canonical identity before matching.
+      const resultId = "json_extract(submission_outcome_json,'$.resultId')";
+      const prefix = "('application_' || id || '_attempt_')";
+      const sendAttempt = `CAST(substr(${resultId}, length(${prefix}) + 1) AS INTEGER)`;
+      const eligible = `SELECT id, attempt FROM applications WHERE id=? AND attempt=?
+        AND state IN ('running','submitting','uncertain') AND submitted_at IS NULL
+        AND posting_closed=0 AND disposition IS NULL
+        AND (state='running' OR submission_outcome_json IS NULL OR
+          (json_extract(submission_outcome_json,'$.outcome') = 'outcome_uncertain'
+            AND json_extract(submission_outcome_json,'$.applicationRecordId') = 'application_' || id
+            AND ${sendAttempt} BETWEEN 1 AND attempt
+            AND ${resultId} = ${prefix} || ${sendAttempt}
+            AND json_extract(submission_outcome_json,'$.browserAction.reason') IS NOT 'awaiting_email_verification'))`;
+      return store.transaction(() => {
+        const inserted = sql(
+          `INSERT OR IGNORE INTO application_receipt_checks (application_id, attempt, check_at)
+           SELECT id, attempt, ? FROM (${eligible})`,
+        ).run(checkAt, id, attempt);
+        let updated = false;
+        if (!inserted.changes && checkAt !== null) {
+          const exists = sql(eligible).get(id, attempt);
+          if (exists) {
+            const update = options?.reschedule
+              ? sql(
+                  `UPDATE application_receipt_checks
+                   SET check_at=?, interruption=NULL
+                   WHERE application_id=? AND attempt=?
+                     AND (interruption IS NOT NULL OR check_at IS NOT ?)`,
+                ).run(checkAt, id, attempt, checkAt)
+              : sql(
+                  `UPDATE application_receipt_checks
+                   SET check_at=?
+                   WHERE application_id=? AND attempt=? AND interruption IS NULL
+                     AND check_at IS NOT ?`,
+                ).run(checkAt, id, attempt, checkAt);
+            updated = Boolean(update.changes);
+          }
+        }
+        if (inserted.changes || updated) deliveryChanged(getApplication(id)!.jobId);
+        return Boolean(inserted.changes || updated);
+      });
+    },
+
+    hasPendingReceiptCheck(): boolean {
+      // An idle queue should never scan the person's past unconfirmed sends.
+      return !!sql(`SELECT 1 FROM application_receipt_checks c
+        CROSS JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        WHERE c.interruption IS NULL AND a.state='uncertain' LIMIT 1`).get();
+    },
+
+    hasDueReceiptCheck(now = Date.now()): boolean {
+      return !!sql(`SELECT 1 FROM application_receipt_checks c
+        CROSS JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        WHERE c.interruption IS NULL AND a.state='uncertain'
+          AND (c.check_at IS NULL OR c.check_at <= ?) LIMIT 1`).get(now);
+    },
+
+    nextPendingReceiptCheckAt(now = Date.now()): number | null {
+      const row = sql(`SELECT MIN(c.check_at) AS next_at FROM application_receipt_checks c
+        CROSS JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        WHERE c.interruption IS NULL AND a.state='uncertain'
+          AND c.check_at IS NOT NULL AND c.check_at > ?`).get(now) as
+        | { next_at: number | null }
+        | undefined;
+      return row?.next_at ?? null;
+    },
+
+    pendingReceiptChecks(options?: { dueAt?: number }): ApplicationRow[] {
+      const rows =
+        options?.dueAt !== undefined
+          ? (sql(`SELECT ${COLUMNS} FROM application_receipt_checks c
+              JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+              JOIN jobs j ON j.id=a.job_id
+              WHERE c.interruption IS NULL AND a.state='uncertain'
+                AND (c.check_at IS NULL OR c.check_at <= ?)
+              ORDER BY COALESCE(c.check_at, 0), a.updated_at, a.id`).all(
+              options.dueAt,
+            ) as Row[])
+          : (sql(`SELECT ${COLUMNS} FROM application_receipt_checks c
+              JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+              JOIN jobs j ON j.id=a.job_id WHERE c.interruption IS NULL AND a.state='uncertain'
+              ORDER BY COALESCE(c.check_at, 0), a.updated_at, a.id`).all() as Row[]);
+      return rows.map(toRow);
+    },
+
+    finishReceiptCheck(
+      id: number,
+      attempt: number,
+      interruption?: "stopped" | "failed",
+    ): boolean {
+      return store.transaction(() => {
+        const update = interruption
+          ? sql(`UPDATE application_receipt_checks SET interruption=?
+              WHERE application_id=? AND attempt=? AND interruption IS NULL`).run(
+              interruption, id, attempt,
+            )
+          : sql(`DELETE FROM application_receipt_checks
+              WHERE application_id=? AND attempt=?`).run(id, attempt);
+        if (update.changes) deliveryChanged(getApplication(id)!.jobId);
+        return Boolean(update.changes);
+      });
+    },
+
+    getSendReview(id: number) {
+      return applicationSendReviews(sql).get(id);
+    },
+
+    /**
+     * Every ledger record for this application's sends, oldest first,
+     * including records a later revision of the same call superseded (a
+     * confirmation reopened for checking, then settled). Read-only history:
+     * the effective outcome per call stays `getSendReview`'s.
+     */
+    getSendHistory(id: number): SubmissionOutcomeRecord[] {
+      const row = getApplication(id);
+      if (!row) return [];
+      return (
+        sql(
+          `SELECT value FROM send_outcomes WHERE job_id = ? AND json_valid(value) ORDER BY rowid`,
+        ).all(String(row.jobId)) as { value: string }[]
+      ).flatMap(({ value }) => {
+        const parsed = SubmissionOutcomeRecordSchema.safeParse(
+          JSON.parse(value),
+        );
+        return parsed.success &&
+          isOwnApplicationAttemptLineage(row, parsed.data)
+          ? [parsed.data]
+          : [];
+      });
+    },
+
+    /**
+     * Ids of the `getSendHistory` records the ledger holds in effect now: one
+     * per send call (the `send_keys` pointer, or the latest record of a call
+     * without a key). Every other record of that call was replaced by a later
+     * revision of the same send and is history, not another send.
+     */
+    getSendHistoryInEffect(id: number): string[] {
+      const row = getApplication(id);
+      if (!row) return [];
+      return effectiveLedgerOutcomes(sql, row.jobId).flatMap((entry) => {
+        const parsed = SubmissionOutcomeRecordSchema.safeParse(
+          JSON.parse(entry.value),
+        );
+        return parsed.success &&
+          isOwnApplicationAttemptLineage(row, parsed.data)
+          ? [parsed.data.id]
+          : [];
+      });
+    },
+
     getSubmissionReceipt(id: number): SubmissionOutcomeRecord | null {
       const row = sql(
-        "SELECT submission_outcome_json FROM applications WHERE id = ?",
-      ).get(id) as { submission_outcome_json: string | null } | undefined;
+        `SELECT submission_outcome_json, (${REVIEWABLE_APPLICATION}) AS reviewable
+         FROM applications WHERE id = ?`,
+      ).get(id) as
+        | { submission_outcome_json: string | null; reviewable: number }
+        | undefined;
+      if (row?.reviewable) {
+        const projected = applicationSendReviews(sql).get(id);
+        if (projected?.receipt) return projected.receipt;
+      }
       return row?.submission_outcome_json
         ? SubmissionOutcomeRecordSchema.parse(
             JSON.parse(row.submission_outcome_json),
@@ -909,12 +1231,13 @@ export function createApplicationStore(store: JobStore) {
             profile_digest: string;
           }
         | undefined;
-      return row?.execution_json
+      const resumeArtifact = row?.execution_json
+        ? parseRebasedResumeArtifact(row.resume_artifact_json)
+        : null;
+      return row?.execution_json && resumeArtifact
         ? {
             attempt: row.attempt,
-            resumeArtifact: parseRebasedResumeArtifact(
-              row.resume_artifact_json,
-            ),
+            resumeArtifact,
             execution: ApplyExecutionResultSchema.parse(
               JSON.parse(row.execution_json),
             ),
@@ -930,25 +1253,51 @@ export function createApplicationStore(store: JobStore) {
 
     getResumeArtifact,
 
-    /** Find the catalog artifact that supplied a retained upload. */
+    /** Find the catalog artifact that supplied a retained upload (PDF or companion DOCX). */
     findResumeArtifact(
       id: number,
       artifactId: string,
       throughAttempt: number,
       digest?: string,
     ): ApplicationResumeArtifact | null {
+      const docxParentId = artifactId.endsWith("_docx")
+        ? artifactId.slice(0, -"_docx".length)
+        : null;
       const row = sql(`SELECT resume_artifact_json FROM (
         SELECT attempt, resume_artifact_json FROM application_details WHERE application_id = ?
         UNION ALL
         SELECT attempt, resume_artifact_json FROM application_resume_archive WHERE application_id = ?
       ) WHERE attempt <= ?
-        AND json_extract(resume_artifact_json, '$.id') = ?
-        AND (? IS NULL OR json_extract(resume_artifact_json, '$.sha256') = ? COLLATE NOCASE)
+        AND json_valid(resume_artifact_json)
+        AND (
+          (
+            json_extract(resume_artifact_json, '$.id') = ?
+            AND (
+              ? IS NULL
+              OR json_extract(resume_artifact_json, '$.sha256') = ? COLLATE NOCASE
+              OR json_extract(resume_artifact_json, '$.docx.sha256') = ? COLLATE NOCASE
+            )
+          )
+          OR (
+            ? IS NOT NULL
+            AND json_extract(resume_artifact_json, '$.id') = ?
+            AND json_extract(resume_artifact_json, '$.docx.sha256') IS NOT NULL
+            AND (
+              ? IS NULL
+              OR json_extract(resume_artifact_json, '$.docx.sha256') = ? COLLATE NOCASE
+            )
+          )
+        )
       ORDER BY attempt DESC LIMIT 1`).get(
         id,
         id,
         throughAttempt,
         artifactId,
+        digest ?? null,
+        digest ?? null,
+        digest ?? null,
+        docxParentId,
+        docxParentId,
         digest ?? null,
         digest ?? null,
       );
@@ -957,7 +1306,7 @@ export function createApplicationStore(store: JobStore) {
         : null;
     },
 
-    /** Indexed reads of the selected send and historical PDF copies for this job. */
+    /** Indexed reads of the selected send and historical PDF/DOCX copies for this job. */
     getSendResumeHash(receipt: SubmissionOutcomeRecord): string | null {
       const row = sql(`SELECT json_extract(value, '$.resumeSha256') AS digest
         FROM send_preflights WHERE id = ? AND idempotency_key = ?
@@ -974,12 +1323,41 @@ export function createApplicationStore(store: JobStore) {
         UNION
         SELECT json_extract(d.resume_artifact_json, '$.filePath') AS path
         FROM applications a JOIN application_resume_archive d ON d.application_id = a.id
-        WHERE a.job_id = ? AND json_extract(d.resume_artifact_json, '$.sha256') = ? COLLATE NOCASE
+        WHERE a.job_id = ?
+          AND json_valid(d.resume_artifact_json)
+          AND json_extract(d.resume_artifact_json, '$.sha256') = ? COLLATE NOCASE
         UNION
         SELECT json_extract(d.resume_artifact_json, '$.filePath') AS path
         FROM applications a JOIN application_details d ON d.application_id = a.id
-        WHERE a.job_id = ? AND json_extract(d.resume_artifact_json, '$.sha256') = ? COLLATE NOCASE`)
-        .all(jobId, digest, jobId, digest, jobId, digest)
+        WHERE a.job_id = ?
+          AND json_valid(d.resume_artifact_json)
+          AND json_extract(d.resume_artifact_json, '$.sha256') = ? COLLATE NOCASE
+        UNION
+        SELECT json_extract(d.resume_artifact_json, '$.docx.filePath') AS path
+        FROM applications a JOIN application_resume_archive d ON d.application_id = a.id
+        WHERE a.job_id = ?
+          AND json_valid(d.resume_artifact_json)
+          AND json_extract(d.resume_artifact_json, '$.docx.filePath') IS NOT NULL
+          AND json_extract(d.resume_artifact_json, '$.docx.sha256') = ? COLLATE NOCASE
+        UNION
+        SELECT json_extract(d.resume_artifact_json, '$.docx.filePath') AS path
+        FROM applications a JOIN application_details d ON d.application_id = a.id
+        WHERE a.job_id = ?
+          AND json_valid(d.resume_artifact_json)
+          AND json_extract(d.resume_artifact_json, '$.docx.filePath') IS NOT NULL
+          AND json_extract(d.resume_artifact_json, '$.docx.sha256') = ? COLLATE NOCASE`)
+        .all(
+          jobId,
+          digest,
+          jobId,
+          digest,
+          jobId,
+          digest,
+          jobId,
+          digest,
+          jobId,
+          digest,
+        )
         .map((row) =>
           rebaseResumePdfPath(String(row.path), dataDir, { sha256: digest }),
         );
@@ -1060,20 +1438,46 @@ export function createApplicationStore(store: JobStore) {
       profileDigest: string,
     ): boolean {
       const parsed = ApplicationResumeArtifactSchema.parse(artifact);
-      const rebasedFilePath = rebaseResumePdfPath(parsed.filePath, dataDir, {
-        sha256: parsed.sha256,
-      });
-      artifact =
-        rebasedFilePath === parsed.filePath
-          ? parsed
-          : { ...parsed, filePath: rebasedFilePath };
+      artifact = rebaseResumeArtifactPaths(parsed, dataDir);
       return store.transaction(() => {
         const row = getApplication(id);
         if (!row || row.attempt !== attempt || row.state !== "running")
           return false;
         if (artifact.jobId !== String(row.jobId))
           throw new Error("The application resume belongs to another job.");
+        const existing = sql(
+          "SELECT attempt, execution_json, review_json FROM application_details WHERE application_id = ?",
+        ).get(id) as
+          | {
+              attempt: number;
+              execution_json: string | null;
+              review_json: string | null;
+            }
+          | undefined;
+        if (
+          existing &&
+          existing.attempt < attempt &&
+          (existing.execution_json !== null || existing.review_json !== null)
+        ) {
+          // Keep the prior attempt's committed execution, review card, envelope,
+          // and accessRecheck intact until this attempt writes a checkpoint
+          // (`saveWork` / `saveConfirmedSubmissionWork`), while staging this
+          // attempt's resume in `application_resume_archive` so crash/send
+          // recovery and `getResumeArtifact` see it immediately.
+          sql(`INSERT INTO application_resume_archive (application_id, attempt, resume_artifact_json)
+            VALUES (?, ?, ?)
+            ON CONFLICT(application_id, attempt) DO UPDATE SET
+              resume_artifact_json = excluded.resume_artifact_json`).run(
+            id,
+            attempt,
+            JSON.stringify(artifact),
+          );
+          return true;
+        }
         archivePreviousResume(id, attempt);
+        sql(
+          "DELETE FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
+        ).run(id, attempt);
         sql(`INSERT INTO application_details (application_id, attempt, resume_artifact_json, profile_digest)
           VALUES (?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET attempt = excluded.attempt,
           resume_artifact_json = excluded.resume_artifact_json, execution_json = NULL,
@@ -1116,7 +1520,7 @@ export function createApplicationStore(store: JobStore) {
           );
         if (result.changes) {
           sql(
-            "UPDATE applications SET quiet_needs_you = 0 WHERE id = ? AND attempt = ?",
+            "UPDATE applications SET quiet_needs_you = 0, daily_run_owned = 0 WHERE id = ? AND attempt = ?",
           ).run(id, attempt);
           changed([getApplication(id)!.jobId]);
         }
@@ -1131,15 +1535,7 @@ export function createApplicationStore(store: JobStore) {
       const parsedArtifact = ApplicationResumeArtifactSchema.parse(
         work.resumeArtifact,
       );
-      const rebasedArtifactPath = rebaseResumePdfPath(
-        parsedArtifact.filePath,
-        dataDir,
-        { sha256: parsedArtifact.sha256 },
-      );
-      const resumeArtifact =
-        rebasedArtifactPath === parsedArtifact.filePath
-          ? parsedArtifact
-          : { ...parsedArtifact, filePath: rebasedArtifactPath };
+      const resumeArtifact = rebaseResumeArtifactPaths(parsedArtifact, dataDir);
       const execution = ApplyExecutionResultSchema.parse(work.execution);
       const review = ApplicationReviewCardSchema.nullable().parse(
         work.reviewCard,
@@ -1155,6 +1551,9 @@ export function createApplicationStore(store: JobStore) {
         if (resumeArtifact.jobId !== String(current.jobId))
           throw new Error("The application resume belongs to another job.");
         archivePreviousResume(id, work.attempt);
+        sql(
+          "DELETE FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
+        ).run(id, work.attempt);
         sql(`INSERT INTO application_details
           (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
@@ -1188,15 +1587,7 @@ export function createApplicationStore(store: JobStore) {
       const parsedArtifact = ApplicationResumeArtifactSchema.parse(
         work.resumeArtifact,
       );
-      const rebasedArtifactPath = rebaseResumePdfPath(
-        parsedArtifact.filePath,
-        dataDir,
-        { sha256: parsedArtifact.sha256 },
-      );
-      const resumeArtifact =
-        rebasedArtifactPath === parsedArtifact.filePath
-          ? parsedArtifact
-          : { ...parsedArtifact, filePath: rebasedArtifactPath };
+      const resumeArtifact = rebaseResumeArtifactPaths(parsedArtifact, dataDir);
       const execution = ApplyExecutionResultSchema.parse(work.execution);
       const review = ApplicationReviewCardSchema.nullable().parse(
         work.reviewCard,
@@ -1238,6 +1629,9 @@ export function createApplicationStore(store: JobStore) {
         } else {
           archivePreviousResume(id, work.attempt);
         }
+        sql(
+          "DELETE FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
+        ).run(id, work.attempt);
         sql(`INSERT INTO application_details
           (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
@@ -1376,11 +1770,12 @@ export function createApplicationStore(store: JobStore) {
       callId: string | null,
     ): ApplicationRow | null {
       return store.transaction(() => {
+        ensureFactsSnapshot(store);
         const row =
           sql(`UPDATE applications SET state='running', attempt=attempt+1,
           person_send=1, review_refill=0, send_request=COALESCE(?, send_request),
           error=NULL, updated_at=?, facts_revision=(SELECT revision FROM application_facts_revision WHERE id=1),
-          answer_recheck_at=NULL
+          answer_recheck_at=NULL, answer_recheck_revision=NULL
           WHERE id=? AND attempt=? AND submitted_at IS NULL
           AND (? IS NULL OR COALESCE(send_request,'')<>?)
           AND (state='ready' OR (state='uncertain' AND ? IS NOT NULL))
@@ -1420,6 +1815,29 @@ export function createApplicationStore(store: JobStore) {
       ).get(id);
     },
 
+    /** True when queued directly from an untouched Daily run shortlist. */
+    isDailyRunOwned(id: number): boolean {
+      return !!sql(
+        "SELECT 1 FROM applications WHERE id = ? AND daily_run_owned = 1",
+      ).get(id);
+    },
+
+    /** True when the person explicitly confirmed applying to this specific job despite a hard eligibility conflict. */
+    isEligibilityConflictConfirmed(id: number): boolean {
+      return !!sql(
+        "SELECT 1 FROM applications WHERE id = ? AND eligibility_conflict_confirmed = 1",
+      ).get(id);
+    },
+
+    /** Records a one-time confirmation for this specific application only. */
+    confirmEligibilityConflict(id: number): void {
+      store.transaction(() => {
+        sql(
+          "UPDATE applications SET eligibility_conflict_confirmed = 1 WHERE id = ?",
+        ).run(id);
+      });
+    },
+
     /** Only an explicit Try again / Apply again queues another preparation. */
     retryPreparation(
       id: number,
@@ -1431,6 +1849,8 @@ export function createApplicationStore(store: JobStore) {
         const automatic = options?.automatic === true;
         const row = sql(`UPDATE applications SET
           prior_verdict_json = CASE
+            WHEN site_quota_paused = 1 AND attempt = 0
+              THEN prior_verdict_json
             WHEN posting_closed = 1
               OR disposition IS NOT NULL
               OR COALESCE(trim(error), '') <> ''
@@ -1449,12 +1869,15 @@ export function createApplicationStore(store: JobStore) {
           state='queued', review_refill=0,
           queued_in_bulk=CASE WHEN ? = 1 THEN queued_in_bulk ELSE 0 END,
           quiet_needs_you=CASE WHEN ? = 1 THEN quiet_needs_you ELSE 0 END,
+          daily_run_owned=CASE WHEN ? = 1 THEN daily_run_owned ELSE 0 END,
+          site_quota_paused=0,
           queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0,
           answer_recheck_at=NULL
           WHERE id=? AND attempt=? AND state IN ('ready','needs_you','stopped','failed')
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
           RETURNING job_id`).get(
+          automatic ? 1 : 0,
           automatic ? 1 : 0,
           automatic ? 1 : 0,
           now,
@@ -1464,17 +1887,41 @@ export function createApplicationStore(store: JobStore) {
         ) as { job_id: number } | undefined;
         if (row) {
           if (!automatic) {
-            const job = sql("SELECT url, apply_url FROM jobs WHERE id = ?").get(
-              row.job_id,
-            ) as { url: string; apply_url: string | null } | undefined;
+            const job = sql(
+              "SELECT company, url, apply_url FROM jobs WHERE id = ?",
+            ).get(row.job_id) as
+              | { company: string; url: string; apply_url: string | null }
+              | undefined;
             const targetOrigin = job
               ? (normalizeHttpOrigin(job.apply_url) ??
                 normalizeHttpOrigin(job.url))
               : null;
-            if (targetOrigin) {
-              sql("DELETE FROM site_quota_cooldowns WHERE origin = ?").run(
-                targetOrigin,
-              );
+            const visitedOrigins = (
+              sql(
+                "SELECT origin FROM application_origins WHERE application_id = ?",
+              ).all(id) as Array<{ origin: string }>
+            )
+              .map((entry) => normalizeHttpOrigin(entry.origin))
+              .filter((entry): entry is string => entry !== null);
+            const clearOrigins = new Set<string>([
+              ...(targetOrigin ? [targetOrigin] : []),
+              ...visitedOrigins,
+            ]);
+            const employerKey = job?.company
+              ? normalizeEmployerKey(job.company)
+              : "";
+            for (const clearOrigin of clearOrigins) {
+              if (employerKey) {
+                sql(
+                  `DELETE FROM site_quota_cooldowns
+                   WHERE origin = ? AND (scope = 'platform' OR employer_key = ?)`,
+                ).run(clearOrigin, employerKey);
+              } else {
+                sql(
+                  `DELETE FROM site_quota_cooldowns
+                   WHERE origin = ? AND scope = 'platform'`,
+                ).run(clearOrigin);
+              }
             }
           }
           sql(
@@ -1526,6 +1973,39 @@ export function createApplicationStore(store: JobStore) {
         changed([current.jobId]);
         return true;
       });
+    },
+
+    /** Checking a past press must never transition a stopped job through submitting. */
+    recordStoppedCheck(
+      id: number,
+      attempt: number,
+      receipt: SubmissionOutcomeRecord,
+    ): boolean {
+      const row = sql(
+        "SELECT job_id FROM applications WHERE id=? AND attempt=? AND state='stopped'",
+      ).get(id, attempt);
+      if (!row) return false;
+      receipt = SubmissionOutcomeRecordSchema.parse(receipt);
+      if (
+        !isOwnApplicationAttemptLineage(
+          { id, jobId: Number(row.job_id), attempt },
+          receipt,
+        )
+      )
+        throw new Error("The receipt belongs to another application attempt.");
+      if (receipt.outcome === "submitted")
+        return this.followSendLedger(id, attempt, receipt);
+      // The ledger already holds revisions of sibling keys. Update only the
+      // matching row-only receipt and retain a separate settled pointer.
+      sql(`UPDATE applications SET submission_outcome_id=?, submission_outcome_json=?
+        WHERE id=? AND json_extract(submission_outcome_json,'$.idempotencyKey')=?`).run(
+        receipt.id,
+        JSON.stringify(receipt),
+        id,
+        receipt.idempotencyKey,
+      );
+      deliveryChanged(Number(row.job_id));
+      return true;
     },
 
     /** The state is written before the existing guarded send can be armed. */
@@ -1603,7 +2083,7 @@ export function createApplicationStore(store: JobStore) {
             id,
             attempt,
           ) as { job_id: number } | undefined;
-        if (row) changed([row.job_id]);
+        if (row) deliveryChanged(row.job_id);
       });
     },
 
@@ -1613,6 +2093,7 @@ export function createApplicationStore(store: JobStore) {
       attempt: number,
       receipt: SubmissionOutcomeRecord,
       fallbackError?: string | null,
+      options?: { stopOnNotSubmitted?: boolean },
     ): boolean {
       receipt = SubmissionOutcomeRecordSchema.parse(receipt);
       return store.transaction(() => {
@@ -1635,31 +2116,44 @@ export function createApplicationStore(store: JobStore) {
           throw new Error(
             "The submission receipt belongs to another application attempt.",
           );
+        const stopOnNotSubmitted =
+          options?.stopOnNotSubmitted === true &&
+          receipt.outcome === "not_submitted";
         const state =
           receipt.outcome === "submitted"
             ? "submitted"
             : receipt.outcome === "outcome_uncertain"
               ? "uncertain"
-              : receipt.browserAction?.reason === "model_observed_outcome" ||
-                  receipt.browserAction?.reason ===
-                    "model_reported_send_without_prior_intent"
-                ? "failed"
-                : "ready";
+              : stopOnNotSubmitted
+                ? "stopped"
+                : receipt.browserAction?.reason === "model_observed_outcome" ||
+                    receipt.browserAction?.reason ===
+                      "model_reported_send_without_prior_intent"
+                  ? "failed"
+                  : "ready";
         const error =
-          state === "failed"
-            ? (receipt.evidence
-                .map((entry) => entry.summary.trim())
-                .find(Boolean) ??
-              (fallbackError?.trim() || null) ??
-              (receipt.browserAction?.detail?.trim() || null) ??
-              FAILED_APPLICATION_FALLBACK_ERROR)
-            : null;
+          state === "stopped"
+            ? (fallbackError?.trim() ||
+                receipt.evidence.map((entry) => entry.summary.trim()).find(Boolean) ||
+                receipt.browserAction?.detail?.trim() ||
+                null)
+            : state === "failed"
+              ? (receipt.evidence
+                  .map((entry) => entry.summary.trim())
+                  .find(Boolean) ??
+                (fallbackError?.trim() || null) ??
+                (receipt.browserAction?.detail?.trim() || null) ??
+                FAILED_APPLICATION_FALLBACK_ERROR)
+              : null;
         const submittedAtMs =
           receipt.outcome === "submitted"
             ? Date.parse(receipt.verifiedAt!)
             : null;
         const clearDisposition =
-          state === "submitted" || state === "uncertain" || state === "failed";
+          state === "submitted" ||
+          state === "uncertain" ||
+          state === "failed" ||
+          state === "stopped";
         // Preserve posting_closed when settling a closed posting to not_submitted
         // so closed postings never re-offer Apply.
         const clearPostingClosed =
@@ -1693,7 +2187,7 @@ export function createApplicationStore(store: JobStore) {
         ) {
           invalidateEmployerFits(store, current.company, id);
         }
-        changed([current.jobId]);
+        deliveryChanged(current.jobId);
         return true;
       });
     },
@@ -1750,7 +2244,7 @@ export function createApplicationStore(store: JobStore) {
           );
         }
         invalidateEmployerFits(store, current.company, id);
-        changed([current.jobId]);
+        deliveryChanged(current.jobId);
         return true;
       });
     },
@@ -1793,10 +2287,16 @@ export function createApplicationStore(store: JobStore) {
     ): boolean {
       outcome = SubmissionOutcomeRecordSchema.parse(outcome);
       const current = getApplication(id);
-      if (
-        !current ||
-        !settlesUncertainSend(current, this.getSubmissionReceipt(id))
-      )
+      if (!current) return false;
+      // Resolving a ledger key changes the preferred receipt before this
+      // callback. Do not mistake the next sibling for the one just checked.
+      const review = this.getSendReview(id);
+      const recorded =
+        review &&
+        [review.receipt, ...review.others].find((r) => r?.id === outcome.id);
+      if (recorded && this.recordStoppedCheck(id, current.attempt, recorded))
+        return true;
+      if (!settlesUncertainSend(current, this.getSubmissionReceipt(id)))
         return false;
       if (!this.canResolveUncertainSend(id, outcome))
         throw new Error("The outcome belongs to another application attempt.");
@@ -1831,7 +2331,7 @@ export function createApplicationStore(store: JobStore) {
               submittedAtMs ?? Date.now(),
             );
             invalidateEmployerFits(store, current.company, id);
-            changed([current.jobId]);
+            deliveryChanged(current.jobId);
             return true;
           }
           return false;
@@ -1868,7 +2368,7 @@ export function createApplicationStore(store: JobStore) {
           );
         }
         invalidateEmployerFits(store, current.company, id);
-        changed([current.jobId]);
+        deliveryChanged(current.jobId);
         return true;
       });
     },
@@ -1881,6 +2381,39 @@ export function createApplicationStore(store: JobStore) {
         ).run(Date.now());
         if (result.changes) changed();
       });
+    },
+
+    /** Leave answered forms queued. Their next attempt can pick up a new approval. */
+    unstartedAwaitingApproval(changedJobIds: readonly number[] | null): number[] {
+      const filter = changedJobIds === null
+        ? ""
+        : "AND a.job_id IN (SELECT value FROM json_each(?))";
+      return sql(`SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id
+          WHERE a.state='queued' AND a.attempt=0 AND a.posting_closed=0
+            AND a.disposition IS NULL AND a.submitted_at IS NULL
+            ${filter} AND ${APPLICATION_AWAITS_APPROVAL}`)
+        .all(...(changedJobIds === null ? [] : [JSON.stringify(changedJobIds)]))
+        .map((row) => Number(row.id));
+    },
+
+    /** A prepared form is tied to its own attachment. Earlier attempts are history. */
+    preparedForResumeReview(changedJobIds: readonly number[] | null) {
+      const filter = changedJobIds === null
+        ? ""
+        : "AND a.job_id IN (SELECT value FROM json_each(?))";
+      const attachment = "COALESCE(d.resume_artifact_json,h.resume_artifact_json)";
+      return sql(`SELECT a.id, a.job_id AS jobId, a.attempt
+        FROM applications a
+        LEFT JOIN resumes r ON r.job_id=a.job_id
+        LEFT JOIN application_details d ON d.application_id=a.id AND d.attempt=a.attempt
+        LEFT JOIN application_resume_archive h ON h.application_id=a.id AND h.attempt=a.attempt
+        WHERE a.state='ready' AND a.posting_closed=0 AND a.disposition IS NULL AND a.submitted_at IS NULL
+          ${filter}
+          AND (r.level='aggressive' OR (r.job_id IS NULL AND ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE})
+            OR CASE WHEN json_valid(${attachment}) THEN json_extract(${attachment},'$.level')='aggressive' END)`)
+        .all(...(changedJobIds === null ? [] : [JSON.stringify(changedJobIds)])) as {
+          id: number; jobId: number; attempt: number;
+        }[];
     },
 
     listWorkInState(
@@ -1919,7 +2452,18 @@ export function createApplicationStore(store: JobStore) {
       const query = ApplicationListQuerySchema.parse(input);
       const clauses: string[] = [];
       const params: SQLInputValue[] = [];
-      if (query.state !== null) {
+      const ready = query.state === "ready";
+      const reviews =
+        query.state === "uncertain" ? applicationSendReviews(sql) : null;
+      if (reviews) {
+        clauses.push(IN_SEND_REVIEW);
+        params.push(reviewQueue(sql));
+      } else if (ready) {
+        clauses.push(
+          "a.state = ? AND a.posting_closed = 0 AND a.disposition IS NULL",
+        );
+        params.push(query.state);
+      } else if (query.state !== null) {
         clauses.push(
           "CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END = ?",
         );
@@ -1947,14 +2491,34 @@ export function createApplicationStore(store: JobStore) {
         params.push(cursor[0] as number, cursor[1] as number);
       }
       const records = sql(
-        `SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
+        `SELECT ${COLUMNS}${ready ? `, ${READY_REVIEW}` : ""}
+         FROM applications a JOIN jobs j ON j.id = a.job_id
+         ${ready ? "LEFT JOIN application_details d ON d.application_id = a.id" : ""}
          ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
          ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`,
-      ).all(...params, query.limit + 1) as Row[];
+      ).all(...params, query.limit + 1) as (Row & {
+        ready_review?: "receipt" | "none" | "filled" | "empty";
+      })[];
       const page = records.slice(0, query.limit);
       const last = page.at(-1);
       return {
-        rows: page.map(toRow),
+        rows: page.map((row) => {
+          const review = reviews?.get(row.id);
+          if (review?.uncertainCount) {
+            const finding = review.receipt?.evidence.find((entry) => entry.receiptCheck);
+            return {
+              ...toRow(row), uncertainSendCount: review.uncertainCount,
+              ...(finding?.receiptCheck ? {
+                receiptCheck: finding.receiptCheck,
+                receiptCheckNote: finding.summary,
+              } : {}),
+            };
+          }
+          return row.ready_review === "empty" ||
+            (row.ready_review === "none" && row.error?.trim())
+            ? { ...toRow(row), unfilledReady: true }
+            : toRow(row);
+        }),
         nextCursor:
           records.length > query.limit && last
             ? Buffer.from(
@@ -1975,6 +2539,21 @@ export function createApplicationStore(store: JobStore) {
       );
     },
 
+    /** In claim order, with exactly the same eligibility and exclusions as claimNext. */
+    *claimableWork(
+      rejectedIds: ReadonlySet<number>,
+      factsRecheck: FactsRecheck,
+      deferredIds?: ReadonlySet<number>,
+    ): Iterable<ClaimableApplication> {
+      yield* sql(`SELECT a.id, a.attempt, a.mode, a.state, a.queued_at AS queuedAt,
+          a.queued_in_bulk AS queuedInBulk, a.person_send AS personSend,
+          j.company, j.title, j.url, j.apply_url AS applyUrl
+        FROM applications a JOIN jobs j ON j.id=a.job_id
+        WHERE ${CLAIMABLE_APPLICATION} ORDER BY a.queued_at, a.id`).iterate(
+        ...claimParameters(rejectedIds, factsRecheck, deferredIds),
+      ) as Iterable<ClaimableApplication>;
+    },
+
     /** Claims one queued row or a parked form due to be read again. */
     claimNext(
       excludedIds: ReadonlySet<number> = new Set(),
@@ -1982,10 +2561,12 @@ export function createApplicationStore(store: JobStore) {
       deferredIds?: ReadonlySet<number>,
     ): ApplicationRow | null {
       return store.transaction(() => {
+        // The facts this attempt reads, for telling it later what changed.
+        ensureFactsSnapshot(store);
         const row = sql(
           `UPDATE applications SET state = 'running', attempt = attempt + 1, updated_at = ?,
            facts_revision = (SELECT revision FROM application_facts_revision WHERE id=1),
-           answer_recheck_at = NULL,
+           answer_recheck_at = NULL, answer_recheck_revision = NULL,
            error = CASE WHEN error = ? THEN NULL ELSE error END
            WHERE id = (
              SELECT a.id FROM applications a JOIN jobs j ON j.id = a.job_id
@@ -2083,7 +2664,7 @@ export function createApplicationStore(store: JobStore) {
                  stage_note = 'Closed: this vacancy is no longer accepting applications.'
              WHERE id = ?
                AND (stage IN ('found', 'shortlisted', 'resume')
-                 OR (stage = 'hidden' AND hide_owner = 'age_retention'))`,
+                 OR (stage = 'hidden' AND hide_owner IN ('age_retention', 'ineligible_listing')))`,
           ).run(Date.now(), row.job_id);
           if (retired.changes && existingJob) {
             store.notify({
@@ -2156,17 +2737,35 @@ export function createApplicationStore(store: JobStore) {
       });
     },
 
-    stop(id: number): boolean {
+    stop(id: number, reason?: string): boolean {
       return store.transaction(() => {
-        const row = sql(
-          `UPDATE applications SET state = 'stopped', updated_at = ?, answer_recheck_at = NULL
-           WHERE id = ? AND state IN ('queued', 'running', 'needs_you', 'ready')
-           RETURNING job_id, error`,
-        ).get(Date.now(), id) as
-          | { job_id: number; error: string | null }
-          | undefined;
+        const row =
+          reason === undefined
+            ? (sql(
+                `UPDATE applications
+                 SET state = 'stopped', updated_at = ?, answer_recheck_at = NULL,
+                     daily_run_owned = 0, site_quota_paused = 0
+                 WHERE id = ? AND state IN ('queued', 'running', 'needs_you', 'ready')
+                 RETURNING job_id, error`,
+              ).get(Date.now(), id) as
+                | { job_id: number; error: string | null }
+                | undefined)
+            : (sql(
+                `UPDATE applications
+                 SET state = 'stopped', error = ?, updated_at = ?, answer_recheck_at = NULL,
+                     daily_run_owned = 0, site_quota_paused = 0
+                 WHERE id = ? AND state IN ('queued', 'running', 'needs_you', 'ready')
+                   AND submitted_at IS NULL
+                   AND COALESCE(json_extract(submission_outcome_json, '$.outcome'), 'not_submitted') = 'not_submitted'
+                 RETURNING job_id, error`,
+              ).get(reason, Date.now(), id) as
+                | { job_id: number; error: string | null }
+                | undefined);
         if (row) {
-          if (row.error?.trim())
+          if (
+            row.error?.trim() &&
+            row.error.trim() !== AGGRESSIVE_APPROVAL_REQUIRED_ERROR
+          )
             invalidateEmployerFits(store, getApplication(id)!.company, id);
           changed([row.job_id]);
         }
@@ -2174,9 +2773,89 @@ export function createApplicationStore(store: JobStore) {
       });
     },
 
+    /**
+     * Stop, recording who stopped it as the caller knows it. Also cancel
+     * work waiting for AI access. The row's reason becomes the stop's cause, so
+     * the next start never backfills it as unrecorded. The attempt's earlier
+     * summary stays in its execution record.
+     */
+    stopByCause(id: number, cause: ApplicationStopCause): boolean {
+      return store.transaction(() => {
+        const prior = sql(
+          `SELECT state, error FROM applications
+           WHERE id = ? AND (state IN ('queued', 'running', 'needs_you', 'ready')
+             OR (state = 'failed' AND submitted_at IS NULL AND
+               COALESCE(json_extract(submission_outcome_json, '$.outcome'), 'not_submitted') = 'not_submitted'))`,
+        ).get(id) as { state: string; error: string | null } | undefined;
+        if (!prior || (prior.state === "failed" && !isAiProviderAccessMessage(prior.error)))
+          return false;
+        const row = sql(
+          `UPDATE applications
+           SET state = 'stopped', error = ?, updated_at = ?, answer_recheck_at = NULL,
+               daily_run_owned = 0, site_quota_paused = 0
+           WHERE id = ? AND state = ?
+           RETURNING job_id`,
+        ).get(APPLICATION_STOP_REASONS[cause], Date.now(), id, prior.state) as
+          | { job_id: number }
+          | undefined;
+        if (!row) return false;
+        // As with a bare stop: only a row that already carried an outcome
+        // changes what fit assessments know about the employer.
+        if (
+          prior.error?.trim() &&
+          prior.error.trim() !== AGGRESSIVE_APPROVAL_REQUIRED_ERROR
+        )
+          invalidateEmployerFits(store, getApplication(id)!.company, id);
+        changed([row.job_id]);
+        return true;
+      });
+    },
+
+    /**
+     * A send the ledger recorded as not sent, kept on the still-running row
+     * before the model's own finish (a skip, a closed posting) settles it.
+     * Nothing else about the row changes.
+     */
+    retainNotSubmittedSend(
+      id: number,
+      attempt: number,
+      receipt: SubmissionOutcomeRecord,
+    ): boolean {
+      receipt = SubmissionOutcomeRecordSchema.parse(receipt);
+      if (receipt.outcome !== "not_submitted") return false;
+      return store.transaction(() => {
+        const current = getApplication(id);
+        if (
+          !current ||
+          current.attempt !== attempt ||
+          current.state !== "running"
+        )
+          return false;
+        if (!isOwnApplicationAttemptLineage(current, receipt))
+          throw new Error(
+            "The send receipt belongs to another application attempt.",
+          );
+        sql(
+          "UPDATE applications SET submission_outcome_id = ?, submission_outcome_json = ?, updated_at = ? WHERE id = ? AND attempt = ?",
+        ).run(receipt.id, JSON.stringify(receipt), Date.now(), id, attempt);
+        changed([current.jobId]);
+        return true;
+      });
+    },
+
     ...createPacingAndQuotaMethods(store, sql, changed),
 
     needsYou: createNeedsYouStore(store, changed),
+    /** The model's review of waiting forms after the person's facts change. */
+    factsRecheck: {
+      ensureSnapshot: () => store.transaction(() => ensureFactsSnapshot(store)),
+      review: (settledBy: number) => factsRecheckReview(store, settledBy),
+      record: (
+        revision: number,
+        considered: readonly number[],
+        reopen: readonly number[],
+      ) => recordFactsRecheck(store, revision, considered, reopen),
+    },
   };
 }
 
@@ -2230,7 +2909,7 @@ const VERIFICATION_CODE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b(code)\s*(?:is|:|=)\s*\d{4,8}\b/giu, "$1 [code omitted]"],
 ];
 
-function sanitizeFitEvidenceText(
+function prepareFitEvidenceText(
   value: string,
   options?: { trackerBody?: boolean },
 ): string {
@@ -2252,9 +2931,11 @@ function sanitizeFitEvidenceText(
       ? `${sanitized}${trailing}`
       : `[mailbox address omitted]${trailing}`;
   });
-  text = sanitizeDurableMailboxEvidence(text);
-  text = String(traceSafe(text));
-  text = text.replace(
+  return sanitizeDurableMailboxEvidence(text);
+}
+
+function finishFitEvidenceText(value: string): string {
+  let text = value.replace(
     EXTRA_EMAIL_HEADER_PATTERN,
     "$1$2: [mailbox text omitted]",
   );
@@ -2273,8 +2954,13 @@ function compactFitEvidenceText(
   value: string,
   options?: { trackerBody?: boolean },
 ): string {
-  const sanitized = sanitizeFitEvidenceText(value, options);
-  const collapsed = sanitized.replace(/\s+/gu, " ").trim();
+  return compactRedactedEvidence(
+    String(traceSafe(prepareFitEvidenceText(value, options))),
+  );
+}
+
+function compactRedactedEvidence(value: string): string {
+  const collapsed = finishFitEvidenceText(value).replace(/\s+/gu, " ").trim();
   if (collapsed.length <= MAX_FIT_EVIDENCE_CHARS) return collapsed;
   const cutoff = MAX_FIT_EVIDENCE_CHARS - 1;
   const trimmed = collapsed
@@ -2311,6 +2997,9 @@ export function readFitCompanyApplicationHistory(
 ) {
   const names = new Set(companies.map(normalizeEmployerKey).filter(Boolean));
   type MutableFitHistory = {
+    priorPostingReads: Array<
+      NonNullable<FitCompanyApplicationHistory["priorPostingReads"]>[number]
+    >;
     priorSends: Array<{
       company: string;
       title: string;
@@ -2354,7 +3043,12 @@ export function readFitCompanyApplicationHistory(
   const getFacts = (name: string): MutableFitHistory => {
     let facts = working.get(name);
     if (!facts) {
-      facts = { priorSends: [], priorStops: [], recordedOutcomes: [] };
+      facts = {
+        priorPostingReads: [],
+        priorSends: [],
+        priorStops: [],
+        recordedOutcomes: [],
+      };
       working.set(name, facts);
     }
     return facts;
@@ -2423,15 +3117,16 @@ export function readFitCompanyApplicationHistory(
   const settledIdempotencyKeys = new Set<string>();
   const settledPreflightIds = new Set<string>();
 
+  const historyUrls = applicationHistoryUrls(store);
   const rows = store
     .sql(
       `SELECT a.id, a.job_id, j.company, j.title, j.url, j.apply_url,
               a.state, a.disposition, a.posting_closed, a.submitted_at, a.updated_at,
               a.error, a.submission_outcome_json,
-              d.execution_json, d.review_json
+              COALESCE(h.revision, 0) AS journal_revision
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
-       LEFT JOIN application_details d ON d.application_id = a.id
+       LEFT JOIN temp.history_journals h ON h.id = a.id
        WHERE a.state IN ('submitted', 'stopped', 'failed', 'uncertain', 'needs_you')
           OR a.submitted_at IS NOT NULL
           OR a.disposition IS NOT NULL
@@ -2453,8 +3148,7 @@ export function readFitCompanyApplicationHistory(
     updated_at: number;
     error: string | null;
     submission_outcome_json: string | null;
-    execution_json: string | null;
-    review_json: string | null;
+    journal_revision: number;
   }[];
 
   for (const row of rows) {
@@ -2471,15 +3165,7 @@ export function readFitCompanyApplicationHistory(
         settledPreflightIds.add(parsedOutcome.preflightId);
       }
     }
-    const recordedUrls = mergeRecordedUrls(
-      undefined,
-      extractRecordedApplicationUrls({
-        executionJson: row.execution_json,
-        reviewJson: row.review_json,
-        outcomeJson: row.submission_outcome_json,
-      }),
-      known,
-    );
+    const recordedUrls = mergeRecordedUrls(undefined, historyUrls(row), known);
     const reason = row.error?.trim() ? compactFitEvidenceText(row.error) : null;
     const sent =
       row.state === "submitted" ||
@@ -2782,9 +3468,50 @@ export function readFitCompanyApplicationHistory(
     }
   }
 
+  // A posting can be checked before Apply ever creates a row. Keep the
+  // reader's dated observation distinct from attempts and send outcomes.
+  const reads = store
+    .sql(
+      `SELECT j.company, j.title, j.url, j.apply_url, r.updated_at,
+              r.posting_result_json, r.error
+         FROM resumes r JOIN jobs j ON j.id = r.job_id
+        WHERE r.state = 'failed' AND r.recoverable_read = 0
+        ORDER BY r.updated_at DESC, r.job_id DESC`,
+    )
+    .all() as {
+    company: string;
+    title: string;
+    url: string;
+    apply_url: string | null;
+    updated_at: number;
+    posting_result_json: string | null;
+    error: string | null;
+  }[];
+  for (const row of reads) {
+    const name = normalizeEmployerKey(row.company);
+    if (!names.has(name)) continue;
+    const result = readResumePostingResult(row.posting_result_json, row.error);
+    if (!result) continue;
+    const url = safePostingUrl(row.url);
+    getFacts(name).priorPostingReads.push({
+      company: row.company,
+      title: row.title,
+      ...(url ? { url } : {}),
+      applyUrl: safeApplyPostingUrl(row.apply_url),
+      updatedAt: toIso(row.updated_at),
+      category: result.category,
+      reason: finishFitEvidenceText(
+        String(traceSafe(prepareFitEvidenceText(result.reason))),
+      ),
+    });
+  }
+
   const history = new Map<string, FitCompanyApplicationHistory>();
   for (const [name, facts] of working) {
     history.set(name, {
+      ...(facts.priorPostingReads.length
+        ? { priorPostingReads: facts.priorPostingReads }
+        : {}),
       priorSends: facts.priorSends,
       priorStops: facts.priorStops,
       ...(facts.recordedOutcomes.length
@@ -2841,7 +3568,7 @@ export function readSavedCountryOptionFallbacks(
 export function readSavedFitAnswers(store: JobStore): SavedFitAnswer[] {
   const rows = store
     .sql(
-      `SELECT label, prompt, answer, country FROM form_answers
+      `SELECT label, prompt, answer, country, updated_at FROM form_answers
        WHERE needs_confirmation=0 AND answer <> '' AND site_origin = '' ORDER BY id`,
     )
     .all() as Array<{
@@ -2849,9 +3576,11 @@ export function readSavedFitAnswers(store: JobStore): SavedFitAnswer[] {
     prompt: string;
     answer: string;
     country: string;
+    updated_at: number;
   }>;
   return rows.map((row) => ({
     question: row.prompt || row.label,
+    savedAt: row.updated_at,
     answer: row.answer,
     ...(row.country ? { country: row.country } : {}),
   }));
@@ -2884,6 +3613,25 @@ export function readSavedApplicationAnswers(
     role_families_json: string;
     proof_entry_ids_json: string;
   }>;
+  // Previously answered forms identify context for the question. The
+  // saved value itself may have been corrected since it was first asked.
+  const asked = new Map<number, { company: string; title: string; askedAt: number }[]>();
+  const forms = store.sql(
+    `SELECT DISTINCT f.id AS answerId, j.company, j.title, t.opened_at AS askedAt
+     FROM needs_you t
+     JOIN application_needs_you l ON l.task_id = t.id
+     JOIN applications a ON a.id = l.application_id
+     JOIN jobs j ON j.id = a.job_id
+     JOIN form_answers f ON f.answer_key = t.answer_key AND f.country = t.country
+       AND (f.site_origin = '' OR f.site_origin = t.site_origin)
+     WHERE t.kind = 'question' AND t.answer IS NOT NULL
+     ORDER BY t.opened_at DESC, j.company, j.title`,
+  ).all() as { answerId: number; company: string; title: string; askedAt: number }[];
+  for (const { answerId, ...form } of forms) {
+    const list = asked.get(answerId) ?? [];
+    list.push(form);
+    asked.set(answerId, list);
+  }
   return rows.map((row) => ({
     context: {
       options: JSON.parse(row.options_json) as string[],
@@ -2892,6 +3640,7 @@ export function readSavedApplicationAnswers(
       savedAt: row.updated_at,
       givenBy: row.needs_confirmation ? "unconfirmed suggestion" : "person",
       country: row.country,
+      ...(asked.has(row.id) ? { askedBy: asked.get(row.id) } : {}),
     },
     needsConfirmation: row.needs_confirmation === 1,
     id: `form_answer_${row.id}`,

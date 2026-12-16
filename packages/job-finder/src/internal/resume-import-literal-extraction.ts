@@ -1,4 +1,3 @@
-import { selfLimitSlice } from "@nestor/core";
 import type {
   ResumeDocumentBundle,
   ResumeImportFieldCandidate,
@@ -6,7 +5,10 @@ import type {
 } from "@nestor/contracts";
 
 import { toCandidate } from "./resume-import-candidate-utils";
-import { isClearlyResumeDateRange } from "./resume-import-common";
+import {
+  isClearlyResumeDateRange,
+  normalizeImportCurrency,
+} from "./resume-import-common";
 
 function normalizeEmail(value: string): string | null {
   const trimmed = value.trim();
@@ -15,13 +17,25 @@ function normalizeEmail(value: string): string | null {
 
 function cleanLocationCandidate(value: string): string | null {
   const trimmed = value.trim();
-  const withoutPrefix = trimmed.replace(/^Address:\s*/i, "");
+  const withoutPrefix = trimmed.replace(/^(?:Address|Location)\s*:\s*/i, "");
   const withoutSuffix = withoutPrefix.replace(/\s*\([^)]*\)\s*$/u, "");
   return withoutSuffix.trim() || null;
 }
 
+function stripHeaderDecorations(value: string): string {
+  return value
+    .trim()
+    .replace(/^#+\s*/, "")
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)$/, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const literalSectionHeadingPattern =
+  /^(?:summary|profile|about(?:\s+me)?|(?:technical|core|key|additional)?\s*skills?|work\s+experience|professional\s+experience|experience|internships?|internship\s+experience|education|projects?|certifications?|languages?|work\s+preferences|employment\s+preferences)\s*[:–—-]?$/i;
+
 function isLikelyNameToken(value: string): boolean {
-  return /^[A-Z][A-Za-z.'-]*$/.test(value) || /^[A-Z]{2,}$/.test(value);
+  return /^\p{Lu}[\p{L}\p{M}.'’ʼ-]*$/u.test(value);
 }
 
 const nonNamePhrasePattern =
@@ -29,7 +43,7 @@ const nonNamePhrasePattern =
 
 function trimTrailingContactFragments(value: string): string {
   return (
-    cleanLocationCandidate(value.split(/\s*[·|]\s*/)[0] ?? value)
+    cleanLocationCandidate(value.split(/\s*[·|•●;]\s*/)[0] ?? value)
       ?.replace(
         /\s+(?:\(?\+?\d[\d\s().-]{7,}\d\)?|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|https?:\/\/\S+|(?:www\.)?(?:linkedin|github)\.com\/\S+)$/i,
         "",
@@ -39,7 +53,7 @@ function trimTrailingContactFragments(value: string): string {
 }
 
 function extractNameFromHeaderLine(line: string): string | null {
-  const cleaned = line.trim().replace(/\s+/g, " ");
+  const cleaned = stripHeaderDecorations(line);
   const tokens = cleaned.split(/\s+/).filter(Boolean);
 
   for (
@@ -48,7 +62,11 @@ function extractNameFromHeaderLine(line: string): string | null {
     tokenCount += 1
   ) {
     const candidate = tokens.slice(0, tokenCount).join(" ");
-    const remainder = tokens.slice(tokenCount).join(" ").trim();
+    const remainder = tokens
+      .slice(tokenCount)
+      .join(" ")
+      .trim()
+      .replace(/^[|·•●;]\s*/, "");
 
     if (!candidate || !remainder) {
       continue;
@@ -80,19 +98,64 @@ function extractLocationFromHeaderLine(
   line: string,
   fullName: string | null,
 ): string | null {
-  let candidate = line.trim().replace(/\s+/g, " ");
+  let candidate = stripHeaderDecorations(line);
 
   if (fullName) {
     const escapedName = fullName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    candidate = candidate.replace(new RegExp(`^${escapedName}\\s+`, "i"), "");
+    candidate = candidate.replace(
+      new RegExp(`^${escapedName}(?:\\s*[|·•●;]\\s*|\\s+)`, "i"),
+      "",
+    );
+  }
+
+  const rawSegments = candidate
+    .split(/\s*[|·•●;]\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  const labeledSegments = rawSegments.filter((segment) =>
+    /^(?:Address|Location)\s*:/i.test(segment),
+  );
+  const orderedSegments = [
+    ...labeledSegments,
+    ...rawSegments.filter(
+      (segment) => !/^(?:Address|Location)\s*:/i.test(segment),
+    ),
+  ];
+
+  for (const rawSegment of orderedSegments) {
+    if (
+      /^(?:Email|Phone|Tel|Mobile|Website|Portfolio|LinkedIn|GitHub|Languages|Frameworks|Tools|Core|Soft Skills)\s*:/i.test(
+        rawSegment,
+      )
+    ) {
+      continue;
+    }
+    const cleanedSegment = cleanLocationCandidate(rawSegment);
+    if (
+      !cleanedSegment ||
+      /[@]|https?:\/\/|\b(?:linkedin|github)\.com\b/i.test(cleanedSegment) ||
+      /^\+?\d[\d\s().-]{6,}\d$/.test(cleanedSegment)
+    ) {
+      continue;
+    }
+    if (isLikelyLocationValue(cleanedSegment)) {
+      return cleanedSegment;
+    }
   }
 
   candidate = trimTrailingContactFragments(candidate);
 
   if (isLikelyLocationValue(candidate))
     return cleanLocationCandidate(candidate);
+  if (
+    /^(?:Languages|Frameworks|Tools|Core|Soft Skills|Technical Skills)\s*:/i.test(
+      candidate,
+    )
+  ) {
+    return null;
+  }
   const match = candidate.match(
-    /([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|[A-Za-z][A-Za-z\s.'-]+))$/,
+    /(\p{Lu}[\p{L}\p{M}.'’ʼ-]+(?:\s+\p{Lu}[\p{L}\p{M}.'’ʼ-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|\p{L}[\p{L}\p{M}\s.'’ʼ-]+(?:,\s*\p{L}[\p{L}\p{M}\s.'’ʼ-]+)?))$/u,
   );
 
   return cleanLocationCandidate(match?.[1] ?? candidate);
@@ -123,10 +186,7 @@ function isLikelyPersonName(value: string): boolean {
 
   const parts = trimmed.split(/\s+/).filter(Boolean);
   return (
-    parts.length >= 2 &&
-    parts.length <= 4 &&
-    /^[A-Za-z][A-Za-z\s.'-]+$/.test(trimmed) &&
-    parts.every(isLikelyNameToken)
+    parts.length >= 2 && parts.length <= 4 && parts.every(isLikelyNameToken)
   );
 }
 
@@ -154,14 +214,10 @@ function isLikelyLocationValue(value: string): boolean {
   }
 
   return (
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+$/.test(
+    /^\p{L}[\p{L}\p{M}\s'’ʼ-]+(?:,\s*\p{L}[\p{L}\p{M}\s'’ʼ-]+){1,2}$/u.test(
       cleaned,
     ) ||
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+$/.test(cleaned) ||
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?$/.test(
-      cleaned,
-    ) ||
-    /^[A-Za-z][A-Za-z\s.'-]+\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?$/.test(cleaned)
+    /^\p{L}[\p{L}\p{M}\s'’ʼ-]+,?\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?$/u.test(cleaned)
   );
 }
 
@@ -194,13 +250,8 @@ function extractHeaderWorkModes(documentBundle: ResumeDocumentBundle): {
 } {
   const sectionHeadingPattern =
     /^(?:summary|profile|experience|work experience|employment|education|skills|projects?|certifications?|languages?)\s*:?$/i;
-  const headerBlocks = selfLimitSlice(
-    [...documentBundle.blocks].sort(
-      (left, right) => left.readingOrder - right.readingOrder,
-    ),
-    0,
-    12,
-    "packages/job-finder/src/internal/resume-import-literal-extraction.ts:197",
+  const headerBlocks = [...documentBundle.blocks].sort(
+    (left, right) => left.readingOrder - right.readingOrder,
   );
   const modes: Array<"remote" | "hybrid" | "onsite" | "flexible"> = [];
   const evidenceLines: string[] = [];
@@ -648,51 +699,56 @@ export function extractLiteralCandidates(
 ): ResumeImportFieldCandidate[] {
   const text = documentBundle.fullText ?? "";
   const drafts: ResumeImportFieldCandidateDraft[] = [];
-  const nameBlock = selfLimitSlice(
-    documentBundle.blocks,
-    0,
-    8,
-    "packages/job-finder/src/internal/resume-import-literal-extraction.ts:651",
-  ).find((block) => isLikelyPersonName(block.text));
+  const sortedBlocks = [...documentBundle.blocks].sort(
+    (left, right) => left.readingOrder - right.readingOrder,
+  );
+  const headerBlocks: typeof sortedBlocks = [];
+  for (const block of sortedBlocks) {
+    const firstNonEmptyLine = block.text
+      .split(/\r?\n/)
+      .map((line) => stripHeaderDecorations(line))
+      .find(Boolean);
+    if (
+      firstNonEmptyLine &&
+      literalSectionHeadingPattern.test(firstNonEmptyLine)
+    ) {
+      break;
+    }
+    headerBlocks.push(block);
+  }
+  const nameBlock = headerBlocks.find((block) =>
+    isLikelyPersonName(block.text),
+  );
   const emailMatches =
     text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
-  const phoneMatches =
-    text.match(
-      /(\(?\+?\d[\d\s().-]{5,}\d\)?(?:\s*(?:ext\.?|x)\s*\d{1,6})?)/gi,
-    ) ?? [];
-  const urlMatches = text.match(/https?:\/\/[^\s)]+/gi) ?? [];
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
   const firstBlockId = documentBundle.blocks[0]?.id;
+  const firstSectionIndex = lines.findIndex((line) =>
+    literalSectionHeadingPattern.test(stripHeaderDecorations(line)),
+  );
+  const headerLines =
+    firstSectionIndex >= 0 ? lines.slice(0, firstSectionIndex) : lines;
   const literalName =
     nameBlock?.text ??
-    selfLimitSlice(
-      lines,
-      0,
-      12,
-      "packages/job-finder/src/internal/resume-import-literal-extraction.ts:671",
-    )
-      .map((line) => extractNameFromHeaderLine(line))
-      .find(Boolean) ??
-    lines.find((line) => isLikelyPersonName(line)) ??
+    headerLines.map((line) => extractNameFromHeaderLine(line)).find(Boolean) ??
+    headerLines
+      .map((line) => stripHeaderDecorations(line))
+      .find((line) => isLikelyPersonName(line)) ??
     null;
   const inlineLocation =
-    selfLimitSlice(
-      lines,
-      0,
-      12,
-      "packages/job-finder/src/internal/resume-import-literal-extraction.ts:682",
-    )
+    headerLines
       .map((line) => extractLocationFromHeaderLine(line, literalName))
       .find((line) => line && isLikelyLocationValue(line)) ?? null;
   const locationLine =
     inlineLocation ??
     lines.find(
-      (line) => /^Address:/i.test(line) && isLikelyLocationValue(line),
+      (line) =>
+        /^(?:Address|Location)\s*:/i.test(line) && isLikelyLocationValue(line),
     ) ??
-    lines.find((line) => isLikelyLocationValue(line)) ??
+    headerLines.find((line) => isLikelyLocationValue(line)) ??
     null;
 
   if (literalName) {
@@ -736,9 +792,15 @@ export function extractLiteralCandidates(
     });
   }
 
-  const phone = phoneMatches
-    .find((value) => !isClearlyResumeDateRange(value))
-    ?.trim();
+  // Separators inside a phone number must not absorb the next line.
+  const phone = lines
+    .flatMap(
+      (line) =>
+        line.match(
+          /\(?\+?\d[\d\s().-]{5,}\d\)?(?:\s*(?:ext\.?|x)\s*\d{1,6})?/gi,
+        ) ?? [],
+    )
+    .find((value) => !isClearlyResumeDateRange(value));
   if (phone) {
     drafts.push({
       target: { section: "contact", key: "phone", recordId: null },
@@ -805,18 +867,53 @@ export function extractLiteralCandidates(
     (a, b) => a.readingOrder - b.readingOrder,
   )) {
     for (const rawLine of block.text.split(/\r?\n/)) {
-      const line = rawLine.trim();
+      const line = stripHeaderDecorations(rawLine);
       if (/^(?:work|employment) preferences\s*:?$/i.test(line)) {
         inPreferences = true;
         continue;
       }
       if (
-        /^(?:experience|work experience|education|skills|projects?|certifications?|languages?|activities|references|objective|summary)\s*:?$/i.test(
+        /^(?:experience|work experience|professional experience|internships?|internship experience|education|skills|technical skills|projects?|certifications?|languages?|activities|references|objective|summary)\s*:?$/i.test(
           line,
         )
       ) {
         inPreferences = false;
         inHeader = false;
+      }
+      if (inPreferences) {
+        const workModeLine = line.replace(
+          /^(?:work mode|work arrangement|location preference)\s*:\s*/i,
+          "",
+        );
+        if (
+          /^(?:(?:remote|hybrid|on[- ]?site|flexible)(?:\s*(?:,|\/|\bor\b|\band\b)\s*(?:remote|hybrid|on[- ]?site|flexible))*)(?:\s+only)?$/i.test(
+            workModeLine,
+          )
+        ) {
+          const modes: string[] = [];
+          if (/\bremote\b/i.test(workModeLine)) modes.push("remote");
+          if (/\bhybrid\b/i.test(workModeLine)) modes.push("hybrid");
+          if (/\bon[- ]?site\b/i.test(workModeLine)) modes.push("onsite");
+          if (/\bflexible\b/i.test(workModeLine)) modes.push("flexible");
+          if (modes.length > 0) {
+            drafts.push({
+              target: {
+                section: "search_preferences",
+                key: "workModes",
+                recordId: null,
+              },
+              label: "Work modes",
+              value: modes,
+              normalizedValue: modes,
+              valuePreview: modes.join(", "),
+              evidenceText: line,
+              sourceBlockIds: [block.id],
+              confidence: 0.97,
+              notes: [],
+              alternatives: [],
+            });
+          }
+        }
       }
       const hours = line.match(
         /^(?:(?:hours|employment type|work preference)\s*:\s*)?(full[- ]time|part[- ]time)$/i,
@@ -844,27 +941,24 @@ export function extractLiteralCandidates(
       }
       const salary =
         line.match(
-          /^(?:(?:annual (?:pay|salary)|salary|pay)\s*:\s*)?([A-Z]{3}|\$)\s*([\d,]+)\s+(?:minimum|min)(?:\s+(?:annually|per year|annual))?$/i,
+          /^(?:(?:annual (?:pay|salary)|salary|pay)\s*:\s*)?([A-Z]{3}|[€£$])\s*([\d,]+)\s+(?:minimum|min)(?:\s+(?:annually|per year|annual))?$/i,
         ) ??
         line.match(
-          /^minimum(?: salary)?\s*:\s*(?:([A-Z]{3}|\$)\s*([\d,]+)|([\d,]+)\s*([A-Z]{3}))$/i,
+          /^minimum(?: salary| pay)?\s*:\s*(?:([A-Z]{3}|[€£$])\s*([\d,]+)|([\d,]+)\s*([A-Z]{3}|[€£]))$/i,
         );
       if (
         salary &&
         (inPreferences || inHeader || /annual|salary|pay|per year/i.test(line))
       ) {
+        const rawCurrencyToken = (salary[1] ?? salary[4] ?? "").trim();
+        const resolvedCurrency = normalizeImportCurrency(rawCurrencyToken);
         const value = {
           minimum: Number((salary[2] ?? salary[3] ?? "").replace(/,/g, "")),
           maximum: null,
           interval: "year",
-          currency:
-            (salary[1] ?? salary[4]) === "$"
-              ? null
-              : (salary[1] ?? salary[4] ?? "").toUpperCase(),
+          currency: resolvedCurrency,
           currencyStatus:
-            (salary[1] ?? salary[4]) === "$"
-              ? "needs_clarification"
-              : "explicit",
+            resolvedCurrency === null ? "needs_clarification" : "explicit",
         };
         drafts.push({
           target: {
@@ -941,6 +1035,62 @@ export function extractLiteralCandidates(
     });
   }
 
+  // Keep the source spelling for evidence. A bare domain is a fallback
+  // only when it occupies a contact field in the resume header.
+  type ContactLink = { raw: string; url: string; portfolio: boolean };
+  const labeled: ContactLink[] = [];
+  const bare: ContactLink[] = [];
+  const contactLine = (line: string) =>
+    /https?:\/\/|(?:web(?:site)?|portfolio)\s*:|\b(?:linkedin|github)\.com\/|\S+@\S+\.\S+|\+?\d[\d\s().-]{6,}\d/iu.test(
+      line,
+    );
+  for (const [index, line] of headerLines.entries()) {
+    const fields = line.split(/[|·•●;]/u);
+    for (const field of fields) {
+      const match =
+        /^(?:(web(?:site)?|portfolio|linkedin|github)\s*:\s*)?((?:https?:\/\/)?(?:[\p{L}\d-]+\.)+\p{L}{2,}(?:[/?#]\S*)?)$/iu.exec(
+          field.trim(),
+        );
+      const raw = match?.[2];
+      if (!raw) continue;
+      const qualified = /^https?:\/\//iu.test(raw);
+      const url = qualified ? raw : "https://" + raw;
+      // .js is a file extension, including in standalone framework names.
+      const parsed = URL.parse(url);
+      if (!parsed || (!qualified && parsed.hostname.endsWith(".js"))) continue;
+      const label = match[1]?.toLowerCase();
+      if (label) {
+        if (label === "linkedin" && !isLinkedInUrl(url)) continue;
+        if (label === "github" && !isGithubUrl(url)) continue;
+        labeled.push({ raw, url, portfolio: label === "portfolio" });
+        continue;
+      }
+      if (qualified) continue;
+      if (
+        contactLine(line) ||
+        parsed.hostname.startsWith("www.") ||
+        (fields.length === 1 &&
+          (contactLine(headerLines[index - 1] ?? "") ||
+            contactLine(headerLines[index + 1] ?? "") ||
+            headerBlocks.some(
+              (block) => block.kind === "contact" && block.text.trim() === line,
+            )))
+      )
+        bare.push({ raw, url, portfolio: false });
+    }
+  }
+  const qualifiedLinks = (lines: string[]): ContactLink[] =>
+    (lines.join("\n").match(/https?:\/\/[^\s)|·•●;]+/gi) ?? []).map((url) => ({
+      raw: url,
+      url,
+      portfolio: false,
+    }));
+  const urlMatches = [
+    ...labeled,
+    ...qualifiedLinks(headerLines),
+    ...bare,
+    ...qualifiedLinks(lines.slice(headerLines.length)),
+  ];
   const urlTargets: Array<{
     key: ResumeImportFieldCandidateDraft["target"]["key"];
     label: string;
@@ -958,13 +1108,15 @@ export function extractLiteralCandidates(
   const usedUrls = new Set<string>();
 
   for (const target of urlTargets) {
-    const url = urlMatches.find(
-      (entry) => !usedUrls.has(entry) && target.matches(entry),
+    const match = urlMatches.find(
+      (entry) =>
+        !usedUrls.has(entry.url) &&
+        (target.matches(entry.url) ||
+          (target.key === "portfolioUrl" && entry.portfolio)),
     );
-    if (!url) {
-      continue;
-    }
+    if (!match) continue;
 
+    const { url, raw } = match;
     usedUrls.add(url);
 
     drafts.push({
@@ -973,9 +1125,9 @@ export function extractLiteralCandidates(
       value: url,
       normalizedValue: url,
       valuePreview: url,
-      evidenceText: url,
+      evidenceText: raw,
       sourceBlockIds: documentBundle.blocks
-        .filter((block) => block.text.includes(url))
+        .filter((block) => block.text.includes(raw))
         .map((block) => block.id),
       confidence: 0.95,
       notes: [],

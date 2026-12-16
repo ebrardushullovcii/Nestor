@@ -1,11 +1,20 @@
 import { traceEvent } from "@nestor/core/run-trace";
 import { DiscoveryPageReadError } from "@nestor/contracts";
-import type { BrowserContext, Page } from "playwright";
+import { setTimeout as delay } from "node:timers/promises";
+import type { BrowserContext, Page, Request } from "playwright";
 import { readPageLinkedText } from "./page-linked-text";
 import { withPageConnectionLiveness } from "./browser-navigation";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 
-/** Capture a page in its own tab. Readiness and further interaction belong to the caller. */
+// Use the same quiet interval as Companion. A site's animation, analytics
+// poll or permanent connection must not keep an incomplete page from the agent.
+const RENDER_QUIET_MS = 500;
+// Some indexes paint navigation, go quiet, then request the list on a
+// one-second timer. Give that first request a chance to start when there
+// is no caller-supplied readiness signal. Later settles stay short.
+const INDEX_MOUNT_MS = 1_500;
+
+/** Capture a page in its own tab, including content mounted after DOMContentLoaded. */
 export async function readRenderedPageHtml(
   context: BrowserContext,
   url: string,
@@ -24,6 +33,22 @@ export async function readRenderedPageHtml(
     throw new Error("Only website pages can be read.");
   options.signal?.throwIfAborted();
   const page = await context.newPage();
+  let activity = performance.now();
+  const resources = new Set<string>();
+  const progress = (phase: "started" | "finished", request: Request) => {
+    const type = request.resourceType();
+    if (type !== "script" && type !== "fetch" && type !== "xhr") return;
+    const url = URL.parse(request.url());
+    if (!url || request.serviceWorker?.() || request.frame() !== page.mainFrame()) return;
+    const key = phase + " " + type + " " + url.origin + url.pathname;
+    if (resources.has(key)) return;
+    resources.add(key);
+    activity = performance.now();
+  };
+  const started = (request: Request) => progress("started", request);
+  const finished = (request: Request) => progress("finished", request);
+  page.on("request", started);
+  page.on("requestfinished", finished);
   try {
     await options.onPage?.(page);
     // Active navigation can outlast any wall clock. Only connection silence
@@ -48,14 +73,37 @@ export async function readRenderedPageHtml(
       );
     return await withBrowserReadLiveness(
       page,
-      async () => ({
-        html: await page.content(),
-        finalUrl: page.url(),
-        visibleText: await readPageLinkedText(page),
-      }),
+      async () => {
+        let html = await page.content();
+        // Give a script shell a chance to mount. The caller's readiness hint
+        // can finish the read early. A quiet page is returned even when the
+        // hint never matches, so the model can still use the current evidence.
+        // Index pages often have no posting-specific hint. A successful
+        // navigation can still be an empty app shell until its scripts run.
+        if (/<script[\s>]/iu.test(html)) {
+          activity = performance.now();
+          const mountedAfter = activity + (options.ready ? 0 : INDEX_MOUNT_MS);
+          while (!options.ready?.(html)) {
+            const observed = activity;
+            const remaining = Math.max(mountedAfter, observed + RENDER_QUIET_MS) - performance.now();
+            if (remaining > 0) await delay(remaining, undefined, { signal: options.signal });
+            if (page.isClosed()) throw new Error("The browser page closed during the read.");
+            if (!options.ready && activity !== observed) continue;
+            html = await page.content();
+            if (activity === observed) break;
+          }
+        }
+        return {
+          html,
+          finalUrl: page.url(),
+          visibleText: await readPageLinkedText(page),
+        };
+      },
       options.signal,
     );
   } finally {
+    page.off("request", started);
+    page.off("requestfinished", finished);
     await page.close().catch(() => undefined);
   }
 }

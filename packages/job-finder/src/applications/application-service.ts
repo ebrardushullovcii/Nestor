@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
 import { recordEmployerPageLocation } from "../job-search/employer-page-location";
 import {
@@ -6,10 +7,16 @@ import {
   getRejectedModelRequest,
   isAiProviderAccessMessage,
   parseUsageSiteId,
+  withModelRequestWait,
   withModelUsageContext,
+  type ModelRequestWait,
   withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
+import {
+  applicationIdentity,
+  applicationPostingKeys,
+} from "./application-identity";
 import {
   buildConfirmedSubmissionDetails,
   parseReceiptAttemptNumber,
@@ -21,8 +28,11 @@ import {
   collectVerifiedUploadReceipts,
   filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
+  resolveSendResume,
+  reviewWithVerifiedUploads,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
+import { personSendReportSummary } from "./person-send-report";
 import {
   isWaitingSendOutcome,
   listUnsettledApplicationSends,
@@ -57,23 +67,31 @@ import {
 import {
   applicationPreparationConcurrency,
   createHttpPageReader,
+  loadVerifiedResumeBytes,
   type BrowserSessionRuntime,
   type ExecuteApplicationFlowInput,
 } from "@nestor/browser-runtime";
 import {
+  AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+  APPLY_ENDED_WITHOUT_REASON,
   AiBehaviorPreferenceSchema,
   ApplicationResumeArtifactSchema,
   applicationPageUrl,
   browserAgentPermissionsOf,
-  defaultPreApprovedDeclarations,
+  ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS,
+  eligibilityConflictConfirmKey,
+  formatEligibilityConflictConfirmPrompt,
   intendedAccountEmail,
+  isEligibilityConflictConfirmKey,
   isUploadRepairPrompt,
   isWebPageUrl,
   jobSiteTarget,
+  siteHostKey,
   normalizeEmployerKey,
   normalizeFormQuestionPrompt,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   profileTargetFitsInput,
+  resumeDocumentReference,
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
   writesResumesOnShortlist,
@@ -84,6 +102,7 @@ import {
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
   type ApplicationRow,
+  type ApplicationStopCause,
   type ApplicationUploadReceipt,
   type ApplyExecutionResult,
   type CandidateApplicationHistory,
@@ -92,9 +111,13 @@ import {
   type JobDetail,
   type JobFinderSettings,
   type JobSearchPreferences,
+  type JobSite,
+  type JobSiteProfileReport,
   type NeedsYouKind,
+  type NeedsYouTask,
   type OpenApplicationResult,
   type ReadDiscoveryPostingPage,
+  type SiteQuotaCooldown,
   type SourceInstructionArtifact,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
@@ -108,9 +131,11 @@ import {
 } from "@nestor/db/applications";
 import {
   createActivityControlStore,
+  createActivityStore,
   createJobSitesStore,
   createResumeStore,
   selectEffectiveSendOutcomes,
+  submissionOutcomeOrder,
   type JobStore,
   type ResumeWriteLease,
   type SendGuards,
@@ -128,11 +153,12 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
-import { accumulateApplyUsage } from "./apply-usage";
+import { accumulateApplyUsage, stampApplyTimingAttempt } from "./apply-usage";
 import {
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
   loadOriginalResumeBytes,
+  originalResumeFileName,
   renderApplicationResume,
   renderReadyJobResume,
 } from "./resume-artifacts";
@@ -142,11 +168,23 @@ import {
   buildApplyReviewCard,
   createApplyFormPreparer,
   mergeApplyReviewCards,
+  originalProfileResume,
+  resumeDocumentLabel,
   scopeReviewCardToSameOrigin,
 } from "../internal/agent-application-preparation";
 import { withApplicationAuthorityGate } from "../internal/application-authority-gate";
-import { runApplicationSubmissionRuntime } from "../internal/application-submission-runtime";
+import {
+  runApplicationSubmissionRuntime,
+  type ApplicationSubmissionRuntimeInput,
+} from "../internal/application-submission-runtime";
+import {
+  explainSendReason,
+  sendPressFacts,
+  unpressedSendNote,
+} from "./send-attempt-facts";
 import { recordReportedSend } from "../internal/record-reported-send";
+import { REOPENED_FOR_CHECK_REASON } from "./reopen-confirmed-send";
+import { decideFactsRecheck } from "./facts-recheck";
 import { currentSendOutcomes } from "../internal/current-send-outcomes";
 import { authorizeReviewedApplicationOrigin } from "../internal/apply-authority-resolution";
 import {
@@ -206,6 +244,14 @@ function declarationDigest(
 export interface ApplicationServiceDeps {
   /** Whether the AI account lets calls through; the app's own by default. */
   aiAccess?: AiAccessWatch;
+  /**
+   * The platform's own network reading (Electron's `net.isOnline()` on
+   * desktop, the same signal Chromium uses to fail page loads with
+   * ERR_INTERNET_DISCONNECTED). While it reports no network the queue waits
+   * instead of claiming, and an attempt that failed before any send while it
+   * reported none goes back in the queue. Without it nothing waits.
+   */
+  connectivity?: { isOnline(): boolean };
   jobs: JobStore;
   applications: ApplicationStore;
   browser: BrowserSessionRuntime;
@@ -250,6 +296,18 @@ export interface ApplicationServiceDeps {
     jobId: number;
     mode: ApplicationAutomationMode;
   }): Promise<ApplicationAutomationMode | null>;
+  /** Bind a retained handoff, or reopen its own page if the tab was lost. */
+  presentAccessPage?(input: {
+    application: ApplicationRow;
+    pageKey: string;
+    task: NeedsYouTask;
+    reopenUrl?: string;
+  }): void;
+  claimReopenedAccessPage?(
+    application: ApplicationRow,
+    taskId: number,
+    owner: string,
+  ): Promise<boolean>;
   onError?: (error: unknown) => void;
   /**
    * The person's own Send went through and the site confirmed it. Called just
@@ -277,16 +335,18 @@ import {
   readEmployerPacingLimitFromSettings,
   resolvePacingAndCooldownExclusions,
 } from "./pacing-and-quota";
+import {
+  createFormSendReservations,
+  expectedApplicationSiteTarget,
+  mergeDeferredApplicationIds,
+  resolveSiteQueueExclusions,
+} from "./site-queue-scheduling";
 
 const WATCH_CLOSE_MS = 2_000;
 const WATCH_CLOSE_FOR_MS = 120_000;
 const APPLICATION_FACTS_QUIET_MS = 10_000;
 
-export const applicationIdentity = (id: number, attempt: number) => ({
-  applicationRecordId: `application_${id}`,
-  runId: `application_run_${id}`,
-  resultId: `application_${id}_attempt_${attempt}`,
-});
+export { applicationIdentity };
 
 function traceVerificationOutcome(
   receipt: SubmissionOutcomeRecord,
@@ -460,7 +520,10 @@ async function selectEffectivePriorOutcomes(
       "listSubmissionIdempotencyRecords" | "getSubmissionIdempotencyRecord"
     >
   >,
-  parsedOutcomes: readonly SubmissionOutcomeRecord[],
+  parsedOutcomes: readonly {
+    record: SubmissionOutcomeRecord;
+    rowOrder: number;
+  }[],
 ): Promise<SubmissionOutcomeRecord[]> {
   if (parsedOutcomes.length === 0) return [];
 
@@ -477,7 +540,7 @@ async function selectEffectivePriorOutcomes(
     const distinctKeys = [
       ...new Set(
         parsedOutcomes
-          .map((record) => record.idempotencyKey.trim())
+          .map(({ record }) => record.idempotencyKey.trim())
           .filter((key) => key.length > 0),
       ),
     ];
@@ -501,7 +564,8 @@ async function selectEffectivePriorOutcomes(
   }
 
   return selectEffectiveSendOutcomes(
-    parsedOutcomes.map((record) => ({
+    parsedOutcomes.map(({ record, rowOrder }) => ({
+      rowOrder,
       id: record.id,
       jobId: record.jobId,
       outcome: record.outcome,
@@ -535,6 +599,83 @@ export async function readPriorSiteSendOutcomes(
   },
 ): Promise<PriorSiteSendOutcome[]> {
   const outcomes = await repository.listSubmissionOutcomeRecords();
+  const allParsedOutcomes = outcomes.flatMap((entry, index) => {
+    const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+    return parsed.success
+      ? [
+          {
+            record: parsed.data,
+            rowOrder: submissionOutcomeOrder(entry) ?? index,
+          },
+        ]
+      : [];
+  });
+  const parsedOutcomes = await selectEffectivePriorOutcomes(
+    repository,
+    allParsedOutcomes,
+  );
+
+  const preflightOriginById = new Map<string, Promise<string | null>>();
+  const getPreflightOrigin = (preflightId: string): Promise<string | null> => {
+    const existing = preflightOriginById.get(preflightId);
+    if (existing) return existing;
+    const origin = repository
+      .getSubmissionPreflightRecord(preflightId)
+      .then((record) => record?.origin ?? null);
+    preflightOriginById.set(preflightId, origin);
+    return origin;
+  };
+
+  return priorSiteSendFacts(
+    origin,
+    parsedOutcomes,
+    getPreflightOrigin,
+    options,
+  );
+}
+
+/** Both views of a press come from one snapshot, including on receipt-only runs. */
+export function createApplyHistoryReader(
+  applications: ApplicationStore,
+  company: string,
+  { includeOpenQuestions = true } = {},
+) {
+  let cached:
+    | {
+        origin: string;
+        history: CandidateApplicationHistory;
+        priorSiteSendOutcomes: PriorSiteSendOutcome[];
+        openNeedsYouQuestions?: ReturnType<ApplicationStore["needsYou"]["openQuestions"]>;
+      }
+    | undefined;
+  return async (origin: string) => {
+    const { history, outcomes, preflightOrigins } = applications.applyHistory();
+    if (cached?.history === history && origin === cached.origin) return cached;
+    // The history revision also tracks question edits and application links.
+    // Read them before yielding so a turn never combines different revisions.
+    const questions = includeOpenQuestions
+      ? { openNeedsYouQuestions: applications.needsYou.openQuestions() }
+      : {};
+    const priorSiteSendOutcomes = await priorSiteSendFacts(
+      origin,
+      outcomes,
+      (id) => Promise.resolve(preflightOrigins.get(id) ?? null),
+      { applications: history.applications, company },
+    );
+    cached = { origin, history, priorSiteSendOutcomes, ...questions };
+    return cached;
+  };
+}
+
+async function priorSiteSendFacts(
+  origin: string,
+  parsedOutcomes: readonly SubmissionOutcomeRecord[],
+  getPreflightOrigin: (id: string) => Promise<string | null>,
+  options?: {
+    applications?: readonly CandidateApplicationHistory["applications"][number][];
+    company?: string;
+  },
+): Promise<PriorSiteSendOutcome[]> {
   const knownApplications = options?.applications ?? [];
   const byRecordId = new Map(
     knownApplications.map((app) => [`application_${app.id}`, app]),
@@ -542,33 +683,13 @@ export async function readPriorSiteSendOutcomes(
   const byJobId = new Map(
     knownApplications.map((app) => [String(app.jobId), app]),
   );
-  const allParsedOutcomes = outcomes.flatMap((entry) => {
-    const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
-  });
-  const parsedOutcomes = await selectEffectivePriorOutcomes(
-    repository,
-    allParsedOutcomes,
-  );
-
-  const preflightOriginById = new Map<string, string | null>();
-  const getPreflightOrigin = async (
-    preflightId: string,
-  ): Promise<string | null> => {
-    if (!preflightOriginById.has(preflightId)) {
-      const record = await repository.getSubmissionPreflightRecord(preflightId);
-      preflightOriginById.set(preflightId, record?.origin ?? null);
-    }
-    return preflightOriginById.get(preflightId) ?? null;
-  };
-
   // Pre-collect ALL employers observed on `origin` (target company, known
   // applications, and ledger records matching `origin`) and detect multiple
   // distinct employers pairwise so detection is strictly order-independent.
-  const employersOnOrigin: string[] = [];
+  const employersOnOrigin = new Set<string>();
   const addOriginEmployer = (company: string | undefined) => {
     const name = company?.trim();
-    if (name) employersOnOrigin.push(name);
+    if (name) employersOnOrigin.add(name);
   };
   addOriginEmployer(options?.company);
   for (const app of knownApplications) {
@@ -602,10 +723,11 @@ export async function readPriorSiteSendOutcomes(
       }
     }),
   );
+  const companies = [...employersOnOrigin];
   let multiEmployerOrigin = false;
-  for (let i = 0; i < employersOnOrigin.length && !multiEmployerOrigin; i++) {
-    for (let j = i + 1; j < employersOnOrigin.length; j++) {
-      if (!isSameEmployer(employersOnOrigin[i], employersOnOrigin[j])) {
+  for (let i = 0; i < companies.length && !multiEmployerOrigin; i++) {
+    for (let j = i + 1; j < companies.length; j++) {
+      if (!isSameEmployer(companies[i], companies[j])) {
         multiEmployerOrigin = true;
         break;
       }
@@ -725,9 +847,9 @@ export async function readPriorSiteSendOutcomes(
   // single-employer origin) not already represented by a ledger record above.
   for (const app of knownApplications) {
     if (matchedApplicationIds.has(app.id)) continue;
-    const isSubmitted =
-      app.state === "submitted" ||
-      app.submissionOutcome?.outcome === "submitted";
+    const isSubmitted = app.submissionOutcome
+      ? app.submissionOutcome.outcome === "submitted"
+      : app.state === "submitted";
     if (!isSubmitted) continue;
     const matchesCompany = Boolean(
       options?.company && isSameEmployer(app.company, options.company),
@@ -839,6 +961,7 @@ function matchesApplicationAttemptLineage(
 export async function recordedSend(
   ledger: SendLedger,
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
+  currentAttemptOnly = false,
 ): Promise<SubmissionOutcomeRecord | null> {
   const sends = (
     await currentSendOutcomes(
@@ -850,6 +973,9 @@ export async function recordedSend(
     .filter(
       (outcome) =>
         matchesApplicationAttemptLineage(row, outcome) &&
+        (!currentAttemptOnly ||
+          outcome.resultId ===
+            applicationIdentity(row.id, row.attempt).resultId) &&
         ["submitted", "outcome_uncertain"].includes(outcome.outcome),
     )
     .sort(compareSendAttempts);
@@ -862,24 +988,52 @@ export async function recordedSend(
  * uncertain send (from this attempt or any prior attempt, including armed sends
  * converted by recoverArmedSubmissionAttempts) settles truthfully to submitted
  * or uncertain so it is never automatically re-queued into a fresh Apply/Send
- * attempt (ADR 0079 Mechanic #4).
+ * attempt (ADR 0079 Mechanic #4). A handoff (including blocked) stays
+ * open unless this exact attempt has a confirmed receipt.
  */
 export async function followRecordedSends(
-  applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger">,
+  applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger"> &
+    Partial<Pick<ApplicationStore, "scheduleReceiptCheck">>,
   ledger: SendLedger,
+  options?: {
+    scheduleInterruptedRunningChecks?: boolean;
+    transaction?: <T>(write: () => T) => T;
+  },
 ): Promise<number[]> {
+  const runInTx = options?.transaction ?? (<T>(write: () => T) => write());
   const healed: number[] = [];
-  for (const state of ["failed", "running", "queued", "stopped"] as const) {
+  for (const state of [
+    "failed",
+    "running",
+    "queued",
+    "stopped",
+    "needs_you",
+  ] as const) {
     // The send may belong to any row, including one outside the default page.
     for (const row of applications.listWorkInState(state, -1)) {
       if (!row.attempt) continue;
-      const sent = await recordedSend(ledger, row);
+      const sent = await recordedSend(ledger, row, state === "needs_you");
       if (
         sent &&
-        (state !== "stopped" || sent.outcome === "submitted") &&
-        applications.followSendLedger(row.id, row.attempt, sent)
-      )
-        healed.push(row.id);
+        (sent.outcome === "submitted" ||
+          (state !== "stopped" && state !== "needs_you"))
+      ) {
+        const followed = runInTx(() => {
+          if (!applications.followSendLedger(row.id, row.attempt, sent))
+            return false;
+          if (
+            options?.scheduleInterruptedRunningChecks &&
+            state === "running" &&
+            sent.outcome === "outcome_uncertain" &&
+            !isWaitingSendOutcome(sent) &&
+            sent.resultId === applicationIdentity(row.id, row.attempt).resultId
+          ) {
+            applications.scheduleReceiptCheck?.(row.id, row.attempt);
+          }
+          return true;
+        });
+        if (followed) healed.push(row.id);
+      }
     }
   }
   return healed;
@@ -900,7 +1054,7 @@ export const PERSON_SEND_INSTRUCTION =
  * in a second tab) and settles the existing sendCallId without re-submitting.
  */
 export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
-  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Inspect the retained application page (if open), the employer's site or candidate portal / applied list, and the person's signed-in mailbox (open Gmail in a second tab at https://mail.google.com/mail/u/0/ to look for a confirmation email for this employer and role). Use record_send_investigation to record what you checked (with no mailbox queries, subjects, message text, or verification codes in evidence). Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. Finish with a concise summary of what you found.";
+  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Check the retained application page if open and the employer's portal or applied list. If that leaves delivery unclear, check for this posting in the person's signed-in mailbox in a separate tab (Gmail at https://mail.google.com/mail/u/0/). Call record_send_investigation on each source before leaving it. Use inconclusive when a page loads but delivery status is unclear, unavailable only when you cannot access the source. Never record mailbox queries, subjects, message text or verification codes. Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
 
 /**
  * An apply link that is not a web page, told to the run as a fact. No tab
@@ -952,7 +1106,9 @@ export function applyLinkInstruction(
  * sees known location/eligibility context alongside the raw listing.
  */
 export function jobFitFactsInstruction(
-  job: Pick<JobDetail, "fitScore" | "fitSummary" | "fitShort" | "facts">,
+  job: Pick<JobDetail, "fitScore" | "fitSummary" | "fitShort" | "facts"> & {
+    fit?: JobDetail["fit"];
+  },
 ): string | null {
   const parts: string[] = [];
   if (job.fitScore !== null) parts.push(`fitScore=${job.fitScore}`);
@@ -960,21 +1116,67 @@ export function jobFitFactsInstruction(
     parts.push(`fitShort=${JSON.stringify(job.fitShort.trim())}`);
   if (job.fitSummary?.trim())
     parts.push(`fitSummary=${JSON.stringify(job.fitSummary.trim())}`);
-  const employerLocation = job.facts?.employerPageLocation;
-  if (employerLocation) {
+  if (job.fit?.eligibility)
+    parts.push(`fitEligibility=${JSON.stringify(job.fit.eligibility)}`);
+  const { listingLocation, listingCardText, employerPageLocation, employerPosting } =
+    job.facts ?? {};
+  if (listingLocation || listingCardText)
     parts.push(
-      `employerPageLocation=${JSON.stringify({
-        pageUrl: employerLocation.pageUrl,
-        quote: employerLocation.quote,
-      })}`,
+      `boardListing=${JSON.stringify({ listingLocation, listingCardText })}`,
     );
-  }
+  if (employerPageLocation)
+    parts.push(`employerPageLocation=${JSON.stringify(employerPageLocation)}`);
+  if (employerPosting)
+    parts.push(`employerPosting=${JSON.stringify(employerPosting)}`);
   if (parts.length === 0) return null;
-  return `Stored job fit and location facts (prior assessment; verify against the live employer page): ${parts.join("; ")}.`;
+  return `Stored job fit and location facts (data from a prior assessment, board and employer; verify against the live posting; a low fitScore is never itself an eligibility conflict). Distinguish workplace, hiring area and remote schedule. ${parts.join("; ")}.`;
+}
+
+function formatLocalClockWithOffset(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMinutes);
+  const hours = pad(Math.floor(abs / 60));
+  const minutes = pad(abs % 60);
+  const local = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${hours}:${minutes}`;
+  let zone: string | null = null;
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (resolved && resolved.trim().length > 0) zone = resolved.trim();
+  } catch {
+    zone = null;
+  }
+  return zone ? `${local} (${zone})` : local;
 }
 
 export function createApplicationService(deps: ApplicationServiceDeps) {
   const { jobs, applications, browser } = deps;
+  /**
+   * Shows what Apply's AI request is waiting on while it fills in a form,
+   * and nothing once the model answers, the run ends or it is stopped.
+   */
+  const observeModelWait = async <T>(
+    row: { id: number; attempt: number },
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    let ended = false;
+    const report = (wait: ModelRequestWait | null) => {
+      try {
+        applications.setModelWait(row.id, row.attempt, wait);
+      } catch {
+        // A status line cannot change the run.
+      }
+    };
+    try {
+      return await withModelRequestWait((wait) => {
+        if (!ended) report(wait);
+      }, work);
+    } finally {
+      ended = true;
+      report(null);
+    }
+  };
   let sharedHttpPageReader: ReadDiscoveryPostingPage | null =
     deps.readHttpPage ?? null;
   const getHttpPageReader = (): ReadDiscoveryPostingPage => {
@@ -993,6 +1195,42 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   };
   const resumes = createResumeStore(jobs);
   const active = new Map<number, AbortController>();
+  const reserveForm = createFormSendReservations();
+
+  // Both send paths reserve the observed target before arming and release
+  // it only after the submission runtime has written the ledger outcome.
+  async function submitOnObservedForm(input: ApplicationSubmissionRuntimeInput) {
+    const runtime = input.browserRuntime;
+    let release: (() => void) | undefined;
+    try {
+      return await runApplicationSubmissionRuntime({
+        ...input,
+        browserRuntime: {
+          ...runtime,
+          observeApplicationForm: async (...args) => {
+            const form = await runtime.observeApplicationForm(...args);
+            release = await reserveForm(form, input.signal);
+            return form;
+          },
+        },
+      });
+    } finally {
+      release?.();
+    }
+  }
+
+  const activeRunState = new Map<
+    number,
+    {
+      jobId: number;
+      attempt: number;
+      artifact: ApplicationResumeArtifact | null;
+      siteKey: string | null;
+      postingKeys: string[];
+      hasOpenPress: () => boolean;
+      hasUnconfirmedSend: () => boolean;
+    }
+  >();
   const activeWriteLeases = new Map<number, ResumeWriteLease>();
   const personSends = new Map<number, Set<AbortController>>();
   const waiting = new Map<number, number>();
@@ -1004,12 +1242,84 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const watchPlan = new Map<number, { next: number; closeUntil: number }>();
   const watchClosely = (id: number) =>
     watchPlan.set(id, { next: 0, closeUntil: Date.now() + WATCH_CLOSE_FOR_MS });
-  const opening = new Map<number, Promise<OpenApplicationResult>>();
+  const opening = new Map<string, Promise<OpenApplicationResult>>();
   const checkingUncertain = new Map<
     number,
     Promise<CheckUncertainSendResult>
   >();
+  const checkingUncertainSiteKeys = new Map<number, string | null>();
   const uncertainCheckControllers = new Map<number, AbortController>();
+  const workerCount = () => active.size + checkingUncertain.size;
+  let siteCooldownWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearSiteCooldownWake = () => {
+    if (siteCooldownWakeTimer) {
+      clearTimeout(siteCooldownWakeTimer);
+      siteCooldownWakeTimer = null;
+    }
+  };
+  const scheduleSiteCooldownWake = (nextWakeAt: number | null) => {
+    clearSiteCooldownWake();
+    if (stopped || nextWakeAt === null) return;
+    siteCooldownWakeTimer = setTimeout(
+      () => {
+        siteCooldownWakeTimer = null;
+        wake();
+      },
+      Math.min(2_147_483_647, Math.max(1, nextWakeAt - Date.now())),
+    );
+    siteCooldownWakeTimer.unref?.();
+  };
+  let receiptCheckWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearReceiptCheckWake = () => {
+    if (receiptCheckWakeTimer) {
+      clearTimeout(receiptCheckWakeTimer);
+      receiptCheckWakeTimer = null;
+    }
+  };
+  const scheduleReceiptCheckWake = (nextCheckAt: number | null) => {
+    clearReceiptCheckWake();
+    if (stopped || nextCheckAt === null) return;
+    receiptCheckWakeTimer = setTimeout(
+      () => {
+        receiptCheckWakeTimer = null;
+        wake();
+      },
+      Math.min(2_147_483_647, Math.max(1, nextCheckAt - Date.now())),
+    );
+    receiptCheckWakeTimer.unref?.();
+  };
+  const occupiedSiteKeys = (): Set<string> => {
+    const keys = new Set<string>();
+    for (const state of activeRunState.values()) {
+      if (state.siteKey) keys.add(state.siteKey);
+    }
+    for (const key of checkingUncertainSiteKeys.values()) {
+      if (key) keys.add(key);
+    }
+    return keys;
+  };
+  const updateActiveSiteKey = (
+    id: number,
+    attempt: number,
+    nextSiteKey: string | null,
+  ) => {
+    const tracker = activeRunState.get(id);
+    if (!tracker || tracker.attempt !== attempt) return;
+    if (tracker.siteKey === nextSiteKey) return;
+    const previousSiteKey = tracker.siteKey;
+    tracker.siteKey = nextSiteKey;
+    if (previousSiteKey !== null) wake();
+  };
+  const updateUncertainCheckSiteKey = (
+    id: number,
+    nextSiteKey: string | null,
+  ) => {
+    if (!checkingUncertainSiteKeys.has(id)) return;
+    const previousSiteKey = checkingUncertainSiteKeys.get(id) ?? null;
+    if (previousSiteKey === nextSiteKey) return;
+    checkingUncertainSiteKeys.set(id, nextSiteKey);
+    if (previousSiteKey !== null) wake();
+  };
   // Read at each pump, so a Speed change applies to the next application.
   const capacity = () =>
     applicationPreparationConcurrency(
@@ -1042,11 +1352,52 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const access = () => deps.aiAccess ?? APP_AI_ACCESS;
   /** Claims the periodic check may make while the AI account refuses calls. */
   let checksAllowed = 0;
+  let checkAccessOnStart = false;
   // The queue pump sees the durable edit once the profile and answers settle.
   const factsRecheck = () => ({
     settledBy: Date.now() - APPLICATION_FACTS_QUIET_MS,
-    activeIds: active.keys(),
+    activeIds: [...active.keys()],
   });
+  /**
+   * Once the person's facts settle after a change, the model reviews every
+   * waiting form against what changed and names the ones to reopen; only
+   * those run again. A review that fails is reported and tried again.
+   */
+  let reviewingFacts = false;
+  let factsReviewRetryAt = 0;
+  const reviewWaitingForms = async (): Promise<void> => {
+    if (stopped || reviewingFacts || Date.now() < factsReviewRetryAt) return;
+    if (lastKnownPaused || access().status() === "blocked") return;
+    const review = applications.factsRecheck.review(
+      Date.now() - APPLICATION_FACTS_QUIET_MS,
+    );
+    if (!review) return;
+    reviewingFacts = true;
+    try {
+      const reopen = !review.applications.length
+        ? []
+        : deps.aiClient.chatWithTools
+          ? (await decideFactsRecheck({ aiClient: deps.aiClient, review })).map(
+              (entry) => entry.applicationId,
+            )
+          : // No model to judge: every form with something new reads it.
+            review.applications.map((form) => form.applicationId);
+      if (stopped) return;
+      if (
+        applications.factsRecheck.record(
+          review.revision,
+          review.considered,
+          reopen,
+        ).length
+      )
+        wake();
+    } catch (error) {
+      factsReviewRetryAt = Date.now() + 60_000;
+      if (!stopped) onError(error);
+    } finally {
+      reviewingFacts = false;
+    }
+  };
   const isActive = (): boolean => {
     if (active.size > 0 || personSends.size > 0 || checkingUncertain.size > 0) {
       return true;
@@ -1063,7 +1414,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         !lastKnownPaused &&
         !activityControl.read().paused &&
         access().status() !== "blocked" &&
-        applications.hasClaimableWork(rejectedRequests, factsRecheck())
+        !offline() &&
+        (applications.hasDueReceiptCheck() ||
+          applications.hasClaimableWork(rejectedRequests, factsRecheck()))
       ) {
         return true;
       }
@@ -1089,33 +1442,83 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     lastKnownPaused = paused;
     return paused;
   };
+  class AggressiveApprovalInvalidatedError extends Error {
+    constructor() {
+      super(AGGRESSIVE_APPROVAL_REQUIRED_ERROR);
+      this.name = "AggressiveApprovalInvalidatedError";
+    }
+  }
+  const matchesCurrentApprovedAggressive = (
+    jobId: number,
+    candidate: Pick<
+      ApplicationResumeArtifact,
+      "level" | "approvedAt" | "sha256" | "filePath" | "exportArtifactId"
+    > | null,
+  ): boolean => {
+    const currentResume = resumes.get(jobId);
+    const isAggressive =
+      candidate?.level === "aggressive" || currentResume?.level === "aggressive";
+    if (!isAggressive) return true;
+    if (
+      !candidate ||
+      currentResume?.level !== "aggressive" ||
+      currentResume.state !== "ready" ||
+      !currentResume.approvedAt ||
+      candidate.approvedAt !== currentResume.approvedAt
+    ) {
+      return false;
+    }
+    if (currentResume.draft || currentResume.pdfPath) {
+      if (!currentResume.pdfPath || !currentResume.pdfSha256) return false;
+      if (
+        candidate.exportArtifactId !== approvedJobResumeIdentity(currentResume)
+      ) {
+        return false;
+      }
+      if (
+        candidate.filePath === currentResume.pdfPath &&
+        candidate.sha256 &&
+        candidate.sha256.toLowerCase() !== currentResume.pdfSha256.toLowerCase()
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const isResumeApplyReady = (jobId: number): boolean =>
+    resumes.applyReadyIds([jobId]).has(jobId);
+  const resumeForPress = (
+    row: ApplicationRow,
+    artifact: ApplicationResumeArtifact,
+    attachments: Parameters<typeof resolveSendResume>[1],
+  ) => {
+    const { version, file } = resolveSendResume(artifact, attachments, (id, digest) =>
+      applications.findResumeArtifact(row.id, id, row.attempt, digest),
+    );
+    return {
+      version,
+      loadBytes: () =>
+        loadVerifiedResumeBytes({
+          ...version,
+          filePath: file.filePath,
+          fileName: file.fileName,
+          sha256: file.sha256,
+        }),
+    };
+  };
   /**
    * Applications the AI account refused go back in the queue, through the
    * same path as Try again: all of them once calls go through again, or the
    * oldest as the check while it still refuses. Each is tried once per
    * recovery; the queue runs them at its normal pace.
    */
-  const isResumeApplyReady = (jobId: number): boolean => {
-    const resume = resumes.get(jobId);
-    if (
-      resume?.state === "ready" ||
-      (resume?.state === "failed" && resume.recoverableRead === true)
-    )
-      return true;
-    if (resume?.state === "writing" || resume?.state === "failed") return false;
-    const row = jobs
-      .sql(
-        "SELECT write_resumes_on_shortlist AS write_on_shortlist FROM profile_settings WHERE id = 1",
-      )
-      .get() as { write_on_shortlist: number | null } | undefined;
-    return row?.write_on_shortlist === 0;
-  };
   const retryRefusedApplications = (only?: "oldest"): boolean => {
     if (stopped) return false;
     let queued = false;
     for (const row of applications.listWorkInState("failed", -1)) {
       if (!isAiProviderAccessMessage(row.error)) continue;
       if (!isResumeApplyReady(row.jobId)) continue;
+      if (!queued && !deps.aiClient.getStatus("apply").ready) return false;
       if (
         applications.retryPreparation(row.id, row.attempt, { automatic: true })
       )
@@ -1125,14 +1528,81 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     if (queued) wake();
     return queued;
   };
+  /** The platform reports no network at all; without the signal, never. */
+  const offline = (): boolean => deps.connectivity?.isOnline() === false;
+  /** Running attempts during which the platform reported no network. */
+  const lostNetwork = new Set<number>();
+  /** Reads the platform's network state; while it is down, every running attempt saw it. */
+  const noteConnectivity = (): boolean => {
+    const down = offline();
+    if (down) {
+      for (const [id, run] of activeRunState) {
+        lostNetwork.add(id);
+        // During the press the ledger can already be armed while the row
+        // still says Running. A quit now must not lose the need to check it.
+        if (run.hasOpenPress() || run.hasUnconfirmedSend())
+          applications.scheduleReceiptCheck(id, run.attempt);
+      }
+      // A second loss during automatic verification interrupts the read.
+      // Keep the same work queued even if the network returns before the
+      // browser finishes unwinding the failed request.
+      for (const [id, controller] of uncertainCheckControllers) {
+        if (
+          !controller.signal.aborted &&
+          applications.getApplication(id)?.receiptCheckPending
+        )
+          controller.abort();
+      }
+    }
+    return down;
+  };
+  /**
+   * An attempt that ended Failed while the computer had no network goes back
+   * in the queue, through the same path as Try again, and the queue claims it
+   * once the platform reports the network back. Only an attempt the ledger
+   * shows no confirmed or possible send for: a send that may have reached the
+   * employer is never prepared again by our code (ADR 0079 mechanic 4). A
+   * Stop, a pause that stops current work, or another attempt keeps it.
+   */
+  async function requeueAfterNetworkLoss(
+    row: ApplicationRow,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    noteConnectivity();
+    if (stopped || signal.aborted || !lostNetwork.has(row.id)) return false;
+    // An AI-account refusal keeps its own recovery (retryRefusedApplications).
+    const failed = () => {
+      const latest = applications.getApplication(row.id);
+      return (
+        latest?.attempt === row.attempt &&
+        latest.state === "failed" &&
+        !isAiProviderAccessMessage(latest.error)
+      );
+    };
+    if (!failed()) return false;
+    const sent = await recordedSend(deps.authorityRepository, row).then(
+      (receipt) => receipt !== null,
+      (ledgerError: unknown) => (onError(ledgerError), true),
+    );
+    if (sent || stopped || signal.aborted || !failed()) return false;
+    if (!applications.retryPreparation(row.id, row.attempt, { automatic: true }))
+      return false;
+    traceEvent("apply_requeued_after_network_loss", {
+      applicationKey: applicationIdentity(row.id, row.attempt).resultId,
+    });
+    wake();
+    return true;
+  }
   /** The check while the account refuses: one waiting application, claimed now. */
   const checkWithOneApplication = (): boolean => {
-    if (stopped || active.size > 0) return false;
+    if (stopped || workerCount() > 0 || lastKnownPaused) return false;
     const waitingRow =
+      applications.hasDueReceiptCheck() ||
       retryRefusedApplications("oldest") ||
-      applications.hasClaimableWork(rejectedRequests, factsRecheck());
+      (applications.hasClaimableWork(rejectedRequests, factsRecheck()) &&
+        deps.aiClient.getStatus("apply").ready);
     if (!waitingRow) return false;
-    checksAllowed = 1;
+    checksAllowed = access().status() === "blocked" ? 1 : 0;
     wake();
     return true;
   };
@@ -1140,43 +1610,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   let pumpAgain = false;
   let watching = false;
   let timer: ReturnType<typeof setInterval> | null = null;
-  let currentDeclarations: string | null = null;
-  let settingsRead = 0;
-  const defaultDeclarations = declarationDigest(defaultPreApprovedDeclarations);
-
-  function recheckDeclarationQuestions(row: ApplicationRow): void {
-    if (
-      !currentDeclarations ||
-      row.state !== "needs_you" ||
-      active.has(row.id) ||
-      !applications.needsYou.openFactQuestions(row.id).length ||
-      applications.needsYou.accessForApplication(row.id).length ||
-      !isResumeApplyReady(row.jobId)
-    )
-      return;
-    const previous = applications.getWork(row.id)?.profileDigest;
-    if (!previous || previous.endsWith(`:${currentDeclarations}`)) return;
-    // Unstamped cards have no evidence of a change when settings still match
-    // the built-in defaults. An explicit saved approval can reopen them.
-    if (!previous.includes(":") && currentDeclarations === defaultDeclarations)
-      return;
-    // Legacy cards can have only the site's prose. The Apply model revisits
-    // them with current permissions and settles only the cards it can answer.
-    applications.retryPreparation(row.id, row.attempt, { automatic: true });
-  }
-
-  async function refreshDeclarationQuestions(): Promise<void> {
-    const read = ++settingsRead;
-    const { settings } = await deps.readInputs();
-    if (stopped || read !== settingsRead) return;
-    const kinds = AiBehaviorPreferenceSchema.parse(settings.aiBehavior ?? {})
-      .applying.preApprovedDeclarations;
-    const digest = kinds.length ? declarationDigest(kinds) : null;
-    if (digest === currentDeclarations) return;
-    currentDeclarations = digest;
-    for (const row of applications.listWorkInState("needs_you", null))
-      recheckDeclarationQuestions(row);
-  }
 
   function current(row: ApplicationRow): boolean {
     const next = applications.getApplication(row.id);
@@ -1195,6 +1628,55 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       "target_site",
       applicationIdentity(id, attempt).resultId,
     );
+  }
+
+  /**
+   * Release the current attempt's binding and any live earlier attempt's
+   * binding for this application (e.g. when a later attempt failed before
+   * transferring the tab and the application is now stopped or submitted).
+   */
+  async function closeAllPages(id: number, maxAttempt: number): Promise<void> {
+    await closePage(id, maxAttempt);
+    if (maxAttempt <= 1 || !browser.hasApplicationPageBinding) return;
+    for (let attempt = maxAttempt - 1; attempt >= 1; attempt -= 1) {
+      const key = applicationIdentity(id, attempt).resultId;
+      const live = await browser
+        .hasApplicationPageBinding("target_site", key)
+        .catch(() => false);
+      if (live) {
+        await browser
+          .releaseApplicationPageBinding?.("target_site", key)
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Locate the live retained attempt binding for this application that has not
+   * been superseded by newer non-failed work (e.g. when a later attempt failed
+   * or crashed before transferring ownership of the retained tab).
+   */
+  async function findLiveRetainedAttempt(
+    row: Pick<ApplicationRow, "id" | "attempt">,
+    work: ReturnType<ApplicationStore["getWork"]>,
+    maxAttempt = row.attempt,
+  ): Promise<number | null> {
+    if (maxAttempt < 1 || !browser.hasApplicationPageBinding) return null;
+    for (let attempt = maxAttempt; attempt >= 1; attempt -= 1) {
+      const live = await browser
+        .hasApplicationPageBinding(
+          "target_site",
+          applicationIdentity(row.id, attempt).resultId,
+        )
+        .catch(() => false);
+      if (!live) continue;
+      const superseded =
+        work !== null &&
+        work.attempt > attempt &&
+        !["failed", "unsupported"].includes(work.execution.state);
+      return superseded ? null : attempt;
+    }
+    return null;
   }
 
   async function leaveForPerson(
@@ -1222,8 +1704,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       "target_site",
       applicationIdentity(row.id, row.attempt).resultId,
     );
-    if (handoff && !handoff.ok)
+    if (handoff && !handoff.ok) {
       applications.submissionRefused(row.id, row.attempt, handoff.error);
+      return;
+    }
     waiting.set(row.id, row.attempt);
   }
 
@@ -1241,8 +1725,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         "target_site",
         key,
       );
-      if (handoff && !handoff.ok)
+      if (!current(row)) return;
+      if (handoff && !handoff.ok) {
         applications.submissionRefused(row.id, row.attempt, handoff.error);
+        return;
+      }
+      const task = applications.needsYou
+        .accessForApplication(row.id)
+        .find((item) => !item.blockedUrl);
+      if (task)
+        deps.presentAccessPage?.({ application: row, pageKey: key, task });
       watchClosely(row.id);
     } catch (error) {
       onError(error);
@@ -1342,20 +1834,68 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     return row.mode;
   }
 
-  function instructionsFor(
-    job: JobDetail,
-    sourceInstructionArtifacts: readonly SourceInstructionArtifact[] = [],
-  ): string[] {
+  function sourceFor(job: JobDetail): JobSite | null {
     const target = job.applyUrl ?? job.url;
     const sighting =
       job.sightings.find((row) => (row.applyUrl ?? row.url) === target) ??
       job.sightings.find((row) => row.url === job.url);
-    const siteId = Number(sighting?.sourceId);
-    const site =
-      Number.isSafeInteger(siteId) && siteId > 0
-        ? createJobSitesStore(jobs).get(siteId)
-        : null;
-    return site
+    const siteId = parseUsageSiteId(sighting?.sourceId);
+    return siteId ? createJobSitesStore(jobs).get(siteId) : null;
+  }
+
+  /** The saved source whose account and profile this application reuses:
+   * the board the job was found on when the application happens there,
+   * otherwise a saved site with a reported account on the application's
+   * host (a job saved from an open page, or found on another board). */
+  function accountSiteFor(
+    job: JobDetail,
+    sighted: JobSite | null,
+  ): JobSite | null {
+    const target = job.applyUrl ?? job.url;
+    const host = siteHostKey(target);
+    if (sighted && host && siteHostKey(sighted.url) === host) return sighted;
+    return createJobSitesStore(jobs).findAccountSiteForUrl(target) ?? sighted;
+  }
+
+  function siteProfileFor(
+    site: JobSite | null,
+    artifact: ApplicationResumeArtifact,
+    profile: CandidateProfile,
+    signal: AbortSignal,
+  ) {
+    if (!site) return undefined;
+    const original = artifact.source === "original_upload"
+      ? undefined
+      : originalProfileResume(profile.baseResume);
+    return {
+      label: site.label,
+      url: site.url,
+      original,
+      save: (report: JobSiteProfileReport, uploadedDocumentId?: string) => {
+        signal.throwIfAborted();
+        const originalFileName =
+          original && uploadedDocumentId === original.id
+            ? original.fileName
+            : artifact.source === "original_upload" &&
+                (!uploadedDocumentId || uploadedDocumentId === `document_resume_${artifact.id}`)
+              ? artifact.fileName
+              : null;
+        return Boolean(createJobSitesStore(jobs).recordSiteProfile(site.id, site.url, {
+          during: "application",
+          intendedEmail: intendedAccountEmail(profile),
+          originalFileName,
+          report,
+        }));
+      },
+    };
+  }
+
+  function instructionsFor(
+    site: JobSite | null,
+    sourceInstructionArtifacts: readonly SourceInstructionArtifact[],
+    accountSite?: JobSite | null,
+  ): string[] {
+    const instructions = site
       ? uniqueStrings([
           site.customInstructions ?? "",
           ...buildInstructionGuidance(
@@ -1366,6 +1906,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           ),
         ])
       : [];
+    const siteProfile = accountSite?.siteProfile;
+    if (accountSite && siteProfile?.report) {
+      instructions.push(
+        "Earlier job-board profile report, for context only. Check which site, account, role and resume are actually shown. A saved profile does not establish a submission." +
+          " " +
+          JSON.stringify({
+            site: accountSite.label, url: accountSite.url, reportedAt: siteProfile.reportedAt,
+            previousIntendedEmail: siteProfile.intendedEmail,
+            reviewedAt: siteProfile.reviewedAt, originalFileName: siteProfile.originalFileName,
+            report: siteProfile.report,
+          }),
+      );
+    }
+    return instructions;
   }
 
   async function run(row: ApplicationRow, signal: AbortSignal): Promise<void> {
@@ -1399,21 +1953,31 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const queuedInBulk = applications.isQueuedInBulk(row.id);
     const earlyTargetOrigin =
       URL.parse(applicationPageUrl(job))?.origin ?? null;
-    const earlySiteCooldown = earlyTargetOrigin
-      ? applications.getActiveSiteQuotaCooldown(earlyTargetOrigin)
-      : null;
+    const earlyCandidateOrigins = [
+      ...(earlyTargetOrigin ? [earlyTargetOrigin] : []),
+      ...applications.originsForApplications([row.id]),
+    ];
+    let earlySiteCooldown: SiteQuotaCooldown | null = null;
+    for (const candidateOrigin of earlyCandidateOrigins) {
+      const match = applications.getActiveSiteQuotaCooldown(candidateOrigin, {
+        company: job.company,
+      });
+      if (match) {
+        earlySiteCooldown = match;
+        break;
+      }
+    }
     if (
       !personSendEarly &&
       earlySiteCooldown &&
       (queuedInBulk ||
         Date.parse(row.queuedAt) <= Date.parse(earlySiteCooldown.recordedAt))
     ) {
-      applications.finishPreparation({
-        id: row.id,
-        attempt: row.attempt,
-        state: "stopped",
-        error: formatSiteQuotaPauseReason(earlySiteCooldown),
-      });
+      applications.pauseRunningForSiteQuota(
+        row.id,
+        row.attempt,
+        formatSiteQuotaPauseReason(earlySiteCooldown),
+      );
       return;
     }
     const employerWeeklyLimit = behavior.maxApplicationsPerEmployerPerWeek;
@@ -1442,6 +2006,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const targetLevel =
       resume?.level ??
       resolveProfileResumeLevel({ searchPreferences, settings });
+    if (
+      targetLevel === "aggressive" &&
+      (!resume || resume.state !== "ready" || !resume.approvedAt)
+    ) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
     if (needsOnDemandResume && targetLevel === "original") {
       if (recoverableReadRetry) resumes.requeueFailed(row.jobId);
       const originalLease = resumes.startWritingLease(row.jobId, "original");
@@ -1463,6 +2033,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // both for on-demand resume generation and for retiring legacy drafts.
     // A person-confirmed Send on a Fill-in-for-me application reuses its
     // prepared/approved resume artifact directly and never re-tailors.
+    const isDailyRun = applications.isDailyRunOwned(row.id);
+    const conflictConfirmed = applications.isEligibilityConflictConfirmed(
+      row.id,
+    );
+    const eligibilityConflictPolicy = isDailyRun
+      ? ("skip" as const)
+      : conflictConfirmed ||
+          behavior.eligibilityConflictBehavior === "always_apply"
+        ? ("always_apply" as const)
+        : behavior.eligibilityConflictBehavior;
     const needsLegacyRewrite =
       !personSendEarly &&
       !needsOnDemandResume &&
@@ -1495,6 +2075,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   readSavedAnswers: () => readSavedFitAnswers(jobs),
                   readCountryOptionFallbacks: (currentCountry) =>
                     readSavedCountryOptionFallbacks(jobs, currentCountry),
+                  resolveEligibilityConflictPolicy: () => eligibilityConflictPolicy,
                   readPriorApplication: (jobId) => {
                     const prior = jobs
                       .sql(
@@ -1663,6 +2244,53 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         if (error instanceof PostingIneligibleError) {
           signal.throwIfAborted();
           if (!current(row)) return;
+          const isConfirmableConflict =
+            error.postingResult.category === "place" ||
+            (error.postingResult.category === "person_exclusion" &&
+              error.exclusionKind === "language");
+          if (
+            isConfirmableConflict &&
+            !isDailyRun &&
+            eligibilityConflictPolicy === "ask_once"
+          ) {
+            const confirmKey = eligibilityConflictConfirmKey(row.id);
+            const rawOrigin =
+              URL.parse(applicationPageUrl(job))?.origin ??
+              URL.parse(job.url)?.origin ??
+              "";
+            const targetOrigin = rawOrigin === "null" ? "" : rawOrigin;
+            applications.needsYou.request(
+              {
+                applicationId: row.id,
+                attempt: row.attempt,
+                fieldKey: confirmKey,
+                kind: "question",
+                key: confirmKey,
+                scope: { siteOrigin: targetOrigin },
+                prompt: formatEligibilityConflictConfirmPrompt({
+                  requirement: error.postingResult.reason,
+                }),
+                input: "choice",
+                options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+                reusePrompt: false,
+                answerScope: "employer",
+                askReason: {
+                  kind: "no_source",
+                  check: "eligibility_conflict_confirmation",
+                  eligibilityConflict: {
+                    kind: error.exclusionKind === "language" ? "language" : "place",
+                    requirement: error.postingResult.reason,
+                  },
+                  detail: error.message,
+                },
+              },
+              { reuseAnswers: false, degradeOnConflict: true },
+            );
+            if (applications.getApplication(row.id)?.state === "needs_you") {
+              waiting.set(row.id, row.attempt);
+            }
+            return;
+          }
           if (
             !applications.skip(row.id, row.attempt, error.message) &&
             current(row)
@@ -1824,6 +2452,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             "The resume writer returned no draft. Nothing was attached.",
           );
         resume = resumes.saveDraft(row.jobId, draft, resume!.updatedAt);
+        if (resume.level === "aggressive") {
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "stopped",
+            error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+          });
+          return;
+        }
       }
     }
     if (!resume)
@@ -1838,16 +2475,36 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // has saved any execution result. Reuse the recorded file independently.
     const existingArtifact =
       previous?.resumeArtifact ?? applications.getResumeArtifact(row.id);
+    const preparedArtifactMatchesCurrentApproval = (
+      candidate: ApplicationResumeArtifact,
+    ): boolean => matchesCurrentApprovedAggressive(row.jobId, candidate);
     const verifiedPreparedArtifact =
       preparedSnapshot &&
       existingArtifact &&
-      Boolean(existingArtifact.sha256) &&
-      existingArtifact.filePath === preparedSnapshot.resumeArtifact.filePath &&
-      existingArtifact.sha256!.toLowerCase() ===
-        preparedSnapshot.resumeArtifact.sha256.toLowerCase() &&
+      existingArtifact.id === preparedSnapshot.resumeArtifact.id &&
+      [existingArtifact, existingArtifact.docx].some((copy) =>
+        copy?.filePath === preparedSnapshot.resumeArtifact.filePath &&
+        copy.sha256?.toLowerCase() === preparedSnapshot.resumeArtifact.sha256.toLowerCase()
+      ) &&
+      preparedArtifactMatchesCurrentApproval(existingArtifact) &&
       (await verifyPreparedResumeArtifact(preparedSnapshot)).ok
         ? existingArtifact
         : null;
+    if (
+      resume.level === "aggressive" &&
+      (resume.state !== "ready" ||
+        !resume.approvedAt ||
+        (resume.draft && (!resume.pdfPath || !resume.pdfSha256)))
+    ) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
+    if (
+      personSendEarly &&
+      existingArtifact?.level === "aggressive" &&
+      !verifiedPreparedArtifact
+    ) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
     let artifact: ApplicationResumeArtifact;
     if (verifiedPreparedArtifact) {
       artifact = verifiedPreparedArtifact;
@@ -1887,7 +2544,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         sourceDocumentId:
           resume.pdfPath === null ? profile.baseResume.id : null,
         exportArtifactId: exportIdentity,
-        fileName: basename(filePath),
+        fileName: resume.pdfPath
+          ? basename(filePath)
+          : originalResumeFileName(profile.baseResume),
         filePath,
         sha256: digest,
         approvedAt: resume.approvedAt,
@@ -1907,9 +2566,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     artifact = renderedResume.artifact;
     signal.throwIfAborted();
     if (!current(row)) return;
-    // Persist the declaration settings this attempt actually saw so an older
+    if (!matchesCurrentApprovedAggressive(row.jobId, artifact)) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
+    const runTracker = activeRunState.get(row.id);
+    if (runTracker && runTracker.attempt === row.attempt) {
+      runTracker.artifact = artifact;
+    }
+    // Persist the declaration and apply-policy settings this attempt actually saw so an older
     // card gets revisited once, including after a restart.
-    const profileDigest = `${profileFactsDigest(savedProfile)}:${declarationDigest(behavior.preApprovedDeclarations)}`;
+    const profileDigest = `${profileFactsDigest(savedProfile)}:${declarationDigest(behavior.preApprovedDeclarations)}:${behavior.representMe ? "rep1" : "rep0"}:${eligibilityConflictPolicy}`;
     const describeForRun = (question: FormQuestion) => {
       return describeFormQuestion(question, job, profile);
     };
@@ -1922,26 +2588,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       )
     )
       return;
-    // `setResumeArtifact` clears `execution_json` and `review_json` while a new
-    // attempt runs. On a person-confirmed Send backed by a durable snapshot,
-    // immediately restore the snapshot + review card in SQLite so a crash,
-    // abort, or provider failure mid-replay never loses the prepared snapshot.
-    if (preparedSnapshot && previous) {
-      applications.saveWork(row.id, {
-        attempt: row.attempt,
-        resumeArtifact: artifact,
-        execution: {
-          ...previous.execution,
-          checkpoints: embedPreparedApplicationSnapshotCheckpoint(
-            previous.execution.checkpoints,
-            preparedSnapshot,
-          ),
-        },
-        reviewCard: previous.reviewCard,
-        authorityEnvelopeId: null,
-        profileDigest,
-      });
-    }
     // An email apply link has no site; the run starts on the listing.
     const target = applicationPageUrl(job);
     applications.recordOrigin(row.id, new URL(target).origin);
@@ -1964,7 +2610,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         })
       : null;
     const identity = applicationIdentity(row.id, row.attempt);
-    const instructions = instructionsFor(job, sourceInstructionArtifacts);
+    const sourceSite = sourceFor(job);
+    const accountSite = accountSiteFor(job, sourceSite);
+    const instructions = instructionsFor(
+      sourceSite,
+      sourceInstructionArtifacts,
+      accountSite,
+    );
     const applyLink = applyLinkInstruction(job);
     if (applyLink) instructions.push(applyLink);
     const fitFacts = jobFitFactsInstruction(job);
@@ -1973,13 +2625,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const siteStep = previous?.accessRecheck
       ? applications.needsYou
           .accessForApplication(row.id)
-          .find(
-            (task) =>
-              (task.kind === "other" || task.kind === "captcha") &&
-              Boolean(task.pageUrl),
-          )
+          .find((task) => !task.blockedUrl)
       : undefined;
-    let startingUrl = siteStep?.pageUrl ?? undefined;
+    // Without a bound tab, expired sign-in and MFA addresses are poor entry
+    // points. Use the posting for a fresh visit, preserving recorded form steps.
+    let startingUrl =
+      siteStep && (siteStep.kind === "other" || siteStep.kind === "captcha")
+        ? (siteStep.pageUrl ??
+          previous?.execution.replay.lastUrl ??
+          previous?.execution.blocker?.url ??
+          previous?.reviewCard?.pageUrl ??
+          target)
+        : undefined;
+    let reopenFromAddress = false;
     // A continue keeps the page, and with it the files already attached.
     let keptPage = false;
     let transferredPage: Awaited<
@@ -2015,15 +2673,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     while (sourceAttempt !== null) {
       const sourceKey = applicationIdentity(row.id, sourceAttempt).resultId;
       const receipt = applications.getSubmissionReceipt(row.id);
-      const older = sourceAttempt < row.attempt - 1;
+      const supersededByNewerWork =
+        previous !== null &&
+        previous.attempt > sourceAttempt &&
+        !["failed", "unsupported"].includes(previous.execution.state);
       if (
         receipt?.outcome === "submitted" ||
         previous?.execution.state === "submitted" ||
-        (older &&
-          !(
-            previous?.attempt === row.attempt - 1 &&
-            ["failed", "unsupported"].includes(previous.execution.state)
-          ))
+        supersededByNewerWork
       ) {
         applications.finishPreparation({
           id: row.id,
@@ -2069,6 +2726,32 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         continue;
       }
       if (!transferred && sourceStillLive) {
+        const sourcePageState = await browser
+          .getApplicationPageState?.("target_site", sourceKey)
+          .catch(() => null);
+        if (sourcePageState?.state === "reopenable") {
+          // A saved/hibernated snapshot with no live open tab cannot hold a
+          // person's Send press. Release the failed snapshot and fall through
+          // to fresh preparation or prepared-snapshot replay.
+          await browser
+            .releaseApplicationPageBinding?.("target_site", sourceKey)
+            .catch(() => undefined);
+          if (!current(row) || signal.aborted) return;
+          let remaining: number | null = null;
+          for (let attempt = sourceAttempt - 1; attempt >= 1; attempt -= 1) {
+            const live = await browser.hasApplicationPageBinding?.(
+              "target_site",
+              applicationIdentity(row.id, attempt).resultId,
+            );
+            if (!current(row) || signal.aborted) return;
+            if (live) {
+              remaining = attempt;
+              break;
+            }
+          }
+          sourceAttempt = remaining;
+          continue;
+        }
         const adopted = await browser
           .adoptApplicationPageOwnership?.(
             "target_site",
@@ -2097,8 +2780,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         return;
       }
       if (!current(row) || signal.aborted) return;
-      // N-1 was a different, failed page. Its replay and attachment claims cannot describe this tab.
-      if (transferred && older) previous = null;
+      // A newer failed attempt ran on a different page. Its replay and attachment claims cannot describe this older live tab.
+      if (transferred && previous && previous.attempt > sourceAttempt)
+        previous = null;
       if (transferred) {
         transferredPage =
           (await browser
@@ -2106,19 +2790,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             .catch(() => null)) ?? null;
         startingUrl = transferredPage?.url ?? startingUrl;
       }
-      const reenterForAccess =
-        previous?.accessRecheck &&
-        !siteStep &&
-        receipt?.browserAction?.reason !== "awaiting_email_verification";
-      if (transferred && reenterForAccess)
-        await browser.reloadApplicationPageBinding?.(
-          "target_site",
-          identity.resultId,
-          target,
-        );
-      if (transferred && reenterForAccess) startingUrl = target;
-      keptPage = Boolean(transferred) && !reenterForAccess;
+      // The person may already have advanced past verification and edited
+      // the form. A GET here would discard that document before observation.
+      keptPage = Boolean(transferred);
+      if (keptPage && siteStep) startingUrl ??= target;
       break;
+    }
+    if (siteStep && !keptPage && !personSend) {
+      // A task reopened by the person can carry their completed challenge,
+      // but never proves earlier files and answers survived. A recorded
+      // address alone is a fresh visit and has no page binding to require.
+      const claimed = await deps.claimReopenedAccessPage?.(
+        row,
+        siteStep.id,
+        identity.resultId,
+      );
+      if (!current(row) || signal.aborted) return;
+      if (claimed) startingUrl ??= target;
+      reopenFromAddress = !claimed && !!startingUrl;
+      instructions.push(
+        claimed
+          ? "The person reopened this step and handed this tab back. Inspect the current page for their changes. Earlier answers and uploads may be missing."
+          : "The earlier tab is gone. This is a fresh visit. Check what the page retained before continuing.",
+      );
+    }
+    if (siteStep && keptPage && !personSend) {
+      instructions.push(
+        "Inspect this application’s current tab before navigating. The person may have completed the step here or signed in on another tab at this site. Preserve edits and uploads. If this tab still shows an old sign-in screen, check the session from this job’s own posting as needed.",
+      );
     }
     let preparedSnapshotProbe: PreparedTabLivenessProbe | null = null;
     if (personSend && preparedSnapshot) {
@@ -2134,6 +2833,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
         keptPage = false;
         startingUrl = preparedSnapshot.jobUrl;
+        reopenFromAddress = true;
       }
       instructions.push(
         buildPreparedSnapshotSendInstruction(
@@ -2149,18 +2849,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ...earlierReview,
             attachments: earlierReview.attachments.map((file) => {
               // Older cards recorded the catalog ID without a digest.
-              const prefix = "document_resume_";
+              const reference = resumeDocumentReference(file.documentId);
+              const source =
+                !file.savedSha256 && !file.retained && reference
+                  ? applications.findResumeArtifact(
+                      row.id,
+                      reference.artifactId,
+                      previous.attempt,
+                    )
+                  : null;
               const savedSha256 =
                 file.savedSha256 ??
-                (!file.retained && file.documentId?.startsWith(prefix)
-                  ? applications
-                      .findResumeArtifact(
-                        row.id,
-                        file.documentId.slice(prefix.length),
-                        previous.attempt,
-                      )
-                      ?.sha256?.toLowerCase()
-                  : undefined);
+                (reference?.format === "docx" ? source?.docx : source)
+                  ?.sha256?.toLowerCase();
               return {
                 ...file,
                 retained: true as const,
@@ -2191,7 +2892,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         sha256: docx.sha256,
         fileName: docx.fileName,
         mime: docx.mimeType,
-        prompt: "Your CV",
+        prompt: `${resumeDocumentLabel(artifact)} · Word version`,
         questionKind: "resume",
         assetKind: "resume",
         loadVerifiedBytes: async () => {
@@ -2202,17 +2903,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         },
       });
     }
-    const letterAnswers = readSavedApplicationAnswers(
-      jobs,
-      [
-        "self_intro",
-        "career_transition",
-        "availability",
-        "notice_period",
-        "travel",
-      ],
-      origin,
-    );
     const savedAnswers = readSavedApplicationAnswers(jobs, undefined, origin);
     const answerDependencies = applicationAnswerDependencies(
       applications.needsYou,
@@ -2228,6 +2918,29 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }),
       );
     const previousSends = await readSendHistory();
+    const ownSends = previousSends.flatMap((entry) => {
+      const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+      return parsed.success &&
+        parsed.data.applicationRecordId === identity.applicationRecordId
+        ? [parsed.data]
+        : [];
+    });
+    const reportedNonDeliveries = ownSends.flatMap((send) => {
+      if (send.outcome !== "not_submitted") return [];
+      const report = send.evidence.find(
+        (entry) => entry.kind === "operator_confirmation",
+      );
+      if (!report) return [];
+      return [
+        {
+          sendCallId: send.idempotencyKey,
+          attemptedAt: send.attemptedAt,
+          reportedAt: report.observedAt,
+          actionIssued: send.browserAction?.actionIssued ?? null,
+          destination: report.destination,
+        },
+      ];
+    });
     const earlierAttemptProgress = applications.earlierAttemptProgress(
       row.id,
       row.attempt,
@@ -2245,15 +2958,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       attachmentArtifacts,
       findResumeArtifact: findResumeArtifactForUpload,
     });
-    const earlierSend = previousSends
-      .flatMap((entry) => {
-        const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
-        return parsed.success &&
-          parsed.data.applicationRecordId === identity.applicationRecordId &&
-          parsed.data.outcome === "outcome_uncertain"
-          ? [parsed.data]
-          : [];
-      })
+    const earlierSend = ownSends
+      .filter((send) => send.outcome === "outcome_uncertain")
       .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt));
     const progressForSend = (id: string) =>
       earlierAttemptProgress.findLast(({ sends }) =>
@@ -2318,7 +3024,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       instructions.push(
         waitingSendIds.has(previousSend.idempotencyKey)
           ? `Send ledger: sendCallId=${previousSend.idempotencyKey} is waiting for emailed verification. Continue on the retained verification form if it is still open, or check the employer site for what happened. Record the outcome on that sendCallId.`
-          : `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}). This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
+          : `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}).${unpressedSendNote(previousSend)} This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
       );
     const facts: Omit<ExecuteApplicationFlowInput, "prepareApplicationForm"> = {
       ...(instructions.length ? { instructions } : {}),
@@ -2337,10 +3043,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       submitAuthorized: sends && envelope !== null,
       applicationPageBindingKey: identity.resultId,
       // The review card keeps what each run filled: a closed page comes back
-      // from it (no model call when the form still matches).
-      restorableByRefill: true,
+      // from it only when durable recoverable state exists and no post-send
+      // verification or uncertain send is active.
+      restorableByRefill: !priorWaitingSend && earlierSend.length === 0,
       idempotencyKey: identity.resultId,
       ...(startingUrl ? { startingUrl } : {}),
+      ...(reopenFromAddress ? { reopenFromAddress: true } : {}),
       accountCreationAuthorized:
         browserAgentPermissionsOf(settings).createAccounts,
       readIntendedAccountEmail: async () =>
@@ -2348,6 +3056,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       readBrowserPermissions: async () =>
         browserAgentPermissionsOf((await deps.readInputs()).settings),
       applyAllowedOrigins: [...allowedOrigins],
+      representMe: behavior.representMe,
+      eligibilityConflictPolicy,
+      eligibilityConflictConfirmed: conflictConfirmed,
       preApprovedAttestationKinds: behavior.preApprovedDeclarations,
       salaryDisclosure: settings.salaryDisclosure ?? "pause_for_user",
       authorizeReviewedApplicationOrigin: async (nextOrigin) => {
@@ -2384,6 +3095,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // open when the run ends is stopped and recorded uncertain, so the row
     // follows the ledger instead of saying Failed with Apply again.
     const openPresses = new Map<string, AbortController>();
+    const scheduledCheckSendIds = new Set<string>();
+    const activeTracker = activeRunState.get(row.id);
+    if (activeTracker && activeTracker.attempt === row.attempt) {
+      activeTracker.hasOpenPress = () => openPresses.size > 0;
+      activeTracker.hasUnconfirmedSend = () =>
+        [...preparationSends.values()].some(
+          (send) =>
+            send.outcome === "outcome_uncertain" && !isWaitingSendOutcome(send),
+        );
+    }
     const settleOpenPresses = async () => {
       for (const [idempotencyKey, press] of openPresses) {
         press.abort();
@@ -2402,6 +3123,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let currentReview: ApplicationReviewCard | null = null;
     let attemptProgress: ApplicationAttemptProgress | undefined;
     let attemptUploadReceipts: ApplicationUploadReceipt[] = [];
+    // A partial review can replace attemptUploadReceipts before settlement.
+    let liveUploadReceipts: ApplicationUploadReceipt[] = [];
     const sendSnapshots = new Map<
       string,
       NonNullable<ApplicationAttemptProgress["sends"]>[number]
@@ -2480,6 +3203,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         findResumeArtifact: findResumeArtifactForUpload,
         priorReceipts: verifiedUploadReceipts,
       });
+      liveUploadReceipts = attemptUploadReceipts;
       const committed = jobs.transaction(() => {
         const allowAfterConfirm = hasConfirmedReceipt();
         const wrote = applications.saveAttemptProgress(
@@ -2593,40 +3317,139 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         )
       );
     };
-    const localAnswers = () =>
-      (previous?.execution.questions ?? []).flatMap((question) => {
-        const answer = applications.needsYou.fieldAnswer(row.id, question.id);
-        return answer
-          ? [
-              {
-                ...toKnownFormAnswer(
-                  {
-                    id: `${row.id}_${question.id}`,
-                    prompt: question.prompt,
-                    answer: answer.answer,
-                    local: true,
-                  },
-                  question,
-                  job.location,
-                  row.id,
-                ),
-                context: {
-                  options: question.answerOptions,
-                  ...(question.description
-                    ? { formContext: question.description }
-                    : {}),
-                  siteOrigin: origin,
-                  company: job.company,
-                  givenBy: "person",
-                },
-              },
-            ]
-          : [];
-      });
+    const hasLiveSiteBlocker = (
+      blocker: ApplyExecutionResult["blocker"],
+    ): boolean =>
+      blocker !== null && blocker.code !== "missing_candidate_answer";
+    const canReclaimWaitingPage = (
+      executionResult: ApplyExecutionResult,
+    ): boolean => {
+      // Never reclaim a tab holding a post-send verification step, an
+      // uncertain/submitted send, or a live site blocker / upload repair.
+      // A question-only Needs-you pause (`missing_candidate_answer`) has
+      // durable saved work and refills on resume, so it remains reclaimable.
+      if (
+        sentDuringPreparation !== null ||
+        preparationSends.size > 0 ||
+        priorWaitingSend !== undefined ||
+        earlierSend.length > 0 ||
+        executionResult.outcome !== null ||
+        hasLiveSiteBlocker(executionResult.blocker)
+      ) {
+        return false;
+      }
+      const liveRow = applications.getApplication(row.id);
+      if (!liveRow || liveRow.attempt !== row.attempt) return false;
+      if (liveRow.state !== "ready" && liveRow.state !== "needs_you") {
+        return false;
+      }
+      const liveReceipt = applications.getSubmissionReceipt(row.id);
+      if (
+        liveReceipt &&
+        (liveReceipt.outcome === "outcome_uncertain" ||
+          liveReceipt.outcome === "submitted" ||
+          liveReceipt.browserAction?.reason === "awaiting_email_verification")
+      ) {
+        return false;
+      }
+      if (
+        applications.needsYou.accessForApplication(row.id).length > 0 ||
+        applications.waitsOnFile(row.id)
+      ) {
+        return false;
+      }
+      // Require committed durable work for this exact attempt before allowing
+      // waiting-form memory to close the tab.
+      const savedWork = applications.getWork(row.id);
+      if (!savedWork || savedWork.attempt !== row.attempt) return false;
+      if (hasLiveSiteBlocker(savedWork.execution.blocker)) return false;
+      if (liveRow.state === "ready") {
+        return Boolean(
+          savedWork.reviewCard ||
+          readPreparedApplicationSnapshot(savedWork, job),
+        );
+      }
+      const card = savedWork.reviewCard;
+      if (!card) return false;
+      return (
+        card.answers.length > 0 ||
+        card.attachments.length > 0 ||
+        card.letter !== null ||
+        Boolean(card.pageUrl)
+      );
+    };
     const openQuestions = applications.needsYou.openFactQuestions(row.id);
     const previousQuestions = new Map(
       previous?.execution.questions.map((question) => [question.id, question]),
     );
+    const readLinkedAnswers = () => {
+      const localAnswers = [];
+      const earlierQuestionAnswers = [];
+      for (const field of applications.needsYou.answeredFields(row.id)) {
+        if (isEligibilityConflictConfirmKey(field.fieldKey)) continue;
+        const question = previousQuestions.get(field.fieldKey);
+        const { prompt, answer, options, siteOrigin, country, savedAt } = field;
+        if (field.withdrawnAt !== undefined) {
+          // The person withdrew it from later forms. Keep it as dated
+          // history so the model knows it was given and withdrawn.
+          earlierQuestionAnswers.push({
+            prompt,
+            answer,
+            options,
+            siteOrigin,
+            country,
+            savedAt,
+            withdrawnAt: field.withdrawnAt,
+          });
+          continue;
+        }
+        if (!field.scoped && !question && !field.eligibilityKind) {
+          // A later attempt can lose the field. Preserve the dated response
+          // as history without inventing a binding, site or jurisdiction.
+          earlierQuestionAnswers.push({
+            prompt,
+            answer,
+            options,
+            siteOrigin,
+            country,
+            savedAt,
+            ...(field.correctedAt !== undefined
+              ? { correctedAt: field.correctedAt }
+              : {}),
+          });
+          continue;
+        }
+        localAnswers.push({
+          ...toKnownFormAnswer(
+            {
+              id: `${row.id}_${field.fieldKey}`,
+              prompt,
+              answer,
+              local: true,
+            },
+            question ?? { kind: field.eligibilityKind ?? "other" },
+            job.location,
+            row.id,
+          ),
+          context: {
+            options: question?.answerOptions ?? options,
+            ...(question?.description
+              ? { formContext: question.description }
+              : {}),
+            siteOrigin,
+            country,
+            savedAt: field.correctedAt ?? savedAt,
+            company: job.company,
+            givenBy: "person",
+          },
+        });
+      }
+      return { localAnswers, earlierQuestionAnswers };
+    };
+    // Apply and its document writer start with the same application-local
+    // facts. The live reader below refreshes them from the durable links.
+    const { localAnswers, earlierQuestionAnswers } = readLinkedAnswers();
+    const initialAnswers = [...savedAnswers, ...localAnswers];
     const executeApplicationFlow: BrowserSessionRuntime["executeApplicationFlow"] =
       (...args) =>
         withModelUsageContext(
@@ -2637,7 +3460,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           },
           () =>
             withTraceScope({ runId: identity.resultId }, () =>
-              usageRecorder.run(() => browser.executeApplicationFlow(...args)),
+              usageRecorder.run(() =>
+                observeModelWait(row, () =>
+                  browser.executeApplicationFlow(...args),
+                ),
+              ),
             ),
         );
     const earlierStep = previous?.execution.stepReceipts?.findLast(
@@ -2653,12 +3480,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       observedMailboxTexts.size > 0
         ? { observedMailboxTexts: [...observedMailboxTexts] }
         : undefined;
-    const recordPrePressSnapshot = (
-      sendCallId: string,
-      prePress: ApplyPrePressSnapshot | undefined,
+    const reviewForPress = (
+      prePress: ApplyPrePressSnapshot,
       preparedAt: string,
     ) => {
-      if (!prePress || sendSnapshots.has(sendCallId)) return;
       const recorded = buildApplyReviewCard({
         result: {
           ...prePress.review,
@@ -2668,6 +3493,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           finalUrl: prePress.observation.pageUrl,
         },
         siteLabel: job.company,
+        intendedEmail: intendedAccountEmail(profile),
         preparedAt,
       });
       const scopedRetained = retainedReview
@@ -2723,11 +3549,27 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             prePress.observation.pageUrl,
           ) ?? retainedForSend)
         : null;
-      const filteredRecorded = filteredRetainedForSend
+      return filteredRetainedForSend
         ? (mergeApplyReviewCards(filteredRetainedForSend, recorded) ?? recorded)
         : recorded;
+    };
+    const recordPrePressSnapshot = (
+      sendCallId: string,
+      prePress: ApplyPrePressSnapshot | undefined,
+      preparedAt: string,
+      review?: ApplicationReviewCard,
+    ) => {
+      if (!prePress || sendSnapshots.has(sendCallId)) return;
+      const filteredRecorded = review ?? reviewForPress(prePress, preparedAt);
       sendSnapshots.set(sendCallId, {
         sendCallId,
+        ...(eligibilityConflictPolicy === "always_apply"
+          ? {
+              eligibilityInstruction: conflictConfirmed
+                ? ("confirmed_for_job" as const)
+                : ("always_apply" as const),
+            }
+          : {}),
         observation: prePress.observation,
         review: filteredRecorded,
       });
@@ -2755,6 +3597,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             },
       );
       persistReviewUploadReceipts(filteredRecorded);
+    };
+    // Each send call's snapshot says whether a press was issued and what the
+    // ledger recorded, so a refusal before any press never reads as a send.
+    const recordSendPress = (
+      sendCallId: string,
+      result: Parameters<typeof sendPressFacts>[0],
+    ) => {
+      const snapshot = sendSnapshots.get(sendCallId);
+      const press = sendPressFacts(result);
+      if (!snapshot || !press) return;
+      sendSnapshots.set(sendCallId, { ...snapshot, press });
+      if (attemptProgress) saveProgress(attemptProgress);
     };
     const writeConfirmedSubmissionWorkInTx = (
       receipt: SubmissionOutcomeRecord,
@@ -2888,23 +3742,62 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         "target_site",
         {
           ...facts,
+          onApplicationSiteKeyChange: (nextSiteKey) => {
+            updateActiveSiteKey(row.id, row.attempt, nextSiteKey);
+          },
           shouldRetainFailedApplicationPage,
+          canReclaimWaitingPage,
           prepareApplicationForm: createApplyFormPreparer({
-            history: applications.history(),
+            siteProfile: siteProfileFor(accountSite, artifact, profile, signal),
+            readApplicationHistory: createApplyHistoryReader(
+              applications,
+              job.company,
+            ),
+            relatedPostings: job.relatedPostings,
             onProgress: () => {
               captureMailboxProvenance();
               persistProgressAndConfirmedUsage();
             },
-            reusableAnswers: [...savedAnswers, ...localAnswers()],
+            reusableAnswers: initialAnswers,
             openNeedsYouQuestions: applications.needsYou.openQuestions(),
-            pendingQuestions: openQuestions.map(({ fieldKey, task }) => ({
-              id: task.id,
-              prompt: task.prompt,
-              input: task.input,
-              options: task.options,
-              askReason: task.askReason,
-              description: previousQuestions.get(fieldKey)?.description ?? null,
-            })),
+            earlierQuestionAnswers: [
+              ...applications.needsYou.earlierEmployerAnswers(row.id, origin),
+              ...applications.needsYou.priorOneRoleAnswers(row.id, origin),
+              ...earlierQuestionAnswers,
+            ],
+            pendingQuestions: openQuestions.map(({ fieldKey, task }) => {
+              // A shared card can use different wording, choices and even a
+              // different origin from this application's previous field.
+              const field = previousQuestions.get(fieldKey);
+              const page = field?.currentFieldBinding?.pageUrl;
+              return {
+                id: task.id,
+                prompt: task.prompt,
+                input: task.input,
+                options: task.options,
+                askReason: task.askReason,
+                openedAt: task.openedAt,
+                scope: task.scope,
+                description: field?.description ?? null,
+                ...(field
+                  ? {
+                      previousField: {
+                        prompt: field.prompt,
+                        kind: field.kind,
+                        isRequired: field.isRequired,
+                        answerControlType: field.answerControlType,
+                        answerOptions: field.answerOptions.length
+                          ? field.answerOptions
+                          : null,
+                        inputConstraints: field.inputConstraints,
+                        ...(page && isWebPageUrl(page)
+                          ? { siteOrigin: new URL(page).origin }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              };
+            }),
             initialUnansweredPickerQuestions:
               previous?.execution.questions
                 .filter(
@@ -2965,7 +3858,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               profile,
               settings,
               searchPreferences,
-              reusableAnswers: letterAnswers,
+              reusableAnswers: initialAnswers,
             }),
             uploadsConfirmedByPerson: confirmedUploadFields(row),
             earlierAttachments: retainedReview?.attachments ?? [],
@@ -2996,15 +3889,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               },
             ),
             uncertainSendObservations,
+            reportedNonDeliveries,
             priorUncertainSendIds: earlierSend
               .filter((send) => !isWaitingSendOutcome(send))
               .map((send) => send.idempotencyKey),
             priorWaitingSend,
-            readPriorSiteSendOutcomes: (siteOrigin) =>
-              readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin, {
-                applications: applications.history().applications,
-                company: job.company,
-              }),
             saveAttemptProgress: saveProgress,
             saveSendObservation: (sendCallId, observation) => {
               const previousSnapshot =
@@ -3072,7 +3961,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 ...answerDependencies.includeContext(
                   readSavedApplicationAnswers(jobs),
                 ),
-                ...localAnswers(),
+                ...readLinkedAnswers().localAnswers,
               ]),
             submitApplication: async (
               decision,
@@ -3080,6 +3969,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               onBrowserActionStarted,
             ) => {
               signal.throwIfAborted();
+              const now = new Date().toISOString();
+              const pressReview = prePress ? reviewForPress(prePress, now) : undefined;
+              const outgoing = resumeForPress(row, artifact, pressReview?.attachments);
+              if (!matchesCurrentApprovedAggressive(row.jobId, outgoing.version)) {
+                if (outgoing.version !== artifact) {
+                  return {
+                    outcome: null,
+                    content: "The attached resume belongs to a previous approval. No press was issued. Replace it with the current approved version from the document catalog, check the form, then use a fresh call ID.",
+                  };
+                }
+                throw new AggressiveApprovalInvalidatedError();
+              }
               const press = new AbortController();
               const executeExactlyOneFinalAction =
                 browser.executeExactlyOneFinalAction!.bind(browser);
@@ -3103,9 +4004,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 },
                 finalAction: decision,
                 ...(decision.callId ? { callId: decision.callId } : {}),
-                loadResumeBytes: async () =>
-                  new Uint8Array(await readFile(artifact.filePath)),
-                now: new Date().toISOString(),
+                loadResumeBytes: outgoing.loadBytes,
+                now,
                 signal: AbortSignal.any([signal, press.signal]),
                 runSubmission: (runtimeInput) => {
                   const sendCallId = runtimeInput.idempotencyKey;
@@ -3114,14 +4014,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     sendCallId,
                     prePress,
                     runtimeInput.now,
+                    pressReview,
                   );
-                  return runApplicationSubmissionRuntime(runtimeInput).finally(
-                    () => openPresses.delete(sendCallId),
-                  );
+                  return submitOnObservedForm(runtimeInput)
+                    .then((result) => {
+                      recordSendPress(sendCallId, result);
+                      return result;
+                    })
+                    .finally(() => openPresses.delete(sendCallId));
                 },
               });
               const receipt = "outcome" in sent ? sent.outcome : null;
               if (receipt) {
+                if (receipt.outcome === "outcome_uncertain" &&
+                    !isWaitingSendOutcome(receipt) && offline()) {
+                  lostNetwork.add(row.id);
+                  applications.scheduleReceiptCheck(row.id, row.attempt);
+                }
                 retainSend(receipt);
                 if (receipt.outcome === "submitted") {
                   persistConfirmedSubmissionDetails(receipt);
@@ -3135,6 +4044,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       receipt?.browserAction?.requestsObservedDuringAction
                     ? "The browser observed network activity. Private auxiliary-tab request details are omitted from the ledger."
                     : `Network requests the harness observed during the press: ${JSON.stringify(requests)}. An empty list means only that the harness observed no requests during the press.`;
+              const actionExplained = explainSendReason(
+                receipt?.browserAction?.reason,
+              );
               return {
                 ...(receipt ? { sendCallId: receipt.idempotencyKey } : {}),
                 ...(requests === undefined
@@ -3142,10 +4054,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   : { requestsAfterClick: requests }),
                 outcome: receipt?.outcome ?? null,
                 content: receipt
-                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt}, ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}. ${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome. ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : "The site did not confirm a send. Inspect the page and decide the next action."}`
-                  : "detail" in sent
-                    ? sent.detail
-                    : "The send did not execute; observe again.",
+                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt} (local ${formatLocalClockWithOffset(new Date(receipt.attemptedAt))}), ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then settle that sendCallId — when the outcome is clear and no further page action is needed, pass sendOutcome directly inside finish (or call record_send_outcome and finish together in this same turn) instead of taking an extra turn; otherwise call record_send_outcome with that sendCallId and your observed outcome (if the site reports a future scheduled release, Undo window, or delayed/pending acknowledgement with or without an explicit countdown, pass receiptCheck { checkAt, reason } on outcome 'uncertain' so Nestor checks automatically without resending). ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
+                  : sent.status === "blocked"
+                    ? `${sent.detail} No press was issued for this call and nothing reached the employer; this is not the employer's answer.`
+                    : "detail" in sent
+                      ? sent.detail
+                      : "The send did not execute; observe again.",
               };
             },
             recordSendOutcome: async (decision) => {
@@ -3155,6 +4069,36 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 decision.evidence,
                 durableEvidenceOptions(),
               );
+              const requestedReceiptCheckAt =
+                decision.outcome === "uncertain" && decision.receiptCheck
+                  ? Date.parse(decision.receiptCheck.checkAt)
+                  : Number.NaN;
+              const applyScheduledReceiptCheck = (
+                receipt: SubmissionOutcomeRecord,
+              ): string => {
+                if (
+                  decision.outcome === "uncertain" &&
+                  receipt.outcome === "outcome_uncertain" &&
+                  !isWaitingSendOutcome(receipt) &&
+                  Number.isFinite(requestedReceiptCheckAt)
+                ) {
+                  applications.scheduleReceiptCheck(row.id, row.attempt, {
+                    checkAt: requestedReceiptCheckAt,
+                  });
+                  scheduledCheckSendIds.add(receipt.idempotencyKey);
+                  return ` Scheduled an automatic verification-only receipt check for ${new Date(requestedReceiptCheckAt).toISOString()} (local ${formatLocalClockWithOffset(new Date(requestedReceiptCheckAt))}); this send will never be replayed.`;
+                }
+                if (
+                  (decision.outcome === "confirmed" ||
+                    decision.outcome === "failed") &&
+                  scheduledCheckSendIds.delete(receipt.idempotencyKey) &&
+                  scheduledCheckSendIds.size === 0 &&
+                  !offline()
+                ) {
+                  applications.finishReceiptCheck(row.id, row.attempt);
+                }
+                return "";
+              };
               const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
               const repository = deps.authorityRepository;
               const reportOutcomeId = `resolution_${reportedKey}`;
@@ -3237,9 +4181,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   },
                   envelope,
                   mode,
-                  resumeBytes: new Uint8Array(
-                    await readFile(artifact.filePath),
-                  ),
+                  resumeBytes: await resumeForPress(
+                    row,
+                    artifact,
+                    decision.prePressSnapshot
+                      ? reviewForPress(decision.prePressSnapshot, reportAt).attachments
+                      : undefined,
+                  ).loadBytes(),
                   decision: {
                     ...decision,
                     evidence: sanitizedEvidence,
@@ -3283,13 +4231,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   );
                   traceVerificationOutcome(receipt);
                 }
+                const scheduledNote = applyScheduledReceiptCheck(receipt);
                 return {
                   recorded: true,
                   sendCallId: receipt.idempotencyKey,
                   ...(receipt.resultId !== identity.resultId
                     ? { priorAttempt: true }
                     : {}),
-                  content: `Recorded ${decision.outcome}: ${sanitizedEvidence}. No browser action was issued; the original send had no prior intent.`,
+                  content: `Recorded ${decision.outcome}: ${sanitizedEvidence}. No browser action was issued; the original send had no prior intent.${scheduledNote}`,
                 };
               }
               if (
@@ -3343,18 +4292,26 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   }
                   persistConfirmedSubmissionDetails(previous);
                 }
+                const scheduledNote = applyScheduledReceiptCheck(previous);
                 return {
                   recorded: true,
                   sendCallId: previous.idempotencyKey,
                   ...(previous.resultId !== identity.resultId
                     ? { priorAttempt: true }
                     : {}),
-                  content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
+                  content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.${scheduledNote}`,
                 };
               }
               const at = new Date().toISOString();
               const isPriorAttemptOutcome =
                 previous.resultId !== identity.resultId;
+              // A fresh Apply can discover a receipt from an earlier attempt.
+              // Link its check to that call, never to the new submission.
+              const checkedSources = isPriorAttemptOutcome
+                ? attemptProgress?.investigations?.filter(
+                    (entry) => entry.channel !== "auxiliary_tab",
+                  )
+                : undefined;
               // Persist a current-attempt auxiliary snapshot BEFORE the send
               // ledger resolves so crash recovery and send-guards' atomic
               // projection always see the snapshot with the confirmed send.
@@ -3414,6 +4371,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       origin: destination.origin,
                       safePath: destination.pathname,
                     },
+                    ...(checkedSources?.length
+                      ? {
+                          receiptCheck: {
+                            automatic: false,
+                            investigations: checkedSources,
+                          },
+                        }
+                      : {}),
                     artifactRefId: null,
                     summary: sanitizedEvidence,
                   },
@@ -3467,6 +4432,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 applications.recordUnsettledSend(row.id, row.attempt, receipt);
               if (recorded.status === "recorded")
                 traceVerificationOutcome(receipt, previous);
+              const scheduledNote = applyScheduledReceiptCheck(receipt);
               return {
                 recorded: true,
                 sendCallId: receipt.idempotencyKey,
@@ -3476,7 +4442,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 content:
                   decision.outcome === "confirmed"
                     ? `Recorded confirmed for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The submission is confirmed; this call ID remains consumed and will never be replayed.`
-                    : `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The form remains bound. This call ID remains consumed and will never be replayed.`,
+                    : `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The form remains bound. This call ID remains consumed and will never be replayed.${scheduledNote}`,
               };
             },
             onPrepared: (outcome) => {
@@ -3674,7 +4640,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         } else if (
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
-          )
+          ) ||
+          reviewSend.resultId !== identity.resultId
         )
           review =
             previous &&
@@ -3786,6 +4753,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       effectiveSubmittedAttempt < row.attempt
         ? effectiveSubmittedAttempt
         : null;
+    const effectiveUnsettledAttempt = effectiveUnsettledNonWaiting
+      ? parseReceiptAttemptNumber(row.id, effectiveUnsettledNonWaiting.resultId)
+      : null;
+    const hasCurrentAttemptSend = [...preparationSends.values()].some(
+      (send) => send.resultId === identity.resultId,
+    );
+    const priorUncertainAttempt =
+      !effectiveSubmitted &&
+      effectiveUnsettledAttempt !== null &&
+      effectiveUnsettledAttempt < row.attempt &&
+      !hasCurrentAttemptSend
+        ? effectiveUnsettledAttempt
+        : null;
     const finalUsageTotals = accumulateApplyUsage(
       previous?.execution,
       usageRecorder.snapshot(),
@@ -3801,10 +4781,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // A review card resolved from an immutable pre-press send snapshot was
     // already filtered against pre-press invalidations at capture time; post-submit
     // form clears or redirects must never strip its verified attachments.
+    // Only a pre-send pause or review can use live progress. Never modify a
+    // send snapshot or attach a different browser's files to a handoff.
+    const pausedReview =
+      !reviewSend &&
+      !isOwnBrowserHandoff &&
+      (result.state === "paused" || result.state === "ready")
+        ? reviewWithVerifiedUploads(
+            review,
+            filterInvalidatedUploadReceipts(
+              liveUploadReceipts,
+              attemptProgress?.invalidatedUploadReceipts,
+            ),
+          )
+        : review;
     const finalWorkReview = reviewResolvedFromSendSnapshot
       ? review
       : filterInvalidatedReviewAttachments(
-          review,
+          pausedReview,
           attemptProgress?.invalidatedUploadReceipts,
           attemptProgress?.pageUrl,
         );
@@ -3830,6 +4824,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         : sanitizedResult.checkpoints;
     const finalWorkExecution = {
       ...sanitizedResult,
+      ...(sanitizedResult.agentTiming
+        ? {
+            agentTiming: stampApplyTimingAttempt(
+              sanitizedResult.agentTiming,
+              finalUsageTotals.preparationAttempts,
+            ),
+          }
+        : {}),
       checkpoints: finalWorkCheckpoints,
       ...(effectiveSubmitted
         ? {
@@ -3904,6 +4906,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             });
           })()
         : null;
+    let recordedSiteQuotaCooldown: SiteQuotaCooldown | null = null;
     if (
       !current(row) ||
       !jobs.transaction(() => {
@@ -3921,14 +4924,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   profileDigest,
                 })
               : true
-            : applications.saveWork(row.id, {
-                attempt: row.attempt,
-                resumeArtifact: artifact,
-                execution: finalWorkExecution,
-                reviewCard: finalWorkReview,
-                authorityEnvelopeId: envelope?.id ?? null,
-                profileDigest,
-              });
+            : priorUncertainAttempt !== null &&
+                previous?.attempt === priorUncertainAttempt
+              ? true
+              : applications.saveWork(row.id, {
+                  attempt: row.attempt,
+                  resumeArtifact: artifact,
+                  execution: finalWorkExecution,
+                  reviewCard: finalWorkReview,
+                  authorityEnvelopeId: envelope?.id ?? null,
+                  profileDigest,
+                });
         if (!saved) return false;
         applications.needsYou.settleFactQuestions(
           row.id,
@@ -3946,6 +4952,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         if (reportedSiteQuota) {
           const normalizedQuotaOrigin =
             URL.parse(reportedSiteQuota.origin)?.origin ?? origin;
+          const quotaEmployer =
+            reportedSiteQuota.scope === "platform"
+              ? null
+              : reportedSiteQuota.employer
+                ? sanitizeDurableMailboxEvidence(
+                    reportedSiteQuota.employer,
+                    evidenceOptions,
+                  )
+                : job.company.trim() || null;
           const recordedCooldown = applications.recordSiteQuotaCooldown({
             origin: normalizedQuotaOrigin,
             quote: sanitizeDurableMailboxEvidence(
@@ -3953,6 +4968,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               evidenceOptions,
             ),
             scope: reportedSiteQuota.scope,
+            employer: quotaEmployer,
+            resetKind: reportedSiteQuota.resetKind ?? null,
+            resetAt: reportedSiteQuota.resetAt ?? null,
             resetHint: reportedSiteQuota.resetHint
               ? sanitizeDurableMailboxEvidence(
                   reportedSiteQuota.resetHint,
@@ -3962,10 +4980,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             cooldownHours: reportedSiteQuota.cooldownHours ?? null,
             sourceApplicationId: row.id,
           });
+          recordedSiteQuotaCooldown = recordedCooldown;
           applications.pauseQueuedForSiteQuota(
             recordedCooldown.origin,
             formatSiteQuotaPauseReason(recordedCooldown),
-            row.id,
+            {
+              excludeApplicationId: row.id,
+              scope: recordedCooldown.scope,
+              employerKey: recordedCooldown.employerKey,
+            },
           );
         }
         return true;
@@ -4005,7 +5028,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           );
         }
       }
-      await closePage(row.id, row.attempt);
+      await closeAllPages(row.id, row.attempt);
       return;
     }
     if (effectiveUnsettledNonWaiting) {
@@ -4016,18 +5039,72 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         effectiveUnsettledNonWaiting,
         sendFailureReason,
       );
+      await closeAllPages(row.id, row.attempt);
       return;
     }
+    // The model's own finish after a send the ledger recorded as not sent:
+    // the site showed an earlier application, or the posting closed. The
+    // not-sent record stays on the row and in the ledger; the row says what
+    // the model decided rather than a generic failure.
+    const modelSkipReason =
+      sanitizedResult.alreadyApplied?.evidence ??
+      sanitizedResult.skipReason ??
+      null;
+    const modelClosedPosting = result.blocker?.code === "application_closed";
     if (recordedSend && handedToPerson)
       applications.recordUnsettledSend(row.id, row.attempt, recordedSend);
-    else if (recordedSend && !isWaitingSendOutcome(recordedSend)) {
+    else if (
+      recordedSend?.outcome === "not_submitted" &&
+      (modelSkipReason || modelClosedPosting)
+    ) {
+      applications.retainNotSubmittedSend(row.id, row.attempt, recordedSend);
+      if (modelSkipReason) {
+        if (
+          !applications.skip(row.id, row.attempt, modelSkipReason) &&
+          current(row)
+        )
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "failed",
+            error: modelSkipReason,
+          });
+      } else {
+        const closedReason =
+          sanitizedResult.detail?.trim() ||
+          sanitizedResult.summary?.trim() ||
+          sanitizedResult.blocker?.summary?.trim();
+        applications.finishPreparation({
+          id: row.id,
+          attempt: row.attempt,
+          state: "closed",
+          ...(closedReason ? { error: closedReason } : {}),
+        });
+      }
+      await closePage(row.id, row.attempt);
+      return;
+    } else if (recordedSend && !isWaitingSendOutcome(recordedSend)) {
       applications.beginSubmission(row.id, row.attempt);
-      applications.recordSubmission(
-        row.id,
-        row.attempt,
-        recordedSend,
-        sendFailureReason,
-      );
+      if (
+        recordedSiteQuotaCooldown &&
+        recordedSend.outcome === "not_submitted"
+      ) {
+        applications.recordSubmission(
+          row.id,
+          row.attempt,
+          recordedSend,
+          formatSiteQuotaPauseReason(recordedSiteQuotaCooldown),
+          { stopOnNotSubmitted: true },
+        );
+        await closePage(row.id, row.attempt);
+      } else {
+        applications.recordSubmission(
+          row.id,
+          row.attempt,
+          recordedSend,
+          sendFailureReason,
+        );
+      }
       return;
     }
     if (result.requestRejected) {
@@ -4069,6 +5146,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     };
     if (retainedTechnicalFailure && result.questions.length === 0) {
       await finishTechnicalFailure();
+      await requeueAfterNetworkLoss(row, signal);
       return;
     }
     // The site took the file this time: its upload item is done, even when
@@ -4092,12 +5170,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       (result.state === "failed" || result.state === "unsupported")
     ) {
       const nextState =
-        result.blocker?.code === "application_closed" ? "closed" : "failed";
-      const failureReason =
-        sanitizedResult.detail?.trim() ||
-        sanitizedResult.summary?.trim() ||
-        sanitizedResult.blocker?.summary?.trim() ||
-        (nextState === "failed" ? "The application could not finish." : null);
+        result.blocker?.code === "application_closed"
+          ? "closed"
+          : recordedSiteQuotaCooldown
+            ? "stopped"
+            : "failed";
+      const failureReason = recordedSiteQuotaCooldown
+        ? formatSiteQuotaPauseReason(recordedSiteQuotaCooldown)
+        : sanitizedResult.detail?.trim() ||
+          sanitizedResult.summary?.trim() ||
+          sanitizedResult.blocker?.summary?.trim() ||
+          (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
         attempt: row.attempt,
@@ -4105,6 +5188,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ...(failureReason ? { error: failureReason } : {}),
       });
       await closePage(row.id, row.attempt);
+      if (result.state === "failed") await requeueAfterNetworkLoss(row, signal);
       return;
     }
     const skipReason =
@@ -4121,6 +5205,68 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         });
       await closePage(row.id, row.attempt);
       return;
+    }
+    if (prepared?.eligibilityConflictConfirmation) {
+      const conflict = prepared.eligibilityConflictConfirmation;
+      if (!isDailyRun && eligibilityConflictPolicy === "ask_once") {
+        const confirmKey = eligibilityConflictConfirmKey(row.id);
+        const rawConfirmOrigin =
+          URL.parse(prepared.finalUrl ?? target)?.origin ?? origin;
+        const confirmOrigin =
+          rawConfirmOrigin === "null" ? "" : rawConfirmOrigin;
+        applications.needsYou.request(
+          {
+            applicationId: row.id,
+            attempt: row.attempt,
+            fieldKey: confirmKey,
+            kind: "question",
+            key: confirmKey,
+            scope: { siteOrigin: confirmOrigin },
+            prompt: formatEligibilityConflictConfirmPrompt(conflict),
+            input: "choice",
+            options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+            reusePrompt: false,
+            answerScope: "employer",
+            askReason: {
+              kind: "no_source",
+              check: "eligibility_conflict_confirmation",
+              eligibilityConflict: conflict,
+              detail:
+                sanitizedResult.detail?.trim() ||
+                [conflict.requirement, conflict.applicantFact]
+                  .map((part) => {
+                    const trimmed = part.replace(/\s+/gu, " ").trim();
+                    if (!trimmed) return "";
+                    return /[.!?]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
+                  })
+                  .filter(Boolean)
+                  .join(" "),
+            },
+          },
+          { reuseAnswers: false, degradeOnConflict: true },
+        );
+      } else if (isDailyRun || eligibilityConflictPolicy === "skip") {
+        const conflictSkipReason = [
+          isDailyRun
+            ? "Daily skipped this job because of an eligibility requirement."
+            : "Your eligibility preference is set to skip this job.",
+          conflict.requirement,
+          conflict.applicantFact,
+        ].join(" ");
+        if (
+          !applications.skip(row.id, row.attempt, conflictSkipReason) &&
+          current(row)
+        ) {
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "failed",
+            error: conflictSkipReason,
+          });
+        }
+        await closePage(row.id, row.attempt);
+        return;
+      }
     }
     const pendingBatch = result.questions.filter(
       (q) => q.status === "detected" && !q.submittedAnswer,
@@ -4244,7 +5390,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ...(question.sameAsTaskId
                 ? { sameAsTaskId: question.sameAsTaskId }
                 : {}),
-              askReason,
+              askReason: question.roleSpecific
+                ? { ...askReason, roleSpecific: true }
+                : askReason,
             },
             { reuseAnswers: false, degradeOnConflict: true },
           );
@@ -4403,7 +5551,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           applications.block(row.id, row.attempt, ownBrowser.instructions);
       });
     }
-    if (ownBrowser) return;
+    if (ownBrowser) {
+      // Own-browser handoffs send the person to their external Chrome with the
+      // answer sheet; close the blocked embedded tab and its subframes now.
+      await closePage(row.id, row.attempt);
+      return;
+    }
     if (result.state === "paused")
       applications.needsYou.retainOpenFactQuestions(row.id, row.attempt);
     if (applications.getApplication(row.id)?.state === "needs_you") {
@@ -4420,19 +5573,47 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const nextState =
         result.blocker?.code === "application_closed"
           ? "closed"
-          : result.state === "cancelled"
+          : result.state === "cancelled" || recordedSiteQuotaCooldown
             ? "stopped"
             : "failed";
-      const failureReason =
-        sanitizedResult.detail?.trim() ||
-        sanitizedResult.summary?.trim() ||
-        sanitizedResult.blocker?.summary?.trim() ||
-        (nextState === "failed" ? "The application could not finish." : null);
+      const failureReason = recordedSiteQuotaCooldown
+        ? formatSiteQuotaPauseReason(recordedSiteQuotaCooldown)
+        : sanitizedResult.detail?.trim() ||
+          sanitizedResult.summary?.trim() ||
+          sanitizedResult.blocker?.summary?.trim() ||
+          (nextState === "failed"
+            ? "The application could not finish."
+            : nextState === "stopped"
+              ? APPLY_ENDED_WITHOUT_REASON
+              : null);
       applications.finishPreparation({
         id: row.id,
         attempt: row.attempt,
         state: nextState,
         ...(failureReason ? { error: failureReason } : {}),
+      });
+      await closePage(row.id, row.attempt);
+      return;
+    }
+    if (recordedSiteQuotaCooldown && !prepared?.readyToSend) {
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: formatSiteQuotaPauseReason(recordedSiteQuotaCooldown),
+      });
+      await closePage(row.id, row.attempt);
+      return;
+    }
+    if (
+      !recordedSend &&
+      !matchesCurrentApprovedAggressive(row.jobId, artifact)
+    ) {
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
       });
       await closePage(row.id, row.attempt);
       return;
@@ -4462,15 +5643,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         !applications.waitsOnFile(row.id) &&
         (sends || Boolean(prepared?.employerPageLocation))
       ) {
-        const reason =
-          sanitizedResult.detail?.trim() ||
-          sanitizedResult.summary?.trim() ||
-          undefined;
         applications.finishPreparation({
           id: row.id,
           attempt: row.attempt,
           state: "stopped",
-          ...(reason ? { error: reason } : {}),
+          error:
+            sanitizedResult.detail?.trim() ||
+            sanitizedResult.summary?.trim() ||
+            APPLY_ENDED_WITHOUT_REASON,
         });
         await closePage(row.id, row.attempt);
         return;
@@ -4519,6 +5699,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ["stopped", "failed", "submitted"].includes(latest.state)
           )
             return;
+          const outgoing = resumeForPress(
+            row,
+            artifact,
+            applications.getWork(row.id)?.reviewCard?.attachments,
+          );
+          if (!matchesCurrentApprovedAggressive(row.jobId, outgoing.version)) {
+            applications.finishPreparation({
+              id: row.id,
+              attempt: row.attempt,
+              state: "stopped",
+              error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+            });
+            await closePage(row.id, row.attempt);
+            return;
+          }
           if (
             !applications.beginSubmission(row.id, row.attempt, {
               newSendDecision: !!callId,
@@ -4546,18 +5741,22 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               jobId: String(row.jobId),
               campaignId: null,
             },
-            loadResumeBytes: async () =>
-              new Uint8Array(await readFile(artifact.filePath)),
+            loadResumeBytes: outgoing.loadBytes,
             now: new Date().toISOString(),
             signal,
-            runSubmission: runApplicationSubmissionRuntime,
+            runSubmission: submitOnObservedForm,
           });
           if ("outcome" in outcome && outcome.outcome) {
             applications.recordSubmission(row.id, row.attempt, outcome.outcome);
             if (outcome.outcome.outcome === "submitted")
               await closePage(row.id, row.attempt);
             else if (outcome.outcome.outcome === "outcome_uncertain") {
+              if (!isWaitingSendOutcome(outcome.outcome) && offline()) {
+                applications.scheduleReceiptCheck(row.id, row.attempt);
+              }
               waiting.delete(row.id);
+              if (!isWaitingSendOutcome(outcome.outcome))
+                await closePage(row.id, row.attempt);
             } else
               await leaveForPerson(
                 row,
@@ -4614,9 +5813,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     if (!destination) return false;
     const identity = applicationIdentity(id, row.attempt);
     const at = new Date().toISOString();
-    const summary = sent
-      ? "You reported that this application was sent."
-      : "You reported that this application was not sent.";
+    const summary = personSendReportSummary(sent);
     const settled = await settleAllUnsettledApplicationSends({
       repository: deps.authorityRepository,
       jobId: String(row.jobId),
@@ -4667,10 +5864,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         },
       });
     if (!applications.reportSendByPerson(id, receipt)) return false;
+    scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt());
     active.get(id)?.abort();
     uncertainCheckControllers.get(id)?.abort();
     for (const controller of personSends.get(id) ?? []) controller.abort();
-    await closePage(id, row.attempt);
+    await closeAllPages(id, row.attempt);
     return true;
   }
 
@@ -4755,6 +5953,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       url: new URL(pageUrl),
     });
     if (!applications.recordSubmission(row.id, attempt, receipt)) return false;
+    if (offline()) applications.scheduleReceiptCheck(row.id, attempt);
     waiting.delete(row.id);
     return true;
   }
@@ -4840,7 +6039,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         const row = applications.getApplication(id);
         if (
           !row ||
-          ["stopped", "failed", "submitted", "uncertain"].includes(row.state)
+          ["stopped", "skipped", "failed", "submitted", "uncertain"].includes(row.state)
         ) {
           await closePage(id, attempt);
           continue;
@@ -4874,51 +6073,115 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
   }
 
+  /** A receipt check uses a browser slot, but never claims another Apply attempt. */
+  function nextReceiptCheck(): ApplicationRow | null {
+    const now = Date.now();
+    scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt(now));
+    if (!applications.hasDueReceiptCheck(now)) return null;
+    const occupied = occupiedSiteKeys();
+    for (const row of applications.pendingReceiptChecks({ dueAt: now })) {
+      if (active.has(row.id) || checkingUncertain.has(row.id)) continue;
+      const target = expectedApplicationSiteTarget(row, jobs.getJob(row.jobId), applications);
+      if (occupied.has(target.siteKey)) continue;
+      if (target.url && (browser.applicationSitePausedUntil?.(target.url) ?? 0) > now) continue;
+      return row;
+    }
+    return null;
+  }
+
   function wake(): void {
     if (stopped) return;
+    scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt());
+    // Even a full queue needs to observe a disconnection during a check.
+    if (uncertainCheckControllers.size) noteConnectivity();
+    void reviewWaitingForms();
     if (pumping) {
       pumpAgain = true;
       return;
     }
     pumping = withoutModelRequestYield(() =>
       (async () => {
-        while (!stopped && active.size < capacity() && !(await readPaused())) {
+        while (!stopped && workerCount() < capacity() && !(await readPaused())) {
+          if (stopped || workerCount() >= capacity()) break;
+          // Access is unknown on launch. Prefer work already in the queue.
+          // Otherwise one previously refused application can establish that
+          // access is back. Leave the rest failed until a call succeeds.
+          if (checkAccessOnStart && !stopped) {
+            checkAccessOnStart = false;
+            if (
+              access().status() === "unknown" &&
+              workerCount() === 0 &&
+              !applications.hasDueReceiptCheck() &&
+              !applications.hasClaimableWork(rejectedRequests, factsRecheck())
+            ) {
+              retryRefusedApplications("oldest");
+            }
+          }
           // While the AI account refuses calls, queued applications wait in
           // the queue instead of each failing; the periodic check claims one.
           if (access().status() === "blocked" && checksAllowed === 0) break;
-          const deferredByPacing = await resolvePacingAndCooldownExclusions({
-            applications,
-            jobs,
-            activeIds: active.keys(),
-            readEmployerLimit: async () =>
-              readEmployerPacingLimitFromSettings(
-                (await deps.readInputs()).settings,
-              ),
-          });
-          if (stopped || active.size >= capacity() || (await readPaused()))
+          // No network: queued work waits for it instead of each failing.
+          if (noteConnectivity()) break;
+          const pendingCheck = nextReceiptCheck();
+          if (pendingCheck) {
+            if (access().status() === "blocked") checksAllowed--;
+            void startUncertainSendCheck(pendingCheck.id, {
+              automatic: true,
+            }).catch((error) => {
+              if (!stopped) onError(error);
+            });
+            continue;
+          }
+          // An idle queue must not hydrate every form that still needs a person.
+          if (!applications.hasClaimableWork(rejectedRequests, factsRecheck())) {
+            clearSiteCooldownWake();
             break;
+          }
+          let employerLimit: number | null = null;
+          try {
+            employerLimit = readEmployerPacingLimitFromSettings(
+              (await deps.readInputs()).settings,
+            );
+          } catch {
+            // A failed settings read is reported by the run itself.
+          }
+          if ((await readPaused()) || stopped || workerCount() >= capacity())
+            break;
+          // Network or account access can change while loading settings or
+          // starting the browser. Leave the attempt untouched until ready.
+          if (noteConnectivity()) break;
+          const checkingAccess = access().status() === "blocked";
+          if (checkingAccess && checksAllowed === 0) break;
+          // Use one cutoff and active set through the synchronous claim.
+          const recheck = factsRecheck();
+          const deferredByPacing = resolvePacingAndCooldownExclusions({
+            applications,
+            candidates: applications.claimableWork(rejectedRequests, recheck),
+            activeIds: recheck.activeIds,
+            employerLimit,
+          });
+          const sites = resolveSiteQueueExclusions({
+            applications,
+            candidates: applications.claimableWork(rejectedRequests, recheck, deferredByPacing),
+            occupiedSiteKeys: occupiedSiteKeys(),
+            activePostingKeys: new Set(
+              [...activeRunState.values()].flatMap((run) => run.postingKeys),
+            ),
+            sitePausedUntil: browser.applicationSitePausedUntil?.bind(browser),
+          });
+          scheduleSiteCooldownWake(sites.nextWakeAt);
+          const deferred = mergeDeferredApplicationIds(deferredByPacing, sites.deferred);
           if (!browserReady && deps.waitForBrowserReady) {
-            if (
-              !applications.hasClaimableWork(
-                rejectedRequests,
-                factsRecheck(),
-                deferredByPacing,
-              )
-            )
+            if (!applications.hasClaimableWork(rejectedRequests, recheck, deferred))
               break;
             await deps.waitForBrowserReady();
-            if (stopped || active.size >= capacity() || (await readPaused()))
-              break;
-            if (access().status() === "blocked" && checksAllowed === 0) break;
             browserReady = true;
+            // Sites, account access and connectivity may have changed meanwhile.
+            continue;
           }
-          if (access().status() === "blocked") checksAllowed--;
-          const row = applications.claimNext(
-            rejectedRequests,
-            factsRecheck(),
-            deferredByPacing,
-          );
+          const row = applications.claimNext(rejectedRequests, recheck, deferred);
           if (!row) break;
+          if (checkingAccess) checksAllowed--;
           void runClaimed(row, new AbortController());
         }
       })(),
@@ -4942,9 +6205,65 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     controller: AbortController,
   ): Promise<void> {
     active.set(row.id, controller);
+    const job = jobs.getJob(row.jobId);
+    activeRunState.set(row.id, {
+      jobId: row.jobId,
+      attempt: row.attempt,
+      artifact: null,
+      siteKey: expectedApplicationSiteTarget(row, job, applications).siteKey,
+      postingKeys: job ? applicationPostingKeys(job) : [],
+      hasOpenPress: () => false,
+      hasUnconfirmedSend: () => false,
+    });
     notifyActivityChange();
+    const settleAggressiveInvalidation = async () => {
+      const sent = await recordedSend(deps.authorityRepository, row).catch(
+        (ledgerError: unknown) => (onError(ledgerError), null),
+      );
+      if (sent) {
+        const followed = applications.followSendLedger(
+          row.id,
+          row.attempt,
+          sent,
+        );
+        const currentState = applications.getApplication(row.id)?.state;
+        if (
+          followed ||
+          currentState === "submitted" ||
+          currentState === "uncertain"
+        ) {
+          if (
+            sent.outcome === "submitted" ||
+            (sent.outcome === "outcome_uncertain" &&
+              !isWaitingSendOutcome(sent))
+          )
+            await closePage(row.id, row.attempt).catch(onError);
+          else waiting.delete(row.id);
+          return;
+        }
+      }
+      if (applications.getApplication(row.id)?.state === "submitting") {
+        applications.submissionUnknown(row.id, row.attempt);
+        waiting.delete(row.id);
+        return;
+      }
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+      });
+      await closePage(row.id, row.attempt).catch(onError);
+    };
     return run(row, controller.signal)
-      .then(() => {
+      .then(async () => {
+        if (
+          !stopped &&
+          controller.signal.reason instanceof AggressiveApprovalInvalidatedError
+        ) {
+          await settleAggressiveInvalidation();
+          return;
+        }
         // A run that returned while its row still says it is working leaves
         // nothing behind to settle it: that is our failure to report.
         if (stopped || controller.signal.aborted) return;
@@ -4959,6 +6278,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
       .catch(async (error) => {
         if (stopped) return;
+        if (
+          error instanceof AggressiveApprovalInvalidatedError ||
+          controller.signal.reason instanceof AggressiveApprovalInvalidatedError
+        ) {
+          await settleAggressiveInvalidation();
+          return;
+        }
         const requestRejected = getRejectedModelRequest(error) !== null;
         try {
           // A hold the row cannot take (it is already sending) falls
@@ -4974,7 +6300,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
         if (!controller.signal.aborted) onError(error);
         try {
-          await settleFailedRun(row, error, requestRejected);
+          await settleFailedRun(row, error, requestRejected, controller.signal);
         } catch (settleError) {
           // Settling threw partway: the row still must not stay working with
           // nothing left to finish it.
@@ -4983,15 +6309,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
       })
       .finally(() => {
-        if (active.get(row.id) === controller) active.delete(row.id);
-        try {
-          if (!stopped && currentDeclarations) {
-            const latest = applications.getApplication(row.id);
-            if (latest?.attempt === row.attempt)
-              recheckDeclarationQuestions(latest);
+        if (active.get(row.id) === controller) {
+          // A recovered outage earlier in preparation is unrelated to a
+          // subsequent online send. Only a loss at or after Send qualifies.
+          if (
+            !stopped &&
+            !controller.signal.aborted &&
+            offline() &&
+            applications.getApplication(row.id)?.state === "uncertain"
+          ) {
+            applications.scheduleReceiptCheck(row.id, row.attempt);
           }
-        } catch (error) {
-          onError(error);
+          active.delete(row.id);
+          activeRunState.delete(row.id);
+          lostNetwork.delete(row.id);
         }
         wake();
         notifyActivityChange();
@@ -5003,6 +6334,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     row: ApplicationRow,
     error: unknown,
     requestRejected: boolean,
+    signal: AbortSignal,
   ): Promise<void> {
     // The run failed after the ledger recorded its send: the row says
     // what the ledger says, never Failed with Apply again on offer.
@@ -5019,13 +6351,36 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       ) {
         if (sent.outcome === "submitted")
           await closePage(row.id, row.attempt).catch(onError);
-        else waiting.delete(row.id);
+        else {
+          waiting.delete(row.id);
+          const nonWaitingUncertain =
+            sent.outcome === "outcome_uncertain" && !isWaitingSendOutcome(sent);
+          // An exception interrupted this attempt after Send. Recover as for
+          // a crash, even if the machine stayed online. A completed model
+          // decision, an old ledger row alone or a Stop cannot trigger it.
+          if (
+            !stopped &&
+            !signal.aborted &&
+            activeRunState.get(row.id)?.hasUnconfirmedSend() &&
+            nonWaitingUncertain &&
+            sent.resultId === applicationIdentity(row.id, row.attempt).resultId
+          ) {
+            applications.scheduleReceiptCheck(row.id, row.attempt);
+          }
+          if (nonWaitingUncertain)
+            await closePage(row.id, row.attempt).catch(onError);
+        }
         return;
       }
     }
-    if (applications.getApplication(row.id)?.state === "submitting")
+    if (applications.getApplication(row.id)?.state === "submitting") {
       applications.submissionUnknown(row.id, row.attempt);
-    else if (requestRejected) {
+      waiting.delete(row.id);
+      if (!stopped && !signal.aborted) {
+        applications.scheduleReceiptCheck(row.id, row.attempt);
+      }
+      return;
+    } else if (requestRejected) {
       parkRejectedRequest(row);
       return;
     } else
@@ -5040,6 +6395,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             : "The application could not finish."),
       });
     await closePage(row.id, row.attempt).catch(onError);
+    await requeueAfterNetworkLoss(row, signal);
   }
 
   /** The last settle when the ledger path itself threw: nothing stays working. */
@@ -5064,6 +6420,50 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
   }
 
+  const reconcileInvalidatedAggressiveApplications = (
+    changedJobIds: readonly number[] | null,
+  ): void => {
+    const matchesChanged = (jobId: number) =>
+      changedJobIds === null || changedJobIds.includes(jobId);
+
+    for (const [id, controller] of active) {
+      const state = activeRunState.get(id);
+      if (!state || !matchesChanged(state.jobId)) continue;
+      if (state.artifact === null) continue;
+      if (matchesCurrentApprovedAggressive(state.jobId, state.artifact))
+        continue;
+      if (state.hasOpenPress()) continue;
+      const latest = applications.getApplication(id);
+      if (latest?.attempt === state.attempt && latest.state === "running") {
+        controller.abort(new AggressiveApprovalInvalidatedError());
+      }
+    }
+
+    // Unanswered questions survive edits, upgrades and restarts. Answering
+    // can put the same form back in the queue. Its next attempt will pick up
+    // the newly approved file, and claimNext waits for that approval.
+    for (const id of applications.unstartedAwaitingApproval(changedJobIds)) {
+      if (active.has(id) || personSends.has(id)) continue;
+      applications.stop(id, AGGRESSIVE_APPROVAL_REQUIRED_ERROR);
+    }
+    for (const app of applications.preparedForResumeReview(changedJobIds)) {
+      if (active.has(app.id) || personSends.has(app.id)) continue;
+      let reason = AGGRESSIVE_APPROVAL_REQUIRED_ERROR;
+      try {
+        const attachment = applications.getResumeArtifact(app.id, app.attempt);
+        if (attachment && matchesCurrentApprovedAggressive(app.jobId, attachment))
+          continue;
+      } catch {
+        // Keep other applications recoverable without logging the contents
+        // of a damaged file record.
+        reason = "Could not read the resume attached to this form. Review the file in Shortlisted and try again.";
+        onError(new Error(`Application ${app.id}, attempt ${app.attempt}: ${reason}`));
+      }
+      if (applications.stop(app.id, reason))
+        void closeAllPages(app.id, app.attempt).catch(onError);
+    }
+  };
+
   return {
     async start() {
       if (!stopped) return;
@@ -5071,42 +6471,37 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         now: new Date().toISOString(),
       });
       for (const row of applications.listWorkInState("submitting", null)) {
-        const outcomes =
+        const outcomes = await currentSendOutcomes(
+          deps.authorityRepository,
           await deps.authorityRepository.listSubmissionOutcomeRecords({
             jobId: String(row.jobId),
-          });
+          }),
+        );
         const identity = applicationIdentity(row.id, row.attempt);
-        const bySend = new Map<string, SubmissionOutcomeRecord>();
-        for (const outcome of outcomes) {
-          const receipt = SubmissionOutcomeRecordSchema.parse(outcome);
-          if (
-            receipt.runId !== identity.runId ||
-            receipt.resultId !== identity.resultId
+        const [saved] = outcomes
+          .map((outcome) => SubmissionOutcomeRecordSchema.parse(outcome))
+          .filter(
+            (receipt) =>
+              receipt.runId === identity.runId &&
+              receipt.resultId === identity.resultId,
           )
-            continue;
-          const previous = bySend.get(receipt.idempotencyKey);
-          // A revision can keep the original press timestamp. Resolve each
-          // call before comparing it with other presses in this attempt.
-          const order = previous
-            ? compareSendResolutions(receipt, previous) ||
-              Date.parse(previous.attemptedAt) - Date.parse(receipt.attemptedAt)
-            : -1;
+          .sort(compareSendAttempts);
+        jobs.transaction(() => {
+          if (saved) applications.recordSubmission(row.id, row.attempt, saved);
+          else applications.submissionUnknown(row.id, row.attempt);
           if (
-            order < 0 ||
-            (order === 0 &&
-              (
-                await deps.authorityRepository.getSubmissionIdempotencyRecord(
-                  receipt.idempotencyKey,
-                )
-              )?.outcomeId === receipt.id)
-          )
-            bySend.set(receipt.idempotencyKey, receipt);
-        }
-        const [saved] = [...bySend.values()].sort(compareSendAttempts);
-        if (saved) applications.recordSubmission(row.id, row.attempt, saved);
-        else applications.submissionUnknown(row.id, row.attempt);
+            !saved ||
+            (saved.outcome === "outcome_uncertain" &&
+              !isWaitingSendOutcome(saved))
+          ) {
+            applications.scheduleReceiptCheck(row.id, row.attempt);
+          }
+        });
       }
-      await followRecordedSends(applications, deps.authorityRepository);
+      await followRecordedSends(applications, deps.authorityRepository, {
+        scheduleInterruptedRunningChecks: true,
+        transaction: (write) => jobs.transaction(write),
+      });
       rejectedRequests.clear();
       browserReady = !deps.waitForBrowserReady;
       stopped = false;
@@ -5123,16 +6518,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applications.recoverPreparation();
       resumes.requeue();
       applications.needsYou.reconcileSavedQuestions();
+      // What waiting forms hold now, for telling them later what changed.
+      applications.factsRecheck.ensureSnapshot();
+      reconcileInvalidatedAggressiveApplications(null);
       for (const state of ["ready", "needs_you"] as const)
         for (const row of applications.listWorkInState(state, null))
           waiting.set(row.id, row.attempt);
       unsubscribe = jobs.onChange((change) => {
         if (change.cause === "settings") {
-          void withoutModelRequestYield(() =>
-            refreshDeclarationQuestions(),
-          ).catch(onError);
+          reconcileInvalidatedAggressiveApplications(null);
           wake();
           notifyActivityChange();
+          return;
+        }
+        if (change.cause === "profile") {
+          reconcileInvalidatedAggressiveApplications(null);
           return;
         }
         if (
@@ -5141,6 +6541,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           !change.stages.includes("shortlisted")
         )
           return;
+        if (change.cause === "resume") {
+          reconcileInvalidatedAggressiveApplications(change.ids);
+        }
         for (const [id, controller] of active) {
           const row = applications.getApplication(id);
           if (!row || row.state === "stopped") controller.abort();
@@ -5149,6 +6552,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         notifyActivityChange();
       });
       timer = setInterval(() => {
+        noteConnectivity();
         void watch().catch(onError);
         wake();
       }, 2_000);
@@ -5158,21 +6562,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         checksAllowed = 0;
         if (!retryRefusedApplications()) wake();
       });
-      const stopChecking = access().onRecheck(checkWithOneApplication);
+      const stopChecking = access().onRecheck(checkWithOneApplication, [
+        "apply",
+      ]);
       stopWatchingAccess = () => {
         stopHearing();
         stopChecking();
       };
       // Calls already went through since the app started: what the account
       // refused earlier goes again now.
-      if (access().status() === "available") retryRefusedApplications();
-      await refreshDeclarationQuestions().catch(onError);
+      const startupAccess = access().status();
+      checkAccessOnStart = startupAccess === "unknown";
+      if (startupAccess === "available") retryRefusedApplications();
       wake();
     },
     stop() {
+      if (!stopped) noteConnectivity();
       stopped = true;
-      currentDeclarations = null;
-      settingsRead++;
       browserReady = !deps.waitForBrowserReady;
       unsubscribe?.();
       unsubscribe = null;
@@ -5182,6 +6588,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       unsubscribePersonSend = null;
       if (timer) clearInterval(timer);
       timer = null;
+      clearSiteCooldownWake();
+      clearReceiptCheckWake();
       for (const [jobId, lease] of activeWriteLeases) {
         resumes.releaseWriteLease(jobId, lease);
       }
@@ -5211,13 +6619,22 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
      */
     async sendPrepared(id: number, callId?: string): Promise<boolean> {
       const row = applications.getApplication(id);
+      const work = row ? applications.getWork(id) : null;
       if (
         !row ||
         row.state === "running" ||
-        !applications.getWork(id) ||
+        !work ||
         !jobs.getJob(row.jobId)
       )
         return false;
+      const existingArtifact =
+        work.resumeArtifact ?? applications.getResumeArtifact(id);
+      if (!matchesCurrentApprovedAggressive(row.jobId, existingArtifact)) {
+        if (applications.stop(row.id, AGGRESSIVE_APPROVAL_REQUIRED_ERROR)) {
+          await closeAllPages(row.id, row.attempt).catch(onError);
+        }
+        return false;
+      }
       const claimed = applications.claimPersonSend(
         id,
         row.attempt,
@@ -5263,8 +6680,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           taskId,
         )) {
           watchClosely(app.id);
-          // Each application re-enters at its own address with GET. An account
-          // session can carry across pages, but each run observes its own result.
+          // An account session may carry across pages. Each application
+          // observes its own tab and falls back to its own posting if lost.
           if (applications.retryAccessForPerson(app.id, app.attempt))
             retrying = true;
         }
@@ -5301,20 +6718,31 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       }
       return reportSendByPerson(id, sent);
     },
-    checkUncertainSend(id: number): Promise<CheckUncertainSendResult> {
-      const pending = checkingUncertain.get(id);
-      if (pending) return pending;
-      const operation = runCheckUncertainSend(id).finally(() => {
-        checkingUncertain.delete(id);
-        notifyActivityChange();
-      });
-      checkingUncertain.set(id, operation);
-      notifyActivityChange();
-      return operation;
-    },
-    async stopApplication(id: number): Promise<boolean> {
+    checkUncertainSend,
+    /**
+     * Stops one application. The caller says who stopped it, and the row
+     * keeps that as its reason; without a cause the row records none.
+     */
+    async stopApplication(
+      id: number,
+      cause?: ApplicationStopCause,
+    ): Promise<boolean> {
       const row = applications.getApplication(id);
-      if (!row || !applications.stop(id)) return false;
+      if (row?.receiptCheckPending) {
+        uncertainCheckControllers.get(id)?.abort();
+        const stoppedCheck = applications.finishReceiptCheck(
+          id,
+          row.attempt,
+          "stopped",
+        );
+        scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt());
+        return stoppedCheck;
+      }
+      if (
+        !row ||
+        !(cause ? applications.stopByCause(id, cause) : applications.stop(id))
+      )
+        return false;
       active.get(id)?.abort();
       const sent =
         row.attempt > 0
@@ -5329,7 +6757,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       ) {
         applications.followSendLedger(row.id, row.attempt, sent);
       }
-      await closePage(id, row.attempt);
+      await closeAllPages(id, row.attempt);
       return true;
     },
     continueBindings(owners: readonly string[]): void {
@@ -5342,41 +6770,135 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       }
       wake();
     },
-    open(id: number): Promise<OpenApplicationResult> {
-      const pending = opening.get(id);
+    open(id: number, taskId?: number): Promise<OpenApplicationResult> {
+      const key = `${id}:${taskId ?? ""}`;
+      const pending = opening.get(key);
       if (pending) return pending;
-      const operation = open(id).finally(() => opening.delete(id));
-      opening.set(id, operation);
+      const operation = open(id, taskId).finally(() => opening.delete(key));
+      opening.set(key, operation);
       return operation;
     },
   };
 
-  async function open(id: number): Promise<OpenApplicationResult> {
+  async function open(
+    id: number,
+    taskId?: number,
+  ): Promise<OpenApplicationResult> {
     const row = applications.getApplication(id);
     if (!row) return { opened: false, retained: false };
-    const key = applicationIdentity(id, row.attempt).resultId;
-    // Focus only a live retained page. Snapshot restoration can refill fields;
-    // Open must never run preparation, replay answers or change the saved mode.
-    const retained = await browser
+    const unavailable = { opened: false, retained: false };
+    const stillReady = () => {
+      const latest = applications.getApplication(id);
+      return latest?.state === "ready" && latest.attempt === row.attempt;
+    };
+    let retainedAttempt = row.attempt;
+    let key = applicationIdentity(id, retainedAttempt).resultId;
+    // Prefer the exact live page, including a person-held earlier attempt.
+    // Open never runs preparation, changes mode or authorizes a send.
+    let retained = await browser
       .focusRetainedApplicationPage?.("target_site", key)
       .catch((error: unknown) => {
         onError(error);
         return false;
       });
+    if (!retained && row.attempt > 1) {
+      const earlierAttempt = await findLiveRetainedAttempt(
+        row,
+        applications.getWork(id),
+        row.attempt - 1,
+      );
+      if (earlierAttempt !== null) {
+        const earlierKey = applicationIdentity(id, earlierAttempt).resultId;
+        retained = await browser
+          .focusRetainedApplicationPage?.("target_site", earlierKey)
+          .catch((error: unknown) => {
+            onError(error);
+            return false;
+          });
+        if (retained) {
+          retainedAttempt = earlierAttempt;
+          key = earlierKey;
+        }
+      }
+    }
+    if (row.state === "ready" && !stillReady()) return unavailable;
+    if (
+      !retained &&
+      row.state === "ready" &&
+      browser.getApplicationPageState &&
+      browser.reopenApplicationPage
+    ) {
+      // ADR 0055: the browser can reconstruct a verified native form and
+      // its files without the model. A plain URL would lose all that work.
+      let page = await browser.getApplicationPageState("target_site", key);
+      if (!stillReady() || page.resultId !== key) return unavailable;
+      const hadForm = page.state !== "needs_preparing";
+      if (hadForm) {
+        page = await browser.reopenApplicationPage("target_site", key);
+        if (!stillReady() || page.resultId !== key) return unavailable;
+      }
+      retained = page.state === "open" && !page.reason;
+      if (page.reason === "application_finished") return unavailable;
+      if (page.reason === "attachment_unavailable")
+        throw new Error(
+          "The saved attachment is unavailable. Prepare the application again.",
+        );
+      if (page.reason === "form_changed")
+        throw new Error(
+          "The employer’s form changed. Prepare the application again.",
+        );
+      if (
+        page.reason === "reopen_failed" ||
+        (!retained && page.state !== "needs_preparing")
+      )
+        throw new Error(
+          "Could not reopen the saved form. Try opening it again.",
+        );
+      // A legacy application without a snapshot can still open its URL.
+      // Never substitute that URL for a form lost during restoration.
+      if (!retained && (hadForm || page.reason !== "no_snapshot"))
+        throw new Error(
+          "This form could not be restored. Prepare the application again.",
+        );
+    }
+    const access =
+      row.state === "needs_you" || row.state === "blocked"
+        ? applications.needsYou
+            .accessForApplication(id)
+            .filter((task) => taskId === undefined || task.id === taskId)
+        : [];
+    const task = access.find((item) => !item.blockedUrl);
     if (retained) {
       if (["ready", "needs_you"].includes(row.state)) {
-        await browser.handApplicationPageToPerson?.("target_site", key);
-        waiting.set(id, row.attempt);
-        watchClosely(id);
+        const handoff = await browser.handApplicationPageToPerson?.(
+          "target_site",
+          key,
+        );
+        if (handoff && !handoff.ok)
+          throw new Error(
+            handoff.error || "Could not hand off the application page.",
+          );
+        const live = applications.getApplication(id);
+        if (
+          row.state === "ready" &&
+          (live?.attempt !== row.attempt || live.state !== "ready")
+        )
+          return unavailable;
+        if (
+          live &&
+          live.attempt === row.attempt &&
+          ["ready", "needs_you"].includes(live.state)
+        ) {
+          if (task)
+            deps.presentAccessPage?.({ application: live, pageKey: key, task });
+          waiting.set(id, retainedAttempt);
+          watchClosely(id);
+        }
       }
       return { opened: true, retained: true };
     }
     const job = jobs.getJob(row.jobId);
     const work = applications.getWork(id);
-    const access =
-      row.state === "needs_you" || row.state === "blocked"
-        ? applications.needsYou.accessForApplication(id)
-        : [];
     const accessPage = access.length
       ? (access.find(
           (task) =>
@@ -5391,7 +6913,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       work?.reviewCard?.pageUrl ??
       (job ? applicationPageUrl(job) : null);
     if (!url) return { opened: false, retained: false };
-    await browser.openSession("target_site", { targetUrl: url });
+    if (task && deps.presentAccessPage)
+      deps.presentAccessPage({
+        application: row,
+        pageKey: key,
+        task,
+        reopenUrl: url,
+      });
+    else await browser.openSession("target_site", { targetUrl: url });
     return { opened: true, retained: false };
   }
 
@@ -5421,12 +6950,109 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       source: resume?.pdfPath ? "tailored_export" : "original_upload",
       sourceDocumentId: resume?.pdfPath ? null : profile.baseResume.id,
       exportArtifactId: null,
-      fileName: basename(filePath),
+      fileName: resume?.pdfPath
+        ? basename(filePath)
+        : originalResumeFileName(profile.baseResume),
       filePath,
       ...(digest ? { sha256: digest } : {}),
       approvedAt: resume?.approvedAt ?? null,
       level: resume?.level ?? "original",
     });
+  }
+
+  /** Manual checks and the scheduled/reconnect worker share one investigation per row. */
+  function checkUncertainSend(id: number): Promise<CheckUncertainSendResult> {
+    return startUncertainSendCheck(id, { automatic: false });
+  }
+
+  function startUncertainSendCheck(
+    id: number,
+    options: { automatic: boolean },
+  ): Promise<CheckUncertainSendResult> {
+    const existing = checkingUncertain.get(id);
+    if (existing) return existing;
+    const row = applications.getApplication(id);
+    const controller = new AbortController();
+    uncertainCheckControllers.set(id, controller);
+    if (row) {
+      checkingUncertainSiteKeys.set(
+        id,
+        expectedApplicationSiteTarget(row, jobs.getJob(row.jobId), applications).siteKey,
+      );
+    }
+    let checked = false;
+    let rescheduledCheckAt: number | null = null;
+    const persistFollowUp = () => {
+      if (!row || rescheduledCheckAt === null || controller.signal.aborted || stopped)
+        return false;
+      const current = applications.getApplication(id);
+      if (current?.attempt !== row.attempt || current.state !== "uncertain")
+        return false;
+      // A check that came due while the model was finishing is still owed.
+      // The worker will pick it up once this investigation releases the row.
+      if (current.receiptCheckAt !== new Date(rescheduledCheckAt).toISOString()) {
+        applications.scheduleReceiptCheck(id, row.attempt, {
+          checkAt: rescheduledCheckAt,
+          reschedule: true,
+        });
+      }
+      return true;
+    };
+    const operation = runCheckUncertainSend(id, controller.signal, {
+      automatic: options.automatic,
+      onScheduleReceiptCheck: (checkAt = rescheduledCheckAt) => {
+        if (!row || controller.signal.aborted || stopped) return;
+        if (checkAt === null && rescheduledCheckAt !== null)
+          applications.finishReceiptCheck(id, row.attempt);
+        rescheduledCheckAt = checkAt;
+        // Persist before acknowledging the tool. A later receipt revision
+        // can clear the pending row, so restore it on each uncertain report.
+        persistFollowUp();
+      },
+    })
+      .then((result) => {
+        checked = result.checked;
+        return result;
+      })
+      .catch((error: unknown): CheckUncertainSendResult => {
+        if (!options.automatic || !controller.signal.aborted) throw error;
+        // Shutdown, Stop and a second outage all cancel the read on purpose.
+        return {
+          checked: false,
+          state: row?.state ?? null,
+          outcome: null,
+          summary: null,
+        };
+      })
+      .finally(() => {
+        try {
+          if (
+            !persistFollowUp() &&
+            (row?.receiptCheckPending || row?.receiptCheckInterruption) &&
+            !controller.signal.aborted &&
+            !stopped
+          ) {
+            if (checked) applications.finishReceiptCheck(id, row.attempt);
+            else if (
+              row.receiptCheckPending &&
+              !offline() &&
+              access().status() !== "blocked"
+            )
+              applications.finishReceiptCheck(id, row.attempt, "failed");
+          }
+        } finally {
+          uncertainCheckControllers.delete(id);
+          checkingUncertainSiteKeys.delete(id);
+          checkingUncertain.delete(id);
+          notifyActivityChange();
+          wake();
+        }
+      });
+    checkingUncertain.set(id, operation);
+    if (options.automatic || row?.receiptCheckPending)
+      createActivityStore(jobs).trackReceiptCheck(id, operation);
+    notifyActivityChange();
+    return operation;
   }
 
   /**
@@ -5437,6 +7063,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
    */
   async function runCheckUncertainSend(
     id: number,
+    signal: AbortSignal,
+    options: {
+      automatic: boolean;
+      onScheduleReceiptCheck: (checkAt?: number | null) => void;
+    },
   ): Promise<CheckUncertainSendResult> {
     const row = applications.getApplication(id);
     if (!row || row.state === "submitted" || row.submittedAt !== null) {
@@ -5458,21 +7089,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           jobId: String(row.jobId),
         }),
       );
-    const earlierSend = [
-      ...partitionEffectiveApplicationSends(
-        await readSendHistory(),
-        identity.applicationRecordId,
-      ).unsettled,
-    ];
+    const before = partitionEffectiveApplicationSends(
+      await readSendHistory(),
+      identity.applicationRecordId,
+    );
+    const earlierSend = [...before.unsettledNonWaiting];
     if (
       previousReceipt?.outcome === "outcome_uncertain" &&
-      !earlierSend.some(
+      !isWaitingSendOutcome(previousReceipt) &&
+      !before.all.some(
         (send) => send.idempotencyKey === previousReceipt.idempotencyKey,
       )
     ) {
       earlierSend.unshift(previousReceipt);
     }
-    if (row.state !== "uncertain" && earlierSend.length === 0) {
+    if (
+      earlierSend.length === 0 &&
+      (row.state !== "uncertain" || previousReceipt || before.all.length)
+    ) {
       return {
         checked: false,
         state: row.state,
@@ -5513,15 +7147,40 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const target = applicationPageUrl(job);
     const origin = new URL(target).origin;
     const allowedOrigins = new Set([origin, new URL(job.url).origin]);
-    const hadRetainedPage = Boolean(
-      await browser
-        .hasApplicationPageBinding?.("target_site", identity.resultId)
-        .catch(() => false),
-    );
+    const addAllowedOrigin = (rawUrl: string | null | undefined) => {
+      if (!rawUrl) return;
+      const parsed = URL.parse(rawUrl);
+      if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+        allowedOrigins.add(parsed.origin);
+      }
+    };
+    addAllowedOrigin(work?.reviewCard?.pageUrl);
+    for (const send of earlierSend) {
+      for (const entry of send.evidence) {
+        addAllowedOrigin(entry.destination.origin);
+      }
+    }
+    let retainedAttempt: number | null = (await browser
+      .hasApplicationPageBinding?.("target_site", identity.resultId)
+      .catch(() => false))
+      ? row.attempt
+      : null;
+    if (retainedAttempt === null && row.attempt > 1) {
+      retainedAttempt = await findLiveRetainedAttempt(
+        row,
+        work,
+        row.attempt - 1,
+      );
+    }
+    const hadRetainedPage = retainedAttempt !== null;
+    const retainedKey =
+      retainedAttempt !== null
+        ? applicationIdentity(row.id, retainedAttempt).resultId
+        : identity.resultId;
     const retainedUrl = hadRetainedPage
       ? (
           await browser
-            .readApplicationPageBinding?.("target_site", identity.resultId)
+            .readApplicationPageBinding?.("target_site", retainedKey)
             .catch(() => null)
         )?.url
       : undefined;
@@ -5542,6 +7201,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const uncertainSendObservations = earlierSend.flatMap((send) => {
       const snapshot = snapshotFor(send);
       if (!snapshot) return [];
+      addAllowedOrigin(snapshot.observation.pageUrl);
       const { review: snapshotReview, afterPress, ...rest } = snapshot;
       return [
         {
@@ -5556,19 +7216,88 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         },
       ];
     });
+    const sourceSite = sourceFor(job);
+    const accountSite = accountSiteFor(job, sourceSite);
     const instructions = [
-      ...instructionsFor(job, sourceInstructionArtifacts),
+      ...instructionsFor(sourceSite, sourceInstructionArtifacts),
       UNCERTAIN_SEND_CHECK_INSTRUCTION,
     ];
     if (earlierSend.length > 0) {
+      // Earlier records of the same call (a confirmation the person reopened
+      // for checking) are facts the check needs: what was observed then, and
+      // why it is open again.
+      const sendRecords = (
+        await deps.authorityRepository.listSubmissionOutcomeRecords({
+          jobId: String(row.jobId),
+        })
+      ).flatMap((record) => {
+        const parsed = SubmissionOutcomeRecordSchema.safeParse(record);
+        return parsed.success ? [parsed.data] : [];
+      });
       for (const send of earlierSend) {
+        const matchingRecords = sendRecords.filter(
+          (record) => record.idempotencyKey === send.idempotencyKey,
+        );
+        const automaticCheckCount = matchingRecords.filter((record) =>
+          record.evidence.some((entry) => entry.receiptCheck?.automatic === true),
+        ).length;
+        const formatRecordNote = (record: SubmissionOutcomeRecord) => {
+          const check = record.evidence.find((entry) => entry.receiptCheck)?.receiptCheck;
+          const prefix = check
+            ? `${check.automatic ? "automatic" : "manual"} check (${check.investigations.map((inv) => `${inv.channel}=${inv.result}`).join(", ") || "no sources"}) `
+            : "";
+          return `${prefix}${record.outcome} at ${record.verifiedAt ?? record.attemptedAt}: ${record.evidence.map((entry) => entry.summary).join(" ") || "no evidence text"}`;
+        };
+        const earlierRecords = matchingRecords
+          .filter((record) => record.id !== send.id)
+          .map(formatRecordNote);
+        const currentCheck = send.evidence.find(
+          (entry) => entry.receiptCheck,
+        )?.receiptCheck;
+        const currentCheckTag = currentCheck
+          ? `${currentCheck.automatic ? "automatic" : "manual"} check (${currentCheck.investigations.map((inv) => `${inv.channel}=${inv.result}`).join(", ") || "no sources"}): `
+          : "";
+        const currentObservation = send.evidence
+          .map((entry) => entry.summary)
+          .filter(Boolean)
+          .join(" ");
+        const reopened =
+          send.browserAction?.reason === REOPENED_FOR_CHECK_REASON
+            ? ` ${currentObservation}`
+            : currentObservation
+              ? ` Latest recorded note (${currentCheckTag.trim() || "send"}): ${currentObservation}`
+              : "";
+        const priorAutoSummary =
+          automaticCheckCount > 0
+            ? ` Prior automatic receipt checks already run for this send: ${automaticCheckCount}.`
+            : "";
+        const evidenceRedirectUrl = send.evidence
+          .map((entry) => `${entry.destination.origin}${entry.destination.safePath}`)
+          .find((candidate) => {
+            const parsed = URL.parse(candidate);
+            return parsed && parsed.origin !== origin && allowedOrigins.has(parsed.origin);
+          });
+        const candidateFormUrls = [
+          snapshotFor(send)?.observation.pageUrl,
+          work?.reviewCard?.pageUrl,
+          evidenceRedirectUrl,
+        ];
+        const recordedFormUrl =
+          candidateFormUrls.map((url) => url && sanitizeRecordedUrl(url)).find((candidate) => {
+            const parsed = candidate ? URL.parse(candidate) : null;
+            return parsed && parsed.origin !== origin && allowedOrigins.has(parsed.origin);
+          }) ?? null;
+        const redirectedNote =
+          recordedFormUrl
+            ? ` The application form ran on ${recordedFormUrl}.`
+            : "";
         instructions.push(
-          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it. Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
+          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it.${reopened}${redirectedNote}${priorAutoSummary}${earlierRecords.length ? ` Earlier records of this call: ${earlierRecords.join(" | ")}` : ""} Inspect the employer site and, if needed, the signed-in mailbox for confirmation of this posting. Record each source with record_send_investigation and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
         );
       }
     } else {
       instructions.push(
-        `Send ledger: an earlier send attempt for this posting (sendCallId=check_${identity.resultId}) was interrupted before a receipt was recorded. Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome.`,
+        `Send ledger: an earlier send attempt for this posting (sendCallId=check_${identity.resultId}) was interrupted before a receipt was recorded. Inspect the employer site and, if needed, the signed-in mailbox for confirmation of this posting. Record each source with record_send_investigation and call record_send_outcome.`,
       );
     }
     const behavior = AiBehaviorPreferenceSchema.parse(
@@ -5589,8 +7318,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       mode: "prepare_only",
       applyAutomationMode: "confirm_before_submit",
       submitAuthorized: false,
-      applicationPageBindingKey: hadRetainedPage ? identity.resultId : checkKey,
+      applicationPageBindingKey: hadRetainedPage ? retainedKey : checkKey,
       restorableByRefill: !hadRetainedPage,
+      ...(hadRetainedPage ? { canReclaimWaitingPage: () => false } : {}),
       idempotencyKey: checkKey,
       // An explicit starting URL tells the runtime to resume the bound page.
       ...(hadRetainedPage
@@ -5602,6 +7332,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       readBrowserPermissions: async () =>
         browserAgentPermissionsOf((await deps.readInputs()).settings),
       applyAllowedOrigins: [...allowedOrigins],
+      representMe: behavior.representMe,
       preApprovedAttestationKinds: behavior.preApprovedDeclarations,
       salaryDisclosure: settings.salaryDisclosure ?? "pause_for_user",
       authorizeReviewedApplicationOrigin: (nextOrigin) => {
@@ -5611,17 +7342,38 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       },
     };
     const checkedReceipts = new Map<string, SubmissionOutcomeRecord>();
+    // The desktop may settle the ledger directly while a check is still
+    // running. Continue from the revisions we read or wrote ourselves, never
+    // rebase a late tool call on another actor's delivery report.
+    const expectedOutcomeIds = new Set(before.all.map((entry) => entry.id));
+    if (previousReceipt) expectedOutcomeIds.add(previousReceipt.id);
+    const superseded = (): CheckUncertainSendResult | null => {
+      const current = applications.getApplication(id);
+      const receipt = current && applications.getSubmissionReceipt(id);
+      if (
+        current?.attempt === row.attempt &&
+        current.state !== "queued" &&
+        (receipt?.id === previousReceipt?.id ||
+          (receipt && checkedReceipts.get(receipt.idempotencyKey)?.id === receipt.id))
+      ) return null;
+      return {
+        checked: false,
+        state: current?.state ?? null,
+        outcome: receipt?.outcome ?? null,
+        summary: null,
+      };
+    };
+    let investigations: NonNullable<ApplicationAttemptProgress["investigations"]> = [];
     let checkedReceipt: SubmissionOutcomeRecord | null = null;
     let checkedSummary: string | null = null;
     const retainCheckedReceipt = (receipt: SubmissionOutcomeRecord) => {
+      expectedOutcomeIds.add(receipt.id);
       checkedReceipts.set(receipt.idempotencyKey, receipt);
       checkedReceipt = selectPreferredSendOutcome([
         ...checkedReceipts.values(),
       ]);
     };
-    const controller = new AbortController();
-    uncertainCheckControllers.set(id, controller);
-    const { signal } = controller;
+    signal.throwIfAborted();
     const usageRecorder = createModelUsageRecorder();
     try {
       const result = await withModelUsageContext(
@@ -5637,8 +7389,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 "target_site",
                 {
                   ...facts,
+                  activityLabel: "Checking for an application receipt",
+                  onApplicationSiteKeyChange: (nextSiteKey) => {
+                    updateUncertainCheckSiteKey(id, nextSiteKey);
+                  },
                   prepareApplicationForm: createApplyFormPreparer({
-                    history: applications.history(),
+                    siteProfile: siteProfileFor(
+                      accountSite,
+                      facts.resumeArtifact,
+                      profile,
+                      signal,
+                    ),
+                    readApplicationHistory: createApplyHistoryReader(
+                      applications,
+                      job.company,
+                      { includeOpenQuestions: false },
+                    ),
+                    relatedPostings: job.relatedPostings,
                     executionInput: facts,
                     applicationRecordId: identity.applicationRecordId,
                     searchPreferences,
@@ -5650,15 +7417,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       .filter((send) => !isWaitingSendOutcome(send))
                       .map((send) => send.idempotencyKey),
                     receiptOnly: true,
-                    readPriorSiteSendOutcomes: (siteOrigin) =>
-                      readPriorSiteSendOutcomes(
-                        deps.authorityRepository,
-                        siteOrigin,
-                        {
-                          applications: applications.history().applications,
-                          company: job.company,
-                        },
-                      ),
+                    // Only structured results and public employer addresses go on a receipt.
+                    // Preserve the attempted form's original answers and uploads.
+                    saveAttemptProgress: (progress) => {
+                      if (progress.investigations) {
+                        investigations = progress.investigations.filter(
+                          (entry) => entry.channel !== "auxiliary_tab",
+                        );
+                      }
+                    },
                     // Verification-only: never replay or execute a submission press.
                     submitApplication: () =>
                       Promise.resolve({
@@ -5720,6 +7487,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             ledger.outcomeId,
                           )
                         : null;
+                      signal.throwIfAborted();
+                      if (superseded() || (previous && !expectedOutcomeIds.has(previous.id))) {
+                        return {
+                          recorded: false,
+                          content:
+                            "The application changed during this check. Leave the newer record in place and finish the check.",
+                        };
+                      }
                       const outcome =
                         decision.outcome === "confirmed"
                           ? "submitted"
@@ -5762,8 +7537,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         kind: "employer_site_state" as const,
                         observedAt: at,
                         destination: destinationRecord,
+                        receiptCheck: {
+                          automatic: options.automatic,
+                          investigations,
+                        },
                         artifactRefId: null,
                         summary: sanitizedEvidence,
+                      };
+                      const noteReschedule = () => {
+                        if (
+                          decision.outcome === "uncertain" &&
+                          decision.receiptCheck
+                        ) {
+                          const nextAt = Date.parse(
+                            decision.receiptCheck.checkAt,
+                          );
+                          if (Number.isFinite(nextAt) && nextAt > Date.now()) {
+                            options.onScheduleReceiptCheck(nextAt);
+                            return ` Scheduled another automatic verification-only receipt check for ${new Date(nextAt).toISOString()} (local ${formatLocalClockWithOffset(new Date(nextAt))}).`;
+                          }
+                        } else if (
+                          decision.outcome === "confirmed" ||
+                          decision.outcome === "failed"
+                        ) {
+                          options.onScheduleReceiptCheck(null);
+                          return "";
+                        }
+                        options.onScheduleReceiptCheck();
+                        return "";
                       };
                       if (ledger && previous) {
                         if (
@@ -5777,9 +7578,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                               "No send with that call ID belongs to this application. Read the send ledger facts.",
                           };
                         }
+                        // The final report can repeat the receipt tool's
+                        // finding. Coalesce only a repeat from this check.
+                        // A later investigation still gets its own record.
+                        const prior = previous.evidence[0];
+                        const sameFinding =
+                          checkedReceipts.get(previous.idempotencyKey)?.id === previous.id &&
+                          previous.outcome === outcome &&
+                          prior?.summary === sanitizedEvidence &&
+                          isDeepStrictEqual(prior.destination, destinationRecord) &&
+                          isDeepStrictEqual(prior.receiptCheck, evidenceEntry.receiptCheck);
                         if (
-                          previous.outcome === "submitted" &&
-                          outcome === "submitted"
+                          (previous.outcome === "submitted" && outcome === "submitted") ||
+                          sameFinding
                         ) {
                           retainCheckedReceipt(previous);
                           checkedSummary =
@@ -5789,7 +7600,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           return {
                             recorded: true,
                             sendCallId: previous.idempotencyKey,
-                            content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
+                            content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.${noteReschedule()}`,
                           };
                         }
                         const baseOutcomeId = previous.id.replace(
@@ -5853,6 +7664,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                               excludeSendCallIds: new Set([
                                 receipt.idempotencyKey,
                               ]),
+                              expectedOutcomeIds,
                               browserActionReason: "model_observed_outcome",
                               now: at,
                               onRecorded: traceVerificationOutcome,
@@ -5861,10 +7673,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             retainCheckedReceipt(sibling);
                           }
                         }
+                        const scheduledNote = noteReschedule();
                         return {
                           recorded: true,
                           sendCallId: receipt.idempotencyKey,
-                          content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
+                          content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.${scheduledNote}`,
                         };
                       }
                       const fallbackKey =
@@ -5900,6 +7713,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         },
                       });
                       retainCheckedReceipt(receipt);
+                      // A row-only legacy send has no ledger revision to
+                      // project if the check is interrupted after this tool.
+                      const current = applications.getApplication(row.id);
+                      if (
+                        outcome === "submitted" &&
+                        (current?.state === "needs_you" ||
+                          current?.state === "blocked")
+                      ) {
+                        applications.recordSubmission(
+                          row.id,
+                          row.attempt,
+                          receipt,
+                        );
+                      }
                       checkedSummary = sanitizedEvidence;
                       if (
                         outcome === "submitted" ||
@@ -5914,6 +7741,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             evidenceKind: "employer_site_state",
                             summary: sanitizedEvidence,
                             destination: destinationRecord,
+                            expectedOutcomeIds,
                             browserActionReason: "model_observed_outcome",
                             now: at,
                             onRecorded: traceVerificationOutcome,
@@ -5922,10 +7750,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           retainCheckedReceipt(settledEntry);
                         }
                       }
+                      const scheduledNote = noteReschedule();
                       return {
                         recorded: true,
                         sendCallId: receipt.idempotencyKey,
-                        content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
+                        content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.${scheduledNote}`,
                       };
                     },
                   }),
@@ -5935,6 +7764,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ),
           ),
       );
+      signal.throwIfAborted();
       const recordedSummary = checkedSummary as string | null;
       const summary =
         recordedSummary?.trim() ||
@@ -5945,16 +7775,31 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         await readSendHistory(),
         identity.applicationRecordId,
       );
+      signal.throwIfAborted();
+      const newer = superseded();
+      if (newer) return newer;
+      const checked = checkedReceipt as SubmissionOutcomeRecord | null;
       const receiptToRecord =
         effectiveAfterCheck.submitted[0] ??
-        (checkedReceipt as SubmissionOutcomeRecord | null);
-      if (receiptToRecord) {
+        effectiveAfterCheck.unsettledNonWaiting[0] ??
+        effectiveAfterCheck.all.find(
+          (send) => send.idempotencyKey === checked?.idempotencyKey,
+        ) ??
+        checked;
+      // A check with no recorded decision may still report the remaining
+      // uncertainty, but leaves the existing handoff and receipt untouched.
+      if (receiptToRecord && (checked || receiptToRecord.outcome === "submitted")) {
         jobs.transaction(() => {
           const latest = applications.getApplication(id);
           if (
             !latest ||
+            latest.attempt !== row.attempt ||
             latest.state === "submitted" ||
             latest.submittedAt !== null
+          )
+            return;
+          if (
+            applications.recordStoppedCheck(id, latest.attempt, receiptToRecord)
           )
             return;
           if (
@@ -5976,11 +7821,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const settled =
         receiptToRecord?.outcome === "submitted" ||
         receiptToRecord?.outcome === "not_submitted";
-      if (settled && hadRetainedPage) {
-        await closePage(id, row.attempt).catch(onError);
+      if (settled && hadRetainedPage && retainedAttempt !== null) {
+        await closePage(id, retainedAttempt).catch(onError);
       }
       return {
-        checked: true,
+        // A browser failure before the model recorded an outcome is an
+        // interrupted investigation. It says nothing about delivery.
+        checked: !!checked || settled || result.state !== "failed",
         state: finalRow?.state ?? null,
         outcome:
           receiptToRecord?.outcome ??
@@ -5994,9 +7841,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         await browser
           .releaseApplicationPageBinding?.("target_site", checkKey)
           .catch(onError);
-      }
-      if (uncertainCheckControllers.get(id) === controller) {
-        uncertainCheckControllers.delete(id);
       }
     }
   }

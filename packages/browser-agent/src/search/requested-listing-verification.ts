@@ -6,7 +6,34 @@ import {
   LISTING_INDEX_GUIDANCE,
   wherePersonCanWork,
 } from "./job-search-prompts";
+import {
+  COUNTRY_SCOPE_GUIDANCE,
+  PRE_WRITER_AVAILABILITY,
+  preWriterConflictRule,
+} from "./candidate-eligibility";
 import { postingUrlKey } from "./known-listings";
+
+export const employerLocationQuoteProperty = {
+  type: "object",
+  additionalProperties: false,
+  required: ["quote"],
+  description:
+    "For a matching vacancy, copy the employer's exact hiring location or residence/work authorization rule, including a header or metadata, whether eligible or rejected. Omit if absent. Never quote a third-party board, stored facts or your own explanation. Include eligibilityNote for any conflict or unresolved restriction, including retained jobs.",
+  properties: {
+    quote: { type: "string", minLength: 1 },
+    eligibilityNote: {
+      type: "string",
+      minLength: 1,
+      description:
+        "For a conflict or uncertainty, give one short sentence addressed to the person comparing the employer requirement with their situation. Example: You live in Kosovo and this job requires current UK residence. No field names, codes or assumptions. Omit when compatible.",
+    },
+    location: {
+      type: "string",
+      minLength: 1,
+      description: "Optional concise location label.",
+    },
+  },
+};
 
 export const VERIFICATION_REJECTION_CATEGORIES = [
   "closed",
@@ -23,6 +50,7 @@ export const VerificationRejectionCategorySchema = z.enum(
 export type ListingRejectionDecision = {
   category: ReturnType<typeof ListingRejectionCategorySchema.parse>;
   reason: string;
+  exclusionKind?: "duplicate" | "cooldown" | "language" | undefined;
 };
 
 export function requestedListingRejectionSchema(verifyEligibility: boolean) {
@@ -53,11 +81,12 @@ export function buildRequestedListingSelectionContextObject(
     text: requested.text,
   };
   if (requested.verifyEligibility) {
+    const conflictRule = preWriterConflictRule(requested.eligibilityConflictPolicy);
     return {
       ...(today ? { today } : {}),
-      purpose: `Verify whether the requested vacancy is currently open and eligible for this candidate before a tailored resume is written. Keep its identity through redirects and extract the full posting text, published location metadata (including header/sidebar/multi-location lists and remote country limits), and any real applicationUrl (never a login, account, error, or blog/article URL). Check explicit hiring-country, region, physical-residence, work-authorization, explicit required spoken/written language, and application-cooldown/duplicate rules on the live employer page against person, sourceInstructions, eligibilityGuidance, and today's UTC date (today). Return searchRejection ONLY for hard unavailability or ineligibility: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist, closed intake, or talent pool; 'person_exclusion' when this exact posting/requisition was already submitted per recorded send-ledger/company history (do not reject a distinct requisition solely because it shares a title), an active employer cooldown or application cap applies when comparing dated history against today, or the posting requires a spoken/written language the candidate lacks per person.spokenLanguages/savedAnswers; 'unreadable' when the live posting cannot be loaded or verified. Never use 'closed' for a live/open region-restricted posting. Do not reject for ordinary role fit, skill gaps, salary, or preferences. ${LISTING_INDEX_GUIDANCE}`,
+      purpose: `Include employerPageLocation: {quote, location?, eligibilityNote?} on the job. ${employerLocationQuoteProperty.description} Verify whether the requested vacancy is currently open and eligible for this candidate before a tailored resume is written. Keep its identity through redirects and extract the full posting text, published location metadata (including header/sidebar/multi-location lists and remote country limits), and any real applicationUrl (never a login, account, error, or blog/article URL). Check explicit hiring-country, region, physical-residence, work-authorization, explicit required spoken/written language, and application-cooldown/duplicate rules on the live employer page against person, sourceInstructions, eligibilityGuidance, and today's UTC date (today). ${PRE_WRITER_AVAILABILITY} ${conflictRule} ${LISTING_INDEX_GUIDANCE}`,
       person: wherePersonCanWork(config),
-      eligibilityGuidance: buildSharedEligibilityGuidance(),
+      eligibilityGuidance: [buildSharedEligibilityGuidance(), COUNTRY_SCOPE_GUIDANCE].join(" "),
       sourceInstructions: config.promptContext.siteInstructions ?? [],
       requestedListing,
       ...(pageDecisions.length > 0 ? { pageDecisions } : {}),
@@ -131,7 +160,7 @@ export function validateDataJobRejection(
       code: "custom",
       path: ["closedReason"],
       message:
-        "Use rejection: { category, reason } instead of closedReason ('closed' only when the posting itself is closed, expired, filled, or removed; 'place' for a live/open posting with an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist or talent pool; 'person_exclusion' for an already-submitted same posting, active employer cooldown/cap, or explicit required spoken/written language the candidate lacks; 'unreadable' if the live page cannot be loaded or verified).",
+        "Use rejection: { category, reason } instead of closedReason. Follow the eligibility policy for this job. Only closed, expired, filled or removed vacancies are closed.",
     });
     return;
   }

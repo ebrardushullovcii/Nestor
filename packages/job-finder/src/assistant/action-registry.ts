@@ -80,7 +80,7 @@ export const JOB_FINDER_ACTIONS = {
     C.HomeSummaryInputSchema,
     "workspace",
     "read",
-    "Read the actual Home dashboard: totals, dated sent/replies chart, weekly changes, response rate, interviews and reminders. Supply the person's UTC offset in minutes.",
+    "Read the Home dashboard: totals, Shortlisted status/retry counts, dated sent/replies chart, weekly changes, response rate, interviews and reminders. Pass UTC offset in minutes.",
     { name: "get_home_summary" },
   ),
   "get-activity": desktopAction(
@@ -317,7 +317,7 @@ export const JOB_FINDER_ACTIONS = {
     C.JobFinderResumeTimelineRepairActionInputSchema,
     "profile",
     "local",
-    "Accept or undo a work-history date repair.",
+    "Accept, reject or undo a work-history timeline repair proposal (use runId and proposalId from read_profile).",
     (i, c) =>
       c.service.applyResumeTimelineRepairAction(
         i.runId,

@@ -4,6 +4,11 @@ import {
   type ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
 import type { ProfileSection } from "../../lib/profile-screen-progress";
+import {
+  focusProfileRecord,
+  openProfileDisclosures,
+  profileRecordCardId,
+} from "./profile-record-focus";
 import { getJobFinderScrollBehavior } from "../../lib/job-finder-scroll-behavior";
 
 export interface ProfileImportSuggestionDestination {
@@ -52,18 +57,6 @@ const sectionDestination: Record<
   },
 };
 
-const recordPrefixBySection: Partial<
-  Record<ResumeImportFieldCandidateSummary["target"]["section"], string>
-> = {
-  experience: "experience-record",
-  education: "education-record",
-  certification: "certification-record",
-  project: "project-record",
-  link: "link-record",
-  language: "language-record",
-  proof_point: "proof-record",
-};
-
 const scalarFieldNameByTarget: Record<string, string> = {
   "identity.fullName": "identity.firstName",
   "identity.headline": "identity.headline",
@@ -73,7 +66,11 @@ const scalarFieldNameByTarget: Record<string, string> = {
   "contact.phone": "identity.phone",
   "contact.linkedinUrl": "identity.linkedinUrl",
   "contact.portfolioUrl": "identity.portfolioUrl",
-  "location.currentLocation": "identity.currentLocation",
+  "contact.personalWebsiteUrl": "identity.personalWebsiteUrl",
+  "contact.githubUrl": "identity.githubUrl",
+  "location.currentLocation": "identity.currentCity",
+  "search_preferences.compensation": "minimumSalaryUsd",
+  "search_preferences.salaryCurrency": "salaryCurrency",
   "narrative.professionalStory": "narrative.professionalStory",
   "narrative.nextChapterSummary": "narrative.nextChapterSummary",
   "narrative.careerTransitionSummary": "narrative.careerTransitionSummary",
@@ -93,6 +90,23 @@ const fixedElementIdByTarget: Record<string, string> = {
   "search_preferences.locations":
     "profile-setup-field-search-preferences-locations",
 };
+
+/**
+ * The editor row an imported record is drafted in: its target record, or —
+ * for a suggestion that names none — the suggestion's own id
+ * (`applyReviewCandidates`). Only experience and education are drafted.
+ */
+export function getImportSuggestionFormRecordId(
+  candidate: ResumeImportFieldCandidateSummary,
+): string | null {
+  if (candidate.target.key !== "record") {
+    return candidate.target.recordId;
+  }
+  return candidate.target.section === "experience" ||
+    candidate.target.section === "education"
+    ? (candidate.target.recordId ?? candidate.id)
+    : candidate.target.recordId;
+}
 
 export function getProfileImportSuggestionDestination(
   candidate: ResumeImportFieldCandidateSummary,
@@ -138,26 +152,19 @@ function getExactTarget(
     );
   }
 
-  const recordPrefix = recordPrefixBySection[candidate.target.section];
-  if (recordPrefix && candidate.target.recordId) {
-    const record = documentRef.getElementById(
-      `${recordPrefix}-${candidate.target.recordId}`,
+  // A review can point to the saved entry even when its original import
+  // candidate still carries a fresh id. Follow the Edit button's link first.
+  const linkedId = documentRef
+    .getElementById(`profile-import-review-${candidate.id}`)
+    ?.querySelector('button[aria-controls*="-record-"]')
+    ?.getAttribute("aria-controls");
+  const cardId =
+    linkedId ??
+    profileRecordCardId(
+      candidate.target.section,
+      getImportSuggestionFormRecordId(candidate),
     );
-
-    if (record instanceof HTMLDetailsElement) {
-      record.open = true;
-    }
-
-    return (
-      record?.querySelector<HTMLElement>("input, textarea, select") ??
-      record?.querySelector<HTMLElement>(
-        "button, summary, [tabindex]:not([tabindex='-1'])",
-      ) ??
-      record
-    );
-  }
-
-  return null;
+  return cardId ? documentRef.getElementById(cardId) : null;
 }
 
 export function focusProfileImportSuggestion(
@@ -175,11 +182,12 @@ export function focusProfileImportSuggestion(
     return false;
   }
 
-  const containingDetails = target.closest("details");
-  if (containingDetails instanceof HTMLDetailsElement) {
-    containingDetails.open = true;
+  if (target instanceof HTMLDetailsElement) {
+    focusProfileRecord(target, null);
+    return true;
   }
 
+  openProfileDisclosures(target);
   if (typeof target.scrollIntoView === "function") {
     target.scrollIntoView({
       behavior: getJobFinderScrollBehavior(documentRef.defaultView),

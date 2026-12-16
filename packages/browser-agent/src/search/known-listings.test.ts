@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { ApplyFormObservation } from "../apply/types";
+import { filterStructuredKnownItemsForExtraction } from "./known-listing-coverage";
 import {
   annotateKnownPostingsOnObservation,
   omitKnownListingItems,
@@ -9,6 +10,34 @@ import {
   type KnownPostingMatch,
   type KnownPostingQuery,
 } from "./known-listings";
+
+test.each([
+  "1200 | Senior Developer → https://board.example.test/new",
+  "Next.js Developer → https://board.example.test/new",
+  '[Page target {"clickRef":"a12","data-job-id":"new"}]\nPlatform Engineer',
+  "Software Engineer\nOpen the posting",
+])("a repeated card on the next page cannot hide %s", async (fresh) => {
+  const old = "https://board.example.test/old";
+  const result = await filterStructuredKnownItemsForExtraction({
+    pageText: `[Page item 1]\nDeveloper → ${old}\n[End page item 1]\n${fresh}`,
+    knownKeys: new Set([`url:${old}`]),
+    pendingMechanical: new Set(),
+    rejectedUrlKeys: new Set(),
+  });
+  expect(result.pageText).toContain(fresh);
+  expect(result.pageText).not.toContain(old);
+  expect(result.allStructuredItemsKnown).toBe(false);
+});
+
+test("a known link does not consume another target inside the same page item", async () => {
+  const url = "https://board.example.test/old";
+  const item = `[Page item 1]\nDeveloper → ${url}\n[Page target {"data-job-url":"/new","clickRef":"a9"}]\nStaff Developer\n[End page item 1]`;
+  const result = await omitKnownListingItems(item, () =>
+    Promise.resolve([url]),
+  );
+  expect(result.text).toBe(item);
+  expect(result.skippedItems).toBe(0);
+});
 
 test("a saved result card is omitted before reading while a new card stays whole", async () => {
   const oldUrl = "https://jobs.example.test/opening?id=old";
@@ -284,4 +313,18 @@ test("annotateKnownPostingsOnObservation annotates cards and links by URL, sourc
   expect(
     (annotated.observation.links[3] as { knownStatus?: string }).knownStatus,
   ).toBeUndefined();
+
+  const mixed = await annotateKnownPostingsOnObservation(
+    {
+      ...observation,
+      bodyTextExcerpt: [
+        `[Page item 1]\nBackend Engineer → ${appliedUrl}\nStaff Engineer → ${newUrl}\n[End page item 1]`,
+        `[Page item 2]\nBackend Engineer → ${appliedUrl}\n[Page target {"clickRef":"a12"}]\nStaff Developer\n[End page item 2]`,
+      ].join("\n"),
+    },
+    lookup,
+  );
+  expect(mixed.observation.bodyTextExcerpt).not.toContain("[already applied]");
+  expect(mixed.counts.newCards).toBe(2);
+  expect(mixed.linkStatuses.get(appliedUrl)?.status).toBe("applied");
 });

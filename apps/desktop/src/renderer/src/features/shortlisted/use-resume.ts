@@ -1,10 +1,12 @@
 import type {
   JobDetail,
+  JobSelectionInput,
   ResumeCommandOutputs,
   ResumeDraft,
   StoredResume,
 } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { setPendingCloseSave } from "@renderer/pages/job-finder-window-close-guard";
 
 /** How long after the last edit the draft saves itself. */
@@ -37,11 +39,13 @@ export function useResume(jobId: number | null) {
   const [dirty, setDirty] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{
-    html: string;
-    pageCount: number | null;
+  const [drawing, setDrawing] = useState<{
+    jobId: number;
+    draft: ResumeDraft;
+    page: { html: string; pageCount: number | null } | null;
+    error: string | null;
   } | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewRequest, retryPreview] = useState(0);
   // The last read of this job's resume failed: with nothing shown yet the
   // pane says so in place of the page; over a page already shown it is one
   // line, and the page (and any typing) stays.
@@ -140,7 +144,16 @@ export function useResume(jobId: number | null) {
       }
     } else {
       setResume(view.resume);
-      setDraft(view.resume?.draft ?? null);
+      const nextDraft = view.resume?.draft ?? null;
+      // Store events also arrive for unrelated changes to the same job.
+      // Keep the same paper, zoom and scroll when the draft didn't change.
+      setDraft((shown) =>
+        shown &&
+        nextDraft &&
+        JSON.stringify(shown) === JSON.stringify(nextDraft)
+          ? shown
+          : nextDraft,
+      );
     }
   }, []);
 
@@ -212,7 +225,7 @@ export function useResume(jobId: number | null) {
     setResume(null);
     setDraft(null);
     setDirty(false);
-    setPreview(null);
+    setDrawing(null);
     setLoadError(null);
     setSaveError(null);
     setSaveStatus("saved");
@@ -221,23 +234,39 @@ export function useResume(jobId: number | null) {
     if (jobId !== null) void load(jobId);
   }, [jobId, load, saveInBackground, syncCloseProtection]);
 
+  const dirtyWhileHidden = useRef(false);
+  const onShownChange = useRef<(() => void) | null>(null);
+
   /** Something else changed this job: show it, unless the person is typing. */
   const refresh = useCallback(() => {
+    dirtyWhileHidden.current = false;
     return latest.current.jobId !== null
       ? load(latest.current.jobId)
       : Promise.resolve();
   }, [load]);
 
   // Writing finishing, an approval elsewhere or the Assistant's edit.
+  // While Shortlisted is kept hidden behind another screen, changes only
+  // mark it dirty so zero IPC or preview renders run off-screen.
   useEffect(
     () =>
       window.nestor.jobs.onChange((change) => {
         const id = latest.current.jobId;
-        if (id !== null && (change.ids === null || change.ids.includes(id)))
-          void refresh();
+        if (id !== null && (change.ids === null || change.ids.includes(id))) {
+          if (onShownChange.current) onShownChange.current();
+          else dirtyWhileHidden.current = true;
+        }
       }),
-    [refresh],
+    [],
   );
+
+  useEffectWhileKeptRouteShown(() => {
+    onShownChange.current = () => void refresh();
+    if (dirtyWhileHidden.current) void refresh();
+    return () => {
+      onShownChange.current = null;
+    };
+  }, [refresh]);
 
   const save = useCallback(async () => {
     if (conflicted.current) return false;
@@ -304,22 +333,37 @@ export function useResume(jobId: number | null) {
   }, [dirty, syncCloseProtection]);
 
   useEffect(() => {
-    if (jobId === null || !draft) return;
-    const timer = setTimeout(() => {
-      window.nestor.resumes.preview(jobId, draft).then(
-        (next) => {
-          if (latest.current.jobId !== jobId) return;
-          setPreview(next);
-          setPreviewError(null);
-        },
-        (error: unknown) => {
-          const message = describeError(error);
-          if (!/superseded|aborted/iu.test(message)) setPreviewError(message);
-        },
-      );
-    }, PREVIEW_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [jobId, draft]);
+    if (jobId === null || !draft || latest.current.draft !== draft) return;
+    let active = true;
+    const isCurrent = () =>
+      active &&
+      latest.current.jobId === jobId &&
+      latest.current.draft === draft;
+    const timer = setTimeout(
+      () => {
+        window.nestor.resumes.preview(jobId, draft).then(
+          (next) => {
+            if (isCurrent())
+              setDrawing({ jobId, draft, page: next, error: null });
+          },
+          (error: unknown) => {
+            if (isCurrent())
+              setDrawing({
+                jobId,
+                draft,
+                page: null,
+                error: describeError(error),
+              });
+          },
+        );
+      },
+      latest.current.dirty ? PREVIEW_DELAY_MS : 0,
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [jobId, draft, previewRequest]);
 
   const edit = useCallback(
     (next: ResumeDraft) => {
@@ -336,13 +380,53 @@ export function useResume(jobId: number | null) {
     [syncCloseProtection],
   );
 
-  /** Saves a pending edit now, before approving or downloading. */
-  const flush = useCallback(async () => {
-    if (latest.current.dirty && !(await save()))
-      throw new Error(
-        "Resume edits are not saved. Your typing is kept; save or resolve it before continuing.",
-      );
-  }, [save]);
+  /** Apply can include an edited job the person has already left. Match
+   * only pending drafts, so another job's conflict never blocks this one. */
+  const flush = useCallback(
+    async (selection?: JobSelectionInput) => {
+      const pending = new Set(unsaved.current.keys());
+      if (latest.current.dirty && latest.current.jobId !== null)
+        pending.add(latest.current.jobId);
+      if (pending.size === 0) return;
+      const ids = new Set<number>();
+      if (!selection) {
+        if (latest.current.jobId !== null) ids.add(latest.current.jobId);
+      } else if ("ids" in selection) {
+        for (const id of selection.ids) if (pending.has(id)) ids.add(id);
+      } else {
+        for (const id of selection.except ?? []) pending.delete(id);
+        let cursor: string | null = null;
+        while (pending.size) {
+          const page: ResumeCommandOutputs["list_shortlisted"] =
+            await window.nestor.resumes.run("list_shortlisted", {
+              ...selection.filter,
+              cursor,
+              limit: 200,
+            });
+          for (const row of page.rows)
+            if (pending.delete(row.id)) ids.add(row.id);
+          cursor = page.nextCursor;
+          if (!cursor) break;
+        }
+      }
+      for (const id of ids) {
+        // An earlier autosave can be writing a different draft from the
+        // one on screen when Download or Revise is pressed. Let it commit
+        // its timestamp before saving the edits that followed it.
+        const running = saving.current.get(id);
+        if (id === latest.current.jobId && running) await running;
+        const saved =
+          id === latest.current.jobId
+            ? !latest.current.dirty || (await save())
+            : await saveLeftJob(id);
+        if (!saved || unsaved.current.has(id))
+          throw new Error(
+            "Resume edits are not saved. Your typing is kept. Save or resolve the edits before continuing.",
+          );
+      }
+    },
+    [save, saveLeftJob],
+  );
 
   const saveMyEdits = useCallback(async () => {
     const id = latest.current.jobId;
@@ -368,6 +452,12 @@ export function useResume(jobId: number | null) {
     void refresh();
   }, [refresh, syncCloseProtection]);
 
+  const latestUpdatedAt = useCallback(
+    (id: number): string | undefined =>
+      latest.current.jobId === id ? latest.current.resume?.updatedAt : undefined,
+    [],
+  );
+
   return {
     job,
     resume,
@@ -376,11 +466,20 @@ export function useResume(jobId: number | null) {
     dirty,
     saveStatus,
     saveError,
-    preview,
-    previewError,
+    preview:
+      drawing?.jobId === jobId && drawing.draft === draft ? drawing.page : null,
+    previewError:
+      drawing?.jobId === jobId && drawing.draft === draft
+        ? drawing.error
+        : null,
+    redraw: () => {
+      setDrawing(null);
+      retryPreview((n) => n + 1);
+    },
     loadError,
     edit,
     flush,
+    latestUpdatedAt,
     saveMyEdits,
     loadSaved,
     refresh,

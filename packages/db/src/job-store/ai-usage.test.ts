@@ -346,6 +346,150 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
     }
   });
 
+  it("counts the jobs only one site listed apart from jobs several sites listed", () => {
+    const store = openJobStore(":memory:");
+    try {
+      const sites = createJobSitesStore(store);
+      const usage = createAiUsageStore(store);
+      sites.add({
+        text: "https://careers.example.test/jobs\nhttps://ats.example.test/acme",
+      });
+      const [careers, ats] = sites.list().rows;
+      const posting = (site: typeof careers, url: string, title: string) => ({
+        title,
+        company: "Acme",
+        location: "Remote, US",
+        workModes: ["remote" as const],
+        url,
+        applyUrl: null,
+        sourceId: String(site!.id),
+        sourceLabel: site!.label,
+        sourceJobId: null,
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: `${title} at Acme.`,
+      });
+      // The employer's page and its hosted board list one posting each; the
+      // board also lists one the careers page left out.
+      const shared = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          posting(
+            careers,
+            "https://careers.example.test/jobs/backend-engineer",
+            "Backend Engineer",
+          ),
+          posting(
+            ats,
+            "https://ats.example.test/acme/jobs/700123",
+            "Backend Engineer",
+          ),
+          posting(
+            ats,
+            "https://ats.example.test/acme/jobs/700456",
+            "Platform Engineer",
+          ),
+        ],
+      });
+      expect(shared.added).toHaveLength(2);
+      store.setFit(
+        shared.added.map((id) => ({
+          id,
+          score: 80,
+          summary: "Strong fit",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+
+      const metrics = usage.siteYieldMetrics({ windowDays: 30 }).bySiteId;
+      expect(metrics[String(careers!.id)]).toMatchObject({
+        jobsFound: 1,
+        jobsOnlyHere: 0,
+        fit65Found: 1,
+        fit65OnlyHere: 0,
+      });
+      expect(metrics[String(ats!.id)]).toMatchObject({
+        jobsFound: 2,
+        jobsOnlyHere: 1,
+        fit65Found: 2,
+        fit65OnlyHere: 1,
+      });
+      // A failed link can still be recorded in history, but contributes no openings.
+      const gone = "https://careers.example.test/jobs/no-longer-available";
+      store.saveFoundJobs({ searchId: null, jobs: [posting(careers, gone, "Principal Engineer")] });
+      expect(store.closeFoundUrls([gone])).toBe(1);
+      expect(usage.siteYieldMetrics({ windowDays: 30 }).bySiteId[String(careers!.id)])
+        .toMatchObject({ jobsFound: 1, jobsOnlyHere: 0, fit65Found: 1, fit65OnlyHere: 0 });
+      // A real opening hidden by its reader still counts. A closed high fit does not.
+      store.sql("UPDATE jobs SET stage='hidden', hide_owner='person' WHERE url=?")
+        .run("https://ats.example.test/acme/jobs/700456");
+      expect(usage.siteYieldMetrics({ windowDays: 30 }).bySiteId[String(ats!.id)])
+        .toMatchObject({ jobsFound: 2, jobsOnlyHere: 1, fit65Found: 2, fit65OnlyHere: 1 });
+      expect(store.closeFoundUrls(["https://careers.example.test/jobs/backend-engineer"])).toBe(1);
+      expect(usage.siteYieldMetrics({ windowDays: 30 }).bySiteId[String(ats!.id)])
+        .toMatchObject({ jobsFound: 1, jobsOnlyHere: 1, fit65Found: 1, fit65OnlyHere: 1 });
+
+      // Legacy hidden rows with Closed: stage_note (hide_owner NULL), closed resume
+      // posting_result_json, and closed applications are also excluded as known closures.
+      const legacyClosed = "https://careers.example.test/jobs/legacy-soft-404";
+      const resumeClosed = "https://careers.example.test/jobs/resume-closed";
+      const appClosed = "https://careers.example.test/jobs/app-closed";
+      const extra = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          posting(careers, legacyClosed, "Legacy Closed Role"),
+          posting(careers, resumeClosed, "Resume Closed Role"),
+          posting(careers, appClosed, "App Closed Role"),
+        ],
+      });
+      expect(extra.added).toHaveLength(3);
+      store.setFit(
+        extra.added.map((id) => ({
+          id,
+          score: 75,
+          summary: "Fit",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+      store
+        .sql(
+          "UPDATE jobs SET stage='hidden', hide_owner=NULL, stage_note='Closed: 404 soft-closed listing.' WHERE id=?",
+        )
+        .run(extra.added[0]!);
+      store
+        .sql(
+          `INSERT INTO resumes (job_id, level, state, error, posting_result_json, updated_at)
+           VALUES (?, 'tailored', 'failed', 'The posting is closed: Filled.', '{"category":"closed","reason":"Filled."}', ?)`,
+        )
+        .run(extra.added[1]!, Date.now());
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, posting_closed, queued_at, updated_at, submitted_at)
+           VALUES (?, 'autonomous_submit', 'stopped', 1, ?, ?, NULL)`,
+        )
+        .run(extra.added[2]!, Date.now(), Date.now());
+
+      expect(
+        usage.siteYieldMetrics({ windowDays: 30 }).bySiteId[String(careers!.id)],
+      ).toMatchObject({
+        jobsFound: 0,
+        jobsOnlyHere: 0,
+        fit65Found: 0,
+        fit65OnlyHere: 0,
+      });
+    } finally {
+      store.close();
+    }
+  });
+
   it("persists non-secret ai_provider_settings and per-stage overrides without API keys", () => {
     const store = openJobStore(":memory:");
     try {
@@ -354,7 +498,7 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
         configuredInApp: false,
         providerId: "opencode_go",
         apiMode: "responses",
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         stageOverrides: {},
       });
 
@@ -411,7 +555,7 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
         configuredInApp: false,
         providerId: "opencode_go",
         apiMode: "responses",
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         reasoningEffort: "high",
         updatedAt: null,
       });
@@ -419,11 +563,36 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
       expect(settings.update({ configuredInApp: true })).toMatchObject({
         configuredInApp: true,
         apiMode: "responses",
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         reasoningEffort: "high",
       });
     } finally {
       untouched.close();
+    }
+
+    // An untouched retired muse-ember-1.1-free promo row aligns to muse-ember-1.1.
+    const retiredFree = openJobStore(":memory:");
+    try {
+      retiredFree.db
+        .prepare(
+          `UPDATE ai_provider_settings
+           SET configured_in_app = 0, provider_id = 'opencode_go',
+               api_mode = 'responses', model = 'muse-ember-1.1-free',
+               reasoning_effort = 'high', updated_at = NULL
+           WHERE id = 1`,
+        )
+        .run();
+      const settings = createAiProviderSettingsStore(retiredFree);
+      expect(settings.read()).toMatchObject({
+        configuredInApp: false,
+        providerId: "opencode_go",
+        apiMode: "responses",
+        model: "muse-ember-1.1",
+        reasoningEffort: "high",
+        updatedAt: null,
+      });
+    } finally {
+      retiredFree.close();
     }
 
     // An unconfigured row saved earlier still cannot resurrect DeepSeek
@@ -432,7 +601,7 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
     try {
       const settings = createAiProviderSettingsStore(savedUnconfigured);
       expect(settings.update({ configuredInApp: true })).toMatchObject({
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         apiMode: "responses",
       });
     } finally {

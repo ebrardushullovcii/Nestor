@@ -12,6 +12,8 @@ export function AskAssistantButton(props: {
   label?: string | undefined;
   prompt?: string | undefined;
   mention?: AssistantEntityRef | undefined;
+  mentions?: AssistantEntityRef[] | undefined;
+  onOpen?: () => void;
   className?: string | undefined;
 }) {
   const assistant = useAssistant();
@@ -22,12 +24,14 @@ export function AskAssistantButton(props: {
       size="sm"
       variant="outline"
       data-ask-assistant
-      onClick={() =>
+      onClick={() => {
         assistant.openWith({
           ...(props.prompt ? { text: props.prompt } : {}),
           ...(props.mention ? { mention: props.mention } : {}),
-        })
-      }
+          ...(props.mentions ? { mentions: props.mentions } : {}),
+        });
+        props.onOpen?.();
+      }}
       type="button"
     >
       <Sparkles aria-hidden="true" className="size-4" />

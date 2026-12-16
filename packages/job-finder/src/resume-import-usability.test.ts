@@ -1235,6 +1235,42 @@ test("an incomplete education reading does not bridge two different qualificatio
   );
 });
 
+describe("work history from text and page images", () => {
+  test("asks once about identical undated work, without merging promotions or later stints", () => {
+    const employer = "Supermercado Ribeirinho";
+    const role = { companyName: employer, title: "Operadora de caixa" };
+    const textReading = {
+      ...candidate("experience", "record", role, "text"),
+      sourceKind: "model_experience" as const,
+      target: { section: "experience" as const, key: "record", recordId: "experience_2" },
+    };
+    const imageReading = {
+      ...candidate("experience", "record", role, "image"),
+      sourceKind: "vision_omni" as const,
+    };
+    const records = reconcileCandidates(
+      profile(),
+      seed.searchPreferences,
+      [
+        textReading,
+        imageReading,
+        candidate("experience", "record", { ...role, title: "Supervisora" }, "promotion"),
+        candidate("experience", "record", { ...role, startDate: "2022", endDate: "2023" }, "later"),
+        candidate("experience", "record", { ...role, startDate: "2025", endDate: "2026" }, "second"),
+      ],
+      createTestBundle({ fullText: "Supermercado Ribeirinho\nOperadora de caixa\nSupervisora" }),
+      { readByModel: true },
+    );
+    const retained = records.filter(
+      (item) => item.resolution === "needs_review" || item.resolution === "auto_applied",
+    );
+    expect(retained.map((item) => item.id)).toEqual(
+      expect.arrayContaining(["promotion", "later", "second"]),
+    );
+    expect(retained.filter((item) => ["text", "image"].includes(item.id))).toHaveLength(1);
+  });
+});
+
 describe("location-shaped role titles", () => {
   test("keeps a dated Registered Nurse specialty with an employer", () => {
     const source = createTestBundle({

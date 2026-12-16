@@ -117,30 +117,30 @@ describe("application authority management inputs", () => {
     ).toBe(false);
   });
 
-  it("accepts only a redacted employer-site verification choice", () => {
+  it("accepts only the outcome the person reported", () => {
     expect(
       ResolveSubmissionOutcomeInputSchema.parse({
         uncertainOutcomeId: "outcome_uncertain",
         resolution: "not_submitted",
-        confirmedOnEmployerSite: true,
+        confirmedByPerson: true,
       }),
     ).toEqual({
       uncertainOutcomeId: "outcome_uncertain",
       resolution: "not_submitted",
-      confirmedOnEmployerSite: true,
+      confirmedByPerson: true,
     });
     expect(
       ResolveSubmissionOutcomeInputSchema.safeParse({
         uncertainOutcomeId: "outcome_uncertain",
         resolution: "submitted",
-        confirmedOnEmployerSite: false,
+        confirmedByPerson: false,
       }).success,
     ).toBe(false);
     expect(
       ResolveSubmissionOutcomeInputSchema.safeParse({
         uncertainOutcomeId: "outcome_uncertain",
         resolution: "submitted",
-        confirmedOnEmployerSite: true,
+        confirmedByPerson: true,
         evidence: [{ summary: "renderer forged evidence" }],
       }).success,
     ).toBe(false);

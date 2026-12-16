@@ -3,15 +3,18 @@ import {
   createDeterministicJobFinderAiClient,
 } from "@nestor/ai-providers";
 import type * as AiProviders from "@nestor/ai-providers";
-import type { ApplyBlocker } from "@nestor/browser-agent";
+import { inferQuestionKind, type ApplyBlocker } from "@nestor/browser-agent";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import {
+  AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
   AiBehaviorPreferenceSchema,
+  APPLICATION_STOP_REASONS,
   ApplicationAuthorityEnvelopeSchema,
   ApplicationReviewCardSchema,
   ApplyExecutionResultSchema,
   CandidateProfileSchema,
   DiscoveryRunResultSchema,
+  eligibilityConflictConfirmKey,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   ResumeDraftSectionSchema,
   serializeApplicationAuthorityDecisionPolicyForDigest,
@@ -29,6 +32,7 @@ import {
 } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
 import {
+  createDailyRunStore,
   createJobSitesStore,
   createActivityStore,
   createPreferencesStore,
@@ -48,10 +52,11 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as ApplicationPreparation from "../internal/agent-application-preparation";
 import { createSeed } from "../test-fixtures";
 import { currentSendOutcomes } from "../internal/current-send-outcomes";
+import { settleAllUnsettledApplicationSends } from "./uncertain-send-settlement";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import { RESUME_WRITER_VERSION } from "../resumes/write-resume";
 import {
@@ -64,6 +69,7 @@ import {
   type ApplicationServiceDeps,
 } from "./application-service";
 import { describeFormQuestion, describeLegacyFormQuestion } from "./questions";
+import { reopenConfirmedSend } from "./reopen-confirmed-send";
 
 const preparation = vi.hoisted(() => ({
   answers: [] as ApplicationReviewAnswer[],
@@ -91,6 +97,8 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["earlierAttemptProgress"],
   uncertainSendObservations:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["uncertainSendObservations"],
+  reportedNonDeliveries:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["reportedNonDeliveries"],
   priorWaitingSend:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["priorWaitingSend"],
   saveProgress:
@@ -100,11 +108,21 @@ const preparation = vi.hoisted(() => ({
   employerPageLocation: undefined as
     | { pageUrl: string; quote: string; location?: string }
     | undefined,
+  eligibilityConflictConfirmation: undefined as
+    | {
+        kind: "work_authorization" | "residence" | "language" | "other";
+        requirement: string;
+        applicantFact: string;
+      }
+    | undefined,
   siteQuotaReached: undefined as
     | {
         origin: string;
         quote: string;
-        scope: "account" | "site";
+        scope: "platform" | "employer" | "unknown";
+        employer?: string | null;
+        resetKind?: "observed_reset" | "rolling_window" | "unknown";
+        resetAt?: string | null;
         resetHint?: string | null;
         cooldownHours?: number | null;
       }
@@ -115,10 +133,17 @@ const preparation = vi.hoisted(() => ({
   siteQuotaCooldowns: [] as Array<
     ApplicationPreparation.AgentApplicationPreparationInput["siteQuotaCooldown"]
   >,
-  histories: [] as (CandidateApplicationHistory | undefined)[],
+  histories:
+    [] as ApplicationPreparation.AgentApplicationPreparationInput["readApplicationHistory"][],
   givenAnswers: [] as NonNullable<
     ApplicationPreparation.AgentApplicationPreparationInput["reusableAnswers"]
   >[],
+  letters:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["letters"],
+  earlierQuestionAnswers:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["earlierQuestionAnswers"],
+  siteProfile:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["siteProfile"],
   pendingQuestions:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["pendingQuestions"],
   openNeedsYouQuestions:
@@ -192,16 +217,20 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.submitApplication = input.submitApplication;
       preparation.onProgress = input.onProgress;
       preparation.givenAnswers.push(input.reusableAnswers ?? []);
+      preparation.letters = input.letters;
+      preparation.earlierQuestionAnswers = input.earlierQuestionAnswers;
+      preparation.siteProfile = input.siteProfile;
       preparation.pendingQuestions = input.pendingQuestions;
       preparation.openNeedsYouQuestions = input.openNeedsYouQuestions;
       preparation.replays.push(input.replay ?? null);
       preparation.activities.push(input.earlierActivity ?? []);
       preparation.previousProgress = input.earlierAttemptProgress;
       preparation.uncertainSendObservations = input.uncertainSendObservations;
+      preparation.reportedNonDeliveries = input.reportedNonDeliveries;
       preparation.priorWaitingSend = input.priorWaitingSend;
       preparation.saveProgress = input.saveAttemptProgress;
       preparation.saveSendObservation = input.saveSendObservation;
-      preparation.histories.push(input.history);
+      preparation.histories.push(input.readApplicationHistory);
       preparation.employerPacings.push(input.employerPacing);
       preparation.siteQuotaCooldowns.push(input.siteQuotaCooldown);
       preparation.pickerTries.push(
@@ -234,6 +263,12 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
             : {}),
           ...(preparation.siteQuotaReached
             ? { siteQuotaReached: preparation.siteQuotaReached }
+            : {}),
+          ...(preparation.eligibilityConflictConfirmation
+            ? {
+                eligibilityConflictConfirmation:
+                  preparation.eligibilityConflictConfirmation,
+              }
             : {}),
           settledQuestionIds: preparation.settledQuestionIds,
           ...(preparation.postSendClearedFieldKeys.length
@@ -531,6 +566,47 @@ it("a challenge handed to the person after an unconfirmed non-waiting send commi
   );
   expect(f.applications.getSubmissionReceipt(row.id)?.outcome).toBe(
     "outcome_uncertain",
+  );
+  expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
+});
+
+// Batch 10 (Crosslake #708, Lever): Submit only opened an hCaptcha and no
+// request reached the employer. Recorded as not sent, the CAPTCHA handoff
+// reaches Needs you on the open form; the uncertain case above stays uncertain.
+it("a CAPTCHA that held the Send press before any employer request reaches Needs you as captcha on its open form", async () => {
+  const f = await setup(1);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  preparation.blocker = {
+    code: "security_challenge",
+    requiresPerson: true,
+    summary: "Submit opened an hCaptcha on the application.",
+    detail: "Solve the security check on the open application, then press Check again.",
+    nextActionLabel: "Open the application",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "hcaptcha-held-send",
+      outcome: "failed",
+      evidence:
+        "Submit opened an hCaptcha on the still-open form; no request reached the employer.",
+      pageUrl: "https://replica.test/apply",
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
+  );
+  expect(f.applications.needsYou.list().rows).toMatchObject([
+    { kind: "captcha" },
+  ]);
+  expect(f.applications.getSubmissionReceipt(row.id)?.outcome).toBe(
+    "not_submitted",
   );
   expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
 });
@@ -986,6 +1062,12 @@ it("a confirmation after quitting during Submit settles the original call when f
         { field: "Calling code", value: "+1" },
       ],
       afterPress: [afterPress],
+      // The press went out; the site did not confirm it.
+      press: {
+        issued: true,
+        outcome: "outcome_uncertain",
+        reason: "action_issued",
+      },
     },
   ]);
   expect(f.execute.mock.calls[1]?.[1].instructions).toContainEqual(
@@ -1625,6 +1707,7 @@ afterEach(async () => {
   preparation.handoffEntryUrl = undefined;
   preparation.employerPageLocation = undefined;
   preparation.siteQuotaReached = undefined;
+  preparation.eligibilityConflictConfirmation = undefined;
   preparation.employerPacings = [];
   preparation.siteQuotaCooldowns = [];
   preparation.blockersByListing.clear();
@@ -1748,13 +1831,14 @@ it.each(["queued", "filling", "final_veto"] as const)(
 );
 
 it.each([
-  { approve: false, by: "never approved" },
-  { approve: true, by: "approved" },
+  { level: "tailored" as const, approve: false, by: "never approved" },
+  { level: "tailored" as const, approve: true, by: "approved" },
+  { level: "aggressive" as const, approve: true, by: "approved" },
 ])(
-  "Send for me applies with an Aggressive resume the person $by and records the file that went",
-  async ({ approve }) => {
+  "Send for me applies with a $level resume the person $by and records the file that went",
+  async ({ level, approve }) => {
     const f = await setup(1, undefined, {
-      draft: { level: "aggressive", approve },
+      draft: { level, approve },
     });
     const [id] = f.ids as [number];
     expect(f.jobs.getJob(id)?.stage).toBe(approve ? "resume" : "shortlisted");
@@ -1849,14 +1933,14 @@ it.each([
       source: "tailored_export",
       filePath: f.pdfPath,
       sha256: f.pdfSha256,
-      level: "aggressive",
+      level,
       approvedAt,
       exportArtifactId: approve
         ? `job_resume:${id}:${approvedAt}:${f.pdfSha256}`
         : `job_resume_draft:${id}:${f.pdfSha256}`,
     });
-    // An approved resume sends the PDF made at approval; an unapproved one
-    // is rendered from its words for this application.
+    // An approved resume sends the PDF made at approval; an unapproved non-aggressive
+    // resume is rendered from its words for this application.
     expect(f.renderResumeArtifact).toHaveBeenCalledTimes(approve ? 0 : 1);
     f.releases.shift()!();
     await vi.waitFor(() =>
@@ -1872,6 +1956,37 @@ it.each([
     expect(f.onError).not.toHaveBeenCalled();
   },
 );
+
+it("Send for me refuses an Aggressive resume the person never approved until they approve that exact draft", async () => {
+  const f = await setup(1, undefined, {
+    draft: { level: "aggressive", approve: false },
+  });
+  const [id] = f.ids as [number];
+  expect(f.jobs.getJob(id)?.stage).toBe("shortlisted");
+  expect(f.resumes.get(id)?.approvedAt).toBeNull();
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+  const skipped = f.applications.applyJobs(
+    { selection: { ids: [id] } },
+    "autonomous_submit",
+  );
+  expect(skipped).toMatchObject({
+    queued: 0,
+    unchanged: 0,
+    notReady: 1,
+    skipped: [
+      expect.objectContaining({
+        jobId: id,
+        reason: "resume_approval_required",
+      }),
+    ],
+  });
+  await f.service.start();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.renderResumeArtifact).not.toHaveBeenCalled();
+  expect(f.applications.listApplications().rows).toHaveLength(0);
+  expect(f.onError).not.toHaveBeenCalled();
+});
 
 it.each(["queued", "filling", "ready"] as const)(
   "Fill keeps its queued mode when the default changes at %s",
@@ -2188,6 +2303,8 @@ async function setup(
     draft?: { level: ResumeLevel; approve: boolean };
     /** The listings' own apply link, such as an email address. */
     applyUrl?: string;
+    /** Keep all jobs on the same scheduler site key instead of distinct board paths. */
+    sameSite?: boolean;
   } = {},
 ) {
   const directory = await mkdtemp(path.join(tmpdir(), "nestor-apply-"));
@@ -2216,7 +2333,10 @@ async function setup(
         company: "Replica",
         location: options.locations?.[i] ?? "Remote",
         workModes: ["remote"],
-        url: `https://replica.test/jobs/${i}`,
+        url:
+          options.sameSite || i === 0
+            ? `https://replica.test/jobs/${i}`
+            : `https://replica.test/site-${i}/jobs/${i}`,
         applyUrl: options.applyUrl ?? null,
         sourceId: "replica",
         sourceLabel: "Replica",
@@ -2285,7 +2405,9 @@ async function setup(
     executeApplicationFlow: execute,
     openSession: vi.fn(() => Promise.resolve({})),
     focusApplicationPageBinding: vi.fn(() => Promise.resolve(false)),
-    focusRetainedApplicationPage: vi.fn(() => Promise.resolve(false)),
+    focusRetainedApplicationPage: vi.fn<
+      (source: string, key: string) => Promise<boolean>
+    >(() => Promise.resolve(false)),
     readApplicationPageBinding: vi.fn<
       (source: string, key: string) => Promise<RawApplyPage | null>
     >(() => Promise.resolve(null)),
@@ -2312,6 +2434,7 @@ async function setup(
       Promise.resolve({ recovered: 0 }),
     ),
     listSubmissionOutcomeRecords: vi.fn(() => Promise.resolve([])),
+    getSubmissionIdempotencyRecord: vi.fn(() => Promise.resolve(null)),
   } as unknown as ApplicationServiceDeps["authorityRepository"];
   const onPersonSent = vi.fn();
   const renderResumeArtifact = vi.fn(() =>
@@ -2476,6 +2599,76 @@ it("stores one grouped Needs you answer and gives the continuation its field con
     expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
   );
   expect(f.applications.needsYou.list().total).toBe(0);
+});
+
+it("gives only the selected retry and its letter writer a scoped answer absent from execution history", async () => {
+  const f = await setup(2, 1);
+  preparation.notReadyToSend = true;
+  const letters: string[] = [];
+  f.deps.aiClient.chatWithTools = (messages) => {
+    letters.push(JSON.stringify(messages));
+    return Promise.resolve({ content: "Synthetic letter" });
+  };
+  const memory = f.applications.needsYou;
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  const one = f.applications.claimNext()!;
+  const two = f.applications.claimNext()!;
+  for (const row of [one, two])
+    memory.request({
+      applicationId: row.id,
+      attempt: row.attempt,
+      fieldKey: "notice",
+      key: "notice",
+      scope: {},
+      kind: "question",
+      input: "text",
+      options: [],
+      prompt: "How soon can you start?",
+      factKey: "notice_period",
+    });
+  const taskIds = memory.triage().answerOnce[0]!.taskIds;
+  const save = (id: number, answer: string) =>
+    memory.answerGroup({
+      taskIds,
+      applicationIds: [id],
+      answer,
+      answerScope: "employer",
+    });
+  const check = async (id: number, answer: string, absent: string) => {
+    const fact = {
+      answer,
+      context: { siteOrigin: "" },
+      applicationScope: {
+        applicationRecordId: `application_${id}`,
+      },
+    };
+    expect(preparation.earlierQuestionAnswers).toEqual([]);
+    expect(preparation.givenAnswers.at(-1)).toMatchObject([fact]);
+    expect(await preparation.readAnswers!([])).toMatchObject([fact]);
+    const writer = preparation.letters!;
+    await writer.writeLetter({
+      preference: writer.preference,
+      purpose: "cover_letter",
+      groundedIn: [],
+      language: null,
+      priorText: null,
+      prompt: "Write the letter",
+    });
+    expect(letters.at(-1)).toContain(answer);
+    expect(letters.at(-1)).not.toContain(absent);
+    f.releases.shift()!(ready());
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(id)?.state).toBe("ready"),
+    );
+  };
+  save(one.id, "May 15");
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  await check(one.id, "May 15", "June 17");
+  save(two.id, "June 17");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  await check(two.id, "June 17", "May 15");
+  expect(f.onError).not.toHaveBeenCalled();
 });
 
 it.each(["explicit", "concurrent"] as const)(
@@ -3136,6 +3329,76 @@ it("passes the job's current site notes and learned Apply instructions to prepar
   );
 });
 
+it("shows Apply the matching board profile, even before review, while leaving a different board out", async () => {
+  const f = await setup(1);
+  const sites = createJobSitesStore(f.jobs);
+  sites.add({text:"https://replica.test/board\nhttps://other.test/board"});
+  const date="2026-12-14T00:00:00.000Z";
+  for (const site of sites.list().rows) {
+    sites.setSiteProfile(site.id,site.url,{
+      status:"finished",startedAt:date,reportedAt:date,reviewedAt:null,
+      intendedEmail:"selected@example.test",
+      originalFileName:"Original.pdf",error:null,
+      report:{account:"created",profile:"partial",resume:"uploaded",summary:site.label,updatedFields:["Resume"],remaining:["Years of experience"],profileUrl:null},
+    });
+    if (site.url==="https://replica.test/board")
+      f.jobs.sql("UPDATE job_sightings SET source_id=? WHERE job_id=?").run(String(site.id),f.ids[0]!);
+  }
+  await f.service.start();
+  f.applications.applyJobs({selection:{ids:f.ids}});
+  await vi.waitFor(()=>expect(f.execute).toHaveBeenCalledOnce());
+  const facts = f.execute.mock.calls[0]![1].instructions?.join(" ");
+  expect(facts).toContain("https://replica.test/board");
+  expect(facts).toContain("Original.pdf");
+  expect(facts).toContain("selected@example.test");
+  expect(facts).toContain("Years of experience");
+  expect(facts).not.toContain("other.test");
+  const board = sites.list().rows.find(site=>site.url==="https://replica.test/board")!;
+  const other = sites.list().rows.find(site=>site.id!==board.id)!;
+  const binding=preparation.siteProfile!;
+  expect(binding.url).toBe(board.url);
+  const report={...board.siteProfile!.report!,profile:"saved" as const,remaining:[],summary:"Employment recorded."};
+  expect(binding.save(report)).toBe(true);
+  expect(sites.get(board.id)?.siteProfile).toMatchObject({report,reportedDuring:"application",reviewedAt:null});
+  expect(sites.get(other.id)?.siteProfile).toEqual(other.siteProfile);
+  sites.update({id:board.id,url:"https://changed.test/"});
+  expect(binding.save(report)).toBe(false);
+  expect(sites.get(board.id)?.siteProfile).toBeUndefined();
+});
+
+it.each(["saved from an open page", "found on another board"] as const)(
+  "a job %s still reuses the account site on the host where it applies",
+  async (how) => {
+    const f = await setup(1);
+    const sites = createJobSitesStore(f.jobs);
+    sites.add({ text: "https://replica.test/board\nhttps://aggregator.test/" });
+    const board = sites.list().rows.find((site) => site.url === "https://replica.test/board")!;
+    const aggregator = sites.list().rows.find((site) => site.id !== board.id)!;
+    const date = "2026-12-14T00:00:00.000Z";
+    sites.setSiteProfile(board.id, board.url, {
+      status: "finished", startedAt: date, reportedAt: date, reviewedAt: date,
+      intendedEmail: "selected@example.test", originalFileName: "Original.pdf", error: null,
+      report: { account: "created", profile: "saved", resume: "uploaded", summary: "Board profile ready.", updatedFields: ["Phone"], remaining: [], profileUrl: "https://replica.test/board/me" },
+    });
+    sites.update({ id: aggregator.id, customInstructions: "Aggregator note for this person." });
+    f.jobs
+      .sql("UPDATE job_sightings SET source_id=? WHERE job_id=?")
+      .run(how === "saved from an open page" ? "page:replica.test" : String(aggregator.id), f.ids[0]!);
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const facts = f.execute.mock.calls[0]![1].instructions?.join(" ") ?? "";
+    expect(facts).toContain("Board profile ready.");
+    expect(facts).toContain("https://replica.test/board");
+    if (how === "found on another board") expect(facts).toContain("Aggregator note for this person.");
+    expect(preparation.siteProfile?.url).toBe(board.url);
+    const report = { ...sites.get(board.id)!.siteProfile!.report!, summary: "Updated during Apply." };
+    expect(preparation.siteProfile!.save(report)).toBe(true);
+    expect(sites.get(board.id)?.siteProfile).toMatchObject({ report, reportedDuring: "application" });
+    expect(sites.get(aggregator.id)?.siteProfile).toBeUndefined();
+  },
+);
+
 it("keeps the sighting's historical source after its configured site URL changes", async () => {
   const f = await setup(1),
     sites = createJobSitesStore(f.jobs);
@@ -3598,7 +3861,125 @@ it("opens a restored Ready form without preparing or authorizing a send again", 
   expect(f.authorizeSending).not.toHaveBeenCalled();
 });
 
-it("a failed retained-page focus opens the URL without restoring a snapshot or starting work", async () => {
+it("restores an evicted Ready form by its exact attempt key with no preparation or send", async () => {
+  const f = await setup(1);
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  const resultId = `application_${row.id}_attempt_${row.attempt}`;
+  const getApplicationPageState = vi.fn(() =>
+    Promise.resolve({ resultId, state: "reopenable", reason: null } as const),
+  );
+  const reopenApplicationPage = vi.fn<
+    NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>
+  >(() => Promise.resolve({ resultId, state: "open" as const, reason: null }));
+  Object.assign(f.browser, { getApplicationPageState, reopenApplicationPage });
+  f.browser.handApplicationPageToPerson.mockClear();
+  const results = await Promise.all([
+    f.service.open(row.id),
+    f.service.open(row.id),
+  ]);
+  expect(results).toEqual(Array(2).fill({ opened: true, retained: true }));
+  expect(getApplicationPageState).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    resultId,
+  );
+  expect(reopenApplicationPage).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    resultId,
+  );
+  expect(f.browser.handApplicationPageToPerson).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    resultId,
+  );
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+  expect(f.applications.getApplication(row.id)).toEqual(row);
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("never presents a blank URL or hands off a changed, unavailable or superseded saved form", async () => {
+  const f = await setup(1);
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  const resultId = `application_${row.id}_attempt_${row.attempt}`;
+  const getApplicationPageState = vi.fn<
+    NonNullable<BrowserSessionRuntime["getApplicationPageState"]>
+  >(() => Promise.resolve({ resultId, state: "reopenable" as const, reason: null }));
+  const reopenApplicationPage =
+    vi.fn<NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>>();
+  Object.assign(f.browser, { getApplicationPageState, reopenApplicationPage });
+  f.browser.handApplicationPageToPerson.mockClear();
+  getApplicationPageState.mockResolvedValueOnce({
+    resultId,
+    state: "needs_preparing",
+    reason: "attachment_unavailable",
+  });
+  await expect(f.service.open(row.id)).rejects.toThrow(/attachment/i);
+  expect(reopenApplicationPage).not.toHaveBeenCalled();
+  reopenApplicationPage.mockResolvedValueOnce({
+    resultId,
+    state: "needs_preparing",
+    reason: "form_changed",
+  });
+  await expect(f.service.open(row.id)).rejects.toThrow(/form changed/i);
+  reopenApplicationPage.mockResolvedValueOnce({
+    resultId,
+    state: "reopenable",
+    reason: "reopen_failed",
+  });
+  await expect(f.service.open(row.id)).rejects.toThrow(/try opening it again/i);
+  for (const reason of ["unsupported_form", "no_snapshot"] as const) {
+    reopenApplicationPage.mockResolvedValueOnce({
+      resultId,
+      state: "needs_preparing",
+      reason,
+    });
+    await expect(f.service.open(row.id)).rejects.toThrow(/prepare.*again/i);
+  }
+  reopenApplicationPage.mockResolvedValueOnce({
+    resultId: "another_attempt",
+    state: "open",
+    reason: null,
+  });
+  expect(await f.service.open(row.id)).toEqual({
+    opened: false,
+    retained: false,
+  });
+  getApplicationPageState.mockResolvedValueOnce({
+    resultId,
+    state: "needs_preparing",
+    reason: "unsupported_form",
+  });
+  await expect(f.service.open(row.id)).rejects.toThrow(/prepare.*again/i);
+  reopenApplicationPage.mockImplementationOnce(() => {
+    f.jobs
+      .sql("UPDATE applications SET state='submitting' WHERE id=?")
+      .run(row.id);
+    return Promise.resolve({ resultId, state: "open" as const, reason: null });
+  });
+  expect(await f.service.open(row.id)).toEqual({
+    opened: false,
+    retained: false,
+  });
+  expect(f.browser.handApplicationPageToPerson).not.toHaveBeenCalled();
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("a failed retained-page focus opens the URL without a saved form or starting work", async () => {
   const f = await setup(1);
   await f.service.start();
   f.applications.applyJobs({ selection: { ids: f.ids } });
@@ -3611,6 +3992,14 @@ it("a failed retained-page focus opens the URL without restoring a snapshot or s
   f.browser.focusRetainedApplicationPage.mockRejectedValueOnce(
     new Error("Page gone"),
   );
+  Object.assign(f.browser, {
+    getApplicationPageState: (_source: string, resultId: string) => Promise.resolve({
+      resultId,
+      state: "needs_preparing",
+      reason: "no_snapshot",
+    }),
+    reopenApplicationPage: vi.fn(),
+  });
   expect(await f.service.open(row.id)).toEqual({
     opened: true,
     retained: false,
@@ -3780,9 +4169,151 @@ it.each([false, true])(
     await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
     const answers = await preparation.readAnswers!([question]);
     expect(answers.some((answer) => answer.answer === "Yes")).toBe(false);
+    const savedAt = preparation.earlierQuestionAnswers?.[0]?.savedAt;
+    expect(savedAt).toBeTypeOf("number");
+    expect(preparation.earlierQuestionAnswers).toEqual([
+      {
+        prompt: question.prompt,
+        answer: "Yes",
+        options: ["Yes", "No"],
+        siteOrigin: "",
+        country: "",
+        savedAt,
+      },
+    ]);
     f.releases.shift()!();
   },
 );
+
+it("gives Apply another role's one-role answer at this employer with its original scope, not as a reusable answer", async () => {
+  const f = await setup(2, 1, { sameSite: true });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+  );
+  const first = f.applications.listApplications().rows[0]!;
+  const prompt =
+    "This role is hired as an independent contractor. Which option matches how you want to proceed?";
+  const options = [
+    "I'd like to work as an independent contractor.",
+    "I'd like to learn more about the contractor conditions.",
+    "I'd only proceed under an employment contract.",
+  ];
+  const requested = f.applications.needsYou.request({
+    applicationId: first.id,
+    attempt: first.attempt,
+    fieldKey: "contract",
+    kind: "question",
+    key: "contract",
+    scope: { siteOrigin: "https://replica.test" },
+    prompt,
+    input: "choice",
+    options,
+  });
+  if (requested.status !== "needs_you") throw new Error(requested.status);
+  // Answered for that role alone: nothing saved for reuse.
+  f.applications.needsYou.answer({
+    id: requested.task.id,
+    answer: options[1]!,
+    remember: false,
+  });
+  expect(f.applications.needsYou.listAnswers({}).total).toBe(0);
+
+  f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
+  // The answer first continues its own role, then the next role runs.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  f.releases.shift()!();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const given = preparation.earlierQuestionAnswers ?? [];
+  expect(given).toEqual([
+    {
+      scope: "one_role_only",
+      priorRole: { company: "Replica", title: "Engineer 0" },
+      prompt,
+      answer: options[1],
+      options,
+      country: "",
+      siteOrigin: "https://replica.test",
+      savedAt: expect.any(Number) as unknown,
+    },
+  ]);
+  // No source to cite as an employer answer, and no reusable saved answer.
+  expect(given[0]).not.toHaveProperty("storedFactId");
+  expect(
+    preparation.givenAnswers.at(-1)?.some((answer) => answer.answer === options[1]),
+  ).toBe(false);
+  f.releases.shift()!();
+});
+
+it("keeps the prior field and linked site distinct from a shared question on retry", async () => {
+  const f = await setup(1);
+  const field = {
+    id: "office",
+    prompt: "Preferred office for this role?",
+    description: "Choose a location for the internship.",
+    answerControlType: "single_choice",
+    answerOptions: ["East", "West", "Remote"],
+    isRequired: false,
+    detectedAt: new Date().toISOString(),
+    currentFieldBinding: {
+      pageUrl: "https://form.example.test/apply?private=omit",
+      targetHash: "a".repeat(64),
+      instructionsHash: "b".repeat(64),
+    },
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [field],
+    }),
+  );
+  const memory = f.applications.needsYou;
+  await vi.waitFor(() => expect(memory.list().total).toBe(1));
+  const task = memory.list().rows[0]!;
+  const row = f.applications.listApplications().rows[0]!;
+  // Reproduce an older shared card with a separate per-application link.
+  const scope = { siteOrigin: "https://linked.example.test", country: "DE" };
+  const prompt = "Which office?";
+  f.jobs
+    .sql(
+      "UPDATE application_needs_you SET question_context_json=? WHERE task_id=?",
+    )
+    .run(JSON.stringify({ ...scope, prompt }), task.id);
+  f.jobs
+    .sql("UPDATE needs_you SET site_origin=?, options_json=? WHERE id=?")
+    .run("https://lead.example.test", JSON.stringify(["East", "West"]), task.id);
+  expect(f.service.retryPreparation(row.id)).toBe(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(preparation.openNeedsYouQuestions).toMatchObject([
+    { id: task.id, siteOrigin: "https://lead.example.test" },
+  ]);
+  expect(preparation.pendingQuestions).toMatchObject([
+    {
+      id: task.id,
+      prompt,
+      scope,
+      openedAt: task.openedAt,
+      options: ["East", "West"],
+      description: field.description,
+      previousField: {
+        prompt: field.prompt,
+        isRequired: false,
+        answerControlType: field.answerControlType,
+        answerOptions: field.answerOptions,
+        siteOrigin: "https://form.example.test",
+      },
+    },
+  ]);
+  expect(JSON.stringify(preparation.pendingQuestions)).not.toContain("private=");
+  f.releases.shift()!();
+});
 
 it("brings back a form waiting on a question after a restart, still waiting with the same item", async () => {
   const f = await setup(1);
@@ -3887,24 +4418,33 @@ it.each(["already authorized at startup", "authorized in Settings"])(
     const [consentTask, personalTask] = f.applications.needsYou.list().rows;
     const [row] = f.applications.forJobs(f.ids);
     preparation.settledQuestionIds = [consentTask!.id];
-    if (legacy) f.service.stop();
-    const declarations =
-      preferences.settings.read().aiBehavior!.applying.preApprovedDeclarations;
-    preferences.settings.patch({
-      fields: {},
-      lists: {
-        "aiBehavior.applying.preApprovedDeclarations": [
-          ...declarations,
-          "marketing_contact_consent",
-        ],
-      },
-    });
-    if (legacy) {
-      const restarted = createApplicationService(f.deps);
-      cleanups.unshift(() => restarted.stop());
-      await restarted.start();
+    const changedAt = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(changedAt);
+    try {
+      if (legacy) f.service.stop();
+      const declarations =
+        preferences.settings.read().aiBehavior!.applying.preApprovedDeclarations;
+      preferences.settings.patch({
+        fields: {},
+        lists: {
+          "aiBehavior.applying.preApprovedDeclarations": [
+            ...declarations,
+            "marketing_contact_consent",
+          ],
+        },
+      });
+      clock.mockReturnValue(changedAt + 11_000);
+      if (legacy) {
+        const restarted = createApplicationService(f.deps);
+        cleanups.unshift(() => restarted.stop());
+        await restarted.start();
+      } else {
+        f.service.wake();
+      }
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    } finally {
+      clock.mockRestore();
     }
-    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
     expect(f.execute.mock.calls[1]![1].preApprovedAttestationKinds).toContain(
       "marketing_contact_consent",
     );
@@ -4166,7 +4706,7 @@ it("checks two postings independently after one site sign-in", async () => {
 });
 
 it("opens each same-site CAPTCHA handoff on its own retained page or saved form URL", async () => {
-  const f = await setup(2);
+  const f = await setup(2, undefined, { sameSite: true });
   const postings = [
     {
       prompt: "Reattach the resume on the first form.",
@@ -4188,12 +4728,13 @@ it("opens each same-site CAPTCHA handoff on its own retained page or saved form 
   }
   await f.service.start();
   f.applications.applyJobs({ selection: { ids: f.ids } });
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
-  for (const [index, [, input]] of f.execute.mock.calls.entries()) {
+  for (let index = 0; index < postings.length; index += 1) {
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(index + 1));
+    const input = f.execute.mock.calls[index]![1];
     const posting = postings.find((_, i) =>
       input.job.canonicalUrl.endsWith(`/jobs/${i}`),
     )!;
-    f.releases[index]!(
+    f.releases.shift()!(
       ApplyExecutionResultSchema.parse({
         ...ready(),
         state: "paused",
@@ -4732,12 +5273,24 @@ it("recovers interrupted preparation, settles an interrupted send from its saved
     ),
   );
   await f.service.start();
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
-  expect(f.applications.getApplication(unknown.id)?.state).toBe("uncertain");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.applications.getApplication(unknown.id)).toMatchObject({
+    state: "uncertain",
+    attempt: 1,
+    receiptCheckPending: true,
+  });
   expect(f.applications.getApplication(confirmed.id)?.state).toBe("submitted");
   expect(f.applications.getApplication(filling.id)?.attempt).toBe(2);
+  expect(
+    f.execute.mock.calls.some(
+      ([, input]) =>
+        input.job.id === String(unknown.jobId) &&
+        input.submitAuthorized === false &&
+        input.instructions?.includes(UNCERTAIN_SEND_CHECK_INSTRUCTION),
+    ),
+  ).toBe(true);
 
-  // The app closes mid-preparation and opens again on the same file.
+  // The app closes mid-preparation and mid-receipt-check and opens again on the same file.
   f.service.stop();
   f.jobs.close();
   const jobs = openJobStore(f.dbPath);
@@ -4748,15 +5301,29 @@ it("recovers interrupted preparation, settles an interrupted send from its saved
     jobs.close();
   });
   await restarted.start();
-  // Only the interrupted preparation runs again. Neither send is replayed
-  // or re-authorized, now or after the restart.
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
-  expect(applications.getApplication(unknown.id)?.state).toBe("uncertain");
+  // Interrupted preparation resumes and the unfinished receipt check resumes
+  // verification-only. Neither send is replayed or re-authorized.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
+  expect(applications.getApplication(unknown.id)).toMatchObject({
+    state: "uncertain",
+    attempt: 1,
+    receiptCheckPending: true,
+  });
   expect(applications.getApplication(confirmed.id)?.state).toBe("submitted");
-  expect(f.execute.mock.calls.map(([, input]) => input.job.id)).toEqual([
-    String(filling.jobId),
-    String(filling.jobId),
-  ]);
+  expect(
+    f.execute.mock.calls
+      .filter(([, input]) => input.job.id === String(unknown.jobId))
+      .every(
+        ([, input]) =>
+          input.submitAuthorized === false &&
+          input.instructions?.includes(UNCERTAIN_SEND_CHECK_INSTRUCTION),
+      ),
+  ).toBe(true);
+  expect(
+    f.execute.mock.calls.filter(
+      ([, input]) => input.job.id === String(confirmed.jobId),
+    ),
+  ).toHaveLength(0);
   expect(f.authorizeSending).not.toHaveBeenCalled();
 });
 
@@ -4866,6 +5433,129 @@ it.each([
     if (state === "submitted")
       expect(jobs.getJob(row.jobId)?.stage).toBe("applied");
     expect(f.execute).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  ["needs_you", "submitted", "missing", "needs_you"],
+  ["needs_you", "not_submitted", "missing", "submitted"],
+  ["needs_you", "not_submitted", "dangling", "submitted"],
+  ["needs_you", "submitted", "valid", "submitted"],
+  ["submitting", "submitted", "missing", "failed"],
+  ["submitting", "not_submitted", "mismatched", "submitted"],
+  ["submitting", "not_submitted", "valid", "failed"],
+  ["submitting", "not_submitted", "preflight", "failed"],
+] as const)(
+  "recovers %s revisions from disk (first %s, pointer %s) as %s without replay",
+  async (state, first, pointer, expected) => {
+    const f = await setup(1, undefined, { onDisk: true });
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    f.jobs.sql("UPDATE applications SET state=? WHERE id=?").run(state, row.id);
+    const at = "2026-12-01T10:00:00.000Z";
+    const origin = "https://replica.test";
+    const lineage = {
+      ...applicationIdentity(row.id, row.attempt),
+      jobId: String(row.jobId),
+      authorityEnvelopeId: "permission",
+      authorityRevision: 1,
+      idempotencyKey: "call",
+      preflightId: "intent",
+    };
+    const second = first === "submitted" ? "not_submitted" : "submitted";
+    // ID order is deliberately the reverse of insertion order.
+    for (const [id, outcome] of [
+      ["z", first],
+      ["a", second],
+    ] as const) {
+      // A valid pointer even outranks a later verification timestamp.
+      const verifiedAt =
+        id === "a" && pointer === "valid" ? "2026-12-01T10:01:00.000Z" : at;
+      const receipt = SubmissionOutcomeRecordSchema.parse({
+        ...lineage,
+        id,
+        outcome,
+        attemptedAt: at,
+        verifiedAt,
+        evidence: [
+          {
+            id: "employer",
+            kind: "employer_site_state",
+            observedAt: verifiedAt,
+            destination: { origin, safePath: "/jobs/1234" },
+            artifactRefId: null,
+            summary: `Employer result: ${outcome}.`,
+          },
+        ],
+        browserAction: {
+          reason: "model_observed_outcome",
+          detail: `Employer result: ${outcome}.`,
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+        },
+        retry:
+          outcome === "submitted"
+            ? { eligible: false, blockReason: "submission_confirmed" }
+            : { eligible: true, blockReason: null },
+      });
+      f.jobs
+        .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+        .run(id, lineage.jobId, JSON.stringify(receipt));
+    }
+    if (pointer !== "missing") {
+      const key = {
+        ...lineage,
+        id: "key",
+        idempotencyKey: pointer === "preflight" ? "legacy" : "call",
+        status: "resolved",
+        revision: 2,
+        createdAt: at,
+        updatedAt: at,
+        armedAt: at,
+        revokedAt: null,
+        outcomeId: pointer === "dangling" ? "gone" : "z",
+        outcome: pointer === "mismatched" ? second : first,
+      };
+      f.jobs
+        .sql("INSERT INTO send_keys VALUES (?,?,?,?)")
+        .run(key.id, key.idempotencyKey, key.preflightId, JSON.stringify(key));
+    }
+    f.jobs.close();
+    const jobs = openJobStore(f.dbPath);
+    const applications = createApplicationStore(jobs);
+    const guards = createSendGuards(jobs);
+    const restarted = createApplicationService({
+      ...f.deps,
+      jobs,
+      applications,
+      authorityRepository: guards,
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs.close();
+    });
+    const history = await guards.listSubmissionOutcomeRecords({
+      jobId: lineage.jobId,
+    });
+    expect(history.map(({ id }) => id)).toEqual(["a", "z"]);
+    const winner = pointer === "valid" || pointer === "preflight" ? "z" : "a";
+    expect(await currentSendOutcomes(guards, history)).toMatchObject([
+      { id: winner },
+    ]);
+    expect(await readPriorSiteSendOutcomes(guards, origin)).toMatchObject([
+      { outcome: expected === "submitted" ? "submitted" : "not_submitted" },
+    ]);
+    await restarted.start();
+    expect(applications.getApplication(row.id)?.state).toBe(expected);
+    expect(applications.getSubmissionReceipt(row.id)?.id).toBe(
+      expected === "needs_you" ? undefined : winner,
+    );
+    expect(jobs.getJob(row.jobId)?.stage === "applied").toBe(
+      expected === "submitted",
+    );
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.authorizeSending).not.toHaveBeenCalled();
   },
 );
 
@@ -5211,6 +5901,8 @@ it.each([
   "shows the model-selected %s handoff once, then resumes when the person continues",
   async (code, kind) => {
     const f = await setup(1);
+    const present = vi.fn();
+    f.deps.presentAccessPage = present;
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     preparation.blocker = {
       code,
@@ -5259,8 +5951,19 @@ it.each([
       ],
     });
     const taskId = f.applications.needsYou.list().rows[0]!.id;
+    expect(present.mock.calls).toMatchObject([
+      [{ pageKey: key, task: { id: taskId, kind } }],
+    ]);
+    const solvedForm = "https://replica.test/apply/in-progress";
+    f.browser.readApplicationPageBinding.mockResolvedValue({
+      ...f.personPage,
+      url: solvedForm,
+    });
     await f.service.checkAccess(taskId);
     await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(f.browser.reloadApplicationPageBinding).not.toHaveBeenCalled();
+    expect(f.execute.mock.calls[1]![1].startingUrl).toBe(solvedForm);
+    expect(f.execute.mock.calls[1]![1].reopenFromAddress).not.toBe(true);
     f.releases.shift()!();
     await vi.waitFor(() =>
       expect(f.applications.needsYou.list().total).toBe(0),
@@ -5360,10 +6063,20 @@ it("reopens a site step at the recorded checkout when its retained tab is gone",
   expect(f.browser.openSession).toHaveBeenCalledWith("target_site", {
     targetUrl: checkout,
   });
+  const present = vi.fn();
+  f.deps.presentAccessPage = present;
+  await f.service.open(row.id, task!.id);
+  expect(present.mock.calls).toMatchObject([
+    [{ task: { id: task!.id }, reopenUrl: checkout }],
+  ]);
+  expect(f.browser.openSession).toHaveBeenCalledOnce();
+  expect(f.applications.retryAccessForPerson(row.id, row.attempt)).toBe(true);
+  expect(f.applications.needsYou.details(task!.id)?.checkPending).toBe(true);
   f.browser.transferApplicationPageBinding.mockResolvedValue(false);
   await f.service.checkAccess(task!.id);
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
   expect(f.execute.mock.calls[1]?.[1].startingUrl).toBe(checkout);
+  expect(f.execute.mock.calls[1]?.[1].reopenFromAddress).toBe(true);
   expect(f.browser.reloadApplicationPageBinding).not.toHaveBeenCalled();
 });
 
@@ -5457,6 +6170,7 @@ it("persists the sanitized full employer form URL on in-Nestor CAPTCHA Needs you
   await f.service.checkAccess(task!.id);
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
   expect(f.execute.mock.calls[1]?.[1].startingUrl).toBe(expectedSanitizedUrl);
+  expect(f.execute.mock.calls[1]?.[1].reopenFromAddress).toBe(true);
 });
 
 it.each(["signIn", "createAccounts", "solveCaptchas"] as const)(
@@ -5806,12 +6520,70 @@ it("opening an account child leaves the application record unchanged", async () 
   const error =
     "An account window is open for this application; finish or close it first.";
   f.browser.focusRetainedApplicationPage.mockResolvedValue(true);
-  f.browser.handApplicationPageToPerson.mockResolvedValue({ ok: false, error });
-  expect((await f.service.open(row.id)).opened).toBe(true);
+  f.browser.handApplicationPageToPerson.mockResolvedValueOnce({
+    ok: false,
+    error,
+  });
+  await expect(f.service.open(row.id)).rejects.toThrow(error);
   expect(f.applications.getApplication(row.id)).toEqual(row);
   expect(f.authorizeSending).not.toHaveBeenCalled();
   expect(f.execute).toHaveBeenCalledTimes(1);
   expect(f.onError).not.toHaveBeenCalled();
+
+  // Once the account child closes, Open hands off cleanly without leaving a stale lock.
+  f.browser.handApplicationPageToPerson.mockResolvedValueOnce(undefined);
+  expect(await f.service.open(row.id)).toEqual({
+    opened: true,
+    retained: true,
+  });
+  expect(f.applications.getApplication(row.id)).toEqual(row);
+});
+
+it("failed handoff on a Needs you access page surfaces the error without binding presentAccessPage or mutating the record", async () => {
+  const f = await setup(1);
+  const present = vi.fn();
+  f.deps.presentAccessPage = present;
+  const error =
+    "An account window is open for this application; finish or close it first.";
+  preparation.blocker = {
+    code: "security_challenge",
+    requiresPerson: true,
+    summary: "Complete the security check.",
+    detail: "Complete the CAPTCHA.",
+    nextActionLabel: "Open browser",
+  };
+  f.browser.focusRetainedApplicationPage.mockResolvedValue(true);
+  f.browser.handApplicationPageToPerson.mockResolvedValue({ ok: false, error });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("needs_you"),
+  );
+  await vi.waitFor(() =>
+    expect(f.browser.handApplicationPageToPerson).toHaveBeenCalledTimes(1),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  const task = f.applications.needsYou.accessForApplication(row.id)[0]!;
+  expect(present).not.toHaveBeenCalled();
+
+  await expect(f.service.open(row.id, task.id)).rejects.toThrow(error);
+  expect(present).not.toHaveBeenCalled();
+  expect(f.applications.getApplication(row.id)).toEqual(row);
+  expect(f.onError).not.toHaveBeenCalled();
+
+  // Once the account child closes, Open binds the requested access task.
+  f.browser.handApplicationPageToPerson.mockResolvedValue(undefined);
+  expect(await f.service.open(row.id, task.id)).toEqual({
+    opened: true,
+    retained: true,
+  });
+  expect(present).toHaveBeenCalledExactlyOnceWith({
+    application: row,
+    pageKey: `application_${row.id}_attempt_${row.attempt}`,
+    task,
+  });
 });
 
 it.each([false, true])(
@@ -6579,7 +7351,9 @@ it("hands application and tracker interview history to the apply preparer", asyn
   await vi.waitFor(() =>
     expect(preparation.histories.length).toBeGreaterThan(0),
   );
-  const history = preparation.histories[0];
+  const { history } = await preparation.histories[0]!(
+    "https://apply.replica.test",
+  );
   expect(
     history?.applications.some(
       (entry) => entry.source === "applications" && entry.jobId === f.ids[1],
@@ -6644,17 +7418,87 @@ it.each(["light", "tailored", "aggressive"] as const)(
       "confirm_before_submit",
     );
     await f.service.start();
+    if (level === "aggressive") {
+      await vi.waitFor(() =>
+        expect(
+          f.applications.getApplication(
+            f.applications.listApplications().rows[0]!.id,
+          )?.state,
+        ).toBe("stopped"),
+      );
+      expect(createResumeDraft).toHaveBeenCalledOnce();
+      expect(
+        createResumeDraft.mock.calls[0]?.[0].searchPreferences.tailoringMode,
+      ).toBe("aggressive");
+      const rewritten = f.resumes.get(id)!;
+      expect(rewritten.draft?.writerVersion).toBe(RESUME_WRITER_VERSION);
+      expect(rewritten.level).toBe("aggressive");
+      expect(rewritten.approvedAt).toBeNull();
+      expect(JSON.stringify(rewritten.draft)).not.toContain(
+        "Old Customer Incorporated",
+      );
+      expect(JSON.stringify(rewritten.draft)).toContain(
+        "Freshly written for this replica job.",
+      );
+      expect(f.jobs.getJob(id)?.stage).toBe("shortlisted");
+      // Aggressive rewrites must await personal review and never attach an old or unapproved PDF.
+      expect(f.renderResumeArtifact).not.toHaveBeenCalled();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(
+        f.applications.getApplication(
+          f.applications.listApplications().rows[0]!.id,
+        )?.error,
+      ).toBe(AGGRESSIVE_APPROVAL_REQUIRED_ERROR);
+      expect(f.onError).not.toHaveBeenCalled();
+
+      // Approving the rewritten Aggressive draft unlocks recovery and attaches the newly approved PDF.
+      const freshPdfPath = path.join(
+        path.dirname(f.pdfPath),
+        "rewritten-approved.pdf",
+      );
+      const freshPdfBytes = Buffer.from("%PDF-1.4\nrewritten aggressive\n");
+      await writeFile(freshPdfPath, freshPdfBytes);
+      const freshPdfSha = createHash("sha256")
+        .update(freshPdfBytes)
+        .digest("hex");
+      const approved = f.resumes.approve(
+        id,
+        freshPdfPath,
+        freshPdfSha,
+        rewritten.updatedAt,
+      );
+      expect(
+        f.applications.applyJobs(
+          { selection: { ids: [id] }, bulk: true },
+          "confirm_before_submit",
+        ),
+      ).toMatchObject({ queued: 1, notReady: 0 });
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+      const attached = f.execute.mock.calls[0]![1].resumeArtifact;
+      expect(attached.approvedAt).toBe(approved.approvedAt);
+      expect(attached.sha256).toBe(freshPdfSha);
+      expect(attached.exportArtifactId).toBe(
+        `job_resume:${id}:${approved.approvedAt}:${freshPdfSha}`,
+      );
+      expect(attached.exportArtifactId).not.toBe(
+        `job_resume:${id}:${legacy.approvedAt}:${f.pdfSha256}`,
+      );
+      f.releases[0]?.();
+      await vi.waitFor(() =>
+        expect(
+          f.applications.getApplication(
+            f.applications.listApplications().rows[0]!.id,
+          )?.state,
+        ).toBe("ready"),
+      );
+      expect(f.onError).not.toHaveBeenCalled();
+      return;
+    }
     await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
     expect(createResumeDraft).toHaveBeenCalledOnce();
     expect(
       createResumeDraft.mock.calls[0]?.[0].searchPreferences.tailoringMode,
-    ).toBe(
-      level === "light"
-        ? "conservative"
-        : level === "tailored"
-          ? "balanced"
-          : "aggressive",
-    );
+    ).toBe(level === "light" ? "conservative" : "balanced");
     const rewritten = f.resumes.get(id)!;
     expect(rewritten.draft?.writerVersion).toBe(RESUME_WRITER_VERSION);
     expect(rewritten.level).toBe(level);
@@ -6683,68 +7527,90 @@ it.each(["light", "tailored", "aggressive"] as const)(
   },
 );
 
-it("a legacy rewrite of a title-only job reads its posting in Nestor's browser first", async () => {
-  const f = await setup(1, undefined, {
-    draft: { level: "aggressive", approve: true },
-  });
-  const id = f.ids[0]!;
-  const legacy = f.resumes.get(id)!;
-  f.jobs
-    .sql("UPDATE resumes SET draft_json=? WHERE job_id=?")
-    .run(JSON.stringify({ ...legacy.draft, writerVersion: undefined }), id);
-  f.jobs
-    .sql("UPDATE job_details SET description=?, facts_json=? WHERE job_id=?")
-    .run("Engineer 0", JSON.stringify({ fullListingRead: true }), id);
-  const body =
-    "Build the replica's Workday integration in TypeScript and own its release pipeline.";
-  const runAgentDiscovery = vi.fn(
-    (_source: string, options: { requestedListing?: { url: string } }) =>
-      Promise.resolve(
-        DiscoveryRunResultSchema.parse({
-          source: "target_site",
-          startedAt: "2026-11-07T03:47:11.000Z",
-          completedAt: "2026-11-07T03:47:40.000Z",
-          querySummary: "Requested listing",
-          warning: null,
-          jobs: [
-            {
-              ...f.seed.savedJobs[0]!,
-              canonicalUrl: options.requestedListing!.url,
-              title: "Engineer 0",
-              description: body,
-              listingDetailFetch: {
-                attemptedAt: "2026-11-07T03:47:40.000Z",
-                outcome: "enriched",
-                method: "page_text",
-                detail: "Read this listing page in full.",
+it.each(["tailored", "aggressive"] as const)(
+  "a %s legacy rewrite of a title-only job reads its posting in Nestor's browser first",
+  async (level) => {
+    const f = await setup(1, undefined, {
+      draft: { level, approve: true },
+    });
+    const id = f.ids[0]!;
+    const legacy = f.resumes.get(id)!;
+    f.jobs
+      .sql("UPDATE resumes SET draft_json=? WHERE job_id=?")
+      .run(JSON.stringify({ ...legacy.draft, writerVersion: undefined }), id);
+    f.jobs
+      .sql("UPDATE job_details SET description=?, facts_json=? WHERE job_id=?")
+      .run("Engineer 0", JSON.stringify({ fullListingRead: true }), id);
+    const body =
+      "Build the replica's Workday integration in TypeScript and own its release pipeline.";
+    const runAgentDiscovery = vi.fn(
+      (_source: string, options: { requestedListing?: { url: string } }) =>
+        Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: "2026-11-07T03:47:11.000Z",
+            completedAt: "2026-11-07T03:47:40.000Z",
+            querySummary: "Requested listing",
+            warning: null,
+            jobs: [
+              {
+                ...f.seed.savedJobs[0]!,
+                canonicalUrl: options.requestedListing!.url,
+                title: "Engineer 0",
+                description: body,
+                listingDetailFetch: {
+                  attemptedAt: "2026-11-07T03:47:40.000Z",
+                  outcome: "enriched",
+                  method: "page_text",
+                  detail: "Read this listing page in full.",
+                },
               },
-            },
-          ],
-        }),
-      ),
-  );
-  Object.assign(f.browser, { runAgentDiscovery });
-  const base = createDeterministicJobFinderAiClient();
-  const createResumeDraft = vi.fn(
-    (input: Parameters<typeof base.createResumeDraft>[0]) =>
-      base.createResumeDraft(input),
-  );
-  f.deps.aiClient = { ...base, createResumeDraft };
-  f.deps.documentManager.listResumeTemplates = () => [];
-  f.applications.applyJobs(
-    { selection: { ids: [id] } },
-    "confirm_before_submit",
-  );
-  await f.service.start();
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
-  expect(runAgentDiscovery).toHaveBeenCalledOnce();
-  expect(runAgentDiscovery.mock.calls[0]?.[1].requestedListing?.url).toBe(
-    "https://replica.test/jobs/0",
-  );
-  expect(createResumeDraft.mock.calls[0]?.[0].job.description).toBe(body);
-  expect(f.jobs.getJob(id)?.description).toBe(body);
-  f.releases[0]?.();
-});
+            ],
+          }),
+        ),
+    );
+    Object.assign(f.browser, { runAgentDiscovery });
+    const base = createDeterministicJobFinderAiClient();
+    const createResumeDraft = vi.fn(
+      (input: Parameters<typeof base.createResumeDraft>[0]) =>
+        base.createResumeDraft(input),
+    );
+    f.deps.aiClient = { ...base, createResumeDraft };
+    f.deps.documentManager.listResumeTemplates = () => [];
+    f.applications.applyJobs(
+      { selection: { ids: [id] } },
+      "confirm_before_submit",
+    );
+    await f.service.start();
+    if (level === "aggressive") {
+      await vi.waitFor(() =>
+        expect(
+          f.applications.getApplication(
+            f.applications.listApplications().rows[0]!.id,
+          )?.state,
+        ).toBe("stopped"),
+      );
+      expect(runAgentDiscovery).toHaveBeenCalledOnce();
+      expect(runAgentDiscovery.mock.calls[0]?.[1].requestedListing?.url).toBe(
+        "https://replica.test/jobs/0",
+      );
+      expect(createResumeDraft.mock.calls[0]?.[0].job.description).toBe(body);
+      expect(f.jobs.getJob(id)?.description).toBe(body);
+      expect(f.resumes.get(id)?.approvedAt).toBeNull();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.onError).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    expect(runAgentDiscovery).toHaveBeenCalledOnce();
+    expect(runAgentDiscovery.mock.calls[0]?.[1].requestedListing?.url).toBe(
+      "https://replica.test/jobs/0",
+    );
+    expect(createResumeDraft.mock.calls[0]?.[0].job.description).toBe(body);
+    expect(f.jobs.getJob(id)?.description).toBe(body);
+    f.releases[0]?.();
+  },
+);
 
 it("a legacy rewrite reads the posting first and writes nothing for a closed one", async () => {
   const f = await setup(1, undefined, {
@@ -6919,6 +7785,113 @@ it("an application the AI account refused fails with the person's step, then is 
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(f.execute).toHaveBeenCalledTimes(2);
 });
+
+it("Stop cancels a pending account retry without changing an ordinary failure", async () => {
+  const f = await setup(2);
+  const access = scriptedAiAccess();
+  f.deps.aiAccess = access.watch;
+  access.set("blocked");
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  const fail = (error: string) => {
+    const row = f.applications.claimNext()!;
+    f.applications.finishPreparation({
+      id: row.id,
+      attempt: row.attempt,
+      state: "failed",
+      error,
+    });
+    return row;
+  };
+  const refused = fail(AI_ACCESS_MESSAGES.funding);
+  const failed = fail("The form would not load");
+  await f.service.start();
+  expect(await f.service.stopApplication(refused.id, "person")).toBe(true);
+  expect(await f.service.stopApplication(failed.id, "person")).toBe(false);
+  access.set("available");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.applications.getApplication(refused.id)).toMatchObject({
+    state: "stopped",
+    attempt: 1,
+  });
+  expect(f.applications.getApplication(failed.id)?.state).toBe("failed");
+});
+
+it("after restart only one previously refused application checks access until a call succeeds", async () => {
+  const f = await setup(3, 3, { onDisk: true });
+  preparation.notReadyToSend = true;
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  const prior = f.ids.map(() => {
+    const row = f.applications.claimNext()!;
+    f.applications.finishPreparation({
+      id: row.id,
+      attempt: row.attempt,
+      state: "failed",
+      error: AI_ACCESS_MESSAGES.funding,
+    });
+    return row;
+  });
+  const jobs = openJobStore(f.dbPath);
+  const applications = createApplicationStore(jobs);
+  const access = scriptedAiAccess();
+  const service = createApplicationService({
+    ...f.deps,
+    aiAccess: access.watch,
+    jobs,
+    applications,
+  });
+  cleanups.unshift(() => {
+    service.stop();
+    jobs.close();
+  });
+  await service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const stillFailed = () => applications.listWorkInState("failed");
+  expect(stillFailed().map((row) => row.id)).toEqual(prior.slice(1).map((row) => row.id));
+  expect(stillFailed().every((row) => row.error === AI_ACCESS_MESSAGES.funding && row.attempt === 1)).toBe(true);
+  access.set("available");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  for (const release of f.releases.splice(0)) release();
+  await vi.waitFor(() => expect(applications.listWorkInState("ready")).toHaveLength(3));
+  expect(applications.listWorkInState("ready").every((row) => row.attempt === 2)).toBe(true);
+  expect(f.onError).not.toHaveBeenCalled();
+});
+
+it.each(["unconfigured", "paused", "blocked", "other work"] as const)(
+  "keeps a cold refusal intact when %s prevents a separate access check",
+  async (reason) => {
+    const f = await setup(2, 2);
+    preparation.notReadyToSend = true;
+    const access = scriptedAiAccess();
+    f.deps.aiAccess = access.watch;
+    if (reason === "paused") f.deps.isPaused = () => Promise.resolve(true);
+    if (reason === "unconfigured") {
+      const status = f.deps.aiClient.getStatus();
+      f.deps.aiClient.getStatus = (stage) => ({ ...status, ready: stage !== "apply" });
+    }
+    if (reason === "blocked") access.set("blocked");
+    f.applications.applyJobs({
+      selection: { ids: reason === "other work" ? f.ids : [f.ids[0]!] },
+    });
+    const failed = f.applications.claimNext()!;
+    f.applications.finishPreparation({
+      id: failed.id, attempt: failed.attempt,
+      state: "failed", error: AI_ACCESS_MESSAGES.funding,
+    });
+    await f.service.start();
+    if (reason === "other work") {
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+      f.releases.shift()!();
+      await vi.waitFor(() => expect(f.applications.listWorkInState("ready")).toHaveLength(1));
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(f.execute).not.toHaveBeenCalled();
+    }
+    expect(f.applications.getApplication(failed.id)).toMatchObject({
+      state: "failed", error: AI_ACCESS_MESSAGES.funding, attempt: 1,
+    });
+  },
+);
 
 it("while the AI account refuses calls, queued applications wait in the queue and the check takes one", async () => {
   const f = await setup(2);
@@ -7264,6 +8237,37 @@ it("saves a deliberately declined blank application as stopped instead of ready 
   );
   expect(f.applications.forJobs(f.ids)[0]?.error).toBe(declineReason);
   expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalled();
+});
+
+it("retains the separate board and employer geography in the facts for Apply", async () => {
+  const f = await setup(1);
+  const saved = f.jobs.getJob(f.ids[0]!)!;
+  const facts = {
+    ...saved.facts,
+    listingLocation: "Remote, UK",
+    listingCardText: 'Remote within "Greater London". Two office days per week.',
+    employerPageLocation: {
+      pageUrl: "https://example.test/role",
+      quote: "Applicants must work within the United Kingdom.",
+      location: "United Kingdom",
+    },
+  };
+  const evidence = jobFitFactsInstruction({ ...saved, facts });
+  expect(evidence).toContain(JSON.stringify(facts.listingLocation));
+  expect(evidence).toContain(JSON.stringify(facts.listingCardText));
+  expect(evidence).toContain(JSON.stringify(facts.employerPageLocation));
+  expect(
+    jobFitFactsInstruction({
+      fitScore: null,
+      fitShort: null,
+      fitSummary: null,
+      facts: {
+        ...saved.facts,
+        listingLocation: "Worldwide",
+        listingCardText: "Home based",
+      },
+    }),
+  ).toContain("Worldwide");
 });
 
 it("passes stored fitScore, fitSummary, fitShort, and employerPageLocation into apply facts", async () => {
@@ -7623,6 +8627,20 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   await vi.waitFor(() =>
     expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 3),
   );
+  const progressBeforeCheck = f.applications.getAttemptProgress(
+    appStillUncertain!.id, appStillUncertain!.attempt,
+  );
+  preparation.saveProgress!({
+    pageUrl: "https://replica.test/status",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    investigations: [
+      {channel: "auxiliary_tab", result: "visited"},
+      {channel: "employer_site", result: "inconclusive"},
+      {channel: "mailbox", result: "no_receipt_observed"},
+    ],
+  });
   await preparation.recordSendOutcome!({
     sendCallId: `send_call_${appStillUncertain!.id}`,
     outcome: "uncertain",
@@ -7642,6 +8660,18 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   expect(f.applications.getApplication(appStillUncertain!.id)?.state).toBe(
     "uncertain",
   );
+  expect(f.applications.getAttemptProgress(
+    appStillUncertain!.id, appStillUncertain!.attempt,
+  )).toEqual(progressBeforeCheck);
+  expect(f.applications.listApplications({ state: "uncertain" }).rows.find(
+    (item) => item.id === appStillUncertain!.id,
+  )?.receiptCheck).toEqual({
+    automatic: false,
+    investigations: [
+      {channel: "employer_site", result: "inconclusive"},
+      {channel: "mailbox", result: "no_receipt_observed"},
+    ],
+  });
   expect(
     f.applications.getSubmissionReceipt(appStillUncertain!.id)?.evidence[0]
       ?.summary,
@@ -8971,7 +10001,14 @@ it("redacts observed mailbox sender, subject, and body excerpts in place across 
   expect(
     f.applications.getWork(employerRow.id)?.execution.alreadyApplied?.evidence,
   ).toBe(cleanEmployerAlreadyApplied);
-  expect(employerRow.error).toBe(cleanEmployerSendEvidence);
+  // The model's finish says the site shows an earlier application: the row
+  // is skipped with that evidence, and the not-sent send keeps its own
+  // evidence in the ledger (checked above).
+  expect(employerRow.state).toBe("skipped");
+  expect(employerRow.error).toBe(cleanEmployerAlreadyApplied);
+  expect(f.applications.getSubmissionReceipt(employerRow.id)?.outcome).toBe(
+    "not_submitted",
+  );
 });
 
 it("missing phone dialing-code policy answered on Site A can be free-text, is supplied to Site B, and ordinary employer-specific answers stay site-scoped", async () => {
@@ -9383,6 +10420,143 @@ it("readPriorSiteSendOutcomes loads send_keys once via listSubmissionIdempotency
   ]);
 });
 
+it.each(["sent", "not sent", "retry"] as const)(
+  "a late receipt-check decision cannot overwrite a separate %s action",
+  async (action) => {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    preparation.notReadyToSend = true;
+    const pageUrl = "https://replica.test/apply";
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const row = f.applications.forJobs(f.ids)[0]!;
+    const decision = {
+      sendCallId: "interrupted_send",
+      outcome: "uncertain" as const,
+      evidence: "The site has no receipt yet.",
+      pageUrl,
+    };
+    const prior = await preparation.recordSendOutcome!(decision);
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+    );
+    const checking = f.service.checkUncertainSend(row.id);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    const record = preparation.recordSendOutcome!;
+    const update = { ...decision, sendCallId: prior.sendCallId! };
+    expect((await record(update)).recorded).toBe(true);
+    expect((await record({ ...update, evidence: "Still processing." })).recorded).toBe(true);
+    const receipt = f.applications.getSubmissionReceipt(row.id)!;
+    // The desktop can settle the key directly while the browser is still
+    // returning from the previous tool call. No service abort is guaranteed.
+    const settled = await settleAllUnsettledApplicationSends({
+      repository: guards,
+      jobId: String(row.jobId),
+      applicationRecordId: receipt.applicationRecordId,
+      resolution: action === "sent" ? "submitted" : "not_submitted",
+      evidenceKind: "operator_confirmation",
+      summary: "The person checked the site.",
+      destination: receipt.evidence[0]!.destination,
+    });
+    expect(settled.settledCount).toBe(1);
+    const history = f.applications.getSendHistory(row.id);
+    if (action === "retry") {
+      f.applications.applyJobs({ selection: { ids: f.ids } });
+      // The same site can be held until the earlier browser flow returns.
+      expect(f.applications.getApplication(row.id)?.state).toBe("queued");
+    }
+    const current = f.applications.getApplication(row.id)!;
+    const currentReceipt = f.applications.getSubmissionReceipt(row.id);
+    const late = await record(update);
+    f.releases.shift()!();
+    const result = await checking;
+    expect(late.recorded).toBe(false);
+    expect(result).toMatchObject({
+      checked: false, state: current.state, summary: null,
+    });
+    if (action === "retry") {
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+      expect(f.applications.getApplication(row.id)?.attempt).toBe(2);
+      expect(f.applications.getSendHistory(row.id)).toEqual(history);
+      return;
+    }
+    expect(f.applications.getApplication(row.id)?.state).toBe(current.state);
+    expect(f.applications.getSubmissionReceipt(row.id)).toEqual(currentReceipt);
+    expect(f.applications.getSendHistory(row.id)).toEqual(history);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  },
+);
+
+it("Apply again carries the person's delivery report and can correct the original send without a new press", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  const pageUrl = "https://replica.test/apply";
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const row = f.applications.forJobs(f.ids)[0]!;
+  const prior = await preparation.recordSendOutcome!({
+    sendCallId: "interrupted_send",
+    outcome: "uncertain",
+    evidence: "The page disconnected before confirmation.",
+    pageUrl,
+  });
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+  );
+  expect(await f.service.resolveUncertainByPerson(row.id, false)).toBe(true);
+  const denial = f.applications.getSubmissionReceipt(row.id)!;
+  expect(denial.outcome).toBe("not_submitted");
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(preparation.reportedNonDeliveries).toEqual([
+    {
+      sendCallId: prior.sendCallId,
+      attemptedAt: denial.attemptedAt,
+      reportedAt: denial.evidence[0]!.observedAt,
+      actionIssued: false,
+      destination: denial.evidence[0]!.destination,
+    },
+  ]);
+  expect(f.execute.mock.calls.at(-1)![1].instructions?.join(" ")).not.toContain(
+    "it never reached the employer",
+  );
+  preparation.saveProgress!({
+    pageUrl,
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    investigations: [
+      { channel: "auxiliary_tab", result: "visited" },
+      { channel: "employer_site", result: "receipt_observed" },
+    ],
+  });
+  const corrected = await preparation.recordSendOutcome!({
+    sendCallId: prior.sendCallId!,
+    outcome: "confirmed",
+    evidence: "The employer now shows this application in My applications.",
+    pageUrl,
+  });
+  expect(corrected.recorded).toBe(true);
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("submitted"),
+  );
+  expect(f.applications.getSendHistory(row.id).map((send) => send.outcome))
+    .toEqual(["outcome_uncertain", "not_submitted", "submitted"]);
+  expect(f.applications.getSubmissionReceipt(row.id)?.evidence[0]?.receiptCheck)
+    .toEqual({
+      automatic: false,
+      investigations: [{ channel: "employer_site", result: "receipt_observed" }],
+    });
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
 it("checkUncertainSend and resolveUncertainByPerson settle TWO uncertain keys on one application (including legacy needs_you/stopped rows) to zero unsettled keys without pressing Send", async () => {
   const f = await setup(4);
   const guards = createSendGuards(f.jobs);
@@ -9498,6 +10672,12 @@ it("checkUncertainSend and resolveUncertainByPerson settle TWO uncertain keys on
     evidence: "Confirmation email in Gmail matches this exact role.",
     pageUrl,
   });
+  // The tool committed, but the verification run hasn't returned yet.
+  expect(f.applications.getApplication(app2.row.id)).toMatchObject({
+    state: "submitted",
+    error: null,
+  });
+  expect(f.jobs.getJob(app2.row.jobId)?.stage).toBe("applied");
   f.releases.shift()!();
   const check2 = await check2Promise;
   expect(check2).toMatchObject({
@@ -10168,11 +11348,22 @@ it("settles a running row with an armed-before-outcome crash via recoverArmedSub
   expect(applications.getApplication(rowBeforeCrash.id)).toMatchObject({
     state: "uncertain",
     attempt: 1,
+    receiptCheckPending: true,
   });
   const recoveredReceipt = applications.getSubmissionReceipt(rowBeforeCrash.id);
   expect(recoveredReceipt?.outcome).toBe("outcome_uncertain");
   expect(recoveredReceipt?.id).toMatch(/^recovery_outcome_/u);
-  expect(f.execute).toHaveBeenCalledOnce();
+  // Automatic verification-only receipt check starts on restart without replaying Send.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.execute.mock.calls[1]![1].submitAuthorized).toBe(false);
+  expect(f.execute.mock.calls[1]![1].instructions).toContain(
+    UNCERTAIN_SEND_CHECK_INSTRUCTION,
+  );
+  expect(action).toHaveBeenCalledOnce();
+  f.releases.at(-1)!();
+  await vi.waitFor(() =>
+    expect(applications.hasPendingReceiptCheck()).toBe(false),
+  );
   expect(action).toHaveBeenCalledOnce();
 });
 
@@ -11145,6 +12336,121 @@ it("persists application_details immediately on confirmed submission and preserv
   );
   // Second application is claimed and starts cleanly right away.
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+});
+
+it("recovers interrupted confirmations only for the matching Needs you attempt and resolves its open work", async () => {
+  const f = await setup(6, undefined, { onDisk: true });
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  const rows = f.ids.map(() => f.applications.claimNext()!);
+  const at = "2026-12-08T01:45:00.000Z";
+  for (const [i, row] of rows.entries()) {
+    const identity = applicationIdentity(row.id, row.attempt);
+    const uncertain = SubmissionOutcomeRecordSchema.parse({
+      id: `unknown_${i}`,
+      preflightId: `pre_${i}`,
+      idempotencyKey: `key_${i}`,
+      authorityEnvelopeId: "env",
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [
+        {
+          id: `ev_${i}`,
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: { origin: "https://replica.test", safePath: "/apply" },
+          artifactRefId: null,
+          summary: "Receipt missing.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.applications.recordUnsettledSend(row.id, row.attempt, uncertain);
+    const request = f.applications.needsYou.request({
+      applicationId: row.id,
+      attempt: row.attempt,
+      kind: "question",
+      fieldKey: `question_${i}`,
+      key: `question_${i}`,
+      scope: { siteOrigin: "https://replica.test" },
+      prompt: `Question for role ${i}?`,
+      input: "text",
+      options: [],
+    });
+    expect(request.status).toBe("needs_you");
+    if (i === 1)
+      f.jobs
+        .sql(
+          "UPDATE applications SET disposition='blocked', error='Blocked' WHERE id=?",
+        )
+        .run(row.id);
+    if (i === 2)
+      f.jobs
+        .sql("UPDATE applications SET attempt=attempt+1 WHERE id=?")
+        .run(row.id);
+    if (i === 5)
+      f.jobs
+        .sql("UPDATE applications SET state='ready' WHERE id=?")
+        .run(row.id);
+    const receipt =
+      i === 3
+        ? uncertain
+        : SubmissionOutcomeRecordSchema.parse({
+            ...uncertain,
+            ...(i === 4 ? applicationIdentity(rows[0]!.id, row.attempt) : {}),
+            id: `confirmed_${i}`,
+            outcome: "submitted",
+            verifiedAt: at,
+            retry: { eligible: false, blockReason: "submission_confirmed" },
+          });
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id,job_id,value) VALUES (?,?,?)")
+      .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+  }
+  f.jobs.close();
+  const jobs = openJobStore(f.dbPath);
+  const applications = createApplicationStore(jobs);
+  const service = createApplicationService({
+    ...f.deps,
+    jobs,
+    applications,
+    authorityRepository: createSendGuards(jobs),
+  });
+  try {
+    await service.start();
+    expect(
+      rows.map(({ id }) => applications.getApplication(id)?.state),
+    ).toEqual([
+      "submitted",
+      "submitted",
+      "needs_you",
+      "needs_you",
+      "needs_you",
+      "ready",
+    ]);
+    for (const row of rows.slice(0, 2)) {
+      expect(jobs.getJob(row.jobId)?.stage).toBe("applied");
+      expect(applications.getApplication(row.id)?.error).toBeNull();
+      expect(applications.getSubmissionReceipt(row.id)?.outcome).toBe(
+        "submitted",
+      );
+    }
+    expect(
+      jobs
+        .sql(
+          "SELECT prompt FROM needs_you WHERE resolved_at IS NULL ORDER BY id",
+        )
+        .all(),
+    ).toEqual([2, 3, 4, 5].map((i) => ({ prompt: `Question for role ${i}?` })));
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  } finally {
+    service.stop();
+    jobs.close();
+  }
 });
 
 it("heals a stopped row with a confirmed send-ledger receipt on startup and backfills application_details", async () => {
@@ -12760,6 +14066,9 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
       expect(
         fRowOnly.applications.followSendLedger(rowR.id, 1, rowOnlyUncertain),
       ).toBe(true);
+      fRowOnly.jobs
+        .sql("UPDATE applications SET state='needs_you' WHERE id=?")
+        .run(rowR.id);
 
       await fRowOnly.service.start();
       const checkPromise = fRowOnly.service.checkUncertainSend(rowR.id);
@@ -12771,6 +14080,9 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
         pageUrl: verifyPortalUrl,
       });
       expect(confirmedRowOnly.recorded).toBe(true);
+      expect(fRowOnly.applications.getApplication(rowR.id)?.state).toBe(
+        "submitted",
+      );
       fRowOnly.releases.shift()!();
       await checkPromise;
 
@@ -12785,6 +14097,175 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
     }
   }
 });
+
+it("opens a cross-board repost with the first run's confirmed receipt in its history", async () => {
+  const f = await setup(2, 2);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  f.jobs
+    .sql("UPDATE jobs SET title=?, company=?, url=? WHERE id=?")
+    .run("ENGINEER 0", "Replica LLC", "https://second.test/jobs/51", f.ids[1]!);
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const [first, second] = f.applications.forJobs(f.ids);
+  expect(second).toMatchObject({ state: "queued", attempt: 0 });
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "first-receipt",
+      outcome: "confirmed",
+      evidence: "Received the first application",
+      pageUrl: "https://replica.test/jobs/0",
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const snapshot = await preparation.histories.at(-1)!("https://second.test");
+  expect(snapshot.priorSiteSendOutcomes).toMatchObject([
+    {
+      applicationId: first!.id,
+      outcome: "submitted",
+      evidence: ["Received the first application"],
+    },
+  ]);
+  expect(
+    snapshot.history.applications.find((a) => a.id === first!.id),
+  ).toMatchObject({
+    state: "submitted",
+    submissionOutcome: { outcome: "submitted" },
+  });
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(second!.id)?.state).toBe("ready"),
+  );
+  expect(
+    await f.deps.authorityRepository.listSubmissionOutcomeRecords(),
+  ).toHaveLength(1);
+});
+
+it.each([
+  { target: "same form", pageId: 17, actionId: 18, waits: true },
+  { target: "same action", pageId: 18, actionId: 17, waits: true },
+  { target: "different opening", pageId: 18, actionId: 18, waits: false },
+])(
+  "live presses on the $target wait for the first SQLite commit only on overlap",
+  async ({ pageId, actionId, waits }) => {
+    const f = await setup(2, 2);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    preparation.notReadyToSend = true;
+    const form = (id: number, action: number) => {
+      const page = { origin: "https://shared.test", safePath: `/forms/${id}` };
+      const control = {
+        identity: { ref: "submit", signature: "c".repeat(64) },
+        ordinal: 0,
+        kind: "button" as const,
+        label: "Submit",
+        formIndex: 0,
+        action: { origin: page.origin, safePath: `/submit/${action}` },
+      };
+      return {
+        identity: { id: `form_${id}`, revision: 1, digest: "a".repeat(64) },
+        page,
+        complete: true,
+        controls: [control],
+      };
+    };
+    const forms = [form(17, 17), form(pageId, actionId)];
+    const observe = vi
+      .fn()
+      .mockResolvedValueOnce(forms[0])
+      .mockResolvedValueOnce(forms[1]);
+    const receiptsAtPress: number[] = [];
+    const action = vi.fn<
+      NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>
+    >(async () => {
+      const observation = forms[receiptsAtPress.length]!;
+      const { page } = observation;
+      const control = observation.controls[0]!;
+      receiptsAtPress.push(
+        (await guards.listSubmissionOutcomeRecords()).length,
+      );
+      return {
+        outcome: "submitted",
+        reason: "employer_confirmation",
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: page,
+          pageAfter: page,
+          urlChanged: false,
+          requestsObservedDuringAction: 1,
+          requestsAfterClick: [],
+        },
+        confirmation: {
+          observedAt: new Date().toISOString(),
+          destination: page,
+          summary: "Received",
+        },
+      };
+    });
+    Object.assign(f.browser, {
+      observeApplicationForm: observe,
+      executeExactlyOneFinalAction: action,
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const commit = guards.commitSubmissionOutcome.bind(guards);
+    const commits = vi
+      .spyOn(guards, "commitSubmissionOutcome")
+      .mockImplementationOnce(async (input) => {
+        await hold;
+        return commit(input);
+      });
+    await f.service.start();
+    const open = async (index: number) => {
+      f.applications.applyJobs(
+        { selection: { ids: [f.ids[index]!] } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() =>
+        expect(f.execute).toHaveBeenCalledTimes(index + 1),
+      );
+      return preparation.submitApplication!;
+    };
+    const first = await open(0);
+    const second = await open(1);
+    const decision = {
+      actionRef: "submit",
+      actionLabel: "Submit",
+      callId: "send",
+    };
+    const a = first(decision);
+    await vi.waitFor(() => expect(commits).toHaveBeenCalledOnce());
+    const b = second(decision);
+    try {
+      await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() =>
+        expect(action).toHaveBeenCalledTimes(waits ? 1 : 2),
+      );
+    } finally {
+      release();
+    }
+    expect((await Promise.all([a, b])).map((r) => r.outcome)).toEqual([
+      "submitted",
+      "submitted",
+    ]);
+    expect(receiptsAtPress).toEqual([0, waits ? 1 : 0]);
+    for (const resolve of f.releases) resolve();
+    await vi.waitFor(() =>
+      expect(f.applications.forJobs(f.ids).map((r) => r.state)).toEqual([
+        "submitted",
+        "submitted",
+      ]),
+    );
+  },
+);
 
 it("enforces user-editable per-employer 7-day pacing in live autonomous bulk waves, defers concurrent slots, and surfaces employerPacing facts", async () => {
   const f = await setup(4, 4);
@@ -12919,7 +14400,8 @@ it("records a durable site-level quota cooldown from siteQuotaReached and immedi
   preparation.siteQuotaReached = {
     origin: "https://quota-board.example.test",
     quote: "You have reached your weekly limit of 10 applications.",
-    scope: "account",
+    scope: "platform",
+    resetKind: "observed_reset",
     resetHint: "Resets Monday",
     cooldownHours: 48,
   };
@@ -12967,6 +14449,142 @@ it("records a durable site-level quota cooldown from siteQuotaReached and immedi
   await vi.waitFor(() =>
     expect(f.applications.forJobs([otherSiteJob])[0]?.state).toBe("ready"),
   );
+});
+
+it("pauses a concurrently claimed untouched Daily sibling on earlySiteCooldown with attempt=0 so Daily recovers it after cooldown expiry without replaying the attempted first job", async () => {
+  const f = await setup(2, 2, { draft: { level: "light", approve: false } });
+  const [quotaJob1, quotaJob2] = f.ids as [number, number];
+  const origin = "https://quota-concurrent.example.test";
+  f.jobs
+    .sql("UPDATE jobs SET company=?, url=?, apply_url=? WHERE id=?")
+    .run(
+      "QuotaFirst",
+      `${origin}/first/jobs/1`,
+      `${origin}/first/apply/1`,
+      quotaJob1,
+    );
+  f.jobs
+    .sql("UPDATE jobs SET company=?, url=?, apply_url=? WHERE id=?")
+    .run(
+      "QuotaSibling",
+      `${origin}/second/jobs/2`,
+      `${origin}/second/apply/2`,
+      quotaJob2,
+    );
+  f.jobs.setFit([
+    { id: quotaJob1, score: 95, summary: "Fit", reasons: [], gaps: [] },
+    { id: quotaJob2, score: 94, summary: "Fit", reasons: [], gaps: [] },
+  ]);
+
+  const daily = createDailyRunStore(f.jobs);
+  const cycle = daily.startCycle({
+    trigger: "scheduled",
+    startedAtMs: Date.now(),
+  });
+  f.jobs
+    .sql(
+      "INSERT OR REPLACE INTO daily_run_shortlist (job_id, cycle_id) VALUES (?, ?), (?, ?)",
+    )
+    .run(quotaJob1, cycle.id, quotaJob2, cycle.id);
+
+  // Hold the second concurrent worker inside readInputs() until job 1 records the site quota cooldown.
+  const baseReadInputs = f.deps.readInputs.bind(f.deps);
+  let heldSecondWorker = false;
+  let releaseSecondRead!: () => void;
+  const secondReadWaiting = new Promise<void>((resolve) => {
+    releaseSecondRead = resolve;
+  });
+  f.deps.readInputs = async () => {
+    const [first, second] = f.applications.forJobs([quotaJob1, quotaJob2]);
+    if (
+      first?.state === "running" &&
+      second?.state === "running" &&
+      !heldSecondWorker
+    ) {
+      heldSecondWorker = true;
+      await secondReadWaiting;
+    }
+    return baseReadInputs();
+  };
+
+  preparation.notReadyToSend = true;
+  preparation.siteQuotaReached = {
+    origin,
+    quote: "Maximum 1 application per 24 hours.",
+    scope: "platform",
+    resetKind: "observed_reset",
+    resetHint: "Try again in 24 hours",
+    cooldownHours: 24,
+  };
+  await f.service.start();
+  f.applications.applyJobs(
+    {
+      selection: { ids: [quotaJob1, quotaJob2] },
+      bulk: true,
+      skipEmployersWithOpenNeedsYou: true,
+      quietNeedsYou: true,
+    },
+    "autonomous_submit",
+  );
+
+  // Both workers were claimed concurrently, but job 2 is held before browser execution.
+  await vi.waitFor(() => {
+    expect(f.execute).toHaveBeenCalledTimes(1);
+    expect(heldSecondWorker).toBe(true);
+  });
+  expect(f.execute.mock.calls[0]?.[1].job.id).toBe(String(quotaJob1));
+
+  preparation.siteQuotaReached = undefined;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "cancelled",
+      summary: "Application not sent",
+      detail: "Maximum 1 application per 24 hours.",
+      siteQuotaReached: {
+        origin,
+        quote: "Maximum 1 application per 24 hours.",
+        scope: "site",
+        resetHint: "Try again in 24 hours",
+        cooldownHours: 24,
+      },
+    }),
+  );
+
+  await vi.waitFor(() =>
+    expect(f.applications.getActiveSiteQuotaCooldown(origin)).not.toBeNull(),
+  );
+  releaseSecondRead();
+
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs([quotaJob2])[0]?.state).toBe("stopped"),
+  );
+  expect(f.execute).toHaveBeenCalledTimes(1);
+  expect(f.applications.forJobs([quotaJob1])[0]).toMatchObject({
+    state: "stopped",
+    attempt: 1,
+  });
+  expect(f.applications.forJobs([quotaJob2])[0]).toMatchObject({
+    state: "stopped",
+    attempt: 0,
+  });
+  expect(f.applications.forJobs([quotaJob2])[0]?.error).toContain(
+    "Paused by site application quota",
+  );
+
+  // Only the untouched sibling enters Daily intake, gated until cooldown expiry.
+  const candidates = daily.findEligibleFoundJobCandidatesForCycle({
+    minFit: 70,
+  });
+  expect(candidates.map((c) => c.id)).toEqual([quotaJob2]);
+  expect(
+    daily.createCyclePreGate({ nowMs: Date.now() }).evaluate(candidates[0]!),
+  ).toBe("site_quota_cooldown");
+  expect(
+    daily
+      .createCyclePreGate({ nowMs: Date.now() + 25 * 3_600_000 })
+      .evaluate(candidates[0]!),
+  ).toBe("allow");
 });
 
 it("persists model-emitted Needs you fact links, groups across employers under Answer once, unlocks all waiting employers, and feeds Profile applicationFacts + global saved answers into later runs", async () => {
@@ -13186,6 +14804,93 @@ it("persists model-emitted Needs you fact links, groups across employers under A
   expect(f.onError).not.toHaveBeenCalled();
 });
 
+it("links event travel mentioning entry visas across regions and keeps sponsorship and role decisions separate", async () => {
+  const f = await setup(2, 1, {
+    locations: ["Remote, Europe", "Remote, Asia"],
+  });
+  preparation.notReadyToSend = true;
+  await f.service.start();
+  const travel =
+    "Can you travel twice a year to company events, including obtaining entry visas?";
+  const offer = "Would you accept this role's schedule?";
+  const kind = inferQuestionKind({
+    kind: "checkbox",
+    label: travel,
+    groupLabel: "",
+    placeholder: "",
+  });
+  const memory = f.applications.needsYou;
+  for (const [i, job] of f.ids.entries()) {
+    f.applications.applyJobs(
+      { selection: { ids: [job] } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(i + 1));
+    const existingQuestionId = preparation.openNeedsYouQuestions?.find(
+      (task) => task.prompt === travel,
+    )?.id;
+    if (i) expect(existingQuestionId).toBeDefined();
+    const field = {
+      answerControlType: "boolean",
+      detectedAt: new Date().toISOString(),
+      answerScope: "employer",
+    };
+    f.releases.shift()!(
+      ApplyExecutionResultSchema.parse({
+        ...ready(),
+        state: "paused",
+        questions: [
+          { ...field, id: "events", prompt: travel, kind, existingQuestionId },
+          {
+            ...field,
+            id: "sponsor",
+            prompt: "Do you require sponsorship here?",
+            kind: "visa_sponsorship",
+            eligibilityCountry: i ? "GB" : "DE",
+          },
+          {
+            ...field,
+            id: "offer",
+            prompt: offer,
+            roleSpecific: true,
+          },
+        ],
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(f.applications.forJobs([job])[0]?.state).toBe("needs_you"),
+    );
+  }
+  const cards = memory.list().rows;
+  const events = cards.filter((card) => card.prompt === travel);
+  expect(events).toHaveLength(1);
+  expect(events[0]!.askReason?.eligibilityContext).toBeUndefined();
+  expect(memory.details(events[0]!.id)?.applications).toHaveLength(2);
+  expect(
+    cards
+      .flatMap((card) => card.askReason?.eligibilityContext?.country ?? [])
+      .sort(),
+  ).toEqual(["DE", "GB"]);
+  const open = memory.openQuestions();
+  expect(open.filter((card) => card.prompt === offer)).toMatchObject([
+    { roleSpecific: true },
+    { roleSpecific: true },
+  ]);
+  expect(open.find((card) => card.country === "DE")).toMatchObject({
+    eligibilityKind: "visa_sponsorship",
+    applications: [{ location: "Remote, Europe" }],
+  });
+  expect(
+    memory.answer({ id: events[0]!.id, answer: "Yes", remember: false }),
+  ).toMatchObject({
+    resolved: true,
+  });
+  for (const row of f.applications.forJobs(f.ids))
+    expect(memory.fieldAnswer(row.id, "events")?.answer).toBe("Yes");
+  expect(memory.list().total).toBe(4);
+  expect(f.onError).not.toHaveBeenCalled();
+});
+
 it("keeps country-specific work authorization questions country-scoped when persisting emitted Needs you links", async () => {
   const f = await setup(0, 1);
   const saved = f.jobs.saveFoundJobs({
@@ -13321,10 +15026,2345 @@ it("keeps country-specific work authorization questions country-scoped when pers
   expect(deResult).toMatchObject({ resolved: 1, queued: 1 });
   expect(f.applications.forJobs([gbJob!])[0]?.state).toBe("needs_you");
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const [savedAnswer] = f.applications.needsYou.listAnswers({}).rows;
+  const fact = {
+    id: `form_answer_${savedAnswer!.id}`,
+    answer: "Yes",
+    context: { scope: "global", country: "DE" },
+  };
+  const given = preparation.givenAnswers
+    .at(-1)
+    ?.find((answer) => answer.id === fact.id);
+  expect(given).toMatchObject(fact);
+  expect(given?.context?.savedAt).toBeTypeOf("number");
+  f.applications.needsYou.saveAnswer({ id: savedAnswer!.id, answer: "No" });
+  const refreshed = await preparation.readAnswers!([]);
+  expect(refreshed.find((answer) => answer.id === fact.id)).toMatchObject({
+    ...fact,
+    answer: "No",
+  });
+  const localAnswer = refreshed.find((answer) =>
+    answer.id.startsWith("application_"),
+  );
+  expect(localAnswer).toMatchObject({
+    answer: "Yes",
+    context: { country: "DE" },
+  });
+  expect(localAnswer?.context?.savedAt).toBeTypeOf("number");
+  expect(localAnswer?.applicationScope?.applicationRecordId).toBeTypeOf(
+    "string",
+  );
+  expect(
+    refreshed.find((answer) => answer.id === fact.id)?.context?.savedAt,
+  ).toBeTypeOf("number");
   f.releases.shift()!(ready());
   await vi.waitFor(() =>
     expect(f.applications.forJobs([deJob!])[0]?.state).toBe("ready"),
   );
   expect(f.applications.forJobs([gbJob!])[0]?.state).toBe("needs_you");
   expect(f.onError).not.toHaveBeenCalled();
+});
+
+it("preserves attempt-1 review card, action checkpoints, and delayed send confirmation across a crash after setResumeArtifact before the next checkpoint", async () => {
+  const f = await setup(1);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  preparation.answers = [
+    {
+      question: "Why Replica?",
+      answer: "Great engineering team",
+      source: "your profile",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const app1 = f.applications.listApplications().rows[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      checkpoints: [
+        {
+          id: "cp_filled_step_1",
+          at: new Date().toISOString(),
+          label: "Filled step 1",
+          detail: "Completed initial profile answers",
+          state: "paused",
+          visualEvidence: [],
+        },
+      ],
+      questions: [
+        {
+          id: "extra_q",
+          prompt: "Preferred start date?",
+          kind: "other",
+          answerControlType: "text",
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app1.id)?.state).toBe("needs_you"),
+  );
+  // Attempt 2 starts, calls setResumeArtifact, then crashes before saveWork.
+  f.execute.mockImplementationOnce(() =>
+    Promise.reject(new Error("Simulated crash after setResumeArtifact")),
+  );
+  const task = f.applications.needsYou.list().rows[0]!;
+  f.applications.needsYou.answer({
+    id: task.id,
+    answer: "Next month",
+    remember: false,
+  });
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app1.id)).toMatchObject({
+      attempt: 2,
+      state: "failed",
+    }),
+  );
+  // Attempt 1's work (review card + action checkpoints) survived Attempt 2's setResumeArtifact!
+  const workAfterCrash = f.applications.getWork(app1.id);
+  expect(workAfterCrash?.attempt).toBe(1);
+  expect(workAfterCrash?.reviewCard?.answers[0]?.answer).toBe(
+    "Great engineering team",
+  );
+  expect(workAfterCrash?.execution.checkpoints[0]?.id).toBe("cp_filled_step_1");
+
+  // Restart service and retry as Attempt 3: receives Attempt 1's replay + earlierActivity!
+  f.service.stop();
+  const restarted = createApplicationService(f.deps);
+  cleanups.unshift(() => restarted.stop());
+  await restarted.start();
+  expect(restarted.retryPreparation(app1.id)).toBe(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  expect(preparation.replays.at(-1)).toHaveProperty(
+    "answers.0.answer",
+    "Great engineering team",
+  );
+  expect(preparation.activities.at(-1)).toHaveProperty(
+    "0.id",
+    "cp_filled_step_1",
+  );
+
+  // Simulate delayed receipt confirming Attempt 1 while Attempt 3 is in flight, then restart.
+  restarted.stop();
+  f.releases.shift()!();
+  const at = "2026-12-12T09:00:00.000Z";
+  const delayedKey = `application_${app1.id}_attempt_1`;
+  const delayedOutcome = SubmissionOutcomeRecordSchema.parse({
+    id: "out_delayed_app1",
+    preflightId: "pre_delayed_app1",
+    idempotencyKey: delayedKey,
+    authorityEnvelopeId: "env_delayed_app1",
+    authorityRevision: 1,
+    jobId: String(app1.jobId),
+    applicationRecordId: `application_${app1.id}`,
+    runId: `application_run_${app1.id}`,
+    resultId: `application_${app1.id}_attempt_1`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_delayed_app1",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://replica.test",
+          safePath: "/jobs/0/thanks",
+        },
+        artifactRefId: null,
+        summary: "Delayed confirmation receipt for Attempt 1.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  f.jobs
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(
+      delayedOutcome.id,
+      delayedOutcome.jobId,
+      JSON.stringify(delayedOutcome),
+    );
+
+  const restartedAfterReceipt = createApplicationService(f.deps);
+  cleanups.unshift(() => restartedAfterReceipt.stop());
+  await restartedAfterReceipt.start();
+  expect(f.applications.getApplication(app1.id)?.state).toBe("submitted");
+  // No duplicate execute after startup healed the delayed confirmation.
+  expect(f.execute).toHaveBeenCalledTimes(3);
+  const healedWork = f.applications.getWork(app1.id);
+  expect(healedWork?.attempt).toBe(1);
+  expect(healedWork?.execution.state).toBe("submitted");
+  expect(healedWork?.execution.checkpoints[0]?.id).toBe("cp_filled_step_1");
+  expect(healedWork?.reviewCard?.answers[0]?.answer).toBe(
+    "Great engineering team",
+  );
+});
+
+it("honors real retained form ownership across pre-transfer failures without sourceAttempt cutoffs, supports Open/Check/Stop, and still blocks superseded older tabs", async () => {
+  const f = await setup(2);
+  await f.service.start();
+  const [job1, job2] = f.ids as [number, number];
+
+  // App 1: Attempt 1 parks in needs_you with a live tab; Attempt 2 fails BEFORE
+  // transferring the tab (authorizeSending throws in autonomous_submit).
+  preparation.answers = [
+    {
+      question: "City",
+      answer: "Berlin",
+      source: "your profile",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  f.applications.applyJobs({ selection: { ids: [job1] } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const app1 = f.applications.forJobs([job1])[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      checkpoints: [
+        {
+          id: "cp_app1_live",
+          at: new Date().toISOString(),
+          label: "Filled step 1",
+          detail: "City filled",
+          state: "paused",
+          visualEvidence: [],
+        },
+      ],
+      questions: [
+        {
+          id: "q_city_note",
+          prompt: "Relocation note?",
+          kind: "other",
+          answerControlType: "text",
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app1.id)?.state).toBe("needs_you"),
+  );
+
+  let liveOwner = `application_${app1.id}_attempt_1`;
+  const hasBinding = vi.fn((_source: string, key: string) =>
+    Promise.resolve(key === liveOwner),
+  );
+  Object.assign(f.browser, {
+    hasApplicationPageBinding: hasBinding,
+  });
+  f.browser.focusRetainedApplicationPage.mockImplementation(
+    (_source: string, key: string) => Promise.resolve(key === liveOwner),
+  );
+  f.browser.transferApplicationPageBinding.mockImplementation(
+    (_source: string, prev: string, next: string) => {
+      if (prev !== liveOwner) return Promise.resolve(false);
+      liveOwner = next;
+      return Promise.resolve(true);
+    },
+  );
+  f.browser.readApplicationPageBinding.mockResolvedValue({
+    ...f.personPage,
+    url: "https://replica.test/jobs/0/apply",
+  });
+
+  // Attempt 2 fails BEFORE reaching transferApplicationPageBinding.
+  f.authorizeSending.mockRejectedValueOnce(new Error("Transient auth failure"));
+  const qTask = f.applications.needsYou.list().rows[0]!;
+  f.applications.needsYou.answer({
+    id: qTask.id,
+    answer: "Ready to relocate",
+    remember: false,
+  });
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app1.id)).toMatchObject({
+      attempt: 2,
+      state: "failed",
+    }),
+  );
+  expect(liveOwner).toBe(`application_${app1.id}_attempt_1`);
+
+  // Open finds and focuses Attempt 1's live retained tab instead of opening a duplicate tab.
+  const opened = await f.service.open(app1.id);
+  expect(opened).toEqual({ opened: true, retained: true });
+  expect(f.browser.focusRetainedApplicationPage).toHaveBeenCalledWith(
+    "target_site",
+    `application_${app1.id}_attempt_1`,
+  );
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+
+  // Attempt 3 transfers Attempt 1's live tab (sourceAttempt=1 < row.attempt-1=2)
+  // and keeps Attempt 1's reviewCard and action history intact!
+  preparation.notReadyToSend = true;
+  expect(f.service.retryPreparation(app1.id)).toBe(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.applications.getApplication(app1.id)?.attempt).toBe(3);
+  expect(liveOwner).toBe(`application_${app1.id}_attempt_3`);
+  expect(preparation.replays.at(-1)).toHaveProperty(
+    "answers.0.answer",
+    "Berlin",
+  );
+  expect(preparation.activities.at(-1)).toHaveProperty("0.id", "cp_app1_live");
+
+  // Stop releases the live binding even if a later attempt failed pre-transfer.
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app1.id)?.state).toBe("ready"),
+  );
+  preparation.notReadyToSend = false;
+  // Simulate Attempt 4 failing pre-transfer while Attempt 3 still owns liveOwner.
+  f.authorizeSending.mockRejectedValueOnce(new Error("Auth blip 4"));
+  expect(f.service.retryPreparation(app1.id)).toBe(true);
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app1.id)).toMatchObject({
+      attempt: 4,
+      state: "failed",
+    }),
+  );
+  expect(liveOwner).toBe(`application_${app1.id}_attempt_3`);
+  // Re-queue then Stop -> Stop must release Attempt 3's live tab too!
+  f.browser.releaseApplicationPageBinding.mockClear();
+  f.applications.applyJobs({ selection: { ids: [job1] } });
+  // Immediately stop while queued/running.
+  await f.service.stopApplication(app1.id);
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    `application_${app1.id}_attempt_3`,
+  );
+
+  // Safety invariant on App 2: if Attempt 2 committed its OWN non-failed work
+  // (ready) while Attempt 1's older tab is still unexpectedly open, Attempt 3
+  // MUST still refuse transfer with the safety error.
+  f.browser.transferApplicationPageBinding.mockClear();
+  f.applications.applyJobs({ selection: { ids: [job2] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const app2 = f.applications.forJobs([job2])[0]!;
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app2.id)?.state).toBe("ready"),
+  );
+  // Attempt 2 runs on a new page (no transfer) and also parks ready.
+  liveOwner = "";
+  f.applications.reprepareForReview(app2.id, 1, "Refill");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app2.id)).toMatchObject({
+      attempt: 2,
+      state: "ready",
+    }),
+  );
+  // Now Attempt 1's older tab is unexpectedly still alive while Attempt 2's tab is gone.
+  liveOwner = `application_${app2.id}_attempt_1`;
+  f.applications.reprepareForReview(app2.id, 2, "Refill again");
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(app2.id)).toMatchObject({
+      attempt: 3,
+      state: "failed",
+    }),
+  );
+  expect(f.applications.getApplication(app2.id)?.error).toContain(
+    "An earlier application page is still open and may have been sent",
+  );
+  expect(f.browser.transferApplicationPageBinding).not.toHaveBeenCalledWith(
+    "target_site",
+    `application_${app2.id}_attempt_1`,
+    `application_${app2.id}_attempt_3`,
+  );
+});
+
+it("canReclaimWaitingPage blocks reclamation on post-send verification, uncertain sends, and live blockers while allowing recoverable ready pages", async () => {
+  const f = await setup(3);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  const [jobVerify, jobBlocker, jobReady] = f.ids as [number, number, number];
+
+  // 1) Post-send email verification tab: paused in needs_you after awaiting_email_verification.
+  f.applications.applyJobs(
+    { selection: { ids: [jobVerify] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const verifyCall = f.execute.mock.calls[0]![1];
+  const verifyRow = f.applications.forJobs([jobVerify])[0]!;
+  await preparation.recordSendOutcome!({
+    sendCallId: "verify_call_1",
+    outcome: "waiting",
+    evidence: "Enter the 6-digit code sent to your email.",
+    pageUrl: "https://replica.test/jobs/0/verify",
+  });
+  const pausedVerifyResult = ApplyExecutionResultSchema.parse({
+    ...ready(),
+    state: "paused",
+    detail: "Waiting for verification code on open tab.",
+  });
+  f.releases.shift()!(pausedVerifyResult);
+  await vi
+    .waitFor(() =>
+      expect(f.applications.getApplication(verifyRow.id)?.state).toBe(
+        "running",
+      ),
+    )
+    .catch(() => undefined);
+  // Regardless of final waiting state, a tab with a waiting post-send outcome is NEVER reclaimable.
+  expect(verifyCall.canReclaimWaitingPage?.(pausedVerifyResult)).toBe(false);
+
+  // 2) Paused tab with a live site blocker (CAPTCHA): NEVER reclaimable.
+  preparation.blocker = {
+    code: "security_challenge",
+    summary: "Solve CAPTCHA",
+    detail: "Complete verification",
+    requiresPerson: true,
+    nextActionLabel: "Open page",
+  };
+  f.applications.applyJobs({ selection: { ids: [jobBlocker] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const blockerCall = f.execute.mock.calls[1]![1];
+  const blockerRow = f.applications.forJobs([jobBlocker])[0]!;
+  const blockerResult = ApplyExecutionResultSchema.parse({
+    ...ready(),
+    state: "paused",
+    blocker: {
+      code: "requires_manual_review",
+      summary: "Solve CAPTCHA",
+      detail: "Complete verification",
+      questionIds: [],
+      sourceDebugEvidenceRefIds: [],
+      url: "https://replica.test/jobs/1/apply",
+    },
+  });
+  f.releases.shift()!(blockerResult);
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(blockerRow.id)?.state).toBe(
+      "needs_you",
+    ),
+  );
+  expect(blockerCall.canReclaimWaitingPage?.(blockerResult)).toBe(false);
+  preparation.blocker = null;
+
+  // 3) Inactive Ready form with durable reviewCard + PreparedApplicationSnapshot:
+  // reclaimable to keep memory bounded, then immediately protected if an uncertain send occurs.
+  preparation.answers = [
+    {
+      question: "Full name",
+      answer: "Alex Synthetic",
+      source: "your profile",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  f.applications.applyJobs({ selection: { ids: [jobReady] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const readyCall = f.execute.mock.calls[2]![1];
+  const readyRow = f.applications.forJobs([jobReady])[0]!;
+  const readyResult = ready();
+  // Before saveWork commits, reclamation is blocked.
+  expect(readyCall.canReclaimWaitingPage?.(readyResult)).toBe(false);
+  f.releases.shift()!(readyResult);
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(readyRow.id)?.state).toBe("ready"),
+  );
+  // Once durable work + snapshot are persisted, inactive ready form IS reclaimable.
+  expect(readyCall.canReclaimWaitingPage?.(readyResult)).toBe(true);
+
+  // If the row transitions to uncertain (e.g. person pressed Send on the site),
+  // live reclamation check immediately flips to false.
+  const uncertainReceipt = SubmissionOutcomeRecordSchema.parse({
+    id: "person_press_ready_row",
+    preflightId: "person_press_ready_row",
+    idempotencyKey: "person_press_ready_row",
+    authorityEnvelopeId: "person_press_ready_row",
+    authorityRevision: 1,
+    jobId: String(readyRow.jobId),
+    applicationRecordId: `application_${readyRow.id}`,
+    runId: `application_run_${readyRow.id}`,
+    resultId: `application_${readyRow.id}_attempt_${readyRow.attempt}`,
+    outcome: "outcome_uncertain",
+    attemptedAt: new Date().toISOString(),
+    verifiedAt: null,
+    evidence: [],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+  });
+  expect(
+    f.applications.recordSubmission(
+      readyRow.id,
+      readyRow.attempt,
+      uncertainReceipt,
+    ),
+  ).toBe(true);
+  expect(readyCall.canReclaimWaitingPage?.(readyResult)).toBe(false);
+});
+
+it("an eligibility choice alone parks in Needs you as a choice card and its waiting tab stays reclaimable", async () => {
+  // Live Batch 2 (#718): a run paused only for the eligibility choice. Its
+  // tab must count as recoverable waiting work, not a live site step, and
+  // no on-page access task may appear for it.
+  const f = await setup(1);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  preparation.notReadyToSend = true;
+  preparation.attachedField = null;
+  preparation.answers = [
+    {
+      question: "Full name",
+      answer: "Alex Synthetic",
+      source: "your profile",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  preparation.eligibilityConflictConfirmation = {
+    kind: "work_authorization",
+    requirement: "Must hold the right to work in Sweden.",
+    applicantFact: "No Swedish work permit on the profile.",
+  };
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const call = f.execute.mock.calls[0]![1];
+  const row = f.applications.forJobs(f.ids)[0]!;
+  const artifact = call.resumeArtifact;
+  preparation.saveProgress!({
+    pageUrl: call.job.canonicalUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [
+      {
+        field: "Resume",
+        fileName: artifact.fileName,
+        documentId: `document_resume_${artifact.id}`,
+      },
+    ],
+  });
+  const pausedResult = ApplyExecutionResultSchema.parse({
+    ...ready(),
+    state: "paused",
+    summary: "Confirm applying despite eligibility requirement",
+    nextActionLabel: "Confirm in Needs you",
+    blocker: null,
+  });
+  f.releases.shift()!(pausedResult);
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
+  );
+  expect(
+    f.applications.needsYou.waitsOn(
+      row.id,
+      eligibilityConflictConfirmKey(row.id),
+    ),
+  ).toBe(true);
+  expect(f.applications.getWork(row.id)?.reviewCard).toMatchObject({
+    attachments: [{
+      fileName: artifact.fileName,
+      documentId: `document_resume_${artifact.id}`,
+      savedSha256: f.pdfSha256,
+    }],
+    attachmentReceipt: { mode: "file_uploaded" },
+  });
+  const storedConfirm = f.applications.needsYou
+    .list()
+    .rows.find(
+      (task) => task.key === eligibilityConflictConfirmKey(row.id),
+    );
+  expect(storedConfirm?.prompt).toBe(
+    "Must hold the right to work in Sweden. No Swedish work permit on the profile. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+  expect(storedConfirm?.prompt).not.toContain(" — ");
+  expect(f.applications.needsYou.accessForApplication(row.id)).toEqual([]);
+  expect(call.canReclaimWaitingPage?.(pausedResult)).toBe(true);
+});
+
+it("allows reclaiming question-only missing_candidate_answer pauses and closes own-browser and settled non-waiting uncertain tabs immediately", async () => {
+  const f = await setup(3);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  const [jobQuestion, jobOwnBrowser, jobUncertain] = f.ids as [
+    number,
+    number,
+    number,
+  ];
+
+  // 1) Question-only Needs-you pause (blocker.code === "missing_candidate_answer"):
+  // reclaimable once durable reviewCard/work commits.
+  preparation.notReadyToSend = true;
+  preparation.answers = [
+    {
+      question: "Full name",
+      answer: "Alex Synthetic",
+      source: "your profile",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  f.applications.applyJobs({ selection: { ids: [jobQuestion] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const questionCall = f.execute.mock.calls[0]![1];
+  const questionRow = f.applications.forJobs([jobQuestion])[0]!;
+  const questionPausedResult = ApplyExecutionResultSchema.parse({
+    ...ready(),
+    state: "paused",
+    blocker: {
+      code: "missing_candidate_answer",
+      summary: "Need salary expectation",
+      detail: "Need salary expectation",
+      questionIds: ["q_salary"],
+      sourceDebugEvidenceRefIds: [],
+      url: "https://replica.test/jobs/0/apply",
+    },
+    questions: [
+      {
+        id: "q_salary",
+        prompt: "Annual salary expectation",
+        kind: "salary_expectation",
+        isRequired: true,
+        status: "detected",
+        answerControlType: "text",
+        answerOptions: [],
+        detectedAt: new Date().toISOString(),
+      },
+    ],
+  });
+  f.releases.shift()!(questionPausedResult);
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(questionRow.id)?.state).toBe(
+      "needs_you",
+    ),
+  );
+  expect(questionCall.canReclaimWaitingPage?.(questionPausedResult)).toBe(true);
+
+  // 2) Own-browser handoff (blocker.code === "browser_blocked"): closes dead embedded tab immediately.
+  f.browser.releaseApplicationPageBinding.mockClear();
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: "Turnstile rejected embedded browser.",
+    detail: "Finish in your own browser.",
+    nextActionLabel: "Open in my browser",
+  };
+  preparation.finalUrl = "https://replica.test/jobs/1/apply";
+  f.applications.applyJobs({ selection: { ids: [jobOwnBrowser] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const ownBrowserRow = f.applications.forJobs([jobOwnBrowser])[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(ownBrowserRow.id)?.state).toBe(
+      "blocked",
+    ),
+  );
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    `application_${ownBrowserRow.id}_attempt_${ownBrowserRow.attempt}`,
+  );
+  preparation.blocker = null;
+
+  // 3) Settled non-waiting outcome_uncertain: closes its tab immediately.
+  f.browser.releaseApplicationPageBinding.mockClear();
+  f.applications.applyJobs(
+    { selection: { ids: [jobUncertain] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const uncertainRow = f.applications.forJobs([jobUncertain])[0]!;
+  await preparation.recordSendOutcome!({
+    sendCallId: "uncertain_call_close_tab",
+    outcome: "uncertain",
+    evidence: "Application scheduled with optional video intro prompt.",
+    pageUrl: "https://replica.test/jobs/2/apply",
+  });
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(uncertainRow.id)?.state).toBe(
+      "uncertain",
+    ),
+  );
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    `application_${uncertainRow.id}_attempt_${uncertainRow.attempt}`,
+  );
+});
+
+it("reopens a confirmation that only reported scheduled delivery, checks it without sending, and keeps every record across restarts; a scheduled interview stays confirmed", async () => {
+  const f = await setup(2, 1, { onDisk: true });
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  const finalAction = vi.fn();
+  Object.assign(f.browser, { executeExactlyOneFinalAction: finalAction });
+  const report: Record<string, unknown> = {};
+  const sendFacts = (jobs: ReturnType<typeof openJobStore>) => ({
+    finalPresses: finalAction.mock.calls.length,
+    sendAuthorizations: f.authorizeSending.mock.calls.length,
+    armedMarkers: Number(
+      (jobs.sql("SELECT COUNT(*) AS n FROM send_markers").get() as { n: number })
+        .n,
+    ),
+    ledgerKeys: Number(
+      (jobs.sql("SELECT COUNT(*) AS n FROM send_keys").get() as { n: number })
+        .n,
+    ),
+    ledgerRecords: Number(
+      (
+        jobs.sql("SELECT COUNT(*) AS n FROM send_outcomes").get() as {
+          n: number;
+        }
+      ).n,
+    ),
+  });
+  const view = (
+    applications: ReturnType<typeof createApplicationStore>,
+    jobs: ReturnType<typeof openJobStore>,
+    id: number,
+  ) => {
+    const row = applications.getApplication(id)!;
+    const tracker = jobs
+      .sql("SELECT status, applied_at FROM tracker WHERE job_id = ?")
+      .get(row.jobId) as { status: string; applied_at: number | null };
+    return {
+      state: row.state,
+      submittedAt: row.submittedAt,
+      tracker: tracker.status,
+      receipt: applications.getSubmissionReceipt(id)?.outcome ?? null,
+      history: applications
+        .getSendHistory(id)
+        .map((record) => ({
+          outcome: record.outcome,
+          reason: record.browserAction?.reason ?? null,
+          verifiedAt: record.verifiedAt,
+          evidence: record.evidence.map((entry) => entry.summary),
+        })),
+    };
+  };
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  const delivery =
+    "After pressing Send application the dialog closed and the job page showed “Application scheduled” with an “Undo · 5:00” control and the banner “Your application will be sent in a few minutes.”";
+  const interview =
+    "After pressing Submit the page said “Thanks, we received your application” and offered a scheduled interview slot for this role on Dec 18.";
+  for (const [index, evidence] of [delivery, interview].entries()) {
+    await vi.waitFor(() =>
+      expect(f.execute).toHaveBeenCalledTimes(index + 1),
+    );
+    expect(
+      await preparation.recordSendOutcome!({
+        sendCallId: `call-${index}`,
+        inferSendCallId: true,
+        outcome: "confirmed",
+        evidence,
+        pageUrl: `https://replica.test/jobs/${index}`,
+      }),
+    ).toMatchObject({ recorded: true });
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.forJobs([f.ids[index]!])[0]?.state).toBe(
+        "submitted",
+      ),
+    );
+  }
+  const [scheduled, interviewed] = f.ids.map(
+    (jobId) => f.applications.forJobs([jobId])[0]!,
+  );
+  const before = sendFacts(f.jobs);
+  report.afterRun = {
+    sends: before,
+    scheduledDelivery: view(f.applications, f.jobs, scheduled!.id),
+    scheduledInterview: view(f.applications, f.jobs, interviewed!.id),
+  };
+
+  // The person doubts the scheduled delivery and reopens it. Nothing sends.
+  const reopened = await reopenConfirmedSend({
+    applications: f.applications,
+    repository: guards,
+    id: scheduled!.id,
+    note: "The site only said Application scheduled.",
+  });
+  expect(reopened).toMatchObject({
+    reopened: true,
+    outcome: { outcome: "outcome_uncertain" },
+  });
+  // Reopening twice, or reopening an unconfirmed send, changes nothing.
+  expect(
+    await reopenConfirmedSend({
+      applications: f.applications,
+      repository: guards,
+      id: scheduled!.id,
+    }),
+  ).toEqual({ reopened: false, reason: "not_confirmed" });
+  expect(view(f.applications, f.jobs, scheduled!.id)).toMatchObject({
+    state: "uncertain",
+    submittedAt: null,
+    tracker: "applying",
+    receipt: "outcome_uncertain",
+  });
+  expect(f.applications.getSendReview(scheduled!.id)?.uncertainCount).toBe(1);
+  expect(view(f.applications, f.jobs, interviewed!.id)).toMatchObject({
+    state: "submitted",
+    tracker: "applied",
+    receipt: "submitted",
+  });
+  report.afterReopen = {
+    sends: sendFacts(f.jobs),
+    scheduledDelivery: view(f.applications, f.jobs, scheduled!.id),
+    scheduledInterview: view(f.applications, f.jobs, interviewed!.id),
+  };
+
+  // Restart: the reopened state and both records come back from disk.
+  f.service.stop();
+  f.jobs.close();
+  const restart = () => {
+    const jobs = openJobStore(f.dbPath);
+    const applications = createApplicationStore(jobs);
+    const authorityRepository = createSendGuards(jobs);
+    const service = createApplicationService({
+      ...f.deps,
+      jobs,
+      applications,
+      authorityRepository,
+    });
+    cleanups.unshift(() => {
+      service.stop();
+      try {
+        jobs.close();
+      } catch {
+        // Closed by the test.
+      }
+    });
+    return { jobs, applications, service };
+  };
+  const first = restart();
+  await first.service.start();
+  expect(view(first.applications, first.jobs, scheduled!.id)).toEqual(
+    (report.afterReopen as { scheduledDelivery: unknown }).scheduledDelivery,
+  );
+  expect(
+    first.applications.getSendHistory(scheduled!.id).map((r) => r.outcome),
+  ).toEqual(["submitted", "outcome_uncertain"]);
+  report.afterFirstRestart = {
+    sends: sendFacts(first.jobs),
+    scheduledDelivery: view(first.applications, first.jobs, scheduled!.id),
+    scheduledInterview: view(first.applications, first.jobs, interviewed!.id),
+  };
+
+  // A verification-only check sees what was recorded and why it reopened.
+  const executions = f.execute.mock.calls.length;
+  const check = first.service.checkUncertainSend(scheduled!.id);
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledTimes(executions + 1),
+  );
+  const checkInput = f.execute.mock.calls.at(-1)![1];
+  expect(checkInput).toMatchObject({
+    mode: "prepare_only",
+    submitAuthorized: false,
+  });
+  const ledgerLine = (checkInput.instructions ?? []).find((line) =>
+    line.startsWith("Send ledger:"),
+  )!;
+  expect(ledgerLine).toContain("Application scheduled");
+  expect(ledgerLine).toContain("The person reopened this send for checking");
+  expect(ledgerLine).toContain("The site only said Application scheduled.");
+  expect(checkInput.instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
+  expect(UNCERTAIN_SEND_CHECK_INSTRUCTION).toContain(
+    "A scheduled interview, assessment or review for this role",
+  );
+  const refused = await preparation.submitApplication!({
+    callId: "never",
+    actionRef: "submit",
+    actionLabel: "Send application",
+  });
+  expect(refused.outcome).toBeNull();
+  const receiptKey = first.applications.getSubmissionReceipt(scheduled!.id)!
+    .idempotencyKey;
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: receiptKey,
+      outcome: "confirmed",
+      evidence:
+        "The site's Applied list now shows this posting as Sent on Dec 12, and a confirmation email for this role is in the inbox.",
+      pageUrl: "https://replica.test/applied",
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!();
+  expect(await check).toMatchObject({
+    checked: true,
+    state: "submitted",
+    outcome: "submitted",
+  });
+  first.service.stop();
+  first.jobs.close();
+
+  // Second restart: all three records, the original evidence included.
+  const second = restart();
+  await second.service.start();
+  const settled = view(second.applications, second.jobs, scheduled!.id);
+  expect(settled).toMatchObject({
+    state: "submitted",
+    tracker: "applied",
+    receipt: "submitted",
+  });
+  expect(settled.history.map((r) => r.outcome)).toEqual([
+    "submitted",
+    "outcome_uncertain",
+    "submitted",
+  ]);
+  expect(settled.history[0]!.evidence[0]).toBe(delivery);
+  const after = sendFacts(second.jobs);
+  expect(after).toEqual({
+    ...before,
+    ledgerRecords: before.ledgerRecords + 2,
+  });
+  expect(finalAction).not.toHaveBeenCalled();
+  report.afterCheckAndSecondRestart = {
+    sends: after,
+    scheduledDelivery: settled,
+    scheduledInterview: view(second.applications, second.jobs, interviewed!.id),
+  };
+  if (process.env.NESTOR_RECEIPT_SCENARIO_REPORT)
+    await writeFile(
+      process.env.NESTOR_RECEIPT_SCENARIO_REPORT,
+      `${JSON.stringify(report, null, 2)}\n`,
+    );
+});
+
+// Stop reasons, the model's own finish after a not-sent record, and send
+// calls refused before any press (synthetic replica postings only).
+const stopScenarioReport: Record<string, unknown> = {};
+async function writeStopScenarioReport() {
+  if (process.env.NESTOR_STOP_SCENARIO_REPORT)
+    await writeFile(
+      process.env.NESTOR_STOP_SCENARIO_REPORT,
+      `${JSON.stringify(stopScenarioReport, null, 2)}\n`,
+    );
+}
+
+function restartedService(f: Awaited<ReturnType<typeof setup>>) {
+  f.service.stop();
+  f.jobs.close();
+  const jobs = openJobStore(f.dbPath);
+  const applications = createApplicationStore(jobs);
+  const authorityRepository = createSendGuards(jobs);
+  const service = createApplicationService({
+    ...f.deps,
+    jobs,
+    applications,
+    authorityRepository,
+  });
+  cleanups.unshift(() => {
+    service.stop();
+    jobs.close();
+  });
+  return { jobs, applications, authorityRepository, service };
+}
+
+it("a person's Stop records who stopped it, and the next start keeps that reason instead of an unrecorded one", async () => {
+  const f = await setup(2, undefined, { onDisk: true });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalled());
+  const [running, queued] = f.applications.forJobs(f.ids);
+  expect(await f.service.stopApplication(running!.id, "person")).toBe(true);
+  expect(await f.service.stopApplication(queued!.id, "assistant")).toBe(true);
+  // The aborted run settles nothing over the person's stop.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const before = [running, queued].map((row) =>
+    f.applications.getApplication(row!.id),
+  );
+  expect(before.map((row) => [row?.state, row?.error])).toEqual([
+    ["stopped", APPLICATION_STOP_REASONS.person],
+    ["stopped", APPLICATION_STOP_REASONS.assistant],
+  ]);
+  const restarted = restartedService(f);
+  await restarted.service.start();
+  const after = [running, queued].map((row) =>
+    restarted.applications.getApplication(row!.id),
+  );
+  expect(after.map((row) => [row?.state, row?.error])).toEqual(
+    before.map((row) => [row?.state, row?.error]),
+  );
+  stopScenarioReport.personStop = {
+    beforeRestart: before.map((row) => ({
+      state: row?.state,
+      error: row?.error,
+    })),
+    afterRestart: after.map((row) => ({
+      state: row?.state,
+      error: row?.error,
+    })),
+  };
+  await writeStopScenarioReport();
+});
+
+it.each([
+  {
+    name: "already applied",
+    sendOutcome: "failed" as const,
+    finish: {
+      state: "cancelled" as const,
+      detail: "Your application was already received on Nov 28.",
+      alreadyApplied: {
+        evidence: "Your application was already received on Nov 28.",
+        appliedDate: "Nov 28",
+      },
+    },
+    expected: {
+      state: "skipped",
+      error: "Your application was already received on Nov 28.",
+      receipt: "not_submitted",
+    },
+  },
+  {
+    name: "model skip reason",
+    sendOutcome: "failed" as const,
+    finish: {
+      state: "cancelled" as const,
+      detail: "Not sent: this posting was already sent as application 35.",
+      skipReason: "Not sent: this posting was already sent as application 35.",
+    },
+    expected: {
+      state: "skipped",
+      error: "Not sent: this posting was already sent as application 35.",
+      receipt: "not_submitted",
+    },
+  },
+  {
+    name: "closed posting",
+    sendOutcome: "failed" as const,
+    finish: {
+      state: "failed" as const,
+      detail: "The employer says this posting is closed.",
+      blocker: {
+        code: "application_closed" as const,
+        summary: "Posting closed",
+        detail: "Applications are closed.",
+        userActionKind: null,
+        questionIds: [],
+        sourceDebugEvidenceRefIds: [],
+        url: "https://replica.test/closed",
+      },
+    },
+    expected: {
+      state: "closed",
+      error: "The employer says this posting is closed.",
+      receipt: "not_submitted",
+    },
+  },
+  {
+    name: "already applied after an uncertain send",
+    sendOutcome: "uncertain" as const,
+    finish: {
+      state: "cancelled" as const,
+      detail: "The portal lists an earlier application.",
+      alreadyApplied: { evidence: "The portal lists an earlier application." },
+    },
+    // The unsettled send keeps precedence; the model's note never makes it sent.
+    expected: { state: "uncertain", error: null, receipt: "outcome_uncertain" },
+  },
+])(
+  "the model's finish after a $sendOutcome send ($name) survives finalization and a restart",
+  async ({ name, sendOutcome, finish, expected }) => {
+    const f = await setup(1, undefined, { onDisk: true });
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    preparation.notReadyToSend = true;
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const row = f.applications.listApplications().rows[0]!;
+    expect(
+      await preparation.recordSendOutcome!({
+        sendCallId: "prior-application-send",
+        outcome: sendOutcome,
+        evidence: "The site answered: an application already exists.",
+        pageUrl: "https://replica.test/apply",
+      }),
+    ).toMatchObject({ recorded: true });
+    f.releases.shift()!({ ...ready(), ...finish });
+    const view = (store: typeof f.applications) => {
+      const current = store.listApplications().rows[0]!;
+      return {
+        state: current.state,
+        error: current.error,
+        receipt: store.getSubmissionReceipt(row.id)?.outcome ?? null,
+      };
+    };
+    await vi.waitFor(() =>
+      expect(view(f.applications).state).toBe(expected.state),
+    );
+    expect(view(f.applications)).toEqual(expected);
+    const ledger = await guards.listSubmissionOutcomeRecords();
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]?.evidence[0]?.summary).toBe(
+      "The site answered: an application already exists.",
+    );
+    const restarted = restartedService(f);
+    await restarted.service.start();
+    expect(view(restarted.applications)).toEqual(expected);
+    expect(
+      await restarted.authorityRepository.listSubmissionOutcomeRecords(),
+    ).toHaveLength(1);
+    stopScenarioReport[`finish:${name}`] = view(restarted.applications);
+    await writeStopScenarioReport();
+  },
+);
+
+it("send calls refused before any press, refused by Nestor's own page read, and pressed are recorded apart and explained", async () => {
+  const f = await setup(1, undefined, { onDisk: true });
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  const observedBeforeSend = {
+    pageUrl: "https://replica.test/jobs/0",
+    headings: ["Apply for this job"],
+    step: { label: null, index: null, total: null },
+    answeredFields: ["Country"],
+    missingRequiredFields: [],
+    invalidFields: [],
+  };
+  const beforeSend = {
+    observation: observedBeforeSend,
+    review: {
+      reviewFilled: [
+        {
+          ref: "c0",
+          label: "Country",
+          questionKind: "other" as const,
+          at: "2026-12-13T12:00:00.000Z",
+          answer: {
+            kind: "other" as const,
+            value: "Kosovo",
+            sourceId: "profile.0",
+            sourceKind: "profile" as const,
+            provenanceLabel: "your profile",
+            groundedIn: [],
+          },
+        },
+      ],
+      reviewAttachments: [],
+    },
+  };
+  const control = {
+    identity: { ref: "submit", signature: "c".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit",
+    formIndex: -1,
+    action: { origin: "https://replica.test", safePath: "/jobs/0" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "a".repeat(64) },
+    page: { origin: "https://replica.test", safePath: "/jobs/0" },
+    complete: true,
+    controls: [control],
+  };
+  const facts = (issued: boolean) => ({
+    actionAttempted: issued,
+    actionIssued: issued,
+    actionCompleted: issued,
+    pageBefore: observation.page,
+    pageAfter: observation.page,
+    urlChanged: false,
+    requestsObservedDuringAction: 0,
+    requestsAfterClick: [],
+  });
+  // The first call's control is gone before the ledger is touched; the
+  // second reaches the ledger but Nestor cannot read the page to press; the
+  // third presses and the site does not confirm.
+  const observe = vi
+    .fn()
+    .mockResolvedValueOnce({ ...observation, controls: [] })
+    .mockResolvedValue(observation);
+  const action = vi
+    .fn<NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>>()
+    .mockResolvedValueOnce({
+      outcome: "not_submitted",
+      reason: "observation_failed",
+      observation: null,
+      control: null,
+      facts: facts(false),
+    })
+    .mockResolvedValueOnce({
+      outcome: "outcome_uncertain",
+      reason: "action_issued",
+      observation,
+      control,
+      facts: facts(true),
+    });
+  Object.assign(f.browser, {
+    observeApplicationForm: observe,
+    executeExactlyOneFinalAction: action,
+  });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  const send = (callId: string) =>
+    preparation.submitApplication!(
+      { callId, actionRef: "submit", actionLabel: "Submit" },
+      beforeSend,
+    );
+  const stale = await send("stale-control");
+  const unread = await send("page-unread");
+  const pressed = await send("pressed");
+  expect(stale.outcome).toBeNull();
+  expect(stale.content).toContain("No press was issued for this call");
+  expect(unread.outcome).toBe("not_submitted");
+  expect(unread.content).toContain(
+    "could not read the page just before the press",
+  );
+  expect(unread.content).toContain("Nestor's failure");
+  expect(unread.content).toContain("No press was issued on the page");
+  expect(pressed.outcome).toBe("outcome_uncertain");
+  expect(action).toHaveBeenCalledTimes(2);
+  const ledger = await guards.listSubmissionOutcomeRecords();
+  expect(ledger.map((record) => record.outcome).sort()).toEqual([
+    "not_submitted",
+    "outcome_uncertain",
+  ]);
+  const presses = (progress: ApplicationAttemptProgress | null | undefined) =>
+    (progress?.sends ?? []).map(({ sendCallId, press }) => ({
+      sendCallId: sendCallId.replace(/^model_send_application_\d+_/u, ""),
+      issued: press?.issued,
+      outcome: press?.outcome ?? null,
+      reason: press?.reason ?? null,
+    }));
+  const expected = [
+    {
+      sendCallId: "stale-control",
+      issued: false,
+      outcome: null,
+      reason: "immediate_recheck_failed",
+    },
+    {
+      sendCallId: "page-unread",
+      issued: false,
+      outcome: "not_submitted",
+      reason: "observation_failed",
+    },
+    {
+      sendCallId: "pressed",
+      issued: true,
+      outcome: "outcome_uncertain",
+      reason: "action_issued",
+    },
+  ];
+  expect(
+    presses(f.applications.getAttemptProgress(row.id, row.attempt)),
+  ).toEqual(expected);
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+  );
+  const restarted = restartedService(f);
+  await restarted.service.start();
+  const persisted = restarted.applications.getAttemptProgress(
+    row.id,
+    row.attempt,
+  );
+  expect(presses(persisted)).toEqual(expected);
+  expect(
+    persisted?.sends?.find(
+      ({ press }) => press?.reason === "observation_failed",
+    )?.press?.explanation,
+  ).toContain("This was Nestor's failure");
+  stopScenarioReport.sendCalls = {
+    modelToldAfterStaleControl: stale.content,
+    modelToldAfterPageUnread: unread.content.split(
+      " Inspect the current page",
+    )[0],
+    ledgerRecords: ledger.length,
+    progressSendsAfterRestart: persisted?.sends?.map(
+      ({ sendCallId, press }) => ({
+        sendCallId,
+        press,
+      }),
+    ),
+  };
+  await writeStopScenarioReport();
+});
+
+// Connectivity loss before any send (ADR 0079: our failures are retried, not
+// handed to the person; a possible send is never prepared again by our code).
+// The desktop wires `connectivity` to Electron's net.isOnline(), the reading
+// Chromium uses when a page load fails with ERR_INTERNET_DISCONNECTED.
+describe("connectivity lost before any send", () => {
+  const unreachable = () =>
+    ApplyExecutionResultSchema.parse({
+      state: "failed",
+      summary: "Job Finder could not open the application page",
+      detail:
+        "The dedicated browser could not load this employer page, so preparation stopped before the page opened. Nothing was filled, attached, or submitted.",
+      submittedAt: null,
+      outcome: null,
+      nextActionLabel: "Retry preparation",
+      blocker: {
+        code: "application_page_unreachable",
+        summary: "Job Finder could not open the application page.",
+      },
+    });
+  const network = (initiallyOnline: boolean) => {
+    let online = initiallyOnline;
+    return {
+      watch: { isOnline: () => online },
+      set(next: boolean) {
+        online = next;
+      },
+    };
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+  it("leaves the attempt untouched if the network drops while the browser starts", async () => {
+    const f = await setup(1);
+    const net = network(true);
+    let ready!: () => void;
+    const waitForBrowserReady = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          ready = resolve;
+        }),
+    );
+    const service = createApplicationService({
+      ...f.deps,
+      connectivity: net.watch,
+      waitForBrowserReady,
+    });
+    cleanups.unshift(() => service.stop());
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await service.start();
+    await vi.waitFor(() => expect(waitForBrowserReady).toHaveBeenCalledOnce());
+
+    net.set(false);
+    ready();
+    await settle();
+    expect(f.applications.forJobs(f.ids)[0]).toMatchObject({
+      state: "queued",
+      attempt: 0,
+    });
+    expect(f.execute).not.toHaveBeenCalled();
+    net.set(true);
+    service.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.forJobs(f.ids)[0]).toMatchObject({
+        state: "ready",
+        attempt: 1,
+      }),
+    );
+  });
+
+  it("goes back in the queue, waits while offline, and finishes once the network returns", async () => {
+    const f = await setup(1);
+    preparation.notReadyToSend = true;
+    const net = network(true);
+    f.deps.connectivity = net.watch;
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const first = f.applications.listApplications().rows[0]!;
+    net.set(false);
+    f.releases.shift()!(unreachable());
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(first.id)?.state).toBe("queued"),
+    );
+    f.service.wake();
+    await settle();
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.service.isActive()).toBe(false);
+    expect(f.applications.needsYou.list().total).toBe(0);
+
+    net.set(true);
+    f.service.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(first.id)).toMatchObject({
+        state: "ready",
+        attempt: first.attempt + 1,
+      }),
+    );
+    expect(f.applications.needsYou.list().total).toBe(0);
+  });
+
+  it("requeues a run that threw while the network was down", async () => {
+    const f = await setup(1);
+    preparation.notReadyToSend = true;
+    const net = network(true);
+    f.deps.connectivity = net.watch;
+    f.execute.mockImplementationOnce(() => {
+      net.set(false);
+      return Promise.reject(new Error("net::ERR_INTERNET_DISCONNECTED"));
+    });
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const id = f.applications.listApplications().rows[0]!.id;
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(id)).toMatchObject({
+        state: "queued",
+        attempt: 1,
+      }),
+    );
+    f.service.wake();
+    await settle();
+    expect(f.execute).toHaveBeenCalledOnce();
+    net.set(true);
+    f.service.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(id)?.state).toBe("ready"),
+    );
+  });
+
+  it("counts an outage seen during the run even if the network is back by the time it fails", async () => {
+    const f = await setup(1);
+    preparation.notReadyToSend = true;
+    const net = network(true);
+    f.deps.connectivity = net.watch;
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    net.set(false);
+    // The queue reads the platform while the run is still going.
+    f.service.wake();
+    await settle();
+    net.set(true);
+    f.releases.shift()!(unreachable());
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  });
+
+  it("leaves an ordinary failure with the network up as Failed, without a retry", async () => {
+    const f = await setup(1);
+    f.deps.connectivity = network(true).watch;
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const id = f.applications.listApplications().rows[0]!.id;
+    f.releases.shift()!(unreachable());
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(id)?.state).toBe("failed"),
+    );
+    f.service.wake();
+    await settle();
+    expect(f.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("only checks an outage that affected the send (offline at send %s)", async (lostAtSend) => {
+    const f = await setup(1);
+    const net = network(true);
+    f.deps.connectivity = net.watch;
+    let row: { id: number; jobId: number; attempt: number } | null = null;
+    f.execute.mockImplementationOnce(async () => {
+      row = f.applications.listApplications().rows[0]!;
+      const at = new Date().toISOString();
+      const uncertain = SubmissionOutcomeRecordSchema.parse({
+        id: "uncertain-send",
+        preflightId: "preflight",
+        idempotencyKey: "model-send",
+        authorityEnvelopeId: "permission",
+        authorityRevision: 1,
+        jobId: String(row.jobId),
+        applicationRecordId: `application_${row.id}`,
+        runId: `application_run_${row.id}`,
+        resultId: `application_${row.id}_attempt_${row.attempt}`,
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      Object.assign(f.deps.authorityRepository, {
+        getSubmissionIdempotencyRecord: () =>
+          Promise.resolve({ outcomeId: uncertain.id }),
+      });
+      vi.mocked(
+        f.deps.authorityRepository.listSubmissionOutcomeRecords,
+      ).mockResolvedValue([uncertain]);
+      net.set(false);
+      if (!lostAtSend) {
+        // Lose the network during preparation, recover, then send online.
+        f.service.wake();
+        await settle();
+        net.set(true);
+      }
+      throw new Error("The employer has not acknowledged this application");
+    });
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(row).not.toBeNull());
+    if (!lostAtSend) {
+      await vi.waitFor(() =>
+        expect(f.applications.getApplication(row!.id)?.state).toBe("uncertain"),
+      );
+      await settle();
+      expect(f.applications.hasPendingReceiptCheck()).toBe(false);
+      expect(f.execute).toHaveBeenCalledOnce();
+      return;
+    }
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row!.id)).toMatchObject({
+        state: "uncertain", receiptCheckPending: true, attempt: 1,
+      }),
+    );
+    expect(f.applications.listApplications({state: "uncertain"}).rows).toEqual([]);
+    expect(f.applications.getSendReview(row!.id)?.uncertainCount).toBe(1);
+    expect(f.execute).toHaveBeenCalledOnce();
+    net.set(true);
+    f.service.wake();
+    f.service.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    const check = f.execute.mock.calls[1]![1];
+    expect(check.submitAuthorized).toBe(false);
+    expect(check.instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
+    expect(check.instructions?.join(" ")).toContain("sendCallId=model-send");
+    const joined = f.service.checkUncertainSend(row!.id);
+    f.releases.shift()!();
+    expect(await joined).toMatchObject({checked: true, state: "uncertain"});
+    f.service.wake();
+    await settle();
+    expect(f.execute).toHaveBeenCalledTimes(2);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    expect(f.applications.hasPendingReceiptCheck()).toBe(false);
+    expect(f.applications.listApplications({state:"uncertain"}).rows).toMatchObject([
+      {id: row!.id, state: "uncertain", attempt: 1, uncertainSendCount: 1},
+    ]);
+  });
+
+  async function startReceiptCheck() {
+    const f = await setup(1, 1);
+    const net = network(true);
+    const access = scriptedAiAccess();
+    f.deps.connectivity = net.watch;
+    f.deps.aiAccess = access.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    f.applications.beginSubmission(row.id, row.attempt);
+    f.applications.scheduleReceiptCheck(row.id, row.attempt);
+    f.applications.submissionUnknown(row.id, row.attempt);
+    await f.service.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    expect(f.execute.mock.calls[0]![1].submitAuthorized).toBe(false);
+    return { f, row, net, access };
+  }
+
+  it("restarts the same receipt check after a second outage while the only worker was busy", async () => {
+    const { f, row, net } = await startReceiptCheck();
+    const joined = f.service.checkUncertainSend(row.id);
+    const signal = f.execute.mock.calls[0]![2]?.signal;
+    net.set(false);
+    f.service.wake();
+    expect(signal?.aborted).toBe(true);
+    net.set(true);
+    f.service.wake();
+    expect(await joined).toMatchObject({ checked: false });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(f.applications.getApplication(row.id)).toMatchObject({
+      attempt: 1, state: "uncertain", receiptCheckPending: true,
+    });
+    expect(f.execute.mock.calls[1]![1].submitAuthorized).toBe(false);
+    f.releases.at(-1)!();
+    await vi.waitFor(() => expect(f.applications.hasPendingReceiptCheck()).toBe(false));
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    expect(f.onError).not.toHaveBeenCalled();
+  });
+
+  it("retains the investigation until AI access returns after reconnect", async () => {
+    const { f, row, access } = await startReceiptCheck();
+    const activity = createActivityStore(f.jobs);
+    expect(activity.feed().applications[0]?.receiptCheckRunning).toBe(true);
+    access.set("blocked");
+    f.releases.shift()!(unreachable());
+    await settle();
+    expect(f.applications.hasPendingReceiptCheck()).toBe(true);
+    expect(activity.feed().applications[0]?.receiptCheckRunning).toBeUndefined();
+    expect(activity.feed().running).toBe(0);
+    expect(f.execute).toHaveBeenCalledOnce();
+    access.set("available");
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(activity.feed().applications[0]?.receiptCheckRunning).toBe(true);
+    expect(activity.feed().running).toBe(1);
+    expect(f.execute.mock.calls[1]![1].submitAuthorized).toBe(false);
+    f.releases.shift()!();
+    await vi.waitFor(() => expect(f.applications.hasPendingReceiptCheck()).toBe(false));
+    expect(f.applications.getApplication(row.id)).toMatchObject({ attempt: 1, state: "uncertain" });
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a failed investigation from inconclusive evidence until a manual recheck", async () => {
+    const { f, row } = await startReceiptCheck();
+    f.releases.shift()!(unreachable());
+    await vi.waitFor(() => expect(f.applications.getApplication(row.id)).toMatchObject({
+      attempt: 1, state: "uncertain", receiptCheckInterruption: "failed",
+    }));
+    expect(f.applications.hasPendingReceiptCheck()).toBe(false);
+    const manual = f.service.checkUncertainSend(row.id);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    f.releases.shift()!();
+    expect(await manual).toMatchObject({ checked: true, state: "uncertain" });
+    expect(f.applications.getApplication(row.id)?.receiptCheckInterruption).toBeUndefined();
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
+
+  it("keeps an interrupted receipt check through restart and pause, without sweeping other uncertain sends", async () => {
+    const f = await setup(2, 1, { onDisk: true });
+    f.applications.applyJobs({selection:{ids:f.ids}});
+    const interrupted = f.applications.claimNext()!;
+    const other = f.applications.claimNext()!;
+    for (const row of [interrupted, other]) {
+      f.applications.beginSubmission(row.id, row.attempt);
+      if (row === interrupted) f.applications.scheduleReceiptCheck(row.id, row.attempt);
+    }
+    f.applications.submissionUnknown(other.id, other.attempt);
+    f.service.stop();
+    f.jobs.close();
+    const jobs = openJobStore(f.dbPath);
+    const applications = createApplicationStore(jobs);
+    const net = network(false);
+    let paused = false;
+    const restarted = createApplicationService({
+      ...f.deps, jobs, applications, connectivity: net.watch, isPaused: () => Promise.resolve(paused),
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs.close();
+    });
+    await restarted.start();
+    await settle();
+    expect(applications.pendingReceiptChecks().map(r => r.id)).toEqual([interrupted.id]);
+    expect(applications.listApplications({state: "uncertain"}).rows.map(r => r.id)).toEqual([other.id]);
+    paused = true;
+    net.set(true);
+    restarted.wake();
+    await settle();
+    expect(f.execute).not.toHaveBeenCalled();
+    paused = false;
+    restarted.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    expect(f.execute.mock.calls[0]![1].instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
+    expect(await restarted.stopApplication(interrupted.id)).toBe(true);
+    restarted.wake();
+    await settle();
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(applications.hasPendingReceiptCheck()).toBe(false);
+    expect(applications.getApplication(interrupted.id)?.receiptCheckInterruption).toBe("stopped");
+    expect(applications.getApplication(other.id)?.receiptCheckInterruption).toBeUndefined();
+    expect(f.onError).not.toHaveBeenCalled();
+    expect(applications.listApplications({state: "uncertain"}).rows).toHaveLength(2);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
+
+  it("keeps the requeued application across a restart and runs it once the network is back", async () => {
+    const f = await setup(1, undefined, { onDisk: true });
+    preparation.notReadyToSend = true;
+    const net = network(true);
+    f.deps.connectivity = net.watch;
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const id = f.applications.listApplications().rows[0]!.id;
+    net.set(false);
+    f.releases.shift()!(unreachable());
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(id)?.state).toBe("queued"),
+    );
+    f.service.stop();
+    f.jobs.close();
+
+    const jobs = openJobStore(f.dbPath);
+    const applications = createApplicationStore(jobs);
+    const restarted = createApplicationService({ ...f.deps, jobs, applications });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs.close();
+    });
+    await restarted.start();
+    await settle();
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(applications.getApplication(id)?.state).toBe("queued");
+    net.set(true);
+    restarted.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(applications.getApplication(id)?.state).toBe("ready"),
+    );
+  });
+
+  it("respects a Stop or a pause: a stopped run is not requeued, and a paused queue stays put after the network returns", async () => {
+    const f = await setup(2, 1);
+    preparation.notReadyToSend = true;
+    const net = network(true);
+    f.deps.connectivity = net.watch;
+    let paused = false;
+    f.deps.isPaused = () => Promise.resolve(paused);
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const [stoppedId, pausedId] = f.applications
+      .listApplications()
+      .rows.map((row) => row.id)
+      .sort((a, b) => a - b);
+    // The person stops the running one while the network is down.
+    net.set(false);
+    f.service.wake();
+    await f.service.stopApplication(stoppedId!);
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(stoppedId!)?.state).toBe("stopped"),
+    );
+    paused = true;
+    net.set(true);
+    f.service.wake();
+    await settle();
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.applications.getApplication(stoppedId!)?.state).toBe("stopped");
+    expect(f.applications.getApplication(pausedId!)?.state).toBe("queued");
+    paused = false;
+    f.service.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(f.execute.mock.calls[1]![1].applicationPageBindingKey).toContain(
+      `application_${pausedId}_`,
+    );
+    expect(f.applications.getApplication(stoppedId!)?.state).toBe("stopped");
+  });
+
+  it("distinguishes lost in-flight receipt-check progress from a committed outcome across restarts", async () => {
+    const f = await setup(1, 1, { onDisk: true });
+    const net = network(true);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.deps.connectivity = net.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    const identity = applicationIdentity(row.id, row.attempt);
+    const at = new Date().toISOString();
+    f.applications.setResumeArtifact(
+      row.id,
+      row.attempt,
+      {
+        id: "r_restart_check_1",
+        jobId: String(row.jobId),
+        source: "tailored_export",
+        fileName: "resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("resume.pdf"),
+        sha256: "77".repeat(32),
+        approvedAt: at,
+      },
+      "digest-restart-check-1",
+    );
+    const prePressProgress = {
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full name", "Cover letter"],
+      filledValues: [
+        { field: "Full name", value: "Robin Ashford" },
+        { field: "Cover letter", value: "Unique token TOK-1" },
+      ],
+      uploadedFiles: [{ field: "Resume", fileName: "resume.pdf" }],
+    };
+    f.applications.saveAttemptProgress(row.id, row.attempt, prePressProgress);
+    const preflightId = `preflight_${identity.resultId}`;
+    const sendCallId = `send_${identity.resultId}`;
+    const initialUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: `outcome_${preflightId}`,
+      preflightId,
+      idempotencyKey: sendCallId,
+      authorityEnvelopeId: "env-1",
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.jobs
+      .sql(
+        "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        `key_${preflightId}`,
+        sendCallId,
+        preflightId,
+        JSON.stringify({
+          id: `key_${preflightId}`,
+          idempotencyKey: sendCallId,
+          preflightId,
+          authorityEnvelopeId: "env-1",
+          authorityRevision: 1,
+          ...identity,
+          jobId: String(row.jobId),
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+          outcomeId: initialUncertain.id,
+          outcome: "outcome_uncertain",
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        initialUncertain.id,
+        String(row.jobId),
+        JSON.stringify(initialUncertain),
+      );
+    f.applications.beginSubmission(row.id, row.attempt);
+    f.applications.scheduleReceiptCheck(row.id, row.attempt);
+    f.applications.recordSubmission(row.id, row.attempt, initialUncertain);
+
+    // Phase 1: Automatic check starts, records in-flight investigations, then
+    // crashes/restarts BEFORE record_send_outcome commits (lost progress only).
+    await f.service.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [
+        { channel: "employer_site", result: "unavailable" },
+        { channel: "mailbox", result: "no_receipt_observed" },
+      ],
+    });
+    f.service.stop();
+    f.jobs.close();
+
+    // Restart #1: pending check survives, pre-press progress is untouched, and
+    // a fresh verification-only check runs automatically without resending.
+    const jobs1 = openJobStore(f.dbPath);
+    const apps1 = createApplicationStore(jobs1);
+    const guards1 = createSendGuards(jobs1);
+    const restarted1 = createApplicationService({
+      ...f.deps,
+      jobs: jobs1,
+      applications: apps1,
+      authorityRepository: guards1,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted1.stop();
+      jobs1.close();
+    });
+    expect(apps1.hasPendingReceiptCheck()).toBe(true);
+    expect(apps1.getAttemptProgress(row.id, row.attempt)).toMatchObject({
+      filledValues: prePressProgress.filledValues,
+    });
+    await restarted1.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+
+    // Phase 2: Second check records investigations AND commits outcome="confirmed"
+    // to the send ledger, then restarts BEFORE executeApplicationFlow returns.
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [
+        { channel: "employer_site", result: "unavailable" },
+        { channel: "mailbox", result: "receipt_observed" },
+      ],
+    });
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId,
+      outcome: "confirmed",
+      evidence: "Mailbox confirmed delivery after employer portal was unavailable.",
+      pageUrl: "https://replica.test/apply/1",
+    });
+    expect(recorded.recorded).toBe(true);
+    restarted1.stop();
+    jobs1.close();
+
+    // Restart #2: committed outcome is durable (NOT lost!), pending check is
+    // cleared, and no third verification or send runs.
+    const jobs2 = openJobStore(f.dbPath);
+    const apps2 = createApplicationStore(jobs2);
+    const guards2 = createSendGuards(jobs2);
+    const restarted2 = createApplicationService({
+      ...f.deps,
+      jobs: jobs2,
+      applications: apps2,
+      authorityRepository: guards2,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted2.stop();
+      jobs2.close();
+    });
+    await restarted2.start();
+    await settle();
+    expect(f.execute).toHaveBeenCalledTimes(2);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    expect(apps2.hasPendingReceiptCheck()).toBe(false);
+    expect(apps2.getApplication(row.id)?.state).toBe("submitted");
+    expect(jobs2.getJob(row.jobId)?.stage).toBe("applied");
+    expect(
+      apps2.getSubmissionReceipt(row.id)?.evidence[0]?.receiptCheck,
+    ).toEqual({
+      automatic: true,
+      investigations: [
+        { channel: "employer_site", result: "unavailable" },
+        { channel: "mailbox", result: "receipt_observed" },
+      ],
+    });
+  });
+
+  it("schedules an automatic receipt check on restart after a crash between receipt and persistence without sweeping already-uncertain siblings", async () => {
+    const f = await setup(2, 2, { onDisk: true });
+    const net = network(true);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.deps.connectivity = net.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const crashed = f.applications.claimNext()!;
+    const alreadyUncertain = f.applications.claimNext()!;
+    const at = new Date().toISOString();
+
+    const seedOutcome = (row: typeof crashed, suffix: string) => {
+      const identity = applicationIdentity(row.id, row.attempt);
+      const preflightId = `preflight_${suffix}`;
+      const sendCallId = `send_${suffix}`;
+      const outcome = SubmissionOutcomeRecordSchema.parse({
+        id: `outcome_${suffix}`,
+        preflightId,
+        idempotencyKey: sendCallId,
+        authorityEnvelopeId: "env-1",
+        authorityRevision: 1,
+        ...identity,
+        jobId: String(row.jobId),
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      f.jobs
+        .sql("INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)")
+        .run(
+          `key_${suffix}`,
+          sendCallId,
+          preflightId,
+          JSON.stringify({
+            id: `key_${suffix}`,
+            idempotencyKey: sendCallId,
+            preflightId,
+            authorityEnvelopeId: "env-1",
+            authorityRevision: 1,
+            ...identity,
+            jobId: String(row.jobId),
+            status: "outcome_uncertain",
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+            outcomeId: outcome.id,
+            outcome: "outcome_uncertain",
+          }),
+        );
+      f.jobs
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(outcome.id, String(row.jobId), JSON.stringify(outcome));
+      return { outcome, sendCallId };
+    };
+
+    // `crashed` was still `running` with a current-attempt `outcome_uncertain`
+    // ledger record and NO pending `application_receipt_checks` row (killed
+    // after 200 OK receipt before `record_send_outcome("confirmed")` persisted).
+    const crashedSend = seedOutcome(crashed, "after_receipt_before_persist");
+    // `alreadyUncertain` already finished its check earlier and sits in Needs you.
+    const siblingSend = seedOutcome(alreadyUncertain, "already_uncertain_sibling");
+    f.applications.beginSubmission(alreadyUncertain.id, alreadyUncertain.attempt);
+    f.applications.recordSubmission(
+      alreadyUncertain.id,
+      alreadyUncertain.attempt,
+      siblingSend.outcome,
+    );
+
+    f.service.stop();
+    f.jobs.close();
+
+    const jobs1 = openJobStore(f.dbPath);
+    const apps1 = createApplicationStore(jobs1);
+    const guards1 = createSendGuards(jobs1);
+    const restarted = createApplicationService({
+      ...f.deps,
+      jobs: jobs1,
+      applications: apps1,
+      authorityRepository: guards1,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs1.close();
+    });
+    await restarted.start();
+
+    expect(apps1.getApplication(crashed.id)).toMatchObject({
+      state: "uncertain",
+      attempt: 1,
+      receiptCheckPending: true,
+    });
+    expect(apps1.getApplication(alreadyUncertain.id)).toMatchObject({
+      state: "uncertain",
+      attempt: 1,
+    });
+    expect(apps1.getApplication(alreadyUncertain.id)?.receiptCheckPending).toBeUndefined();
+
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    expect(f.execute.mock.calls[0]![1].job.id).toBe(String(crashed.jobId));
+    expect(f.execute.mock.calls[0]![1].submitAuthorized).toBe(false);
+    expect(f.execute.mock.calls[0]![1].instructions).toContain(
+      UNCERTAIN_SEND_CHECK_INSTRUCTION,
+    );
+
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/employer/applied",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [{ channel: "employer_site", result: "receipt_observed" }],
+    });
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId: crashedSend.sendCallId,
+      outcome: "confirmed",
+      evidence: "Employer portal confirmed receipt after crash recovery.",
+      pageUrl: "https://replica.test/employer/applied",
+    });
+    expect(recorded.recorded).toBe(true);
+    f.releases.shift()!();
+
+    await vi.waitFor(() =>
+      expect(apps1.getApplication(crashed.id)?.state).toBe("submitted"),
+    );
+    expect(apps1.hasPendingReceiptCheck()).toBe(false);
+    expect(apps1.getApplication(alreadyUncertain.id)?.state).toBe("uncertain");
+    expect(
+      apps1.getSubmissionReceipt(crashed.id)?.evidence[0]?.receiptCheck,
+    ).toEqual({
+      automatic: true,
+      investigations: [{ channel: "employer_site", result: "receipt_observed" }],
+    });
+    expect(f.execute).toHaveBeenCalledTimes(1);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
+
+  it("settles a genuinely undelivered interrupted send to failed via automatic receipt check with zero auto-resend, then allows explicit re-Apply", async () => {
+    const f = await setup(1, 1, { onDisk: true });
+    const net = network(true);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.deps.connectivity = net.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    const identity = applicationIdentity(row.id, row.attempt);
+    const at = new Date().toISOString();
+    const sendCallId = `send_undelivered_${row.id}`;
+    const preflightId = `pre_undelivered_${row.id}`;
+    const initialUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: `outcome_undelivered_${row.id}`,
+      preflightId,
+      idempotencyKey: sendCallId,
+      authorityEnvelopeId: "env-1",
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.jobs
+      .sql("INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)")
+      .run(
+        `key_undelivered_${row.id}`,
+        sendCallId,
+        preflightId,
+        JSON.stringify({
+          id: `key_undelivered_${row.id}`,
+          idempotencyKey: sendCallId,
+          preflightId,
+          authorityEnvelopeId: "env-1",
+          authorityRevision: 1,
+          ...identity,
+          jobId: String(row.jobId),
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+          outcomeId: initialUncertain.id,
+          outcome: "outcome_uncertain",
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(initialUncertain.id, String(row.jobId), JSON.stringify(initialUncertain));
+    f.service.stop();
+    f.jobs.close();
+
+    const jobs1 = openJobStore(f.dbPath);
+    const apps1 = createApplicationStore(jobs1);
+    const guards1 = createSendGuards(jobs1);
+    const restarted = createApplicationService({
+      ...f.deps,
+      jobs: jobs1,
+      applications: apps1,
+      authorityRepository: guards1,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs1.close();
+    });
+    await restarted.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    expect(f.execute.mock.calls[0]![1].submitAuthorized).toBe(false);
+
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/employer/applied",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [
+        { channel: "employer_site", result: "no_receipt_observed" },
+        { channel: "mailbox", result: "no_receipt_observed" },
+      ],
+    });
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId,
+      outcome: "failed",
+      evidence: "Employer portal and mailbox confirm no application was received.",
+      pageUrl: "https://replica.test/employer/applied",
+    });
+    expect(recorded.recorded).toBe(true);
+    f.releases.shift()!();
+
+    await vi.waitFor(() =>
+      expect(apps1.getApplication(row.id)?.state).toBe("failed"),
+    );
+    expect(apps1.hasPendingReceiptCheck()).toBe(false);
+    expect(apps1.getSubmissionReceipt(row.id)).toMatchObject({
+      outcome: "not_submitted",
+      evidence: [
+        expect.objectContaining({
+          receiptCheck: {
+            automatic: true,
+            investigations: [
+              { channel: "employer_site", result: "no_receipt_observed" },
+              { channel: "mailbox", result: "no_receipt_observed" },
+            ],
+          },
+        }),
+      ],
+    });
+    // Zero automatic retry after not_submitted.
+    await settle();
+    expect(f.execute).toHaveBeenCalledTimes(1);
+
+    // Explicit user re-Apply starts attempt 2 cleanly.
+    expect(restarted.retryPreparation(row.id)).toBe(true);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(apps1.getApplication(row.id)?.attempt).toBe(2);
+    expect(f.execute.mock.calls[1]![1].idempotencyKey).not.toBe(sendCallId);
+  });
+
+  it("handles mistaken operator denial ('It didn't go through') to stopped, then explicit re-Apply confirming the original send without a duplicate send", async () => {
+    const f = await setup(1, 1, { onDisk: true });
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    const identity = applicationIdentity(row.id, row.attempt);
+    const at = new Date().toISOString();
+    const docSha = "88".repeat(32);
+    f.applications.setResumeArtifact(
+      row.id,
+      row.attempt,
+      {
+        id: "r_mistaken_denial_1",
+        jobId: String(row.jobId),
+        source: "tailored_export",
+        fileName: "resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("resume.pdf"),
+        sha256: docSha,
+        approvedAt: at,
+      },
+      "digest-mistaken-denial-1",
+    );
+    const sendCallId = `send_mistaken_${row.id}`;
+    const preflightId = `pre_mistaken_${row.id}`;
+    f.applications.saveAttemptProgress(row.id, row.attempt, {
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Cover letter"],
+      filledValues: [{ field: "Cover letter", value: "Cover token MISTAKEN-1" }],
+      uploadedFiles: [{ field: "Resume", fileName: "resume.pdf" }],
+      sends: [
+        {
+          sendCallId,
+          observation: {
+            pageUrl: "https://replica.test/apply/1",
+            headings: ["Apply"],
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Cover letter"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          review: ApplicationReviewCardSchema.parse({
+            siteLabel: "Replica",
+            pageUrl: "https://replica.test/apply/1",
+            answers: [
+              {
+                question: "Cover letter",
+                answer: "Cover token MISTAKEN-1",
+                source: "generated",
+                written: true,
+              },
+            ],
+            attachments: [
+              {
+                field: "Resume",
+                label: "Resume",
+                fileName: "resume.pdf",
+                savedSha256: docSha,
+                documentId: "r_mistaken_denial_1",
+              },
+            ],
+            letter: null,
+            preparedAt: at,
+          }),
+        },
+      ],
+    });
+    const initialUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: `outcome_mistaken_${row.id}`,
+      preflightId,
+      idempotencyKey: sendCallId,
+      authorityEnvelopeId: "env-1",
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.jobs
+      .sql("INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)")
+      .run(
+        `key_mistaken_${row.id}`,
+        sendCallId,
+        preflightId,
+        JSON.stringify({
+          id: `key_mistaken_${row.id}`,
+          idempotencyKey: sendCallId,
+          preflightId,
+          authorityEnvelopeId: "env-1",
+          authorityRevision: 1,
+          ...identity,
+          jobId: String(row.jobId),
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+          outcomeId: initialUncertain.id,
+          outcome: "outcome_uncertain",
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(initialUncertain.id, String(row.jobId), JSON.stringify(initialUncertain));
+    f.applications.beginSubmission(row.id, row.attempt);
+    f.applications.recordSubmission(row.id, row.attempt, initialUncertain);
+
+    // Operator mistakenly clicks "It didn't go through" (keyed resolution).
+    const deniedOutcome = SubmissionOutcomeRecordSchema.parse({
+      ...initialUncertain,
+      id: `outcome_mistaken_${row.id}_denied`,
+      outcome: "not_submitted",
+      verifiedAt: at,
+      evidence: [
+        {
+          id: `ev_mistaken_${row.id}_denied`,
+          kind: "operator_confirmation",
+          observedAt: at,
+          destination: { origin: "https://replica.test", safePath: "/apply/1" },
+          artifactRefId: null,
+          summary: "You reported that this application was not sent.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "policy_decision" },
+    });
+    const denied = await guards.resolveSubmissionOutcome({
+      expectedOutcomeId: initialUncertain.id,
+      expectedIdempotencyRevision: 1,
+      outcome: deniedOutcome,
+    });
+    expect(denied.status).toBe("recorded");
+    expect(f.applications.getApplication(row.id)).toMatchObject({
+      state: "stopped",
+      error: "You reported that this application was not sent.",
+      submittedAt: null,
+    });
+
+    // Start service: zero automatic resend after operator denial.
+    await f.service.start();
+    await settle();
+    expect(f.execute).not.toHaveBeenCalled();
+
+    // Operator explicitly clicks Apply again -> attempt 2 opens site, sees earlier receipt, confirms attempt 1!
+    expect(f.service.retryPreparation(row.id)).toBe(true);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    expect(f.applications.getApplication(row.id)?.attempt).toBe(2);
+
+    const confirmed = await preparation.recordSendOutcome!({
+      sendCallId,
+      outcome: "confirmed",
+      evidence: "Employer portal confirms attempt 1 was already received.",
+      pageUrl: "https://replica.test/employer/applied",
+    });
+    expect(confirmed.recorded).toBe(true);
+    f.releases.shift()!();
+
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row.id)?.state).toBe("submitted"),
+    );
+    expect(f.jobs.getJob(row.jobId)?.stage).toBe("applied");
+    expect(f.applications.getWork(row.id)?.reviewCard?.answers).toContainEqual(
+      expect.objectContaining({
+        question: "Cover letter",
+        answer: "Cover token MISTAKEN-1",
+      }),
+    );
+    expect(f.applications.getSendHistory(row.id).map((r) => r.outcome)).toEqual([
+      "outcome_uncertain",
+      "not_submitted",
+      "submitted",
+    ]);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
 });

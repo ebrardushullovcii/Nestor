@@ -30,3 +30,4 @@ export * from "./assistant";
 
 export { savedResumeDigestMatches } from "./internal/resume-file-integrity";
 export { readJobFromBrowserPage } from "./browser-page-job";
+export * from "./replies";

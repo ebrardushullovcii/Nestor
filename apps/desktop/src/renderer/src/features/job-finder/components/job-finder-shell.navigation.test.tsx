@@ -2,6 +2,7 @@
 
 import {} from "@nestor/contracts";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -253,6 +254,42 @@ describe("JobFinderShell one navigation model", () => {
     expect(findJobs.querySelector(".sr-only")?.textContent).toBe("Find jobs");
   });
 
+  it("folds in one frame: no eased width or inset, and the control shows the new state", () => {
+    renderShell();
+    const sidebar = document.querySelector<HTMLElement>(
+      "[data-job-finder-sidebar]",
+    );
+    const content = document.querySelector<HTMLElement>(
+      "[data-job-finder-shell-content]",
+    );
+    // An eased width kept the sidebar and the page out of step and cut
+    // labels mid-word while the whole page reflowed on every frame.
+    for (const element of [sidebar, content]) {
+      expect(element?.className).not.toMatch(/transition-\[(width|padding)\]/);
+      expect(element?.className).not.toMatch(/\btransition-all\b/);
+    }
+    const collapse = screen.getByRole("button", { name: "Collapse sidebar" });
+    expect(collapse.querySelector("svg.lucide-panel-left-close")).toBeTruthy();
+    fireEvent.click(collapse);
+    const expand = screen.getByRole("button", { name: "Expand sidebar" });
+    expect(expand.querySelector("svg.lucide-panel-left-open")).toBeTruthy();
+  });
+
+  it("lays the Speed note over the destinations' free foot instead of taking room from the list", () => {
+    renderShell();
+    const nav = screen.getByRole("navigation", {
+      name: "Job Finder sidebar destinations",
+    });
+    const region = document.querySelector<HTMLElement>(
+      "[data-speed-tip-region]",
+    );
+    // Same box as the list, laid over it: its arrival changes no height.
+    expect(region?.parentElement).toBe(nav.parentElement);
+    expect(region?.className).toContain("absolute");
+    expect(nav.parentElement?.className).toContain("relative");
+    expect(nav.className).toContain("flex-1");
+  });
+
   it("shows the rail below 1200px and offers no fold control there", () => {
     stubNarrowWindow(true);
     renderShell();
@@ -278,18 +315,231 @@ describe("JobFinderShell one navigation model", () => {
     renderShell("/job-finder/discovery");
     const active = screen.getByRole("button", { name: "Find jobs" });
     expect(active.getAttribute("aria-current")).toBe("page");
-    expect(active.className).toContain("selected-bar");
+    expect(active.querySelectorAll("[data-sidebar-selected-bar]")).toHaveLength(
+      1,
+    );
+    expect(
+      active.querySelector("[data-sidebar-selected-bar]")?.className,
+    ).toContain("bg-(--row-selected-bar)");
     expect(active.className).toContain("bg-(--nav-active-surface)");
     expect(active.className).toContain("font-medium");
     const idle = screen.getByRole("button", { name: "Home" });
     expect(idle.getAttribute("aria-current")).toBeNull();
-    expect(idle.className).not.toContain("selected-bar");
+    expect(idle.querySelector("[data-sidebar-selected-bar]")).toBeNull();
+    expect(
+      document.querySelectorAll("[data-sidebar-selected-bar]"),
+    ).toHaveLength(1);
+  });
+
+  it("moves the selection in the same commit as the page, with no fading tint left behind", () => {
+    renderShell("/job-finder/home");
+    const sidebar = screen.getByRole("complementary", {
+      name: "Job Finder sidebar",
+    });
+    const home = within(sidebar).getByRole("button", { name: "Home" });
+    const findJobs = within(sidebar).getByRole("button", { name: "Find jobs" });
+    fireEvent.click(findJobs);
+    expect(findJobs.getAttribute("aria-current")).toBe("page");
+    expect(home.getAttribute("aria-current")).toBeNull();
+    expect(home.className).not.toContain("bg-(--nav-active-surface)");
+    expect(home.querySelector("[data-sidebar-selected-bar]")).toBeNull();
+    expect(
+      document.querySelectorAll("[data-sidebar-selected-bar]"),
+    ).toHaveLength(1);
+    // No colour transition at rest: the row being left loses its tint in
+    // the same frame; only the hover wash eases in.
+    for (const row of [home, findJobs]) {
+      expect(row.className.split(/\s+/)).not.toContain("transition-colors");
+    }
+    expect(home.className).toContain("hover:transition-colors");
+  });
+
+  it("gives pointer-down only a local press: no route, no selected state", () => {
+    renderShell("/job-finder/home");
+    const sidebar = screen.getByRole("complementary", {
+      name: "Job Finder sidebar",
+    });
+    const findJobs = within(sidebar).getByRole("button", { name: "Find jobs" });
+    expect(findJobs.className).toContain("active:bg-pressed");
+    fireEvent.pointerDown(findJobs);
+    fireEvent.mouseDown(findJobs);
+    expect(findJobs.getAttribute("aria-current")).toBeNull();
+    expect(findJobs.querySelector("[data-sidebar-selected-bar]")).toBeNull();
+    expect(
+      within(sidebar)
+        .getByRole("button", { name: "Home" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+    expect(screen.getByRole("main").getAttribute("aria-label")).toBe("Home");
+  });
+
+  it("settles only the new bar, 70% to full height about its centre in 110 ms, on each change", () => {
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      value: animate,
+    });
+    try {
+      renderShell("/job-finder/home");
+      // The first frame is the shell's own entrance: nothing settles.
+      expect(animate).not.toHaveBeenCalled();
+      const sidebar = screen.getByRole("complementary", {
+        name: "Job Finder sidebar",
+      });
+      // Rapid activation: each one is whole at once and settles its own bar.
+      for (const name of ["Find jobs", "Shortlisted", "Applications"]) {
+        fireEvent.click(within(sidebar).getByRole("button", { name }));
+      }
+      expect(animate).toHaveBeenCalledTimes(3);
+      const lastTarget = animate.mock.contexts.at(-1) as HTMLElement;
+      expect(lastTarget.hasAttribute("data-sidebar-selected-bar")).toBe(true);
+      expect(lastTarget.closest("button")?.getAttribute("aria-label")).toMatch(
+        /^Applications/,
+      );
+      expect(animate).toHaveBeenLastCalledWith(
+        [
+          { opacity: 1, transform: "scaleY(0.7)" },
+          { opacity: 1, transform: "none" },
+        ],
+        expect.objectContaining({ duration: 110 }),
+      );
+      // Folding the sidebar is not a new destination.
+      fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+      expect(animate).toHaveBeenCalledTimes(3);
+      // Keyboard activation is a click on the focused row.
+      const settings = within(sidebar).getByRole("button", {
+        name: "Settings",
+      });
+      settings.focus();
+      fireEvent.click(settings);
+      expect(settings.getAttribute("aria-current")).toBe("page");
+      expect(animate).toHaveBeenCalledTimes(4);
+    } finally {
+      delete (HTMLElement.prototype as { animate?: unknown }).animate;
+    }
+  });
+
+  it("plays no settle under Reduce Motion; the selection is still immediate", () => {
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      value: animate,
+    });
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn().mockImplementation(
+        (query: string) =>
+          ({
+            matches: query === "(prefers-reduced-motion: reduce)",
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      ),
+    });
+    try {
+      renderShell("/job-finder/home");
+      const findJobs = within(
+        screen.getByRole("complementary", { name: "Job Finder sidebar" }),
+      ).getByRole("button", { name: "Find jobs" });
+      fireEvent.click(findJobs);
+      expect(findJobs.getAttribute("aria-current")).toBe("page");
+      expect(
+        findJobs.querySelector("[data-sidebar-selected-bar]"),
+      ).toBeTruthy();
+      expect(animate).not.toHaveBeenCalled();
+    } finally {
+      delete (HTMLElement.prototype as { animate?: unknown }).animate;
+    }
+  });
+
+  it("keeps the rail's label and tooltip name for the selected row", () => {
+    stubNarrowWindow(true);
+    renderShell("/job-finder/review-queue");
+    const row = within(
+      screen.getByRole("complementary", { name: "Job Finder sidebar" }),
+    ).getByRole("button", { name: "Shortlisted" });
+    expect(row.getAttribute("aria-current")).toBe("page");
+    expect(row.querySelector("[data-sidebar-selected-bar]")).toBeTruthy();
+    expect(
+      row.querySelector("[data-sidebar-destination-label]")?.className,
+    ).toContain("sr-only");
+  });
+
+  it("gives icon-only rail items a compact centred pill and keeps the count slot for counted ones", () => {
+    stubNarrowWindow(true);
+    render(
+      <MemoryRouter initialEntries={["/job-finder/home"]}>
+        <JobFinderShell
+          platform="win32"
+          stageCounts={{
+            found: 8821,
+            hidden: 0,
+            shortlisted: 0,
+            resume: 0,
+            applied: 353,
+          }}
+        >
+          <div>Current screen</div>
+        </JobFinderShell>
+      </MemoryRouter>,
+    );
+    const sidebar = screen.getByRole("complementary", {
+      name: "Job Finder sidebar",
+    });
+    const rail = (name: string) =>
+      within(sidebar).getByRole("button", { name });
+
+    // Home was a 44px item with its icon pinned to the top over an empty
+    // count line: the selected tint showed dead space under the glyph.
+    for (const name of ["Home", "Profile", "Settings", "Keyboard shortcuts"]) {
+      const row = rail(name);
+      expect(row.className).toContain("h-9");
+      expect(row.className).toContain("justify-center");
+      expect(row.className).not.toContain("h-11");
+      expect(row.className).not.toContain("flex-col");
+      expect(row.querySelector("[data-rail-count]")).toBeNull();
+    }
+    expect(rail("Home").getAttribute("aria-current")).toBe("page");
+
+    // Counted destinations stack icon and figure, centred in a 44px slot.
+    const findJobs = rail("Find jobs");
+    expect(findJobs.className).toContain("h-11");
+    expect(findJobs.className).toContain("flex-col");
+    expect(findJobs.className).toContain("justify-center");
+    // The figure's line has room under its digits: the stack sits 1px low.
+    expect(findJobs.className).toContain("pt-0.5");
+    expect(
+      findJobs.querySelector("[data-rail-count] [data-slot='count']")
+        ?.textContent,
+    ).toBe("8,821");
+
+    // A zero count keeps the slot (nothing below moves when it arrives or
+    // clears) but draws no empty line: the icon centres alone.
+    const shortlisted = rail("Shortlisted");
+    expect(shortlisted.className).toContain("h-11");
+    expect(shortlisted.className).toContain("justify-center");
+    expect(shortlisted.className).not.toContain("pt-0.5");
+    expect(shortlisted.querySelector("[data-rail-count]")).toBeNull();
+
+    // Inset the 2px keyboard focus ring inside each sidebar button so tabbing
+    // onto an adjacent row never overlaps the active pill or its leading bar.
+    for (const name of [
+      "Home",
+      "Profile",
+      "Find jobs",
+      "Settings",
+      "Keyboard shortcuts",
+    ]) {
+      expect(rail(name).className).toContain("focus-ring");
+      expect(rail(name).className).toContain("focus-visible:-outline-offset-2");
+    }
   });
 
   it("hides zero counts and keeps inventory and attention apart", () => {
     render(
       <MemoryRouter initialEntries={["/job-finder/home"]}>
         <JobFinderShell
+          needsYouBlocked={2}
           needsYouCount={1}
           platform="win32"
           stageCounts={{
@@ -324,6 +574,10 @@ describe("JobFinderShell one navigation model", () => {
     );
     expect(badge?.textContent).toBe("1");
     expect(badge?.className).toContain("bg-(--warning-text)");
+    // One card can hold up several applications: the tooltip names both.
+    expect(needsYou.getAttribute("title")).toBe(
+      "Needs you: 1 unresolved · 2 applications waiting",
+    );
 
     cleanup();
     render(
@@ -1037,5 +1291,62 @@ describe("JobFinderShell header mask", () => {
     expect(mask?.className).toContain(SHELL_HEADER_MASK_HEIGHT_CLASS);
     expect(mask?.className).toContain("bg-(--background)");
     expect(mask?.className).not.toContain("bg-gradient-to-b");
+  });
+
+  it("preserves focus already placed on a visible control inside main across route transitions", () => {
+    let rafCallback: FrameRequestCallback | null = null;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => {
+        rafCallback = callback;
+        return 1;
+      });
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => undefined);
+    try {
+      render(
+        <MemoryRouter initialEntries={["/job-finder/review-queue"]}>
+          <JobFinderShell platform="darwin">
+            <div data-kept-route="hidden">
+              <button type="button">Hidden control</button>
+            </div>
+            <div data-kept-route="shown">
+              <button type="button">Back to the list</button>
+            </div>
+          </JobFinderShell>
+        </MemoryRouter>,
+      );
+
+      // Focus placed on a visible control (like a sheet's Back button) stays there.
+      const backButton = screen.getByRole("button", {
+        name: "Back to the list",
+      });
+      backButton.focus();
+      expect(document.activeElement).toBe(backButton);
+      act(() => {
+        rafCallback?.(16);
+      });
+      expect(document.activeElement).toBe(backButton);
+
+      // Focus left inside a hidden kept route moves to main on the next route transition.
+      const hiddenButton = screen.getByRole("button", {
+        name: "Hidden control",
+      });
+      hiddenButton.focus();
+      fireEvent.click(
+        within(
+          screen.getByRole("complementary", { name: "Job Finder sidebar" }),
+        ).getByRole("button", { name: /^Find jobs/ }),
+      );
+      hiddenButton.focus();
+      act(() => {
+        rafCallback?.(32);
+      });
+      expect(document.activeElement).toBe(document.querySelector("main"));
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 });

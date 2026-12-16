@@ -25,6 +25,14 @@ import { ProfileListEditor } from "./profile-list-editor";
 import { ProfileRecordCard } from "./profile-record-card";
 import { ProfileSectionHeader } from "./profile-section-header";
 import { useProfileAppendedRecordOpenSignal } from "./use-profile-appended-record-open-signal";
+import {
+  buildExperienceFormFingerprint,
+  getProfileFormRecordOrigin,
+} from "../../lib/profile-editor-review-candidates";
+import {
+  SUGGESTION_STATUS_LABEL,
+  useRevealedSuggestionRows,
+} from "./use-revealed-suggestion-rows";
 
 /**
  * Employment type is a short fixed list. An unrecognised stored value (an
@@ -116,7 +124,18 @@ export function ProfileExperienceTab({
   onContinueWithoutWorkHistory,
 }: ProfileExperienceTabProps) {
   const { control, register, setValue, watch } = profileForm;
-  const hasWorkHistory = experienceArray.fields.length > 0;
+  const isRowShown = useRevealedSuggestionRows(focusRecordId);
+  // An imported role that is not saved yet is not part of the work history:
+  // it stays out of the list until the person opens it from its review item
+  // or has already changed it.
+  const shownRows = experienceArray.fields.flatMap((entry, index) => {
+    const value = watch(`records.experiences.${index}`);
+    const origin = value
+      ? getProfileFormRecordOrigin(value, buildExperienceFormFingerprint(value))
+      : "saved";
+    return isRowShown(entry.id, origin) ? [{ entry, index, origin }] : [];
+  });
+  const hasWorkHistory = shownRows.length > 0;
   const {
     forgetAppendedRecord,
     getAppendedRecordOpenSignal,
@@ -223,7 +242,8 @@ export function ProfileExperienceTab({
 
       <div className="grid gap-4">
         {hasWorkHistory ? (
-          experienceArray.fields.map((entry, index) => {
+          shownRows.map(({ entry, index, origin }, position) => {
+            const isSuggestion = origin !== "saved";
             const currentRole = watch(`records.experiences.${index}.isCurrent`);
             const recordTitle =
               watch(`records.experiences.${index}.title`)?.trim() ||
@@ -235,32 +255,47 @@ export function ProfileExperienceTab({
                 id={`experience-record-${entry.id}`}
                 key={entry.fieldKey}
                 defaultOpen={
-                  index === 0 || currentRole || entry.id === focusRecordId
+                  position === 0 || currentRole || entry.id === focusRecordId
                 }
                 forceOpenSignal={
                   entry.id === focusRecordId
                     ? focusRecordOpenSignal
                     : getAppendedRecordOpenSignal(entry.id)
                 }
+                statusLabel={isSuggestion ? SUGGESTION_STATUS_LABEL : undefined}
                 summary={buildRoleSummary(index)}
                 title={recordTitle}
               >
+                {isSuggestion ? (
+                  <p
+                    className="text-sm leading-6 text-foreground-soft"
+                    data-profile-suggested-record
+                  >
+                    Suggested from your resume. It is not in your work history
+                    until you confirm it; any change you make here adds it when
+                    you save.
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
                     Role details
                   </p>
-                  <Button
-                    aria-label={`Remove ${recordTitle}`}
-                    className="text-destructive hover:text-destructive"
-                    disabled={isProfileSetupPending}
-                    pending={isProfileSetupPending}
-                    onClick={() => handleRemoveExperience(index)}
-                    size="compact"
-                    type="button"
-                    variant="outline"
-                  >
-                    Remove
-                  </Button>
+                  {/* An untouched suggestion has nothing to remove: Dismiss
+                      in its review item is how it goes away. */}
+                  {origin !== "suggestion" ? (
+                    <Button
+                      aria-label={`Remove ${recordTitle}`}
+                      className="text-destructive hover:text-destructive"
+                      disabled={isProfileSetupPending}
+                      pending={isProfileSetupPending}
+                      onClick={() => handleRemoveExperience(index)}
+                      size="compact"
+                      type="button"
+                      variant="outline"
+                    >
+                      Remove
+                    </Button>
+                  ) : null}
                 </div>
 
                 <div className="grid gap-(--gap-content) md:grid-cols-2">
@@ -338,7 +373,10 @@ export function ProfileExperienceTab({
                       {...register(`records.experiences.${index}.location`)}
                     />
                   </Field>
-                  <fieldset className="grid min-w-0 gap-(--gap-field)">
+                  <fieldset
+                    className="grid min-w-0 gap-(--gap-field)"
+                    id={buildExperienceFieldId(entry.id, "work-mode")}
+                  >
                     {/* Same casing as the field labels beside it. */}
                     <legend className="text-(length:--text-field-label) font-medium tracking-(--tracking-label) text-muted-foreground">
                       Work mode at this job
@@ -497,6 +535,7 @@ export function ProfileExperienceTab({
                       setValue(
                         `records.experiences.${index}.achievements`,
                         joinListInput(values),
+                        { shouldDirty: true, shouldTouch: true },
                       )
                     }
                     placeholder="Add one achievement"
@@ -512,6 +551,7 @@ export function ProfileExperienceTab({
                       setValue(
                         `records.experiences.${index}.skills`,
                         joinListInput(values),
+                        { shouldDirty: true, shouldTouch: true },
                       )
                     }
                     placeholder="Add one skill"

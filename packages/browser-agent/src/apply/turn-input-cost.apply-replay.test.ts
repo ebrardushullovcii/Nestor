@@ -375,6 +375,7 @@ test("bounds large unrelated application history on Turn 1 while preserving full
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 5,
+      location: "Remote",
       title: "Backend Engineer",
       submittedAt: "2026-12-01T08:00:00Z",
       sameTitle: false,
@@ -443,6 +444,16 @@ test("surfaces alreadySentToEmployer with sameTitle=true first and excludes non-
             url: "https://fico.example.test/jobs/2",
             applyUrl: null,
             submissionOutcome: null,
+            openSteps: [
+              {
+                taskId: 84,
+                kind: "captcha",
+                prompt: "Finish signing in on this board.",
+                siteOrigin: "https://board.example.test",
+                openedAt: at,
+                parked: true,
+              },
+            ],
           },
           {
             source: "applications",
@@ -488,7 +499,9 @@ test("surfaces alreadySentToEmployer with sameTitle=true first and excludes non-
     "application_14",
   );
   expect(messages.job).toContain("alreadySentToEmployer");
+  expect(messages.job).toContain("leave parked steps and other drafts alone");
   const jobData = messageData<{
+    sameEmployerHistory: Array<{ id: number }>;
     alreadySentToEmployer: Array<{
       applicationId: number;
       title: string;
@@ -496,20 +509,99 @@ test("surfaces alreadySentToEmployer with sameTitle=true first and excludes non-
       sameTitle: boolean;
     }>;
   }>(messages.job);
+  expect(jobData.sameEmployerHistory.find((row) => row.id === 12)).toMatchObject({
+    openSteps: [
+      {
+        taskId: 84,
+        kind: "captcha",
+        prompt: "Finish signing in on this board.",
+        siteOrigin: "https://board.example.test",
+        openedAt: at,
+        parked: true,
+      },
+    ],
+  });
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 13,
+      location: "Remote",
       title: "Software Engineer",
       submittedAt: "2026-11-30T12:00:00Z",
       sameTitle: true,
     },
     {
       applicationId: 11,
+      location: "Remote",
       title: "Platform Engineer",
       submittedAt: "2026-11-28T09:00:00Z",
       sameTitle: false,
     },
   ]);
+});
+
+test("distinguishes earlier unresolved sends from confirmations across redirects and shared forms", () => {
+  const input = sources();
+  input.posting.company = "Acorn";
+  const at = "2026-11-27T02:28:08Z";
+  const url = "https://employer.test/jobs/42/apply";
+  const record = {
+    source: "applications" as const,
+    id: 2,
+    jobId: 77,
+    mode: "autonomous_submit" as const,
+    title: "Engineer",
+    company: "Acorn",
+    location: "Remote",
+    state: "uncertain" as const,
+    attempt: 1,
+    queuedAt: at,
+    updatedAt: at,
+    submittedAt: null,
+    error: null,
+    url: "https://other-board.test/123",
+    applyUrl: null,
+    recordedUrls: [url],
+    submissionOutcome: null,
+  };
+  const messages = applicationModelFactsMessages(
+    {
+      ...input,
+      history: {
+        applications: [
+          record,
+          {
+            ...record,
+            id: 3,
+            jobId: 78,
+            title: "Another role",
+            recordedUrls: [],
+          },
+          { ...record, id: 4, jobId: 79, state: "failed" },
+          {
+            ...record,
+            id: 5,
+            jobId: 80,
+            state: "running",
+            url: "https://new-board.test/jobs/876",
+            applyUrl: url,
+            recordedUrls: [],
+          },
+        ],
+        tracker: [],
+      },
+    },
+    true,
+    "application_5",
+    undefined,
+    url,
+  );
+  expect(messages.job).toContain("Different roles may share a form");
+  const data = messageData(messages.job);
+  expect(data.unresolvedPriorSends).toMatchObject([
+    { applicationId: 2, samePostingUrl: true, urls: [record.url, url] },
+    { applicationId: 3, samePostingUrl: false, title: "Another role" },
+  ]);
+  expect(data.alreadySentToEmployer ?? []).toEqual([]);
 });
 
 test("recognizes already-sent postings missing applyUrl via recordedUrls and trailing /apply normalization", () => {
@@ -584,6 +676,7 @@ test("recognizes already-sent postings missing applyUrl via recordedUrls and tra
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 46,
+      location: "Remote",
       title: "Senior Full-Stack Engineer / Technical Lead",
       submittedAt: at,
       sameTitle: false,
@@ -691,6 +784,7 @@ test("keeps distinct query-param postings and distinct employers apart on shared
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 102,
+      location: "Remote",
       title: "Staff Engineer",
       submittedAt: at,
       sameTitle: false,

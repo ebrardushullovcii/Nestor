@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  JobSiteYieldMetricsQuerySchema,
+  JobSiteYieldMetricsSchema,
+} from "./ai-usage";
 import { SourceInstructionStatusSchema } from "./base";
 import type { JobDiscoveryTarget } from "./discovery";
 
@@ -18,6 +22,48 @@ const SiteUrlSchema = z
 export const JobSiteAddedBySchema = z.enum(["user", "assistant"]);
 export type JobSiteAddedBy = z.infer<typeof JobSiteAddedBySchema>;
 
+/** A candidate profile on the job site is separate from Nestor's local Profile. */
+export const JobSiteProfileReportSchema = z
+  .object({
+    account: z.enum(["created", "signed_in", "sign_in_needed", "not_required", "unknown"]),
+    profile: z.enum(["saved", "unchanged", "partial", "unavailable", "unknown"]),
+    resume: z.enum(["uploaded", "already_present", "not_uploaded", "unknown"]),
+    summary: z.string().trim().min(1),
+    updatedFields: z.array(z.string().trim().min(1)),
+    remaining: z.array(z.string().trim().min(1)),
+    /** One action only the person can take. Absent on older reports. */
+    personStep: z.string().trim().min(1).nullish(),
+    /** An observed reusable profile path with no private query or fragment. */
+    profileUrl: SiteUrlSchema.nullable(),
+  })
+  .strict();
+export type JobSiteProfileReport = z.infer<typeof JobSiteProfileReportSchema>;
+
+/** A stopped or failed update retains the last reported state for review. */
+export const JobSiteProfileStateSchema = z
+  .object({
+    status: z.enum(["running", "finished", "stopped", "failed"]),
+    startedAt: z.string().datetime(),
+    reportedAt: z.string().datetime().nullable(),
+    /** The most recent report can also come from a job the person selected. */
+    reportedDuring: z.enum(["setup", "application"]).optional(),
+    /** Address selected for this report, independent of later Profile edits. */
+    intendedEmail: z.string().min(1).nullish(),
+    reviewedAt: z.string().datetime().nullable(),
+    /** When setup first reported creating the site's account. */
+    creationReportedAt: z.string().datetime().nullable().optional(),
+    originalFileName: z.string().nullable(),
+    report: JobSiteProfileReportSchema.nullable(),
+    error: z.string().nullable(),
+    /**
+     * Why a failed run could not use AI: no AI account is connected, or the
+     * connected one refused access. Settings is where either is fixed.
+     */
+    failure: z.enum(["ai_not_connected", "ai_access"]).nullish(),
+  })
+  .strict();
+export type JobSiteProfileState = z.infer<typeof JobSiteProfileStateSchema>;
+
 export const JobSiteSchema = z.object({
   id: z.number().int().positive(),
   label: z.string().trim().min(1).max(300),
@@ -28,6 +74,7 @@ export const JobSiteSchema = z.object({
   health: z.enum(["unknown", "healthy", "needs_sign_in", "blocked", "failed"]),
   lastSearchedAt: z.string().nullable(),
   signInState: z.enum(["unknown", "not_required", "required", "signed_in"]),
+  siteProfile: JobSiteProfileStateSchema.optional(),
   customInstructions: z.string().nullable(),
   instructionStatus: SourceInstructionStatusSchema,
   validatedInstructionId: z.string().nullable(),
@@ -125,6 +172,25 @@ export const JobSitePageSchema = z.object({
   counts: JobSiteCountsSchema,
 });
 export type JobSitePage = z.infer<typeof JobSitePageSchema>;
+
+export const JobSiteYieldQuerySchema = JobSiteListQuerySchema.omit({
+  selection: true,
+}).extend({
+  windowDays: JobSiteYieldMetricsQuerySchema.shape.windowDays,
+  siteIds: z.array(JobSiteSchema.shape.id).optional(),
+  sort: JobSiteListSortSchema.default("fit65_desc"),
+  limit: JobSiteListQuerySchema.shape.limit.removeDefault().default(10),
+});
+export const JobSiteYieldPageSchema = JobSitePageSchema.pick({
+  total: true,
+  nextCursor: true,
+}).extend({
+  windowDays: z.number().int().positive(),
+  since: z.string().datetime(),
+  generatedAt: z.string().datetime(),
+  rows: z.array(JobSiteSchema.extend({ metrics: JobSiteYieldMetricsSchema })),
+});
+export type JobSiteYieldPage = z.infer<typeof JobSiteYieldPageSchema>;
 
 export const AddJobSitesInputSchema = z
   .object({
@@ -254,8 +320,9 @@ export type SetJobSitesEnabledInput = z.input<
 export function jobSiteLabel(address: string): string {
   const url = new URL(address);
   const first = url.pathname.split("/").filter(Boolean)[0];
+  const host = url.host.replace(/^www\./iu, "");
   return first
-    ? `${url.host.replace(/^www\./iu, "")}/${first}`
+    ? `${host}/${first}`.slice(0, 300)
     : url.hostname.replace(/^www\./iu, "");
 }
 
@@ -302,9 +369,18 @@ export function siteComparisonKey(value: string): string {
   return `${host}${pathname}${query}`;
 }
 
+/** Host (with any port) without a leading www, for matching a page to the
+ * saved site it belongs to. Null for an address that is not a site URL. */
+export function siteHostKey(value: string): string | null {
+  const canonical = canonicalJobSiteUrl(value);
+  return canonical
+    ? new URL(canonical).host.toLowerCase().replace(/^www\./u, "")
+    : null;
+}
+
 export const BatchJobSourceEntrySchema = z
   .object({
-    url: z.string().trim().min(1).max(2000),
+    url: z.string().trim().min(1),
     label: z.string().trim().min(1).max(300).optional(),
     reason: z.string().trim().min(1).max(500).optional(),
     region: z.string().trim().min(1).max(160).optional(),
@@ -316,7 +392,7 @@ export type BatchJobSourceEntry = z.infer<typeof BatchJobSourceEntrySchema>;
 export const BatchManageJobSourcesInputSchema = z
   .object({
     action: z.enum(["add", "remove"]),
-    sources: z.array(BatchJobSourceEntrySchema).max(50).default([]),
+    sources: z.array(BatchJobSourceEntrySchema).default([]),
     batchId: z.string().trim().min(1).max(200).optional(),
     requestSummary: z.string().trim().min(1).max(500).optional(),
     addedBy: JobSiteAddedBySchema.default("assistant"),

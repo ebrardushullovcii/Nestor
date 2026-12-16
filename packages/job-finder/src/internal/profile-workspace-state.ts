@@ -3,10 +3,12 @@ import {
   deriveProfileSetupState,
   evaluateProfileSetupReadiness,
   getProfileSetupLandingStep,
+  isRejectedReplacementResumeImport,
   type CandidateProfile,
   type JobSearchPreferences,
   type ProfileSetupState,
   type ResumeImportFieldCandidate,
+  type ResumeImportRunStatus,
   type ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
 
@@ -56,6 +58,32 @@ function mergeReviewItems(
   return merged;
 }
 
+/**
+ * The import guided setup and the profile build on: the newest one, unless
+ * that was a file the model said is not a resume, tried while another resume
+ * stays the working one. That file never replaced it, so the working
+ * resume's own import, and the suggestions it still holds open, stay
+ * current. A rejected first file is still the newest import.
+ */
+export async function readCurrentResumeImportRun(
+  repository: Pick<ProfileContext["repository"], "getLatestResumeImportRun">,
+  profile: Pick<CandidateProfile, "baseResume">,
+): Promise<
+  Awaited<ReturnType<ProfileContext["repository"]["getLatestResumeImportRun"]>>
+> {
+  const newest = await repository.getLatestResumeImportRun();
+  return isRejectedReplacementResumeImport(newest, profile.baseResume)
+    ? repository.getLatestResumeImportRun(profile.baseResume.id)
+    : newest;
+}
+
+/** An import that has finished reading: its open suggestions are current. */
+export function isFinishedResumeImportRunStatus(
+  status: ResumeImportRunStatus | null | undefined,
+): boolean {
+  return status === "review_ready" || status === "applied";
+}
+
 export function summarizeReviewCandidates(
   candidates: readonly ResumeImportFieldCandidate[],
 ): ResumeImportFieldCandidateSummary[] {
@@ -87,6 +115,8 @@ export async function deriveAndPersistProfileSetupState(
     searchPreferences: JobSearchPreferences;
     persistedState: ProfileSetupState;
     latestResumeImportRunId?: string | null;
+    /** Its status: a finished import's suggestions replace earlier ones. */
+    latestResumeImportRunStatus?: ResumeImportRunStatus | null;
     latestResumeImportReviewCandidates?: readonly ResumeImportFieldCandidate[];
     persist?: boolean;
   },
@@ -125,6 +155,11 @@ export async function deriveAndPersistProfileSetupState(
       profile: input.profile,
       candidates: reviewCandidates,
       searchPreferences: input.searchPreferences,
+      currentRunId: isFinishedResumeImportRunStatus(
+        input.latestResumeImportRunStatus,
+      )
+        ? (input.latestResumeImportRunId ?? null)
+        : null,
     }),
   });
   // Search history can complete only an in-progress, otherwise ready setup.
@@ -172,13 +207,12 @@ export async function landProfileSetupAfterImport(
   ctx: ProfileContext,
   input: { importStartedAt: string },
 ): Promise<void> {
-  const [profile, rawSearchPreferences, storedState, latestRun] =
-    await Promise.all([
-      ctx.repository.getProfile(),
-      ctx.repository.getSearchPreferences(),
-      ctx.repository.getProfileSetupState(),
-      ctx.repository.getLatestResumeImportRun(),
-    ]);
+  const [profile, rawSearchPreferences, storedState] = await Promise.all([
+    ctx.repository.getProfile(),
+    ctx.repository.getSearchPreferences(),
+    ctx.repository.getProfileSetupState(),
+  ]);
+  const latestRun = await readCurrentResumeImportRun(ctx.repository, profile);
   if (storedState.status === "completed") {
     return;
   }
@@ -207,6 +241,7 @@ export async function landProfileSetupAfterImport(
     profile,
     searchPreferences: rawSearchPreferences,
     latestResumeImportRunId,
+    latestResumeImportRunStatus: latestRun?.status ?? null,
     persist: false,
   });
   const landingStep =
@@ -225,5 +260,6 @@ export async function landProfileSetupAfterImport(
     profile,
     searchPreferences: rawSearchPreferences,
     latestResumeImportRunId,
+    latestResumeImportRunStatus: latestRun?.status ?? null,
   });
 }

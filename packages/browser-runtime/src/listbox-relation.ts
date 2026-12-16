@@ -41,7 +41,7 @@ type ListboxReader = (control: Element, mark: string) => ListboxFacts[];
  * rows, signatures, and ancestor floating/field caches) once per pass so
  * reading N controls is O(DOM_SIZE + N * L) instead of O(N * DOM_SIZE).
  */
-function createListboxReader(
+export function createListboxReader(
   initialElements: readonly Element[],
   listboxTriggerSelector: string,
 ): ListboxReader {
@@ -158,6 +158,7 @@ function createListboxReader(
       }
     }
     for (const current of queue) {
+      if (!current.querySelector("[role='listbox'], [role='option']")) continue;
       const candidates: Element[] = [
         ...current.querySelectorAll("[role='listbox']"),
         ...[...current.querySelectorAll("[role='option']")].flatMap((row) => {
@@ -303,8 +304,8 @@ function createListboxReader(
     for (const entry of orderedEntries) {
       const list = entry.element;
       if (list === control || list.contains(control)) continue;
-      let markValue = list.getAttribute(mark);
-      if (!markValue) {
+      let markValue = mark ? (list.getAttribute(mark) ?? "") : "";
+      if (mark && !markValue) {
         markValue = Math.random().toString(36).slice(2);
         list.setAttribute(mark, markValue);
       }

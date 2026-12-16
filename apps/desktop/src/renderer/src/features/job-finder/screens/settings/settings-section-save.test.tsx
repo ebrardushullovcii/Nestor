@@ -28,7 +28,7 @@ describe("useSettingsSectionSave", () => {
   it("reports saved only after the save promise settles", async () => {
     const { result } = renderHook(() => useSettingsSectionSave());
     let resolveSave: ((saved: boolean) => void) | null = null;
-    let pendingSave: Promise<void> | undefined;
+    let pendingSave: Promise<boolean> | undefined;
 
     act(() => {
       pendingSave = result.current.runSectionSave({

@@ -4,7 +4,7 @@ import {
   JOB_FINDER_ACTIONS,
   jobFinderActionToolName,
 } from "../action-registry";
-import { zodToJsonSchema } from "zod-to-json-schema";
+import { assistantToolParameters } from "../command-tools";
 import {
   AssistantToolError,
   defineTool,
@@ -111,14 +111,7 @@ export const registeredActionTools: AssistantToolDefinition[] = Object.entries(
       input: action.input,
       get parameters() {
         if (!parameters) {
-          const derived = zodToJsonSchema(action.input, {
-            $refStrategy: "none",
-          }) as Record<string, unknown>;
-          parameters = {
-            ...derived,
-            type: "object",
-            properties: (derived.properties ?? {}) as Record<string, unknown>,
-          };
+          parameters = assistantToolParameters(action.input);
         }
         return parameters;
       },

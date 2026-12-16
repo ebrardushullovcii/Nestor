@@ -1,6 +1,7 @@
 import { normalizePublicLinkUrl } from "@nestor/contracts";
 import {
   CandidateProfileSchema,
+  hasProfileSetupPlaceholderValue,
   followPrimaryContacts,
   JobSearchPreferencesSchema,
   type ResumeImportFieldCandidateSummary,
@@ -22,7 +23,6 @@ import {
   toLanguageFormEntries,
   toLinkFormEntries,
   toProjectFormEntries,
-  uniqueList,
 } from "./job-finder-utils";
 import {
   applyReviewCandidates,
@@ -183,6 +183,10 @@ function findIncompleteRowMessage<TEntry>(
   return null;
 }
 
+function mainSkillsInput(skills: readonly string[]): string {
+  return joinListInput(skills.map((skill) => skill.replace(/\.+$/u, "")));
+}
+
 export function createProfileEditorValues(
   profile: CandidateProfile,
   reviewCandidates: readonly ResumeImportFieldCandidateSummary[] = [],
@@ -199,6 +203,13 @@ export function createProfileEditorValues(
       dateOfBirth: profile.dateOfBirth ?? "",
       email: profile.email ?? "",
       firstName: profile.firstName ?? "",
+      ...(profile.fullName &&
+      !hasProfileSetupPlaceholderValue("fullName", profile.fullName) &&
+      !profile.firstName &&
+      !profile.middleName &&
+      !profile.lastName
+        ? { storedFullName: profile.fullName }
+        : {}),
       githubUrl: profile.githubUrl ?? "",
       headline: profile.headline ?? "",
       lastName: profile.lastName ?? "",
@@ -262,9 +273,7 @@ export function createProfileEditorValues(
       nextChapterSummary: profile.narrative.nextChapterSummary ?? "",
       professionalStory: profile.narrative.professionalStory ?? "",
     },
-    profileSkills: joinListInput(
-      profile.skills.map((skill) => skill.replace(/\.+$/u, "")),
-    ),
+    profileSkills: mainSkillsInput(profile.skills),
     proofBank: toProofBankFormEntries(profile),
     projects: toProjectFormEntries(profile),
     records: {
@@ -494,43 +503,34 @@ export function buildProfilePayload(
     };
   }
 
-  // `currentLocation` is a derived line, not an editable field: only city,
-  // region and country are registered inputs. Recomposing it unconditionally
-  // made an untouched profile differ from its own saved record forever
-  // whenever the stored line carried detail the parts do not - an imported
-  // "Cedar Park, TX 78613" recomposed to "Cedar Park, TX, United States" - so
-  // Profile opened permanently dirty, "Unsaved changes on this page." was
-  // always shown and Save was never disabled. The stored line therefore stays
-  // authoritative until the user actually edits one of the parts it is built
-  // from; the moment a part changes, the line is rebuilt exactly as before.
-  const storedCurrentLocation = profile.currentLocation ?? "";
-  const preservesStoredCurrentLocation =
+  // The imported line may contain extra detail. Only changing its parts
+  // rebuilds it, even when the last part was deliberately emptied.
+  const locationUnchanged =
     values.identity.currentCity.trim() === (profile.currentCity ?? "").trim() &&
     values.identity.currentRegion.trim() ===
       (profile.currentRegion ?? "").trim() &&
     values.identity.currentCountry.trim() ===
-      (profile.currentCountry ?? "").trim() &&
-    values.identity.currentLocation === storedCurrentLocation;
-
-  const builtLocation = preservesStoredCurrentLocation
-    ? storedCurrentLocation
-    : (uniqueList([
-        [
-          values.identity.currentCity,
-          values.identity.currentRegion,
-          values.identity.currentCountry,
-        ]
-          .filter(Boolean)
-          .join(", "),
-        values.identity.currentLocation,
-      ])[0] ?? values.identity.currentLocation.trim());
+      (profile.currentCountry ?? "").trim();
+  const builtLocation = locationUnchanged
+    ? values.identity.currentLocation.trim()
+    : [
+        values.identity.currentCity,
+        values.identity.currentRegion,
+        values.identity.currentCountry,
+      ]
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join(", ");
   // Main skills stay independently authoritative: the editor must never
   // resurrect a skill the user deleted from this field just because it also
   // appears in a skill group. Downstream consumers that need the full skill
   // pool derive that union themselves from `skills` plus `skillGroups`.
-  const mainSkills = parseListInput(values.profileSkills).map((skill) =>
-    skill.replace(/\.+$/u, ""),
-  );
+  const mainSkills =
+    values.profileSkills === mainSkillsInput(profile.skills)
+      ? profile.skills
+      : parseListInput(values.profileSkills).map((skill) =>
+          skill.replace(/\.+$/u, ""),
+        );
   const dedupedExperienceEntries = dedupeImportCandidatesByFingerprint(
     values.records.experiences.filter((entry) =>
       shouldPersistReviewCandidateEntry({
@@ -583,19 +583,11 @@ export function buildProfilePayload(
   const draftFirstName = values.identity.firstName.trim();
   const draftMiddleName = values.identity.middleName.trim();
   const draftLastName = values.identity.lastName.trim();
-  // Legacy workspaces can hold only an assembled full name with empty split
-  // name records. When every split editor input stays blank, an unrelated
-  // save must round-trip that stored full name instead of silently nulling
-  // it, and it must never guess split parts from it. Any meaningfully present
-  // split input assembles a new full name exactly as before, so deliberately
-  // clearing previously stored split names keeps working.
+  // A stored name may include spelling or parts absent from the split fields.
   const preservesStoredFullName =
-    !(profile.firstName ?? "").trim() &&
-    !(profile.middleName ?? "").trim() &&
-    !(profile.lastName ?? "").trim() &&
-    !draftFirstName &&
-    !draftMiddleName &&
-    !draftLastName;
+    draftFirstName === (profile.firstName ?? "") &&
+    draftMiddleName === (profile.middleName ?? "") &&
+    draftLastName === (profile.lastName ?? "");
 
   const payload: CandidateProfile = {
     ...profile,
@@ -612,9 +604,10 @@ export function buildProfilePayload(
         }) || null,
     headline: values.identity.headline.trim() || null,
     summary:
-      values.summary.fullSummary.trim() ||
-      values.identity.summary.trim() ||
-      null,
+      values.summary.fullSummary !==
+      (profile.professionalSummary.fullSummary ?? "")
+        ? values.summary.fullSummary.trim() || null
+        : values.identity.summary.trim() || null,
     currentLocation: builtLocation || null,
     currentCity: values.identity.currentCity.trim() || null,
     currentRegion: values.identity.currentRegion.trim() || null,
@@ -631,7 +624,10 @@ export function buildProfilePayload(
     secondaryEmail: values.identity.secondaryEmail.trim() || null,
     phone: values.identity.phone.trim() || null,
     backupPhone: values.identity.backupPhone.trim() || null,
-    portfolioUrl: normalizePublicLinkUrl(values.identity.portfolioUrl) || null,
+    portfolioUrl:
+      values.identity.portfolioUrl === (profile.portfolioUrl ?? "")
+        ? profile.portfolioUrl
+        : normalizePublicLinkUrl(values.identity.portfolioUrl) || null,
     linkedinUrl: values.identity.linkedinUrl.trim() || null,
     githubUrl: values.identity.githubUrl.trim() || null,
     personalWebsiteUrl: values.identity.personalWebsiteUrl.trim() || null,
@@ -836,13 +832,13 @@ export function buildSearchPreferencesPayload(
   // the first-run USD default that pairs with an unset compensation currency).
   const preserveBaselineCompensation =
     !enteredCurrency &&
+    searchPreferences.compensation.currency === null &&
     parsedMinimumSalaryUsd === null &&
     parsedTargetSalaryUsd === null &&
     searchPreferences.compensation.minimum === null &&
     searchPreferences.compensation.maximum === null;
   const compensationCurrency = preserveBaselineCompensation
-    ? (searchPreferences.compensation.currency ??
-      searchPreferences.salaryCurrency)
+    ? searchPreferences.salaryCurrency
     : enteredCurrency || null;
   const currencyStatus = preserveBaselineCompensation
     ? searchPreferences.compensation.currencyStatus

@@ -1,8 +1,10 @@
 export * from "./types";
+export { readSourcePageHtml } from "./search/listing-html";
 export {
   buildRoleScreenWorkPlaces,
   cardScreeningFingerprint,
   collectSource,
+  listingCardFacts,
   listingInventoryReady,
   screenCards,
   selectRelevantDirectories,
@@ -19,12 +21,22 @@ export {
   type PaginationProgressFact,
 } from "./search/pagination-exhaustion";
 export {
+  EMPLOYER_DESTINATION_HTML_TIMEOUT_MS,
   hasStructuredAtsPostingAdapter,
   isActiveOpeningsListingUrl,
   listsOnlyActiveOpeningsForUrl,
+  probeEmployerDestinationHtml,
+  probeStructuredAtsPosting,
   readStructuredAtsPosting,
+  type EmployerDestinationHtmlPosting,
+  type EmployerDestinationHtmlProbeResult,
+  type StructuredAtsPostingProbeResult,
+  type StructuredAtsPostingUnavailableEvidence,
 } from "./search/public-board-feed";
-export type { StructuredAtsPosting } from "./search/ats-public-feed";
+export {
+  PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
+  type StructuredAtsPosting,
+} from "./search/ats-public-feed";
 export {
   verifyStructuredAtsPosting,
   type StructuredPostingVerificationInput,
@@ -67,6 +79,31 @@ export {
 
 export * from "./apply";
 export {
+  runSiteProfileAgent,
+  type SiteProfileAgentInput,
+} from "./site-profile-agent";
+export {
+  runReplyCheckAgent,
+  type ReplyCheckAgentInput,
+  type ReplyCheckMessageLookup,
+  type ReplyCheckTrackedApplication,
+} from "./replies/reply-check-agent";
+export {
+  runBoardCheckAgent,
+  BoardCheckAgentResultSchema,
+  boardCheckOutcomeValues,
+  boardCheckStatusValues,
+  type BoardCheckAgentInput,
+  type BoardCheckAgentResult,
+  type BoardCheckFinding,
+  type BoardCheckOutcome,
+  type BoardCheckStatus,
+} from "./replies/board-check-agent";
+export {
+  KNOWN_WEBMAIL,
+  webmailUrlForEmail,
+} from "./replies/webmail";
+export {
   createPageTools,
   type PageTools,
   type PageToolPolicy,
@@ -74,7 +111,9 @@ export {
 export {
   runJobSearchAgent,
   type JobSearchAgentInput,
+  type PageApiReadResult,
 } from "./search/job-search-agent";
+export { BOT_CHECK_CHALLENGE_SELECTOR } from "./search/bot-check";
 export { createJobSearchPrompts } from "./search/job-search-prompts";
 
 export {

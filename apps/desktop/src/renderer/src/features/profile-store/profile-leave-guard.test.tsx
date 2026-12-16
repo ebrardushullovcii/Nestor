@@ -37,7 +37,11 @@ beforeAll(() => vi.stubGlobal("Request", NavigationRequestStub));
 afterAll(() => vi.unstubAllGlobals());
 afterEach(cleanup);
 
-function renderGuard(dirty: boolean, onSave?: () => Promise<boolean>) {
+function renderGuard(
+  dirty: boolean,
+  onSave?: () => Promise<boolean>,
+  onDiscard?: () => void,
+) {
   Object.assign(window, {
     nestor: { window: { setCloseGuardState: vi.fn(() => Promise.resolve()) } },
   });
@@ -50,6 +54,7 @@ function renderGuard(dirty: boolean, onSave?: () => Promise<boolean>) {
             dirty={dirty}
             saving={null}
             {...(onSave ? { onSave } : {})}
+            {...(onDiscard ? { onDiscard } : {})}
           />
         ),
       },
@@ -306,12 +311,14 @@ test("closing the window offers the same Save, and closes once saved", async () 
 
 test("Discard goes on without saving; a tab change never asks", async () => {
   const onSave = vi.fn(() => Promise.resolve(true));
-  const router = renderGuard(true, onSave);
+  const onDiscard = vi.fn();
+  const router = renderGuard(true, onSave, onDiscard);
   await act(() => router.navigate("/job-finder/profile?section=experience"));
   expect(screen.queryByRole("dialog")).toBeNull();
   await act(() => router.navigate("/job-finder/home"));
   fireEvent.click(screen.getByRole("button", { name: "Discard and leave" }));
   expect(onSave).not.toHaveBeenCalled();
+  expect(onDiscard).toHaveBeenCalledTimes(1);
   expect(await screen.findByText("Elsewhere")).toBeTruthy();
   expect(getJobFinderWindowCloseConfirmation()).toBeNull();
 });

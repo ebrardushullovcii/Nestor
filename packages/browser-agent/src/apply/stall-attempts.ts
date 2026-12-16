@@ -433,6 +433,7 @@ function formProgressFingerprint(
       control.answerUnverified ? 1 : 0,
       control.value,
       control.selectedOptionLabel,
+      control.selectedItems ?? [],
       control.checked ? 1 : 0,
       control.invalid ? 1 : 0,
       control.disabled ? 1 : 0,
@@ -1446,7 +1447,7 @@ export function createInteractionLoopLedger() {
             ),
           };
           lines.push(
-            `Unresponsive control / interaction history on this screen (data): ${JSON.stringify(data)}`,
+            `Control history on this screen (unchanged can mean the value was already set): ${JSON.stringify(data)}`,
           );
         }
 

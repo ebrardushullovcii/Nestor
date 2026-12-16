@@ -75,7 +75,7 @@ const ROUTE_SHAPES: ReadonlyArray<{
     path: "/job-finder/settings",
     shape: "settings",
     description:
-      "Everything saves as you go: a choice when you pick it, typed text when you pause or leave the field.",
+      "Most settings save as you go. AI provider and key changes apply when you save them.",
   },
 ];
 
@@ -185,7 +185,12 @@ function TwoPanes(props: { paper?: boolean; rowLines?: 2 | 3 }) {
   );
 }
 
-/** Form sections, for Profile and Settings: a heading and label/field rows. */
+/**
+ * Form sections, for Profile and Settings: a heading and label/field rows.
+ * Painted on the first frame: this is the whole body of a first visit, and
+ * held back it left the page header over an empty screen while the profile
+ * was read.
+ */
 export function FormSectionsSkeleton(props: { tabs: number }) {
   return (
     <div

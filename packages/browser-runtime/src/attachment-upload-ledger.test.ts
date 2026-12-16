@@ -27,7 +27,7 @@ import resumeReceipt from "../../../apps/desktop/test-fixtures/job-finder/apply-
  */
 
 type Answer =
-  | { status: number; body?: string; type?: string }
+  | { status: number; body?: string; type?: string; holdBody?: boolean }
   | { redirect: string }
   | "hold"
   | "drop";
@@ -80,11 +80,14 @@ async function startServer(html?: string): Promise<Server> {
           response.writeHead(307, { Location: answer.redirect }).end();
           return;
         }
-        response
-          .writeHead(answer.status, {
-            "content-type": answer.type ?? "application/json",
-          })
-          .end(answer.body ?? "");
+        response.writeHead(answer.status, {
+          "content-type": answer.type ?? "application/json",
+        });
+        if (answer.holdBody) {
+          response.flushHeaders();
+          await held;
+        }
+        response.end(answer.body ?? "");
       };
     },
   );
@@ -957,6 +960,11 @@ test("after storage accepts a PDF upload, a non-carrier HTTP 422 requesting an e
   );
   await page.locator("#submit-btn").click();
   await respPromise;
+  // A response event means headers arrived. The ledger still needs the
+  // body to tell a request for a code from a rejected attachment.
+  await expect
+    .poll(async () => (await session.readPage()).uploads?.[0]?.network)
+    .not.toBe("pending");
   const afterOtpPrompt = await session.readPage();
   expect(afterOtpPrompt.uploads).toEqual([
     { fileName: file.name, network: "accepted" },
@@ -1021,6 +1029,7 @@ test("after storage accepts a PDF upload, a later wizard step HTTP 400 non-attac
   });
   site.answers.set("/wizard/step-2", {
     status: 400,
+    holdBody: true,
     body: JSON.stringify({
       profile: { phoneNumber: "Phone number is required" },
     }),
@@ -1054,8 +1063,15 @@ test("after storage accepts a PDF upload, a later wizard step HTTP 400 non-attac
   );
   await page.locator("#next-step").click();
   await step2Resp;
-  const afterStep2 = await session.readPage();
-  expect(afterStep2.uploads).toEqual([
+  try {
+    // Headers arrived but the error has not. Do not call this a file rejection.
+    expect((await session.readPage()).uploads).toEqual([
+      { fileName: file.name, network: "pending" },
+    ]);
+  } finally {
+    site.release();
+  }
+  await expect.poll(async () => (await session.readPage()).uploads).toEqual([
     { fileName: file.name, network: "accepted" },
   ]);
 
@@ -1111,6 +1127,95 @@ test("isSameFormSiteOrigin matches sibling subdomains on registrable hosts while
       "https://app-a.vercel.app",
     ),
   ).toBe(false);
+});
+
+test("a flat form's chooser keeps immediate HTTP results on its hidden input across a retry", async () => {
+  const site = await startServer(`<!doctype html><form>
+    <input name="first" value="Preserved">
+    <button type="button" onclick="document.getElementById('cv').click()">Choose file</button>
+    <input hidden id="cv" type="file" name="cv" aria-label="Resume">
+  </form><script>
+    const cv = document.getElementById('cv');
+    cv.onchange = event => {
+      const body = new FormData();
+      body.set('file', cv.files[0]);
+      cv.value = '';
+      fetch('/upload', {method:'POST', body});
+    };
+  </script>`);
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const initial = await session.readPage();
+  const button = initial.actions.find(
+    (action) => action.label === "Choose file",
+  )!;
+  const field = initial.controls.find((entry) => entry.id === "cv")!;
+  const file = resumeFile();
+  for (const [status, network] of [
+    [422, "rejected"],
+    [201, "accepted"],
+  ] as const) {
+    site.answers.set("/upload", {
+      status,
+      body:
+        status === 422
+          ? '{"error":"Invalid file"}'
+          : JSON.stringify({ id: "attachment-123", fileName: file.name }),
+    });
+    expect(
+      await session.uploadFile(button.ref ?? `a${button.index}`, {
+        ...file,
+        method: "chooser",
+      }),
+    ).toMatchObject({
+      ok: true,
+      attachedControlRef: field.ref,
+      observedValue: "",
+    });
+    const after = await session.readPage();
+    expect(after.uploads).toEqual([{ fileName: file.name, network }]);
+    expect(
+      after.controls.find((entry) => entry.id === "cv")?.upload,
+    ).toMatchObject({
+      selectedFileName: file.name,
+      inputFiles: [],
+      network,
+      requests: [{ status }],
+    });
+    expect(await page.locator('[name="first"]').inputValue()).toBe("Preserved");
+  }
+});
+
+test("the first read includes an upload started after asynchronous drop processing", async () => {
+  const site = await startServer(`<!doctype html>
+    <button type="button">Drop file</button><script>
+    document.querySelector("button").ondrop = event => {
+      event.preventDefault();
+      const body = new FormData();
+      body.append("file", event.dataTransfer.files[0]);
+      setTimeout(() => fetch("/attachment", {method:"POST", body}), 150);
+    };
+  </script>`);
+  const file = resumeFile();
+  site.answers.set("/attachment", {
+    status: 201,
+    body: JSON.stringify({ id: "attachment-123", fileName: file.name }),
+  });
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const button = (await session.readPage()).actions[0]!;
+  const result = await session.uploadFile(button.ref ?? `a${button.index}`, {
+    ...file,
+    method: "drop",
+  });
+  expect(result.ok).toBe(true);
+  expect((await session.readPage()).uploads).toEqual([
+    { fileName: file.name, network: "accepted" },
+  ]);
 });
 
 test("Workday-style custom dropzone with deeply nested trigger and async id+fileName receipt settles as accepted on the first read", async () => {

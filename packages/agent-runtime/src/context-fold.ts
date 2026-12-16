@@ -36,12 +36,24 @@ function changes(message: AgentLoopMessage, rewrite: SupersededRewrite) {
   );
 }
 
+const escapedContentCache = new WeakMap<
+  AgentLoopMessage,
+  { content: string; overhead: number }
+>();
+
+function escapedContentOverhead(message: AgentLoopMessage): number {
+  const cached = escapedContentCache.get(message);
+  if (cached && cached.content === message.content) return cached.overhead;
+  const overhead =
+    JSON.stringify(message.content).length - message.content.length;
+  escapedContentCache.set(message, { content: message.content, overhead });
+  return overhead;
+}
+
 function wireChars(message: AgentLoopMessage, escapeContent = false): number {
   return (
     contextMessageChars(message) +
-    (escapeContent
-      ? JSON.stringify(message.content).length - message.content.length
-      : 0) +
+    (escapeContent ? escapedContentOverhead(message) : 0) +
     (message.role === "tool"
       ? (message.images ?? []).reduce(
           (sum, image) => sum + image.dataUrl.length,
@@ -90,7 +102,8 @@ export function foldSupersededContent(
     );
   });
   if (!valid.length) return null;
-  const preview = batchChars === undefined ? [...messages] : null;
+  const overrides =
+    batchChars === undefined ? new Map<number, AgentLoopMessage>() : null;
   let freed = 0;
   for (const rewrite of valid) {
     const message = messages[rewrite.index]!;
@@ -98,18 +111,20 @@ export function foldSupersededContent(
     freed +=
       wireChars(message, batchChars !== undefined) -
       wireChars(next, batchChars !== undefined);
-    if (preview) preview[rewrite.index] = next;
+    overrides?.set(rewrite.index, next);
   }
   if (batchChars !== undefined) {
     if (freed < batchChars) return null;
-  } else if (preview) {
+  } else if (overrides) {
     const first = valid.reduce(
       (first, rewrite) => Math.min(first, rewrite.index),
       messages.length,
     );
-    const resent = preview
-      .slice(first, Math.max(first, sentBefore))
-      .reduce((sum, message) => sum + wireChars(message), 0);
+    const limit = Math.max(first, Math.min(sentBefore, messages.length));
+    let resent = 0;
+    for (let i = first; i < limit; i += 1) {
+      resent += wireChars(overrides.get(i) ?? messages[i]!);
+    }
     const worthFolding =
       freed >= resent ||
       freed >= MAX_DEFERRED_SUPERSEDED_CHARS ||

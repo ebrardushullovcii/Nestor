@@ -150,7 +150,7 @@ export function withAccountWindowSession(input: {
     clickElement: (ref, options) => active().clickElement(ref, options),
     clickAction: (ref) => active().clickAction(ref),
     followLink: (ref) => active().followLink(ref),
-    navigate: (url) => active().navigate(url),
+    navigate: (...args) => active().navigate(...args),
     pressKey: (ref, key) => active().pressKey(ref, key),
     scroll: (direction) => active().scroll(direction),
     wait: (milliseconds) => active().wait(milliseconds),

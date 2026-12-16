@@ -296,7 +296,28 @@ export async function runSearchRelevance(input: {
           failures: screened.related.map((card) => ({ url: card.url, reason })),
         };
       });
-      const jobs = read.jobs.map((job, index) =>
+      for (const url of new Set(reader.missing)) {
+        errors.push(
+          `${persona.id}/${board.source.id}/read: No recorded response for ${url}.`,
+        );
+      }
+      const cardOrder = new Map(cards.map((card, index) => [card.url, index]));
+      const orderedJobs = [...read.jobs].sort((a, b) => {
+        const rank = (job: (typeof read.jobs)[number]) => {
+          const urls = [
+            job.url,
+            ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
+            ...(job.alternateUrls ?? []),
+          ];
+          for (const url of urls) {
+            const index = cardOrder.get(url);
+            if (index !== undefined) return index;
+          }
+          return Number.MAX_SAFE_INTEGER;
+        };
+        return rank(a) - rank(b) || a.url.localeCompare(b.url);
+      });
+      const jobs = orderedJobs.map((job, index) =>
         JobDetailSchema.parse({
           ...job,
           id: index + 1,

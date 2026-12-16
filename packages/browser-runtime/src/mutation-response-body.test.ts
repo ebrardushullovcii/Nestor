@@ -1,4 +1,4 @@
-import { chromium, type Response } from "playwright";
+import { chromium, type Page, type Response } from "playwright";
 import { expect, test } from "vitest";
 import {
   installMutationResponseBodyObserver,
@@ -185,6 +185,186 @@ test("recovers unique page-captured JSON receipt when an async multipart upload 
     await expect(
       readPageMutationResponseText(page, bodylessPost),
     ).rejects.toThrow();
+  } finally {
+    await browser.close();
+  }
+});
+
+test("skips background frame.evaluate polling when native response.text() succeeds", async () => {
+  let evaluateCalls = 0;
+  const fakePage = {} as unknown as Page;
+  const fakeFrame = {
+    page: () => fakePage,
+    evaluate: () => {
+      evaluateCalls += 1;
+      return Promise.resolve(null);
+    },
+  };
+  const normalResponse = {
+    status: () => 200,
+    headers: () => ({ "content-type": "application/json" }),
+    url: () => "http://fixture.example.test/submit",
+    text: () => Promise.resolve('{"ok":true}'),
+    request: () => ({
+      method: () => "POST",
+      url: () => "http://fixture.example.test/submit",
+      headers: () => ({ "content-type": "application/json" }),
+      postDataBuffer: () => Buffer.from('{"step":1}'),
+      postData: () => '{"step":1}',
+      frame: () => fakeFrame,
+    }),
+  } as unknown as Response;
+
+  const text = await readPageMutationResponseText(fakePage, normalResponse);
+  expect(text).toBe('{"ok":true}');
+  // Wait beyond the 2ms head-start window to ensure fallback stays cancelled.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(evaluateCalls).toBe(0);
+});
+
+test("never reuses a primary-consumed receipt for a second identical POST and captures fetch(new Request(...)) bodies", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    let postCount = 0;
+    await page.route("http://fixture.example.test/**", (route) => {
+      if (route.request().method() === "POST") {
+        postCount += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body:
+            postCount === 1
+              ? '{"result":"first accepted"}'
+              : '{"result":"second rejected"}',
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: "<p>Fixture</p>",
+      });
+    });
+    await page.goto("http://fixture.example.test/form");
+    await page.evaluate(installMutationResponseBodyObserver);
+
+    // First POST succeeds normally via CDP response.text().
+    const [firstResp] = await Promise.all([
+      page.waitForResponse("http://fixture.example.test/submit"),
+      page.evaluate(async () => {
+        await (
+          await fetch("/submit", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: '{"answer":"yes"}',
+          })
+        ).text();
+      }),
+    ]);
+    expect(await readPageMutationResponseText(page, firstResp)).toBe(
+      '{"result":"first accepted"}',
+    );
+
+    // Second identical POST uses fetch(new Request(...)) and has CDP body evicted.
+    const [secondResp] = await Promise.all([
+      page.waitForResponse("http://fixture.example.test/submit"),
+      page.evaluate(async () => {
+        const req = new Request("/submit", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: '{"answer":"yes"}',
+        });
+        await (await fetch(req)).text();
+      }),
+    ]);
+    const evictedSecond = {
+      status: () => secondResp.status(),
+      headers: () => secondResp.headers(),
+      url: () => secondResp.url(),
+      text: () => Promise.reject(new Error("CDP body evicted")),
+      request: () => secondResp.request(),
+    } as unknown as Response;
+    expect(await readPageMutationResponseText(page, evictedSecond)).toBe(
+      '{"result":"second rejected"}',
+    );
+
+    // A third evicted POST that was never captured by the page observer must
+    // fail closed rather than reusing either earlier receipt.
+    const uncapturedThird = {
+      status: () => 200,
+      headers: () => ({ "content-type": "application/json" }),
+      url: () => "http://fixture.example.test/submit",
+      text: () => Promise.reject(new Error("CDP body evicted")),
+      request: () => ({
+        method: () => "POST",
+        url: () => "http://fixture.example.test/submit",
+        headers: () => ({ "content-type": "application/json" }),
+        postDataBuffer: () => Buffer.from('{"answer":"yes"}'),
+        postData: () => '{"answer":"yes"}',
+        frame: () => page.mainFrame(),
+      }),
+    } as unknown as Response;
+    await expect(
+      readPageMutationResponseText(page, uncapturedThird),
+    ).rejects.toThrow();
+  } finally {
+    await browser.close();
+  }
+});
+
+test("recovers a completed page receipt when navigation occurs at 10ms and CDP evicts at 40ms", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.route("http://fixture.example.test/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType:
+          route.request().method() === "POST"
+            ? "application/json"
+            : "text/html",
+        body:
+          route.request().method() === "POST"
+            ? '{"receipt":"saved-before-nav"}'
+            : "<p>Fixture</p>",
+      }),
+    );
+    await page.goto("http://fixture.example.test/form");
+    await page.evaluate(installMutationResponseBodyObserver);
+
+    const [realResp] = await Promise.all([
+      page.waitForResponse("http://fixture.example.test/submit"),
+      page.evaluate(async () => {
+        await (
+          await fetch("/submit", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: '{"step":2}',
+          })
+        ).text();
+      }),
+    ]);
+
+    const slowEvicted = {
+      status: () => realResp.status(),
+      headers: () => realResp.headers(),
+      url: () => realResp.url(),
+      text: () =>
+        new Promise<string>((_, reject) => {
+          setTimeout(() => reject(new Error("CDP body evicted")), 40);
+        }),
+      request: () => realResp.request(),
+    } as unknown as Response;
+
+    setTimeout(() => {
+      void page
+        .goto("http://fixture.example.test/thanks")
+        .catch(() => undefined);
+    }, 10);
+
+    expect(await readPageMutationResponseText(page, slowEvicted)).toBe(
+      '{"receipt":"saved-before-nav"}',
+    );
   } finally {
     await browser.close();
   }

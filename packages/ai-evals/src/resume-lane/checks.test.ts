@@ -119,6 +119,24 @@ function draft(bullets: string[], headline = "Senior Software Engineer") {
 }
 
 describe("resume lane checks", () => {
+  it("compares compact and expanded quantities in both directions without losing scale or percent", () => {
+    const facts = inventedFacts({
+      draft: draft([
+        "Served 40,000 users and processed 2.5M items.",
+        "Increased coverage by 40% and supported 41k accounts.",
+      ]),
+      source: SOURCE + "\nServed 40k users and processed 2,500,000 items.",
+      listing: LISTING,
+      title: "Frontend Engineer",
+      company: "Datadog",
+      yearsExperience: 5,
+    });
+    expect(facts.map((fact) => `${fact.kind}:${fact.value}`)).toEqual([
+      "number:40%",
+      "number:41000",
+    ]);
+  });
+
   it("finds a number and a listing tool the person never claimed, and nothing else", () => {
     const found = inventedFacts({
       draft: draft([
@@ -191,7 +209,7 @@ describe("resume lane checks", () => {
     const entry = value.sections[0]!.entries[0]!;
     entry.title = "Engineering Director";
     entry.subtitle = "Invented Employer";
-    entry.dateRange = "Apr 2020 � Present";
+    entry.dateRange = "Apr 2020 – Present";
     const result = assessFacts({
       draft: value,
       source:

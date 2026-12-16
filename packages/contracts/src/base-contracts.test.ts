@@ -260,6 +260,27 @@ describe("contracts base schemas", () => {
     expect(preferences.salaryCurrency).toBeNull();
   });
 
+  test("marks a legacy desired salary with null currency as needing clarification instead of inherited USD", () => {
+    const preferences = JobSearchPreferencesSchema.parse({
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+      minimumSalaryUsd: 115_000,
+      targetSalaryUsd: null,
+      salaryCurrency: null,
+    });
+
+    expect(preferences.compensation).toEqual({
+      minimum: 115_000,
+      maximum: null,
+      interval: "year",
+      currency: null,
+      currencyStatus: "needs_clarification",
+    });
+    expect(preferences.minimumSalaryUsd).toBeNull();
+    expect(preferences.targetSalaryUsd).toBeNull();
+    expect(preferences.salaryCurrency).toBeNull();
+  });
+
   test("preserves user-authored achievement list boundaries", () => {
     const experience = CandidateExperienceSchema.parse({
       id: "experience_short_achievements",

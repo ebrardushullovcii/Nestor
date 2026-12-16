@@ -2,7 +2,13 @@ import type { BrowserWindow } from "electron";
 import type { EmbeddedBrowser } from "./embedded-browser";
 
 let loading: Promise<EmbeddedBrowser> | null = null;
+let loadedBrowser: EmbeddedBrowser | null = null;
 let appWindow: BrowserWindow | null = null;
+
+/** Returns the embedded browser only if it has already been loaded. */
+export function getLoadedEmbeddedBrowser(): EmbeddedBrowser | null {
+  return loadedBrowser;
+}
 
 /**
  * The embedded browser and its runtime load after the first window opens,
@@ -14,11 +20,13 @@ export function loadEmbeddedBrowser(): Promise<EmbeddedBrowser> {
   loading ??= import("./embedded-browser")
     .then((module) => {
       const browser = module.getEmbeddedBrowser();
+      loadedBrowser = browser;
       if (appWindow) browser.attachWindow(appWindow);
       return browser;
     })
     .catch((error: unknown) => {
       loading = null;
+      loadedBrowser = null;
       throw error;
     });
   return loading;

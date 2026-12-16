@@ -10,7 +10,12 @@ import {
   type FoundJob,
   type ListingCard,
 } from "@nestor/contracts";
-import { openJobStore, createSearchSourcesStore } from "@nestor/db/job-store";
+import {
+  createDailyRunStore,
+  openJobStore,
+  createSearchSourcesStore,
+  readPersistedJobSearchStatus,
+} from "@nestor/db/job-store";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -575,7 +580,9 @@ test.each(["month", "week", "any"] as const)(
       description: "Full posting text.",
       facts: { fullListingRead: true },
     };
-    store.saveFoundJobs({
+    const {
+      added: [savedId],
+    } = store.saveFoundJobs({
       searchId: "prior-search",
       jobs: [
         job,
@@ -589,6 +596,10 @@ test.each(["month", "week", "any"] as const)(
         })),
       ],
     });
+    store.setFit([
+      { id: savedId!, score: 10, summary: "Earlier", reasons: [], gaps: [] },
+    ]);
+    store.syncFitContext("edited");
     store.rememberSeenCards([
       {
         url: unrelatedCard.url,
@@ -714,7 +725,22 @@ test.each(["month", "week", "any"] as const)(
     await pipeline.drain();
 
     const any = postedWithin === "any";
-    expect(alreadySavedCount).toBe(any ? 3 : 2);
+    // savedCard, the newly dated repost and storedOld are already saved in
+    // every window: storedOld is undated on the board, and only a date in this
+    // inventory can put a card outside the window, never the saved one.
+    expect(alreadySavedCount).toBe(3);
+    // Known cards skip the detail read. Daily can still request a new fit
+    // without changing the first search that found the job.
+    expect(store.getJob(savedId!)).toMatchObject({
+      searchId: "prior-search",
+      fitStale: true,
+    });
+    expect(
+      createDailyRunStore(store).findEligibleFoundJobsForCycle({
+        searchId: search.id,
+        minFit: 75,
+      }),
+    ).toContain(savedId);
     expect(source.row.seen).toBe(alreadySavedCount);
     expect(source.row.unrelated).toBe(1);
     // oldOnDetail is undated on the board, read in full as an open live job,
@@ -745,7 +771,7 @@ test.each([
   ],
   ["fitJobs auth error (HTTP 401)", "fitJobs", 401, "Invalid API key"],
 ] as const)(
-  "search aborted by AI provider %s finishes as failed instead of done",
+  "provider %s records the interrupted work and preserves completed site reads",
   async (_label, stage, status, providerText) => {
     const store = openJobStore(":memory:");
     stores.push(store);
@@ -847,12 +873,26 @@ test.each([
         { timeout: 5_000 },
       );
       const finalRecord = store.searches.get(started.id);
-      expect(finalRecord?.state).toBe("failed");
+      expect(finalRecord?.state).toBe(stage === "readListings" ? "failed" : "done");
       expect(finalRecord?.error).toBe(
         status === 402
           ? AI_ACCESS_MESSAGES.funding
           : AI_ACCESS_MESSAGES.authentication,
       );
+      if (stage === "fitJobs") {
+        const expected = {
+          search: { id: started.id, state: "done", sourcesDone: 1, found: 1 },
+          fitChecking: 1,
+          fitError: AI_ACCESS_MESSAGES.authentication,
+        };
+        expect(runner.status()).toMatchObject(expected);
+        expect(store.unscoredJobIds(2)).toHaveLength(1);
+        expect(createSearchSourcesStore(store).unfinishedIds(started.id)).toEqual([]);
+        runner.suspend();
+        expect(readPersistedJobSearchStatus(store)).toMatchObject(expected);
+      } else {
+        expect(store.countJobs({ stage: "found" })).toBe(0);
+      }
     } finally {
       runner.stop();
     }
@@ -1528,10 +1568,20 @@ test("post-persistence late searchRejection hides a newly saved job and post-per
             {
               ...updateFactsCard,
               title: "Staff Platform Engineer (Updated Title)",
+              locationHint: "Vienna",
               listingText:
                 "Updated comprehensive full listing text with distributed systems requirements.",
             },
           ];
+          await onCards?.(lateCards);
+          // Only the card's published place changes after the full read.
+          lateCards[1] = { ...lateCards[1]!, locationHint: "Graz" };
+          await onCards?.(lateCards);
+          lateCards[1] = {
+            ...lateCards[1],
+            postedAtText: "Posted One Month Ago",
+            postedAtObservedAt: "2026-12-12T07:00:00.000Z",
+          };
           await onCards?.(lateCards);
           return {
             cards: lateCards,
@@ -1592,6 +1642,13 @@ test("post-persistence late searchRejection hides a newly saved job and post-per
   expect(keptDetail?.description).toContain(
     "Updated comprehensive full listing",
   );
+  expect(keptDetail?.facts.listingLocation).toBe("Graz");
+  expect(keptDetail?.postedAt).toBeNull();
+  expect(keptDetail?.facts.postingDateEvidence?.card).toEqual({
+    text: "Posted One Month Ago",
+    observedAt: "2026-12-12T07:00:00.000Z",
+  });
+  expect(keptDetail?.facts.listingCardText).not.toContain("Vienna");
   expect(keptDetail?.salary).toEqual({
     min: 140_000,
     max: 180_000,
@@ -2318,130 +2375,215 @@ test("listsOnlyActiveOpenings restores legacy age_retention hidden rows while pr
   expect(hiddenRows[0]?.id).toBe(userDismissedId);
 });
 
-test("finishRead merges a late postedAt arriving during an in-flight detail read even without a longer description", async () => {
-  const store = openJobStore(":memory:");
-  stores.push(store);
-  const target = JobDiscoveryTargetSchema.parse({
-    id: "late-date-board",
-    label: "Late Date Board",
-    startingUrl: "https://latedate.example.test/jobs",
-  });
-  const context: JobSearchContext = {
-    profile: CandidateProfileSchema.parse({
-      id: "synthetic",
-      firstName: "Robin",
-      lastName: "Ashford",
-      fullName: "Robin Ashford",
-      headline: "Platform Engineer",
-      summary: null,
-      currentLocation: "Remote",
-      yearsExperience: 7,
-      baseResume: {
-        id: "resume",
-        fileName: "synthetic.txt",
-        uploadedAt: "2026-11-30T00:00:00.000Z",
+test.each(["provider", "card", "label only"])(
+  "finishRead merges late %s geography and postedAt during an in-flight read even without a longer description",
+  async (source) => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "late-date-board",
+      label: "Late Date Board",
+      startingUrl: "https://latedate.example.test/jobs",
+    });
+    const context: JobSearchContext = {
+      profile: CandidateProfileSchema.parse({
+        id: "synthetic",
+        firstName: "Robin",
+        lastName: "Ashford",
+        fullName: "Robin Ashford",
+        headline: "Platform Engineer",
+        summary: null,
+        currentLocation: "Remote",
+        yearsExperience: 7,
+        baseResume: {
+          id: "resume",
+          fileName: "synthetic.txt",
+          uploadedAt: "2026-11-30T00:00:00.000Z",
+        },
+      }),
+      searchPreferences: JobSearchPreferencesSchema.parse({
+        targetRoles: ["Platform Engineer"],
+        locations: ["Remote"],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      }),
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    };
+
+    const lateDate = "2026-10-15T00:00:00.000Z";
+    const initialCard: ListingCard = {
+      url: "https://latedate.example.test/jobs/1",
+      title: "Platform Engineer",
+      text: "Platform Engineer at LateDate Co",
+      locationHint: "Salzburg",
+      cardFingerprint: "fp-late-date",
+      sourceId: target.id,
+      sourceLabel: target.label,
+    };
+
+    let readStartedResolve!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      readStartedResolve = resolve;
+    });
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+
+    const runner = createJobSearchRunner({
+      store,
+      readContext: () => Promise.resolve(context),
+      engine: {
+        collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+          async ({ onCards }) => {
+            await onCards?.([initialCard]);
+            await readStarted;
+            const datedCard: ListingCard = {
+              ...initialCard,
+              ...(source === "label only"
+                ? {
+                    postedAtText: "Posted: Yesterday",
+                    postedAtObservedAt: "2026-12-12T07:00:00.000Z",
+                  }
+                : { postedAt: lateDate, locationHint: "Vienna" }),
+              ...(source === "provider"
+                ? {
+                    listingText:
+                      "Detailed platform role description from HTTP read.",
+                    providerFacts: {
+                      company: "LateDate Co",
+                      location: "Austria",
+                      workModes: ["hybrid"],
+                      facts: {
+                        listingLocation: "Styria",
+                        listingCardText: "Three days in Graz",
+                      },
+                      applyUrl: null,
+                      salaryText: null,
+                      employmentType: null,
+                      postedAt: lateDate,
+                    },
+                  }
+                : {}),
+            };
+            if (source === "card") {
+              await onCards?.([
+                {
+                  ...initialCard,
+                  postedAtText: "Posted 30+ days ago",
+                  postedAtObservedAt: "2026-12-12T06:00:00.000Z",
+                },
+              ]);
+            }
+            await onCards?.([datedCard]);
+            releaseRead();
+            return {
+              cards: [datedCard],
+              pagesRead: 1,
+              complete: true,
+              notes: [],
+            };
+          },
+        ),
+        screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+          Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+        ),
+        readListings: vi.fn<JobSearchEngine["readListings"]>(
+          async ({ cards }) => {
+            readStartedResolve();
+            await readGate;
+            return {
+              jobs: cards.map((card) => ({
+                title: card.title,
+                company: "LateDate Co",
+                location: "Remote",
+                workModes: ["remote"],
+                url: card.url,
+                applyUrl: null,
+                sourceId: card.sourceId,
+                sourceLabel: card.sourceLabel,
+                sourceJobId: "ld-1",
+                postedAt: null,
+                salaryText: null,
+                salaryMin: null,
+                salaryMax: null,
+                salaryCurrency: null,
+                seniority: null,
+                employmentType: null,
+                summary: null,
+                description:
+                  "Detailed platform role description from HTTP read.",
+                facts: {
+                  fullListingRead: true,
+                  listingLocation: "Salzburg",
+                  postingDateEvidence: {
+                    detail: {
+                      text: "1 day ago",
+                      observedAt: "2026-12-12T07:01:00.000Z",
+                    },
+                  },
+                  listingCardText:
+                    "Platform Engineer at LateDate Co\n\nListing card location: Salzburg\n\nListing travel: Quarterly",
+                },
+              })),
+              failures: [],
+            };
+          },
+        ),
+        fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
       },
-    }),
-    searchPreferences: JobSearchPreferencesSchema.parse({
-      targetRoles: ["Platform Engineer"],
-      locations: ["Remote"],
-      minimumSalaryUsd: null,
-      approvalMode: "review_before_submit",
-      tailoringMode: "balanced",
-    }),
-    sources: [target],
-    sourceInstructionArtifacts: [],
-  };
+    });
+    runners.push(runner);
 
-  const lateDate = "2026-10-15T00:00:00.000Z";
-  const initialCard: ListingCard = {
-    url: "https://latedate.example.test/jobs/1",
-    title: "Platform Engineer",
-    text: "Platform Engineer at LateDate Co",
-    cardFingerprint: "fp-late-date",
-    sourceId: target.id,
-    sourceLabel: target.label,
-  };
+    const started = await runner.start({
+      depth: "quick",
+      postedWithin: "week",
+    });
+    await vi.waitFor(
+      () => expect(store.searches.get(started.id)?.finishedAt).not.toBeNull(),
+      { timeout: 5_000 },
+    );
 
-  let readStartedResolve!: () => void;
-  const readStarted = new Promise<void>((resolve) => {
-    readStartedResolve = resolve;
-  });
-  let releaseRead!: () => void;
-  const readGate = new Promise<void>((resolve) => {
-    releaseRead = resolve;
-  });
-
-  const runner = createJobSearchRunner({
-    store,
-    readContext: () => Promise.resolve(context),
-    engine: {
-      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
-        async ({ onCards }) => {
-          await onCards?.([initialCard]);
-          await readStarted;
-          const datedCard: ListingCard = {
-            ...initialCard,
-            postedAt: lateDate,
-          };
-          await onCards?.([datedCard]);
-          releaseRead();
-          return {
-            cards: [datedCard],
-            pagesRead: 1,
-            complete: true,
-            notes: [],
-          };
+    const foundRows = store.listJobs({ stage: "found" }).rows;
+    expect(foundRows).toHaveLength(1);
+    const saved = store.getJob(foundRows[0]!.id)!;
+    if (source === "label only") {
+      expect(saved.postedAt).toBeNull();
+      expect(saved.facts.postingDateEvidence).toEqual({
+        card: {
+          text: "Posted: Yesterday",
+          observedAt: "2026-12-12T07:00:00.000Z",
         },
-      ),
-      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
-        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
-      ),
-      readListings: vi.fn<JobSearchEngine["readListings"]>(
-        async ({ cards }) => {
-          readStartedResolve();
-          await readGate;
-          return {
-            jobs: cards.map((card) => ({
-              title: card.title,
-              company: "LateDate Co",
-              location: "Remote",
-              workModes: ["remote"],
-              url: card.url,
-              applyUrl: null,
-              sourceId: card.sourceId,
-              sourceLabel: card.sourceLabel,
-              sourceJobId: "ld-1",
-              postedAt: null,
-              salaryText: null,
-              salaryMin: null,
-              salaryMax: null,
-              salaryCurrency: null,
-              seniority: null,
-              employmentType: null,
-              summary: null,
-              description: "Detailed platform role description from HTTP read.",
-              facts: { fullListingRead: true },
-            })),
-            failures: [],
-          };
-        },
-      ),
-      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
-    },
-  });
-  runners.push(runner);
-
-  const started = await runner.start({ depth: "quick", postedWithin: "week" });
-  await vi.waitFor(
-    () => expect(store.searches.get(started.id)?.finishedAt).not.toBeNull(),
-    { timeout: 5_000 },
-  );
-
-  const foundRows = store.listJobs({ stage: "found" }).rows;
-  expect(foundRows).toHaveLength(1);
-  expect(store.getJob(foundRows[0]!.id)?.postedAt).toBe(lateDate);
-});
+        detail: { text: "1 day ago", observedAt: "2026-12-12T07:01:00.000Z" },
+      });
+      expect(saved.facts.listingCardText).toContain(
+        "Listing travel: Quarterly",
+      );
+      return;
+    }
+    expect(saved).toMatchObject({
+      postedAt: lateDate,
+      location: source === "provider" ? "Austria" : "Remote",
+      workModes: source === "provider" ? ["hybrid"] : ["remote"],
+      facts: { listingLocation: "Vienna" },
+    });
+    expect(saved.facts.listingCardText).not.toContain("Salzburg");
+    if (source === "provider") {
+      expect(saved.facts.listingCardText).toContain("Three days in Graz");
+      expect(saved.facts.listingCardText).toContain("Styria");
+    } else {
+      expect(saved.facts.postingDateEvidence?.card).toEqual({
+        text: "Posted 30+ days ago",
+        observedAt: "2026-12-12T06:00:00.000Z",
+      });
+      expect(saved.facts.listingCardText).toContain(
+        "Listing travel: Quarterly",
+      );
+    }
+  },
+);
 
 test("repeat sync skips fitJobs for unchanged cached and view-deferred (fit_stale=4) merged jobs while rescoring only changed content", async () => {
   const store = openJobStore(":memory:");
@@ -2987,4 +3129,173 @@ test("readInBrowser pre-read dedup skips already-applied, shortlisted/active-app
   expect(source.row.seen).toBe(5);
   expect(source.row.related).toBe(1);
   expect(alreadySavedCount).toBe(5);
+});
+
+test("search pipeline auto-hides Fit-blocked newly discovered jobs into Hidden while keeping stage counts and search counters consistent", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "board-eligibility",
+    label: "Board",
+    startingUrl: "https://board.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Taylor",
+      fullName: "Robin Taylor",
+      headline: "Senior Full-Stack Engineer",
+      summary: "TypeScript and React engineer.",
+      currentLocation: "Berlin, Germany",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Senior Full-Stack Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+  const blockedCard: ListingCard = {
+    url: "https://board.example.test/jobs/us-only",
+    title: "US-Only Staff Engineer",
+    text: "US-Only Staff Engineer at Stateside Co (Remote, US)",
+    cardFingerprint: "fp-us-only",
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId: "us-only",
+  };
+  const eligibleCard: ListingCard = {
+    url: "https://board.example.test/jobs/eu-remote",
+    title: "EU Remote Engineer",
+    text: "EU Remote Engineer at EuroLabs (Remote, Europe)",
+    cardFingerprint: "fp-eu-remote",
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId: "eu-remote",
+  };
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          const cards = [blockedCard, eligibleCard];
+          await onCards?.(cards);
+          return { cards, pagesRead: 1, complete: true, notes: [] };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+        Promise.resolve({
+          jobs: cards.map((card) => ({
+            title: card.title,
+            company: card.url === blockedCard.url ? "Stateside Co" : "EuroLabs",
+            location: card.url === blockedCard.url ? "Remote, US" : "Remote, Europe",
+            workModes: ["remote"],
+            url: card.url,
+            applyUrl: null,
+            sourceId: card.sourceId,
+            sourceLabel: card.sourceLabel,
+            sourceJobId: card.sourceJobId ?? null,
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: `${card.title} description.`,
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        }),
+      ),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(async ({ jobs, onBatch }) => {
+        const fits = jobs.map((job) =>
+          job.url === blockedCard.url
+            ? {
+                id: job.id,
+                score: 12,
+                summary: "US work authorization required.",
+                short: "US authorization required",
+                reasons: ["Stack match"],
+                gaps: ["US work authorization"],
+                limit: { kind: "eligibility" as const, countries: ["US"] },
+                eligibility: {
+                  assessment: "blocked" as const,
+                  explanation: "Requires US work authorization without sponsorship.",
+                  quote: "US work authorization required",
+                  kind: "country_remote",
+                  countries: ["US"],
+                },
+              }
+            : {
+                id: job.id,
+                score: 86,
+                summary: "Strong match across Europe.",
+                short: "Strong EU match",
+                reasons: ["Stack match"],
+                gaps: [],
+                eligibility: {
+                  assessment: "compatible" as const,
+                  explanation: "Remote in Europe matches your authorization.",
+                  quote: "Remote, Europe",
+                  kind: "broader_remote",
+                  countries: ["EU"],
+                },
+              },
+        );
+        await onBatch?.(fits);
+        return fits;
+      }),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(
+    () => {
+      const latest = store.searches.get(started.id);
+      expect(latest?.finishedAt).not.toBeNull();
+    },
+    { timeout: 5_000 },
+  );
+
+  const foundRows = store.listJobs({ stage: "found" }).rows;
+  const hiddenRows = store.listJobs({ stage: "hidden" }).rows;
+  expect(foundRows.map((r) => r.title)).toEqual(["EU Remote Engineer"]);
+  expect(hiddenRows).toHaveLength(1);
+  expect(hiddenRows[0]).toMatchObject({
+    title: "US-Only Staff Engineer",
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: Requires US work authorization without sponsorship.",
+  });
+  expect(store.stageCounts()).toMatchObject({ found: 1, hidden: 1 });
+  expect(store.searches.get(started.id)).toMatchObject({
+    found: 2,
+    added: 2,
+    scored: 2,
+  });
+  const actualCounts = store
+    .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+    .all();
+  const storedCounts = store
+    .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+    .all();
+  expect(storedCounts).toEqual(actualCounts);
 });

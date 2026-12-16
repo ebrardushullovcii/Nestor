@@ -16,16 +16,35 @@ import {
  * The cells sit in the caller's two-column grid.
  */
 export function ProfilePayFields(props: {
+  idPrefix?: string;
   preferencesForm: UseFormReturn<SearchPreferencesEditorValues>;
 }) {
   const { control, register, watch } = props.preferencesForm;
-  const minimumSalaryId = useId();
-  const targetSalaryId = useId();
-  const taxBasisId = useId();
+  const fallbackMinimumSalaryId = useId();
+  const fallbackTargetSalaryId = useId();
+  const fallbackTaxBasisId = useId();
+  const fallbackCompensationBasisId = useId();
+  const fallbackCompensationIntervalId = useId();
+  const fallbackSalaryCurrencyId = useId();
+  const minimumSalaryId = props.idPrefix
+    ? `${props.idPrefix}-compensation`
+    : fallbackMinimumSalaryId;
+  const targetSalaryId = props.idPrefix
+    ? `${props.idPrefix}-target-compensation`
+    : fallbackTargetSalaryId;
+  const taxBasisId = props.idPrefix
+    ? `${props.idPrefix}-tax-basis`
+    : fallbackTaxBasisId;
   const taxBasisHelpId = `${taxBasisId}-help`;
-  const compensationBasisId = useId();
-  const compensationIntervalId = useId();
-  const salaryCurrencyId = useId();
+  const compensationBasisId = props.idPrefix
+    ? `${props.idPrefix}-compensation-basis`
+    : fallbackCompensationBasisId;
+  const compensationIntervalId = props.idPrefix
+    ? `${props.idPrefix}-compensation-interval`
+    : fallbackCompensationIntervalId;
+  const salaryCurrencyId = props.idPrefix
+    ? `${props.idPrefix}-salary-currency`
+    : fallbackSalaryCurrencyId;
 
   return (
     <>

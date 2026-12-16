@@ -1,5 +1,13 @@
 import { z } from "zod";
+import { JobIdSchema } from "./jobs";
+import { WaitingQuestionSchema } from "./needs-you-commands";
 import { IsoDateTimeSchema, NonEmptyStringSchema } from "./base";
+import {
+  BatchAddedJobSiteSchema,
+  BatchJobSourceEntrySchema,
+  BatchManageJobSourcesInputSchema,
+  JobSiteSchema,
+} from "./job-sites";
 
 /**
  * The one Job Finder assistant (ADR 0037).
@@ -176,7 +184,7 @@ export const AssistantContextReferenceSchema = z
     editor: AssistantEditorSnapshotSchema.nullable().default(null),
     browser: AssistantBrowserContextSchema.nullable().default(null),
     selectedText: z.string().max(4000).nullable().default(null),
-    mentions: z.array(AssistantEntityRefSchema).max(20).default([]),
+    mentions: z.array(AssistantEntityRefSchema).default([]),
     attachments: z.array(AssistantAttachmentSchema).max(5).default([]),
     capturedAt: IsoDateTimeSchema,
   })
@@ -241,7 +249,7 @@ export const AssistantAddedSourceItemSchema = z
   .object({
     id: z.number().int().positive(),
     label: NonEmptyStringSchema.max(300),
-    url: NonEmptyStringSchema.max(2000),
+    url: NonEmptyStringSchema,
     detectedProvider: z.string().trim().max(100).nullable().default(null),
     sampleJobCount: z.number().int().nonnegative().nullable().default(null),
     reason: z.string().trim().max(500).nullable().default(null),
@@ -254,8 +262,8 @@ export type AssistantAddedSourceItem = z.infer<
 
 export const AssistantSkippedSourceItemSchema = z
   .object({
-    url: NonEmptyStringSchema.max(2000),
-    canonicalUrl: NonEmptyStringSchema.max(2000),
+    url: NonEmptyStringSchema,
+    canonicalUrl: NonEmptyStringSchema,
     label: NonEmptyStringSchema.max(300),
     existingId: z.number().int().positive().nullable().default(null),
   })
@@ -263,6 +271,49 @@ export const AssistantSkippedSourceItemSchema = z
 export type AssistantSkippedSourceItem = z.infer<
   typeof AssistantSkippedSourceItemSchema
 >;
+
+export const AssistantRecommendedSourceSchema =
+  BatchJobSourceEntrySchema.extend({
+    url: JobSiteSchema.shape.url,
+    example: z
+      .object({
+        title: NonEmptyStringSchema,
+        url: JobSiteSchema.shape.url,
+        location: NonEmptyStringSchema.optional(),
+        /** When the opening was posted, as observed ("2026-12-09", "3 months ago"). */
+        posted: NonEmptyStringSchema.max(80).optional(),
+      })
+      .strict()
+      .optional(),
+  });
+export type AssistantRecommendedSource = z.infer<
+  typeof AssistantRecommendedSourceSchema
+>;
+
+export const AssistantRecommendedSourcesPartSchema = z
+  .object({
+    type: z.literal("recommended_sources"),
+    summary: BatchManageJobSourcesInputSchema.shape.requestSummary.unwrap(),
+    sources: z.array(AssistantRecommendedSourceSchema).min(1),
+  })
+  .strict();
+
+export const AssistantSuggestedAnswersPartSchema = z
+  .object({
+    type: z.literal("suggested_answers"),
+    suggestions: z
+      .array(
+        WaitingQuestionSchema.extend({
+          answer: z.string(),
+          evidence: z.string(),
+          /** The first role on a proposal the Assistant explicitly shared.
+           * This identifies a common editor, never a recipient to select. */
+          sharedFromApplicationId: z.number().int().positive().optional(),
+        }),
+      )
+      .min(1),
+  })
+  .strict();
 
 export const AssistantMessagePartSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }).strict(),
@@ -416,13 +467,12 @@ export const AssistantMessagePartSchema = z.discriminatedUnion("type", [
       status: z
         .enum(["applied", "undone", "partially_undone"])
         .default("applied"),
-      added: z.array(AssistantAddedSourceItemSchema).max(50).default([]),
-      skippedDuplicates: z
-        .array(AssistantSkippedSourceItemSchema)
-        .max(50)
-        .default([]),
+      added: z.array(AssistantAddedSourceItemSchema).default([]),
+      skippedDuplicates: z.array(AssistantSkippedSourceItemSchema).default([]),
     })
     .strict(),
+  AssistantRecommendedSourcesPartSchema,
+  AssistantSuggestedAnswersPartSchema,
 ]);
 export type AssistantMessagePart = z.infer<typeof AssistantMessagePartSchema>;
 
@@ -535,6 +585,22 @@ export const AssistantOperationSchema = z
           "source_check",
         ]),
         id: IdSchema,
+        /**
+         * The chat only follows this run (the person started it elsewhere):
+         * Stop or deleting the chat ends the follow-up, never the run. Absent
+         * means the chat started the run and Stop cancels it.
+         */
+        followOnly: z.literal(true).optional(),
+        /**
+         * A hash of the person-owned step last reported in the chat, so a
+         * restart neither repeats it nor drops one never reported. Null: none
+         * reported yet. Absent: saved before this was recorded.
+         */
+        reportedHandoff: z
+          .object({ key: z.string().max(200) })
+          .strict()
+          .nullable()
+          .optional(),
       })
       .strict()
       .nullable()
@@ -573,7 +639,7 @@ export const AssistantChangeReceiptSchema = z
     targetId: IdSchema.nullable().default(null),
     summary: NonEmptyStringSchema,
     fieldLabels: z.array(NonEmptyStringSchema.max(160)).max(60).default([]),
-    entries: z.array(AssistantChangeEntrySchema).max(600),
+    entries: z.array(AssistantChangeEntrySchema),
     undoCommand: z
       .object({
         name: NonEmptyStringSchema.max(100),
@@ -950,10 +1016,57 @@ export type AssistantConversationList = z.infer<
   typeof AssistantConversationListSchema
 >;
 
+/** Pending choices belong to a single sidebar card. They never enter the
+ * model transcript, profile, or approved answers. */
+const ReviewAddressSchema = z.object({
+  conversationId: IdSchema,
+  messageId: IdSchema,
+  partIndex: z.number().int().nonnegative(),
+});
+const ReviewUndoSchema = z.number().int().positive().nullable();
+export const AssistantAnswerReviewSchema = ReviewAddressSchema.extend({
+  type: z.literal("suggested_answers"),
+  selected: z.array(z.string()),
+  edits: z.array(z.tuple([z.string(), z.string()])),
+  batches: z.array(z.object({
+    undoId: ReviewUndoSchema,
+    saved: z.array(z.string()),
+  }).strict()),
+}).strict();
+export type AssistantAnswerReview = z.infer<typeof AssistantAnswerReviewSchema>;
+
+// Only the picked rows survive, never an entire board, a running check or
+// an assumed saved job id. A new visit resolves current jobs locally.
+const AssistantSourceReviewSchema = ReviewAddressSchema.extend({
+  type: z.literal("recommended_sources"),
+  choices: z.array(z.tuple([z.string(), z.boolean()])),
+  comparing: z.array(z.string()).nullable(),
+  picks: z.array(z.object({
+    board: z.string(),
+    url: z.string(),
+    title: z.string(),
+    location: z.string().nullable(),
+    postedAt: z.string().nullable(),
+    checked: z.number(),
+    problem: z.string().optional(),
+  }).strict()),
+  batches: z.array(z.object({
+    undoId: ReviewUndoSchema,
+    added: z.array(BatchAddedJobSiteSchema).min(1),
+  }).strict()),
+}).strict();
+export type AssistantSourceReview = z.infer<typeof AssistantSourceReviewSchema>;
+export const AssistantCardReviewSchema = z.discriminatedUnion("type", [
+  AssistantAnswerReviewSchema,
+  AssistantSourceReviewSchema,
+]);
+export type AssistantCardReview = z.infer<typeof AssistantCardReviewSchema>;
+
 export const AssistantConversationViewSchema = z
   .object({
     conversation: AssistantConversationSchema,
     messages: z.array(AssistantMessageSchema),
+    cardReviews: z.array(AssistantCardReviewSchema).optional(),
     hasOlderMessages: z.boolean().default(false),
     activeTurn: AssistantTurnSchema.nullable().default(null),
     activity: AssistantActivitySchema.nullable().default(null),
@@ -972,6 +1085,11 @@ export const AssistantNavigationDisplaySchema = z
   .object({
     displayedRoute: z.string().max(4000).nullable(),
     section: z.string().max(80).nullable(),
+    /** A sample of named job rows on the destination, never the full count or a selection. */
+    rowPreview: z
+      .array(z.object({ jobId: JobIdSchema, label: z.string().max(300) }))
+      .max(6)
+      .optional(),
     overlay: z.enum(["none", "browser", "dialog", "chat"]),
     status: z.enum(["displayed", "blocked"]),
     reason: z.string().nullable(),
@@ -1168,6 +1286,7 @@ export interface DesktopAssistantBridge {
   readConversation(
     input: AssistantReadConversationInput,
   ): Promise<AssistantConversationView>;
+  saveCardReview(input: AssistantCardReview): Promise<void>;
   sendMessage(
     input: AssistantSendMessageInput,
   ): Promise<AssistantSendMessageResult>;

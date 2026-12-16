@@ -49,12 +49,20 @@ export function editResumeDraft(
       bullets: editRows(section.bullets, edit.bullets, (bullet, patch) => ({
         ...mergeDefined(bullet, patch.fields),
       })),
-      entries: editRows(section.entries, edit.entries, (entry, patch) => ({
-        ...mergeDefined(entry, patch.fields),
-        bullets: editRows(entry.bullets, patch.bullets, (bullet, change) => ({
-          ...mergeDefined(bullet, change.fields),
-        })),
-      })),
+      entries: editRows(section.entries, edit.entries, (entry, patch) => {
+        const next = mergeDefined(entry, patch.fields);
+        if (
+          next.startDate !== entry.startDate ||
+          next.endDate !== entry.endDate
+        )
+          next.dateRange = null;
+        return {
+          ...next,
+          bullets: editRows(entry.bullets, patch.bullets, (bullet, change) =>
+            mergeDefined(bullet, change.fields),
+          ),
+        };
+      }),
     })),
   };
 }

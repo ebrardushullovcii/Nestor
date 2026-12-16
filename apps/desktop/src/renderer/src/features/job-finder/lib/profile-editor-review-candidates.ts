@@ -153,6 +153,35 @@ export function buildEducationFormFingerprint(
   return buildComparableValueFingerprint(entry);
 }
 
+/**
+ * How the editor treats a form row. `saved` is a record of the saved profile
+ * (or one the person added). `suggestion` is an imported record drafted in
+ * the form but untouched: it is not in the profile, it is never saved by an
+ * unrelated edit, and it stays out of the list until the person asks to edit
+ * it. `edited_suggestion` is one the person changed; it saves with the next
+ * save, like any other edit.
+ */
+export type ProfileFormRecordOrigin =
+  | "saved"
+  | "suggestion"
+  | "edited_suggestion";
+
+export function getProfileFormRecordOrigin(
+  entry: Pick<
+    ExperienceFormEntry,
+    "sourceCandidateId" | "sourceCandidateFingerprint"
+  >,
+  currentFingerprint: string,
+): ProfileFormRecordOrigin {
+  if (!entry.sourceCandidateId) {
+    return "saved";
+  }
+  return entry.sourceCandidateFingerprint &&
+    entry.sourceCandidateFingerprint === currentFingerprint
+    ? "suggestion"
+    : "edited_suggestion";
+}
+
 function normalizeExperienceWorkMode(
   value: unknown,
 ): ExperienceFormEntry["workMode"] {

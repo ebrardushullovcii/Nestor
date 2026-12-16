@@ -4,6 +4,9 @@ import type {
   FoundJob,
   JobListQueryInput,
   ResumeChangeResult,
+  ResumeCommandInput,
+  ResumeCommandName,
+  ResumeCommandOutputs,
 } from "@nestor/contracts";
 import {
   createResumeStore,
@@ -34,10 +37,12 @@ import { ShortlistedScreen } from "./shortlisted-screen";
 
 let store: JobStore;
 let ids: number[];
+let unreadableId: number | null;
 let approve: Mock<(id: number) => Promise<ResumeChangeResult>>;
 
 beforeEach(() => {
   store = openJobStore(":memory:");
+  unreadableId = null;
   const jobs: FoundJob[] = Array.from({ length: 120 }, (_, n) => ({
     title: `Designer ${n + 1}`,
     company: "Synthetic Co",
@@ -80,6 +85,8 @@ beforeEach(() => {
           if (name === "list_shortlisted")
             return Promise.resolve(reads.list(input));
           if (name === "approve_resume") return approve(input.jobId);
+          if (name === "get_resume" && input.jobId === unreadableId)
+            return Promise.reject(new Error("Temporary draft read failure"));
           return Promise.resolve(reads.get(input.jobId));
         },
         preview: vi.fn(() => new Promise(() => undefined)),
@@ -98,6 +105,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem("nestor.list.reviewQueue.v1");
   store.close();
   vi.unstubAllGlobals();
 });
@@ -136,6 +144,95 @@ it("approves every selected resume across pages, with an excluded job kept", asy
   );
   await waitFor(() => expect(store.stageCounts().resume).toBe(119));
   expect(store.getJob(ids.at(-1)!)?.stage).toBe("shortlisted");
+});
+
+it("refreshes the tab counts when a list read races the approval reply", async () => {
+  show();
+  await screen.findByRole("heading", { name: "Designer 120" });
+  const read = window.nestor.resumes.run.bind(window.nestor.resumes);
+  let started!: () => void;
+  let release!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const delayed = async <K extends ResumeCommandName>(
+    name: K,
+    input: ResumeCommandInput<K>,
+  ): Promise<ResumeCommandOutputs[K]> => {
+    const result = await read(name, input);
+    if (name === "list_shortlisted") {
+      started();
+      await pending;
+    }
+    return result;
+  };
+  vi.spyOn(window.nestor.resumes, "run").mockImplementation(delayed);
+  approve.mockImplementationOnce(async (id) => {
+    const result = createResumeStore(store).approve(id, null);
+    // The change notification reached the renderer before the IPC reply.
+    await reading;
+    return result;
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Approve Original" }));
+  await screen.findByRole("heading", { name: "Designer 119" });
+  release();
+  await screen.findByRole("button", { name: "Approved 1" });
+  expect(screen.getByRole("button", { name: "To review 119" })).toBeTruthy();
+});
+
+it("continues past a PDF failure and retries only the failed selection", async () => {
+  approve.mockRejectedValueOnce(new Error("Could not write PDF"));
+  show();
+  const list = await screen.findByRole("region", { name: "Resumes to review" });
+  fireEvent.click(await within(list).findByRole("button", { name: "Select" }));
+  fireEvent.click(
+    within(list).getByRole("checkbox", { name: "Select all 50 shown jobs" }),
+  );
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Select all 120 matching" }),
+  );
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Approve 120 selected" }),
+  );
+  await waitFor(() => expect(store.stageCounts().resume).toBe(119));
+  expect(await screen.findByText(/Could not write PDF/)).toBeTruthy();
+  expect(screen.getByText(/Approved 119 resumes.*1 failed/)).toBeTruthy();
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Approve 1 selected" }),
+  );
+  await waitFor(() => expect(store.stageCounts().resume).toBe(120));
+  expect(approve).toHaveBeenCalledTimes(121);
+  expect(approve.mock.calls[120]).toEqual(approve.mock.calls[0]);
+});
+
+it("keeps a failed read and a failed approval selected while approving the other checked jobs", async () => {
+  show();
+  const list = await screen.findByRole("region", { name: "Resumes to review" });
+  fireEvent.click(await within(list).findByRole("button", { name: "Select" }));
+  for (const n of [118, 117, 116]) {
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: `Select Designer ${n}` }),
+    );
+  }
+  unreadableId = ids[117]!;
+  approve.mockRejectedValueOnce(new Error("PDF write failed"));
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Approve 3 selected" }),
+  );
+  await screen.findByText(/Approved 1 resume.*2 failed/);
+  expect(
+    screen.getByText(/Designer 118.*Temporary draft read failure/),
+  ).toBeTruthy();
+  expect(store.stageCounts().resume).toBe(1);
+  unreadableId = null;
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Approve 2 selected" }),
+  );
+  await waitFor(() => expect(store.stageCounts().resume).toBe(3));
+  expect(approve).toHaveBeenCalledTimes(4);
 });
 
 it("honors Home's Approved link after Shortlisted is already mounted, including repeated visits", async () => {

@@ -17,6 +17,7 @@ import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { getSiteIconCache } from "../services/browser/site-icon-cache";
 import { getJobStore } from "../services/job-store";
 import { scoreUnscoredJobs } from "../services/job-commands";
+import { registerBrowserCompanionRoutes } from "./browser-companion";
 import { registerBrowserPasswordRoutes } from "./browser-passwords";
 import { BROWSER_JOB_PAGE_HTML } from "./browser-job-page";
 
@@ -32,6 +33,7 @@ export function registerBrowserRoutes(ipc: IpcMain): void {
     }
     return host;
   };
+  registerBrowserCompanionRoutes(ipc, owner);
   registerBrowserPasswordRoutes(ipc, owner);
   ipc.handle("browser:add-job", async (event, input: unknown) => {
     const host = await owner(event);
@@ -45,7 +47,7 @@ export function registerBrowserRoutes(ipc: IpcMain): void {
       { savePageJobs },
       { startJobFinderRuntime },
     ] = await Promise.all([
-      import("@nestor/job-finder"),
+      import("../services/job-finder/browser-page-job"),
       import("@nestor/job-finder/job-commands"),
       import("../services/job-finder/runtime"),
     ]);

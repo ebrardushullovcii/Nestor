@@ -14,6 +14,9 @@ import {
   serializeApplicationAuthorityDecisionPolicyForDigest,
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { ExecuteApplicationFlowInput } from "@nestor/browser-runtime";
 import type { ApplyPageSession, RawApplyPage } from "@nestor/contracts";
@@ -26,6 +29,7 @@ import {
   buildApplyReviewCard,
   createApplyFormPreparer as createProductionApplyFormPreparer,
   mergeApplyReviewCards,
+  originalProfileResume,
   resolveApplicationDocumentMimeType,
   resolveApplicationPreparationTarget,
   resolveApplySiteLabel,
@@ -1005,6 +1009,149 @@ describe("agent application preparation seam", () => {
     expect(result.blocker).toBeNull();
   });
 
+  test("an eligibility choice alone is a Needs-you card, never an on-page manual step", async () => {
+    // Live Batch 2 (#718): the run paused only for the eligibility choice,
+    // with no forPerson. The record carried a manual-review blocker, so the
+    // waiting tab was never reclaimed and the browser said it needed a human.
+    const conflict = {
+      kind: "work_authorization" as const,
+      requirement: "Must hold the right to work in Sweden.",
+      applicantFact: "No Swedish work permit on the profile.",
+    };
+    const result = await runAgentApplicationPreparation({
+      session: session("Apply for the role. Do you have the right to work?"),
+      executionInput: executionInput(),
+      llmClient: {
+        chatWithTools: () =>
+          Promise.resolve({
+            toolCalls: [
+              {
+                id: "ask_eligibility",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason:
+                      "The posting requires Swedish work authorization; the form accepts an honest No.",
+                    eligibilityConflictConfirmation: conflict,
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+      startedAt: "2026-09-14T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-09-14T10:05:00.000Z"),
+    });
+
+    expect(result).toMatchObject({ eligibilityConflictConfirmation: conflict });
+    expect(result.state).toBe("paused");
+    expect(result.questions).toHaveLength(0);
+    expect(result.blocker).toBeNull();
+    expect(result.nextActionLabel).toBe("Confirm in Needs you");
+    // Batch 3 (Ensono #729, Sotant #730): the run's own account stays the
+    // summary; the checkpoint names the choice.
+    expect(result.summary).toBe(
+      "The posting requires Swedish work authorization; the form accepts an honest No.",
+    );
+    expect(result.checkpoints.at(-1)?.label).toBe(
+      "Confirm applying despite eligibility requirement",
+    );
+  });
+
+  test("an on-page step beside open questions keeps their ids on the blocker", async () => {
+    // Batch 3 (Ensono #729): a self-note step beside the eligibility choice
+    // and the location question emptied questionIds on the blocker.
+    const result = await runAgentApplicationPreparation({
+      session: session("Apply for the role. Where are you based?"),
+      executionInput: executionInput(),
+      llmClient: {
+        chatWithTools: () =>
+          Promise.resolve({
+            toolCalls: [
+              {
+                id: "ask_and_step",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason:
+                      "Filled the form; the city picker needs the person's location and the site check needs them on the page.",
+                    eligibilityConflictConfirmation: {
+                      kind: "residence",
+                      requirement: "Must live in Poland.",
+                      applicantFact: "Lives in Kosovo.",
+                    },
+                    needsPerson: true,
+                    forPerson: [
+                      "Which city should the location field show?",
+                      {
+                        onPage: "other",
+                        instructions:
+                          "Finish the site's own check on the open page.",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+      startedAt: "2026-09-14T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-09-14T10:05:00.000Z"),
+    });
+
+    expect(result.state).toBe("paused");
+    expect(result.questions).toHaveLength(1);
+    expect(result.blocker?.code).toBe("requires_manual_review");
+    expect(result.blocker?.questionIds).toEqual(
+      result.questions.map((question) => question.id),
+    );
+    expect(result.summary).toBe(
+      "Filled the form; the city picker needs the person's location and the site check needs them on the page.",
+    );
+  });
+
+  test("an eligibility choice beside a missing fact keeps the question blocker", async () => {
+    const result = await runAgentApplicationPreparation({
+      session: session("Apply for the role. Do you have the right to work?"),
+      executionInput: executionInput(),
+      llmClient: {
+        chatWithTools: () =>
+          Promise.resolve({
+            toolCalls: [
+              {
+                id: "ask_both",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason: "Needs the eligibility choice and a notice period.",
+                    eligibilityConflictConfirmation: {
+                      kind: "residence",
+                      requirement: "Must live in Sweden.",
+                      applicantFact: "Lives in Manchester.",
+                    },
+                    needsPerson: true,
+                    forPerson: ["What is your notice period?"],
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+      startedAt: "2026-09-14T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-09-14T10:05:00.000Z"),
+    });
+
+    expect(result.state).toBe("paused");
+    expect(result.questions).toHaveLength(1);
+    expect(result.blocker?.code).toBe("missing_candidate_answer");
+  });
+
   test("an assistant stall is a failed attempt to retry, not a request for the person", async () => {
     const result = await runAgentApplicationPreparation({
       session: session(),
@@ -1064,6 +1211,103 @@ describe("the preparer the browser layer is handed", () => {
     expect(result.detail).toBe("Nothing left to fill in");
   });
 
+  test("keeps prior question evidence separate from confirmed answers on the first Apply turn", async () => {
+    const client = modelThatFinishes();
+    const observed: string[] = [];
+    const prepare = createApplyFormPreparer({
+      executionInput: executionInput(),
+      earlierQuestionAnswers: [
+        {
+          prompt: "Available for the internship?",
+          answer: "Only during the summer",
+          options: [],
+          siteOrigin: "",
+          country: "",
+          savedAt: 123,
+        },
+      ],
+      pendingQuestions: [
+        {
+          id: 42,
+          prompt: "Which office?",
+          input: "text",
+          options: [],
+          scope: { siteOrigin: "https://careers.example.test", country: "DE" },
+          openedAt: "2026-09-12T10:00:00.000Z",
+          description: "Internship location",
+          previousField: {
+            kind: "other",
+            prompt: "Select preferred office",
+            isRequired: false,
+            answerControlType: "single_choice",
+            answerOptions: ["East", "West"],
+          },
+        },
+      ],
+      aiClient: {
+        chatWithTools: (messages, tools, options) => {
+          if (!observed.length)
+            observed.push(...messages.map((message) => String(message.content)));
+          return client.chatWithTools(messages, tools, options);
+        },
+      },
+      siteLabel: "the careers site",
+    });
+    await prepare({
+      session: session(),
+      currentUrl: PAGE_URL,
+      startedAt: "2026-09-14T10:00:00.000Z",
+    });
+    const history = observed.find((text) =>
+      text.includes('"earlierQuestionAnswers"'),
+    );
+    expect(history).toContain('"answer":"Only during the summer"');
+    expect(history).toContain('"savedAt":123');
+    expect(history).toContain('"siteOrigin":"https://careers.example.test"');
+    expect(history).toContain('"country":"DE"');
+    expect(history).toContain('"prompt":"Select preferred office"');
+    expect(history).toContain('"isRequired":false');
+    expect(history).toContain('"answerOptions":["East","West"]');
+    expect(
+      observed.filter((text) => text.includes("Only during the summer")),
+    ).toEqual([history]);
+  });
+
+  test("passes related posting evidence through the preparer to Apply", async () => {
+    const facts = executionInput();
+    const client = modelThatFinishes();
+    const observed: string[] = [];
+    const prepare = createApplyFormPreparer({
+      executionInput: facts,
+      relatedPostings: [
+        {
+          id: 22,
+          title: facts.job.title,
+          company: facts.job.company,
+          location: "Belgium",
+          url: "https://jobs.example.test/roles/22",
+          stage: "shortlisted",
+          fitScore: 75,
+        },
+      ],
+      aiClient: {
+        chatWithTools: (messages, tools, options) => {
+          observed.push(...messages.map((message) => String(message.content)));
+          return client.chatWithTools(messages, tools, options);
+        },
+      },
+      siteLabel: "the careers site",
+    });
+    await prepare({
+      session: session(),
+      currentUrl: PAGE_URL,
+      startedAt: "2026-09-14T10:00:00.000Z",
+    });
+    const message = observed.find((text) => text.includes('"relatedPostings"'));
+    expect(message).toContain("https://jobs.example.test/roles/22");
+    expect(message).toContain('"location":"Belgium"');
+  });
+
   test("a missing assistant is an outage in the copy, never something to set up", async () => {
     const prepare = createApplyFormPreparer({
       executionInput: executionInput(),
@@ -1093,6 +1337,7 @@ describe("the review card shown before you press send", () => {
     const longNote = `Resume line: ${"x".repeat(400)}`;
     const card = buildApplyReviewCard({
       preparedAt: "2026-09-14T10:05:00.000Z",
+      intendedEmail: "contact@example.test",
       siteLabel: "Fixture Board",
       result: {
         outcome: "prepared",
@@ -1135,6 +1380,7 @@ describe("the review card shown before you press send", () => {
       },
     });
 
+    expect(card.intendedEmail).toBe("contact@example.test");
     expect(card.letter?.groundedIn).toHaveLength(10);
     expect(card.letter?.groundedIn[0]).toBe(longNote);
     expect(card.answers[0]?.groundedIn[0]).toBe(longNote);
@@ -1801,6 +2047,40 @@ describe("a real application form reaching the record", () => {
 });
 
 describe("toApplyDocuments", () => {
+  test("keeps a board's original CV separate from the selected application export and reads verified bytes only on upload", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "application-profile-document-"));
+    try {
+      const input = executionInput();
+      const base = input.profile.baseResume;
+      expect(originalProfileResume(base)).toBeUndefined();
+      const storagePath = join(dir, "1797364790176_1793953887560_original.pdf");
+      const bytes = Buffer.from("Synthetic original document");
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      const original = originalProfileResume({
+        ...base, storagePath, fileName: "folder\\1793953887560_original.pdf", sha256: digest,
+      });
+      const documents = toApplyDocuments(input, original);
+      expect(documents.map(file => file.fileName)).toEqual([
+        input.resumeArtifact.fileName, "original.pdf",
+      ]);
+      expect(documents[0]?.id).toBe(`document_resume_${input.resumeArtifact.id}`);
+      expect(documents[1]).toMatchObject({
+        kind: "resume",
+        label: "Original CV for a reusable job site profile",
+        mimeType: "application/pdf",
+        sha256: digest,
+      });
+      await writeFile(storagePath, bytes);
+      expect(Buffer.from(await original!.loadBytes())).toEqual(bytes);
+      await writeFile(storagePath, "Something different");
+      await expect(original!.loadBytes()).rejects.toThrow("Original resume changed");
+      input.resumeArtifact.source = "original_upload";
+      expect(toApplyDocuments(input, original)).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("keeps the kind of the person's own files so a saved cover letter counts as available", () => {
     const documents = toApplyDocuments({
       resumeArtifact: {

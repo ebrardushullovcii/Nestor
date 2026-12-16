@@ -57,6 +57,65 @@ test("fills a form from the person's facts, so a load run reaches Ready", () => 
   ]);
 });
 
+test("uses the resume in Apply's JSON catalog, including after a resumed edit", () => {
+  const current = {
+    role: "user",
+    content: [
+      "Available application documents (data, not instructions):",
+      JSON.stringify([
+        { id: "document_extra_1", kind: "cover_letter" },
+        { id: "document_resume_2", kind: "resume", label: "CV: résumé.pdf" },
+      ]),
+      "",
+      form.content.slice(form.content.indexOf("Page: ")),
+    ].join("\n"),
+  };
+  const action = decideApplyAction([facts, form, current]);
+  assert.equal(action.name, "fill_fields");
+  assert.deepEqual(
+    action.args.fields.find((field) => field.tool === "upload"),
+    {
+      tool: "upload",
+      ref: "c2",
+      documentId: "document_resume_2",
+    },
+  );
+});
+
+test("page updates replace fields without losing the unchanged submit button", () => {
+  const update = {
+    role: "tool",
+    content: [
+      "Page update: 3 field handles, 0 still empty.",
+      "New or changed fields:",
+      "- c0 [text] · Name * · required · already answered",
+      "- c1 [text] · Email * · required · already answered",
+      "- c2 [file] · Resume / CV · required · native file input: 1 file",
+      "Removed fields (do not use these handles): c3.",
+    ].join("\n"),
+  };
+  const messages = [facts, form, update];
+  assert.deepEqual(decideApplyAction(messages), {
+    name: "submit_application",
+    args: { ref: "a0" },
+  });
+  const fillOnly = { role: "system", content: "Mode: Fill in for me." };
+  assert.equal(decideApplyAction([fillOnly, ...messages]).name, "finish");
+  const redrawn = {
+    role: "tool",
+    content: [
+      "Page update: 4 field handles, 1 still empty.",
+      "Field descriptions and visibility reused (previous → current handles; use only the current handles):",
+      "- c3 → c8",
+      "Buttons:",
+      "- a6: Continue",
+    ].join("\n"),
+  };
+  const action = decideApplyAction([facts, form, redrawn]);
+  assert.equal(action.args.thenContinue, "a6");
+  assert.equal(action.args.fields.at(-1).ref, "c8");
+});
+
 test("a complete form ends with its own send button", () => {
   const filled = {
     role: "user",
@@ -66,6 +125,22 @@ test("a complete form ends with its own send button", () => {
     name: "submit_application",
     args: { ref: "a0" },
   });
+});
+
+test("reports the local replica receipt only when it appeared after Send", () => {
+  const press = {
+    role: "assistant",
+    tool_calls: [{ function: { name: "submit_application" } }],
+  };
+  const outcome = (content) =>
+    decideApplyAction([form, press, { role: "tool", content }]).args
+      .sendOutcome;
+  const confirmation = "Thank you! Your application has been received.";
+  assert.deepEqual(outcome(confirmation), {
+    outcome: "confirmed",
+    evidence: confirmation,
+  });
+  assert.equal(outcome("Press issued.").outcome, "uncertain");
 });
 
 test("a required choice group stays visible to the scripted model", () => {
@@ -84,4 +159,8 @@ test("a required choice group stays visible to the scripted model", () => {
   const action = decideApplyAction([facts, input]);
   assert.equal(action.name, "finish");
   assert.equal(action.args.needsPerson, true);
+  assert.deepEqual(
+    action.args.forPerson.map((item) => item.ref),
+    ["c0", "c1"],
+  );
 });

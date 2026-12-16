@@ -6,7 +6,7 @@ import type {
   SavedJob,
 } from "@nestor/contracts";
 import { SavedJobSchema } from "@nestor/contracts";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createProfile } from "../agent.test-fixtures";
 import { createCatalogSessionAgent } from "./session-agent";
 
@@ -627,5 +627,44 @@ describe("createCatalogSessionAgent", () => {
     expect(result.jobs.map((entry) => entry.sourceJobId)).toEqual([
       "available",
     ]);
+  });
+
+  test("runAgentDiscovery does not veto jobs on keyword mismatch or emit self_limit_hit logs (ADR 0079)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const agent = createCatalogSessionAgent({
+        getSessionState: () => createReadySession(),
+        listCatalogJobs: () => [
+          createCatalogJob({
+            sourceJobId: "adjacent_role",
+            canonicalUrl: "https://jobs.example.com/roles/adjacent_role",
+            title: "Principal Frontend Architect",
+            location: "Berlin, Germany",
+          }),
+        ],
+      });
+
+      const result = await agent.runAgentDiscovery("target_site", {
+        searchPreferences: {
+          targetRoles: ["Product Designer"],
+          locations: ["Remote"],
+          companyBlacklist: [],
+        },
+        targetJobCount: 5,
+        startingUrls: ["https://jobs.example.com/search"],
+        siteLabel: "Target Site",
+      });
+
+      expect(result.jobs.map((entry) => entry.sourceJobId)).toEqual([
+        "adjacent_role",
+      ]);
+      expect(
+        warn.mock.calls.filter(([line]) =>
+          String(line).startsWith("[self_limit_hit]"),
+        ),
+      ).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

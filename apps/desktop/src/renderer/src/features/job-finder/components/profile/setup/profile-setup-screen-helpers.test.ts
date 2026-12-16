@@ -16,7 +16,9 @@ import {
 } from "../../../lib/profile-editor";
 import {
   buildProfileSetupIdentityBlockerReason,
+  canClearReviewItem,
   formatProfileSetupReviewValue,
+  summarizeSavedSetupReviewValue,
   getReviewItemEditActionLabel,
   getReviewItemEditHint,
   getProfileSetupReviewItemCopy,
@@ -30,6 +32,7 @@ import {
   isProfileSetupPathStepComplete,
   PROFILE_SETUP_VALIDATION_ALERT_ID,
   type ProfileSetupPathStepReadiness,
+  type ProfileSetupReviewItem,
   buildDraftAwareSetupReviewItems,
 } from "./profile-setup-screen-helpers";
 import { getReviewItemScrollTargetId } from "./profile-setup-review-scroll-targets";
@@ -175,6 +178,24 @@ describe("guided setup name and email edits", () => {
     expect(values.identity.firstName).toBe("Jamal");
     expect(values.identity.lastName).toBe("Reyes");
     expect(values.identity.email).toBe("jamal.reyes@example.test");
+  });
+});
+
+it("keeps the short introduction when Basics clears the long summary", () => {
+  const profile = CandidateProfileSchema.parse({
+    ...createLocationProfile(),
+    summary: "Long form",
+    professionalSummary: {
+      fullSummary: "Long form",
+      shortValueProposition: "Brief",
+    },
+  });
+  const values = createProfileEditorValues(profile);
+  values.identity.summary = "";
+  values.summary.fullSummary = "";
+  expect(buildProfileSetupPayload(profile, values).payload).toMatchObject({
+    summary: null,
+    professionalSummary: { fullSummary: null, shortValueProposition: "Brief" },
   });
 });
 
@@ -464,6 +485,34 @@ describe("work history review item guidance", () => {
     expect(isProfileSetupMissingFieldReviewItem(existingRoleWorkModeItem)).toBe(
       false,
     );
+  });
+
+  it("only offers to clear or compare the linked role, never all work history", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createLocationProfile(),
+      experiences: [
+        { id: "saved", title: "Cashier", companyName: "Sparrow" },
+        { id: "other", title: "Receptionist", companyName: "Linden" },
+      ],
+    });
+    const prefs = createTestSearchPreferences();
+    const suggestion = {
+      ...missingWorkHistoryItem,
+      sourceCandidateId: "model_entry",
+      proposedValue: "Company: Acorn · Title: Supervisor",
+    };
+    expect(summarizeSavedSetupReviewValue(profile, prefs, suggestion)).toBeNull();
+    expect(canClearReviewItem(suggestion)).toBe(false);
+    expect(getReviewItemEditHint(suggestion)).toContain("Compare");
+    const linked = {
+      ...suggestion,
+      target: { ...suggestion.target, recordId: "saved" },
+    };
+    const saved = summarizeSavedSetupReviewValue(profile, prefs, linked);
+    expect(saved).toContain("Sparrow");
+    expect(saved).not.toMatch(/Linden|Draft|saved/);
+    expect(canClearReviewItem(linked)).toBe(true);
+    expect(getReviewItemEditHint(linked)).toBe("Edit the saved role in Work history.");
   });
 });
 
@@ -757,7 +806,7 @@ describe("isProfileSetupPathStepComplete domain evidence", () => {
         setupStatus: "in_progress",
         stepId: "targeting",
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("leaves empty optional steps unbadged without turning them into blockers", () => {
@@ -1357,4 +1406,46 @@ it("keeps a model match for a saved partial role pending with Confirm", () => {
   });
   expect(display?.status).toBe("pending");
   expect(display && canConfirmReviewItem(display)).toBe(true);
+});
+
+it("resolves review scroll targets to the live Basics and Pay field IDs", () => {
+  const makeItem = (
+    domain: "identity" | "search_preferences",
+    key: string,
+  ): ProfileSetupReviewItem => ({
+    id: `review_${domain}_${key}`,
+    step: domain === "identity" ? "essentials" : "targeting",
+    target: { domain, key, recordId: null },
+    label: key,
+    reason: "Confirm this field",
+    severity: "recommended",
+    status: "pending",
+    proposedValue: null,
+    sourceSnippet: null,
+    sourceCandidateId: null,
+    sourceRunId: null,
+    createdAt: "2026-10-04T00:00:00.000Z",
+    resolvedAt: null,
+  });
+
+  expect(getReviewItemScrollTargetId(makeItem("identity", "summary"))).toBe(
+    "profile-setup-field-identity-professional-summary",
+  );
+  expect(
+    getReviewItemScrollTargetId(makeItem("identity", "currentLocation")),
+  ).toBe("profile-setup-field-identity-city");
+  expect(
+    getReviewItemScrollTargetId(makeItem("identity", "portfolioUrl")),
+  ).toBe("profile-setup-field-identity-website");
+  expect(getReviewItemScrollTargetId(makeItem("identity", "githubUrl"))).toBe(
+    "profile-setup-field-identity-github-url",
+  );
+  expect(
+    getReviewItemScrollTargetId(
+      makeItem("search_preferences", "salaryCurrency"),
+    ),
+  ).toBe("profile-setup-field-search-preferences-salary-currency");
+  expect(
+    getReviewItemScrollTargetId(makeItem("search_preferences", "compensation")),
+  ).toBe("profile-setup-field-search-preferences-compensation");
 });

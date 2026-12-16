@@ -1,6 +1,6 @@
 import { isWebPageUrl, type JobDetail } from "@nestor/contracts";
 import { ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
@@ -73,15 +73,28 @@ export function JobPosting(props: {
   formUrl: string | null;
   hideFormLinks: boolean;
 }) {
+  const headingId = useId();
   const { job, formUrl: recordedFormUrl, hideFormLinks } = props;
   const form = recordedFormUrl ? URL.parse(recordedFormUrl) : null;
   const isHiddenForm = (url: string) =>
     hideFormLinks && isRecordedEmployerForm(url, form);
-  const sightings =
-    job.sightings.length > 0
-      ? job.sightings
-      : [{ sourceLabel: job.sourceLabel, url: job.url }];
   const listingUrl = job.url;
+  // "Posted on" names boards: a board that listed the job at two addresses
+  // (a re-post, a slug change) is named once, by the address that opens.
+  const byBoard = new Map<string, { sourceLabel: string; url: string }>();
+  for (const sighting of job.sightings) {
+    const kept = byBoard.get(sighting.sourceLabel);
+    if (
+      !kept ||
+      (isHiddenForm(kept.url) && !isHiddenForm(sighting.url)) ||
+      (sighting.url === listingUrl && !isHiddenForm(sighting.url))
+    )
+      byBoard.set(sighting.sourceLabel, sighting);
+  }
+  const sightings =
+    byBoard.size > 0
+      ? [...byBoard.values()]
+      : [{ sourceLabel: job.sourceLabel, url: job.url }];
   const applyUrl =
     job.applyUrl &&
     isWebPageUrl(job.applyUrl) &&
@@ -108,14 +121,14 @@ export function JobPosting(props: {
 
   return (
     <section
-      aria-labelledby={`job-posting-${job.id}`}
+      aria-labelledby={headingId}
       className="grid min-w-0 gap-4 text-sm"
       data-job-posting
       data-record-section="job"
     >
       <h3
         className="font-display text-(length:--text-heading-3) font-semibold text-(--text-headline) outline-none"
-        id={`job-posting-${job.id}`}
+        id={headingId}
         tabIndex={-1}
       >
         Job posting
@@ -139,9 +152,12 @@ export function JobPosting(props: {
                     </button>
                   )}
                   {index < sightings.length - 1 ? (
-                    <span aria-hidden="true" className="text-foreground-muted">
-                      ,
-                    </span>
+                    <>
+                      <span aria-hidden="true" className="text-foreground-muted">
+                        ,
+                      </span>
+                      {/* Keeps the next board's name apart when read aloud. */}{" "}
+                    </>
                   ) : null}
                 </span>
               ))}
@@ -160,9 +176,11 @@ export function JobPosting(props: {
             <PostingLink label="Apply page" url={applyUrl} />
           </Fact>
         ) : null}
+        {/* The page Apply recorded the form on. It can be a job board's
+            form rather than the employer's own site. */}
         {formUrl ? (
-          <Fact label="Employer form">
-            <PostingLink label="Employer form" url={formUrl} />
+          <Fact label="Application form">
+            <PostingLink label="Application form" url={formUrl} />
           </Fact>
         ) : null}
         {job.location.trim() ? (

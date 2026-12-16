@@ -1,4 +1,7 @@
 import {
+  AI_ACCESS_MESSAGES,
+  JobDetailSchema,
+  JobFilterSchema,
   JobListQuerySchema,
   type FoundJob,
   type JobChange,
@@ -11,11 +14,15 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
+import { createResumeStore } from "./resumes";
+import { createJobSitesStore } from "./job-sites";
 import { normalizeUrl } from "./found-jobs";
 import {
   belowFloorSql,
+  getJob,
   jobCountSql,
   jobPageSql,
+  toTextMatch,
   toWorkModeMask,
 } from "./job-list";
 import { openJobStore, type JobStore } from "./job-store";
@@ -56,6 +63,254 @@ afterEach(() => {
 });
 
 describe("job store", () => {
+  it("keeps shortlist status totals, paging and actions on the same jobs, including previous posting checks", () => {
+    const store = open();
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 12 }, (_, i) => found(i + 1)),
+    });
+    store.setStage(added, "shortlisted");
+    const resumes = createResumeStore(store);
+    for (const id of added) {
+      resumes.startWriting(id, "original");
+      if (id <= 4) resumes.failWriting(id, "The posting is region-ineligible: Place", undefined,
+        id === 1 ? {} : { postingResult: { category: "place", reason: "Place" } });
+      else if (id === 5) resumes.failWriting(id, "Could not verify", undefined, { recoverableRead: true });
+      else if (id !== 6) resumes.finishWriting(id, null);
+    }
+    store.sql("UPDATE resumes SET posting_result_json=NULL,error=? WHERE job_id=2")
+      .run("The posting is excluded by employer history or cooldown: Already applied to this posting");
+    const addApplication = store.sql(
+      "INSERT INTO applications(job_id,mode,state,attempt,queued_at,updated_at) VALUES (?,'confirm_before_submit',?,1,1,1)",
+    );
+    for (const [i, state] of ["needs_you","ready","uncertain","failed","stopped"].entries())
+      addApplication.run(7 + i, state);
+    const query = {stage: "shortlisted", shortlistStatus: "place"} as const;
+    const first = store.listJobs({...query,limit:1});
+    expect(first.total).toBe(2);
+    expect(first.rows.map(r=>r.id)).toEqual([4]);
+    expect(store.listJobs({...query, cursor:first.nextCursor}).rows.map(r=>r.id)).toEqual([3]);
+    const counts = resumes.statusCounts(JobFilterSchema.parse(query));
+    expect(counts).toMatchObject({
+      place: 2, person_exclusion: 1, write_failed: 1, unverified: 1, writing: 1,
+      needs_you: 1, ready: 1, uncertain: 1, apply_failed: 1, stopped: 1, resume_ready: 1,
+      can_apply: 4,
+    });
+    for (const [shortlistStatus, count] of Object.entries(counts)) {
+      const filter = JobFilterSchema.parse({stage:"shortlisted",shortlistStatus});
+      expect(store.countJobs(filter)).toBe(count);
+      expect(store.listJobs(filter).rows).toHaveLength(count);
+    }
+    expect(store.listJobs({...query,text:"Berlin"}).total).toBe(1);
+    const moved=store.moveJobs({selection:{filter: JobFilterSchema.parse(query), except:[4]},to:"hidden"});
+    expect(moved.moved).toBe(1);
+    expect(store.getJob(3)?.stage).toBe("hidden");
+    expect(store.countJobs(JobFilterSchema.parse(query))).toBe(1);
+    store.undoMove(moved.moveId!);
+    expect(store.countJobs(JobFilterSchema.parse(query))).toBe(2);
+    const a=createApplicationStore(store);
+    const queued = a.applyJobs({selection:{filter:JobFilterSchema.parse({stage:"shortlisted",shortlistStatus:"unverified"}),except:[]},bulk:true});
+    expect(queued.queuedJobIds).toEqual([5]);
+    expect(store.countJobs({stage:"shortlisted",shortlistStatus:"unverified"})).toBe(0);
+    expect(store.countJobs({stage:"shortlisted",shortlistStatus:"applying"})).toBe(1);
+  });
+
+  it("keeps a linked job on page one without changing the filter, count or remaining order", () => {
+    const store = open();
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 17 }, (_, i) => found(i + 1)),
+    });
+    const firstJobId = added[0]!;
+    for (const limit of [1, 4, 17]) {
+      const query = { stage: "found", firstJobId, limit } as const;
+      const all: number[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = store.listJobs({ ...query, cursor });
+        expect(page.rows.length).toBeLessThanOrEqual(limit);
+        expect(page.total).toBe(17);
+        all.push(...page.rows.map((row) => row.id));
+        cursor = page.nextCursor;
+        expect(all.length).toBeLessThanOrEqual(17);
+      } while (cursor);
+      expect(all).toEqual([firstJobId, ...added.slice(1).reverse()]);
+    }
+    const filtered = store.listJobs({ stage: "found", text: "Berlin", firstJobId });
+    expect(filtered.total).toBe(8);
+    expect(filtered.rows.some((row) => row.id === firstJobId)).toBe(false);
+    store.setStage([firstJobId], "shortlisted");
+    expect(store.listJobs({ stage: "found", firstJobId }).rows.map((row) => row.id)).toEqual(added.slice(1).reverse());
+  });
+
+  it("reads every other saved employer/title match in one indexed detail query, outside Fit", () => {
+    const store = open();
+    const title = "Lead Software Engineer";
+    const roles = Array.from({ length: 21 }, (_, i) =>
+      found(i + 1, {
+        title,
+        company: i % 2 ? "Acme Ltd" : "Acme",
+        location: `Region ${i + 1}`,
+      }),
+    );
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        ...roles,
+        found(22, { title, company: "Elsewhere" }),
+        found(23, { title: title + " II", company: "Acme" }),
+      ],
+    });
+    expect(added).toHaveLength(23);
+    const id = added[0]!;
+    const other = added[1]!;
+    store.setFit([
+      { id: other, score: 0, summary: "Saved", reasons: [], gaps: [] },
+    ]);
+    store.moveJobs({ selection: { ids: [other] }, to: "hidden" });
+    const calls: string[] = [];
+    const read = (query: string) => {
+      calls.push(query);
+      return store.sql(query);
+    };
+    const fit = getJob(read, id, true);
+    expect(fit).toEqual(store.getJobForFit(id));
+    expect(fit).not.toBeNull();
+    expect(fit).not.toHaveProperty("relatedPostings");
+    expect(calls.join(" ")).not.toContain("job_keys");
+    const fitQueries = calls.length;
+    calls.length = 0;
+    const detail = getJob(read, id);
+    expect(calls).toHaveLength(fitQueries + 1);
+    const lookup = calls.find((query) => query.includes("job_keys"));
+    const plan = store.sql(`EXPLAIN QUERY PLAN ${lookup}`).all("a", "b", id);
+    expect(plan.map((step) => step.detail)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/SEARCH job_keys USING PRIMARY KEY/),
+        expect.stringMatching(/SEARCH jobs USING INTEGER PRIMARY KEY/),
+      ]),
+    );
+    const { relatedPostings, ...base } = JobDetailSchema.parse(detail);
+    expect(base).toEqual(fit);
+    expect(relatedPostings).toEqual(
+      roles.slice(1).map(({ title, company, location, url }, i) => ({
+        id: added[i + 1],
+        title,
+        company,
+        location,
+        url,
+        stage: i === 0 ? "hidden" : "found",
+        fitScore: i === 0 ? 0 : null,
+      })),
+    );
+    expect(store.getJob(id)).toEqual(detail);
+    expect(store.getJob(added[21]!)).not.toHaveProperty("relatedPostings");
+  });
+
+  it("reviews actual sightings once per saved job across pages, selection and site Undo", () => {
+    const store = open();
+    const sites = createJobSitesStore(store);
+    sites.add({ text: "https://other.example.test/jobs" });
+    const other = sites.list().rows[0]!;
+    const { added } = sites.batchManage({
+      action: "add",
+      sources: ["Alpha", "Beta", "Gamma"].map((label) => ({
+        url: `https://${label.toLowerCase()}.example.test/jobs`,
+        label,
+      })),
+    });
+    const undo = sites.takeUndo();
+    const sighting = (n: number, site: typeof other | (typeof added)[number]) =>
+      found(n, {
+        sourceId: String(site.id),
+        sourceLabel: site.label,
+        url: `${site.url}/${n}`,
+        description: "C++ systems",
+      });
+    const [shared, unrelated] = store.saveFoundJobs({
+      searchId: "older",
+      jobs: [sighting(1, other), sighting(2, other)],
+    }).added;
+    const batch = store.saveFoundJobs({
+      searchId: "batch",
+      jobs: [
+        sighting(1, added[0]!),
+        sighting(1, added[1]!),
+        sighting(3, added[2]!),
+      ],
+    });
+    expect(batch.added).toHaveLength(1);
+    const filter = JobFilterSchema.parse({
+      stage: "found",
+      review: "all",
+      text: "C++",
+      sourceIds: added.map((site) => String(site.id)),
+    });
+    const query = { ...filter, limit: 1 };
+    expect(store.countJobs({ ...filter, sourceIds: [] })).toBe(0);
+    expect(store.listJobs({ ...query, text: "missing" }).total).toBe(0);
+    const first = store.listJobs(query);
+    expect(first.total).toBe(2);
+    expect(first.rows[0]?.id).toBe(batch.added[0]);
+    expect(first.nextCursor).toBeTruthy();
+    const second = store.listJobs({ ...query, cursor: first.nextCursor });
+    expect(second.rows).toMatchObject([
+      {
+        id: shared,
+        sourceLabel: other.label,
+        matchingSourceLabels: ["Alpha", "Beta"],
+      },
+    ]);
+    expect(second.nextCursor).toBeNull();
+    expect(
+      store.listJobs({ ...query, sourceIds: [String(added[1]!.id)] }).rows,
+    ).toMatchObject([{ id: shared, matchingSourceLabels: ["Beta"] }]);
+    sites.record(added[0]!.id, { health: "healthy" });
+    expect(sites.undo(undo.undoId!).changed).toBe(3);
+    expect(sites.list().rows.map((site) => site.id)).toEqual([other.id]);
+    expect(store.countJobs(filter)).toBe(2);
+    expect(
+      store.previewSelectedFits({ filter, except: [shared!] }).ids,
+    ).toEqual(batch.added);
+    expect(
+      store.moveJobs({ selection: { filter, except: [] }, to: "hidden" }).moved,
+    ).toBe(2);
+    expect(
+      store.listJobs({ stage: "found" }).rows.map((row) => row.id),
+    ).toEqual([unrelated]);
+  });
+  it("keeps posting dates separate from first sightings through paging, review counts and bulk moves", () => {
+    const store = open();
+    const since = "2026-10-01T00:00:00.000Z";
+    const before = "2026-09-30T23:59:59.999Z";
+    const oldSearch = store.saveFoundJobs({ searchId: "initial", jobs: [found(90)] });
+    const [first, second, undated, older] = store.saveFoundJobs({
+      searchId: "last",
+      jobs: [
+        found(91, { postedAt: since }),
+        found(92),
+        found(93, { postedAt: null }),
+        found(94, { postedAt: before }),
+      ],
+    }).added;
+    const filter = JobFilterSchema.parse({
+      stage: "found", searchId: "last", posted: { since },
+    });
+    const page = store.listJobs({ ...filter, limit: 1, sort: "posted" });
+    expect(page.total).toBe(2);
+    expect(page.rows[0]?.id).toBe(second);
+    expect(page.nextCursor).toBeTruthy();
+    expect(store.listJobs({ ...filter, sort: "posted", cursor: page.nextCursor }).rows.map(r => r.id)).toEqual([first]);
+    expect(store.countJobs({ ...filter, searchId: null })).toBe(3);
+    expect(store.listJobs({ ...filter, posted: { before: since } }).rows.map(r => r.id)).toEqual([older]);
+    expect(store.listJobs({ ...filter, posted: "undated" }).rows.map(r => r.id)).toEqual([undated]);
+    const review = { ...filter, review: "all" as const, text: "Listing" };
+    expect(store.countJobs(review)).toBe(2);
+    expect(store.previewSelectedFits({ filter: review, except: [second!] }).ids).toEqual([first]);
+    expect(store.moveJobs({ selection: { filter, except: [] }, to: "hidden" }).moved).toBe(2);
+    expect(store.listJobs({ stage: "found" }).rows.map(r => r.id).sort()).toEqual([...oldSearch.added, undated, older].sort());
+  });
+
   it("repairs a crossed saved row on its own full reread, clears obsolete facts and apply keys, and keeps its stage", () => {
     const store = open();
     const wrongApply = "https://board.example.test/blog/applying";
@@ -1034,4 +1289,491 @@ it("deduplicates postings whose URLs or apply_urls differ only by path casing, t
     `https://jobs.example.test/ElevenLabs/${uuid}/application?utm_source=email`,
     `https://jobs.example.test/elevenlabs/${uuid}`,
   ]);
+});
+
+it("searchPalette matches FTS5 listJobs exactly across selective, broad ASCII, unicode, and sparse-stage queries", () => {
+  const store = open();
+  const stages = ["found", "shortlisted", "resume", "applied", "hidden"] as const;
+  const jobs = Array.from({ length: 340 }, (_, index) => {
+    const n = index + 1;
+    const isCafe = n === 339;
+    const isSparse = n === 340;
+    return found(n, {
+      title: isCafe
+        ? "Café Platform Engineer"
+        : isSparse
+          ? "C++ Systems Architect"
+          : n % 2 === 0
+            ? `Frontend Engineer ${n}`
+            : `Backend Engineer ${n}`,
+      company: isCafe ? "Zürich Labs" : `Acme_${n % 7}`,
+      location:
+        n % 4 === 0
+          ? "Berlin, Germany"
+          : n % 4 === 1
+            ? "Remote"
+            : "Lisbon, Portugal",
+    });
+  });
+  const saved = store.saveFoundJobs({ searchId: null, jobs });
+  store.setFit(
+    saved.ids.map((id, idx) => ({
+      id,
+      score: idx === 339 ? 15 : 20 + ((idx * 17) % 80),
+      summary: "fit",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  store.setStage(saved.ids.slice(200, 230), "shortlisted");
+  store.setStage(saved.ids.slice(230, 260), "resume");
+  store.setStage(saved.ids.slice(260, 290), "applied");
+  store.setStage(saved.ids.slice(290, 338), "hidden");
+
+  // Give one resume-stage job an active application state.
+  const resumeId = saved.ids[235]!;
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at)
+       VALUES (?, 'confirm_before_submit', 'needs_you', 1, 1000, 1000)`,
+    )
+    .run(resumeId);
+
+  const expectedFor = (query: string, perStage = 8) =>
+    stages.flatMap((stage) =>
+      store
+        .listJobs({ stage, text: query, sort: "best_fit", limit: perStage })
+        .rows.map((row) => ({
+          id: row.id,
+          stage: row.stage,
+          title: row.title,
+          company: row.company,
+          location: row.location,
+        })),
+    );
+
+  // Broad ASCII (> 256 FTS hits), multi-word cross-column, underscore separator,
+  // selective (0 hits & 1 hit), diacritic/unicode, and punctuation queries.
+  for (const query of [
+    "Engineer",
+    "En",
+    "Frontend Berlin",
+    "Acme",
+    "Settings",
+    "Cafe",
+    "Zurich",
+    "C++",
+    "Systems",
+  ]) {
+    const actual = store.searchPalette(query, 8);
+    expect(
+      actual.map(({ id, stage, title, company, location }) => ({
+        id,
+        stage,
+        title,
+        company,
+        location,
+      })),
+    ).toEqual(expectedFor(query, 8));
+  }
+
+  const resumeMatch = store
+    .searchPalette("Engineer", 50)
+    .find((row) => row.id === resumeId);
+  expect(resumeMatch?.applicationState).toBe("needs_you");
+});
+
+it("excludes shortlisted jobs already handled by Apply from shortlistedToReview while keeping valid review work", () => {
+  const store = open();
+  const [directId, reviewId, aggressiveId] = store.saveFoundJobs({
+    searchId: "s-review",
+    jobs: [found(1), found(2), found(3)],
+  }).added;
+  expect(directId).toBeDefined();
+  expect(reviewId).toBeDefined();
+  expect(aggressiveId).toBeDefined();
+  store.moveJobs({
+    selection: { ids: [directId!, reviewId!, aggressiveId!] },
+    to: "shortlisted",
+  });
+
+  const now = Date.now();
+  store
+    .sql(
+      `INSERT INTO resumes (job_id, level, state, updated_at)
+       VALUES (?, 'original', 'ready', ?), (?, 'original', 'ready', ?), (?, 'aggressive', 'ready', ?)`,
+    )
+    .run(directId!, now, reviewId!, now, aggressiveId!, now);
+
+  // Before Apply starts, every shortlisted job is still to review.
+  expect(store.stageCounts()).toEqual({
+    found: 0,
+    hidden: 0,
+    shortlisted: 3,
+    resume: 0,
+    applied: 0,
+  });
+
+  // Apply starts on directId (unapproved Original), while reviewId stays unapplied
+  // and aggressiveId awaits mandatory Aggressive resume approval.
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+       VALUES (?, 'autonomous_submit', 'running', ?, ?)`,
+    )
+    .run(directId!, now, now);
+  expect(store.stageCounts()).toEqual({
+    found: 0,
+    hidden: 0,
+    shortlisted: 3,
+    shortlistedToReview: 2,
+    resume: 0,
+    applied: 0,
+  });
+
+  // Held in Needs you, Ready to send, Uncertain (with and without receipt check),
+  // AI access wait, and legacy blocked rows stay out of shortlistedToReview.
+  for (const update of [
+    ["needs_you", null, null, 0],
+    ["ready", null, null, 0],
+    ["uncertain", null, null, 0],
+    ["failed", null, AI_ACCESS_MESSAGES.authentication, 0],
+    ["failed", "blocked", "Security check", 0],
+    ["stopped", null, null, 1],
+  ] as const) {
+    store
+      .sql(
+        `UPDATE applications
+         SET state = ?, disposition = ?, error = ?, posting_closed = ?, updated_at = ?
+         WHERE job_id = ?`,
+      )
+      .run(update[0], update[1], update[2], update[3], now + 1, directId!);
+    expect(store.stageCounts()).toMatchObject({
+      shortlisted: 3,
+      shortlistedToReview: 2,
+    });
+  }
+
+  // Pending automatic receipt check on directId is also excluded.
+  store
+    .sql(
+      `UPDATE applications SET state = 'uncertain', disposition = NULL, error = NULL, posting_closed = 0, attempt = 1
+       WHERE job_id = ?`,
+    )
+    .run(directId!);
+  const appId = (
+    store
+      .sql("SELECT id FROM applications WHERE job_id = ?")
+      .get(directId!) as { id: number }
+  ).id;
+  store
+    .sql(
+      `INSERT INTO application_receipt_checks (application_id, attempt, interruption)
+       VALUES (?, 1, NULL)`,
+    )
+    .run(appId);
+  expect(store.stageCounts()).toMatchObject({
+    shortlisted: 3,
+    shortlistedToReview: 2,
+  });
+
+  // An Aggressive resume held in queued or needs_you specifically for approval
+  // remains valid review work.
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+       VALUES (?, 'autonomous_submit', 'needs_you', ?, ?)`,
+    )
+    .run(aggressiveId!, now, now);
+  expect(store.stageCounts()).toMatchObject({
+    shortlisted: 3,
+    shortlistedToReview: 2,
+  });
+
+  // Stopping or failing (ordinary error) puts directId back in review.
+  for (const state of ["stopped", "failed"] as const) {
+    store
+      .sql(
+        `UPDATE applications SET state = ?, disposition = NULL, error = 'Timed out', posting_closed = 0
+         WHERE job_id = ?`,
+      )
+      .run(state, directId!);
+    const counts = store.stageCounts();
+    expect(counts.shortlisted).toBe(3);
+    expect(counts.shortlistedToReview).toBeUndefined();
+  }
+
+  // When every shortlisted job is handled by Apply, shortlistedToReview drops to 0
+  // while the stage count stays accurate for the Shortlisted tab list.
+  store.moveJobs({ selection: { ids: [reviewId!, aggressiveId!] }, to: "found" });
+  store
+    .sql(`UPDATE applications SET state = 'needs_you', error = NULL WHERE job_id = ?`)
+    .run(directId!);
+  expect(store.stageCounts()).toEqual({
+    found: 2,
+    hidden: 0,
+    shortlisted: 1,
+    shortlistedToReview: 0,
+    resume: 0,
+    applied: 0,
+  });
+});
+
+it("matches exact punctuated titles, standalone punctuation, and >8-word titles with query/action/palette parity", () => {
+  const store = open();
+  const exactTitle = "Web Engineer - JS/TS/Flutter";
+  const longTitle =
+    "Senior Principal Full Stack Web Engineer - JS / TS / Flutter / React (Remote, EU)";
+  const { added } = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      found(1, { title: exactTitle, company: "Kite Labs", location: "Remote" }),
+      found(2, {
+        title: "Web Engineer JS TS Flutter",
+        company: "Kite Labs",
+        location: "Remote",
+      }),
+      found(3, {
+        title: "Web Engineer (JS/TS/Flutter)",
+        company: "Kite Labs",
+        location: "Remote",
+      }),
+      found(4, {
+        title: "Web Engineer - JS / TS / Flutter",
+        company: "Kite Labs",
+        location: "Remote",
+      }),
+      found(5, {
+        title: "C++ Systems Engineer",
+        company: "KernelWorks",
+        location: "Berlin",
+      }),
+      found(6, {
+        title: "C# / .NET Developer",
+        company: "DotNetCo",
+        location: "Remote",
+      }),
+      found(7, {
+        title: "Cloud Network Engineer",
+        company: "CloudCo",
+        location: "Remote",
+      }),
+      found(8, {
+        title: 'Build 100% 50%_time build\\tools "local" Role',
+        company: "WildcardCo",
+        location: "Remote",
+      }),
+      found(9, {
+        title: "Build 1000 500Xtime buildtools local Role",
+        company: "WildcardCo",
+        location: "Remote",
+      }),
+      found(10, {
+        title: longTitle,
+        company: "LongRoleCo",
+        location: "Remote",
+      }),
+      found(11, {
+        title: "Café Platform Engineer",
+        company: "Zürich Labs",
+        location: "Remote",
+      }),
+    ],
+  });
+  const [
+    exactId,
+    noPunctId,
+    parensId,
+    spacedSlashId,
+    cppId,
+    csharpId,
+    cloudNetId,
+    wildcardId,
+    plainWildcardId,
+    longId,
+    cafeId,
+  ] = added as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  store.setStage(added, "shortlisted");
+
+  // Pure punctuation tokens never emit empty FTS5 phrases like `"-"*`.
+  expect(toTextMatch("-")).toBeNull();
+  expect(toTextMatch("C++")).toBeNull();
+  expect(toTextMatch(exactTitle)).toBe('"Web"* "Engineer"* "TS"* "Flutter"*');
+
+  const expectShortlistedIds = (text: string, expected: number[]) => {
+    const filter = JobFilterSchema.parse({ stage: "shortlisted", text });
+    const page = store.listJobs(filter);
+    expect(page.rows.map((row) => row.id), `listJobs(${text})`).toEqual(expected);
+    expect(page.total, `listJobs.total(${text})`).toBe(expected.length);
+    expect(store.countJobs(filter), `countJobs(${text})`).toBe(expected.length);
+    expect(
+      store.searchPalette(text, 20).map((row) => row.id),
+      `searchPalette(${text})`,
+    ).toEqual(expected);
+  };
+
+  expectShortlistedIds(exactTitle, [exactId]);
+  expectShortlistedIds("web engineer - js/ts/flutter", [exactId]);
+  expectShortlistedIds("JS/TS/Flutter", [parensId, exactId]);
+  expectShortlistedIds("-", [longId, spacedSlashId, exactId]);
+  expectShortlistedIds("C++", [cppId]);
+  expectShortlistedIds("C#", [csharpId]);
+  expectShortlistedIds(".NET", [csharpId]);
+  expectShortlistedIds("100%", [wildcardId]);
+  expectShortlistedIds("50%_time", [wildcardId]);
+  expectShortlistedIds("build\\tools", [wildcardId]);
+  expectShortlistedIds('"local"', [wildcardId]);
+  expectShortlistedIds('"', [wildcardId]);
+  expectShortlistedIds(longTitle, [longId]);
+  // Pure word diacritic folding stays intact.
+  expectShortlistedIds("Cafe", [cafeId]);
+  expectShortlistedIds("Zurich", [cafeId]);
+  // Confirm non-matching control rows are never pulled into C++ or .NET.
+  expect(
+    store.listJobs({ stage: "shortlisted", text: "C++" }).rows.map((r) => r.id),
+  ).not.toContain(cloudNetId);
+  expect(
+    store.listJobs({ stage: "shortlisted", text: ".NET" }).rows.map((r) => r.id),
+  ).not.toContain(cloudNetId);
+  expect(
+    store
+      .listJobs({ stage: "shortlisted", text: exactTitle })
+      .rows.map((r) => r.id),
+  ).not.toContain(noPunctId);
+  expect(
+    store.listJobs({ stage: "shortlisted", text: "100%" }).rows.map((r) => r.id),
+  ).not.toContain(plainWildcardId);
+
+  // Filter-wide actions (resumes counts, Apply selection, and moveJobs) share the exact predicate.
+  const resumes = createResumeStore(store);
+  const applications = createApplicationStore(store);
+  const now = Date.now();
+  for (const id of [exactId, noPunctId, parensId, spacedSlashId]) {
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at)
+         VALUES (?, 'original', 'ready', ?)`,
+      )
+      .run(id, now);
+  }
+  const exactFilter = JobFilterSchema.parse({
+    stage: "shortlisted",
+    text: exactTitle,
+  });
+  expect(resumes.countReady(exactFilter)).toBe(1);
+  expect(resumes.countReady(exactFilter, true)).toBe(1);
+  expect(resumes.listBulkApplyReadyCompanies(exactFilter)).toEqual([
+    { id: exactId, company: "Kite Labs" },
+  ]);
+  expect(
+    applications.selectedJobIds({ filter: exactFilter, except: [] }),
+  ).toEqual([exactId]);
+  const move = store.moveJobs({
+    selection: { filter: exactFilter, except: [] },
+    to: "found",
+  });
+  expect(move.moved).toBe(1);
+  expect(store.getJob(exactId)?.stage).toBe("found");
+  expect(store.getJob(noPunctId)?.stage).toBe("shortlisted");
+  expect(store.getJob(parensId)?.stage).toBe("shortlisted");
+  expect(store.getJob(spacedSlashId)?.stage).toBe("shortlisted");
+  store.undoMove(move.moveId!);
+  expect(store.getJob(exactId)?.stage).toBe("shortlisted");
+
+  // Palette >256 FTS hits with literal punctuation narrowing stays exact.
+  const bulkJobs = Array.from({ length: 270 }, (_, idx) =>
+    found(100 + idx, {
+      title: `Network Platform Engineer ${idx + 1}`,
+      company: "NetCorp",
+      location: "Remote",
+    }),
+  );
+  store.saveFoundJobs({ searchId: null, jobs: bulkJobs });
+  expect(store.searchPalette(".NET", 8).map((row) => row.id)).toEqual([
+    csharpId,
+  ]);
+  expect(store.searchPalette("C++", 8).map((row) => row.id)).toEqual([cppId]);
+  expect(store.searchPalette(exactTitle, 8).map((row) => row.id)).toEqual([
+    exactId,
+  ]);
+});
+
+it("exposes hideOwner on hidden ineligible jobs in listJobs/getJob and clears it cleanly on manual unhide", () => {
+  const store = open();
+  const [blockedId, openId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      found(1, { title: "US-Only React Engineer", company: "Atlas", location: "Remote, US" }),
+      found(2, { title: "EU React Engineer", company: "Nordic", location: "Remote, EU" }),
+    ],
+  }).added as [number, number];
+
+  store.setFit([
+    {
+      id: blockedId,
+      score: 18,
+      summary: "Strong React fit, US-only authorization.",
+      reasons: ["React"],
+      gaps: ["US work authorization"],
+      eligibility: {
+        assessment: "blocked",
+        explanation: "US residency and work authorization required.",
+        quote: "Must reside in the US",
+        kind: "country_remote",
+        countries: ["US"],
+      },
+    },
+    {
+      id: openId,
+      score: 85,
+      summary: "Strong EU match.",
+      reasons: ["React"],
+      gaps: [],
+      eligibility: {
+        assessment: "compatible",
+        explanation: "Remote across Europe.",
+        quote: "Remote EU",
+        kind: "broader_remote",
+        countries: ["EU"],
+      },
+    },
+  ]);
+
+  const foundPage = store.listJobs({ stage: "found" });
+  expect(foundPage.rows.map((r) => r.id)).toEqual([openId]);
+  expect(foundPage.rows[0]?.hideOwner).toBeUndefined();
+  expect(foundPage.counts).toMatchObject({ found: 1, hidden: 1 });
+
+  const hiddenPage = store.listJobs({ stage: "hidden" });
+  expect(hiddenPage.rows).toHaveLength(1);
+  expect(hiddenPage.rows[0]).toMatchObject({
+    id: blockedId,
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: US residency and work authorization required.",
+  });
+
+  const unhidden = store.moveJobs({
+    selection: { ids: [blockedId] },
+    to: "found",
+  });
+  expect(unhidden.moved).toBe(1);
+  expect(unhidden.counts).toMatchObject({ found: 2, hidden: 0 });
+  expect(store.getJob(blockedId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+  });
+  expect(store.getJob(blockedId)?.hideOwner).toBeUndefined();
 });

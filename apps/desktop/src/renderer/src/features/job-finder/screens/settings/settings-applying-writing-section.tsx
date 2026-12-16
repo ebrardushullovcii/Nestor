@@ -1,7 +1,7 @@
 import { cn } from "@renderer/lib/cn";
 import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AiBehaviorPreferenceSchema,
   CoverLetterPreferenceSchema,
@@ -11,6 +11,7 @@ import {
   type CoverLetterPolicy,
   type CoverLetterPreference,
   type CoverLetterTone,
+  type EligibilityConflictBehavior,
   type JobFinderSettings,
   type UpdateAiBehaviorInput,
   type WrittenAnswerLength,
@@ -68,6 +69,25 @@ const writtenAnswerLengthOptions: readonly ChoiceCardOption<WrittenAnswerLength>
     },
   ];
 
+const eligibilityConflictBehaviorOptions: readonly ChoiceCardOption<EligibilityConflictBehavior>[] =
+  [
+    {
+      id: "ask_once",
+      label: "Ask for each job",
+      detail: "Wait for your decision in Needs you before applying.",
+    },
+    {
+      id: "always_apply",
+      label: "Always apply",
+      detail: "Apply anyway, giving employers your true details.",
+    },
+    {
+      id: "skip",
+      label: "Skip",
+      detail: "Don’t apply to these jobs.",
+    },
+  ];
+
 /**
  * The declarations a form can ask the person to make, in the words the person
  * would use. The first three are the routine ones every applicant accepts and
@@ -105,12 +125,13 @@ const declarationChoices: ReadonlyArray<{
     kind: "equal_opportunity_self_identification",
     label: "Self-identification",
     description:
-      "Voluntary gender, ethnicity, veteran and disability questions, answered from your profile.",
+      'Voluntary gender, ethnicity, veteran and disability questions, answered only from your saved answers. A "No" counts as your answer too. Without a saved answer, Nestor picks "Prefer not to say" when a question is required and leaves optional ones blank.',
   },
   {
     kind: "marketing_contact_consent",
     label: "Marketing contact",
-    description: '"Keep me informed about other opportunities."',
+    description:
+      "Allow employers to contact you about future roles and keep your data for that purpose, including for a stated period. A saved answer for matching terms takes priority.",
   },
 ];
 
@@ -182,6 +203,34 @@ function MoreChoices(props: {
   );
 }
 
+export const WEEKLY_EMPLOYER_LIMIT_MIN = 1;
+export const WEEKLY_EMPLOYER_LIMIT_MAX = 100;
+const WEEKLY_EMPLOYER_LIMIT_ERROR =
+  "Enter a whole number between 1 and 100, or leave blank for Unlimited.";
+
+export function parseWeeklyEmployerLimit(
+  raw: string,
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (!/^\d+$/u.test(trimmed)) {
+    return { ok: false, error: WEEKLY_EMPLOYER_LIMIT_ERROR };
+  }
+  const parsed = Number(trimmed);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < WEEKLY_EMPLOYER_LIMIT_MIN ||
+    parsed > WEEKLY_EMPLOYER_LIMIT_MAX
+  ) {
+    return { ok: false, error: WEEKLY_EMPLOYER_LIMIT_ERROR };
+  }
+  return { ok: true, value: parsed };
+}
+
+function formatWeeklyEmployerLimit(value: number | null): string {
+  return value === null ? "" : String(value);
+}
+
 export function SettingsApplyingWritingSection(props: {
   onUpdateAiBehavior: (
     input: UpdateAiBehaviorInput,
@@ -194,21 +243,64 @@ export function SettingsApplyingWritingSection(props: {
   const languageId = useId();
   const sampleId = useId();
   const pacingId = useId();
-  const { draft, edit, hasUnsavedChanges, saveState, sendTypedText } =
-    useAiBehaviorSliceSave({
-      settings: props.settings,
-      seed: seedSlice,
-      toInput,
-      onUpdateAiBehavior: props.onUpdateAiBehavior,
-      anchorId: "settings-application-authority",
-      label: "Applying",
-      order: 4,
-      saveLabel: "Save applying writing",
-      failedMessage:
-        "Applying writing was not saved. Retry before leaving this page.",
-      savedMessage: "Applying writing saved. It applies from the next run.",
-      undoneMessage: "Applying writing change undone.",
+  const pacingHelpId = useId();
+  const pacingErrorId = useId();
+  const initialLimit = seedSlice(props.settings).applying
+    .maxApplicationsPerEmployerPerWeek;
+  const [pacingInput, setPacingInput] = useState<{
+    text: string;
+    error: string | null;
+  }>(() => ({
+    text: formatWeeklyEmployerLimit(initialLimit),
+    error: null,
+  }));
+  const revertingInvalidPacingRef = useRef(false);
+
+  const {
+    cancelPendingTextSave,
+    draft,
+    edit,
+    hasUnsavedChanges,
+    saveState,
+    sendTypedText,
+  } = useAiBehaviorSliceSave({
+    settings: props.settings,
+    seed: seedSlice,
+    toInput,
+    onUpdateAiBehavior: props.onUpdateAiBehavior,
+    anchorId: "settings-application-authority",
+    label: "Applying",
+    order: 4,
+    saveLabel: "Save applying writing",
+    failedMessage:
+      "Applying writing was not saved. Retry before leaving this page.",
+    savedMessage: "Applying writing saved. It applies from the next run.",
+    undoneMessage: "Applying writing change undone.",
+    validationError: pacingInput.error,
+    validationDirtyReason:
+      "Fix the weekly employer limit in Applying (must be 1–100 or blank)",
+  });
+
+  const draftLimit = draft.applying.maxApplicationsPerEmployerPerWeek;
+  const prevDraftLimitRef = useRef(draftLimit);
+  useEffect(() => {
+    if (draftLimit === prevDraftLimitRef.current) return;
+    prevDraftLimitRef.current = draftLimit;
+    if (revertingInvalidPacingRef.current) {
+      revertingInvalidPacingRef.current = false;
+      return;
+    }
+    setPacingInput((current) => {
+      const parsed = parseWeeklyEmployerLimit(current.text);
+      if (parsed.ok && parsed.value === draftLimit && !current.error) {
+        return current;
+      }
+      return {
+        text: formatWeeklyEmployerLimit(draftLimit),
+        error: null,
+      };
     });
+  }, [draftLimit]);
 
   const editApplying = (
     next: (current: AiApplyingBehavior) => Partial<AiApplyingBehavior>,
@@ -234,6 +326,9 @@ export function SettingsApplyingWritingSection(props: {
     );
 
   const writesLetters = draft.applying.coverLetterPolicy !== "never";
+  const enabledDeclarationCount = draft.applying.preApprovedDeclarations.filter(
+    (kind) => declarationChoices.some((choice) => choice.kind === kind),
+  ).length;
 
   return (
     <div
@@ -246,17 +341,58 @@ export function SettingsApplyingWritingSection(props: {
             What it writes
           </h4>
           <p className="max-w-[72ch] text-(length:--text-description) leading-5 text-foreground-soft">
-            What Job Finder writes while it fills in an application.
+            How Nestor represents you, handles conflicts on jobs you pick, and
+            writes while filling in an application.
           </p>
         </div>
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={sendTypedText}
+          isSaveDisabled={Boolean(pacingInput.error)}
+          onSave={() => void sendTypedText()}
           saveState={saveState}
           subject="applying writing"
           effect="Applies from your next application."
         />
       </div>
+
+      <div
+        className={cn(
+          "grid min-w-0 gap-2 border-b border-(--surface-panel-border) pb-3",
+          SETTINGS_MEASURE_CLASS,
+        )}
+        data-testid="settings-represent-me"
+      >
+        <ToggleField
+          checked={draft.applying.representMe}
+          description='Authorizes Nestor to act as your representative even when a form asks for answers in your own words (rather than generic AI), alongside routine form filling and your enabled agreements below. Off: routine filling and enabled agreements stay active, while explicit "own words / no AI" prompts wait for you. Factual AI-use questions are always answered accurately, and any mandatory "I did not use AI" certification stays on the open form for you.'
+          label="Let Nestor represent me"
+          onCheckedChange={(representMe) =>
+            editApplying(() => ({ representMe }))
+          }
+        />
+      </div>
+
+      <Field
+        className={SETTINGS_MEASURE_CLASS}
+        data-testid="settings-eligibility-conflict"
+      >
+        <FieldLabel>When a job I pick has an eligibility conflict</FieldLabel>
+        <ChoiceCards
+          aria-label="When a job you pick has an eligibility conflict"
+          columns={3}
+          onChange={(eligibilityConflictBehavior) =>
+            editApplying(() => ({ eligibilityConflictBehavior }))
+          }
+          options={eligibilityConflictBehaviorOptions}
+          value={draft.applying.eligibilityConflictBehavior}
+        />
+        <p className="text-(length:--text-small) leading-5 text-muted-foreground">
+          A conflict is a residence, work-permit or language requirement you
+          don’t meet. This covers jobs you pick yourself when the form accepts
+          your true details. Daily run picks don’t change, and a low fit score
+          never counts. Choosing “Always apply” in Needs you turns this on.
+        </p>
+      </Field>
       <div
         className={cn(
           "grid min-w-0 gap-3 lg:grid-cols-[3fr_2fr]",
@@ -298,44 +434,69 @@ export function SettingsApplyingWritingSection(props: {
         </FieldLabel>
         <div className="flex flex-wrap items-center gap-2">
           <Input
+            aria-describedby={
+              pacingInput.error
+                ? `${pacingErrorId} ${pacingHelpId}`
+                : pacingHelpId
+            }
+            aria-invalid={Boolean(pacingInput.error)}
             className="w-36"
             id={pacingId}
             inputMode="numeric"
-            max={100}
-            min={1}
-            onBlur={sendTypedText}
+            onBlur={() => {
+              if (pacingInput.error) return;
+              const parsed = parseWeeklyEmployerLimit(pacingInput.text);
+              if (parsed.ok) {
+                const normalized = formatWeeklyEmployerLimit(parsed.value);
+                if (normalized !== pacingInput.text) {
+                  setPacingInput({ text: normalized, error: null });
+                }
+                void sendTypedText();
+              }
+            }}
             onChange={(event) => {
-              const raw = event.target.value.trim();
-              if (!raw) {
+              const raw = event.target.value;
+              const parsed = parseWeeklyEmployerLimit(raw);
+              if (parsed.ok) {
+                setPacingInput({ text: raw, error: null });
                 editApplying(
-                  () => ({ maxApplicationsPerEmployerPerWeek: null }),
+                  () => ({ maxApplicationsPerEmployerPerWeek: parsed.value }),
                   "after_typing",
                 );
                 return;
               }
-              const parsed = Number.parseInt(raw, 10);
-              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
-                editApplying(
-                  () => ({ maxApplicationsPerEmployerPerWeek: parsed }),
-                  "after_typing",
-                );
-              }
+              setPacingInput({ text: raw, error: parsed.error });
+              cancelPendingTextSave((current, committed) => {
+                if (
+                  current.applying.maxApplicationsPerEmployerPerWeek ===
+                  committed.applying.maxApplicationsPerEmployerPerWeek
+                ) {
+                  return current;
+                }
+                revertingInvalidPacingRef.current = true;
+                return {
+                  ...current,
+                  applying: {
+                    ...current.applying,
+                    maxApplicationsPerEmployerPerWeek:
+                      committed.applying.maxApplicationsPerEmployerPerWeek,
+                  },
+                };
+              });
             }}
             placeholder="Unlimited"
-            type="number"
-            value={
-              draft.applying.maxApplicationsPerEmployerPerWeek === null
-                ? ""
-                : String(draft.applying.maxApplicationsPerEmployerPerWeek)
-            }
+            type="text"
+            value={pacingInput.text}
           />
-          {draft.applying.maxApplicationsPerEmployerPerWeek !== null ? (
+          {draft.applying.maxApplicationsPerEmployerPerWeek !== null ||
+          Boolean(pacingInput.error) ? (
             <Button
-              onClick={() =>
+              onClick={() => {
+                setPacingInput({ text: "", error: null });
                 editApplying(() => ({
                   maxApplicationsPerEmployerPerWeek: null,
-                }))
-              }
+                }));
+              }}
               size="sm"
               type="button"
               variant="outline"
@@ -344,9 +505,10 @@ export function SettingsApplyingWritingSection(props: {
             </Button>
           ) : (
             <Button
-              onClick={() =>
-                editApplying(() => ({ maxApplicationsPerEmployerPerWeek: 3 }))
-              }
+              onClick={() => {
+                setPacingInput({ text: "3", error: null });
+                editApplying(() => ({ maxApplicationsPerEmployerPerWeek: 3 }));
+              }}
               size="sm"
               type="button"
               variant="outline"
@@ -355,15 +517,28 @@ export function SettingsApplyingWritingSection(props: {
             </Button>
           )}
         </div>
-        <p className="text-(length:--text-small) leading-5 text-muted-foreground">
+        {pacingInput.error ? (
+          <p
+            className="text-(length:--text-small) leading-5 text-destructive"
+            data-testid="settings-employer-pacing-error"
+            id={pacingErrorId}
+            role="alert"
+          >
+            {pacingInput.error}
+          </p>
+        ) : null}
+        <p
+          className="text-(length:--text-small) leading-5 text-muted-foreground"
+          id={pacingHelpId}
+        >
           Limits how many applications Apply queues or sends to the same
-          employer in a rolling 7-day window. Leave blank or choose Unlimited
-          for no limit.
+          employer in a rolling 7-day window (1–100). Leave blank or choose
+          Unlimited for no limit.
         </p>
       </Field>
 
       <MoreChoices
-        summary={`Declarations it may tick for you: ${draft.applying.preApprovedDeclarations.filter((kind) => declarationChoices.some((choice) => choice.kind === kind)).length} of ${declarationChoices.length} allowed`}
+        summary={`Declarations it may tick for you: ${enabledDeclarationCount} of ${declarationChoices.length} allowed`}
       >
         <p className="text-(length:--text-small) leading-5 text-muted-foreground">
           Any box not allowed here is left for you, and the run carries on with
@@ -438,7 +613,7 @@ export function SettingsApplyingWritingSection(props: {
             <FieldLabel htmlFor={languageId}>Language</FieldLabel>
             <Input
               id={languageId}
-              onBlur={sendTypedText}
+              onBlur={() => void sendTypedText()}
               onChange={(event) =>
                 editCoverLetter(
                   { language: event.target.value || null },
@@ -460,7 +635,7 @@ export function SettingsApplyingWritingSection(props: {
             <Textarea
               id={sampleId}
               maxLength={8_000}
-              onBlur={sendTypedText}
+              onBlur={() => void sendTypedText()}
               onChange={(event) =>
                 editCoverLetter(
                   { sample: event.target.value || null },

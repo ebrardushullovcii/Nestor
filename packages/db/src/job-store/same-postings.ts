@@ -1,16 +1,38 @@
-import type { JobStage } from "@nestor/contracts";
+import type { JobStage, SourcePostingDate } from "@nestor/contracts";
 import {
   boardOf,
-  compatibleApplyTargetEmployer,
+  dropMisreadRequisitionKeys,
   employerApplyTarget,
   extractAuthoritativeSendUrl,
+  isBoardRedirect,
+  isEmployerOrAtsListingUrl,
   isNonPostingApplyUrl,
   isSpecificApplyUrl,
   normalizeUrl,
+  recordApplyTarget,
   rolePrefix,
+  sameApplyPosting,
   samePostingCandidates,
   savedPostingFacts,
+  savedRequisitionsConflict,
+  sendRevealsPosting,
 } from "./found-jobs";
+import {
+  listingPath,
+  postingNumber,
+  postingNumberGroups,
+} from "./posting-numbers";
+import {
+  compatibleRequisitionEmployer,
+  extractUrlRequisitionId,
+  namesEmployerRequisition,
+  requisitionKeyPrefix,
+} from "./requisition-ids";
+import {
+  extractSourcePostingDatesFromJob,
+  mergeSourcePostingDates,
+  selectAuthoritativePostedAtMs,
+} from "./source-posting-dates";
 import {
   effectiveSubmittedLedgerOutcomes,
   parseCanonicalJobId,
@@ -18,6 +40,28 @@ import {
   sentThrough,
 } from "./sent-postings";
 import type { Statements } from "./statements";
+
+/**
+ * The requisition ID a listing or form URL names for its employer: one read
+ * from the employer's own site or ATS tenant, a careers UUID, an explicit ATS
+ * parameter, or a form the listing applies on. A third-party board's own
+ * number is not the employer's.
+ */
+function employerRequisitionId(
+  rawUrl: string | null | undefined,
+  company: string,
+  trustedEmployer: boolean,
+): string | null {
+  if (!rawUrl || isNonPostingApplyUrl(rawUrl)) return null;
+  const extracted = extractUrlRequisitionId(rawUrl);
+  return extracted &&
+    namesEmployerRequisition(
+      extracted,
+      trustedEmployer || isEmployerOrAtsListingUrl(rawUrl, company),
+    )
+    ? extracted.id
+    : null;
+}
 
 export interface SamePostingMerge {
   kept: number;
@@ -194,13 +238,13 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
 
   const canonicalGroups = new Map<
     string,
-    Map<number, { company: string; viaListingUrl: boolean }>
+    Map<number, { viaListingUrl: boolean; recorded: boolean }>
   >();
   const registerCanonical = (
     normUrl: string,
     jobId: number,
-    company: string,
     viaListingUrl: boolean,
+    recorded = false,
   ) => {
     let members = canonicalGroups.get(normUrl);
     if (!members) {
@@ -209,23 +253,23 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     }
     const prev = members.get(jobId);
     members.set(jobId, {
-      company,
+      recorded: recorded || Boolean(prev?.recorded),
       viaListingUrl: (prev?.viaListingUrl ?? false) || viaListingUrl,
     });
   };
   for (const job of allJobs) {
-    registerCanonical(normalizeUrl(job.url), job.id, job.company, true);
+    registerCanonical(normalizeUrl(job.url), job.id, true);
     const target = employerApplyTarget(job.url, job.apply_url);
-    if (target) registerCanonical(target, job.id, job.company, false);
+    if (target) registerCanonical(target, job.id, false);
   }
   for (const sighting of sql(
     "SELECT job_id, url, apply_url FROM job_sightings ORDER BY job_id, url",
   ).all() as { job_id: number; url: string; apply_url: string | null }[]) {
     const job = jobsById.get(sighting.job_id);
     if (!job) continue;
-    registerCanonical(normalizeUrl(sighting.url), job.id, job.company, true);
+    registerCanonical(normalizeUrl(sighting.url), job.id, true);
     const target = employerApplyTarget(sighting.url, sighting.apply_url);
-    if (target) registerCanonical(target, job.id, job.company, false);
+    if (target) registerCanonical(target, job.id, false);
   }
 
   // Link submitted applications missing a specific `apply_url` using ONLY their
@@ -241,8 +285,12 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     if (!job) return;
     const target = employerApplyTarget(job.url, authoritativeUrl);
     if (!target) return;
-    registerCanonical(target, job.id, job.company, false);
-    addKey.run(`url:${target}`, job.id);
+    registerCanonical(
+      target,
+      job.id,
+      false,
+      sendRevealsPosting(sql, job.id, target),
+    );
     if (!job.apply_url || !isSpecificApplyUrl(job.apply_url)) {
       sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(
         authoritativeUrl,
@@ -293,7 +341,8 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const row of sql(
     `SELECT job_id, json_extract(facts_json, '$.applyLinkFollowedUrl') AS followed_url
      FROM job_details
-     WHERE json_valid(facts_json)
+     WHERE instr(facts_json, 'applyLinkFollowedUrl') > 0
+       AND json_valid(facts_json)
        AND json_extract(facts_json, '$.applyLinkFollowedUrl') IS NOT NULL
      ORDER BY job_id`,
   ).all() as { job_id: number; followed_url: string }[]) {
@@ -303,13 +352,17 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     const norm = normalizeUrl(row.followed_url);
     if (!norm) continue;
     followedCanonicalUrls.add(norm);
-    registerCanonical(norm, job.id, job.company, false);
+    registerCanonical(norm, job.id, false);
   }
 
   for (const [normUrl, members] of canonicalGroups) {
     if (members.size < 2) {
       const soleId = members.keys().next().value;
-      if (soleId !== undefined) addKey.run(`url:${normUrl}`, resolve(soleId));
+      if (soleId !== undefined) {
+        if (members.get(soleId)!.viaListingUrl)
+          addKey.run(`url:${normUrl}`, resolve(soleId));
+        else recordApplyTarget(sql, normUrl, resolve(soleId));
+      }
       continue;
     }
     const ordered = [...members.entries()].sort((left, right) => {
@@ -320,16 +373,28 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         progress(leftJob.stage, leftJob.hide_owner);
       return stageDiff !== 0 ? stageDiff : left[0] - right[0];
     });
-    const [anchorId, anchorInfo] = ordered[0]!;
-    for (const [otherId, otherInfo] of ordered.slice(1)) {
+    // A shared form may have several independent groups of duplicates.
+    const anchors: typeof ordered = [];
+    for (const [otherId, otherInfo] of ordered) {
+      const anchor = anchors.find(
+        ([id, info]) =>
+          !savedRequisitionsConflict(sql, resolve(id), resolve(otherId)) &&
+          ((info.viaListingUrl && otherInfo.viaListingUrl) ||
+            sameApplyPosting(
+              jobsById.get(resolve(id))!,
+              jobsById.get(resolve(otherId))!,
+              normUrl,
+              info.recorded || otherInfo.recorded,
+            )),
+      );
+      if (!anchor) {
+        anchors.push([otherId, otherInfo]);
+        continue;
+      }
+      const [anchorId] = anchor;
       const left = resolve(anchorId);
       const right = resolve(otherId);
       if (left === right || !exists.get(left) || !exists.get(right)) continue;
-      if (
-        !(anchorInfo.viaListingUrl && otherInfo.viaListingUrl) &&
-        !compatibleApplyTargetEmployer(anchorInfo.company, otherInfo.company)
-      )
-        continue;
       const [first, second] = left < right ? [left, right] : [right, left];
       const pair = `${first}:${second}`;
       if (apart.has(pair)) continue;
@@ -345,14 +410,172 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         report.keptApart.push({ ids: [first, second], tables: result.tables });
       } else {
         mergedInto.set(result.merged, result.kept);
-        addKey.run(`url:${normUrl}`, result.kept);
         for (const url of aliasUrls)
           addKey.run(`alias:${normalizeUrl(url)}`, result.kept);
         report.merged.push(result);
       }
     }
-    const survivor = resolve(anchorId);
-    if (exists.get(survivor)) addKey.run(`url:${normUrl}`, survivor);
+    for (const [id, info] of ordered) {
+      const survivor = resolve(id);
+      if (info.viaListingUrl) addKey.run(`url:${normUrl}`, survivor);
+      else recordApplyTarget(sql, normUrl, survivor);
+    }
+  }
+
+  // One board posting saved under several addresses: the board kept its
+  // posting number while the employer retitled it, and only one of the
+  // saved listings recorded that number.
+  for (const group of postingNumberGroups(sql)) {
+    for (const otherId of group.others) {
+      const left = resolve(group.owner);
+      const right = resolve(otherId);
+      if (left === right || !exists.get(left) || !exists.get(right)) continue;
+      if (savedRequisitionsConflict(sql, left, right)) continue;
+      const [first, second] = left < right ? [left, right] : [right, left];
+      const pair = `${first}:${second}`;
+      if (apart.has(pair)) continue;
+      references ??= jobReferences(sql);
+      const result = mergePair(sql, references, first, second);
+      if ("tables" in result) {
+        apart.add(pair);
+        report.keptApart.push({ ids: [first, second], tables: result.tables });
+      } else {
+        mergedInto.set(result.merged, result.kept);
+        report.merged.push(result);
+      }
+    }
+  }
+
+  // Cross-domain exact requisition ID / UUID collapse across employer careers
+  // pages and ATS boards (e.g. `linear.app/careers/<uuid>` vs `jobs.ashbyhq.com/linear/<uuid>`,
+  // `vercel.com/careers/<slug>-<id>` vs `job-boards.greenhouse.io/vercel/jobs/<id>`,
+  // `careers.nebius.com/?gh_jid=<id>` vs `boards.greenhouse.io/nebius/jobs/<id>`).
+  // Keys an earlier reading of dates, codes and board redirects made.
+  for (const { job_id } of sql(
+    "SELECT DISTINCT job_id FROM job_keys WHERE key >= 'req:' AND key < 'req;'",
+  ).all() as { job_id: number }[])
+    if (exists.get(job_id)) dropMisreadRequisitionKeys(sql, job_id);
+  const listingsByJob = new Map<number, string[]>();
+  for (const row of sql(
+    "SELECT job_id, url FROM job_sightings ORDER BY job_id",
+  ).all() as { job_id: number; url: string }[]) {
+    const urls = listingsByJob.get(row.job_id) ?? [];
+    urls.push(row.url);
+    listingsByJob.set(row.job_id, urls);
+  }
+  const boardsByJob = new Map<number, string[]>();
+  const boardListings = (job: { id: number; company: string; url: string }) => {
+    let boards = boardsByJob.get(job.id);
+    if (!boards) {
+      boards = [job.url, ...(listingsByJob.get(job.id) ?? [])].filter(
+        (url) => !isEmployerOrAtsListingUrl(url, job.company),
+      );
+      boardsByJob.set(job.id, boards);
+    }
+    return boards;
+  };
+  // The saved job's listing and application link can come from two boards.
+  const formTrusted = (
+    job: { id: number; company: string; url: string },
+    listingUrl: string,
+    applyUrl: string,
+  ) =>
+    employerApplyTarget(listingUrl, applyUrl) !== null &&
+    !isBoardRedirect(applyUrl, boardListings(job));
+  const reqGroups = new Map<string, Set<number>>();
+  const registerReq = (reqId: string, jobId: number) => {
+    const survivor = resolve(jobId);
+    if (!exists.get(survivor)) return;
+    addKey.run(`${requisitionKeyPrefix(reqId)}${survivor}`, survivor);
+    let members = reqGroups.get(reqId);
+    if (!members) {
+      members = new Set();
+      reqGroups.set(reqId, members);
+    }
+    members.add(survivor);
+  };
+  const collectUrlReq = (
+    rawUrl: string | null | undefined,
+    company: string,
+    trustedEmployer: boolean,
+    jobId: number,
+  ) => {
+    const id = employerRequisitionId(rawUrl, company, trustedEmployer);
+    if (id) registerReq(id, jobId);
+  };
+  for (const job of allJobs) {
+    if (!exists.get(resolve(job.id))) continue;
+    collectUrlReq(job.url, job.company, false, job.id);
+    if (job.apply_url) {
+      collectUrlReq(
+        job.apply_url,
+        job.company,
+        formTrusted(job, job.url, job.apply_url),
+        job.id,
+      );
+    }
+  }
+  for (const sighting of sql(
+    "SELECT job_id, url, apply_url FROM job_sightings ORDER BY job_id, url",
+  ).all() as { job_id: number; url: string; apply_url: string | null }[]) {
+    const job = jobsById.get(sighting.job_id);
+    if (!job || !exists.get(resolve(job.id))) continue;
+    collectUrlReq(sighting.url, job.company, false, job.id);
+    if (sighting.apply_url) {
+      collectUrlReq(
+        sighting.apply_url,
+        job.company,
+        formTrusted(job, sighting.url, sighting.apply_url),
+        job.id,
+      );
+    }
+  }
+  for (const row of sql(
+    "SELECT key, job_id FROM job_keys WHERE key >= 'req:' AND key < 'req;'",
+  ).all() as { key: string; job_id: number }[]) {
+    const sep = row.key.indexOf("|", 4);
+    if (sep > 4) registerReq(row.key.slice(4, sep), row.job_id);
+  }
+  for (const [reqId, rawMembers] of reqGroups) {
+    const members = [
+      ...new Set([...rawMembers].map(resolve).filter((id) => Boolean(exists.get(id)))),
+    ].sort((a, b) => a - b);
+    if (members.length < 2) continue;
+    for (let i = 0; i < members.length; i++) {
+      for (let j = i + 1; j < members.length; j++) {
+        const left = resolve(members[i]!);
+        const right = resolve(members[j]!);
+        if (left === right || !exists.get(left) || !exists.get(right)) continue;
+        const leftJob = jobsById.get(left);
+        const rightJob = jobsById.get(right);
+        if (
+          !leftJob ||
+          !rightJob ||
+          !compatibleRequisitionEmployer(
+            leftJob.company,
+            rightJob.company,
+            reqId,
+          )
+        ) {
+          continue;
+        }
+        if (savedRequisitionsConflict(sql, left, right)) continue;
+        const [first, second] = left < right ? [left, right] : [right, left];
+        const pair = `${first}:${second}`;
+        if (apart.has(pair)) continue;
+        references ??= jobReferences(sql);
+        const result = mergePair(sql, references, first, second, {
+          allowResumeOverlap: true,
+        });
+        if ("tables" in result) {
+          apart.add(pair);
+          report.keptApart.push({ ids: [first, second], tables: result.tables });
+        } else {
+          mergedInto.set(result.merged, result.kept);
+          report.merged.push(result);
+        }
+      }
+    }
   }
 
   // Pre-existing redirect duplicates: a listing card read whose source URL
@@ -369,6 +592,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     const left = resolve(link.first_id);
     const right = resolve(link.second_id);
     if (left === right || !exists.get(left) || !exists.get(right)) continue;
+    if (savedRequisitionsConflict(sql, left, right)) continue;
     const [first, second] = left < right ? [left, right] : [right, left];
     const pair = `${first}:${second}`;
     if (apart.has(pair)) continue;
@@ -450,22 +674,10 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     for (const id of surviving) {
       if (!exists.get(id)) continue;
       const own = savedPostingFacts(sql, id);
-      const ownJob = jobsById.get(id);
       // Only earlier jobs: a later one meets this job from its own turn.
-      const candidates = samePostingCandidates(
-        sql,
-        prefix,
-        own.boards,
-        own.targets,
-        id,
-        own.sent,
-        {
-          sourceIds: own.sourceIds,
-          portals: own.portals,
-          portalPostingKeys: own.portalPostingKeys,
-          location: ownJob?.location,
-        },
-      ).filter((other) => other < id);
+      const candidates = samePostingCandidates(sql, prefix, own, id).filter(
+        (other) => other < id,
+      );
       if (candidates.length !== 1) continue;
       const other = candidates[0]!;
       const pair = `${other}:${id}`;
@@ -502,6 +714,7 @@ export function joinSavedJobs(
   left: number,
   right: number,
 ): number | null {
+  if (savedRequisitionsConflict(sql, left, right)) return null;
   const result = mergePair(
     sql,
     jobReferences(sql),
@@ -564,6 +777,74 @@ function mergePair(
   };
   const [kept, merged] =
     rank(second) > rank(first) ? [second, first] : [first, second];
+  // Shared destinations and requisition keys include the owner in the key.
+  // Release the old suffix before SQLite can reuse the deleted job's ID.
+  for (const { key } of sql(
+    `SELECT key FROM job_keys WHERE job_id=?
+       AND ((key >= 'apply:' AND key < 'apply;') OR (key >= 'req:' AND key < 'req;'))`,
+  ).all(merged) as { key: string }[]) {
+    sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)").run(
+      key.slice(0, key.lastIndexOf("|") + 1) + kept,
+      kept,
+    );
+    sql("DELETE FROM job_keys WHERE key=?").run(key);
+  }
+  // Preserve per-source posting dates across both merged rows and ensure
+  // employer ATS publication date beats board date.
+  const dateRowStmt = sql(
+    `SELECT j.url, j.company, j.source_label, j.posted_at, d.facts_json
+     FROM jobs j JOIN job_details d ON d.job_id = j.id
+     WHERE j.id = ?`,
+  );
+  const readSourceDates = (id: number): SourcePostingDate[] => {
+    const row = dateRowStmt.get(id) as
+      | {
+          url: string;
+          company: string;
+          source_label: string;
+          posted_at: number;
+          facts_json: string;
+        }
+      | undefined;
+    if (!row) return [];
+    let facts: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(row.facts_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        facts = parsed as Record<string, unknown>;
+      }
+    } catch {
+      facts = {};
+    }
+    return extractSourcePostingDatesFromJob({
+      url: row.url,
+      company: row.company,
+      sourceId: row.source_label,
+      sourceLabel: row.source_label,
+      postedAt: row.posted_at > 0 ? new Date(row.posted_at).toISOString() : null,
+      facts: {
+        atsProvider:
+          typeof facts.atsProvider === "string" ? facts.atsProvider : null,
+        employerPosting:
+          facts.employerPosting && typeof facts.employerPosting === "object"
+            ? (facts.employerPosting as { pageUrl: string; postedAt?: string })
+            : undefined,
+        sourcePostingDates: Array.isArray(facts.sourcePostingDates)
+          ? (facts.sourcePostingDates as SourcePostingDate[])
+          : undefined,
+      },
+      isEmployerOrAtsUrl: isEmployerOrAtsListingUrl,
+    });
+  };
+  const mergedDates = mergeSourcePostingDates({
+    existing: readSourceDates(kept),
+    incoming: readSourceDates(merged),
+    normalizeUrl,
+    now: Date.now(),
+    repostMinAdvanceMs: 7 * 24 * 60 * 60 * 1000,
+    repostMaxFutureSkewMs: 24 * 60 * 60 * 1000,
+  });
+  const bestPostedAt = selectAuthoritativePostedAtMs(mergedDates);
   for (const { table, column } of references)
     sql(
       `UPDATE OR IGNORE "${table}" SET "${column}" = ? WHERE "${column}" = ?`,
@@ -572,10 +853,16 @@ function mergePair(
     `UPDATE jobs SET
        found_at = min(found_at, (SELECT found_at FROM jobs WHERE id = ?)),
        seen_at = max(seen_at, (SELECT seen_at FROM jobs WHERE id = ?)),
+       posted_at = CASE WHEN ? > 0 THEN ? ELSE posted_at END,
        apply_url = coalesce(apply_url, (SELECT apply_url FROM jobs WHERE id = ?)),
        source_count = (SELECT count(DISTINCT site) FROM job_sightings WHERE job_id = ?)
      WHERE id = ?`,
-  ).run(merged, merged, merged, kept, kept);
+  ).run(merged, merged, bestPostedAt, bestPostedAt, merged, kept, kept);
+  if (mergedDates.length > 0) {
+    sql(
+      "UPDATE job_details SET facts_json = json_set(facts_json, '$.sourcePostingDates', json(?)) WHERE job_id = ?",
+    ).run(JSON.stringify(mergedDates), kept);
+  }
   // What could not move is a repeat of the kept job's own row.
   sql("DELETE FROM jobs WHERE id = ?").run(merged);
   return { kept, merged };
@@ -613,9 +900,14 @@ function listingOf(url: string): string {
 function untangleJobs(sql: Statements): { id: number; released: number }[] {
   const report: { id: number; released: number }[] = [];
   const jobs = sql(
-    `SELECT j.id, j.url, j.apply_url FROM jobs j
+    `SELECT j.id, j.company, j.url, j.apply_url FROM jobs j
      WHERE (SELECT count(*) FROM job_sightings s WHERE s.job_id = j.id) > 1`,
-  ).all() as { id: number; url: string; apply_url: string | null }[];
+  ).all() as {
+    id: number;
+    company: string;
+    url: string;
+    apply_url: string | null;
+  }[];
   for (const job of jobs) {
     const sightings = sql(
       "SELECT url, apply_url FROM job_sightings WHERE job_id = ?",
@@ -639,9 +931,51 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
         ).all(job.id) as { key: string }[]
       ).map((row) => row.key.slice("alias:".length)),
     );
+    // A board keeps the posting number it reported as this job's ID when the
+    // employer retitles the posting, so its other addresses carry it too.
+    const ownPath = listingPath(normalizeUrl(job.url));
+    const numbers = ownPath
+      ? (
+          sql(
+            "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'id:' AND key < 'id;'",
+          ).all(job.id) as { key: string }[]
+        )
+          .map(({ key }) => key.slice(key.indexOf(":", 3) + 1))
+          .filter((id) => postingNumber(id) === id && ownPath.tokens.has(id))
+      : [];
+    const carriesNumber = (url: string) => {
+      const path = numbers.length ? listingPath(normalizeUrl(url)) : null;
+      return (
+        path !== null &&
+        path.parent === ownPath?.parent &&
+        numbers.some((number) => path.tokens.has(number))
+      );
+    };
+    // Only the employer's own numbers tie a listing: another board can
+    // number a different employer's posting the same way.
+    const reqOf = (url: string | null, trusted: boolean) =>
+      employerRequisitionId(url, job.company, trusted);
+    const formReqOf = (row: { url: string; apply_url: string | null }) =>
+      reqOf(row.apply_url, employerApplyTarget(row.url, row.apply_url) !== null);
+    const ownReqIds = new Set<string>();
+    const ownUrlReq = reqOf(job.url, false);
+    if (ownUrlReq) ownReqIds.add(ownUrlReq);
+    for (const row of sightings.filter((s) => listingOf(s.url) === own)) {
+      const req = formReqOf(row);
+      if (req) ownReqIds.add(req);
+    }
+    const carriesOwnReqId = (row: { url: string; apply_url: string | null }) => {
+      if (!ownReqIds.size) return false;
+      const u = reqOf(row.url, false);
+      if (u && ownReqIds.has(u)) return true;
+      const a = formReqOf(row);
+      return Boolean(a && ownReqIds.has(a));
+    };
     const tied = (row: { url: string; apply_url: string | null }) => {
       if (listingOf(row.url) === own) return true;
       if (aliases.has(normalizeUrl(row.url))) return true;
+      if (carriesNumber(row.url)) return true;
+      if (carriesOwnReqId(row)) return true;
       const target = employerApplyTarget(row.url, row.apply_url);
       return (
         target !== null && (targets.has(target) || sentThrough(sent, target))
@@ -672,6 +1006,8 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     // back the rest when it is read again.
     sql(
       `DELETE FROM job_keys WHERE job_id = ? AND (key >= 'id:' AND key < 'id;'
+         OR key >= 'apply:' AND key < 'apply;'
+         OR key >= 'req:' AND key < 'req;'
          OR key >= 'url:' AND key < 'url;' OR key >= 'facts:' AND key < 'facts;'
          OR key >= 'role:' AND key < 'role;')`,
     ).run(job.id);
@@ -679,10 +1015,12 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
       "INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)",
     );
     addKey.run(`url:${normalizeUrl(job.url)}`, job.id);
+    for (const reqId of ownReqIds)
+      addKey.run(`${requisitionKeyPrefix(reqId)}${job.id}`, job.id);
     for (const row of kept) {
       addKey.run(`url:${normalizeUrl(row.url)}`, job.id);
       const target = employerApplyTarget(row.url, row.apply_url);
-      if (target) addKey.run(`url:${target}`, job.id);
+      if (target) recordApplyTarget(sql, target, job.id);
     }
     sql("DELETE FROM listing_card_evidence WHERE job_id = ?").run(job.id);
     if (!kept.some((row) => row.apply_url === job.apply_url))

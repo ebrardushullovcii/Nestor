@@ -1130,12 +1130,35 @@ export type SubmissionEvidenceDestination = z.infer<
   typeof SubmissionEvidenceDestinationSchema
 >;
 
+export const ApplicationSendInvestigationSchema = z
+  .object({
+    channel: z.enum(["auxiliary_tab", "mailbox", "employer_site"]),
+    result: z.enum([
+      "visited",
+      "receipt_observed",
+      "no_receipt_observed",
+      "inconclusive",
+      "unavailable",
+    ]),
+    /** Employer page open at the time the model logged this observation. */
+    observedPage: SubmissionEvidenceDestinationSchema.optional(),
+  })
+  .strict();
+
+/** Only structured observations belong here, never mailbox contents or queries. */
+export const ReceiptCheckSchema = z.object({
+  automatic: z.boolean(),
+  investigations: z.array(ApplicationSendInvestigationSchema),
+}).strict();
+export type ReceiptCheck = z.infer<typeof ReceiptCheckSchema>;
+
 export const SubmissionOutcomeEvidenceEntrySchema = z
   .object({
     id: NonEmptyStringSchema,
     kind: SubmissionOutcomeEvidenceKindSchema,
     observedAt: IsoDateTimeSchema,
     destination: SubmissionEvidenceDestinationSchema,
+    receiptCheck: ReceiptCheckSchema.optional(),
     artifactRefId: NonEmptyStringSchema.nullable(),
     summary: NonEmptyStringSchema,
   })

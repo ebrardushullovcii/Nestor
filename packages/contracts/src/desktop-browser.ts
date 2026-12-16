@@ -19,6 +19,10 @@ export const DesktopBrowserPresentationSchema = z.enum([
 
 export const DesktopBrowserTabSchema = z.object({
   id: BrowserTabIdSchema,
+  /** The waiting step still held on this tab, even when another tab is active. */
+  handoffTaskId: z.number().int().positive().optional(),
+  /** Label for a separate page verifying access alongside the person's original tab. */
+  checkingSite: z.string().optional(),
   title: z.string().max(300),
   url: z.string().max(4096),
   loading: z.boolean(),
@@ -27,6 +31,17 @@ export const DesktopBrowserTabSchema = z.object({
 });
 
 export const DesktopBrowserAttentionSchema = z.object({
+  /** A task bound to this tab, including across sign-in redirects. */
+  handoff: z
+    .object({
+      id: z.number().int().positive(),
+      source: z.boolean(),
+      /** Present on the original tab while this site is being re-read. */
+      checkingSourceId: z.number().int().positive().optional(),
+      /** A shared task can open a different form on each tab. */
+      applicationId: z.number().int().positive().optional(),
+    })
+    .optional(),
   kind: z.enum(["sign_in", "challenge", "permission", "error", "user_action"]),
   title: z.string(),
   detail: z.string(),
@@ -36,6 +51,8 @@ export const DesktopBrowserAttentionSchema = z.object({
 export const DesktopBrowserStateSchema = z.object({
   revision: z.number().int().nonnegative(),
   passwordPrompt: BrowserPasswordPromptSchema.nullable().optional(),
+  /** Completed sign-in check, after the site and its listing reads succeeded. */
+  sourceAccessNotice: z.object({ id: z.string().min(1), site: z.string() }).nullable().optional(),
   unboundSendNotice: z
     .object({ id: z.string().min(1).max(100), tabId: BrowserTabIdSchema })
     .nullable()
@@ -89,7 +106,12 @@ export const DesktopBrowserCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("open_in_browser") }).strict(),
   z.object({ type: z.literal("stop") }).strict(),
   z.object({ type: z.literal("take_control") }).strict(),
-  z.object({ type: z.literal("resume") }).strict(),
+  z
+    .object({
+      type: z.literal("resume"),
+      preserveHeldTabs: z.literal(true).optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("new_tab") }).strict(),
   z.object({ type: z.literal("close_finished_tabs") }).strict(),
   z
@@ -255,10 +277,14 @@ export const AddBrowserJobResultSchema = z
   .strict();
 export type AddBrowserJobResult = z.infer<typeof AddBrowserJobResultSchema>;
 
+import type { BrowserCompanionBridge } from "./external-browser";
+
 export interface DesktopBrowserBridge {
   passwords: BrowserPasswordsBridge;
   /** Job sites' own icons, from the local cache the browser fills. */
   siteIcons: SiteIconsBridge;
+  /** Optional external browser companion extension bridge (Nestor Companion). */
+  companion?: BrowserCompanionBridge;
   addCurrentJob(input: AddBrowserJobInput): Promise<AddBrowserJobResult>;
   getState(): Promise<DesktopBrowserState>;
   command(command: DesktopBrowserCommand): Promise<DesktopBrowserState>;

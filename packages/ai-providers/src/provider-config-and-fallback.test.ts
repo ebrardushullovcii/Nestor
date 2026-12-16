@@ -99,7 +99,7 @@ describe("ai provider config and fallback behavior", () => {
       }),
     );
 
-    expect(client.getStatus().kind).toBe("deterministic");
+    expect(client.getStatus()).toMatchObject({kind: "deterministic", ready: false});
   });
 
   test("reports every model stage and the Assistant as an outage when no model is configured", async () => {
@@ -229,7 +229,7 @@ describe("ai provider config and fallback behavior", () => {
         reasoning?: { effort?: string };
         input?: { role?: string; content?: unknown }[];
       };
-      expect(aggressiveBody.model).toBe("muse-ember-1.1-free");
+      expect(aggressiveBody.model).toBe("muse-ember-1.1");
       // The reasoning effort comes from its own env var and is applied.
       expect(aggressiveBody.reasoning?.effort).toBe("high");
       const prompt = JSON.stringify(aggressiveBody.input ?? []);
@@ -378,21 +378,21 @@ describe("ai provider config and fallback behavior", () => {
         model?: string;
         reasoning?: { effort?: string };
       };
-      expect(aggressiveBody.model).toBe("muse-ember-1.1-free");
+      expect(aggressiveBody.model).toBe("muse-ember-1.1");
       expect(aggressiveBody.reasoning?.effort).toBe("high");
     } finally {
       aggressiveCapture.restore();
     }
   });
 
-  test("defaults ordinary text work to Muse Ember 1.1 Free on OpenCode Go", () => {
+  test("defaults ordinary text work to Muse Ember 1.1 on OpenCode Go", () => {
     const client = createJobFinderAiClientFromEnvironment({
       NESTOR_AI_API_KEY: "go-test-key",
     });
 
     expect(client.getStatus()).toMatchObject({
       kind: "openai_compatible",
-      model: "muse-ember-1.1-free",
+      model: "muse-ember-1.1",
       label: "AI resume agent",
     });
   });

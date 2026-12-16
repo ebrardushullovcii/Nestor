@@ -6,6 +6,7 @@ import {
   savedQuestionMatches,
   type CandidateReusableAnswer,
 } from "@nestor/contracts";
+import { candidateZoneOffsets } from "../shared-eligibility";
 import { questionLabel, questionPrompt } from "./question-text";
 
 import { currentCountryTimezone } from "./current-timezone";
@@ -77,7 +78,7 @@ export function serializeApplicationData(
 }
 
 /**
- * Every saved answer the person confirmed, with this application's own
+ * Saved records, including marked suggestions, with this application's own
  * answers and exact visible questions first. Nothing is dropped for length:
  * a missing saved answer is a question asked again.
  */
@@ -130,9 +131,54 @@ export function applicationSavedAnswers(
   }));
 }
 
+/** Keep the owner record and its scalar catalog on the same confirmed rows. */
+function confirmedProfile(profile: ApplyAnswerSources["profile"]) {
+  return {
+    ...profile,
+    experiences: profile.experiences.filter((entry) => !entry.isDraft),
+    education: profile.education.filter((entry) => !entry.isDraft),
+    certifications: profile.certifications.filter((entry) => !entry.isDraft),
+    links: profile.links.filter((entry) => !entry.isDraft),
+  };
+}
+
+/** True when a record holds at least one non-null, non-empty value. */
+function hasPopulatedFields(value: Record<string, unknown> | undefined): boolean {
+  if (!value) return false;
+  return Object.values(value).some((entry) => {
+    if (entry === null || entry === undefined || entry === "") return false;
+    if (Array.isArray(entry)) return entry.length > 0;
+    if (typeof entry === "object")
+      return hasPopulatedFields(entry as Record<string, unknown>);
+    return true;
+  });
+}
+
 export function applicationOwnerFacts(sources: ApplyAnswerSources) {
-  const profile = sources.profile;
-  const { baseResume, ...profileFacts } = profile;
+  const profile = confirmedProfile(sources.profile);
+  const {
+    baseResume,
+    professionalSummary,
+    narrative,
+    answerBank: rawAnswerBank,
+    links: profileLinks,
+    applicationIdentity,
+    skillGroups,
+    ...profileFacts
+  } = profile;
+  const links = {
+    professionalProfile: profile.linkedinUrl,
+    codeProfile: profile.githubUrl,
+    portfolio: profile.portfolioUrl,
+    website: profile.personalWebsiteUrl,
+    other: profileLinks,
+  };
+  const filteredAnswerBank = {
+    ...rawAnswerBank,
+    customAnswers: rawAnswerBank.customAnswers.filter(
+      (answer) => !answer.needsConfirmation,
+    ),
+  };
   const primaryEmail =
     profile.applicationIdentity.preferredEmail ?? profile.email;
   const primaryPhone =
@@ -151,7 +197,6 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   const formattedProofBank = formatProofBankForModel(profile);
   const confirmedEmployers = new Set(
     profile.experiences
-      .filter((entry) => !entry.isDraft)
       .map((entry) => normalizeProofEntityName(entry.companyName))
       .filter(Boolean),
   );
@@ -177,7 +222,6 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       other: profile.links
         .filter(
           (link): link is typeof link & { url: string } =>
-            !link.isDraft &&
             typeof link.url === "string" &&
             link.url.trim().length > 0,
         )
@@ -191,6 +235,10 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   return {
     contactFacts,
     ...profileFacts,
+    ...(hasPopulatedFields(applicationIdentity) ? { applicationIdentity } : {}),
+    ...(hasPopulatedFields(filteredAnswerBank)
+      ? { answerBank: filteredAnswerBank }
+      : {}),
     originalResume: {
       label: "Original imported resume",
       text: baseResume.textContent,
@@ -216,6 +264,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       region: profile.currentRegion,
       country: profile.currentCountry,
       timeZone: profile.timeZone,
+      ...candidateZoneOffsets(profile.timeZone),
     },
     postalAddress: {
       street: profile.streetAddress,
@@ -224,17 +273,11 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       postalCode: profile.postalCode,
       country: profile.currentCountry,
     },
-    links: {
-      professionalProfile: profile.linkedinUrl,
-      codeProfile: profile.githubUrl,
-      portfolio: profile.portfolioUrl,
-      website: profile.personalWebsiteUrl,
-      other: profile.links,
-    },
+    ...(hasPopulatedFields(links) ? { links } : {}),
     headline: profile.headline,
     summary: profile.summary,
-    professionalSummary: profile.professionalSummary,
-    narrative: profile.narrative,
+    ...(hasPopulatedFields(professionalSummary) ? { professionalSummary } : {}),
+    ...(hasPopulatedFields(narrative) ? { narrative } : {}),
     targetRoles: profile.targetRoles,
     preferredLocations: profile.locations,
     preferences: sources.preferences
@@ -243,21 +286,39 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
           return preferences;
         })(sources.preferences)
       : undefined,
-    yearsExperience: profile.yearsExperience,
-    workEligibility: workEligibilityForModel(profile.workEligibility),
-    ...(profile.workEligibility.limitedWorkPermissions?.length
+    // EverAI #726: the model read taxBasis here, found no conversion rule
+    // beside it, and asked for a gross band the person's saved answer covered.
+    ...(sources.preferences?.compensation
       ? {
-          eligibilityInterpretation:
-            "Limited permissions establish present authorization only within their country and stated conditions. requiresFutureSponsorship describes future work, not a blanket answer for this application. Compare the job type, hours and dates; leave unresolved authorization and sponsorship questions for the person. Reusable answers cannot override permit conditions.",
+          compensationGuidance:
+            "preferences.compensation holds the person's pay figures and their tax basis only. How to answer a field on another tax basis, in bands or in another currency is in savedAnswers, standingFacts or taskGuidance when the person gave it; read those before deciding there is no rule.",
         }
       : {}),
+    yearsExperience: profile.yearsExperience,
+    workEligibility: workEligibilityForModel(profile.workEligibility),
+    eligibilityInterpretation: [
+      "requiresVisaSponsorship is about work outside authorizedWorkCountries. In a country listed in authorizedWorkCountries the person can work without sponsorship, so a sponsorship question for that country is answered No. For any other country use requiresVisaSponsorship, a newer confirmed saved answer within its scope or workAuthorizationInOwnWords; ask the person if none settles it. Never select a work-authorization or sponsorship choice whose wording explicitly asserts citizenship, permanent residency, green card, or domestic legal work authorization in a specific country (for example, 'No — I am authorized to work in the United States (e.g., U.S. citizen, green card holder)') unless authorizedWorkCountries or citizenshipCountries actually includes that country, even if a saved answer says No for remote-from-home sponsorship.",
+      ...(profile.workEligibility.limitedWorkPermissions?.length
+        ? [
+            "Limited permissions establish present authorization only within their country and stated conditions. requiresFutureSponsorship describes future work, not a blanket answer for this application. Compare the job type, hours and dates with the permit. Use a newer confirmed answer that explicitly updates a condition within its scope, comparing savedAt for applicable answers. A general answer does not lift a specific limit. Ask the person only if authorization or sponsorship remains unresolved.",
+          ]
+        : []),
+    ].join(" "),
     spokenLanguages: profile.spokenLanguages,
+    ...(profile.spokenLanguages.length > 0
+      ? {
+          spokenLanguagesGuidance:
+            "spokenLanguages lists every language the person speaks, native languages included, each with its recorded level. When a form asks which languages the person speaks, give all of them, not only the posting's language.",
+        }
+      : {}),
     skills: profile.skills,
-    skillGroups: profile.skillGroups,
+    ...(hasPopulatedFields(skillGroups) ? { skillGroups } : {}),
+    writtenAnswerGuidance:
+      "For open-text employer questions and cover letters, answer directly in plain human prose without echoing the question stem ('I want to join X because...', 'What draws me to X is...'). Connect concrete recorded work and results to a specific problem in this posting rather than recapping the resume or posting. Keep tense consistent (past for ended roles and completed projects, present for ongoing duties), keep exact spoken-language levels clear when relevant, describe each employer's industry only as the person's data shows it (never imply target-industry experience without support, and state same-field work plainly), and skip canned essay closings ('This experience showed me...', 'I would welcome the opportunity...').",
     ...(hasMultiSourceWorkHistory || formattedProofBank.length > 0
       ? {
           attributionGuidance:
-            "Keep every achievement, metric, and project explicitly bound to its owning employer or personal project from experiences, projects, or proofBank[].provenance. When combining achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting an earlier employer opening or a system/product phrase stand in for the second employer.",
+            "Keep every achievement, metric, and project explicitly bound to its owning employer or personal project from experiences, projects, or proofBank[].provenance. Within a passage about one employer or project, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; when combining achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting an earlier employer opening or a system/product phrase stand in for the second employer.",
         }
       : {}),
     proofBank: formattedProofBank,
@@ -341,15 +402,22 @@ export function applicationJobFacts(
   const attachedSkills = sources.selectedResume?.skills?.length
     ? sources.selectedResume.skills
     : extractResumeSkillsFromText(sources.resumeText);
+  const sameTextAsOriginalResume =
+    Boolean(sources.resumeText) &&
+    sources.resumeText === sources.profile.baseResume.textContent;
   return {
     attachedResume: {
       label:
         sources.selectedResume?.source === "tailored_export"
           ? "Selected tailored resume attachment submitted with this application. Keep skill, technology, and experience form answers consistent with this submitted resume alongside Profile while keeping core identity, employer names, dates, education, work authorization, and contact facts exact from Profile and saved answers."
-          : "Selected resume attachment submitted with this application",
+          : sameTextAsOriginalResume
+            ? "Selected resume attachment submitted with this application (exact same text as originalResume.text in the applicant facts above)."
+            : "Selected resume attachment submitted with this application",
       ...sources.selectedResume,
       ...(attachedSkills.length > 0 ? { skills: attachedSkills } : {}),
-      text: sources.resumeText,
+      ...(sameTextAsOriginalResume
+        ? { sameTextAsOriginalResume: true }
+        : { text: sources.resumeText }),
     },
     payDisclosure: options.payDisclosed,
     listingDiscovery: sources.listingDiscovery,
@@ -369,24 +437,41 @@ interface StoredFact {
   sourceKind: ApplyAnswer["sourceKind"];
   sourceId: string;
   provenanceLabel: string;
+  /** Where the fact holds, for the model; the person reads provenanceLabel. */
+  scope?: string;
 }
+
+/** Sponsorship is read against the countries the person may already work in. */
+const SPONSORSHIP_SCOPE =
+  "Applies to work in a country outside workEligibility.authorizedWorkCountries. In a listed country the person can work without sponsorship; a limitedWorkPermissions entry or workAuthorizationInOwnWords statement for a country governs that country.";
+const RELOCATION_SCOPE =
+  "Covers only the places in workEligibility.preferredRelocationRegions when that list is non-empty. General willingness does not confirm a specific date, cost arrangement or other place.";
+const REMOTE_SCOPE =
+  "Remote work from the country the person lives in for an employer elsewhere; not permission to work from or in other countries.";
 
 export function storedFacts(
   sources: ApplyAnswerSources,
   options: { payDisclosed: boolean },
 ): StoredFact[] {
   void options;
-  const profile = sources.profile;
+  const profile = confirmedProfile(sources.profile);
   const facts: StoredFact[] = [];
   const add = (
     value: string | null | undefined,
     sourceId: string,
     provenanceLabel: string,
     sourceKind: ApplyAnswer["sourceKind"] = "profile",
+    scope?: string,
   ) => {
     const trimmed = value?.trim();
     if (trimmed) {
-      facts.push({ value: trimmed, sourceKind, sourceId, provenanceLabel });
+      facts.push({
+        value: trimmed,
+        sourceKind,
+        sourceId,
+        provenanceLabel,
+        ...(scope ? { scope } : {}),
+      });
     }
   };
   const addRecord = (value: unknown, sourceId: string, label: string): void => {
@@ -402,10 +487,10 @@ export function storedFacts(
       }
     }
   };
-  for (const entry of profile.experiences.filter((entry) => !entry.isDraft)) {
+  for (const entry of profile.experiences) {
     addRecord(entry, `profile.experiences.${entry.id}`, "your work history");
   }
-  for (const entry of profile.education.filter((entry) => !entry.isDraft)) {
+  for (const entry of profile.education) {
     addRecord(entry, `profile.education.${entry.id}`, "your education");
   }
   addRecord(profile.skills, "profile.skills", "your skills");
@@ -533,13 +618,17 @@ export function storedFacts(
       profile.workEligibility.requiresVisaSponsorship ? "Yes" : "No",
       "profile.workEligibility.requiresVisaSponsorship",
       "whether you require visa sponsorship",
+      "profile",
+      SPONSORSHIP_SCOPE,
     );
   }
   if (profile.workEligibility.willingToRelocate !== null) {
     add(
       profile.workEligibility.willingToRelocate ? "Yes" : "No",
       "profile.workEligibility.willingToRelocate",
-      "whether you are willing to relocate",
+      "whether you are willing to relocate within your chosen destinations",
+      "profile",
+      RELOCATION_SCOPE,
     );
   }
   if (profile.workEligibility.willingToTravel !== null) {
@@ -553,7 +642,9 @@ export function storedFacts(
     add(
       profile.workEligibility.remoteEligible ? "Yes" : "No",
       "profile.workEligibility.remoteEligible",
-      "whether you can work remotely",
+      "whether you can work remotely from home",
+      "profile",
+      REMOTE_SCOPE,
     );
   }
   if (profile.workEligibility.noticePeriodDays !== null) {
@@ -566,7 +657,7 @@ export function storedFacts(
   add(
     profile.workEligibility.availableStartDate,
     "profile.workEligibility.availableStartDate",
-    "your available start date",
+    "the date you can start employment (availableStartDate)",
   );
   add(
     profile.workEligibility.securityClearance,
@@ -600,6 +691,7 @@ export function storedFacts(
     );
   }
   for (const saved of sources.reusableAnswers) {
+    if (saved.needsConfirmation) continue;
     add(
       saved.answer,
       `answerLibrary.${saved.id}`,

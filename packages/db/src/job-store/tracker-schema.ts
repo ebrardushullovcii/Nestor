@@ -6,12 +6,17 @@ export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   )),
   status_at INTEGER NOT NULL,
   status_change_id TEXT,
+  status_source TEXT NOT NULL DEFAULT 'manual' CHECK (status_source IN ('apply', 'manual', 'mailbox')),
+  manual_status_at INTEGER,
   applied_at INTEGER,
   -- The soonest open interview or reminder, kept by the event triggers.
   next_at INTEGER,
   next_title TEXT,
   -- Set when an inactive row is archived out of the active Applications queue.
-  archived_at INTEGER
+  archived_at INTEGER,
+  -- With status_source 'mailbox': which automatic check set the status
+  -- ('board' for a signed-in job board; NULL or 'mailbox' for mail).
+  status_reply_source TEXT CHECK (status_reply_source IN ('mailbox', 'board'))
 );`;
 
 /**
@@ -68,7 +73,14 @@ CREATE TABLE IF NOT EXISTS tracker_events (
   body TEXT,
   due_at INTEGER,
   done_at INTEGER,
-  place TEXT
+  place TEXT,
+  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox')),
+  edited_at INTEGER,
+  message_fingerprint TEXT,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  -- With source 'mailbox': which automatic check recorded the event ('board'
+  -- for a signed-in job board; NULL or 'mailbox' for mail).
+  reply_source TEXT CHECK (reply_source IN ('mailbox', 'board'))
 );
 CREATE INDEX IF NOT EXISTS tracker_events_by_job ON tracker_events (job_id, at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS tracker_agenda ON tracker_events (due_at, id) WHERE due_at IS NOT NULL AND done_at IS NULL;
@@ -79,6 +91,94 @@ CREATE INDEX IF NOT EXISTS tracker_events_by_kind ON tracker_events (kind, at);
 -- Open interviews and reminders by when they are due, for Home's Coming up.
 CREATE INDEX IF NOT EXISTS tracker_events_due ON tracker_events (kind, due_at)
   WHERE due_at IS NOT NULL AND done_at IS NULL;
+
+-- Privacy-safe latest reply check status (no raw email content, headers or codes).
+-- mailbox_url keeps only the webmail root that last worked (origin and account
+-- path, never a message, folder or search URL). full_check_started_at is when the
+-- last completed check of every sent application began.
+CREATE TABLE IF NOT EXISTS tracker_reply_checks (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'completed', 'unavailable', 'failed')),
+  started_at INTEGER,
+  finished_at INTEGER,
+  checked_applications INTEGER NOT NULL DEFAULT 0,
+  updated_applications INTEGER NOT NULL DEFAULT 0,
+  added_events INTEGER NOT NULL DEFAULT 0,
+  updated_events INTEGER NOT NULL DEFAULT 0,
+  ambiguous_count INTEGER NOT NULL DEFAULT 0,
+  undo_id INTEGER,
+  availability TEXT CHECK (availability IN ('available', 'signed_out', 'unavailable', 'no_applications', 'ai_unavailable')),
+  summary TEXT,
+  error TEXT,
+  mailbox_url TEXT,
+  full_check_started_at INTEGER,
+  -- Mailbox changes up to this undo id were reviewed; later ones are offered.
+  reviewed_through INTEGER NOT NULL DEFAULT 0
+);
+
+-- Replies a check could not attribute to one role, kept until the person
+-- assigns or dismisses them. Only the paraphrased update Nestor records on
+-- assignment, as for any reply; never the subject, sender, date text or the
+-- reader's explanation.
+CREATE TABLE IF NOT EXISTS tracker_reply_ambiguous (
+  id INTEGER PRIMARY KEY,
+  recorded_at INTEGER NOT NULL,
+  outcome TEXT CHECK (outcome IN ('replied', 'assessment', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
+  title TEXT,
+  summary TEXT,
+  at INTEGER,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  at_day TEXT,
+  due_at INTEGER,
+  place TEXT
+);
+
+-- Only local job IDs and, per role, the one-way fingerprint the message
+-- would be recorded under; never the mailbox subject, sender or explanation.
+-- message_index is the tracker_reply_ambiguous id.
+CREATE TABLE IF NOT EXISTS tracker_reply_candidates (
+  message_index INTEGER NOT NULL,
+  job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+  fingerprint TEXT,
+  PRIMARY KEY (message_index, job_id)
+) WITHOUT ROWID;
+-- Candidates kept before replies were stored keep their group as a reply
+-- whose content is unknown.
+INSERT OR IGNORE INTO tracker_reply_ambiguous (id, recorded_at)
+  SELECT DISTINCT message_index,
+    COALESCE((SELECT finished_at FROM tracker_reply_checks WHERE id = 1), 0)
+  FROM tracker_reply_candidates;
+
+-- Safe snapshot of an ambiguous reply assigned by the person, tied to its
+-- tracker_undo entry so Undo can restore the ambiguous reply and clear its
+-- candidate dedupe fingerprints. Stores only the already-safe paraphrased
+-- fields and opaque candidate fingerprints; never raw email text, subjects,
+-- senders or the reader's explanation.
+CREATE TABLE IF NOT EXISTS tracker_reply_assigned_undo (
+  undo_id INTEGER PRIMARY KEY REFERENCES tracker_undo (id) ON DELETE CASCADE,
+  ambiguous_id INTEGER NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('replied', 'assessment', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
+  title TEXT,
+  summary TEXT,
+  at INTEGER,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  at_day TEXT,
+  due_at INTEGER,
+  place TEXT,
+  candidates_json TEXT NOT NULL
+);
+
+-- Opaque SHA-256 fingerprints processed by reply checking so repeats and restarts never duplicate:
+-- mailbox messages, and job-board statuses (keyed apart, on the role and outcome only).
+CREATE TABLE IF NOT EXISTS tracker_reply_dedupe (
+  fingerprint TEXT PRIMARY KEY,
+  job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+  event_id INTEGER,
+  kind TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tracker_reply_dedupe_by_job ON tracker_reply_dedupe (job_id);
 
 CREATE TABLE IF NOT EXISTS tracker_tags (
   tag TEXT NOT NULL,
@@ -149,10 +249,11 @@ END;
 DROP TRIGGER IF EXISTS tracker_on_submit;
 CREATE TRIGGER tracker_on_submit AFTER UPDATE OF state ON applications
 WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
-  INSERT OR IGNORE INTO tracker (job_id, status, status_at)
-  VALUES (NEW.job_id, 'applying', NEW.updated_at);
+  INSERT OR IGNORE INTO tracker (job_id, status, status_at, status_source)
+  VALUES (NEW.job_id, 'applying', NEW.updated_at, 'apply');
   UPDATE tracker SET status = 'applied', status_at = COALESCE(NEW.submitted_at, NEW.updated_at),
-    applied_at = COALESCE(NEW.submitted_at, NEW.updated_at), archived_at = NULL
+    status_source = 'apply', manual_status_at = NULL,
+    applied_at = COALESCE(NEW.submitted_at, NEW.updated_at)
   WHERE job_id = NEW.job_id AND status IN ('applying', 'not_sent');
   UPDATE jobs
   SET stage = 'applied',
@@ -183,27 +284,49 @@ WHEN OLD.state = 'submitted' AND NEW.state <> 'submitted' AND NOT EXISTS (
 END;
 
 -- The soonest open interview or reminder, so lists sort and Home counts by it.
-CREATE TRIGGER IF NOT EXISTS tracker_next_insert AFTER INSERT ON tracker_events
-WHEN NEW.due_at IS NOT NULL BEGIN
+DROP TRIGGER IF EXISTS tracker_next_insert;
+CREATE TRIGGER tracker_next_insert AFTER INSERT ON tracker_events
+WHEN NEW.kind IN ('interview', 'reminder') AND NEW.due_at IS NOT NULL BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = NEW.job_id AND due_at IS NOT NULL AND done_at IS NULL
+    WHERE job_id = NEW.job_id AND kind IN ('interview', 'reminder')
+      AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = NEW.job_id;
 END;
-CREATE TRIGGER IF NOT EXISTS tracker_next_update AFTER UPDATE OF due_at, done_at, title ON tracker_events BEGIN
+DROP TRIGGER IF EXISTS tracker_next_update;
+CREATE TRIGGER tracker_next_update AFTER UPDATE OF due_at, done_at, title, kind ON tracker_events
+WHEN OLD.kind IN ('interview', 'reminder') OR NEW.kind IN ('interview', 'reminder') BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = NEW.job_id AND due_at IS NOT NULL AND done_at IS NULL
+    WHERE job_id = NEW.job_id AND kind IN ('interview', 'reminder')
+      AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = NEW.job_id;
 END;
-CREATE TRIGGER IF NOT EXISTS tracker_next_delete AFTER DELETE ON tracker_events
-WHEN OLD.due_at IS NOT NULL BEGIN
+DROP TRIGGER IF EXISTS tracker_next_delete;
+CREATE TRIGGER tracker_next_delete AFTER DELETE ON tracker_events
+WHEN OLD.kind IN ('interview', 'reminder') AND OLD.due_at IS NOT NULL BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = OLD.job_id AND due_at IS NOT NULL AND done_at IS NULL
+    WHERE job_id = OLD.job_id AND kind IN ('interview', 'reminder')
+      AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = OLD.job_id;
 END;
+
+-- Older builds could select a dated note or reply as the next reminder.
+-- Only repair derived dates still pointing at one of those events.
+UPDATE tracker SET (next_at, next_title) = (
+  SELECT due_at, title FROM tracker_events
+  WHERE job_id = tracker.job_id AND kind IN ('interview', 'reminder')
+    AND due_at IS NOT NULL AND done_at IS NULL
+  ORDER BY due_at, id LIMIT 1
+)
+WHERE next_at IS NOT NULL AND EXISTS (
+  SELECT 1 FROM tracker_events e
+  WHERE e.job_id = tracker.job_id AND e.due_at = tracker.next_at
+    AND e.done_at IS NULL AND e.kind NOT IN ('interview', 'reminder')
+    AND e.title = tracker.next_title
+);
 `;

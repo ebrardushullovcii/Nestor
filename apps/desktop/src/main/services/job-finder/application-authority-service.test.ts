@@ -589,7 +589,7 @@ describe("Job Finder application authority service", () => {
     const resolution = await service.resolveSubmissionOutcome({
       uncertainOutcomeId: uncertainOutcome.id,
       resolution: "submitted",
-      confirmedOnEmployerSite: true,
+      confirmedByPerson: true,
     });
 
     expect(resolution.status).toBe("recorded");
@@ -614,12 +614,15 @@ describe("Job Finder application authority service", () => {
           },
           artifactRefId: null,
           observedAt: LATER,
-          summary:
-            "User verified on the employer site that this application was submitted.",
+          // Only what the person chose; where they checked is not asked.
+          summary: "You reported that this application was sent.",
         },
       ],
       retry: { eligible: false, blockReason: "submission_confirmed" },
     });
+    expect(resolvedInput.outcome.evidence[0]!.summary).not.toMatch(
+      /employer site|email|verified/iu,
+    );
     expect(applicationSends.read).toHaveBeenCalledWith("application_1");
     expect(applicationSends.resolve).toHaveBeenCalledWith(
       "application_1",
@@ -635,7 +638,7 @@ describe("Job Finder application authority service", () => {
     const blocked = await service.resolveSubmissionOutcome({
       uncertainOutcomeId: uncertainOutcome.id,
       resolution: "submitted",
-      confirmedOnEmployerSite: true,
+      confirmedByPerson: true,
     });
     expect(blocked.status).toBe("blocked");
     expect(resolve).not.toHaveBeenCalled();
@@ -652,7 +655,7 @@ describe("Job Finder application authority service", () => {
     const mismatched = await service.resolveSubmissionOutcome({
       uncertainOutcomeId: uncertainOutcome.id,
       resolution: "submitted",
-      confirmedOnEmployerSite: true,
+      confirmedByPerson: true,
     });
     expect(mismatched.status).toBe("blocked");
     expect(resolve).not.toHaveBeenCalled();

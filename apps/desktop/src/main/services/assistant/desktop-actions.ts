@@ -2,9 +2,10 @@ import * as C from "@nestor/contracts";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { app, clipboard, shell } from "electron";
-import { createActivityStore, createHomeStore } from "@nestor/db/job-store";
+import { createHomeStore } from "@nestor/db/job-store";
 import { getJobStore } from "../job-store";
 
+import { readActivityFeed } from "../../routes/activity";
 import { executeCandidateAssetAction } from "../../routes/candidate-assets";
 import { buildDiagnosticsFileExport } from "../job-finder/diagnostics-export";
 import { getJobFinderUserDataDirectory } from "../job-finder/paths";
@@ -29,7 +30,7 @@ export async function executeDesktopJobFinderAction(
       C.HomeSummaryInputSchema.parse(input),
     );
   if (actionId === "get-activity")
-    return createActivityStore(getJobStore()).feed();
+    return readActivityFeed();
   if (
     actionId.includes("application-authority-") ||
     actionId === "approve-current-application-answers" ||

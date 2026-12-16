@@ -12,21 +12,34 @@ import {
 } from "@nestor/job-finder/daily-run";
 import { app, powerMonitor, powerSaveBlocker } from "electron";
 
-import { getApplicationService } from "./applications";
 import { isEmbeddedBrowserClosedByPerson } from "./browser/load-embedded-browser";
 import {
   getCurrentJobSearchStatus,
   onJobSearchStatus,
+  refreshDailyFits,
   runJobCommand,
 } from "./job-commands";
 import { getApplicationStore } from "./job-finder/application-store";
+import type * as JobFinderRuntime from "./job-finder/runtime";
 import { getJobStore } from "./job-store";
 import { registerServiceStopper } from "./service-stoppers";
 
 let scheduler: DailyRunScheduler | null = null;
 let closing = false;
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
+let runtimeModulePromise: Promise<typeof JobFinderRuntime> | null = null;
 const stateListeners = new Set<(state: DailyRunState) => void>();
+
+function loadJobFinderRuntimeModule(): Promise<typeof JobFinderRuntime> {
+  if (!runtimeModulePromise) {
+    const pending = import("./job-finder/runtime");
+    runtimeModulePromise = pending;
+    void pending.catch(() => {
+      if (runtimeModulePromise === pending) runtimeModulePromise = null;
+    });
+  }
+  return runtimeModulePromise;
+}
 
 function clearStartupTimer(): void {
   if (startupTimer !== null) {
@@ -88,7 +101,7 @@ function ensureScheduler(): DailyRunScheduler {
     powerSaveBlocker: createElectronPowerSaveBlocker(),
     ensureRuntime: async () => {
       if (closing) throw new Error("Daily run is shutting down.");
-      const { startJobFinderRuntime } = await import("./job-finder/runtime");
+      const { startJobFinderRuntime } = await loadJobFinderRuntimeModule();
       await startJobFinderRuntime();
     },
     search: {
@@ -98,10 +111,11 @@ function ensureScheduler(): DailyRunScheduler {
       },
       getStatus: getCurrentJobSearchStatus,
       onStatus: onJobSearchStatus,
+      refreshDailyFits,
     },
     setActivityControl: async (input) => {
       try {
-        const { startJobFinderRuntime } = await import("./job-finder/runtime");
+        const { startJobFinderRuntime } = await loadJobFinderRuntimeModule();
         const runtime = await startJobFinderRuntime();
         await runtime.profileService.setActivityControl({
           paused: input.paused,
@@ -126,15 +140,17 @@ function ensureScheduler(): DailyRunScheduler {
       }
     },
     wakeApplications: async () => {
+      const { getApplicationService } = await import("./applications");
       const service = await getApplicationService();
       service.wake();
     },
-    stopApplication: async (id) => {
+    stopApplication: async (id, cause) => {
+      const { getApplicationService } = await import("./applications");
       const service = await getApplicationService();
-      return service.stopApplication(id);
+      return service.stopApplication(id, cause);
     },
     onExplicitStart: () => {
-      void import("./job-finder/runtime")
+      void loadJobFinderRuntimeModule()
         .then(({ noteExplicitUserStart }) => noteExplicitUserStart())
         .catch(() => undefined);
     },

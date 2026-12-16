@@ -2,7 +2,10 @@ import { z } from "zod";
 
 import type { AppCommandDefinition } from "./app-commands";
 
-import { ApplicationWorkStateSchema } from "./applications";
+import {
+  ApplicationModelWaitSchema,
+  ApplicationWorkStateSchema,
+} from "./applications";
 import { JobIdSchema, type JobDetail } from "./jobs";
 
 /**
@@ -72,6 +75,12 @@ export const TRACKER_STATUS_LABEL: Record<TrackerStatus, string> = {
   no_reply: "No reply",
 };
 
+/**
+ * How long an `applied` application goes without news before Applications'
+ * "Quiet" filter and Home's next step offer to follow it up or close it.
+ */
+export const TRACKER_QUIET_DAYS = 14;
+
 /** `recent`: last status change first. `applied`: newest sent first. `next`: soonest interview or reminder first. */
 export const trackerSortValues = ["recent", "applied", "next"] as const;
 export const TrackerSortSchema = z.enum(trackerSortValues);
@@ -90,7 +99,9 @@ export const TrackerFilterSchema = z
     text: z.string().max(200).default(""),
     /** Only applications with a reminder or interview due by now. */
     due: z.boolean().default(false),
-    /** Only `applied` ones with no news for this many days. */
+    /** Unresolved sends (including scheduled checks), or replies in the last seven days. */
+    activity: z.enum(["unconfirmed", "recent_replies"]).nullable().optional(),
+    /** Only `applied` ones with no news for this many days and no interview or reminder still open. */
     quietForDays: z.number().int().min(1).max(365).nullable().default(null),
     /** When true, lists archived records instead of active ones. */
     archived: z.boolean().default(false),
@@ -127,6 +138,30 @@ export const TrackerListQuerySchema = TrackerFilterSchema.extend({
 }).strict();
 export type TrackerListQueryInput = z.input<typeof TrackerListQuerySchema>;
 
+/**
+ * Which automatic check reported a reply-tracking change: the signed-in
+ * mailbox, or the application status a signed-in job board shows.
+ */
+export const trackerReplySourceValues = ["mailbox", "board"] as const;
+export const TrackerReplySourceSchema = z.enum(trackerReplySourceValues);
+export type TrackerReplySource = z.infer<typeof TrackerReplySourceSchema>;
+
+export const trackerStatusSourceValues = [
+  "apply",
+  "manual",
+  "mailbox",
+  "board",
+] as const;
+export const TrackerStatusSourceSchema = z.enum(trackerStatusSourceValues);
+export type TrackerStatusSource = z.infer<typeof TrackerStatusSourceSchema>;
+
+export const trackerEventSourceValues = ["manual", "mailbox", "board"] as const;
+export const TrackerEventSourceSchema = z.enum(trackerEventSourceValues);
+export type TrackerEventSource = z.infer<typeof TrackerEventSourceSchema>;
+export const trackerEventAtPrecisionValues = ["day", "unknown"] as const;
+export const TrackerEventAtPrecisionSchema = z.enum(trackerEventAtPrecisionValues);
+export type TrackerEventAtPrecision = z.infer<typeof TrackerEventAtPrecisionSchema>;
+
 export const TrackerRowSchema = z.object({
   id: JobIdSchema,
   title: z.string(),
@@ -134,9 +169,26 @@ export const TrackerRowSchema = z.object({
   location: z.string(),
   status: TrackerStatusSchema,
   statusAt: z.string(),
+  /** For automatic statuses, "day" gives the known day and "unknown" only the recording time. */
+  statusAtPrecision: TrackerEventAtPrecisionSchema.optional(),
+  /**
+   * Where the current tracker status came from when a check set it: the
+   * mailbox reply check, or a signed-in job board's application status.
+   */
+  statusSource: TrackerStatusSourceSchema.optional(),
+  /** The original send time can predate a later correction or status change. */
+  attemptedAt: z.string().optional(),
+  receiptCheckPending: z.boolean().optional(),
+  /** The receipt check on this attempt found the application was not sent. */
+  checkedNotSent: z.boolean().optional(),
+  /** When the pending receipt check is scheduled to run (ISO-8601), if delayed for an observed release window. */
+  receiptCheckAt: z.string().optional(),
+  /** Only while Apply fills in the form: what the AI request is waiting on. */
+  modelWait: ApplicationModelWaitSchema.optional(),
   /** Apply's step while `applying` or `not_sent`; null once sent or when added by hand. */
   work: ApplicationWorkStateSchema.nullable(),
   workError: z.string().nullable(),
+  resumeApprovalRequired: z.boolean().optional(),
   appliedAt: z.string().nullable(),
   /** The next interview or reminder still open, if any. */
   nextAt: z.string().nullable(),
@@ -150,7 +202,7 @@ export type TrackerRow = z.infer<typeof TrackerRowSchema>;
 export interface TrackerPage {
   rows: TrackerRow[];
   nextCursor: string | null;
-  /** Rows matching the filter, counted up to 1000. */
+  /** Rows matching the full filter across all pages. */
   total: number;
   totalCapped: boolean;
   counts: TrackerStatusCounts;
@@ -181,6 +233,17 @@ export const TrackerEventSchema = z.object({
   doneAt: z.string().nullable(),
   /** Interviews: where, or the meeting link. */
   place: z.string().nullable(),
+  /** Honest attribution: entered manually, detected from the signed-in mailbox, or shown by a signed-in job board. */
+  source: TrackerEventSourceSchema.optional(),
+  /** Set when the person manually edited this entry after creation. */
+  editedAt: z.string().nullable().optional(),
+  /**
+   * Set only when `at` is not an exact moment. "day": the source showed only
+   * the calendar day, and `at` is midday of that day in the person's time
+   * zone (never later than when it was recorded). "unknown": even the day was
+   * unknown, and `at` is when Nestor recorded the entry.
+   */
+  atPrecision: TrackerEventAtPrecisionSchema.optional(),
 });
 export type TrackerEvent = z.infer<typeof TrackerEventSchema>;
 
@@ -238,23 +301,282 @@ export const TrackerViewSchema = z.object({
 });
 export type TrackerView = z.infer<typeof TrackerViewSchema>;
 
+export interface TrackerReplyChange {
+  undoId: number;
+  jobId: number;
+  at: string;
+  company: string;
+  title: string;
+  statusBefore: TrackerStatus;
+  statusAfter: TrackerStatus;
+  /** Live tracker state alongside the historical change, when the tracker row still exists. */
+  currentStatus?: TrackerStatus;
+  currentStatusSource?: TrackerStatusSource;
+  outcome: string;
+  automatic: boolean;
+  /** True when the person explicitly assigned an unattributed reply to this role. */
+  assigned?: boolean;
+  /** Which check made the change. Changes recorded before boards were checked are "mailbox". */
+  source?: TrackerReplySource;
+}
+
+/** Local opt-in for checking replies to tracked applications. Times are epoch milliseconds. */
+export const ReplyCheckScheduleSchema = z.object({
+  enabled: z.boolean(),
+  checking: z.boolean(),
+  paused: z.boolean(),
+  browserClosed: z.boolean(),
+  nextCheckAt: z.number().int().nullable(),
+  lastCheckedAt: z.number().int().nullable(),
+  lastFailedAt: z.number().int().nullable(),
+  boardSummary: z.string().nullable().optional(),
+  boardChanges: z.object({
+    count: z.number().int().nonnegative(),
+    through: z.number().int().nonnegative(),
+  }).optional(),
+});
+export type ReplyCheckSchedule = z.infer<typeof ReplyCheckScheduleSchema>;
+export const SetReplyCheckScheduleSchema = z.object({ enabled: z.boolean() }).strict();
+/** Turns mailbox checks on or off, or marks mailbox changes through an undo id reviewed. */
+export const ReplyScheduleActionSchema = z.union([
+  SetReplyCheckScheduleSchema,
+  z.object({ reviewedThrough: z.number().int().positive() }).strict(),
+]);
+export type ReplyScheduleAction = z.infer<typeof ReplyScheduleActionSchema>;
+export const BoardScheduleActionSchema = z.union([
+  SetReplyCheckScheduleSchema,
+  z.object({ reviewedThrough: z.number().int().positive() }).strict(),
+]);
+export type BoardScheduleAction = z.infer<typeof BoardScheduleActionSchema>;
+
 export const TrackerExportInputSchema = TrackerFilterSchema.extend({
   sort: TrackerSortSchema.default("recent"),
 }).strict();
 export type TrackerExportInput = z.input<typeof TrackerExportInputSchema>;
 
+export const replyCheckOutcomeValues = [
+  "replied",
+  "assessment",
+  "interview",
+  "interview_rescheduled",
+  "offer",
+  "rejected",
+] as const;
+export const ReplyCheckOutcomeSchema = z.enum(replyCheckOutcomeValues);
+export type ReplyCheckOutcome = z.infer<typeof ReplyCheckOutcomeSchema>;
+
+/**
+ * Ephemeral message identity used ONLY in memory to compute an opaque SHA-256
+ * dedupe fingerprint; raw fields are never persisted to SQLite, logs or traces.
+ */
+export const ReplyCheckMessageRefSchema = z
+  .object({
+    messageDate: z.string().trim().min(1).max(120),
+    senderHint: z.string().trim().min(1).max(160).optional(),
+    subjectKey: z.string().trim().min(1).max(300),
+  })
+  .strict();
+export type ReplyCheckMessageRef = z.infer<typeof ReplyCheckMessageRefSchema>;
+
+const ReplyCheckFindingKeySchema = z.string().trim().min(1).max(80);
+
+export const ReplyCheckFindingSchema = z
+  .object({
+    jobId: JobIdSchema,
+    outcome: ReplyCheckOutcomeSchema,
+    title: z.string().trim().min(1).max(200),
+    summary: z.string().trim().max(1000).nullable().default(null),
+    receivedAt: z.string().datetime({ offset: true }).nullable().default(null),
+    dueAt: z.string().datetime({ offset: true }).nullable().default(null),
+    place: z.string().trim().max(500).nullable().default(null),
+    rescheduleEventId: z.number().int().positive().nullable().default(null),
+    cancelEventIds: z.array(z.number().int().positive()).default([]),
+    /**
+     * Opaque label for this finding within one check (e.g. "f1"), so a later
+     * finding in the same chronological batch can reschedule or cancel the
+     * interview this one records before it is persisted. Never stored.
+     */
+    key: ReplyCheckFindingKeySchema.optional(),
+    /** Earlier finding (same check) whose interview this message reschedules. */
+    rescheduleFindingKey: ReplyCheckFindingKeySchema.nullable().optional(),
+    /** Earlier findings (same check) whose interviews this message cancels. */
+    cancelFindingKeys: z.array(ReplyCheckFindingKeySchema).optional(),
+    keepCurrentStatus: z.boolean().optional(),
+    messageRef: ReplyCheckMessageRefSchema,
+  })
+  .strict();
+export type ReplyCheckFinding = z.infer<typeof ReplyCheckFindingSchema>;
+
+export const ReplyCheckAmbiguousSchema = z
+  .object({
+    candidateJobIds: z.array(JobIdSchema).min(1),
+    company: z.string().trim().min(1).max(160),
+    reason: z.string().trim().min(1).max(300),
+    /**
+     * What the message reported, as for a finding, so the person can assign
+     * it to one of the candidate roles. messageRef is hashed per candidate
+     * role in memory and never stored; the reason is never stored.
+     */
+    outcome: ReplyCheckOutcomeSchema.optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    summary: z.string().trim().max(1000).nullable().optional(),
+    receivedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    dueAt: z.string().datetime({ offset: true }).nullable().optional(),
+    place: z.string().trim().max(500).nullable().optional(),
+    messageRef: ReplyCheckMessageRefSchema.optional(),
+  })
+  .strict();
+export type ReplyCheckAmbiguous = z.infer<typeof ReplyCheckAmbiguousSchema>;
+
+export const ReplyCheckAgentResultSchema = z
+  .object({
+    mailboxStatus: z.enum(["available", "signed_out", "unavailable"]),
+    statusNote: z.string().trim().max(400).nullable().default(null),
+    findings: z.array(ReplyCheckFindingSchema).default([]),
+    ambiguous: z.array(ReplyCheckAmbiguousSchema).default([]),
+  })
+  .strict();
+export type ReplyCheckAgentResult = z.infer<typeof ReplyCheckAgentResultSchema>;
+
+export const replyCheckAvailabilityValues = [
+  "available",
+  "signed_out",
+  "unavailable",
+  "no_applications",
+  "ai_unavailable",
+] as const;
+export const ReplyCheckAvailabilitySchema = z.enum(replyCheckAvailabilityValues);
+export type ReplyCheckAvailability = z.infer<
+  typeof ReplyCheckAvailabilitySchema
+>;
+
+export const replyCheckStatusValues = [
+  "idle",
+  "running",
+  "completed",
+  "unavailable",
+  "failed",
+] as const;
+export const ReplyCheckStatusSchema = z.enum(replyCheckStatusValues);
+export type ReplyCheckStatus = z.infer<typeof ReplyCheckStatusSchema>;
+
+export const ReplyCheckUpdateSummarySchema = z.object({
+  jobId: JobIdSchema,
+  company: z.string(),
+  title: z.string(),
+  outcome: ReplyCheckOutcomeSchema,
+  statusBefore: TrackerStatusSchema,
+  statusAfter: TrackerStatusSchema,
+  statusChanged: z.boolean(),
+  eventTitles: z.array(z.string()),
+});
+export type ReplyCheckUpdateSummary = z.infer<
+  typeof ReplyCheckUpdateSummarySchema
+>;
+
+/** One unattributed reply: what it reported and the roles it could be about. */
+export const ReplyCheckPossibleMatchSchema = z.object({
+  id: z.number().int().nonnegative(),
+  /** Null for a reply recorded before checks kept what it reported. */
+  outcome: ReplyCheckOutcomeSchema.nullable(),
+  title: z.string().nullable(),
+  /** Safe paraphrased summary kept for the update; never raw email text. */
+  summary: z.string().nullable().optional(),
+  /** When the reply arrived, omitted/null when arrival time was unknown. */
+  occurredAt: z.string().nullable().optional(),
+  /** Set to "day" when only the calendar day of arrival was known. */
+  occurredAtPrecision: TrackerEventAtPrecisionSchema.optional(),
+  /** Scheduled interview or assessment/offer due date when present. */
+  dueAt: z.string().nullable().optional(),
+  /** Interview location or meeting link when present. */
+  place: z.string().nullable().optional(),
+  foundAt: z.string(),
+  roles: z.array(z.object({
+    jobId: JobIdSchema,
+    company: z.string(),
+    title: z.string(),
+  })),
+});
+export type ReplyCheckPossibleMatch = z.infer<typeof ReplyCheckPossibleMatchSchema>;
+
+/** Privacy-safe persisted state of the latest reply check (no raw email data). */
+export const ReplyCheckStateSchema = z.object({
+  status: ReplyCheckStatusSchema,
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  checkedApplications: z.number().int().min(0),
+  updatedApplications: z.number().int().min(0),
+  addedEvents: z.number().int().min(0),
+  updatedEvents: z.number().int().min(0),
+  ambiguousCount: z.number().int().min(0),
+  /**
+   * Replies a check could not attribute to one role, kept across later
+   * checks until the person assigns or dismisses them.
+   */
+  possibleMatches: z.array(ReplyCheckPossibleMatchSchema).optional(),
+  /** Mailbox changes still undoable that the person has not marked reviewed. */
+  changesToReview: z.object({
+    count: z.number().int().nonnegative(),
+    through: z.number().int().nonnegative(),
+  }).optional(),
+  undoId: z.number().int().positive().nullable(),
+  availability: ReplyCheckAvailabilitySchema.nullable(),
+  summary: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type ReplyCheckState = z.infer<typeof ReplyCheckStateSchema>;
+
+export const CheckRepliesInputSchema = z
+  .object({
+    /** Optional specific tracked job IDs to check; omit to check all eligible tracked applications. */
+    jobIds: z.array(JobIdSchema).min(1).optional(),
+  })
+  .strict();
+export type CheckRepliesInput = z.input<typeof CheckRepliesInputSchema>;
+
+export interface CheckRepliesResult extends ReplyCheckState, TrackerChange {
+  updates: ReplyCheckUpdateSummary[];
+  ambiguous: ReplyCheckAmbiguous[];
+}
+
 /** The tracker's commands; the screen and the Assistant both call these. */
 export const TRACKER_COMMANDS = {
+  check_replies: {
+    effect: "local_write",
+    description:
+      "Checks the already signed-in mailbox in Nestor's browser for real employer replies, interview invites, reschedules, assessments, offers and rejections for tracked applications, updating statuses and next dates with Undo. Read-only in the mailbox; never sends mail or RSVPs.",
+    input: CheckRepliesInputSchema,
+  },
+  get_reply_check_status: {
+    effect: "read",
+    description:
+      "Reads the current or most recent reply-check run status, counts and availability without opening the mailbox.",
+    input: z.object({}).strict(),
+  },
   export_applications: {
     effect: "local_write",
     description:
       "Exports the Applications matching this filter and sort as CSV. The person chooses the file. Report only the outputPath returned; null means cancelled.",
     input: TrackerExportInputSchema,
   },
+  list_reply_changes: {
+    effect: "read",
+    description: "Mailbox updates by job, newest first. Use undo_tracker_change with both undoId and jobId to undo just that job.",
+    input: z.object({}).strict(),
+  },
+  resolve_possible_match: {
+    effect: "local_write",
+    description:
+      "Assigns a get_reply_check_status possibleMatches reply to one of its roles (jobId; undoable) or dismisses it (jobId null).",
+    input: z.object({
+      id: z.number().int().nonnegative(),
+      jobId: JobIdSchema.nullable(),
+    }).strict(),
+  },
   list_tracker_agenda: {
     effect: "read",
     description:
-      "Open interviews and reminders due by the next days, earliest first, including overdue entries. Each entry has its jobId and an ISO date with timezone; display dates in the person's timezone.",
+      "Open interviews and reminders on active applications due by the next days, earliest first, including overdue entries (archived applications excluded). Each entry has its jobId and an ISO date with timezone; display dates in the person's timezone.",
     input: z
       .object({
         days: z.number().int().min(1).max(60).default(14),
@@ -288,7 +610,7 @@ export const TRACKER_COMMANDS = {
   set_archived: {
     effect: "local_write",
     description:
-      "Archives inactive applications (Could not apply or Closed: rejected, withdrawn, no_reply) out of the active view while strictly preserving receipts, history and artifacts, or restores archived records (archived: false). Returns an undoId for undo_tracker_change.",
+      "Archives inactive applications (Not sent or Closed, including rejected, withdrawn and no_reply) out of the active view while preserving receipts, history and artifacts, or restores archived records (archived: false). Returns an undoId for undo_tracker_change.",
     input: z
       .object({
         selection: TrackerSelectionSchema,
@@ -299,8 +621,11 @@ export const TRACKER_COMMANDS = {
   undo_tracker_change: {
     effect: "local_write",
     description:
-      "Undoes one tracker change by undoId, preserving any later edits. Returns changed and skipped counts.",
-    input: z.object({ undoId: z.number().int().positive() }).strict(),
+      "Undoes a tracker change by undoId, optionally for just one jobId. Preserves later edits.",
+    input: z.object({
+      undoId: z.number().int().positive(),
+      jobId: JobIdSchema.optional(),
+    }).strict(),
   },
   add_event: {
     effect: "local_write",
@@ -375,8 +700,12 @@ export interface TrackerChange {
 }
 
 export interface TrackerCommandOutputs {
+  check_replies: CheckRepliesResult;
+  get_reply_check_status: ReplyCheckState;
   export_applications: TrackerExportResult;
   list_tracker_agenda: { jobId: number; job: string; event: TrackerEvent }[];
+  list_reply_changes: TrackerReplyChange[];
+  resolve_possible_match: { resolved: boolean; update: ReplyCheckUpdateSummary | null } & TrackerChange;
   list_applications: TrackerPage;
   get_application: TrackedApplication | null;
   set_status: { changed: number } & TrackerChange;
@@ -394,7 +723,12 @@ export interface TrackerCommandOutputs {
 export type TrackerCommandOutput<K extends TrackerCommandName> =
   TrackerCommandOutputs[K];
 
-export { TRACKER_EXPORT_CHANNEL, TRACKER_RUN_CHANNEL } from "./ipc-channels";
+export {
+  TRACKER_EXPORT_CHANNEL,
+  TRACKER_BOARD_SCHEDULE_CHANNEL,
+  TRACKER_REPLY_SCHEDULE_CHANNEL,
+  TRACKER_RUN_CHANNEL,
+} from "./ipc-channels";
 /** What Export did: the file it wrote and how many rows, or null when cancelled. */
 export interface TrackerExportResult {
   outputPath: string | null;

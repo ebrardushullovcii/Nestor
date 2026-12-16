@@ -2,6 +2,8 @@ import { assistantTestReads } from "../store-reads.test-support";
 import { randomUUID } from "node:crypto";
 import {
   AiBehaviorPreferenceSchema,
+  AssistantContextReferenceSchema,
+  JobDetailSchema,
   CandidateAssetSchema,
   AssistantResultSetSchema,
   AssistantMessageSchema,
@@ -242,6 +244,9 @@ describe("R3 assistant safety findings", () => {
           .find((tool) => tool.name === name)!
           .execute(input, ctx);
         expect(result.status).toBe("refused");
+        expect(result.summary).toContain("apply_to_jobs");
+        expect(result.summary).toContain("send_application");
+        expect(result.summary).not.toContain("send_applications");
       }
       expect(click).not.toHaveBeenCalled();
       expect(key).not.toHaveBeenCalled();
@@ -267,11 +272,16 @@ describe("R3 assistant safety findings", () => {
         ["browser_click", { ref: "a0" }],
         ["browser_press_key", { key: "Control+Enter" }],
       ] as const) {
-        await expect(
-          browserTools
-            .find((tool) => tool.name === name)!
-            .execute(input, ctx),
-        ).rejects.toThrow("This tab holds a prepared application");
+        const error = await browserTools
+          .find((tool) => tool.name === name)!
+          .execute(input, ctx)
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        const message = (error as Error).message;
+        expect(message).toContain("This tab holds a prepared application");
+        expect(message).toContain("browser_use_application");
+        expect(message).toContain("open_application");
+        expect(message).not.toContain("retry_application");
       }
     }
 
@@ -550,9 +560,95 @@ describe("R3 assistant safety findings", () => {
         { screen: "applications", resume: true, jobId: 7 },
         ctx,
       ),
-    ).rejects.toThrow("Choose one destination");
+    ).rejects.toThrow("Resumes are shown only in Shortlisted");
     await openInAppTool.execute({ screen: "applications" }, ctx);
     expect(ctx.openInApp).toHaveBeenLastCalledWith("/job-finder/applications");
+  });
+
+  it("names a Find jobs job's real screen instead of directing another navigation when its resume is requested", async () => {
+    const ctx = world();
+    const posting = createSeed().savedJobs[0]!;
+    const job = JobDetailSchema.parse({
+      ...posting,
+      id: 1,
+      title: "Senior Product Designer",
+      company: "Northwind Labs",
+      description: "Synthetic listing.",
+      url: posting.canonicalUrl,
+      applyUrl: null,
+      workModes: posting.workMode,
+      stage: "found",
+      stageChangedAt: posting.discoveredAt,
+      stageNote: null,
+      fitScore: null,
+      fitSummary: null,
+      searchId: null,
+      sourceLabel: "Employer",
+      sourceCount: 1,
+      seenAt: posting.discoveredAt,
+      foundAt: posting.discoveredAt,
+      seniority: null,
+      employmentType: null,
+      salary: null,
+      facts: {},
+      fit: null,
+      sightings: [],
+    });
+    const getJob = {
+      name: "get_job",
+      execute: vi.fn(() => Promise.resolve({ summary: "", data: job })),
+    };
+    const withJob = { ...ctx, ports: { ...ctx.ports, commands: [getJob] } };
+    const refusal = openInAppTool.execute(
+      { screen: "shortlisted", jobId: 1, resume: true },
+      withJob as unknown as typeof ctx,
+    );
+    await expect(refusal).rejects.toThrow(
+      /Senior Product Designer at Northwind Labs is in Find jobs \(stage found\), not Shortlisted\. Only Shortlisted jobs have resumes/u,
+    );
+    await expect(refusal).rejects.not.toThrow(/Choose its current stage/u);
+    expect(ctx.openInApp).not.toHaveBeenCalled();
+  });
+
+  it("says when its navigation put the discard dialog in front of unsaved Profile typing", async () => {
+    const ctx = world();
+    ctx.openInApp.mockResolvedValue({
+      displayedRoute: "/job-finder/profile",
+      section: null,
+      overlay: "dialog",
+      status: "blocked",
+      reason: "The requested page has not been displayed.",
+    });
+    const profileCtx = {
+      ...ctx,
+      session: {
+        ...ctx.session,
+        context: AssistantContextReferenceSchema.parse({
+          screen: "profile",
+          route: "/job-finder/profile",
+          capturedAt: "2026-10-04T12:00:00.000Z",
+          editor: {
+            editor: "profile",
+            section: "basics",
+            dirtyFields: ["headline"],
+          },
+        }),
+      },
+    } as typeof ctx;
+    const left = await openInAppTool.execute(
+      { screen: "settings", settingsSection: "application-defaults" },
+      profileCtx,
+    );
+    expect(left.summary).toContain("not confirmed: The requested page has not been displayed. Do not claim");
+    expect(left.summary).toContain("dialog asking whether to discard them");
+    const tab = await openInAppTool.execute(
+      { screen: "profile", section: "background" },
+      profileCtx,
+    );
+    expect(tab.summary).not.toContain("discard");
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "unless that would leave Profile with unsaved edits",
+    );
   });
 
   it("opens the requested Needs you state and rejects task IDs on another screen", async () => {

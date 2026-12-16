@@ -1,7 +1,7 @@
-import type { JobRow, JobStage } from "@nestor/contracts";
+import type { JobStage } from "@nestor/contracts";
 import { STAGE_LABEL } from "@renderer/features/job-lists/job-format";
 import type { JobFinderGlobalSearchEntry } from "./job-finder-global-search";
-import { JOB_FINDER_ROUTE_PATHS } from "./job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS, savedJobHref } from "./job-finder-route-hrefs";
 
 /**
  * Every screen, so "set" then Enter opens Settings. The extra words are what
@@ -77,15 +77,6 @@ export const SCREEN_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
   ),
 ];
 
-/** Where a saved job opens: the screen that lists its stage. */
-function jobHref(row: JobRow): string {
-  if (row.stage === "applied")
-    return `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${row.id}`;
-  if (row.stage === "shortlisted" || row.stage === "resume")
-    return `${JOB_FINDER_ROUTE_PATHS.reviewQueue}?jobId=${row.id}`;
-  return `${JOB_FINDER_ROUTE_PATHS.discovery}?job=${row.id}`;
-}
-
 /** Every stage, in the order a person most likely means. */
 const SEARCHED_STAGES: readonly JobStage[] = [
   "found",
@@ -94,6 +85,13 @@ const SEARCHED_STAGES: readonly JobStage[] = [
   "applied",
   "hidden",
 ];
+
+const APPLICATION_STATE_LABEL: Readonly<Record<string, string>> = {
+  queued: "Applying",
+  running: "Applying",
+  needs_you: "Needs you",
+  ready: "Ready to send",
+};
 
 /**
  * The saved jobs whose title, company or place match `query`, read from the
@@ -107,10 +105,49 @@ export async function searchSavedJobs(
   entries: readonly JobFinderGlobalSearchEntry[];
   incomplete: boolean;
   failed: boolean;
+  /** A stage filled its `perStage` rows, so it may hold more matches. */
+  limited: boolean;
 }> {
-  // The store's text filter needs a word; without one it would list any job.
-  if (!/[\p{L}\p{N}]/u.test(query))
-    return { entries: [], incomplete: false, failed: false };
+  // Blank queries skip the store; punctuation-only queries match literally.
+  if (!query.trim())
+    return { entries: [], incomplete: false, failed: false, limited: false };
+  // Fast single-IPC path: one materialized FTS5 lookup in SQLite covering all
+  // stages and active application states in one round-trip.
+  if (typeof window.nestor?.jobs?.searchPalette === "function") {
+    try {
+      const rows = await window.nestor.jobs.searchPalette({
+        text: query,
+        perStage,
+      });
+      const entries: JobFinderGlobalSearchEntry[] = rows.map((row) => ({
+        href: savedJobHref(row.id, row.stage),
+        id: `job:${row.id}`,
+        kind: row.stage === "applied" ? "application" : "job",
+        metadata: [],
+        subtitle: [
+          row.company,
+          row.location,
+          (row.applicationState
+            ? APPLICATION_STATE_LABEL[row.applicationState]
+            : undefined) ?? STAGE_LABEL[row.stage],
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        title: row.title,
+      }));
+      const perStageRows = new Map<string, number>();
+      for (const row of rows)
+        perStageRows.set(row.stage, (perStageRows.get(row.stage) ?? 0) + 1);
+      return {
+        entries,
+        incomplete: false,
+        failed: false,
+        limited: [...perStageRows.values()].some((count) => count >= perStage),
+      };
+    } catch {
+      return { entries: [], incomplete: true, failed: true, limited: false };
+    }
+  }
   const pages = await Promise.allSettled(
     SEARCHED_STAGES.map((stage) =>
       window.nestor.jobs.run("list_jobs", {
@@ -151,7 +188,7 @@ export async function searchSavedJobs(
   const entries = pages.flatMap((page) =>
     page.status === "fulfilled"
       ? page.value.rows.map((row) => ({
-          href: jobHref(row),
+          href: savedJobHref(row.id, row.stage),
           id: `job:${row.id}`,
           kind:
             row.stage === "applied"
@@ -174,5 +211,9 @@ export async function searchSavedJobs(
     entries,
     incomplete: rejected > 0,
     failed: rejected === pages.length,
+    limited: pages.some(
+      (page) =>
+        page.status === "fulfilled" && page.value.rows.length >= perStage,
+    ),
   };
 }

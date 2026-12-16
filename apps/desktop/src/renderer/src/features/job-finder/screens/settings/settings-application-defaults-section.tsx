@@ -106,11 +106,11 @@ export function SettingsApplicationDefaultsSection({
   const saveResumeLook = (
     fontPreset = draftFontPreset,
     resumeTemplateId = draftResumeTemplateId,
-  ) => {
+  ): Promise<boolean> => {
     if (isSavePending) {
-      return;
+      return Promise.resolve(false);
     }
-    void runSectionSave({
+    return runSectionSave({
       execute: () =>
         onUpdateApplicationDefaults({
           fontPreset,
@@ -125,13 +125,13 @@ export function SettingsApplicationDefaultsSection({
     if (isSavePending || !isFontPresetOption(value)) return;
     setDraftFontPreset(value);
     resetSectionSave();
-    saveResumeLook(value, draftResumeTemplateId);
+    void saveResumeLook(value, draftResumeTemplateId);
   };
   const pickResumeTemplate = (value: string) => {
     if (isSavePending || !isResumeTemplateOption(value)) return;
     setDraftResumeTemplateId(value);
     resetSectionSave();
-    saveResumeLook(draftFontPreset, value);
+    void saveResumeLook(draftFontPreset, value);
   };
 
   useRegisterSettingsDirtySection({
@@ -169,7 +169,7 @@ export function SettingsApplicationDefaultsSection({
         </div>
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={() => saveResumeLook()}
+          onSave={() => void saveResumeLook()}
           saveState={saveState}
           subject="resume look"
           effect="Template changes apply to new drafts. Font changes apply to all generated resumes."

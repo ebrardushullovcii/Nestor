@@ -211,3 +211,49 @@ test("a website's Show password field remains redacted when its input type becom
   });
   expect(JSON.stringify(observed)).not.toContain("synthetic-replica-secret");
 });
+
+test("buildApplyFormObservation groups multi-checkbox and unnamed distinct radio groups accurately", () => {
+  const source = rawPage("");
+  const template = source.controls[0];
+  if (!template) throw new Error("Expected the fixture control.");
+  source.controls = [
+    ...["Yes", "No"].map((label, index) => ({
+      ...template,
+      index,
+      inputType: "radio",
+      name: "",
+      label,
+      groupLabel: "Willing to relocate?",
+      value: label,
+      checked: index === 1,
+    })),
+    ...["Email", "SMS"].map((label, index) => ({
+      ...template,
+      index: index + 2,
+      inputType: "checkbox",
+      name: "contact_channels",
+      label,
+      groupLabel: "Preferred contact",
+      required: false,
+      value: label,
+      checked: index === 0,
+    })),
+  ];
+
+  const observed = buildApplyFormObservation(
+    source,
+    "2026-12-16T00:00:00.000Z",
+  );
+  expect(observed.controls[0]?.choiceGroupKey).toBe(
+    observed.controls[1]?.choiceGroupKey,
+  );
+  expect(observed.controls[0]?.answered).toBe(true);
+  expect(observed.controls[1]?.answered).toBe(true);
+  expect(observed.controls[0]?.options).toEqual(["Yes", "No"]);
+
+  expect(observed.controls[2]?.answerControlType).toBe("multi_choice");
+  expect(observed.controls[3]?.answerControlType).toBe("multi_choice");
+  expect(observed.controls[2]?.answered).toBe(true);
+  expect(observed.controls[3]?.answered).toBe(true);
+  expect(observed.controls[2]?.options).toEqual(["Email", "SMS"]);
+});

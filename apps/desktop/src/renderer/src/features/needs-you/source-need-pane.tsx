@@ -3,30 +3,50 @@ import { Button } from "@renderer/components/ui/button";
 import { workThrough, type SiteCheck, type WorkItem } from "./work-through";
 
 /**
- * A job site search could not read until the person signs in. Several
- * sources on one host share one sign-in, so they share this pane.
+ * A job site search could not read until the person finishes a sign-in or
+ * security check. Several sign-in sources on one host share this pane;
+ * security checks stay per source.
  */
 export function SourceNeedPane({
   site,
   host,
   check,
+  prompt,
 }: {
   site: WorkItem;
   host: string;
   check: SiteCheck | undefined;
+  prompt?: string | undefined;
 }) {
   const [message, setMessage] = useState<string | null>(null);
+  const isCaptcha = site.siteKind === "captcha";
   return (
     <div className="grid gap-4">
-      <h2 className="font-medium">Sign in to {site.label}</h2>
+      <h2 className="font-medium">
+        {isCaptcha ? `Verify ${site.label}` : `Sign in to ${site.label}`}
+      </h2>
       <p className="text-sm text-foreground-soft">
-        Search couldn&apos;t read {host}
-        {site.sources.length > 1
-          ? ` (${site.sources.length.toLocaleString()} sign-ins)`
-          : ""}
-        . Sign in once, then check it. This item closes when the site is
-        readable.
+        {isCaptcha ? (
+          <>
+            A security check blocked search on {host}. Finish the check, then
+            check it. This item closes when the site is readable.
+          </>
+        ) : (
+          <>
+            Search couldn&apos;t read {host}
+            {site.sources.length > 1
+              ? ` (${site.sources.length.toLocaleString()} sign-ins)`
+              : ""}
+            . Sign in once, then check it. This item closes when the site is
+            readable.
+          </>
+        )}
       </p>
+      {isCaptcha && prompt?.trim() ? (
+        <p className="whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
+          {prompt.trim()}
+        </p>
+      ) : null}
       <Button
         disabled={check === "checking"}
         onClick={() => {
@@ -42,7 +62,7 @@ export function SourceNeedPane({
             );
         }}
       >
-        Open to sign in
+        {isCaptcha ? "Open to verify" : "Open to sign in"}
       </Button>
       <Button
         variant="outline"
@@ -52,12 +72,18 @@ export function SourceNeedPane({
           workThrough.check(site);
         }}
       >
-        {check === "checking" ? "Checking…" : "I've signed in, check it"}
+        {check === "checking"
+          ? "Checking…"
+          : isCaptcha
+            ? "I've finished the check, retry"
+            : "I've signed in, check it"}
       </Button>
       {message || check === "still" ? (
         <p role="status" className="text-sm text-foreground-soft">
           {message ??
-            "Still can't read it. Open it, finish signing in, then check again."}
+            (isCaptcha
+              ? "Still can't read it. Open it, finish the security check, then check again."
+              : "Still can't read it. Open it, finish signing in, then check again.")}
         </p>
       ) : null}
     </div>

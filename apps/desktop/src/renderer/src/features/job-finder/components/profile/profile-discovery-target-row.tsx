@@ -13,8 +13,10 @@ import type {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
+import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { openUrlInJobFinderBrowser } from "../open-outside-links";
 import { StatusBadge } from "../status-badge";
+import { ProfileSiteAccountCard } from "./profile-site-account-card";
 import { ProfileSiteYieldCard } from "./profile-site-yield-card";
 import {
   DiscoveryTargetFormFields,
@@ -84,6 +86,7 @@ export function describeSiteVerification(
 export function ProfileDiscoveryTargetRow(
   props: SiteDebugActions & {
     target: JobSite;
+    accountEmail?: string | null;
     yieldMetrics?: JobSiteYieldMetrics | undefined;
     instructionArtifact: SourceInstructionArtifact | null;
     onRemoved: () => void;
@@ -91,6 +94,7 @@ export function ProfileDiscoveryTargetRow(
 ) {
   const site = props.target,
     targetId = String(site.id);
+  const detailId = useListDetailRegionId();
   const { showToast } = useToast();
   const [draft, setDraft] = useState<
     Partial<Pick<JobSite, "label" | "url" | "customInstructions">>
@@ -229,26 +233,28 @@ export function ProfileDiscoveryTargetRow(
     <section
       aria-label="Site details"
       className="surface-panel-shell flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
+      id={detailId}
     >
-      <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-b border-(--surface-panel-border) px-5 py-4">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-(--surface-panel-border) px-5 py-3">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 className="min-w-0 break-words font-display text-lg font-semibold">
             {site.label}
           </h2>
+          <p className="min-w-0 break-all text-xs text-foreground-muted">
+            <span className="text-sm text-foreground-soft">{site.url}</span>
+            {site.lastSearchedAt
+              ? ` · Last searched ${formatDateTime(site.lastSearchedAt)}`
+              : null}
+          </p>
           {verification ? (
             <StatusBadge className="shrink-0" tone={verification.tone}>
               {verification.detailLabel}
             </StatusBadge>
           ) : null}
         </div>
-        <p className="break-all text-sm text-foreground-soft">{site.url}</p>
-        <p className="text-xs text-foreground-muted">
-          {site.lastSearchedAt
-            ? `Last searched ${formatDateTime(site.lastSearchedAt)}`
-            : "Not searched yet"}
-        </p>
         <div className="flex flex-wrap gap-2">
           <Button
+            type="button"
             size="sm"
             variant="outline"
             onClick={() => openUrlInJobFinderBrowser(site.url)}
@@ -256,6 +262,7 @@ export function ProfileDiscoveryTargetRow(
             Open site
           </Button>
           <Button
+            type="button"
             size="sm"
             variant="outline"
             onClick={() => props.onRunSourceDebug(targetId)}
@@ -264,6 +271,7 @@ export function ProfileDiscoveryTargetRow(
             Check source
           </Button>
           <Button
+            type="button"
             size="sm"
             variant="ghost"
             onClick={() => {
@@ -296,7 +304,15 @@ export function ProfileDiscoveryTargetRow(
             {error}
           </p>
         ) : null}
-        <ProfileSiteYieldCard metrics={props.yieldMetrics} />
+        <ProfileSiteAccountCard
+          key={`${site.id}:${site.url}`}
+          site={site}
+          accountEmail={props.accountEmail ?? null}
+        />
+        <ProfileSiteYieldCard
+          metrics={props.yieldMetrics}
+          siteLabel={site.label}
+        />
         <div
           className="min-w-0"
           onBlur={() => {

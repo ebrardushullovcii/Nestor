@@ -7,7 +7,6 @@ import {
   buildResumeCoverageComparison,
   buildResumeDraftContentHash,
   buildResumeDraftFromTailoredDraft,
-  hasBlockingResumeClaimAssessment,
   sanitizeResumeDraft,
   seedResumeDraft,
   resumeClaimContentHash,
@@ -718,9 +717,7 @@ ${ownSentence}`,
       (issue) => issue.category === "low_confidence_fact",
     );
     expect(factualReviewIssue?.severity).toBe("info");
-    expect(factualReviewIssue?.message).toMatch(
-      /needs factual review before approval/i,
-    );
+    expect(factualReviewIssue?.message).toMatch(/no saved source/i);
   });
 
   test("fills a thin generation with saved work without adding search metadata", () => {
@@ -1315,7 +1312,7 @@ ${ownSentence}`,
     );
   });
 
-  test("maps the model's verdicts to statuses; only an unbacked generated line blocks", () => {
+  test("keeps historical claim findings as information without approval chores", () => {
     const { profile, job } = getSeedContext();
     const groundedDraft = updateSection(
       createBaseDraft(),
@@ -1379,66 +1376,16 @@ ${ownSentence}`,
       status: "paraphrase",
     });
     expect(unbackedClaim).toMatchObject({ status: "unsupported" });
-    expect(
-      hasBlockingResumeClaimAssessment({
-        validation: { claimAssessments: [stretchClaim!, paraphraseClaim!] },
+    const notes = validation.issues.filter(
+      (issue) => issue.category === "unsupported_claim",
+    );
+    expect(notes).toEqual([
+      expect.objectContaining({
+        severity: "info",
+        flaggedText: "Ran the entire cloud migration single-handedly.",
       }),
-    ).toBe(false);
-    expect(hasBlockingResumeClaimAssessment({ validation })).toBe(true);
-
-    // The person's own line is theirs, whatever the checker says.
-    expect(
-      hasBlockingResumeClaimAssessment({
-        validation: {
-          claimAssessments: [
-            { ...unbackedClaim!, claimOrigin: "user_edited" as const },
-          ],
-        },
-      }),
-    ).toBe(false);
-  });
-
-  test("older verifiers follow the same rule: only an unbacked generated line blocks", () => {
-    const { profile, job } = getSeedContext();
-    const baseDraft = createBaseDraft();
-    const validation = validateResumeDraft({ draft: baseDraft, job, profile });
-    const row = validation.claimAssessments[0];
-    if (!row) {
-      throw new Error("Expected at least one claim assessment.");
-    }
-    const blocks = (overrides: Partial<typeof row>) =>
-      hasBlockingResumeClaimAssessment({
-        validation: { claimAssessments: [{ ...row, ...overrides }] },
-      });
-
-    expect(
-      blocks({
-        claimOrigin: "ai_generated",
-        status: "review",
-        verifier: "deterministic_candidate_evidence_v1",
-      }),
-    ).toBe(false);
-    expect(
-      blocks({
-        claimOrigin: "ai_generated",
-        status: "unsupported",
-        verifier: "deterministic_candidate_evidence_v1",
-      }),
-    ).toBe(true);
-    expect(
-      blocks({
-        claimOrigin: "user_edited",
-        status: "unsupported",
-        verifier: "deterministic_candidate_evidence_v2",
-      }),
-    ).toBe(false);
-    expect(
-      blocks({
-        claimOrigin: "user_edited",
-        status: "review",
-        verifier: "deterministic_candidate_evidence_v2",
-      }),
-    ).toBe(false);
+    ]);
+    expect(notes[0]?.message).not.toMatch(/approv|confirm|rewrite/i);
   });
 });
 

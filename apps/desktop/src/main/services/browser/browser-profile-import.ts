@@ -185,10 +185,20 @@ async function chromiumSupport(
         )
         .get();
       const total = Number(counts?.total ?? 0),
+        readable = Number(counts?.readable ?? 0),
         protectedCount = Number(counts?.protected ?? 0);
+      const cookieWord = (n: number) => (n === 1 ? "cookie" : "cookies");
+      const note =
+        total === 0
+          ? "No saved browser cookies found in this profile. You can sign in directly in Nestor."
+          : readable > 0 && protectedCount === 0
+            ? null
+            : readable > 0
+              ? `Found ${total} ${cookieWord(total)} (${readable} importable; ${protectedCount} protected by this browser's app-bound encryption). Saved passwords are imported separately from Saved passwords.`
+              : `Found ${total} ${cookieWord(total)}. ${protectedCount} ${protectedCount === 1 ? "is" : "are"} protected by this browser's app-bound encryption and cannot be imported. Sign in here directly in Nestor once instead. Saved passwords are imported separately from Saved passwords.`;
       return {
-        supported: Number(counts?.readable ?? 0) > 0,
-        note: `Found ${total} cookies. ${protectedCount} are protected by this browser's app-bound encryption and cannot be imported. Sign in here directly in Nestor once instead. Saved passwords are imported separately from Saved passwords.`,
+        supported: readable > 0,
+        note,
       };
     } finally {
       db.close();

@@ -1,6 +1,14 @@
 import { z } from "zod";
-import { SpeedLevelSchema } from "./speed-schema";
+import {
+  SpeedCustomLimitsPatchSchema,
+  SpeedCustomLimitsSchema,
+  SpeedLevelSchema,
+} from "./speed-schema";
 import { BrowserAgentPermissionsSchema } from "./browser-permissions";
+import {
+  ExternalBrowserPreferencePatchSchema,
+  ExternalBrowserPreferenceSchema,
+} from "./external-browser";
 
 import {
   AiProviderKindSchema,
@@ -303,6 +311,24 @@ export const writtenAnswerLengthValues = ["short", "full"] as const;
 export const WrittenAnswerLengthSchema = z.enum(writtenAnswerLengthValues);
 export type WrittenAnswerLength = z.infer<typeof WrittenAnswerLengthSchema>;
 
+/**
+ * What Apply does when the person explicitly selects a job whose live posting
+ * or form states a hard eligibility conflict (residence, work permit, or
+ * required spoken language) and the form accepts accurate answers. Daily run
+ * selection is unchanged.
+ */
+export const eligibilityConflictBehaviorValues = [
+  "ask_once",
+  "always_apply",
+  "skip",
+] as const;
+export const EligibilityConflictBehaviorSchema = z.enum(
+  eligibilityConflictBehaviorValues,
+);
+export type EligibilityConflictBehavior = z.infer<
+  typeof EligibilityConflictBehaviorSchema
+>;
+
 export const AiProfileAssistantBehaviorSchema = z
   .object({
     /** How much the Profile chat volunteers beyond what was asked. */
@@ -347,6 +373,25 @@ export const defaultPreApprovedDeclarations = [
 
 export const AiApplyingBehaviorSchema = z
   .object({
+    /**
+     * Explicit affirmative opt-in for Nestor to act as the person's
+     * representative even on employer prompts asking for answers in their own
+     * words (rather than generic AI), alongside routine form filling and their
+     * enabled agreements. Default false so existing or new profiles never
+     * silently claim explicit consent to expanded representation; when false,
+     * ordinary routine drafting, form filling, and enabled declarations remain
+     * intact while own-words/restricted prompts wait for the person. Never
+     * permits a false factual certification about whether AI was used.
+     */
+    representMe: z.boolean().default(false),
+    /**
+     * What Apply does when the person explicitly selects a job with a hard
+     * eligibility conflict (residence, work permit, or required spoken
+     * language) and the form accepts honest, accurate answers. Daily run
+     * selection is unchanged.
+     */
+    eligibilityConflictBehavior:
+      EligibilityConflictBehaviorSchema.default("ask_once"),
     /** When the apply agent writes a cover or motivation letter. */
     coverLetterPolicy: CoverLetterPolicySchema.default("when_required"),
     /** How long the answers it writes for open questions run. */
@@ -401,6 +446,8 @@ export const JobFinderSettingsSchema = z.object({
   writeResumesOnShortlist: z.boolean().optional(),
   /** Pages and applications at once; absent means Standard (speedLevelOf). */
   speedLevel: SpeedLevelSchema.optional(),
+  /** Optional exact concurrency overrides; null fields use the active preset. */
+  speedLimits: SpeedCustomLimitsSchema.default({}).optional(),
   humanReviewRequired: z.boolean(),
   allowAutoSubmitOverride: z.boolean(),
   /** Fill and leave for the person's click, or send for them. */
@@ -413,6 +460,8 @@ export const JobFinderSettingsSchema = z.object({
   coverLetter: CoverLetterPreferenceSchema.default({}).optional(),
   // Same reason: absent on older workspaces, defaulted on every read.
   aiBehavior: AiBehaviorPreferenceSchema.default({}).optional(),
+  /** Optional external browser companion preference (mode & pinned profile). */
+  externalBrowser: ExternalBrowserPreferenceSchema.optional(),
 });
 export type JobFinderSettings = z.infer<typeof JobFinderSettingsSchema>;
 
@@ -462,6 +511,10 @@ export const UpdateWorkspaceBehaviorInputSchema = z.object({
   collapseSideMenuWithAssistant: z.boolean().optional(),
   writeResumesOnShortlist: z.boolean().optional(),
   speedLevel: SpeedLevelSchema.optional(),
+  /** Optional exact concurrency overrides; null resets all custom counts to the preset. */
+  speedLimits: SpeedCustomLimitsPatchSchema.nullable().optional(),
+  /** Optional external browser mode and pinned profile settings. */
+  externalBrowser: ExternalBrowserPreferencePatchSchema.optional(),
 });
 export type UpdateWorkspaceBehaviorInput = z.infer<
   typeof UpdateWorkspaceBehaviorInputSchema

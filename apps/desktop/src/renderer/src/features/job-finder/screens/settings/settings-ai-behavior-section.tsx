@@ -1,6 +1,6 @@
 import { cn } from "@renderer/lib/cn";
 import { SETTINGS_MEASURE_CLASS } from "./settings-row";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { SETTINGS_AI_JOB_SEARCH_ANCHOR_ID } from "../../lib/job-finder-route-hrefs";
 import {
   AiBehaviorPreferenceSchema,
@@ -11,6 +11,7 @@ import {
   type ProfileAssistantInitiative,
   type UpdateAiBehaviorInput,
 } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
 import {
   ChoiceCards,
   type ChoiceCardOption,
@@ -84,6 +85,65 @@ function ChoiceField(props: { label: string; children: ReactNode }) {
   );
 }
 
+export const GOOGLE_SIGN_IN_URL = "https://accounts.google.com/";
+
+/**
+ * Opens Google sign-in inside Nestor's embedded browser using the existing
+ * DesktopBrowserCommand open route so the session lives in Nestor's browser.
+ */
+export function GoogleSignInBrowserAction() {
+  const [opening, setOpening] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const openGoogleSignIn = async () => {
+    const browser =
+      typeof window !== "undefined" ? window.nestor?.browser : undefined;
+    if (!browser?.command) {
+      setNotice(
+        "Nestor's browser isn't available here. Open Browser from the top bar and go to accounts.google.com.",
+      );
+      return;
+    }
+    setOpening(true);
+    setNotice(null);
+    try {
+      await browser.command({ type: "open", url: GOOGLE_SIGN_IN_URL });
+    } catch {
+      setNotice(
+        "Could not open Google sign-in right now. Open Browser from the top bar and go to accounts.google.com.",
+      );
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+      <Button
+        disabled={opening}
+        onClick={() => void openGoogleSignIn()}
+        pending={opening}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        Open Google sign-in
+      </Button>
+      <span className="text-(length:--text-tiny) leading-4 text-foreground-muted">
+        Opens accounts.google.com in Nestor&apos;s browser.
+      </span>
+      {notice ? (
+        <p
+          className="w-full text-(length:--text-tiny) leading-4 text-(--warning-text)"
+          role="status"
+        >
+          {notice}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export const browserPermissionChoices: readonly {
   key: keyof BrowserAgentPermissions;
   label: string;
@@ -100,7 +160,7 @@ export const browserPermissionChoices: readonly {
     key: "signIn",
     label: "Sign in to websites",
     description: "Uses saved website logins and existing browser sign-ins.",
-    hint: "If no saved login is available, it hands you the page to enter your password, then carries on.",
+    hint: "The vault types saved passwords privately, and the agent can read emailed verification codes in your signed-in mailbox. If no saved login is available or a site asks for a phone or passkey check, it hands you the page and carries on.",
   },
   {
     key: "googleSignIn",
@@ -110,14 +170,14 @@ export const browserPermissionChoices: readonly {
     // ADR 0079: no rule picks the account by the Profile email any more.
     // Each run reads which Google accounts are signed in to this browser
     // and the agent chooses among them for the site.
-    hint: "Sign in to Google in this browser first. The agent sees which Google accounts are signed in here and picks the one that fits the site. A password you haven't saved, a phone or passkey check, and making a new Google account still come to you.",
+    hint: "Sign in to Google in Nestor's browser first. The agent sees which Google accounts are signed in here and picks the one that fits the site, and can also read emailed verification codes from your signed-in mailbox. A password you haven't saved, a phone or passkey check, and making a new Google account still come to you.",
   },
   {
     key: "createAccounts",
     label: "Create website accounts",
     description:
       "Makes an account when a site needs one before you can search or apply.",
-    hint: "Choosing a password, or confirming your email or phone, may still need you.",
+    hint: "The vault generates, stores, and types a private password for new accounts, and the agent can read emailed verification codes in your signed-in mailbox. Phone checks, passkeys, or email confirmations it cannot reach still come to you.",
   },
 ];
 
@@ -198,7 +258,7 @@ export function SettingsAiBehaviorSection({
         </div>
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={sendTypedText}
+          onSave={() => void sendTypedText()}
           saveState={saveState}
           subject="AI behavior"
           effect="Applies from your next chat, search, application, or resume."
@@ -258,6 +318,11 @@ export function SettingsAiBehaviorSection({
         <div className="grid min-w-0">
           {browserPermissionChoices.map((choice) => (
             <ToggleField
+              action={
+                choice.key === "googleSignIn" ? (
+                  <GoogleSignInBrowserAction />
+                ) : undefined
+              }
               checked={draft.browserPermissions[choice.key]}
               description={choice.description}
               hint={choice.hint}

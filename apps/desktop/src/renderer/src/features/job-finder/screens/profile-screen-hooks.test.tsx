@@ -28,6 +28,7 @@ vi.mock("@renderer/features/job-lists/use-site-page", () => {
     enabledTotal: 0,
     nextCursor: null,
     counts: { all: 0, enabled: 0, disabled: 0, needs_attention: 0 },
+    loaded: true,
     loading: false,
     error: null,
     pageIndex: 0,
@@ -1102,4 +1103,40 @@ it("preserves every saved profile value when only job sources are edited", () =>
     latestResumeImportReviewCandidates: [],
   });
   expect(result.payload).toBe(profile);
+});
+
+it("clears pendingOwnSave after an own-save echo so a later conflicting background change is still flagged", () => {
+  const { result, rerender } = renderProfileScreenForms(createInput());
+
+  // First edit & own-save echo lands cleanly.
+  act(() => {
+    result.current.profileForm.setValue("identity.headline", "Saved Headline", {
+      shouldDirty: true,
+    });
+  });
+  const savedFirst = { ...profile, headline: "Saved Headline" };
+  act(() => result.current.expectOwnSave(savedFirst, searchPreferences));
+  rerender(createInput({ profile: savedFirst }));
+  expect(result.current.hasUserDraftChanges).toBe(false);
+  expect(result.current.hasBackgroundConflict).toBe(false);
+
+  // Second edit; before saving, a background update changes the same field
+  // back to the earlier saved value ("Saved Headline" -> "Second Draft" vs
+  // background "Saved Headline" after another intermediate value).
+  const intermediate = { ...savedFirst, headline: "Canonical Intermediate" };
+  rerender(createInput({ profile: intermediate }));
+  act(() => {
+    result.current.profileForm.setValue(
+      "identity.headline",
+      "User Second Draft",
+      { shouldDirty: true },
+    );
+  });
+  // Background reverts headline to "Saved Headline" (which must NOT be ignored
+  // as an old pendingOwnSave!).
+  rerender(createInput({ profile: savedFirst }));
+  expect(result.current.hasBackgroundConflict).toBe(true);
+  expect(result.current.profileForm.getValues("identity.headline")).toBe(
+    "User Second Draft",
+  );
 });

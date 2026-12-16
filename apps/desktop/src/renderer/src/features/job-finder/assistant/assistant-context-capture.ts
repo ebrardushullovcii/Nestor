@@ -49,8 +49,15 @@ export function focusFromLocation(
     return { kind: "job", id: decodeURIComponent(resume[1]), label: null };
   }
   const params = new URLSearchParams(search);
-  const jobId = params.get(pathname === "/job-finder/discovery" ? "job" : "jobId");
-  if (jobId) return { kind: pathname === "/job-finder/applications" ? "application" : "job", id: jobId, label: null };
+  const jobId = params.get(
+    pathname === "/job-finder/discovery" ? "job" : "jobId",
+  );
+  if (jobId)
+    return {
+      kind: pathname === "/job-finder/applications" ? "application" : "job",
+      id: jobId,
+      label: null,
+    };
   return null;
 }
 
@@ -126,7 +133,8 @@ export function composeContextReference(input: {
     selectedText: input.selectedText
       ? input.selectedText.slice(0, 4_000)
       : null,
-    mentions: input.mentions.slice(0, 20),
+    // Explicit attachments identify the exact scope even after moving screens.
+    mentions: input.mentions,
     attachments: input.attachments.slice(0, 5),
     capturedAt: input.now,
   };

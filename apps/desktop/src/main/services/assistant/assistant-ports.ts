@@ -1,4 +1,3 @@
-import { savePageJobs } from "@nestor/job-finder/job-commands";
 import { createJobSitesStore, createResumeStore } from "@nestor/db/job-store";
 import { getJobStore } from "../job-store";
 import {
@@ -13,27 +12,22 @@ import {
 } from "@nestor/contracts";
 import {
   savedResumeDigestMatches,
+  type AssistantBrowserPort,
   type AssistantHostPorts,
-} from "@nestor/job-finder";
+} from "@nestor/job-finder/assistant-host";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { extractResumeDocument } from "../../adapters/resume-document";
 import { getApplicationStore } from "../job-finder/application-store";
-import { getEmbeddedBrowser } from "../browser/embedded-browser";
-import { loadEmbeddedBrowser } from "../browser/load-embedded-browser";
-import { getCandidateAssetLibrary } from "../job-finder/candidate-asset-library-instance";
 import {
-  importResumeFromSourcePath,
-  isDesktopResumeImportActive,
-} from "../job-finder/import-resume";
+  getLoadedEmbeddedBrowser,
+  loadEmbeddedBrowser,
+} from "../browser/load-embedded-browser";
+import { isDesktopResumeImportActive } from "../job-finder/import-resume-state";
 import { getJobFinderUserDataDirectory } from "../job-finder/paths";
 import { isDesktopTestApiEnabled } from "../job-finder/test-api";
 import { notifyJobFinderChange } from "../job-finder/changes";
-import { getProfileService } from "../job-finder/runtime";
-import { createAssistantBrowserPort } from "./assistant-browser-port";
 import { waitForAssistantResumeImport } from "./resume-import-completion";
-import { assistantAppCommands } from "./app-commands";
 
 /**
  * The assistant's host ports, implemented with the exact functions the IPC
@@ -208,13 +202,19 @@ async function findResumeDocument(
 export function createAssistantHostPorts(input: {
   browserHost: "embedded" | "external";
 }): AssistantHostPorts {
-  const library = getCandidateAssetLibrary();
+  const getLibrary = () =>
+    import("../job-finder/candidate-asset-library-instance").then((m) =>
+      m.getCandidateAssetLibrary(),
+    );
   const ports: AssistantHostPorts = {
-    commands: assistantAppCommands(),
+    loadCommands: () =>
+      import("./app-commands").then((m) => m.assistantAppCommands()),
     readPersonalState: readAssistantPersonalState,
     readCommand: runAssistantReadCommand,
-    savePageJobs: (input) =>
-      Promise.resolve(savePageJobs(getJobStore(), input)),
+    savePageJobs: async (saveInput) => {
+      const { savePageJobs } = await import("@nestor/job-finder/job-commands");
+      return savePageJobs(getJobStore(), saveInput);
+    },
     async executeAction(actionId, input) {
       const { executeDesktopJobFinderAction } =
         await import("./desktop-actions");
@@ -229,6 +229,7 @@ export function createAssistantHostPorts(input: {
     resolveReadyJobs: (selection) =>
       Promise.resolve(getApplicationStore().selectedJobIds(selection)),
     async checkSource(targetId, options) {
+      const { getProfileService } = await import("../job-finder/runtime");
       const service = await getProfileService();
       await service.runSourceDebug(targetId, options?.signal, () =>
         notifyJobFinderChange(),
@@ -243,7 +244,10 @@ export function createAssistantHostPorts(input: {
       return Promise.resolve({ ...result, ...undo });
     },
     async listDocuments() {
-      const resumes = await listResumeDocuments();
+      const [resumes, library] = await Promise.all([
+        listResumeDocuments(),
+        getLibrary(),
+      ]);
       return [
         ...resumes.map((document) => document.asset),
         ...(await library.list({ includeDeleted: false })).assets,
@@ -255,6 +259,9 @@ export function createAssistantHostPorts(input: {
       }
       const resumeDocument = await findResumeDocument(documentId);
       if (resumeDocument) {
+        const { extractResumeDocument } = await import(
+          "../../adapters/resume-document"
+        );
         const extracted = await extractResumeDocument(resumeDocument.filePath, {
           bundleId: `assistant_read_${Date.now()}`,
           runId: `assistant_read_${Date.now()}`,
@@ -262,12 +269,16 @@ export function createAssistantHostPorts(input: {
         });
         return extracted.textContent;
       }
+      const library = await getLibrary();
       const resolved = await library.resolveForApplication(documentId);
       const bytes = await resolved.loadVerifiedBytes();
       if (resolved.asset.mime.startsWith("text/")) {
         return new TextDecoder().decode(bytes);
       }
       return withTempCopy(resolved.asset, bytes, async (filePath) => {
+        const { extractResumeDocument } = await import(
+          "../../adapters/resume-document"
+        );
         const extracted = await extractResumeDocument(filePath, {
           bundleId: `assistant_read_${Date.now()}`,
           runId: `assistant_read_${Date.now()}`,
@@ -292,6 +303,7 @@ export function createAssistantHostPorts(input: {
           bytes: Uint8Array.from(bytes),
         };
       }
+      const library = await getLibrary();
       const resolved = await library.resolveForApplication(documentId);
       return {
         name: resolved.asset.originalName,
@@ -301,6 +313,12 @@ export function createAssistantHostPorts(input: {
     },
     async importResumeDocument(documentId, options) {
       options?.signal?.throwIfAborted();
+      const [{ getProfileService }, { importResumeFromSourcePath }, library] =
+        await Promise.all([
+          import("../job-finder/runtime"),
+          import("../job-finder/import-resume"),
+          getLibrary(),
+        ]);
       const service = await getProfileService();
       const resolved = await library.resolveForApplication(documentId);
       const bytes = await resolved.loadVerifiedBytes();
@@ -323,11 +341,47 @@ export function createAssistantHostPorts(input: {
     publishWorkspaceUpdate: () => notifyJobFinderChange(),
   };
   if (input.browserHost === "embedded") {
-    ports.browser = createAssistantBrowserPort(
-      getEmbeddedBrowser(),
-      async (id) => runAssistantReadCommand("get_application_details", { id }),
-      (url) => getApplicationStore().holdsFormAt(url),
-    );
+    let browserPortPromise: Promise<AssistantBrowserPort> | null = null;
+    const loadBrowserPort = () =>
+      (browserPortPromise ??= Promise.all([
+        loadEmbeddedBrowser(),
+        import("./assistant-browser-port"),
+      ])
+        .then(([browser, { createAssistantBrowserPort }]) =>
+          createAssistantBrowserPort(
+            browser,
+            async (id) =>
+              runAssistantReadCommand("get_application_details", { id }),
+            (url) => getApplicationStore().holdsFormAt(url),
+          ),
+        )
+        .catch((error) => {
+          browserPortPromise = null;
+          throw error;
+        }));
+    ports.browser = {
+      async show() {
+        await (await loadBrowserPort()).show?.();
+      },
+      visibleTab() {
+        const browser = getLoadedEmbeddedBrowser();
+        if (!browser) return null;
+        const state = browser.getState();
+        if (state.phase === "closed" || state.presentation === "minimized")
+          return null;
+        const tab = state.tabs.find((entry) => entry.id === state.activeTabId);
+        return tab ? { tabId: tab.id, url: tab.url, title: tab.title } : null;
+      },
+      async inspectApplication(applicationResultId) {
+        const port = await loadBrowserPort();
+        return port.inspectApplication
+          ? port.inspectApplication(applicationResultId)
+          : null;
+      },
+      async lease(leaseInput) {
+        return (await loadBrowserPort()).lease(leaseInput);
+      },
+    };
   }
   return ports;
 }

@@ -14,7 +14,8 @@ import { Input } from "@renderer/components/ui/input";
 import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { ProfileSectionHeader } from "@renderer/features/job-finder/components/profile/profile-section-header";
-import { SavedAnswerPane } from "./saved-answer-pane";
+import { EmployerAnswersSection, useEmployerAnswers } from "./employer-answers";
+import { SavedAnswerPane, savedAnswerOptions } from "./saved-answer-pane";
 import { describeError } from "./task-pane";
 import { runTriage, useUndoableAction } from "./use-triage";
 
@@ -160,6 +161,7 @@ export function ProfileAnswersTab() {
   const facts = useProfileFacts();
   const [text, setText] = useState("");
   const saved = useSavedAnswers(text);
+  const employer = useEmployerAnswers(text);
   const undoable = useUndoableAction(saved.refresh);
   const [openId, setOpenId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -186,7 +188,7 @@ export function ProfileAnswersTab() {
           ids: ids === "all" ? await siteScopedIds(text) : ids,
         }),
       (result) =>
-        `Using ${result.promoted === 1 ? "this answer" : `${result.promoted.toLocaleString()} answers`} on every site.${result.queued ? ` ${result.queued.toLocaleString()} ${result.queued === 1 ? "application continues" : "applications continue"}.` : ""}`,
+        `Using ${result.promoted === 1 ? "this answer" : `${result.promoted.toLocaleString()} answers`} on every site.${result.queued ? ` ${result.queued.toLocaleString()} ${result.queued === 1 ? "application queued" : "applications queued"}.` : ""}`,
     ).finally(() => setBusy(false));
   };
 
@@ -342,13 +344,14 @@ export function ProfileAnswersTab() {
           <div className="grid gap-1">
             <h3 className="font-medium">
               Saved answers{" "}
-              <span className="text-foreground-muted">
-                {saved.total.toLocaleString()}
+              <span className="text-foreground-muted" data-saved-answers-count>
+                {saved.total.toLocaleString()} for any employer
               </span>
             </h3>
             <p className="text-(length:--text-small) text-foreground-soft">
-              Answers kept to one site are used only there until you apply them
-              everywhere.
+              Used on any employer’s forms. Answers kept to one site are used
+              only there until you apply them everywhere. Country limits still
+              apply. Answers kept for one employer are listed below.
             </p>
           </div>
           {saved.siteScopedTotal ? (
@@ -384,7 +387,9 @@ export function ProfileAnswersTab() {
           <p className="text-sm text-foreground-soft">
             {text
               ? "No saved answer matches."
-              : "No saved answers yet. They appear as you answer in Needs you."}
+              : employer.rows?.length
+                ? "No answer saved for any employer yet. Answers kept for one employer are below."
+                : "No saved answers yet. They appear as you answer in Needs you."}
           </p>
         ) : (
           <ul aria-label="Saved answers" className="grid gap-3">
@@ -408,12 +413,21 @@ export function ProfileAnswersTab() {
                     <span className="truncate text-sm text-foreground-soft">
                       {row.preview}
                     </span>
+                    {row.options.length ? (
+                      <span
+                        className="truncate text-(length:--text-small) text-foreground-muted"
+                        title={row.options.join(", ")}
+                      >
+                        {savedAnswerOptions(row.options)}
+                      </span>
+                    ) : null}
                   </button>
                   <div className="flex items-center gap-2">
                     <span className="rounded-full border border-(--surface-panel-border) px-2.5 py-0.5 text-(length:--text-small) text-foreground-soft">
                       {row.scope.siteOrigin
                         ? siteLabel(row.scope.siteOrigin)
                         : "Every site"}
+                      {row.scope.country ? ` · ${row.scope.country}` : ""}
                     </span>
                     {row.scope.siteOrigin ? (
                       <Button
@@ -461,6 +475,8 @@ export function ProfileAnswersTab() {
           </Button>
         ) : null}
       </section>
+
+      <EmployerAnswersSection answers={employer} filtered={!!text} />
     </div>
   );
 }

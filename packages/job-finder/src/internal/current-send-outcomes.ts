@@ -1,5 +1,6 @@
 import {
   selectEffectiveSendOutcomes,
+  submissionOutcomeOrder,
   type SendGuards,
   type SendKeyPointerForSelection,
   type SendOutcomeForSelection,
@@ -28,17 +29,14 @@ type CurrentSendOutcomeCandidate = {
 export async function currentSendOutcomes<
   T extends CurrentSendOutcomeCandidate,
 >(
-  repository: Pick<SendGuards, "getSubmissionIdempotencyRecord">,
+  repository: Pick<SendGuards, "getSubmissionIdempotencyRecord"> &
+    Partial<Pick<SendGuards, "listSubmissionIdempotencyRecords">>,
   outcomes: readonly T[],
 ): Promise<T[]> {
   if (outcomes.length === 0) return [];
 
-  const outcomeById = new Map<string, T>();
   const uniqueKeys = new Set<string>();
   for (const item of outcomes) {
-    if (typeof item.id === "string" && item.id.trim()) {
-      outcomeById.set(item.id.trim(), item);
-    }
     if (typeof item.idempotencyKey === "string" && item.idempotencyKey.trim()) {
       uniqueKeys.add(item.idempotencyKey.trim());
     }
@@ -50,21 +48,32 @@ export async function currentSendOutcomes<
       const record =
         await repository.getSubmissionIdempotencyRecord(idempotencyKey);
       if (!record) return;
-      const pointerOutcomeId =
-        typeof record.outcomeId === "string" && record.outcomeId.trim()
-          ? record.outcomeId.trim()
-          : null;
-      const fallbackPointedOutcome = pointerOutcomeId
-        ? (outcomeById.get(pointerOutcomeId)?.outcome ?? null)
-        : null;
       keyPointers.push({
         idempotencyKey: record.idempotencyKey ?? idempotencyKey,
         preflightId: record.preflightId ?? null,
-        outcomeId: pointerOutcomeId,
-        outcome: record.outcome ?? fallbackPointedOutcome,
+        outcomeId: record.outcomeId,
+        outcome: record.outcome,
       });
     }),
   );
+
+  // Match SQLite's secondary preflight lookup for legacy keys. Only ask
+  // for missing keys, using the unique preflight_id index.
+  if (repository.listSubmissionIdempotencyRecords) {
+    const found = new Set(keyPointers.map((key) => key.idempotencyKey));
+    const missing = new Set<string>();
+    for (const item of outcomes) {
+      const preflightId = item.preflightId?.trim();
+      if (preflightId && !found.has(item.idempotencyKey?.trim()))
+        missing.add(preflightId);
+    }
+    for (const preflightId of missing) {
+      const records = await repository.listSubmissionIdempotencyRecords({
+        preflightId,
+      });
+      keyPointers.push(...records);
+    }
+  }
 
   const passthroughIndices = new Set<number>();
   const selectable: SendOutcomeForSelection<{ item: T; index: number }>[] = [];
@@ -83,6 +92,7 @@ export async function currentSendOutcomes<
       preflightId: item.preflightId ?? null,
       attemptedAt: item.attemptedAt ?? null,
       verifiedAt: item.verifiedAt ?? null,
+      rowOrder: submissionOutcomeOrder(item) ?? index,
       ...(item.evidence ? { evidence: item.evidence } : {}),
       item: { item, index },
     });

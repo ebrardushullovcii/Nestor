@@ -1,5 +1,5 @@
 /** Self-contained: serialized into ordinary and closed-shadow documents. */
-export function pressableLabel(this: Element): string {
+export function pressableLabel(this: Element, renderedOption = false): string {
   const text = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
     if (node instanceof Element) {
@@ -7,6 +7,15 @@ export function pressableLabel(this: Element): string {
       if (node.getAttribute("aria-hidden") === "true") return "";
       const style = getComputedStyle(node);
       if (style.display === "none" || style.visibility === "hidden") return "";
+      // Pickers can expose state twice, as aria-selected and as a fully
+      // clipped announcement. Keep the latter in the accessible page view.
+      if (
+        renderedOption &&
+        node !== this &&
+        (style.clip === "rect(0px, 0px, 0px, 0px)" ||
+          style.clipPath === "inset(50%)")
+      )
+        return "";
       if (node instanceof HTMLSlotElement) {
         const assigned = node.assignedNodes({ flatten: true });
         if (assigned.length) return assigned.map(text).join(" ");

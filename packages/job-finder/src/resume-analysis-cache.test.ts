@@ -1,5 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
-import { CandidateProfileSchema } from "@nestor/contracts";
+import {
+  AgentProviderStatusSchema,
+  CandidateProfileSchema,
+  type AgentProviderStatus,
+} from "@nestor/contracts";
+import {
+  ResumeVisionExtractionResultSchema,
+  type ResumeVisionProvider,
+} from "@nestor/ai-providers";
 
 import {
   buildResumeAnalysisCacheIdentity,
@@ -215,5 +223,154 @@ describe("resume analysis cache", () => {
     expect(refresh.latestResumeImportRun?.trigger).toBe("refresh");
     expect(refresh.latestResumeImportRun?.analysisCacheIdentity).toBeNull();
     expect(refresh.latestResumeImportRun?.analysisCacheHit).toBe(false);
+  });
+
+  test("invalidates scanned resume cache when dynamic vision provider status switches from deterministic to a configured route or another model", async () => {
+    const { seed, profile } = createCacheInput();
+    const scannedBundle = createTestBundle({
+      fullText: "Alex Vanguard\nalex.vanguard@example.test",
+      routeKind: "ocr_first",
+      qualityScore: 0.35,
+    });
+    const visionArtifact = {
+      id: "vision_artifact_cache_1",
+      runId: "vision_run_1",
+      sourceResumeId: profile.baseResume.id,
+      sourceFileKind: "pdf" as const,
+      createdAt: "2026-04-10T10:00:00.000Z",
+      retained: "temporary" as const,
+      pages: [
+        {
+          id: "vision_page_1",
+          sourceResumeId: profile.baseResume.id,
+          sourceFileKind: "pdf" as const,
+          pageNumber: 1,
+          renderKind: "pdf_page_image" as const,
+          mimeType: "image/png",
+          width: 1200,
+          height: 1600,
+          byteLength: 4,
+          sha256: "c".repeat(64),
+          dataUrl: "data:image/png;base64,AAAA",
+          storagePath: null,
+          retained: "temporary" as const,
+          generatedAt: "2026-04-10T10:00:00.000Z",
+          warnings: [],
+        },
+      ],
+      warnings: [],
+    };
+
+    let currentStatus: AgentProviderStatus = AgentProviderStatusSchema.parse({
+      kind: "deterministic",
+      role: "vision",
+      ready: true,
+      label: "Deterministic resume vision fallback",
+      model: null,
+      baseUrl: null,
+    });
+    const visionCalls: Array<{ kind: string; model: string | null }> = [];
+    const dynamicVisionProvider: ResumeVisionProvider = {
+      getStatus: () => currentStatus,
+      extractResumeVision: () => {
+        visionCalls.push({
+          kind: currentStatus.kind,
+          model: currentStatus.model,
+        });
+        return Promise.resolve(
+          ResumeVisionExtractionResultSchema.parse({
+            analysisProviderKind: currentStatus.kind,
+            analysisProviderLabel: currentStatus.label,
+            candidates: [],
+            notes: [],
+            warnings: [],
+            fallbackUsed: currentStatus.kind === "deterministic",
+          }),
+        );
+      },
+    };
+
+    const aiClient = createAiClient();
+    const { repository, profileWork } = createProfileServiceHarness({
+      seed: { ...seed, profile },
+      aiClient,
+      visionProvider: dynamicVisionProvider,
+    });
+
+    // 1. Initial scanned import runs with deterministic vision.
+    const first = await profileWork.runResumeImport({
+      baseResume: profile.baseResume,
+      documentBundle: scannedBundle,
+      visionArtifact,
+    });
+    expect(first.latestResumeImportRun?.analysisCacheHit).toBe(false);
+    expect(
+      first.latestResumeImportRun?.analysisCacheIdentity?.visionProviderKind,
+    ).toBe("deterministic");
+    expect(visionCalls).toEqual([{ kind: "deterministic", model: null }]);
+
+    // 2. Settings > AI configures live vision (Meta Model API / muse-ember-1.1).
+    currentStatus = AgentProviderStatusSchema.parse({
+      kind: "openai_compatible_vision",
+      role: "vision",
+      ready: true,
+      label: "Resume visual scan",
+      model: "muse-ember-1.1",
+      baseUrl: "https://api.meta.ai/v1",
+      modelContextWindowTokens: 128_000,
+    });
+    await repository.saveProfile(profile);
+    await repository.saveSearchPreferences(seed.searchPreferences);
+    const second = await profileWork.runResumeImport({
+      baseResume: profile.baseResume,
+      documentBundle: scannedBundle,
+      visionArtifact,
+    });
+    expect(second.latestResumeImportRun?.analysisCacheHit).toBe(false);
+    expect(
+      second.latestResumeImportRun?.analysisCacheIdentity?.visionProviderKind,
+    ).toBe("openai_compatible_vision");
+    expect(
+      second.latestResumeImportRun?.analysisCacheIdentity
+        ?.visionProviderFingerprint,
+    ).not.toBe(
+      first.latestResumeImportRun?.analysisCacheIdentity
+        ?.visionProviderFingerprint,
+    );
+    expect(visionCalls).toEqual([
+      { kind: "deterministic", model: null },
+      { kind: "openai_compatible_vision", model: "muse-ember-1.1" },
+    ]);
+
+    // 3. Switching vision model/baseUrl invalidates the previous live cache.
+    currentStatus = AgentProviderStatusSchema.parse({
+      kind: "openai_compatible_vision",
+      role: "vision",
+      ready: true,
+      label: "Resume visual scan",
+      model: "gpt-6.2-sol",
+      baseUrl: "https://api.openai.com/v1",
+      modelContextWindowTokens: 128_000,
+    });
+    await repository.saveProfile(profile);
+    await repository.saveSearchPreferences(seed.searchPreferences);
+    const third = await profileWork.runResumeImport({
+      baseResume: profile.baseResume,
+      documentBundle: scannedBundle,
+      visionArtifact,
+    });
+    expect(third.latestResumeImportRun?.analysisCacheHit).toBe(false);
+    expect(
+      third.latestResumeImportRun?.analysisCacheIdentity
+        ?.visionProviderFingerprint,
+    ).not.toBe(
+      second.latestResumeImportRun?.analysisCacheIdentity
+        ?.visionProviderFingerprint,
+    );
+    expect(visionCalls).toHaveLength(3);
+    expect(visionCalls[2]).toEqual({
+      kind: "openai_compatible_vision",
+      model: "gpt-6.2-sol",
+    });
   });
 });

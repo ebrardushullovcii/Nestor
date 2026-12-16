@@ -84,6 +84,53 @@ describe("ATS provider detection from parsed hostnames", () => {
         canonicalUrl: "https://acme.icims.eu/jobs/i1001",
       }),
     ).toBe("iCIMS");
+    expect(
+      detectAtsProviderLabel({
+        canonicalUrl: "https://apply.workable.com/acme/j/ABC123/",
+      }),
+    ).toBe("Workable");
+    expect(
+      detectAtsProviderLabel({
+        canonicalUrl: "https://jobs.smartrecruiters.com/Acme/744000167282079",
+      }),
+    ).toBe("SmartRecruiters");
+    expect(
+      detectAtsProviderLabel({
+        canonicalUrl: "https://intandem.pinpointhq.com/postings/p1",
+      }),
+    ).toBe("Pinpoint");
+    expect(
+      detectAtsProviderLabel({
+        canonicalUrl: "https://bunq.recruitee.com/o/backend-engineer",
+      }),
+    ).toBe("Recruitee");
+    expect(
+      detectAtsProviderLabel({
+        canonicalUrl: "https://acme.breezy.hr/p/b1-engineer",
+      }),
+    ).toBe("Breezy");
+    expect(
+      detectAtsProviderLabel({
+        canonicalUrl: "https://ats.rippling.com/acme/jobs/job-1",
+      }),
+    ).toBe("Rippling");
+  });
+
+  test.each([
+    ["https://acme.jobs.personio.de/job/12", "Personio"],
+    ["https://acme.jobs.personio.com/job/13?language=en", "Personio"],
+    ["https://acme.teamtailor.com/jobs/14-developer", "Teamtailor"],
+    ["https://acme.personio.de/job/15", null],
+    ["https://acme.jobs.personio.com.example/job/16", null],
+    ["https://notteamtailor.com/jobs/17", null],
+    ["https://sample-hr.bamboohr.com/careers/74", "BambooHR"],
+    ["https://sample.bamboohr.com/careers/74/detail", "BambooHR"],
+    ["https://www.bamboohr.com/careers/74", null],
+    ["https://bamboohr.com/careers/74", null],
+    ["https://sample.bamboohr.com.example/careers/74", null],
+    ["https://nested.sample.bamboohr.com/careers/74", null],
+  ])("labels the hosted posting at %s", (canonicalUrl, provider) => {
+    expect(detectAtsProviderLabel({ canonicalUrl })).toBe(provider);
   });
 
   test("normalizes case, trailing dot, and IDN separators through URL parsing", () => {

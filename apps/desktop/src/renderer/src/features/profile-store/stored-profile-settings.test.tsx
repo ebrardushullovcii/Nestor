@@ -163,6 +163,51 @@ test("Profile saves an edited field without loading or sending unseen work histo
   });
   expect(JSON.stringify(save?.input)).not.toContain("Synthetic Employer");
 });
+test("a single saved name is visible and clearing the only city clears the displayed location", async () => {
+  const profile = createProfileStore(store);
+  profile.patch({
+    fields: {
+      firstName: null,
+      lastName: null,
+      currentCity: "Berlin",
+      currentLocation: "Berlin 10115",
+    },
+  });
+  profileScreen();
+  await screen.findByText(/Your saved name is Synthetic Candidate/);
+  const city = screen.getByLabelText("City");
+  fireEvent.input(city, { target: { value: "" } });
+  await screen.findByText("Profile saved.");
+  expect(screen.queryByText(/Berlin 10115/)).toBeNull();
+  expect(profile.read()).toMatchObject({
+    fullName: "Synthetic Candidate",
+    currentLocation: null,
+    currentCity: null,
+  });
+});
+
+test("continued typing shows the committed value while the field still has focus", async () => {
+  profileScreen();
+  const headline = await screen.findByLabelText(/^Headline/u);
+  headline.focus();
+  fireEvent.input(headline, { target: { value: "Senior" } });
+  fireEvent.input(headline, { target: { value: "Senior engineer" } });
+  await waitFor(() =>
+    expect(createProfileStore(store).overview().fields.headline).toBe(
+      "Senior engineer",
+    ),
+  );
+  expect(document.activeElement).toBe(headline);
+  await screen.findByText("Profile saved.");
+  expect(screen.queryByText(/Not saved yet/)).toBeNull();
+
+  const item = screen.getByPlaceholderText("Add a skill");
+  fireEvent.input(item, { target: { value: "New skill" } });
+  expect(screen.getByText(/Not saved yet/)).toBeTruthy();
+  fireEvent.keyDown(item, { key: "Enter" });
+  expect(screen.queryByText(/Not saved yet/)).toBeNull();
+});
+
 test("work-history pages keep unseen records and lock paging until edits save", async () => {
   profileScreen("experience");
   await screen.findByText("1–25 of 30");
@@ -284,6 +329,39 @@ test("a competing Assistant record edit is kept; the blocked draft survives leav
   expect(profile.records.get("experiences", "work-1")?.record).toMatchObject({
     title: "Analyst 1",
   });
+});
+
+test("Not set clears saved pay details through Profile autosave and reopening", async () => {
+  const { goals } = createPreferencesStore(store);
+  goals.patch({
+    fields: {
+      "compensation.taxBasis": "after_tax",
+      "compensation.currency": "EUR",
+      "compensation.currencyStatus": "explicit",
+      "compensation.interval": "month",
+    },
+  });
+  profileScreen("preferences");
+  const tax = await screen.findByLabelText("Before or after tax");
+  expect(tax).toHaveProperty("value", "after_tax");
+  fireEvent.change(tax, { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Compensation currency"), {
+    target: { value: "" },
+  });
+  await waitFor(() => expect(goals.read().compensation.currency).toBeNull());
+  expect(goals.read().compensation).not.toHaveProperty("taxBasis");
+  expect(goals.read().compensation.interval).toBe("month");
+  await screen.findByText("Profile saved.");
+  cleanup();
+  profileScreen("preferences");
+  expect(await screen.findByLabelText("Before or after tax")).toHaveProperty(
+    "value",
+    "",
+  );
+  expect(screen.getByLabelText("Compensation currency")).toHaveProperty(
+    "value",
+    "",
+  );
 });
 
 test("Profile autosaves later edits to shifts and weekly hours", async () => {
@@ -494,4 +572,141 @@ test("a primary contact autosave cannot replay its former application email", as
   expect(
     createProfileStore(store).read().applicationIdentity.preferredEmail,
   ).toBe("new-contact@example.test");
+});
+
+test("Profile work history reflects external updates after saving and supports repeat edits without stale shadowing", async () => {
+  profileScreen("experience");
+  await screen.findByText("1–25 of 30");
+  const title = (await screen.findAllByLabelText(/^Title$/u))[0]!;
+  fireEvent.change(title, { target: { value: "Lead Analyst" } });
+  await screen.findByText("Profile saved.");
+  const profileStore = createProfileStore(store);
+  expect(profileStore.records.get("experiences", "work-0")?.record).toMatchObject(
+    { title: "Lead Analyst" },
+  );
+
+  // External update to the same record after our own save must not be shadowed
+  // by stale optimistic state, and a follow-up edit must save against the new value.
+  const current = profileStore.records.get("experiences", "work-0");
+  if (!current || current.collection !== "experiences")
+    throw Error("Missing fixture");
+  act(() => {
+    profileStore.records.upsert({
+      ...current,
+      record: { ...current.record, title: "Principal Analyst" },
+    });
+  });
+  await waitFor(() =>
+    expect(
+      (screen.getAllByLabelText(/^Title$/u)[0] as HTMLInputElement).value,
+    ).toBe("Principal Analyst"),
+  );
+
+  fireEvent.change(screen.getAllByLabelText(/^Title$/u)[0]!, {
+    target: { value: "Staff Analyst" },
+  });
+  await waitFor(() =>
+    expect(
+      profileStore.records.get("experiences", "work-0")?.record,
+    ).toMatchObject({ title: "Staff Analyst" }),
+  );
+  expect(
+    screen.queryByText(/saved experiences record changed while/u),
+  ).toBeNull();
+});
+
+test("failed resume upload in full Profile shows an untruncated alert in the resume panel and preserves saved edits", async () => {
+  profileScreen("basics");
+  window.nestor.profileWorkflow.importResume = () =>
+    Promise.reject(
+      new Error(
+        "Error invoking remote method 'profile-workflow:import-resume': ResumeImportUnreadableFileError: p19-cv-export-error.pdf could not be opened as a PDF; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a DOCX or text copy.",
+      ),
+    );
+  const headline = await screen.findByLabelText(/^Headline/u);
+  fireEvent.change(headline, { target: { value: "Kept headline" } });
+  await waitFor(() =>
+    expect(createProfileStore(store).overview().fields.headline).toBe(
+      "Kept headline",
+    ),
+  );
+  await screen.findByText("Profile saved.");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: /Import resume|Replace resume/u }),
+  );
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("damaged, incomplete, or empty");
+  expect(alert.textContent).toContain("Your current resume is unchanged.");
+  expect(createProfileStore(store).overview().fields.headline).toBe(
+    "Kept headline",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss import error" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("clicking Replace resume in full Profile flushes valid pending edits before starting the import", async () => {
+  profileScreen("basics");
+  const events: string[] = [];
+  const origRun = window.nestor.jobs.run.bind(window.nestor.jobs);
+  window.nestor.jobs.run = (name, input) => {
+    if (name === "commit_profile_edits") events.push("commit");
+    return origRun(name, input);
+  };
+  window.nestor.profileWorkflow.importResume = () => {
+    events.push("import");
+    return Promise.resolve({
+      state: {
+        profileSetupState: {
+          status: "completed",
+          currentStep: "ready_check",
+          completedAt: "2026-01-01T00:00:00.000Z",
+          lastResumedAt: null,
+          reviewItems: [],
+        },
+        latestResumeImportRun: null,
+        latestResumeImportReviewCandidates: [],
+        resumeImportActive: false,
+      },
+      message: "Resume imported.",
+    });
+  };
+
+  const headline = await screen.findByLabelText(/^Headline/u);
+  fireEvent.change(headline, { target: { value: "Saved before import" } });
+  // Click Replace/Import immediately before the 350ms autosave debounce fires.
+  fireEvent.click(
+    screen.getByRole("button", { name: /Import resume|Replace resume/u }),
+  );
+  await waitFor(() => expect(events).toEqual(["commit", "import"]));
+  expect(createProfileStore(store).overview().fields.headline).toBe(
+    "Saved before import",
+  );
+});
+
+test("unmounting full Profile with an unresolved background conflict does not flush a spurious overwrite", async () => {
+  profileScreen("basics");
+  const headline = await screen.findByLabelText(/^Headline/u);
+  fireEvent.change(headline, { target: { value: "Local conflicted edit" } });
+
+  // Concurrent background update to the same dirty field triggers a conflict.
+  act(() => {
+    createProfileStore(store).patch({
+      fields: { headline: "Background winner" },
+    });
+  });
+  await screen.findByRole("button", { name: "Discard my edits and reload" });
+
+  const commitsBeforeUnmount = calls.filter(
+    (call) => call.name === "commit_profile_edits",
+  ).length;
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(
+    calls.filter((call) => call.name === "commit_profile_edits"),
+  ).toHaveLength(commitsBeforeUnmount);
+  expect(createProfileStore(store).overview().fields.headline).toBe(
+    "Background winner",
+  );
 });

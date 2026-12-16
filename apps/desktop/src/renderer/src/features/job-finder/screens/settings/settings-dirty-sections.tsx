@@ -20,6 +20,8 @@ import {
 export type SettingsDirtySection = {
   /** The `id` of the settings region that owns this change. */
   anchorId: string;
+  /** Optional plain-language reason shown by the leave guard. Never include credentials. */
+  dirtyReason?: string | undefined;
   /** Whether this section's own save is currently in flight. */
   isSaving: boolean;
   isSaveDisabled?: boolean;
@@ -27,8 +29,8 @@ export type SettingsDirtySection = {
   label: string;
   /** Document order, so the bar lists sections the way the page does. */
   order: number;
-  /** Commits this section only. Stable across renders. */
-  save: () => void;
+  /** Commits this section only. Stable across renders; resolves false if save did not commit. */
+  save: () => Promise<boolean> | boolean | void;
   /** Full name of the commit action, for example "Save appearance". */
   saveLabel: string;
 };
@@ -46,6 +48,7 @@ function areSectionsEqual(
 ) {
   return (
     left.anchorId === right.anchorId &&
+    left.dirtyReason === right.dirtyReason &&
     left.isSaving === right.isSaving &&
     left.isSaveDisabled === right.isSaveDisabled &&
     left.label === right.label &&
@@ -120,16 +123,18 @@ export function SettingsDirtySectionsProvider({
  */
 export function useRegisterSettingsDirtySection(input: {
   anchorId: string;
+  dirtyReason?: string | undefined;
   isDirty: boolean;
   isSaving: boolean;
   isSaveDisabled?: boolean;
   label: string;
-  onSave: () => void;
+  onSave: () => Promise<boolean> | boolean | void;
   order: number;
   saveLabel: string;
 }) {
   const {
     anchorId,
+    dirtyReason,
     isDirty,
     isSaveDisabled = false,
     isSaving,
@@ -145,11 +150,11 @@ export function useRegisterSettingsDirtySection(input: {
   // the registry would see a new value on every render and loop.
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
-  const stableSaveRef = useRef<(() => void) | null>(null);
+  const stableSaveRef = useRef<
+    (() => Promise<boolean> | boolean | void) | null
+  >(null);
   if (!stableSaveRef.current) {
-    stableSaveRef.current = () => {
-      onSaveRef.current();
-    };
+    stableSaveRef.current = () => onSaveRef.current();
   }
   const stableSave = stableSaveRef.current;
 
@@ -163,6 +168,7 @@ export function useRegisterSettingsDirtySection(input: {
     }
     publish(anchorId, {
       anchorId,
+      dirtyReason,
       isSaveDisabled,
       isSaving,
       label,
@@ -172,6 +178,7 @@ export function useRegisterSettingsDirtySection(input: {
     });
   }, [
     anchorId,
+    dirtyReason,
     isDirty,
     isSaveDisabled,
     isSaving,

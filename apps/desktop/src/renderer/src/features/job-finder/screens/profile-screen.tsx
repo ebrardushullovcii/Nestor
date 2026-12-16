@@ -1,7 +1,6 @@
 import { getRunningResumeImportProgress } from "@renderer/features/job-finder/lib/profile-resume-panel-utils";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { evaluateProfileSetupReadiness } from "@nestor/contracts";
 import type {
   CandidateProfile,
   EditableSourceInstructionArtifact,
@@ -37,6 +36,7 @@ import { ProfileResumePanel } from "../components/profile/profile-resume-panel";
 import { ProfileReadyBanner } from "../components/profile/profile-ready-banner";
 import {
   focusProfileImportSuggestion,
+  getImportSuggestionFormRecordId,
   getNeedsYouSuggestionPath,
   getProfileImportSuggestionDestination,
 } from "../components/profile/profile-import-suggestion-navigation";
@@ -60,10 +60,7 @@ import {
   buildProfilePayload,
   buildSearchPreferencesPayload,
 } from "../lib/profile-editor";
-import {
-  countRequiredRemaining,
-  type ProfileSection,
-} from "../lib/profile-screen-progress";
+import { type ProfileSection } from "../lib/profile-screen-progress";
 import {
   buildCanonicalAwareProfilePayload,
   useProfileScreenForms,
@@ -106,9 +103,12 @@ export function ProfileScreen(props: {
   projectOptions?: readonly { value: string; label: string }[];
   recordPaging?: ReactNode;
   recordStatus?: ReactNode;
-  recordSummary?: Pick<ProfileOverview, "counts" | "experienceRequired">;
+  recordSummary?: Pick<ProfileOverview, "counts">;
   sourceInfo?: { hasResumeText: boolean; hasSavedResumeFile: boolean };
   actionState: { message: string | null };
+  /** Sticky refusal from the last failed resume upload/analysis. */
+  importError?: string | null;
+  onDismissImportError?: () => void;
   importResumeGuardMessage: string | null;
   pendingActions: ProfileScreenPendingActions;
   onApplyProfileSetupReviewAction: (
@@ -135,6 +135,11 @@ export function ProfileScreen(props: {
    * the edits could not be saved; the screen says why.
    */
   onLeaveSaveChange?: (save: (() => Promise<boolean>) | null) => void;
+  /**
+   * Hands the shell a callback for "Discard and leave" so autosave does not
+   * flush the discarded draft on unmount.
+   */
+  onLeaveDiscardChange?: (discard: (() => void) | null) => void;
   /**
    * Reports each user-authored draft edit so the shell can retire an
    * exact-request save retry captured before the edit.
@@ -212,6 +217,13 @@ export function ProfileScreen(props: {
     useRef<ResumeImportFieldCandidateSummary | null>(null);
   const [importSuggestionFocusRequest, setImportSuggestionFocusRequest] =
     useState(0);
+  // A review item's edit action asked for this drafted record. Unsaved
+  // imported suggestions are shown in their list only once asked for.
+  const [suggestionFocusRecord, setSuggestionFocusRecord] = useState<{
+    section: "experience" | "background";
+    recordId: string;
+    signal: string;
+  } | null>(null);
   const {
     editBaseline,
     expectOwnSave,
@@ -228,7 +240,7 @@ export function ProfileScreen(props: {
     preferencesForm,
     profileForm,
     sections: pageSections,
-    enabledSiteCount,
+    readiness,
     setValidationMessage,
     validationMessage,
   } = useProfileScreenForms({
@@ -242,38 +254,8 @@ export function ProfileScreen(props: {
   const sections = pageSections.map((section) => {
     const summary = props.recordSummary;
     if (!summary) return section;
-    if (section.id === "experience") {
-      const current = profileForm.getValues().records.experiences;
-      const filled = (
-        rows: readonly {
-          title?: string | null;
-          companyName?: string | null;
-          startDate?: string | null;
-        }[],
-      ) =>
-        rows.reduce(
-          (sum, row) =>
-            sum +
-            [row.title, row.companyName, row.startDate].filter((value) =>
-              value?.trim(),
-            ).length,
-          0,
-        );
-      const required = {
-        filled:
-          summary.experienceRequired.filled +
-          filled(current) -
-          filled(profile.experiences),
-        total: Math.max(
-          1,
-          ((summary.counts.experiences ?? 0) +
-            current.length -
-            profile.experiences.length) *
-            3,
-        ),
-      };
-      return { ...section, progress: { ...section.progress, required } };
-    }
+    if (section.id === "experience" && summary.counts.experiences)
+      return { ...section, progress: { filled: 1, total: 1, percent: 100 } };
     if (
       section.id === "background" &&
       Object.entries(summary.counts).some(
@@ -425,16 +407,8 @@ export function ProfileScreen(props: {
     enabled: profileSetupState.status !== "completed",
     isResumePending: pendingActions.profileSetup,
     onResume: onResumeProfileSetup,
-    readiness: evaluateProfileSetupReadiness(
-      draftProfileResult.payload ?? profile,
-      draftSearchPreferencesResult.payload ?? searchPreferences,
-      enabledSiteCount,
-    ),
+    readiness,
     reviewItems: pendingSetupItems,
-    fieldsToFill: sections.reduce(
-      (sum, section) => sum + countRequiredRemaining(section.progress),
-      0,
-    ),
   });
   const profileStatusItems: PageStatusItem[] = [
     ...(setupStatusItem ? [setupStatusItem] : []),
@@ -528,19 +502,16 @@ export function ProfileScreen(props: {
     }
 
     setValidationMessage(null);
+    expectOwnSave(profileResult.payload, preferencesResult.payload);
     return onSaveAll(
       profileResult.payload,
       preferencesResult.payload,
       activeSection === "sources" ? "sources" : undefined,
+      editBaseline,
     );
   }
 
   const [typing, setTyping] = useState(false);
-  const saving = pendingActions.profileMutation || draftDiffers;
-  useEffect(() => {
-    // Typed text reached the draft: the save line follows the save now.
-    if (saving) setTyping(false);
-  }, [saving]);
   const autosave = useProfileAutosave({
     value:
       draftDiffers &&
@@ -554,7 +525,9 @@ export function ProfileScreen(props: {
         : null,
     // Keep the preserved draft until text AND deferred visual writes finish.
     // The form hook rebases disjoint changes and still flags true overlaps.
+    // Never flush an unresolved background conflict on unmount.
     blocked: hasBackgroundConflict || importPending,
+    flushOnUnmount: !hasBackgroundConflict,
     preserve: props.onPreserveEdits
       ? ({ profile, goals, baseline }) =>
           props.onPreserveEdits!(profile, goals, baseline)
@@ -588,12 +561,25 @@ export function ProfileScreen(props: {
   };
   const leaveSave = useRef(saveBeforeLeaving);
   leaveSave.current = saveBeforeLeaving;
-  const { onLeaveSaveChange } = props;
+  const { onLeaveSaveChange, onLeaveDiscardChange } = props;
   useEffect(() => {
     if (!onLeaveSaveChange) return;
     onLeaveSaveChange(() => leaveSave.current());
     return () => onLeaveSaveChange(null);
   }, [onLeaveSaveChange]);
+  const leaveDiscard = useRef(() => {
+    autosave.cancel();
+    void props.onDiscardEdits?.();
+  });
+  leaveDiscard.current = () => {
+    autosave.cancel();
+    void props.onDiscardEdits?.();
+  };
+  useEffect(() => {
+    if (!onLeaveDiscardChange) return;
+    onLeaveDiscardChange(() => leaveDiscard.current());
+    return () => onLeaveDiscardChange(null);
+  }, [onLeaveDiscardChange]);
 
   function handleResumeIdentityChoice(choice: "profile_name" | "resume_name") {
     const profileResult = buildCanonicalAwareProfilePayload({
@@ -625,7 +611,8 @@ export function ProfileScreen(props: {
           }
         : useResumeSourceNameForProfile(profileResult.payload);
     setValidationMessage(null);
-    void onSaveAll(nextProfile, preferencesResult.payload);
+    expectOwnSave(nextProfile, preferencesResult.payload);
+    void onSaveAll(nextProfile, preferencesResult.payload, undefined, editBaseline);
   }
 
   function handleReviewImportSuggestion(
@@ -678,6 +665,10 @@ export function ProfileScreen(props: {
         compact={!resumeDetailsOpen}
         onToggleDetails={() => setResumeDetailsOpen((open) => !open)}
         importDisabledReason={importResumeGuardMessage}
+        importError={props.importError ?? null}
+        {...(props.onDismissImportError
+          ? { onDismissImportError: props.onDismissImportError }
+          : {})}
         isProfileReady={profileSetupState.status === "completed"}
         isAnalyzeProfilePending={pendingActions.analyzeProfile}
         isImportResumePending={importPending}
@@ -773,9 +764,12 @@ export function ProfileScreen(props: {
                         (pendingActions.profileMutation || draftDiffers
                           ? "Saving…"
                           : typing
-                            ? "Not saved yet: saves when you leave the field."
-                            : (props.actionState.message ??
-                              "Changes save automatically."))}
+                            ? "Not saved yet. Press Enter or leave the field to add it."
+                            : ((props.actionState.message &&
+                              (resumePanel === null ||
+                                props.actionState.message !== props.importError)
+                                ? props.actionState.message
+                                : null) ?? "Changes save automatically."))}
                     </span>
                   )}
                 </div>
@@ -805,7 +799,21 @@ export function ProfileScreen(props: {
         // skill, a list entry) is not in the draft yet: the save line says
         // so instead of "Profile saved." beside it.
         onBlur={() => setTyping(false)}
-        onInput={() => setTyping(true)}
+        onInput={({ target }) => {
+          if (
+            target instanceof HTMLInputElement &&
+            target.hasAttribute("data-profile-list-input")
+          )
+            setTyping(Boolean(target.value.trim()));
+        }}
+        onKeyDown={({ key, target }) => {
+          if (
+            key === "Enter" &&
+            target instanceof HTMLInputElement &&
+            target.hasAttribute("data-profile-list-input")
+          )
+            setTyping(false);
+        }}
       >
         {/* One column no wider than the page: an auto column took the tab
             strip's and the resume strip's whole width, running them and the
@@ -870,6 +878,7 @@ export function ProfileScreen(props: {
                       latestResumeImportReviewCandidates={
                         latestResumeImportReviewCandidates
                       }
+                      profile={profile}
                       onApplyReviewAction={
                         props.onApplyProfileSetupReviewAction
                       }
@@ -915,7 +924,29 @@ export function ProfileScreen(props: {
                         const candidate = item.sourceCandidateId
                           ? importCandidateById.get(item.sourceCandidateId)
                           : null;
-                        if (candidate) focusProfileImportSuggestion(candidate);
+                        if (!candidate) return;
+                        const recordId =
+                          getImportSuggestionFormRecordId(candidate);
+                        const section =
+                          candidate.target.section === "experience"
+                            ? "experience"
+                            : candidate.target.section === "education"
+                              ? "background"
+                              : null;
+                        if (recordId && section) {
+                          setSuggestionFocusRecord({
+                            section,
+                            recordId,
+                            signal: `${recordId}:${Date.now()}`,
+                          });
+                          // The row mounts in this click's commit; focus it
+                          // on the next frame.
+                          window.requestAnimationFrame(() => {
+                            focusProfileImportSuggestion(candidate);
+                          });
+                          return;
+                        }
+                        focusProfileImportSuggestion(candidate);
                       }}
                     />
                   </div>
@@ -945,6 +976,7 @@ export function ProfileScreen(props: {
                       }}
                       backgroundArrays={backgroundArrays}
                       experienceArray={experienceArray}
+                      focusRecord={suggestionFocusRecord}
                       {...(props.experienceOptions
                         ? { experienceOptions: props.experienceOptions }
                         : {})}

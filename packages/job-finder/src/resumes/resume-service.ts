@@ -1,6 +1,9 @@
 import {
   createResumeListingReader,
+  hasPostingText,
   isRecoverablePostingReadError,
+  PostingAccessBlockedError,
+  PostingAiAccessError,
   PostingClosedError,
   PostingIneligibleError,
   PostingMismatchError,
@@ -10,26 +13,31 @@ import { createResumeCommandReads } from "./resume-commands";
 import { editResumeDraft, dropsResumeContent } from "./edit-resume";
 import type { EditResumeInput } from "@nestor/contracts";
 import {
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
+  aiProviderAccessReasonFromMessage,
   getAiProviderAccessFailure,
   getRejectedModelRequest,
   isAiProviderAccessMessage,
   isAiProviderRateLimited,
   isAiServiceBusy,
+  NO_AI_PROVIDER_REASON,
   parseUsageSiteId,
   withModelProviderProgress,
   withModelUsageContext,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 import {
+  AiBehaviorPreferenceSchema,
   hasProfileSetupPlaceholderValue,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   normalizeEmployerKey,
-  speedLevelOf,
+  resolveSpeedLimits,
   writesResumesOnShortlist,
   type CandidateProfile,
   type ReadDiscoveryPostingPage,
   type ResumeCommandOutputs,
   type ResumeDraft,
+  type ResumeFailureAccessReason,
   type ResumeLevel,
   type SpeedLevel,
 } from "@nestor/contracts";
@@ -65,6 +73,10 @@ import {
   extractUserRewriteNoteFromDraft,
   stripPendingUserRewriteNote,
 } from "./resume-change-diff";
+import {
+  resumeWriterWaitingForProfile,
+  resumeWriterWaitingForProfileStores as waitingForProfile,
+} from "./resume-writer-profile-wait";
 
 type ResumePipelineLimits = {
   /** Stage 1 (browser listing verification) concurrent slots when idle. */
@@ -173,6 +185,8 @@ export type ResumeView = ResumeCommandOutputs["get_resume"];
 
 export type ResumeService = ReturnType<typeof createResumeService>;
 
+export { resumeWriterWaitingForProfile };
+
 /**
  * Writes a resume for every shortlisted job, several at once, and owns the
  * editor's actions on them. Approving one moves its job to the `resume`
@@ -183,7 +197,8 @@ export function createResumeService(deps: ResumeServiceDeps) {
   const resumes: ResumeStore = createResumeStore(store);
   let currentSpeedLevel: SpeedLevel = "standard";
   const verifiers = createAdaptiveConcurrencyLimiter({
-    max: RESUME_PIPELINE_LIMITS[currentSpeedLevel].verify,
+    // Manual writes can arrive before the first settings read has resolved.
+    max: 1,
     min: 2,
   });
   const writers = createAdaptiveConcurrencyLimiter({
@@ -193,6 +208,9 @@ export function createResumeService(deps: ResumeServiceDeps) {
   const running = new Map<number, AbortController>();
   const runningLeases = new Map<number, ResumeWriteLease>();
   const pendingImmediate = new Set<number>();
+  // A manual write must survive transient interruptions even when the user
+  // has opted out of automatic writing for the rest of the shortlist.
+  const deferredManual = new Map<number, number>();
   const pendingRewriteNotes = new Map<number, string>();
   const rejectedRequests = new Set<number>();
   const scheduled = new Map<number, ReturnType<typeof setTimeout>>();
@@ -218,6 +236,27 @@ export function createResumeService(deps: ResumeServiceDeps) {
             readSavedAnswers: () => readSavedFitAnswers(store),
             readCountryOptionFallbacks: (currentCountry) =>
               readSavedCountryOptionFallbacks(store, currentCountry),
+            resolveEligibilityConflictPolicy: (job, settings) => {
+              const isDailyRun = Boolean(
+                store
+                  .sql("SELECT 1 FROM daily_run_shortlist WHERE job_id = ?")
+                  .get(job.id),
+              );
+              if (isDailyRun) return "skip";
+              const confirmed = Boolean(
+                store
+                  .sql(
+                    "SELECT 1 FROM applications WHERE job_id = ? AND eligibility_conflict_confirmed = 1",
+                  )
+                  .get(job.id),
+              );
+              if (confirmed) return "always_apply";
+              // A shortlisted job is the person's own selection. Under
+              // "ask_once" Apply asks about a conflict on the form, so the
+              // writer must not settle it as a skip first.
+              return AiBehaviorPreferenceSchema.parse(settings.aiBehavior ?? {})
+                .applying.eligibilityConflictBehavior;
+            },
             readPriorApplication: (jobId) => {
               const prior = store
                 .sql(
@@ -251,18 +290,27 @@ export function createResumeService(deps: ResumeServiceDeps) {
   let unsubscribe: (() => void) | null = null;
   let unsubscribeApplyActivity: (() => void) | null = null;
   let stopWatchingAccess: (() => void) | null = null;
-  let waitingForProfile = false;
   let profileRevision = 0;
+  let accessRecovery = 0;
   let activeAutoVerifiers = 0;
   let activeAutoWriters = 0;
   let pendingVerifyAcquires = 0;
   let pendingWriteAcquires = 0;
   let verifiedAwaitingWriter = 0;
   let writeOnShortlist: boolean | null = null;
+  let lastResolvedWriteOnShortlist: boolean | null = null;
+  let profileHasEvidence: boolean | null = null;
   let writeOnShortlistRead = 0;
   let syncWriteOnShortlistInFlight = false;
+  let unknownAccessProbeDone = false;
 
   const access = deps.aiAccess ?? APP_AI_ACCESS;
+
+  const isAiAccessFailureRow = (row: {
+    failure?: { kind?: string } | null | undefined;
+    error?: string | null | undefined;
+  }): boolean =>
+    row.failure?.kind === "ai_access" || isAiProviderAccessMessage(row.error);
 
   type StageWaiter = {
     jobId: number;
@@ -345,7 +393,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
     activeAutoWriters < effectiveWriteAutoLimit() &&
     writers.active() + pendingWriteAcquires < writers.capacity();
 
-  const scheduleSearchRecheck = () => {
+  const scheduleQueueRecheck = () => {
     if (stopped || searchRecheckTimer || retryTimer) return;
     searchRecheckTimer = setTimeout(() => {
       searchRecheckTimer = null;
@@ -376,16 +424,19 @@ export function createResumeService(deps: ResumeServiceDeps) {
       isSearchRunning() &&
       (verifyWaiters.length > 0 || writeWaiters.length > 0)
     ) {
-      scheduleSearchRecheck();
+      scheduleQueueRecheck();
     }
   };
 
   const syncSpeedLevel = (settings: ResumeWriterInputs["settings"]) => {
-    const nextLevel = speedLevelOf(settings);
-    if (nextLevel === currentSpeedLevel) return;
-    currentSpeedLevel = nextLevel;
-    const limits = RESUME_PIPELINE_LIMITS[nextLevel];
-    verifiers.setMax(limits.verify);
+    const { level, searchPages } = resolveSpeedLimits(settings);
+    const limits = RESUME_PIPELINE_LIMITS[level];
+    // Posting reads use browser pages. Apply the exact page setting even
+    // when the preset is unchanged, without throttling the AI writers.
+    const verify = Math.min(searchPages, limits.verify);
+    if (level === currentSpeedLevel && verify === verifiers.max()) return;
+    currentSpeedLevel = level;
+    verifiers.setMax(verify);
     writers.setMax(limits.write);
     wakeStageGates();
   };
@@ -437,7 +488,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
           takeAuto();
           countedAsAuto = true;
         } else {
-          if (isSearchRunning() && !retryTimer) scheduleSearchRecheck();
+          if (isSearchRunning() && !retryTimer) scheduleQueueRecheck();
           await new Promise<void>((resolve, reject) => {
             const entry: StageWaiter = {
               jobId,
@@ -549,21 +600,36 @@ export function createResumeService(deps: ResumeServiceDeps) {
         if (stopped || read !== writeOnShortlistRead) return;
         syncWriteOnShortlistInFlight = false;
         syncSpeedLevel(inputs.settings);
-        writeOnShortlist = writesResumesOnShortlist(inputs.settings);
+        profileHasEvidence = hasResumeWriterEvidence(inputs.profile);
+        const nextWriteOnShortlist = writesResumesOnShortlist(inputs.settings);
+        const enabledFromDisabled =
+          lastResolvedWriteOnShortlist === false && nextWriteOnShortlist;
+        lastResolvedWriteOnShortlist = nextWriteOnShortlist;
+        writeOnShortlist = nextWriteOnShortlist;
         if (writeOnShortlist) {
+          if (enabledFromDisabled) unknownAccessProbeDone = false;
           wakeStageGates();
-          pump();
+          if (profileHasEvidence) {
+            if (!retryRefusedWrites()) {
+              pump();
+              probeOneRefusedWrite();
+            }
+          } else {
+            pump();
+          }
         } else {
           for (const timer of scheduled.values()) clearTimeout(timer);
           scheduled.clear();
           deferAllGateWaiters();
+          retryRefusedWrites();
         }
       })
       .catch(() => {
         if (read === writeOnShortlistRead) {
           syncWriteOnShortlistInFlight = false;
+          // At startup there may be no further store events to wake the queue.
+          scheduleQueueRecheck();
         }
-        // Defer until a subsequent shortlist/pump/settings event retries.
       });
   };
 
@@ -584,15 +650,17 @@ export function createResumeService(deps: ResumeServiceDeps) {
     };
     const { signal } = controller;
     const usesBrowserVerification = Boolean(deps.browserRuntime);
+    const startAtWriteStage =
+      !usesBrowserVerification || resumes.isListingVerified(jobId);
     let releaseVerify: (() => void) | null = null;
     let releaseWrite: (() => void) | null = null;
     let inWriterBuffer = false;
-    let activeStage: "verify" | "write" = usesBrowserVerification
-      ? "verify"
-      : "write";
+    let activeStage: "verify" | "write" = startAtWriteStage
+      ? "write"
+      : "verify";
     try {
       if (stopped || signal.aborted) return;
-      if (usesBrowserVerification) {
+      if (!startAtWriteStage) {
         releaseVerify = await acquireStagePermit(
           jobId,
           "verify",
@@ -612,10 +680,24 @@ export function createResumeService(deps: ResumeServiceDeps) {
       if (stopped || signal.aborted) return;
 
       const readAtRevision = profileRevision;
-      const inputs = await deps.readInputs();
+      let inputs: ResumeWriterInputs;
+      try {
+        inputs = await deps.readInputs();
+      } catch {
+        // No lease exists yet. Automatic jobs re-enter via the ordinary
+        // shortlist delay. A manual request needs its own wake-up.
+        if (!stopped && !signal.aborted && isImmediate) {
+          deferredManual.set(jobId, Date.now() + SEARCH_RECHECK_MS);
+          scheduleQueueRecheck();
+        }
+        return;
+      }
+      if (stopped || signal.aborted) return;
       syncSpeedLevel(inputs.settings);
+      profileHasEvidence = hasResumeWriterEvidence(inputs.profile);
       const prevWriteOnShortlist = writeOnShortlist;
       writeOnShortlist = writesResumesOnShortlist(inputs.settings);
+      lastResolvedWriteOnShortlist = writeOnShortlist;
       if (prevWriteOnShortlist !== false && writeOnShortlist === false) {
         for (const timer of scheduled.values()) clearTimeout(timer);
         scheduled.clear();
@@ -634,10 +716,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
       // before starting paid work so active limits stay strictly respected.
       if (!isImmediate) {
         if (
-          usesBrowserVerification &&
+          releaseVerify !== null &&
           activeAutoVerifiers > effectiveVerifyAutoLimit()
         ) {
-          releaseVerify?.();
+          releaseVerify();
           releaseVerify = null;
           releaseVerify = await acquireStagePermit(
             jobId,
@@ -647,10 +729,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
             markImmediate,
           );
         } else if (
-          !usesBrowserVerification &&
+          releaseWrite !== null &&
           activeAutoWriters > effectiveWriteAutoLimit()
         ) {
-          releaseWrite?.();
+          releaseWrite();
           releaseWrite = null;
           releaseWrite = await acquireStagePermit(
             jobId,
@@ -670,23 +752,55 @@ export function createResumeService(deps: ResumeServiceDeps) {
       }
 
       if (!hasResumeWriterEvidence(inputs.profile)) {
-        if (readAtRevision === profileRevision) waitingForProfile = true;
+        if (isImmediate) deferredManual.set(jobId, 0);
+        if (
+          readAtRevision === profileRevision &&
+          !waitingForProfile.has(store)
+        ) {
+          waitingForProfile.add(store);
+          store.notify({
+            cause: "resume",
+            stages: ["shortlisted"],
+            ids: null,
+            searchId: null,
+          });
+        }
         return;
       }
+      const current = resumes.get(jobId);
+      const currentDraft = current?.draft;
       const rewriteNote =
-        pendingRewriteNotes.get(jobId) ??
-        extractUserRewriteNoteFromDraft(resumes.get(jobId)?.draft) ??
-        null;
+        pendingRewriteNotes.get(jobId) ?? pendingNoteForLevel(current);
       const lease = resumes.startWritingLease(
         jobId,
         resolveProfileResumeLevel(inputs),
       );
       if (!lease) return;
       runningLeases.set(jobId, lease);
+      const recoveryAtStart = accessRecovery;
+      let listingVerified = Boolean(lease.listingVerified);
       let settled = false;
       try {
         let job = requireJob(jobId);
-        if (lease.level !== "original") {
+        const canReuseVerifiedListing =
+          listingVerified &&
+          hasPostingText(job, job.description) &&
+          !job.stageNote?.startsWith("Closed:");
+        if (lease.level !== "original" && !canReuseVerifiedListing) {
+          activeStage = "verify";
+          if (usesBrowserVerification && !releaseVerify) {
+            if (releaseWrite) {
+              releaseWrite();
+              releaseWrite = null;
+            }
+            releaseVerify = await acquireStagePermit(
+              jobId,
+              "verify",
+              signal,
+              isImmediate,
+              markImmediate,
+            );
+          }
           const currentJob = requireJob(jobId);
           job = await withModelUsageContext(
             {
@@ -694,8 +808,23 @@ export function createResumeService(deps: ResumeServiceDeps) {
               siteId: parseUsageSiteId(currentJob.sightings[0]?.sourceId),
               applicationId: null,
             },
-            () => withListing(currentJob, signal),
+            () =>
+              withListing(currentJob, signal, {
+                assertCurrent() {
+                  const row = resumes.get(jobId);
+                  if (
+                    runningLeases.get(jobId) !== lease ||
+                    row?.state !== "writing" ||
+                    row.level !== lease.level ||
+                    row.updatedAt !== lease.updatedAt ||
+                    store.getJob(jobId)?.stage !== "shortlisted"
+                  )
+                    throw new GateDeferredError();
+                },
+              }),
           );
+          resumes.markListingVerified(jobId, lease);
+          listingVerified = true;
           if (usesBrowserVerification) verifiers.recordSuccess();
         }
         const readyForStage2 =
@@ -755,7 +884,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
           level: lease.level,
           signal,
           ...(isImmediate ? { bypassPrefixWarm: true } : {}),
-          ...(rewriteNote ? { rewriteNote } : {}),
+          ...(rewriteNote ? { rewriteNote, currentDraft } : {}),
         });
         if (
           stopped ||
@@ -771,7 +900,23 @@ export function createResumeService(deps: ResumeServiceDeps) {
       } catch (error) {
         // A write the app's shutdown stopped is picked up at the next start.
         if (stopped) return;
-        if (signal.aborted || error instanceof GateDeferredError) {
+        const aiAccess = resolveResumeAiAccessError(error);
+        if (aiAccess && access.status() === "unknown") {
+          unknownAccessProbeDone = true;
+        }
+        if (isImmediate && !signal.aborted && aiAccess) {
+          deferredManual.set(jobId, 0);
+        }
+        // Recovery can reach the account listeners before a refused
+        // request unwinds. The failed-row sweep then missed this lease.
+        if (
+          signal.aborted ||
+          error instanceof GateDeferredError ||
+          (recoveryAtStart !== accessRecovery &&
+            access.status() === "available" &&
+            (isImmediate || writeOnShortlist === true) &&
+            Boolean(aiAccess))
+        ) {
           resumes.requeue(jobId, lease);
           settled = true;
         } else if (getRejectedModelRequest(error)) {
@@ -779,9 +924,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
           resumes.parkWriting(jobId, NESTOR_REQUEST_REJECTED_MESSAGE, lease);
           settled = true;
         } else if (
-          !getAiProviderAccessFailure(error) &&
+          !aiAccess &&
           (isAiProviderRateLimited(error) || isAiServiceBusy(error))
         ) {
+          if (isImmediate) deferredManual.set(jobId, 0);
           if (activeStage === "verify") verifiers.recordOverload();
           else writers.recordOverload();
           if (searchRecheckTimer) {
@@ -796,7 +942,9 @@ export function createResumeService(deps: ResumeServiceDeps) {
           resumes.requeue(jobId, lease);
           settled = true;
         } else if (error instanceof PostingClosedError) {
-          resumes.failWriting(jobId, describeFailure(error), lease);
+          resumes.failWriting(jobId, error.message, lease, {
+            postingResult: error.postingResult,
+          });
           store.transaction(() => {
             const retired = store
               .sql(
@@ -819,13 +967,59 @@ export function createResumeService(deps: ResumeServiceDeps) {
             }
           });
           settled = true;
-        } else if (isRecoverablePostingReadError(error)) {
-          resumes.failWriting(jobId, describeFailure(error), lease, {
+        } else if (
+          error instanceof PostingIneligibleError ||
+          error instanceof PostingMismatchError
+        ) {
+          resumes.failWriting(jobId, error.message, lease, {
+            postingResult: error.postingResult,
+          });
+          settled = true;
+        } else if (aiAccess) {
+          resumes.failWriting(jobId, aiAccess.message, lease, {
+            failure: {
+              stage: activeStage,
+              kind: "ai_access",
+              ...(aiAccess.reason ? { accessReason: aiAccess.reason } : {}),
+              ...(listingVerified ? { verifiedListing: true } : {}),
+            },
+          });
+          settled = true;
+        } else if (error instanceof PostingAccessBlockedError) {
+          resumes.failWriting(jobId, error.message, lease, {
             recoverableRead: true,
+            failure: {
+              stage: "verify",
+              kind: error.accessBlockerReason,
+            },
+          });
+          settled = true;
+        } else if (error instanceof PostingUnreadableError) {
+          resumes.failWriting(jobId, error.message, lease, {
+            recoverableRead: true,
+            failure: {
+              stage: "verify",
+              kind: "unreadable",
+            },
+          });
+          settled = true;
+        } else if (isRecoverablePostingReadError(error)) {
+          resumes.failWriting(jobId, error.message, lease, {
+            recoverableRead: true,
+            failure: {
+              stage: "verify",
+              kind: "discovery",
+            },
           });
           settled = true;
         } else {
-          resumes.failWriting(jobId, describeFailure(error), lease);
+          resumes.failWriting(jobId, describeWriterFailure(error), lease, {
+            failure: {
+              stage: activeStage,
+              kind: activeStage === "write" ? "generation" : "discovery",
+              ...(listingVerified ? { verifiedListing: true } : {}),
+            },
+          });
           settled = true;
         }
       } finally {
@@ -862,7 +1056,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
       const rerunImmediate = !stopped && pendingImmediate.delete(jobId);
       if (rerunImmediate) {
         pump(jobId);
-      } else if (!retryTimer && !waitingForProfile) {
+      } else if (!retryTimer && !waitingForProfile.has(store)) {
         wakeStageGates();
         pump();
       }
@@ -871,6 +1065,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
 
   function launch(jobId: number, immediate = false) {
     scheduled.delete(jobId);
+    deferredManual.delete(jobId);
     if (
       stopped ||
       running.has(jobId) ||
@@ -889,7 +1084,11 @@ export function createResumeService(deps: ResumeServiceDeps) {
   }
 
   function pump(immediateId?: number) {
-    if (stopped || waitingForProfile) return;
+    if (stopped) return;
+    if (waitingForProfile.has(store)) {
+      if (immediateId !== undefined) deferredManual.set(immediateId, 0);
+      return;
+    }
     // While the AI account refuses calls, queued writes wait in the queue
     // instead of each failing; the periodic check starts one. The person's
     // own rewrite still goes, and reaches the service now.
@@ -912,6 +1111,21 @@ export function createResumeService(deps: ResumeServiceDeps) {
       }
       return;
     }
+    for (const [id, retryAt] of deferredManual) {
+      if (running.has(id)) continue;
+      if (retryAt > Date.now()) {
+        scheduleQueueRecheck();
+        continue;
+      }
+      const current = resumes.get(id);
+      if (current?.state === "failed" && isAiAccessFailureRow(current))
+        continue;
+      deferredManual.delete(id);
+      if (!current || current.state === "queued") {
+        clearTimeout(scheduled.get(id));
+        launch(id, true);
+      }
+    }
     if (immediateId !== undefined && !rejectedRequests.has(immediateId)) {
       if (!promoteParkedWaiter(immediateId) && !running.has(immediateId)) {
         const targetJob = store.getJob(immediateId);
@@ -931,8 +1145,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
       }
       return;
     }
+    let queuedAny = false;
     for (const jobId of resumes.listUnwritten(50, rejectedRequests)) {
-      if (running.has(jobId)) continue;
+      queuedAny = true;
+      if (running.has(jobId) || deferredManual.has(jobId)) continue;
       if (!scheduled.has(jobId)) {
         scheduled.set(
           jobId,
@@ -940,10 +1156,14 @@ export function createResumeService(deps: ResumeServiceDeps) {
         );
       }
     }
+    if (!queuedAny) probeOneRefusedWrite();
   }
 
   /** A job moved off Shortlisted mid-write stops writing; it resumes if it comes back. */
   function stopWritesThatLeft() {
+    for (const id of deferredManual.keys()) {
+      if (store.getJob(id)?.stage !== "shortlisted") deferredManual.delete(id);
+    }
     for (const [jobId, timer] of scheduled) {
       if (store.getJob(jobId)?.stage === "shortlisted") continue;
       clearTimeout(timer);
@@ -965,40 +1185,118 @@ export function createResumeService(deps: ResumeServiceDeps) {
   }
 
   /**
-   * Resumes the AI account refused go back in the queue, at its normal
-   * pace: all of them once calls go through again, or the oldest one as the
-   * check while the account still refuses. True when one went back.
+   * Resumes the AI account refused go back in the queue once real provider
+   * access is confirmed (`access.status() === "available"`). When automatic
+   * shortlist writing is disabled, only explicit in-session requests are
+   * recovered so other refused rows are never silently cleared to `queued`.
    */
   function retryRefusedWrites(): boolean {
-    if (stopped) return false;
+    if (
+      stopped ||
+      waitingForProfile.has(store) ||
+      profileHasEvidence === false ||
+      access.status() !== "available" ||
+      writeOnShortlist === null
+    ) {
+      return false;
+    }
     let requeued = false;
-    for (const { jobId, error } of resumes.listFailed())
-      if (isAiProviderAccessMessage(error) && resumes.requeueFailed(jobId))
-        requeued = true;
+    if (writeOnShortlist === true) {
+      for (const { jobId, error, failure } of resumes.listFailed()) {
+        if (
+          isAiAccessFailureRow({ error, failure }) &&
+          resumes.requeueFailed(jobId)
+        ) {
+          requeued = true;
+        }
+      }
+    } else {
+      for (const jobId of deferredManual.keys()) {
+        if (running.has(jobId)) continue;
+        if (store.getJob(jobId)?.stage !== "shortlisted") continue;
+        const current = resumes.get(jobId);
+        if (
+          current?.state === "failed" &&
+          isAiAccessFailureRow(current) &&
+          resumes.requeueFailed(jobId)
+        ) {
+          requeued = true;
+        }
+      }
+    }
     if (requeued) pump();
     return requeued;
+  }
+
+  /**
+   * Cold launch starts with `access.status() === "unknown"`. When automatic
+   * shortlist writing is enabled and no unwritten job is queued or running to
+   * exercise the provider, probe at most one oldest refused write once so
+   * earlier refused work is not stranded after the user fixes their account or
+   * model settings — without silently clearing or blanket-retrying the rest.
+   */
+  function probeOneRefusedWrite(): boolean {
+    if (
+      stopped ||
+      retryTimer !== null ||
+      waitingForProfile.has(store) ||
+      profileHasEvidence !== true ||
+      writeOnShortlist !== true ||
+      access.status() !== "unknown" ||
+      unknownAccessProbeDone ||
+      running.size > 0 ||
+      scheduled.size > 0 ||
+      resumes.listUnwritten(1, rejectedRequests).length > 0
+    ) {
+      return false;
+    }
+    const refused = resumes
+      .listFailed()
+      .find((row) => isAiAccessFailureRow(row));
+    if (!refused) return false;
+    unknownAccessProbeDone = true;
+    if (!resumes.requeueFailed(refused.jobId)) return false;
+    clearTimeout(scheduled.get(refused.jobId));
+    launch(refused.jobId, false);
+    return running.has(refused.jobId);
   }
 
   /** The check while the account refuses: one waiting write, started now. */
   function checkWithOneWrite(): boolean {
     if (
       stopped ||
-      waitingForProfile ||
-      running.size > 0 ||
-      writeOnShortlist !== true
+      waitingForProfile.has(store) ||
+      profileHasEvidence === false ||
+      running.size > 0
     ) {
-      if (
-        !stopped &&
-        writeOnShortlist === null &&
-        !syncWriteOnShortlistInFlight
-      ) {
-        syncWriteOnShortlist();
+      return false;
+    }
+    if (writeOnShortlist === null) {
+      if (!syncWriteOnShortlistInFlight) syncWriteOnShortlist();
+      return false;
+    }
+    if (writeOnShortlist === false) {
+      for (const [id, retryAt] of deferredManual) {
+        if (retryAt > Date.now()) continue;
+        if (store.getJob(id)?.stage !== "shortlisted") continue;
+        const current = resumes.get(id);
+        if (current?.state === "failed" && isAiAccessFailureRow(current)) {
+          if (!resumes.requeueFailed(id)) continue;
+          clearTimeout(scheduled.get(id));
+          launch(id, true);
+          return running.has(id);
+        }
+        if (!current || current.state === "queued") {
+          clearTimeout(scheduled.get(id));
+          launch(id, true);
+          return running.has(id);
+        }
       }
       return false;
     }
     const refused = resumes
       .listFailed()
-      .find(({ error }) => isAiProviderAccessMessage(error));
+      .find((row) => isAiAccessFailureRow(row));
     if (refused && !resumes.requeueFailed(refused.jobId)) return false;
     const jobId =
       refused?.jobId ?? resumes.listUnwritten(1, rejectedRequests)[0];
@@ -1008,17 +1306,33 @@ export function createResumeService(deps: ResumeServiceDeps) {
     return running.has(jobId);
   }
 
+  // A failed or interrupted write may retain the preceding draft for Undo.
+  // Its pending instruction belongs to the level that requested the edit.
+  function pendingNoteForLevel(current: ReturnType<ResumeStore["get"]>) {
+    if (
+      current?.state !== "ready" &&
+      current?.previousLevel &&
+      current.previousLevel !== current.level
+    )
+      return null;
+    return extractUserRewriteNoteFromDraft(current?.draft);
+  }
+
   function setLevelInternal(
     jobId: number,
     level: ResumeLevel,
     options?: { preserveRewriteNote?: boolean },
   ) {
     rejectedRequests.delete(jobId);
+    deferredManual.delete(jobId);
+    clearTimeout(scheduled.get(jobId));
+    scheduled.delete(jobId);
     if (!options?.preserveRewriteNote) {
       pendingRewriteNotes.delete(jobId);
       const existing = resumes.get(jobId);
       if (
-        existing?.draft &&
+        existing?.state === "ready" &&
+        existing.draft &&
         extractUserRewriteNoteFromDraft(existing.draft) !== null
       ) {
         resumes.saveDraft(
@@ -1076,8 +1390,11 @@ export function createResumeService(deps: ResumeServiceDeps) {
       if (!stopped) return;
       stopped = false;
       rejectedRequests.clear();
-      waitingForProfile = false;
+      waitingForProfile.delete(store);
       writeOnShortlist = null;
+      lastResolvedWriteOnShortlist = null;
+      profileHasEvidence = null;
+      unknownAccessProbeDone = false;
       resumes.requeue();
       unsubscribe = store.onChange((change) => {
         if (change.cause === "settings") {
@@ -1090,10 +1407,16 @@ export function createResumeService(deps: ResumeServiceDeps) {
           return;
         }
         if (change.cause === "profile") {
+          const hadNoEvidence = profileHasEvidence === false;
           profileRevision++;
-          waitingForProfile = false;
+          waitingForProfile.delete(store);
           wakeStageGates();
-          pump();
+          if (hadNoEvidence) {
+            profileHasEvidence = null;
+            syncWriteOnShortlist();
+          } else if (!retryRefusedWrites()) {
+            pump();
+          }
           return;
         }
         if (change.cause === "found" || change.cause === "fit") return;
@@ -1113,26 +1436,32 @@ export function createResumeService(deps: ResumeServiceDeps) {
           return;
         }
         if (status !== "available") return;
+        accessRecovery++;
+        unknownAccessProbeDone = false;
         wakeStageGates();
         if (!retryRefusedWrites()) pump();
       });
-      const stopChecking = access.onRecheck(checkWithOneWrite);
+      const stopChecking = access.onRecheck(checkWithOneWrite, ["writing"]);
       stopWatchingAccess = () => {
         stopHearing();
         stopChecking();
       };
-      // A resume the account refused before this start is tried again now,
-      // unless the account is known to refuse still; then it waits.
-      if (access.status() !== "blocked") retryRefusedWrites();
+      // Wait for settings to resolve before touching refused rows: on cold
+      // launch `access.status()` is unknown and automatic writing may be off.
       syncWriteOnShortlist();
     },
 
     stop() {
       stopped = true;
+      waitingForProfile.delete(store);
       writeOnShortlist = null;
+      lastResolvedWriteOnShortlist = null;
+      profileHasEvidence = null;
+      unknownAccessProbeDone = false;
       writeOnShortlistRead++;
       syncWriteOnShortlistInFlight = false;
       pendingImmediate.clear();
+      deferredManual.clear();
       pendingRewriteNotes.clear();
       for (const [jobId, lease] of runningLeases) {
         resumes.releaseWriteLease(jobId, lease);
@@ -1193,6 +1522,9 @@ export function createResumeService(deps: ResumeServiceDeps) {
     setLevel,
 
     undoLevel(jobId: number, changeId?: string) {
+      deferredManual.delete(jobId);
+      clearTimeout(scheduled.get(jobId));
+      scheduled.delete(jobId);
       pendingImmediate.delete(jobId);
       pendingRewriteNotes.delete(jobId);
       const restored = resumes.undoLevel(jobId, changeId);
@@ -1204,15 +1536,30 @@ export function createResumeService(deps: ResumeServiceDeps) {
     },
 
     /** Writes a failed or finished resume again at its own level. */
-    rewrite(jobId: number) {
+    rewrite(jobId: number, expectedFailedAt?: string) {
       const current = resumes.get(jobId);
+      // A delayed batch click must never replace a newer draft or retry a different outcome.
+      if (
+        expectedFailedAt !== undefined &&
+        (current?.state !== "failed" ||
+          current.updatedAt !== expectedFailedAt ||
+          store.getJob(jobId)?.stage !== "shortlisted")
+      )
+        throw new Error("This job changed since the list was loaded.");
       if (!current) {
         pump(jobId);
         return null;
       }
-      const persistedNote = extractUserRewriteNoteFromDraft(current.draft);
+      const persistedNote = pendingNoteForLevel(current);
       if (persistedNote) {
         pendingRewriteNotes.set(jobId, persistedNote);
+      }
+      // Retry a parked request on the existing row. Replacing its level
+      // would also replace the Undo captured before the interrupted rewrite.
+      if (current.state === "queued") {
+        rejectedRequests.delete(jobId);
+        pump(jobId);
+        return resumes.get(jobId);
       }
       if (current.state === "failed") {
         rejectedRequests.delete(jobId);
@@ -1245,10 +1592,23 @@ export function createResumeService(deps: ResumeServiceDeps) {
       return this.rewrite(jobId);
     },
 
-    async approve(jobId: number) {
+    async approve(jobId: number, expectedUpdatedAt?: string) {
       const resume = resumes.get(jobId);
       if (!resume || resume.state !== "ready") {
         throw new Error("This resume is still being written.");
+      }
+      if (resume.level === "aggressive" && !expectedUpdatedAt) {
+        throw new Error(
+          "Aggressive resumes require approving the exact draft you reviewed.",
+        );
+      }
+      if (
+        expectedUpdatedAt !== undefined &&
+        resume.updatedAt !== expectedUpdatedAt
+      ) {
+        throw new Error(
+          "This resume changed since approval started. The newer draft was kept; read it before approving.",
+        );
       }
       const pdf = resume.draft
         ? await renderPdf(jobId, resume.draft, null)
@@ -1257,7 +1617,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
         jobId,
         pdf?.path ?? null,
         pdf?.sha256 ?? null,
-        resume.updatedAt,
+        expectedUpdatedAt ?? resume.updatedAt,
       );
     },
 
@@ -1283,25 +1643,48 @@ export function createResumeService(deps: ResumeServiceDeps) {
   };
 }
 
-function describeFailure(error: unknown): string {
-  if (
-    error instanceof PostingClosedError ||
-    error instanceof PostingIneligibleError ||
-    error instanceof PostingMismatchError ||
-    error instanceof PostingUnreadableError
-  )
-    return error.message;
+function resolveResumeAiAccessError(
+  error: unknown,
+): { message: string; reason?: ResumeFailureAccessReason } | null {
   const access = getAiProviderAccessFailure(error);
+  if (access) {
+    return {
+      message: access.message,
+      ...(access.owner === "person" ? { reason: access.reason } : {}),
+    };
+  }
+  if (error instanceof PostingAiAccessError) {
+    const normalized =
+      error.message.trim() === NO_AI_PROVIDER_REASON
+        ? AI_MODEL_NOT_CONFIGURED_MESSAGE
+        : error.message;
+    const reason =
+      error.accessReason ?? aiProviderAccessReasonFromMessage(normalized);
+    return {
+      message: normalized,
+      ...(reason ? { reason } : {}),
+    };
+  }
+  const message = (
+    error instanceof Error ? error.message : String(error)
+  ).trim();
+  if (!isAiProviderAccessMessage(message)) return null;
+  const unwrapped = message.replace(/^The resume could not be written:\s*/u, "");
+  const clean = isAiProviderAccessMessage(unwrapped) ? unwrapped : message;
+  const normalized =
+    clean === NO_AI_PROVIDER_REASON ? AI_MODEL_NOT_CONFIGURED_MESSAGE : clean;
+  const reason = aiProviderAccessReasonFromMessage(normalized);
+  return {
+    message: normalized,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+function describeWriterFailure(error: unknown): string {
+  const access = resolveResumeAiAccessError(error);
   if (access) return access.message;
   const message = (
     error instanceof Error ? error.message : String(error)
   ).trim();
-  if (isAiProviderAccessMessage(message)) {
-    const unwrapped = message.replace(
-      /^The resume could not be written:\s*/u,
-      "",
-    );
-    return isAiProviderAccessMessage(unwrapped) ? unwrapped : message;
-  }
   return `The resume could not be written: ${message}`;
 }

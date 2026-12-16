@@ -39,6 +39,19 @@ describe("focusVisibleListSearch", () => {
     root.remove();
   });
 
+  it("skips a list search inside an inert container covered by a detail sheet", () => {
+    const root = document.createElement("div");
+    const inertList = document.createElement("div");
+    inertList.setAttribute("inert", "");
+    root.append(inertList);
+    document.body.append(root);
+    const covered = field(inertList, "react");
+
+    expect(focusVisibleListSearch(root)).toBe(false);
+    expect(document.activeElement).not.toBe(covered);
+    root.remove();
+  });
+
   it("reports false when the screen has no list search", () => {
     const root = document.createElement("div");
     expect(focusVisibleListSearch(root)).toBe(false);

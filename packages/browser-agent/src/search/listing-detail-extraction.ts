@@ -7,6 +7,8 @@ import type {
   ExtractedListingDetail,
   ExtractListingDetailInput,
 } from "@nestor/contracts";
+import { publicationDate } from "./posting-date";
+import { postingUrlKey } from "./known-listings";
 
 /**
  * Reads the body of a job listing out of its own page HTML, without a browser.
@@ -21,14 +23,18 @@ import type {
 export const LISTING_PAGE_OMISSION_MARKER =
   "[Page text excerpt: middle omitted]";
 
+type PublishedListingDetail = ExtractedListingDetail & {
+  publishedWorkFacts: JsonRecord;
+};
+
 /**
  * Reads the page's own JobPosting record. Returns null when the page publishes
  * none; the caller then hands the page's text to the model.
  */
 export function extractListingDetailFromHtml(
   input: ExtractListingDetailInput,
-): ExtractedListingDetail | null {
-  return extractJobPostingFromJsonLd(input.html, input);
+): PublishedListingDetail | null {
+  return extractJobPostingFromJsonLd(takeScripts(input.html).scripts, input);
 }
 
 // ---------------------------------------------------------------------------
@@ -41,12 +47,55 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readJsonLdBlocks(html: string): unknown[] {
+/** Script attributes follow HTML character reference rules, unlike the raw JSON body. */
+export function scriptType(attributes: string): string {
+  if (!attributes.toLowerCase().includes("type")) return "";
+  const script = parseFragment("<script" + attributes + "></script>")
+    .childNodes[0];
+  return script && isElementNode(script)
+    ? (elementAttr(script, "type") ?? "").trim().toLowerCase()
+    : "";
+}
+
+/**
+ * Script bodies taken out of a page before it is parsed. A board's
+ * hydration payload is often most of its page, and the parser would build it
+ * character by character only for this reader to keep its literal job arrays
+ * and published JSON-LD. Each script stays in place, empty, so the page keeps
+ * its shape; text the parser would not read as a script (comments and the
+ * raw-text elements) is left as it is.
+ */
+export function takeScripts(html: string): {
+  markup: string;
+  scripts: { type: string; body: string }[];
+} {
+  const scripts: { type: string; body: string }[] = [];
+  const markup = html.replace(
+    /<!--[\s\S]*?(?:-->|$)|<(style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])[^>]*>[\s\S]*?(?:<\/\1(?=[\s/>])[^>]*>|$)|<script(?=[\s/>])([^>]*)>([\s\S]*?)(?:<\/script(?=[\s/>])[^>]*>|$)/giu,
+    (
+      match,
+      raw: string | undefined,
+      attributes: string | undefined,
+      body: string | undefined,
+    ) => {
+      if (raw !== undefined || attributes === undefined) return match;
+      scripts.push({
+        type: scriptType(attributes),
+        body: body ?? "",
+      });
+      return `<script${attributes}></script>`;
+    },
+  );
+  return { markup, scripts };
+}
+
+type PageScripts = ReturnType<typeof takeScripts>["scripts"];
+
+function readJsonLdBlocks(scripts: PageScripts): unknown[] {
   const blocks: unknown[] = [];
-  const scriptPattern =
-    /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script\s*>/giu;
-  for (const match of html.matchAll(scriptPattern)) {
-    const raw = match[1]?.trim();
+  for (const { type, body } of scripts) {
+    if (type !== "application/ld+json") continue;
+    const raw = body.trim();
     if (!raw) {
       continue;
     }
@@ -156,6 +205,26 @@ function readOrganizationName(value: unknown): string | null {
   return readString(value);
 }
 
+// The display label can collapse different claims into "Remote (Argentina)".
+// Keep the publisher's field names, values and arrays alongside that summary.
+export function publishedWorkFacts(node: JsonRecord): JsonRecord {
+  const facts: JsonRecord = {};
+  for (const key of [
+    "jobLocation",
+    "applicantLocationRequirements",
+    "jobLocationType",
+    "remote",
+    "isRemote",
+    "workplaceType",
+    "workHours",
+    "timeZone",
+    "travelRequirements",
+  ]) {
+    if (node[key] != null) facts[key] = node[key];
+  }
+  return facts;
+}
+
 const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
 
 function locationCountry(value: unknown): string | null {
@@ -198,21 +267,6 @@ function readLocation(node: JsonRecord): {
     }
   }
 
-  if (places.length === 0 && hints.includes("remote")) {
-    const requirement = node.applicantLocationRequirements;
-    const requirementEntries = Array.isArray(requirement)
-      ? requirement
-      : [requirement];
-    const regions = requirementEntries
-      .map((entry) => readString(entry))
-      .filter((entry): entry is string => Boolean(entry));
-    if (regions.length > 0) {
-      places.push(`Remote (${regions.join(", ")})`);
-    } else {
-      places.push("Remote");
-    }
-  }
-
   // "Austin, Texas, United States" already says "United States": a broader
   // place that is contained in a more specific one adds nothing.
   const unique = [...new Set(places)].filter(
@@ -222,6 +276,16 @@ function readLocation(node: JsonRecord): {
           other !== place && other.toLowerCase().includes(place.toLowerCase()),
       ),
   );
+  // Office addresses and applicant restrictions are independent facts.
+  const requirement = node.applicantLocationRequirements;
+  const regions = (Array.isArray(requirement) ? requirement : [requirement])
+    .map((entry) => readString(entry))
+    .filter((entry): entry is string => Boolean(entry));
+  if (!unique.length && hints.includes("remote")) {
+    unique.push(regions.length ? `Remote (${regions.join(", ")})` : "Remote");
+  } else if (regions.length) {
+    unique.push(`Applicant location requirements: ${regions.join(", ")}`);
+  }
   return {
     location: unique.length > 0 ? unique.join(" · ") : null,
     workModeHints: hints,
@@ -345,22 +409,44 @@ function scoreTitleMatch(
 }
 
 function extractJobPostingFromJsonLd(
-  html: string,
+  scripts: PageScripts,
   input: ExtractListingDetailInput,
-): ExtractedListingDetail | null {
-  const nodes = collectJobPostingNodes(readJsonLdBlocks(html));
+): PublishedListingDetail | null {
+  const nodes = collectJobPostingNodes(readJsonLdBlocks(scripts));
   if (nodes.length === 0) {
     return null;
   }
 
+  // A related vacancy can have the same title and a longer description.
+  // Use the landed URL when the publisher identifies this exact record, and
+  // never attribute another vacancy's JSON-LD record (different URL and
+  // non-matching title) to this posting.
+  const pageKey = postingUrlKey(input.url);
   const ranked = nodes
-    .map((node) => ({
-      node,
-      score: scoreTitleMatch(readString(node.title), input.expectedTitle),
-      descriptionLength: (readString(node.description) ?? "").length,
-    }))
+    .map((node) => {
+      const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
+      const resolvedUrl = rawUrl
+        ? (URL.parse(rawUrl, input.url)?.href ?? rawUrl)
+        : "";
+      const samePage =
+        Boolean(resolvedUrl) && postingUrlKey(resolvedUrl) === pageKey;
+      const differentPage = Boolean(resolvedUrl) && !samePage;
+      return {
+        node,
+        samePage,
+        differentPage,
+        score: scoreTitleMatch(readString(node.title), input.expectedTitle),
+        descriptionLength: (readString(node.description) ?? "").length,
+      };
+    })
+    .filter(
+      (entry) =>
+        !input.expectedTitle || !entry.differentPage || entry.score > 0,
+    )
     .sort(
       (left, right) =>
+        Number(right.samePage) - Number(left.samePage) ||
+        Number(left.differentPage) - Number(right.differentPage) ||
         right.score - left.score ||
         right.descriptionLength - left.descriptionLength,
     );
@@ -369,27 +455,28 @@ function extractJobPostingFromJsonLd(
     return null;
   }
 
-  const descriptionHtml =
-    typeof node.description === "string" ? node.description : "";
-  const fullDescription = htmlToPlainText(descriptionHtml);
-  const description = fullDescription;
-  if (!description) {
-    return null;
-  }
-
+  // The visible page may supply the entire description while only the
+  // structured record carries the employer, dates or location restrictions.
+  const description = htmlToPlainText(
+    typeof node.description === "string" ? node.description : "",
+  );
   const { location, workModeHints } = readLocation(node);
+  const postedAtText = readString(node.datePosted);
+  const postedAt = publicationDate(postedAtText);
 
   return {
     method: "json_ld",
     title: readString(node.title),
     company: readOrganizationName(node.hiringOrganization),
     location,
+    publishedWorkFacts: publishedWorkFacts(node),
     description,
-    descriptionSourceLength: fullDescription.length,
+    descriptionSourceLength: description.length,
     descriptionLikelyTruncated: false,
     salaryText: readSalary(node),
     employmentType: readEmploymentType(node.employmentType),
-    postedAt: readIsoDate(node.datePosted),
+    postedAt,
+    ...(!postedAt && postedAtText ? { postedAtText } : {}),
     validThrough: readIsoDate(node.validThrough),
     workModeHints: [...new Set(workModeHints)],
     directApplyUrl: readDirectApplyUrl(node),
@@ -843,13 +930,40 @@ export function listingPageLinks(
   html: string,
   baseUrl: string,
 ): Array<{ label: string; url: string }> {
+  return listingPageEvidence(parse(html), baseUrl).links;
+}
+
+/** A client-rendered vacancy can publish its text in the document head before the body loads. */
+export function readListingPublication(input: ExtractListingDetailInput) {
+  if (!input.html) return { links: [], descriptions: [], structured: null };
+  const { markup, scripts } = takeScripts(input.html);
+  return {
+    ...listingPageEvidence(parse(markup), input.url),
+    structured: extractJobPostingFromJsonLd(scripts, input),
+  };
+}
+
+export function listingPageEvidence(document: Tree.Node, baseUrl: string) {
   const links: Array<{ label: string; url: string }> = [];
+  const descriptions = new Set<string>();
   const seen = new Set<string>();
-  const document = parse(html);
   const visit = (node: Tree.Node): void => {
     if (isElementNode(node)) {
       const tag = node.tagName.toLowerCase();
       if (NON_TEXT_HTML_TAGS.has(tag)) return;
+      if (tag === "meta") {
+        const field = (
+          elementAttr(node, "property") ?? elementAttr(node, "name")
+        )?.toLowerCase();
+        if (
+          field === "description" ||
+          field === "og:description" ||
+          field === "twitter:description"
+        ) {
+          const content = elementAttr(node, "content")?.trim();
+          if (content) descriptions.add(content);
+        }
+      }
       if (tag === "a") {
         const href = elementAttr(node, "href")?.trim();
         if (href && !href.startsWith("#")) {
@@ -877,5 +991,5 @@ export function listingPageLinks(
     for (const child of childNodesOf(node)) visit(child);
   };
   visit(document);
-  return links;
+  return { links, descriptions: [...descriptions] };
 }

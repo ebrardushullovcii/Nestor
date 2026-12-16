@@ -65,6 +65,25 @@ function addUsageTotals(
   };
 }
 
+/**
+ * Marks this run's timing with its preparation attempt, so its per-request
+ * calls read as one attempt of several rather than one attempt's spike.
+ */
+export function stampApplyTimingAttempt(
+  timing: ApplyAgentTiming,
+  preparationAttempts: number,
+): ApplyAgentTiming {
+  const attemptIndex = Math.max(1, Math.floor(preparationAttempts));
+  return {
+    ...timing,
+    preparationAttempts: attemptIndex,
+    requests: timing.requests.map((request) => ({
+      ...request,
+      attemptIndex: request.attemptIndex ?? attemptIndex,
+    })),
+  };
+}
+
 /** Retain earlier preparations and interrupted attempts; this scope counts actual provider requests, including letters and retries. */
 export function accumulateApplyUsage(
   previous:

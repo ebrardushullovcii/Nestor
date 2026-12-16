@@ -1,7 +1,7 @@
 export interface CustomComboboxState {
   selectedOptionLabel: string;
   selectedItems: string[];
-  hasItemList: boolean;
+  hasSeparateSelection: boolean;
   compositeVisible: boolean;
   unreadable: boolean;
   opaqueBackingValue: string;
@@ -19,16 +19,35 @@ export function collectCustomComboboxStates(
     /^(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an? (?:option|answer|value|item)))?)?[\s.…]*$/iu.test(
       text,
     );
-  const drawn = (node: Element) =>
-    !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
-    node.getClientRects().length > 0 &&
-    getComputedStyle(node).visibility !== "hidden" &&
-    getComputedStyle(node).opacity !== "0";
+  const styleCache = new Map<Element, CSSStyleDeclaration>();
+  const computedStyle = (node: Element): CSSStyleDeclaration => {
+    let style = styleCache.get(node);
+    if (!style) {
+      style = getComputedStyle(node);
+      styleCache.set(node, style);
+    }
+    return style;
+  };
+  const drawnCache = new Map<Element, boolean>();
+  const drawn = (node: Element): boolean => {
+    const cached = drawnCache.get(node);
+    if (cached !== undefined) return cached;
+    let ok = false;
+    if (
+      !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
+      node.getClientRects().length > 0
+    ) {
+      const style = computedStyle(node);
+      ok = style.visibility !== "hidden" && style.opacity !== "0";
+    }
+    drawnCache.set(node, ok);
+    return ok;
+  };
   const visuallyRendered = (node: Element): boolean => {
     if (node.getClientRects().length === 0) return false;
     if (node.closest("[hidden], [inert]")) return false;
     for (let cur: Element | null = node; cur; cur = cur.parentElement) {
-      const style = getComputedStyle(cur);
+      const style = computedStyle(cur);
       if (
         style.visibility === "hidden" ||
         style.display === "none" ||
@@ -213,6 +232,19 @@ export function collectCustomComboboxStates(
     const root = findPickerRoot(element);
     const singleFieldBox = isPickerControl ? findSingleFieldBox(element) : null;
     const scope = root ?? singleFieldBox;
+    if (!scope && !isListboxTrigger && !isNonInputCombobox) {
+      return [
+        index,
+        {
+          selectedOptionLabel: "",
+          selectedItems: [],
+          hasSeparateSelection: false,
+          compositeVisible: false,
+          unreadable: false,
+          opaqueBackingValue: "",
+        },
+      ] as const;
+    }
     const describedIds = new Set(
       [
         ...(element.getAttribute("aria-describedby") ?? "").split(/\s+/u),
@@ -252,7 +284,7 @@ export function collectCustomComboboxStates(
       );
     let selectedOptionLabel =
       (compositeVisible || Boolean(singleFieldBox)) && valueCandidate
-        ? valueCandidate.innerText.trim()
+        ? (valueCandidate.innerText ?? valueCandidate.textContent ?? "").trim()
         : "";
     if (selectedOptionLabel && valueCandidate) {
       // A collapsed phone picker can show a country flag and code while its
@@ -325,7 +357,7 @@ export function collectCustomComboboxStates(
       const seenItems = new Set<string>();
       const explicitChips = [
         ...scope.querySelectorAll<HTMLElement>(
-          "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [data-automation-id*='selectedItem' i], [data-automation-id*='multiSelectSelected' i], [class*='chip' i], [class*='pill' i], [class*='token' i]",
+          "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [data-automation-id*='selectedItem' i], [data-automation-id*='multiSelectSelected' i], [data-chips] > :not(button):not([role='button']):not(input):not(svg):not([class*='single-value']):not([class*='-singleValue']), [data-chips] [role='listitem'], [class*='chip' i], [class*='pill' i], [class*='token' i]",
         ),
       ];
       const listChips = selectionLists.flatMap((list) => [
@@ -364,6 +396,30 @@ export function collectCustomComboboxStates(
     const ownShownText =
       isListboxTrigger || isNonInputCombobox ? shownText(element) : "";
     const ariaValueText = (element.getAttribute("aria-valuetext") ?? "").trim();
+    // A nameless editor can search for a choice whose submitted value lives
+    // in a separate input. An empty backing field stays empty even after the
+    // popup closes. Never copy hidden data or infer this from suggestions alone.
+    let emptyBacking = false;
+    if (
+      singleFieldBox &&
+      element instanceof HTMLInputElement &&
+      element.matches('[role="combobox" i]') &&
+      !element.name &&
+      !element.readOnly &&
+      !selectedOptionLabel &&
+      !ariaValueText &&
+      !hasItemList
+    ) {
+      const backing = [
+        ...singleFieldBox.querySelectorAll<HTMLInputElement>(
+          'input[type="hidden"][name]:enabled',
+        ),
+      ].filter(
+        (field) =>
+          field.name && field.form === element.form && !inPopup(field, element),
+      );
+      emptyBacking = backing.length === 1 && backing[0]?.value === "";
+    }
     const hasVisiblePlaceholder =
       ((element instanceof HTMLInputElement ||
         element instanceof HTMLTextAreaElement) &&
@@ -417,7 +473,7 @@ export function collectCustomComboboxStates(
       {
         selectedOptionLabel,
         selectedItems,
-        hasItemList,
+        hasSeparateSelection: hasItemList || emptyBacking,
         compositeVisible,
         unreadable,
         opaqueBackingValue,

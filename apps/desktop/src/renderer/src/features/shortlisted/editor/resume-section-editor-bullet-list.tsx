@@ -1,4 +1,5 @@
 import { Eye, EyeOff, Lock, LockOpen, MoveDown, MoveUp } from "lucide-react";
+import { useRef, useState } from "react";
 import type { ResumeDraftBullet, ResumeDraftSection } from "@nestor/contracts";
 import {
   getResumeEntryBulletTargetId,
@@ -11,8 +12,7 @@ import { EmptyState } from "@renderer/features/job-finder/components/empty-state
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import {
   createResumeDraftPatch,
-  updateEntryBulletText,
-  updateSectionBulletText,
+  updateBulletText,
 } from "./resume-section-editor-helpers";
 
 const GENERATED_ORIGINS = new Set<ResumeDraftBullet["origin"]>([
@@ -67,6 +67,8 @@ export function ResumeBulletListEditor(props: ResumeBulletListEditorProps) {
   } = props;
   const sectionLocked = section.locked;
   const isCompact = density === "compact";
+  const original = useRef<ResumeDraftBullet | null>(null);
+  const [clearedId, setClearedId] = useState<string | null>(null);
 
   if (bulletRows.length === 0 && emptyState) {
     return (
@@ -235,8 +237,7 @@ export function ResumeBulletListEditor(props: ResumeBulletListEditorProps) {
               >
                 <MoveDown className="size-4" />
               </Button>
-              {showGeneratedMarkers &&
-              GENERATED_ORIGINS.has(bullet.origin) ? (
+              {showGeneratedMarkers && GENERATED_ORIGINS.has(bullet.origin) ? (
                 <StatusBadge className="ml-1" tone="muted">
                   AI-generated
                 </StatusBadge>
@@ -253,23 +254,23 @@ export function ResumeBulletListEditor(props: ResumeBulletListEditorProps) {
               id={bulletId}
               disabled={textDisabled}
               rows={isCompact ? 1 : 2}
-              value={bullet.text}
-              onChange={(event) =>
-                onChange(
-                  entryId
-                    ? updateEntryBulletText(
-                        section,
-                        entryId,
-                        bullet.id,
-                        event.currentTarget.value,
-                      )
-                    : updateSectionBulletText(
-                        section,
-                        bullet.id,
-                        event.currentTarget.value,
-                      ),
-                )
-              }
+              value={clearedId === bullet.id ? "" : bullet.text}
+              onFocus={() => {
+                original.current = bullet;
+              }}
+              onBlur={() => {
+                original.current = null;
+                setClearedId(null);
+              }}
+              onChange={(event) => {
+                const text = event.currentTarget.value;
+                const initial =
+                  original.current?.id === bullet.id
+                    ? original.current
+                    : bullet;
+                setClearedId(text.trim() ? null : bullet.id);
+                onChange(updateBulletText(section, entryId, initial, text));
+              }}
             />
           </div>
         );

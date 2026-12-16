@@ -7,7 +7,7 @@ import { applicationSiteKey } from "@nestor/browser-runtime";
 
 test("the unchanged isolated send guard permits replica aliases and blocks external writes", () => {
   const patch = readFileSync(
-    "packages/ai-evals/scripts/isolated-app/instance-patch.cjs",
+    new URL("../isolated-app/instance-patch.cjs", import.meta.url),
     "utf8",
   );
   const start = patch.indexOf("const LOOPBACK ="),

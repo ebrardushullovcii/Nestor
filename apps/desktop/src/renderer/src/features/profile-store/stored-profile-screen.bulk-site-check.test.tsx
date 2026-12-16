@@ -15,7 +15,11 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import { createJobCommandRunner } from "@nestor/job-finder/job-commands";
-import type { JobCommandName, ProfileWorkflowResult } from "@nestor/contracts";
+import type {
+  JobCommandName,
+  JobSiteProfileState,
+  ProfileWorkflowResult,
+} from "@nestor/contracts";
 import { ToastProvider } from "@renderer/components/ui/toast";
 import { StoredProfileScreen } from "./stored-profile-screen";
 
@@ -147,14 +151,14 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
   const bar = await screen.findByRole("region", { name: "Bulk site check" });
   await waitFor(() =>
     expect(bar.textContent).toContain(
-      "3 of 4 enabled sites need site guidance",
+      "Nestor hasn’t verified how to search 3 of 4 enabled sites yet.",
     ),
   );
   expect(bar.textContent).toContain("1 site needs attention");
   expect(bar.textContent).toContain(blockedB.label);
 
   fireEvent.click(
-    within(bar).getByRole("button", { name: "Check all enabled sites" }),
+    within(bar).getByRole("button", { name: "Check 3 sites" }),
   );
 
   await waitFor(() =>
@@ -179,4 +183,93 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
   expect(
     within(bar).getByText(`${blockedB.label} · blocked — Sign in first.`),
   ).toBeTruthy();
+});
+
+test("Job sites banner counts site setups that wait on the person, as their rows do", async () => {
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: [
+      "https://step.example.test/jobs",
+      "https://signin.example.test/jobs",
+      "https://ready.example.test/jobs",
+    ].join("\n"),
+  });
+  const rows = sites.list({ text: "", filter: "all", limit: 25 }).rows;
+  const byHost = (host: string) => rows.find((r) => r.url.includes(host))!;
+  const stamp = "2026-12-14T09:05:00.000Z";
+  const state = (report: Partial<NonNullable<JobSiteProfileState["report"]>>) =>
+    ({
+      status: "finished",
+      startedAt: stamp,
+      reportedAt: stamp,
+      reportedDuring: "setup",
+      reviewedAt: null,
+      originalFileName: null,
+      error: null,
+      report: {
+        account: "created",
+        profile: "saved",
+        resume: "uploaded",
+        summary: "Saved the profile.",
+        updatedFields: [],
+        remaining: [],
+        profileUrl: null,
+        ...report,
+      },
+    }) satisfies JobSiteProfileState;
+  for (const row of rows)
+    sites.record(row.id, {
+      health: "healthy",
+      instructionStatus: "validated",
+      validatedInstructionId: `inst-${row.id}`,
+    });
+  const step = byHost("step.example");
+  const signIn = byHost("signin.example");
+  const ready = byHost("ready.example");
+  sites.setSiteProfile(
+    step.id,
+    step.url,
+    state({ personStep: "Enter the code the board emailed you." }),
+  );
+  sites.setSiteProfile(
+    signIn.id,
+    signIn.url,
+    state({ account: "sign_in_needed", remaining: ["Sign-in"] }),
+  );
+  sites.setSiteProfile(ready.id, ready.url, state({}));
+
+  const runJobCommand = createJobCommandRunner({ store });
+  Object.defineProperty(window, "nestor", {
+    configurable: true,
+    value: {
+      jobs: {
+        run: (name: JobCommandName, input: unknown) =>
+          runJobCommand(name, input),
+        onChange: (listener: Parameters<JobStore["onChange"]>[0]) =>
+          store.onChange(listener),
+      },
+      profileWorkflow: {
+        run: vi.fn(() => Promise.resolve(WORKFLOW_RESULT)),
+        importResume: vi.fn(() => new Promise(() => undefined)),
+        cancelImportResume: vi.fn(),
+        checkSite: vi.fn(),
+      },
+    },
+  });
+  const router = createMemoryRouter(
+    [{ path: "/job-finder/profile", element: <StoredProfileScreen /> }],
+    { initialEntries: ["/job-finder/profile?section=sources"] },
+  );
+  render(
+    <ToastProvider>
+      <RouterProvider router={router} />
+    </ToastProvider>,
+  );
+  const bar = await screen.findByRole("region", { name: "Bulk site check" });
+  await waitFor(() =>
+    expect(bar.textContent).toContain(
+      `2 sites need attention (${signIn.label}, ${step.label})`,
+    ),
+  );
+  expect(bar.textContent).not.toContain(ready.label);
 });

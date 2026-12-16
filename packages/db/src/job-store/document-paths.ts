@@ -770,68 +770,151 @@ export function rebaseApplicationResumeArtifacts(store: JobStore): void {
   const detailRows = sql(
     `SELECT application_id,
             json_extract(resume_artifact_json, '$.filePath') AS file_path,
-            json_extract(resume_artifact_json, '$.sha256') AS sha256
+            json_extract(resume_artifact_json, '$.sha256') AS sha256,
+            json_extract(resume_artifact_json, '$.docx.filePath') AS docx_file_path,
+            json_extract(resume_artifact_json, '$.docx.sha256') AS docx_sha256
      FROM application_details
      WHERE json_valid(resume_artifact_json)
-       AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
+       AND (
+         json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
+         OR json_extract(resume_artifact_json, '$.docx.filePath') IS NOT NULL
+       )`,
   ).all() as {
     application_id: number;
-    file_path: string;
+    file_path: string | null;
     sha256: string | null;
+    docx_file_path: string | null;
+    docx_sha256: string | null;
   }[];
   const detailUpdates = detailRows
-    .filter((row) => typeof row.file_path === "string")
-    .map((row) => ({
-      applicationId: row.application_id,
-      oldPath: row.file_path,
-      rebased: rebaseResumePdfPath(row.file_path, dataDir, {
-        sha256: typeof row.sha256 === "string" ? row.sha256 : null,
-      }),
-    }))
-    .filter(({ oldPath, rebased }) => rebased !== oldPath);
+    .map((row) => {
+      const rebasedFilePath =
+        typeof row.file_path === "string"
+          ? rebaseResumePdfPath(row.file_path, dataDir, {
+              sha256: typeof row.sha256 === "string" ? row.sha256 : null,
+            })
+          : null;
+      const rebasedDocxPath =
+        typeof row.docx_file_path === "string"
+          ? rebaseResumePdfPath(row.docx_file_path, dataDir, {
+              sha256:
+                typeof row.docx_sha256 === "string" ? row.docx_sha256 : null,
+            })
+          : null;
+      return {
+        applicationId: row.application_id,
+        filePathChanged:
+          rebasedFilePath !== null && rebasedFilePath !== row.file_path,
+        rebasedFilePath,
+        docxPathChanged:
+          rebasedDocxPath !== null && rebasedDocxPath !== row.docx_file_path,
+        rebasedDocxPath,
+      };
+    })
+    .filter((entry) => entry.filePathChanged || entry.docxPathChanged);
 
   const archiveRows = sql(
     `SELECT application_id,
             attempt,
             json_extract(resume_artifact_json, '$.filePath') AS file_path,
-            json_extract(resume_artifact_json, '$.sha256') AS sha256
+            json_extract(resume_artifact_json, '$.sha256') AS sha256,
+            json_extract(resume_artifact_json, '$.docx.filePath') AS docx_file_path,
+            json_extract(resume_artifact_json, '$.docx.sha256') AS docx_sha256
      FROM application_resume_archive
      WHERE json_valid(resume_artifact_json)
-       AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
+       AND (
+         json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
+         OR json_extract(resume_artifact_json, '$.docx.filePath') IS NOT NULL
+       )`,
   ).all() as {
     application_id: number;
     attempt: number;
-    file_path: string;
+    file_path: string | null;
     sha256: string | null;
+    docx_file_path: string | null;
+    docx_sha256: string | null;
   }[];
   const archiveUpdates = archiveRows
-    .filter((row) => typeof row.file_path === "string")
-    .map((row) => ({
-      applicationId: row.application_id,
-      attempt: row.attempt,
-      oldPath: row.file_path,
-      rebased: rebaseResumePdfPath(row.file_path, dataDir, {
-        sha256: typeof row.sha256 === "string" ? row.sha256 : null,
-      }),
-    }))
-    .filter(({ oldPath, rebased }) => rebased !== oldPath);
+    .map((row) => {
+      const rebasedFilePath =
+        typeof row.file_path === "string"
+          ? rebaseResumePdfPath(row.file_path, dataDir, {
+              sha256: typeof row.sha256 === "string" ? row.sha256 : null,
+            })
+          : null;
+      const rebasedDocxPath =
+        typeof row.docx_file_path === "string"
+          ? rebaseResumePdfPath(row.docx_file_path, dataDir, {
+              sha256:
+                typeof row.docx_sha256 === "string" ? row.docx_sha256 : null,
+            })
+          : null;
+      return {
+        applicationId: row.application_id,
+        attempt: row.attempt,
+        filePathChanged:
+          rebasedFilePath !== null && rebasedFilePath !== row.file_path,
+        rebasedFilePath,
+        docxPathChanged:
+          rebasedDocxPath !== null && rebasedDocxPath !== row.docx_file_path,
+        rebasedDocxPath,
+      };
+    })
+    .filter((entry) => entry.filePathChanged || entry.docxPathChanged);
 
   if (detailUpdates.length === 0 && archiveUpdates.length === 0) return;
 
   store.transaction(() => {
-    for (const { applicationId, rebased } of detailUpdates) {
-      sql(
-        `UPDATE application_details
-         SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?)
-         WHERE application_id = ?`,
-      ).run(rebased, applicationId);
+    for (const update of detailUpdates) {
+      if (update.filePathChanged && update.docxPathChanged) {
+        sql(
+          `UPDATE application_details
+           SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?, '$.docx.filePath', ?)
+           WHERE application_id = ?`,
+        ).run(
+          update.rebasedFilePath,
+          update.rebasedDocxPath,
+          update.applicationId,
+        );
+      } else if (update.filePathChanged) {
+        sql(
+          `UPDATE application_details
+           SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?)
+           WHERE application_id = ?`,
+        ).run(update.rebasedFilePath, update.applicationId);
+      } else if (update.docxPathChanged) {
+        sql(
+          `UPDATE application_details
+           SET resume_artifact_json = json_set(resume_artifact_json, '$.docx.filePath', ?)
+           WHERE application_id = ?`,
+        ).run(update.rebasedDocxPath, update.applicationId);
+      }
     }
-    for (const { applicationId, attempt, rebased } of archiveUpdates) {
-      sql(
-        `UPDATE application_resume_archive
-         SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?)
-         WHERE application_id = ? AND attempt = ?`,
-      ).run(rebased, applicationId, attempt);
+    for (const update of archiveUpdates) {
+      if (update.filePathChanged && update.docxPathChanged) {
+        sql(
+          `UPDATE application_resume_archive
+           SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?, '$.docx.filePath', ?)
+           WHERE application_id = ? AND attempt = ?`,
+        ).run(
+          update.rebasedFilePath,
+          update.rebasedDocxPath,
+          update.applicationId,
+          update.attempt,
+        );
+      } else if (update.filePathChanged) {
+        sql(
+          `UPDATE application_resume_archive
+           SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?)
+           WHERE application_id = ? AND attempt = ?`,
+        ).run(update.rebasedFilePath, update.applicationId, update.attempt);
+      } else if (update.docxPathChanged) {
+        sql(
+          `UPDATE application_resume_archive
+           SET resume_artifact_json = json_set(resume_artifact_json, '$.docx.filePath', ?)
+           WHERE application_id = ? AND attempt = ?`,
+        ).run(update.rebasedDocxPath, update.applicationId, update.attempt);
+      }
     }
   });
 }

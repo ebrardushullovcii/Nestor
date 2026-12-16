@@ -712,6 +712,7 @@ const ENTRY_DEFAULTS = {
 const DEFAULTS_NOTE = `Entry fields left out have these values: ${JSON.stringify(ENTRY_DEFAULTS)}.`;
 
 export interface SearchViewOptions {
+  keepImageEvidence?: boolean;
   /**
    * Optional lossless storage for omitted invisible controls (cssHidden,
    * zeroSize, offCanvas), returning a read_context_part id.
@@ -859,6 +860,7 @@ export function createSearchViewDescriber(options?: SearchViewOptions) {
   } | null = null;
   const fullViews = new Map<string, string>();
   const ledger = createViewLedger<CompactedSearchObservation>({
+    keepImageEvidence: options?.keepImageEvidence === true,
     formatSuperseded: (view, latest) =>
       formatCompactedSearchObservation({
         ...view.meta,

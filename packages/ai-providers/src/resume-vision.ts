@@ -42,6 +42,10 @@ import {
   performModelRequest,
   resolveModelProgressIdleTimeoutMs,
 } from "./model-request-transport";
+import {
+  resolveResumeVisionEnv,
+  type StageRoutedClientResolution,
+} from "./route-env";
 
 const DEFAULT_RESUME_VISION_MODEL = DEFAULT_VISION_MODEL;
 const DEFAULT_VISION_CONTEXT_WINDOW_TOKENS = 128_000;
@@ -514,6 +518,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
       const apiMode = validatedOptions.apiMode ?? "chat_completions";
       const payload = await performModelRequest({
         purpose: "resume_visual_analysis",
+        signal: input.signal,
         url: buildModelUrl(validatedOptions.baseUrl, apiMode),
         // Same conversation key as the text stages of this import: the
         // gateway routes one import's requests together, and OpenCode Go
@@ -544,6 +549,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
                 'Use a target object with section, key, and recordId: for example {"section":"identity","key":"fullName","recordId":null}. Never return a bare field name such as "fullName" or a bare section such as "experience" as the target.',
                 'For an experience, education, certification, link, project, or language record, use its section and key "record". Keep separate records as separate candidates.',
                 "visualEvidence must be an array of objects with pageNumber, regionHint, confidence, and uncertaintyNotes. Cite the actual page shown, and use notes and alternatives arrays.",
+                "The resume can be in any language and as short as a name and one detail. You decide whether the pages are a person's resume, CV or professional profile. If they are not, return no candidates and say in notes what they are.",
               ].join(" "),
             },
             {
@@ -684,10 +690,12 @@ export function createOpenAiCompatibleResumeVisionProvider(
       return status;
     },
     async extractResumeVision(input) {
+      input.signal?.throwIfAborted();
       const fallback = createDeterministicResumeVisionProvider(
         "Deterministic fallback ran alongside the configured resume vision provider.",
       );
       const fallbackResult = await fallback.extractResumeVision(input);
+      input.signal?.throwIfAborted();
 
       if (!validatedOptions || input.visionArtifact.pages.length === 0) {
         return fallbackResult;
@@ -711,6 +719,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
       try {
         for (const batch of pageBatches(visiblePages, maxPagesPerBatch)) {
           const payload = await fetchVisionJson(batch, input);
+          input.signal?.throwIfAborted();
           const record =
             payload && typeof payload === "object" && !Array.isArray(payload)
               ? (payload as Record<string, unknown>)
@@ -779,6 +788,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
           fallbackUsed: false,
         });
       } catch (error) {
+        input.signal?.throwIfAborted();
         const message =
           error instanceof Error
             ? error.message
@@ -862,4 +872,17 @@ export function createResumeVisionProviderFromEnvironment(
       parseConfiguredNumber(env.NESTOR_RESUME_VISION_MAX_PAGES_PER_BATCH) ??
       MAX_PAGES_PER_BATCH,
   });
+}
+
+/** Resolve on each scan and status read. A provider is just a validated
+ * options snapshot, so there is no second cache of credentials to invalidate. */
+export function createDynamicResumeVisionProvider(
+  resolve: () => StageRoutedClientResolution,
+): ResumeVisionProvider {
+  const current = () =>
+    createResumeVisionProviderFromEnvironment(resolveResumeVisionEnv(resolve()));
+  return {
+    getStatus: () => current().getStatus(),
+    extractResumeVision: (input) => current().extractResumeVision(input),
+  };
 }

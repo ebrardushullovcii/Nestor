@@ -1,4 +1,9 @@
 import {
+  noteAiProviderAccessFailure,
+  resetAiAccessState,
+} from "@nestor/ai-providers/access-state";
+import {
+  approveOriginalResumesForTests,
   openJobStore,
   createJobSitesStore,
   createProfileStore,
@@ -189,7 +194,9 @@ it("creates and reads the real Needs you answer library through MCP", async () =
 });
 
 it("executes a Needs you answer directly through the shared command runner", async () => {
-  const run = vi.fn(() => Promise.resolve({ resolved: true, queued: 2 }));
+  const run = vi.fn<(name: string, input: unknown) => Promise<unknown>>(() =>
+    Promise.resolve({ resolved: true, queued: 2 }),
+  );
   const ctx = context();
   const mcp = await connectAssistantMcp(
     needsYouCommandTools(run as unknown as RunNeedsYouCommand),
@@ -202,19 +209,149 @@ it("executes a Needs you answer directly through the shared command runner", asy
       ctx,
     );
     expect(saved.data).toEqual({ resolved: true, queued: 2 });
-    expect(run).toHaveBeenCalledExactlyOnceWith("answer_need", {
-      id: 1,
-      answer: "0",
-      remember: true,
+    // The waiting applications are read first so the chat can follow them.
+    expect(run.mock.calls).toEqual([
+      ["get_need", { id: 1 }],
+      ["answer_need", { id: 1, answer: "0", remember: true }],
+    ]);
+  } finally {
+    await mcp.close();
+  }
+});
+
+it("presents proposed answers against live question and role pairs without writing anything", async () => {
+  const question = {
+    taskId: 2,
+    applicationId: 3,
+    attempt: 1,
+    jobId: 4,
+    openedAt: "2026-01-01T00:00:00.000Z",
+    title: "Designer",
+    company: "North",
+    location: "Remote",
+    prompt: "Notice?",
+    fieldPrompts: ["Notice?"],
+    input: "text",
+    options: [],
+    scope: { country: "", siteOrigin: "" },
+    hasDraft: false,
+  };
+  const second = {
+    ...question,
+    applicationId: 6,
+    jobId: 12,
+    title: "Developer",
+  };
+  const omitted = { ...question, applicationId: 7, jobId: 14 };
+  const run = vi.fn(() => Promise.resolve([question, second, omitted]));
+  const ctx = context();
+  const mcp = await connectAssistantMcp(
+    needsYouCommandTools(run as unknown as RunNeedsYouCommand),
+    ctx,
+  );
+  try {
+    const tool = mcp.tools.find((t) => t.name === "suggest_need_answers")!;
+    const suggestion = {
+      taskId: 2,
+      applicationId: 3,
+      answer: "One month",
+      evidence: "Profile availability",
+    };
+    const result = await tool.execute(
+      { suggestions: [{ ...suggestion, additionalApplicationIds: [6, 3, 8] }] },
+      ctx,
+    );
+    expect(run).toHaveBeenCalledExactlyOnceWith("read_need_questions", {
+      taskIds: [2],
+    });
+    expect(result.parts).toEqual([
+      {
+        type: "suggested_answers",
+        suggestions: [
+          { ...question, ...suggestion, sharedFromApplicationId: 3 },
+          {
+            ...second,
+            answer: suggestion.answer,
+            evidence: suggestion.evidence,
+            sharedFromApplicationId: 3,
+          },
+        ],
+      },
+    ]);
+    expect(result.data).toMatchObject({
+      offered: 2,
+      unavailable: [{ taskId: 2, applicationId: 8 }],
     });
   } finally {
     await mcp.close();
   }
 });
 
+it.each([
+  ["needs_you", true, "queued", [2]],
+  ["running", false, "checking", [2]],
+  ["failed", false, "failed", []],
+  ["needs_you", false, "open", []],
+] as const)(
+  "describes a %s browser step with pending=%s without asking for another check",
+  async (state, checkPending, status, following) => {
+    const run = vi.fn((name: string) =>
+      Promise.resolve(
+        name === "check_need"
+          ? false
+          : {
+              checkPending,
+              applications: [
+                {
+                  id: 2,
+                  jobId: 5,
+                  title: "Designer",
+                  company: "Synthetic",
+                  state,
+                  ...(checkPending ? { checkPending } : {}),
+                },
+              ],
+            },
+      ),
+    );
+    const ctx = context();
+    const mcp = await connectAssistantMcp(
+      needsYouCommandTools(run as unknown as RunNeedsYouCommand),
+      ctx,
+    );
+    try {
+      const result = await mcp.tools
+        .find((t) => t.name === "check_need")!
+        .execute({ id: 4 }, ctx);
+      expect(run).toHaveBeenLastCalledWith("get_need", { id: 4 });
+      expect(result.data).toMatchObject({ status, following });
+      expect(result.summary).not.toContain("then check again");
+      // The chat follows exactly the run that reads this page and hears its
+      // result when it ends; a step with no check under way is not followed.
+      const { watchRun } = ctx.session as unknown as {
+        watchRun: ReturnType<typeof vi.fn>;
+      };
+      if (following.length) {
+        expect(watchRun).toHaveBeenCalledExactlyOnceWith(
+          { kind: "apply_run", id: "2", jobIds: ["5"] },
+          expect.stringContaining("Needs you step 4 (Designer at Synthetic)"),
+          { follow: true },
+        );
+        expect(result.summary).toContain("until then the step is not done");
+      } else expect(watchRun).not.toHaveBeenCalled();
+    } finally {
+      await mcp.close();
+    }
+  },
+);
+
 function context(): AssistantToolContext {
   return {
-    session: { assertCurrent: vi.fn(), signal: new AbortController().signal },
+    session: {
+      assertCurrent: vi.fn(),
+      signal: new AbortController().signal,
+      watchRun: vi.fn(() => Promise.resolve()),
+    },
   } as unknown as AssistantToolContext;
 }
 
@@ -744,5 +881,262 @@ it("assistant facts keep the real send setting and omit conflicting retired pref
     expect(JSON.stringify(reply)).not.toContain("approvalMode");
   } finally {
     await mcp.close();
+  }
+});
+
+it("states per-kind Needs you totals and plainly says when no browser step is waiting", async () => {
+  const store = openJobStore(":memory:");
+  try {
+    const run = createNeedsYouCommandRunner(
+      () => createApplicationStore(store),
+      {
+        open: () => Promise.resolve(false),
+        check: () => Promise.resolve(false),
+        retry: () => Promise.resolve(),
+      },
+    );
+    const ctx = context();
+    const mcp = await connectAssistantMcp(needsYouCommandTools(run), ctx);
+    try {
+      const tool = (name: string) =>
+        mcp.tools.find((entry) => entry.name === name)!;
+      const listed = await tool("list_needs_you").execute({}, ctx);
+      expect(listed.summary).toContain(
+        "by kind 0 questions, 0 sign-in, 0 CAPTCHA, 0 MFA and 0 other page steps",
+      );
+      expect(listed.summary).toContain(
+        "Nothing is waiting on the person: no question, browser step",
+      );
+      const missing = await tool("get_need").execute({ id: 1 }, ctx);
+      expect(missing.summary).toContain("No open Needs you item has id 1");
+      const sites = createJobSitesStore(store);
+      const id = sites.add({ text: "https://board.test/" }).firstAddedId!;
+      const now = new Date().toISOString();
+      sites.setSiteProfile(id, sites.get(id)!.url, {
+        status: "finished",
+        reportedDuring: "setup",
+        reportedAt: now,
+        startedAt: now,
+        reviewedAt: null,
+        originalFileName: null,
+        error: null,
+        report: {
+          account: "signed_in",
+          profile: "partial",
+          resume: "already_present",
+          summary: "The site needs a phone number.",
+          updatedFields: [],
+          remaining: ["Phone"],
+          personStep: "Add your phone number.",
+          profileUrl: null,
+        },
+      });
+      const waiting = await tool("list_needs_you").execute({}, ctx);
+      expect(waiting.summary).not.toContain("Nothing is waiting");
+      expect(waiting.summary).toContain("1 job site setup");
+      expect(waiting.data).toMatchObject({
+        workload: { total: 1, activeTasks: 0, siteSetupSteps: 1, blocked: 0 },
+        counts: {
+          siteProfileSteps: [{ siteId: id, instruction: "Add your phone number." }],
+        },
+      });
+      try {
+        noteAiProviderAccessFailure({
+          credentials: "personal",
+          provider: "https://model.example.test",
+          status: 401,
+          providerMessage: "Private provider text",
+          retryAt: Date.now() + 60_000,
+          fetchImpl: fetch,
+        });
+        const both = await tool("needs_you_counts").execute({}, ctx);
+        expect(both.summary).toContain(
+          "2 steps, including 1 job site setup and 1 AI account step",
+        );
+        expect(both.data).toMatchObject({
+          workload: { total: 2, aiAccountSteps: 1, siteSetupSteps: 1, blocked: 0 },
+          siteProfileSteps: [{ siteId: id }],
+          aiAccountSteps: [{ reason: "authentication" }],
+        });
+        expect(sites.reviewSiteProfile(id, now)).toBe(true);
+        const refused = await tool("list_needs_you").execute({}, ctx);
+        expect(refused.summary).not.toContain("Nothing is waiting");
+        expect(refused.summary).toContain("1 AI account step");
+        expect(refused.data).toMatchObject({
+          workload: { total: 1, aiAccountSteps: 1, blocked: 0 },
+          aiAccountSteps: [{ reason: "authentication" }],
+        });
+        expect(JSON.stringify(refused.data)).not.toContain(
+          "Private provider text",
+        );
+      } finally {
+        resetAiAccessState();
+      }
+      const cleared = await tool("list_needs_you").execute({}, ctx);
+      expect(cleared.summary).toContain("Nothing is waiting");
+      const counts = await tool("needs_you_counts").execute({}, ctx);
+      expect(counts.data).toMatchObject({ workload: { total: 0 } });
+      expect(counts.summary).toContain("nothing waiting");
+    } finally {
+      await mcp.close();
+    }
+  } finally {
+    store.close();
+  }
+});
+
+it("lets the assistant see, correct, withdraw and undo an answer kept for one employer, as the screens do", async () => {
+  const store = openJobStore(":memory:");
+  const applications = createApplicationStore(store);
+  const origin = "https://board.example.test";
+  const { added } = store.saveFoundJobs({
+    searchId: "search",
+    jobs: (
+      [
+        ["Rosa Software", "Backend Engineer"],
+        ["Rosa Software", "Platform Engineer"],
+      ] as const
+    ).map(([company, title], i) => ({
+      title,
+      company,
+      location: "Remote",
+      workModes: ["remote"],
+      url: `${origin}/rosa-software/jobs/${i}`,
+      applyUrl: null,
+      sourceId: "replica",
+      sourceLabel: "Replica",
+      sourceJobId: String(i),
+      postedAt: null,
+      salaryText: null,
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      seniority: null,
+      employmentType: null,
+      summary: null,
+      description: "Synthetic listing",
+    })),
+  });
+  approveOriginalResumesForTests(store, added);
+  applications.applyJobs({ selection: { ids: added } });
+  const [rosaA, rosaB] = added.map(() => applications.claimNext()!);
+  const asked = applications.needsYou.request({
+    applicationId: rosaA!.id,
+    attempt: rosaA!.attempt,
+    fieldKey: "prior",
+    kind: "question",
+    key: "prior",
+    scope: { siteOrigin: origin },
+    prompt: "Have you previously worked at this company?",
+    input: "boolean",
+    options: ["Yes", "No"],
+    answerScope: "employer",
+  });
+  if (asked.status !== "needs_you") throw new Error(asked.status);
+  applications.needsYou.answerGroup({
+    taskIds: [asked.task.id],
+    applicationIds: [rosaA!.id],
+    answerScope: "employer",
+    answer: "Yes",
+  });
+  const run = createNeedsYouCommandRunner(() => applications, {
+    retry: () => Promise.resolve(),
+    open: () => Promise.resolve(false),
+    check: () => Promise.resolve(false),
+  });
+  const ctx = context();
+  const recordChange = vi.fn<AssistantToolContext["session"]["recordChange"]>(
+    (input) =>
+      Promise.resolve({
+        receipt: AssistantChangeReceiptSchema.parse({
+          id: "receipt",
+          conversationId: "chat",
+          ...input,
+          createdAt: new Date().toISOString(),
+        }),
+        part: { type: "text", text: "Employer answer changed" },
+      }),
+  );
+  ctx.session.recordChange = recordChange;
+  const mcp = await connectAssistantMcp(needsYouCommandTools(run), ctx);
+  const tool = (name: string) => mcp.tools.find((entry) => entry.name === name)!;
+  try {
+    // The saved-answer library alone does not hold it; the employer list does.
+    expect(
+      SavedFormAnswersPageSchema.parse(
+        (await tool("list_form_answers").execute({}, ctx)).data,
+      ).total,
+    ).toBe(0);
+    const listed = await tool("list_employer_answers").execute({}, ctx);
+    expect(listed.summary).toMatch(/^1 answer kept for one employer/u);
+    expect(listed.data).toMatchObject({
+      rows: [
+        {
+          taskId: asked.task.id,
+          employer: "Rosa Software",
+          answer: "Yes",
+          use: "employer",
+        },
+      ],
+    });
+
+    const corrected = await tool("change_employer_answer").execute(
+      { taskId: asked.task.id, answer: "No" },
+      ctx,
+    );
+    expect(recordChange.mock.calls.at(-1)![0]).toMatchObject({
+      undoCommand: { name: "undo_employer_answer_change" },
+      entries: [
+        {
+          label: "Have you previously worked at this company?",
+          before: "Yes (every role at the employer)",
+          after: "No (every role at the employer)",
+        },
+      ],
+    });
+    // Apply's next Rosa form is told the corrected answer, as from the screen.
+    expect(
+      applications.needsYou.earlierEmployerAnswers(rosaB!.id, origin),
+    ).toMatchObject([{ answer: "No", correctedAt: expect.any(Number) as unknown }]);
+
+    await tool("change_employer_answer").execute(
+      { taskId: asked.task.id, use: "withdrawn" },
+      ctx,
+    );
+    expect(
+      applications.needsYou.earlierEmployerAnswers(rosaB!.id, origin),
+    ).toEqual([]);
+    const after = await tool("list_employer_answers").execute({}, ctx);
+    expect(after.summary).toMatch(/^0 answers .* 1 withdrawn/u);
+
+    // Undo of the correction keeps the later withdrawal; the withdrawal's
+    // own Undo restores the employer-wide answer.
+    const { undoId } = corrected.data as { undoId: number };
+    expect(await run("undo_employer_answer_change", { undoId })).toEqual({
+      changed: 0,
+      skipped: 2,
+    });
+    const withdrawUndo = recordChange.mock.calls.at(-1)![0].undoCommand!;
+    expect(
+      await run(
+        "undo_employer_answer_change",
+        withdrawUndo.input as { undoId: number },
+      ),
+    ).toEqual({ changed: 2, skipped: 0 });
+    expect(
+      applications.needsYou.earlierEmployerAnswers(rosaB!.id, origin),
+    ).toMatchObject([{ answer: "No" }]);
+    // It never undoes some other Needs you action.
+    const other = applications.needsYou.park({
+      taskIds: [asked.task.id],
+      parked: true,
+    });
+    if (other.undoId)
+      await expect(
+        run("undo_employer_answer_change", { undoId: other.undoId }),
+      ).rejects.toThrow("not for an answer kept to one employer");
+  } finally {
+    await mcp.close();
+    store.close();
   }
 });

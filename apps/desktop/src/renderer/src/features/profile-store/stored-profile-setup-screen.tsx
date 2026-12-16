@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import type {
   CandidateProfile,
@@ -24,7 +24,7 @@ import {
   type SetupStepOptions,
 } from "./guided-setup";
 import { ProfileLeaveGuard } from "./profile-leave-guard";
-import { useAllProfileRecords, useStoredProfile } from "./use-stored-profile";
+import { useStoredProfile } from "./use-stored-profile";
 import { useStoredSettings } from "./use-stored-settings";
 import { useProfileWorkflow } from "./use-profile-workflow";
 
@@ -37,10 +37,10 @@ const IMPORT_GUARD =
  * is saved after them.
  */
 export function StoredProfileSetupScreen() {
-  const store = useStoredProfile();
+  const store = useStoredProfile({ includeRecords: true });
   const settings = useStoredSettings();
   const workflow = useProfileWorkflow();
-  const { records, error: recordsError } = useAllProfileRecords(store.overview);
+  const records = store.records;
   const navigate = useNavigate();
   const location = useLocation();
   const { showToast } = useToast();
@@ -71,7 +71,68 @@ export function StoredProfileSetupScreen() {
       store.overview && records ? editorProfile(store.overview, records) : null,
     [store.overview, records],
   );
+  const initialLocationStep =
+    (location.state as { initialStep?: ProfileSetupStep } | null)
+      ?.initialStep ?? null;
+  const [localStep, setLocalStep] = useState<ProfileSetupStep | null>(
+    initialLocationStep,
+  );
   const setupState = workflow.state?.profileSetupState;
+  const latestImportRun = workflow.state?.latestResumeImportRun ?? null;
+  const persistedStepRef = useRef<ProfileSetupStep | undefined>(
+    setupState?.currentStep,
+  );
+  useEffect(() => {
+    const nextStep = setupState?.currentStep;
+    if (
+      persistedStepRef.current !== undefined &&
+      nextStep !== undefined &&
+      nextStep !== persistedStepRef.current
+    ) {
+      setLocalStep(null);
+    }
+    persistedStepRef.current = nextStep;
+  }, [setupState?.currentStep]);
+  const lastRunRef = useRef<{
+    initialized: boolean;
+    id: string | null;
+    status: string | null;
+  }>({
+    initialized: workflow.state !== null,
+    id: latestImportRun?.id ?? null,
+    status: latestImportRun?.status ?? null,
+  });
+  useEffect(() => {
+    if (!workflow.state) return;
+    const nextId = latestImportRun?.id ?? null;
+    const nextStatus = latestImportRun?.status ?? null;
+    const prev = lastRunRef.current;
+    // When a replacement import finishes cleanly (even if it lands on the same
+    // persisted step as before), release any local stepper view so setup opens
+    // on the new post-import step. A failed or canceled upload keeps the user
+    // on the current view so the refusal stays visible.
+    if (
+      prev.initialized &&
+      nextId !== null &&
+      nextStatus !== null &&
+      nextStatus !== "failed" &&
+      nextStatus !== "parsing" &&
+      (nextId !== prev.id || prev.status === "parsing")
+    ) {
+      setLocalStep(null);
+    }
+    lastRunRef.current = { initialized: true, id: nextId, status: nextStatus };
+  }, [workflow.state, latestImportRun?.id, latestImportRun?.status]);
+  const effectiveSetupState = useMemo(
+    () =>
+      setupState &&
+      localStep &&
+      (setupState.status !== "not_started" ||
+        profile?.baseResume.extractionStatus === "ready")
+        ? { ...setupState, currentStep: localStep }
+        : setupState,
+    [localStep, profile?.baseResume.extractionStatus, setupState],
+  );
 
   // Rendering the redirect unmounts the leave guard after a successful save.
   if (destination)
@@ -84,7 +145,7 @@ export function StoredProfileSetupScreen() {
   if (!saving && setupState?.status === "completed")
     return <Navigate replace to="/job-finder/profile" />;
 
-  const error = store.error ?? recordsError ?? workflow.error;
+  const error = store.error ?? workflow.error;
   if (!profile || !store.goals || !store.overview || !records || !setupState)
     return error ? (
       // The Profile screen's frame (its locked header, then a card) holding
@@ -177,7 +238,7 @@ export function StoredProfileSetupScreen() {
         }
       }
       const state = nextSetupState({
-        current: setupState!,
+        current: effectiveSetupState!,
         profile: nextProfile,
         goals: nextGoals,
         enabledSites,
@@ -190,6 +251,7 @@ export function StoredProfileSetupScreen() {
         setRefused("setup");
         return false;
       }
+      setLocalStep(null);
       const savedState = saved.state.profileSetupState;
       // The footer's save state is the one answer to "is this saved": a
       // plain "Saved." toast used to outlive it and sit beside "Unsaved
@@ -227,6 +289,8 @@ export function StoredProfileSetupScreen() {
         actionState={{
           message: store.error ?? settings.error ?? workflow.message,
         }}
+        importError={workflow.importError}
+        onDismissImportError={workflow.clearImportError}
         importResumeGuardMessage={dirty ? IMPORT_GUARD : null}
         saveError={
           refused === "profile"
@@ -275,15 +339,24 @@ export function StoredProfileSetupScreen() {
           workflow.setMessage(null);
           setRefused(null);
         }}
-        onResumeSetup={(step) =>
-          void resumeGuidedSetup(workflow, navigate, location.pathname, step)
-        }
+        onResumeSetup={(step) => {
+          if (
+            setupState.status === "not_started" &&
+            profile.baseResume.extractionStatus !== "ready"
+          ) {
+            void resumeGuidedSetup(workflow, navigate, location.pathname, step, {
+              importPending: workflow.isPending("import"),
+            });
+            return;
+          }
+          setLocalStep(step);
+        }}
         onSaveSetupStep={(nextProfile, nextGoals, nextStep, options) =>
           saveStep(nextProfile, nextGoals, nextStep, options)
         }
         onLeaveSaveChange={onLeaveSaveChange}
         profile={profile}
-        profileSetupState={setupState}
+        profileSetupState={effectiveSetupState!}
         {...(settings.settings?.resumeApplicationMode
           ? { resumeApplicationMode: settings.settings.resumeApplicationMode }
           : {})}

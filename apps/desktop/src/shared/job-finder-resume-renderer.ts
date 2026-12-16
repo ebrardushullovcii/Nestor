@@ -13,6 +13,18 @@ import {
 import type { ResumeRenderDocument } from "@nestor/job-finder";
 
 import { getLocalResumeTemplateDefinition } from "./job-finder-resume-catalog";
+import {
+  ensureTerminalPunctuation,
+  normalizeResumeTokenSpacing,
+  presentEntryNarrative,
+  stripBulletGlyphs,
+} from "./job-finder-resume-narrative";
+
+export {
+  normalizeResumeTokenSpacing,
+  presentEntryNarrative,
+  stripBulletGlyphs,
+};
 
 type RenderSection = ResumeRenderDocument["sections"][number];
 
@@ -48,6 +60,14 @@ export function escapeHtml(value: string): string {
 
 export function sanitizeSegment(value: string): string {
   return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/gu, "")
+    .replace(/ß/gu, "ss")
+    .replace(/[łŁ]/gu, "l")
+    .replace(/[øØ]/gu, "o")
+    .replace(/[đĐ]/gu, "d")
+    .replace(/[æÆ]/gu, "ae")
+    .replace(/[œŒ]/gu, "oe")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
@@ -67,6 +87,17 @@ function formatContactItem(value: string): string {
     .replace(/^https?:\/\//i, "")
     .replace(/^www\./i, "")
     .replace(/\/$/, "");
+}
+
+// Keep the compact printed label separate from the complete PDF destination.
+// In the editor the same text is a field selection target, never a navigation.
+function renderWebLink(value: string, mode: RenderMode, label = value): string {
+  const text = escapeHtml(label);
+  const url = URL.parse(value);
+  return mode === "export" &&
+    (url?.protocol === "https:" || url?.protocol === "http:")
+    ? `<a href="${escapeHtml(url.href)}">${text}</a>`
+    : text;
 }
 
 function formatDateSegment(value: string | null | undefined): string | null {
@@ -203,6 +234,14 @@ function renderIdentityFieldTag(input: {
   className?: string;
   text: string;
 }): string {
+  const text =
+    input.field.endsWith("Url") || input.field === "additionalLinks"
+      ? renderWebLink(
+          input.text,
+          input.mode ?? "export",
+          formatContactItem(input.text),
+        )
+      : escapeHtml(input.text);
   return `<${input.tagName}${input.className ? ` class="${input.className}"` : ""}${renderPreviewAttributes(
     {
       ...withPreviewSelection({
@@ -210,7 +249,7 @@ function renderIdentityFieldTag(input: {
         targetId: getResumeIdentityTargetId(input.field),
       }),
     },
-  )}>${escapeHtml(input.text)}</${input.tagName}>`;
+  )}>${text}</${input.tagName}>`;
 }
 
 function renderEntryHeading(input: {
@@ -270,7 +309,7 @@ function renderEntryHeading(input: {
               "location",
             ),
           }),
-        })}>${escapeHtml(input.location)}</span>`
+        })}>${renderWebLink(input.location, input.mode ?? "export")}</span>`
       : null,
     displayDateRange
       ? `<span${renderPreviewAttributes({
@@ -346,165 +385,9 @@ function renderPreviewAttributes(input: {
   return attributes.length > 0 ? ` ${attributes.join(" ")}` : "";
 }
 
-const INLINE_BULLET_GLYPH_CLASS = "●•▪◦‣";
-const INLINE_BULLET_GLYPH_PATTERN = new RegExp(
-  `[${INLINE_BULLET_GLYPH_CLASS}]`,
-  "g",
-);
-const LEADING_BULLET_GLYPH_PATTERN = new RegExp(
-  `^[\\s${INLINE_BULLET_GLYPH_CLASS}\\-–—*]+`,
-);
-const INLINE_BULLET_SPLIT_PATTERN = new RegExp(
-  `\\s*[${INLINE_BULLET_GLYPH_CLASS}]\\s*`,
-);
-const SENTENCE_BOUNDARY_PATTERN = /(?<=[.!?])\s+(?=["'([A-Z0-9])/;
-const LEAD_SENTENCE_BUDGET = 160;
-
-/**
- * Imported resumes routinely split the .NET family across a space
- * ("ASP .NET Core") or drop the space after a list comma ("C#,.NET"), so
- * the same stack reads as a different token in the bullets than in the
- * skills line. Both a recruiter and a keyword-matching ATS see the
- * mismatch, so normalize the spacing deterministically at render time for
- * the preview and the export alike.
- */
-export function normalizeResumeTokenSpacing(value: string): string {
-  return (
-    value
-      // "ASP .NET" / "VB .Net" / "ADO .NET" are one token.
-      .replace(
-        /\b(ASP|VB|ADO)\s+\.(NET)\b/gi,
-        (_match, prefix: string, suffix: string) => `${prefix}.${suffix}`,
-      )
-      // A list comma always takes one following space. Digits are skipped so
-      // thousands separators ("1,000") stay intact.
-      .replace(/,(?![\s\d])/g, ", ")
-      .replace(/[ \t]{2,}/g, " ")
-  );
-}
-
-/**
- * Bullet glyphs are layout, not content: the list style paints its own
- * marker, so a glyph left inside the text would print twice.
- */
-export function stripBulletGlyphs(value: string): string {
-  return normalizeResumeTokenSpacing(value)
-    .replace(LEADING_BULLET_GLYPH_PATTERN, "")
-    .replace(INLINE_BULLET_GLYPH_PATTERN, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function ensureTerminalPunctuation(value: string): string {
-  return value.length === 0 || /[\p{Sentence_Terminal}…]$/u.test(value)
-    ? value
-    : `${value}.`;
-}
-
-/**
- * Legacy profiles carry inline "● item ● item" lists or long paragraphs in
- * an entry summary while the entry has no real bullets. Present that text as
- * bullets with at most one short lead sentence. Derived bullets keep the
- * summary as their preview target so clicking one still opens the summary
- * field in the editor.
- */
-export function presentEntryNarrative(entry: {
-  summary: string | null;
-  bullets: ReadonlyArray<{ id: string; text: string }>;
-}): {
-  summary: string | null;
-  bullets: Array<{ id: string; text: string; derivedFromSummary?: boolean }>;
-} {
-  const cleanedBullets = entry.bullets
-    .map((bullet) => ({
-      ...bullet,
-      // Imported bullets arrive as fragments without terminal punctuation,
-      // so a rendered list mixed complete sentences with dangling ones.
-      text: ensureTerminalPunctuation(stripBulletGlyphs(bullet.text)),
-    }))
-    .filter((bullet) => bullet.text.length > 0);
-  const summary = entry.summary?.trim() ?? "";
-  if (!summary) {
-    return { summary: null, bullets: cleanedBullets };
-  }
-  // A line break in a summary ends a line: a project's status and its
-  // "Skills used" line never run together.
-  const lines = summary
-    .split(/\s*\n\s*/u)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const paragraph = lines.map(stripBulletGlyphs).filter(Boolean).join("\n");
-
-  const glyphCount = summary.match(INLINE_BULLET_GLYPH_PATTERN)?.length ?? 0;
-  let lead: string | null = null;
-  let derived: string[] = [];
-
-  if (glyphCount >= 2) {
-    const startsWithGlyph = new RegExp(
-      `^[\\s${INLINE_BULLET_GLYPH_CLASS}]`,
-    ).test(summary);
-    const segments = lines
-      .flatMap((line) => line.split(INLINE_BULLET_SPLIT_PATTERN))
-      .map(stripBulletGlyphs)
-      .filter(Boolean);
-    const [first, ...rest] = segments;
-    if (
-      !startsWithGlyph &&
-      first !== undefined &&
-      first.length <= LEAD_SENTENCE_BUDGET
-    ) {
-      lead = ensureTerminalPunctuation(first);
-      derived = rest;
-    } else {
-      derived = segments;
-    }
-  } else if (cleanedBullets.length < 2) {
-    const sentences = lines
-      .flatMap((line) => line.split(SENTENCE_BOUNDARY_PATTERN))
-      .map((sentence) => sentence.trim())
-      .filter(Boolean);
-    if (sentences.length >= 3) {
-      const [first, ...rest] = sentences;
-      if (first !== undefined && first.length <= LEAD_SENTENCE_BUDGET) {
-        lead = first;
-        derived = rest;
-      } else {
-        derived = sentences;
-      }
-    } else {
-      return { summary: paragraph, bullets: cleanedBullets };
-    }
-  } else {
-    return { summary: paragraph, bullets: cleanedBullets };
-  }
-
-  const seen = new Set(
-    cleanedBullets.map((bullet) => bullet.text.toLowerCase()),
-  );
-  const derivedBullets = derived
-    .map((text) => ensureTerminalPunctuation(stripBulletGlyphs(text)))
-    .filter((text) => {
-      const key = text.toLowerCase();
-      if (!key || seen.has(key)) {
-        return false;
-      }
-      seen.add(key);
-      return true;
-    })
-    .map((text, index) => ({
-      id: `summary-line-${index + 1}`,
-      text,
-      derivedFromSummary: true,
-    }));
-
-  return {
-    summary: lead,
-    bullets: [...derivedBullets, ...cleanedBullets],
-  };
-}
-
 function renderStructuredSection(input: {
   sectionId?: string;
+  sectionKind?: RenderSection["kind"];
   title: string;
   proseBullets?: boolean;
   className?: string;
@@ -534,9 +417,10 @@ function renderStructuredSection(input: {
           : ensureTerminalPunctuation(stripBulletGlyphs(bullet.text)),
     }))
     .filter((bullet) => bullet.text.length > 0);
+  const isProjectSection = input.sectionKind === "projects";
   const entries = (input.entries ?? []).map((entry) => ({
     ...entry,
-    ...presentEntryNarrative(entry),
+    ...presentEntryNarrative(entry, { isProject: isProjectSection }),
   }));
   const hasContent =
     Boolean(input.text) || bullets.length > 0 || entries.length > 0;
@@ -644,6 +528,26 @@ function renderStructuredSection(input: {
                       .join("")}</ul>`
                   : ""
               }
+              ${
+                entry.techStack && input.sectionId
+                  ? `<p class="entry-tech-stack"${renderPreviewAttributes({
+                      ...withPreviewSelection({
+                        mode: input.mode ?? "export",
+                        sectionId: input.sectionId,
+                        entryId: entry.id,
+                        targetId: getResumeEntryFieldTargetId(
+                          input.sectionId,
+                          entry.id,
+                          "summary",
+                        ),
+                      }),
+                    })}>${
+                      entry.techStack.label
+                        ? `<span class="entry-tech-stack-label">${escapeHtml(entry.techStack.label)}:</span> `
+                        : ""
+                    }${escapeHtml(entry.techStack.text)}</p>`
+                  : ""
+              }
             </article>
           `,
         )
@@ -684,6 +588,7 @@ function renderSection(
 
   const payload = {
     sectionId: section.id,
+    sectionKind: section.kind,
     title: section.label,
     proseBullets: section.kind !== "skills",
     mode,
@@ -692,6 +597,7 @@ function renderSection(
     entries: section.entries,
   } satisfies {
     sectionId: string;
+    sectionKind: RenderSection["kind"];
     title: string;
     proseBullets: boolean;
     mode: "catalog" | "export" | "preview" | undefined;
@@ -724,6 +630,7 @@ function renderSection(
 
 function renderInlineSection(input: {
   title: string;
+  separator?: string;
   className?: string;
   mode?: "catalog" | "export" | "preview";
   groups: ReadonlyArray<{
@@ -758,7 +665,7 @@ function renderInlineSection(input: {
           }),
         })}>${values
           .map(
-            ({ value, sectionId }, index) =>
+            ({ value, sectionId }) =>
               `<span${renderPreviewAttributes({
                 ...withPreviewSelection({
                   mode: input.mode ?? "export",
@@ -767,9 +674,9 @@ function renderInlineSection(input: {
                     ? getResumeSectionBulletTargetId(sectionId, value.id)
                     : null,
                 }),
-              })}>${escapeHtml(value.text)}</span>${index < values.length - 1 ? ", " : ""}`,
+              })}>${escapeHtml(value.text)}</span>`,
           )
-          .join("")}</p>
+          .join(input.separator ?? ", ")}</p>
       </div>
     </section>
   `;
@@ -791,6 +698,44 @@ function renderSkillMatrixSection(input: {
     return "";
   }
 
+  const hasLabels = groups.some((group) => Boolean(group.label));
+  if (!hasLabels) {
+    const mergedValues = groups.flatMap((group) =>
+      group.values.map((value) => ({
+        value,
+        sectionId: group.sectionId ?? null,
+      })),
+    );
+    return `
+    <section class="section-block skill-matrix${input.className ? ` ${input.className}` : ""}">
+      <h3>${escapeHtml(input.title)}</h3>
+      <div class="skill-groups">
+        <div class="skill-group"${renderPreviewAttributes({
+          ...withPreviewSelection({
+            mode: input.mode ?? "export",
+            sectionId: mergedValues[0]?.sectionId ?? null,
+          }),
+        })}>
+          <ul class="skill-pill-list">${mergedValues
+            .map(
+              ({ value, sectionId }, index) =>
+                `<li${renderPreviewAttributes({
+                  ...withPreviewSelection({
+                    mode: input.mode ?? "export",
+                    sectionId,
+                    targetId: sectionId
+                      ? getResumeSectionBulletTargetId(sectionId, value.id)
+                      : null,
+                  }),
+                })}>${escapeHtml(value.text)}${index < mergedValues.length - 1 ? "," : ""}</li>`,
+            )
+            .join(" ")}</ul>
+        </div>
+      </div>
+    </section>
+  `;
+  }
+
   return `
     <section class="section-block skill-matrix${input.className ? ` ${input.className}` : ""}">
       <h3>${escapeHtml(input.title)}</h3>
@@ -807,7 +752,7 @@ function renderSkillMatrixSection(input: {
                 ${group.label ? `<p class="skill-group-label">${escapeHtml(group.label)}</p>` : ""}
                 <ul class="skill-pill-list">${group.values
                   .map(
-                    (value) =>
+                    (value, index) =>
                       `<li${renderPreviewAttributes({
                         ...withPreviewSelection({
                           mode: input.mode ?? "export",
@@ -819,9 +764,9 @@ function renderSkillMatrixSection(input: {
                               )
                             : null,
                         }),
-                      })}>${escapeHtml(value.text)}</li>`,
+                      })}>${escapeHtml(value.text)}${index < group.values.length - 1 ? "," : ""}</li>`,
                   )
-                  .join("")}</ul>
+                  .join(" ")}</ul>
               </div>
             `,
           )
@@ -852,26 +797,19 @@ function renderSummaryCallout(
 }
 
 function renderSkillGroups(
-  coreSkillsSection: RenderSection | null,
-  additionalSkillsSection: RenderSection | null,
-): Array<{
-  label?: string;
-  values: ReadonlyArray<{ id: string; text: string }>;
-  sectionId?: string | null;
-}> {
-  // ATS parsers read the skills list, not the app's internal Core/Additional
-  // grouping. Leaving the labels off keeps "Skills" as one plain
-  // comma-separated block while the two sections stay separately editable.
-  return [
-    {
-      values: coreSkillsSection?.bullets ?? [],
-      sectionId: coreSkillsSection?.id ?? null,
-    },
-    {
-      values: additionalSkillsSection?.bullets ?? [],
-      sectionId: additionalSkillsSection?.id ?? null,
-    },
-  ].filter((group) => group.values.length > 0);
+  document: ResumeRenderDocument,
+  catalog: SectionCatalog,
+): SkillGroup[] {
+  // The template places one Skills block. Keep the saved order and edit
+  // targets of the groups inside it, even when other sections separate them.
+  return document.sections
+    .filter(
+      (section) =>
+        section === catalog.coreSkillsSection ||
+        section === catalog.additionalSkillsSection,
+    )
+    .map((section) => ({ values: section.bullets, sectionId: section.id }))
+    .filter((group) => group.values.length > 0);
 }
 
 interface SectionCatalog {
@@ -1033,10 +971,7 @@ function buildHeaderIdentityValues(
           text: renderDocument.location,
         }
       : null,
-    ...renderDocument.contactItems.map((item) => ({
-      field: item.field,
-      text: formatContactItem(item.text),
-    })),
+    ...renderDocument.contactItems,
   ].filter(
     (value): value is { field: ResumePreviewIdentityField; text: string } =>
       Boolean(value),
@@ -1126,13 +1061,11 @@ function renderLongformHeader(
   const contactValues = buildHeaderIdentityValues(renderDocument);
 
   return `<header class="header header-longform">
-      <div class="header-longform-topline header-longform-topline-contact">
-        ${renderIdentityMeta(contactValues, "meta meta-longform", mode)}
-      </div>
       <div class="identity-block">
         ${renderIdentityFieldTag({ mode, field: "fullName", tagName: "h1", className: "name name-left name-longform", text: renderDocument.fullName })}
         ${renderDocument.headline ? renderIdentityFieldTag({ mode, field: "headline", tagName: "p", className: "headline headline-left headline-longform", text: renderDocument.headline }) : ""}
       </div>
+      ${renderIdentityMeta(contactValues, "meta meta-left meta-longform", mode)}
     </header>`;
 }
 
@@ -1243,6 +1176,7 @@ function renderLanguagesSection(
   return renderInlineSection({
     title: section.label,
     mode,
+    separator: " · ",
     groups: [{ values: section.bullets, sectionId: section.id }],
     ...(className ? { className } : {}),
   });
@@ -1258,10 +1192,7 @@ function createTemplateRenderContext(input: {
     renderDocument: input.renderDocument,
     catalog,
     mode: input.mode,
-    skillGroups: renderSkillGroups(
-      catalog.coreSkillsSection,
-      catalog.additionalSkillsSection,
-    ),
+    skillGroups: renderSkillGroups(input.renderDocument, catalog),
     remainingSectionContent: catalog.remainingSections.map((section) =>
       renderSection(section, undefined, input.mode),
     ),
@@ -1676,6 +1607,73 @@ function buildTemplateLayout(input: {
   }
 }
 
+/** Clusters that close the opening band of a template with their own rule. */
+const ruledIntroClusters = [
+  ".section-cluster-classic-intro",
+  ".section-intro-band",
+  ".section-executive-intro",
+  ".section-spec-lead",
+  ".section-portfolio-hero",
+  ".section-credential-spotlight",
+  ".section-longform-orientation",
+  ".section-pivot-bridge",
+].join(", ");
+
+/** Sections that draw a rule along their bottom edge. */
+const bottomRuledSections = [
+  ".section-summary-callout:not(.section-summary-accent, .section-pivot-summary)",
+  ".section-surface-block",
+  ".section-credential-spotlight-surface",
+  ".section-technical-matrix.section-spec-shell",
+  ".career-snapshot",
+  ".section-project-spotlight",
+  ".section-pivot-proof",
+  ".section-portfolio-narrative",
+].join(", ");
+
+/** Sections that draw a rule along their top edge. */
+const topRuledSections = [
+  ".section-summary-callout:not(.section-summary-accent, .section-pivot-summary)",
+  ".section-surface-block",
+  ".section-subtle-card",
+  ".section-credential-spotlight-surface",
+  ".section-technical-matrix.section-spec-shell",
+  ".career-snapshot",
+  ".section-project-spotlight",
+  ".section-pivot-proof",
+].join(", ");
+
+/*
+ * One rule per boundary. The header, clusters, sections, headings and entries
+ * each drew their own rule, so where two of them met the PDF showed two or
+ * three hairlines a few points apart (up to four under a Longform header),
+ * which reads as a rendering fault rather than design. The rule above a
+ * boundary wins: the header's rule closes the header, a cluster's rule
+ * replaces its last section's, a block after a ruled block opens without its
+ * own rule, a heading that already sits under a section's rule drops its own,
+ * and the first entry under a heading doesn't repeat the heading's underline.
+ * Rules between later entries, skill groups and summary lines stay.
+ */
+const singleRuleBoundaryStyles = `
+    .body-grid > :first-child,
+    .body-grid > :first-child > :first-child,
+    .body-grid > :first-child > h3:first-child,
+    .body-grid > :first-child > :first-child > h3:first-child { border-top: 0; }
+    :is(${ruledIntroClusters}) > :last-child,
+    .section-executive-rundown .inline-lines p:last-child,
+    .snapshot-list li:last-child { border-bottom: 0; }
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + *,
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + * > :first-child,
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + * > h3:first-child,
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + * > :first-child > h3:first-child { border-top: 0; }
+    :is(${topRuledSections}) > h3:first-child { border-top: 0; }
+    .section-block > h3 + .entry-block,
+    .section-block > h3 + .skill-groups > .skill-group:first-child { border-top: 0; padding-top: 0; }`;
+
+/** Entries that draw a timeline or project rule down their left edge. */
+const printEntryRule =
+  ":is(.section-timeline, .section-project-accent):not(.section-longform-chronology) .entry-block";
+
 export function renderResumeTemplateHtml(
   input: {
     renderDocument: ResumeRenderDocument;
@@ -1795,9 +1793,13 @@ export function renderResumeTemplateHtml(
     .headline-left { text-align: left; }
     .identity-block { display: grid; gap: 0.12rem; }
     .identity-block-tight { gap: 0.08rem; }
-    h3 { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.075em; color: var(--accent); border-bottom: 1px solid var(--line); padding-bottom: 0.11rem; margin-bottom: 0.3rem; break-after: avoid; page-break-after: avoid; }
-    h4 { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: baseline; gap: 0.12rem 0.8rem; font-size: 0.91rem; line-height: 1.28; font-weight: 720; break-after: avoid; page-break-after: avoid; }
+    /* Extra tracking splits headings into separate words in PDF readers. */
+    h3 { font-size: 0.76rem; text-transform: uppercase; color: var(--accent); border-bottom: 1px solid var(--line); padding-bottom: 0.11rem; margin-bottom: 0.3rem; break-after: avoid; page-break-after: avoid; }
+    /* Move the metadata to its own line when the pair won't fit. A fixed
+       max-content column let a long link squeeze the title out of print. */
+    h4 { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.8rem; font-size: 0.91rem; line-height: 1.28; font-weight: 720; break-after: avoid; page-break-after: avoid; }
     p, li { font-size: 0.875rem; line-height: 1.4; }
+    .section-block p, .resume-bullet-list li, .entry-primary { text-wrap: pretty; }
     ul { padding-left: 1.08rem; display: grid; gap: 0.12rem; }
     li { padding-left: 0.03rem; }
     .resume-bullet-list { list-style: none; padding-left: 0.62rem; }
@@ -1812,12 +1814,10 @@ export function renderResumeTemplateHtml(
     .header-spec-shell { display: grid; gap: 0.16rem; border-left: 0.045in solid var(--accent); padding: 0.03in 0 0.03in 0.16in; }
     .header-portfolio { justify-items: start; text-align: left; border-bottom: 1px solid var(--line); gap: 0.2rem; }
     .header-longform { gap: 0.16rem; border-bottom: 3px double var(--line); padding-bottom: 0.28rem; }
-    .header-longform-topline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.12rem 0.45rem; }
-    .header-longform-topline-contact { justify-content: flex-end; }
     .header-pivot { justify-items: start; text-align: left; gap: 0.17rem; border-top: 0.055in solid var(--accent); border-bottom: 1px solid var(--line); padding: 0.16in 0 0.14in; }
     .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.18rem 0.55rem; color: var(--muted); font-size: 0.82rem; }
     .meta-left { justify-content: flex-start; }
-    .meta-longform { justify-content: flex-end; font-size: 0.75rem; gap: 0.12rem 0.4rem; }
+    .meta-longform { font-size: 0.75rem; gap: 0.12rem 0.4rem; }
     .meta-stack { display: grid; gap: 0.08rem; color: var(--muted); font-size: 0.8rem; }
     .meta-pill-list { list-style: none; padding-left: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.12rem 1rem; color: var(--muted); }
     .meta-pill-list li { padding: 0; font-size: 0.76rem; line-height: 1.2; }
@@ -1874,10 +1874,12 @@ export function renderResumeTemplateHtml(
     .snapshot-list { list-style: none; padding-left: 0; display: grid; grid-template-columns: 1fr; gap: 0.08rem; }
     .snapshot-list li { display: grid; grid-template-columns: 1.8rem 1fr; align-items: baseline; gap: 0.1rem; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, var(--resume-paper)); padding: 0 0 0.06rem; font-size: 0.72rem; line-height: 1.14; }
     .snapshot-list strong { color: var(--accent); font-size: 0.95rem; line-height: 1; }
-    .snapshot-list span { color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .snapshot-list span { color: var(--muted); text-transform: uppercase; }
     .entry-block { display: grid; gap: 0.18rem; margin-top: 0.24rem; break-inside: avoid; page-break-inside: avoid; }
-    .entry-primary { min-width: 0; }
-    .entry-meta { color: var(--muted); font-size: 0.84rem; font-weight: 500; justify-self: end; white-space: nowrap; }
+    .entry-primary { flex: 1 1 auto; }
+    .entry-meta { color: var(--muted); font-size: 0.84rem; font-weight: 500; }
+    .entry-tech-stack { color: var(--muted); font-size: 0.8rem; line-height: 1.3; }
+    .entry-tech-stack-label { color: var(--ink); font-weight: 600; }
     .inline-lines { display: grid; gap: 0.1rem; }
     .inline-lines p { line-height: 1.32; }
     .inline-lines strong { color: var(--ink); font-weight: 700; }
@@ -1885,9 +1887,10 @@ export function renderResumeTemplateHtml(
     .skill-groups { display: grid; gap: 0.26rem; }
     .skill-group { display: grid; gap: 0.12rem; }
     .skill-group-label { font-size: 0.72rem; line-height: 1.1; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
-    .skill-pill-list { list-style: none; padding-left: 0; display: flex; flex-wrap: wrap; gap: 0.08rem 0.26rem; }
-    .skill-pill-list li { padding: 0; font-size: 0.81rem; line-height: 1.25; }
-    .skill-pill-list li:not(:last-child)::after { content: ','; }
+    /* Inline boxes keep each skill together while letting the line breaker
+       use the spaces between them to avoid a lone skill on the last line. */
+    .skill-pill-list { list-style: none; padding-left: 0; display: block; font-size: 0.81rem; line-height: 1.25; text-wrap: pretty; }
+    .skill-pill-list li { display: inline-block; max-width: 100%; padding: 0; font-size: inherit; line-height: inherit; }
     .body-grid { display: grid; grid-template-columns: 1fr; }
     .body-grid-classic { gap: 0.62rem; margin-top: 0.68rem; }
     .body-grid-compact { gap: 0.5rem; margin-top: 0.58rem; }
@@ -1906,25 +1909,27 @@ export function renderResumeTemplateHtml(
     .theme-timeline_longform { --accent: var(--resume-longform-accent); --line: var(--resume-longform-line); --surface: var(--resume-longform-surface); }
     .theme-career_pivot { --accent: var(--resume-pivot-accent); --line: var(--resume-pivot-line); --surface: var(--resume-pivot-surface); }
     .theme-classic_ats .name { font-family: Georgia, 'Times New Roman', serif; font-size: 1.82rem; font-weight: 600; letter-spacing: -0.01em; }
-    .theme-classic_ats h3 { color: var(--ink); letter-spacing: 0.06em; }
+    .theme-classic_ats h3 { color: var(--ink); }
     .theme-classic_ats .header { border-top: 1px solid var(--ink); padding-top: 0.16rem; border-bottom-color: var(--ink); }
     .theme-compact_exec .name { letter-spacing: -0.035em; }
-    .theme-compact_exec h3 { border-bottom: 0; border-left: 0.035in solid var(--accent); padding: 0 0 0 0.12rem; letter-spacing: 0.09em; }
+    .theme-compact_exec h3 { border-bottom: 0; border-left: 0.035in solid var(--accent); padding: 0 0 0 0.12rem; }
     .theme-compact_exec .section-cluster { gap: 0.3rem; }
     .theme-modern_split .name { font-size: 1.92rem; letter-spacing: -0.04em; }
-    .theme-modern_split h3 { border-bottom: 0; border-left: 0.04in solid var(--accent); padding: 0 0 0 0.14rem; letter-spacing: 0.1em; }
+    .theme-modern_split h3 { border-bottom: 0; border-left: 0.04in solid var(--accent); padding: 0 0 0 0.14rem; }
+    .theme-modern_split .section-intro-band .section-surface-block { border-bottom: 0; padding-bottom: 0.04in; }
+    .theme-modern_split .section-project-spotlight + .section-cluster-supporting > .section-subtle-card:first-child { border-top: 0; padding-top: 0; }
     .theme-technical_matrix .name { font-size: 1.62rem; letter-spacing: -0.015em; }
-    .theme-technical_matrix h3 { color: var(--accent); border-bottom: 2px solid var(--accent); font-size: 0.72rem; letter-spacing: 0.04em; }
+    .theme-technical_matrix h3 { color: var(--accent); border-bottom: 2px solid var(--accent); font-size: 0.72rem; }
     .theme-technical_matrix .skill-pill-list li { font-size: 0.79rem; }
     .theme-technical_matrix .skill-group { border-top: 1px solid var(--line); padding-top: 0.12rem; }
     .theme-project_showcase .name { font-size: 1.96rem; letter-spacing: -0.04em; }
-    .theme-project_showcase h3 { border-top: 1px solid var(--accent); border-bottom: 0; padding-top: 0.1rem; padding-bottom: 0; letter-spacing: 0.04em; }
+    .theme-project_showcase h3 { border-top: 1px solid var(--accent); border-bottom: 0; padding-top: 0.1rem; padding-bottom: 0; }
     .theme-project_showcase .section-project-spotlight .entry-block:first-of-type { margin-top: 0; }
     .theme-credentials_focus .name { font-family: Georgia, 'Times New Roman', serif; font-size: 1.8rem; font-weight: 600; letter-spacing: -0.01em; }
-    .theme-credentials_focus h3 { font-family: Georgia, 'Times New Roman', serif; color: var(--accent); font-size: 0.82rem; letter-spacing: 0.045em; text-transform: none; border-bottom-color: var(--accent); }
-    .theme-timeline_longform h3 { color: var(--ink); border-bottom: 0; border-top: 1px solid var(--ink); padding: 0.1rem 0 0; letter-spacing: 0.07em; }
+    .theme-credentials_focus h3 { font-family: Georgia, 'Times New Roman', serif; color: var(--accent); font-size: 0.82rem; text-transform: none; border-bottom-color: var(--accent); }
+    .theme-timeline_longform h3 { color: var(--ink); border-bottom: 0; border-top: 1px solid var(--ink); padding: 0.1rem 0 0; }
     .theme-career_pivot .name { font-size: 1.84rem; }
-    .theme-career_pivot h3 { color: var(--accent); border-bottom: 0; border-left: 0.045in solid var(--accent); padding: 0 0 0 0.14rem; letter-spacing: 0.08em; }
+    .theme-career_pivot h3 { color: var(--accent); border-bottom: 0; border-left: 0.045in solid var(--accent); padding: 0 0 0 0.14rem; }
     .page-compact .name { font-size: 1.54rem; }
     .page-compact .headline { font-size: 0.9rem; }
     .page-compact p, .page-compact li { font-size: 0.84rem; line-height: 1.3; }
@@ -1940,6 +1945,7 @@ export function renderResumeTemplateHtml(
     .page-longform .entry-block { gap: 0.11rem; }
     .page-pivot .name { font-size: 1.78rem; }
     .page-pivot .section-project-accent .entry-block { padding-left: 0.18rem; }
+    ${singleRuleBoundaryStyles}
     @media print {
       html, body { width: auto; min-height: 0; background: #ffffff; }
       body { margin: 0; }
@@ -1952,7 +1958,7 @@ export function renderResumeTemplateHtml(
       .page-credentials { page: resume-credentials; }
       .page-longform { page: resume-longform; }
       .page-pivot { page: resume-pivot; }
-      .header, h3, h4, .entry-summary, .skill-group, .resume-bullet-list li { break-inside: avoid; page-break-inside: avoid; }
+      .header, h3, h4, .entry-summary, .entry-tech-stack, .skill-group, .resume-bullet-list li { break-inside: avoid; page-break-inside: avoid; }
       a { color: inherit; text-decoration: none; }
       /* Chromium prints a grid container as one unbreakable box. With the
          body and every section laid out as grids, a resume a few pixels
@@ -1960,6 +1966,16 @@ export function renderResumeTemplateHtml(
          one holding only the header. In print the body and sections flow as
          blocks with margin gaps instead, so pages break between entries. */
       .body-grid, .section-block, .section-cluster { display: block; }
+      /* The same holds for the grids inside a section. While skills and
+         inline lines stayed grids, a section heading whose content did not
+         fit was printed alone at the bottom of page one with its skills on
+         page two, despite the heading's break-after: avoid. */
+      .skill-groups, .skill-group, .inline-lines { display: block; }
+      .skill-groups > * + * { margin-top: 0.26rem; }
+      .skill-group > * + * { margin-top: 0.12rem; }
+      .inline-lines > * + * { margin-top: 0.1rem; }
+      .section-longform-skills .inline-lines > * + * { margin-top: 0.06rem; }
+      .section-executive-rundown .inline-lines > * + * { margin-top: 0.12rem; }
       /* A role or project breaks between its lines like any document: kept
          whole, a long role moved to the next page and left a third of the
          page above it blank, which pushed two-page resumes onto a third.
@@ -1970,7 +1986,29 @@ export function renderResumeTemplateHtml(
       .entry-summary { break-after: avoid; page-break-after: avoid; }
       .entry-summary:last-child { break-after: auto; page-break-after: auto; }
       .entry-block > * + * { margin-top: var(--print-entry-gap, 0.18rem); }
-      .resume-bullet-list > li + li { margin-top: 0.12rem; }
+      .resume-bullet-list > li + li { margin-top: 0.1rem; }
+      /* A lone final bullet on the next page loses its role context.
+         Keep the pair together without moving the entire entry. */
+      .entry-block .resume-bullet-list > li:nth-last-child(2) { break-after: avoid; }
+      /* A box split across pages fills the rest of the first page, so a
+         timeline or project rule drawn on the entry ran on below its last
+         line into the bottom margin. In print the rule is drawn beside each
+         line of the entry instead, with padding for the gaps so it stays
+         continuous, and ends where the text ends on either page. */
+      .section-timeline .entry-block { --entry-rule: 1px solid color-mix(in srgb, var(--accent) 32%, var(--resume-paper)); --entry-rule-pad: 0.18rem; }
+      .section-project-accent .entry-block { --entry-rule: 2px solid var(--accent); --entry-rule-pad: 0.16rem; }
+      .page-projects .section-project-accent .entry-block { --entry-rule-pad: 0.2rem; }
+      .page-pivot .section-project-accent .entry-block { --entry-rule-pad: 0.18rem; }
+      ${printEntryRule} { border-left: 0; padding-left: 0; }
+      ${printEntryRule} > :not(.resume-bullet-list),
+      ${printEntryRule} > .resume-bullet-list > li { border-left: var(--entry-rule); }
+      ${printEntryRule} > :not(.resume-bullet-list) { padding-left: var(--entry-rule-pad); }
+      ${printEntryRule} > .resume-bullet-list { padding-left: 0; }
+      ${printEntryRule} > .resume-bullet-list > li { padding-left: calc(var(--entry-rule-pad) + 0.62rem); }
+      ${printEntryRule} > * + * { margin-top: 0; padding-top: var(--print-entry-gap, 0.18rem); }
+      ${printEntryRule} > * + .resume-bullet-list { padding-top: 0; }
+      ${printEntryRule} > * + .resume-bullet-list > li:first-child { padding-top: var(--print-entry-gap, 0.18rem); }
+      ${printEntryRule} > .resume-bullet-list > li + li { margin-top: 0; padding-top: 0.1rem; }
       .page-longform .entry-block { --print-entry-gap: 0.11rem; }
       .section-proof-compact .entry-block { --print-entry-gap: 0.12rem; }
       .body-grid > * + * { margin-top: var(--print-body-gap, 0.6rem); }
@@ -2084,7 +2122,6 @@ export function renderResumeTemplateHtml(
     .catalog-body-panel .section-credential-spotlight-surface { padding: 0.11in 0.12in; }
     .catalog-body-panel .entry-block { gap: 0.12rem; margin-top: 0.16rem; }
     .catalog-body-panel .skill-groups { gap: 0.18rem; }
-    .catalog-body-panel .skill-pill-list { gap: 0.12rem; }
     .catalog-body-panel .skill-pill-list li,
     .catalog-body-panel .meta-pill-list li { padding: 0.06rem 0.3rem; }
     .catalog-body-panel h3 { margin-bottom: 0.18rem; }
@@ -2353,3 +2390,55 @@ export function renderResumeTemplateCatalogPreviewHtml(
 }
 
 export { listLocalResumeTemplates } from "./job-finder-resume-catalog";
+
+/**
+ * A letter on a page: the text, in paragraphs, with ordinary margins.
+ *
+ * Deliberately plain. A letter that looks like a letter is what an employer
+ * expects; anything more decorative reads as generated.
+ *
+ * Two print faults are handled here. A web address or email longer than the
+ * line used to run past the right margin, and Chromium then shrank the whole
+ * page to fit it, so the letter printed small with that line cut off; long
+ * words now wrap inside the margins. And a letter a few lines over one page
+ * printed its sign-off alone on page two; the closing paragraph now keeps
+ * the last lines of the paragraph before it on its page.
+ */
+export function renderCoverLetterHtml(
+  text: string,
+  authorName: string,
+): string {
+  const paragraphs = text
+    .split(/\n{2,}/u)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+    .map(
+      (paragraph) =>
+        `<p>${escapeHtml(paragraph).replace(/\n/gu, "<br />")}</p>`,
+    )
+    .join("\n");
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>${escapeHtml(authorName)} — cover letter</title>
+    <style>
+      @page { size: Letter; margin: 22mm 20mm; }
+      body {
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 11.5pt;
+        line-height: 1.55;
+        color: #111;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      p { margin: 0 0 12pt; orphans: 2; widows: 2; }
+      p:last-child { margin-bottom: 0; break-before: avoid; page-break-before: avoid; break-inside: avoid; page-break-inside: avoid; }
+    </style>
+  </head>
+  <body>
+${paragraphs}
+  </body>
+</html>`;
+}

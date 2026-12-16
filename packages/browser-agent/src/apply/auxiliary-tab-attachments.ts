@@ -38,7 +38,7 @@ const EXPLICIT_POSTING_ID_QUERY_KEY_RE =
   /^(?:gh_jid|jid|job[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
 
 const WIZARD_STEP_SEGMENT_RE =
-  /^(?:apply(?:[-_]?(?:methods?|manually))?|application(?:[-_]?methods?)?|methods?|register|registration|sign[-_]?(?:up|in)|log[-_]?in|account|cv|resume|upload|parse|import|autofill|documents?|questions?|questionnaire|profile|candidate[-_]?profile|submit[-_]?profile|personal|experience|work[-_]?history|background|education|review|summary|confirm(?:ation|ed)?|verify|submit(?:ted)?|complete(?:d)?|success|finish(?:ed)?|done|thank[-_]?you|thanks|step[-_]?\d*|new|form|start|details|additional|eeo|voluntary|consent|disclosures?|acknowledg(?:e)?ments?|attachments?)$/iu;
+  /^(?:apply(?:[-_]?(?:methods?|manually))?|application(?:[-_]?methods?)?|methods?|register|registration|sign[-_]?(?:up|in)|log[-_]?in|account|cv|resume|upload|parse|import|autofill|documents?|questions?|questionnaire|screening|profile|candidate[-_]?profile|submit[-_]?profile|personal|experience|work[-_]?history|background|education|review|summary|confirm(?:ation|ed)?|verify|submit(?:ted)?|complete(?:d)?|success|finish(?:ed)?|done|thank[-_]?you|thanks|step[-_]?\d*|new|form|start|details|additional|eeo|voluntary|consent|disclosures?|acknowledg(?:e)?ments?|attachments?)$/iu;
 
 /**
  * Determine whether two URLs on an auxiliary tab belong to the same

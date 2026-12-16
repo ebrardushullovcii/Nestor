@@ -159,6 +159,29 @@ export interface AgentLoopTool {
   ) => Promise<AgentLoopToolOutcome>;
 }
 
+/** How one tool call in a model reply went, for diagnostics only. */
+export type AgentLoopToolCallStatus =
+  | "done"
+  | "failed"
+  | "refused"
+  | "finished"
+  | "stopped"
+  | "error"
+  | "idle"
+  | "not_attempted"
+  | "unknown_tool";
+
+export type AgentLoopTurnEvent =
+  | { type: "tool_call"; toolName: string; status: AgentLoopToolCallStatus }
+  /** The reply had no tool call. */
+  | { type: "no_tool_reply" }
+  /** The model connection went idle and was disconnected before asking again. */
+  | { type: "reconnected" };
+
+/** The reminder after a reply that called no tool: nothing ran, so nothing changed. */
+export const NO_TOOL_CALL_REMINDER =
+  "Your last reply called no tool, so nothing was done and the page is unchanged since the last tool result. Reply with your next tool call, or call finish if there is nothing left to do.";
+
 export interface AgentLoopCeilings {
   /** @deprecated Ignored. Runs have no step ceiling (ADR 0079). */
   maxSteps?: number;
@@ -256,6 +279,8 @@ export interface AgentLoopOptions extends RuntimeObservers {
   supersededContentOnReconnect?: AgentLoopOptions["supersededContent"];
   /** Called for every attempted tool, including failures. */
   onToolTiming?: (step: { toolName: string; durationMs: number }) => void;
+  /** Value-free per-request diagnostics: how each call went, words without a call, reconnects. */
+  onTurnEvent?: (event: AgentLoopTurnEvent) => void;
   signal?: AbortSignal;
   now?: () => Date;
 }
@@ -471,6 +496,7 @@ async function runAgentLoopWithContextParts(
     tools.map((tool) => [tool.definition.function.name, tool]),
   );
   const definitions = tools.map((tool) => tool.definition);
+  const definitionsChars = JSON.stringify(definitions).length;
   const turnNotes: string[] = [];
 
   let steps = 0;
@@ -552,10 +578,7 @@ async function runAgentLoopWithContextParts(
     let providerWaiting = false;
     while (true) {
       const modelStartedAt = now().getTime();
-      const requestChars = Math.max(
-        1,
-        compactionMaxChars - JSON.stringify(definitions).length,
-      );
+      const requestChars = Math.max(1, compactionMaxChars - definitionsChars);
       const modelMessages = contextParts.prepare(messages, requestChars);
       sentMessages = messages.length;
       try {
@@ -629,6 +652,7 @@ async function runAgentLoopWithContextParts(
             idleReason: error.idleReason,
             foldedHistory: folded !== null,
           });
+          options.onTurnEvent?.({ type: "reconnected" });
           messages.push({
             role: "user",
             content:
@@ -649,6 +673,7 @@ async function runAgentLoopWithContextParts(
     if (response.appendOnlyHistory) appendOnlyHistory = true;
     const toolCalls = response.toolCalls ?? [];
     if (toolCalls.length === 0) {
+      options.onTurnEvent?.({ type: "no_tool_reply" });
       messages.push({
         role: "assistant",
         content: response.content ?? "",
@@ -682,11 +707,7 @@ async function runAgentLoopWithContextParts(
         await note("answered without a tool; the host replied");
         continue;
       }
-      messages.push({
-        role: "user",
-        content:
-          "Answer with one of the tools. Look at the page again if you need to, or call finish if there is nothing left to do.",
-      });
+      messages.push({ role: "user", content: NO_TOOL_CALL_REMINDER });
       await note("answered without a tool");
       continue;
     }
@@ -702,6 +723,7 @@ async function runAgentLoopWithContextParts(
     let batchStopped = false;
     for (const toolCall of toolCalls) {
       const observedToolStart = Date.now();
+      let callStatus: AgentLoopToolCallStatus = "not_attempted";
       try {
         if (ended || batchStopped) {
           messages.push({
@@ -727,6 +749,7 @@ async function runAgentLoopWithContextParts(
         }
         const tool = toolsByName.get(toolCall.function.name);
         if (!tool) {
+          callStatus = "unknown_tool";
           batchStopped = options.afterToolBatch !== undefined;
           messages.push({
             role: "tool",
@@ -770,6 +793,7 @@ async function runAgentLoopWithContextParts(
             throw error;
           }
         } catch (error) {
+          callStatus = error instanceof ToolIdleError ? "idle" : "error";
           batchStopped = options.afterToolBatch !== undefined;
           if (isAgentRunAborted(options.signal)) {
             ended = result(
@@ -905,6 +929,12 @@ async function runAgentLoopWithContextParts(
             "blocked",
             outcome.kind === "stop" ? outcome.reason : outcome.content,
           );
+        callStatus =
+          outcome.kind === "ok"
+            ? (outcome.status ?? "done")
+            : outcome.kind === "finish"
+              ? "finished"
+              : "stopped";
         switch (outcome.kind) {
           case "ok": {
             batchStopped =
@@ -962,9 +992,22 @@ async function runAgentLoopWithContextParts(
           }
         }
       } finally {
-        const message = [...messages]
-          .reverse()
-          .find((m) => m.role === "tool" && m.toolCallId === toolCall.id);
+        options.onTurnEvent?.({
+          type: "tool_call",
+          toolName: toolCall.function.name,
+          status: callStatus,
+        });
+        let message: AgentLoopMessage | undefined;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const candidate = messages[i];
+          if (
+            candidate?.role === "tool" &&
+            candidate.toolCallId === toolCall.id
+          ) {
+            message = candidate;
+            break;
+          }
+        }
         observeTool(
           options,
           toolCall,

@@ -2,15 +2,20 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { AgentTaskNonRetryableProviderError } from "@nestor/agent-runtime";
 import {
   AI_ACCESS_MESSAGES,
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
+  AiProviderNotConfiguredError,
+  NO_AI_PROVIDER_REASON,
   aiAccessBlocks,
   aiAccessNeedsYouBlocks,
   aiAccessStatus,
   getAiProviderAccessFailure,
+  isAiServiceBusy,
   onAiAccessRefused,
   getRejectedModelRequest,
   isAiProviderRateLimited,
   resetAiAccessForTests,
 } from "./ai-provider-access-failure";
+import { createDynamicStageRoutedJobFinderAiClient } from "./stage-routed-client";
 import {
   ModelRequestHttpError,
   ModelRequestTimeoutError,
@@ -310,17 +315,19 @@ test("a request the service never finished answering counts as busy, not failed"
   );
 });
 
-test("a retired-model 404 parks work once with a Settings > AI message, never loops and never becomes a Needs you step", async () => {
+test.each([
+  [404, "Model muse-ember-1.1-free not found"],
+  [400, "Upstream request failed: Model is unavailable."],
+] as const)("an unavailable route (HTTP %i) parks work once with a Settings > AI message, never loops and never becomes a Needs you step", async (status, message) => {
   const fetchMock = vi.fn(() =>
     Promise.resolve(
       new Response(
         JSON.stringify({
           error: {
-            type: "not_found_error",
-            message: "Model muse-ember-1.1-free not found",
+            message,
           },
         }),
-        { status: 404, headers: { "content-type": "application/json" } },
+        { status, headers: { "content-type": "application/json" } },
       ),
     ),
   );
@@ -340,14 +347,14 @@ test("a retired-model 404 parks work once with a Settings > AI message, never lo
         reasoningTask: "apply",
       });
     const error: unknown = await turn().catch((caught: unknown) => caught);
-    // One request: a 404 is not retried.
+    // One request: an unavailable route is not retried.
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const failure = getAiProviderAccessFailure(error);
     expect(failure).toMatchObject({ reason: "route", owner: "person" });
     expect(failure?.message).toBe(AI_ACCESS_MESSAGES.route);
     expect(failure?.message).toContain("Settings > AI");
     expect(failure?.message).not.toContain("Needs you");
-    expect(failure?.providerMessage).toContain("not found");
+    expect(failure?.providerMessage).toContain(message);
     // Queued work waits on the refusal: Daily run pauses, applications park.
     expect(aiAccessStatus()).toBe("blocked");
     expect(refused).toEqual(["route"]);
@@ -362,4 +369,67 @@ test("a retired-model 404 parks work once with a Settings > AI message, never lo
     unsubscribe();
     vi.unstubAllGlobals();
   }
+});
+
+test("an unconfigured model maps structurally to a Settings > AI route failure without claiming HTTP 404 or using string guesses", async () => {
+  const unconfigured = createJobFinderAiClientFromEnvironment({});
+  const draftError: unknown = await unconfigured
+    .createResumeDraft({
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      settings: createSettings(),
+      job: createJobPosting(),
+      resumeText: "Synthetic selected base resume",
+    })
+    .catch((error: unknown) => error);
+  expect(draftError).toBeInstanceOf(AiProviderNotConfiguredError);
+  expect((draftError as Error).message).toBe(NO_AI_PROVIDER_REASON);
+
+  const failure = getAiProviderAccessFailure(draftError);
+  expect(failure).toEqual({
+    reason: "route",
+    owner: "person",
+    message: AI_MODEL_NOT_CONFIGURED_MESSAGE,
+    providerMessage: null,
+    actionUrl: null,
+  });
+  expect(failure?.message).toContain("Settings > AI");
+  expect(failure?.message).not.toContain("HTTP 404");
+  expect(failure?.message).not.toContain("Needs you");
+  expect(isAiServiceBusy(draftError)).toBe(false);
+  expect(isAiProviderRateLimited(draftError)).toBe(false);
+  expect(aiAccessStatus()).toBe("unknown");
+
+  // Works through wrapping errors and AggregateError, never via a plain forged Error.
+  expect(
+    getAiProviderAccessFailure(new Error("Wrapped", { cause: draftError })),
+  ).toEqual(failure);
+  expect(
+    getAiProviderAccessFailure(new AggregateError([draftError], "Batch")),
+  ).toEqual(failure);
+  expect(
+    getAiProviderAccessFailure(new Error(NO_AI_PROVIDER_REASON)),
+  ).toBeNull();
+
+  // Stage-routed chatWithTools on an unconfigured client also throws AiProviderNotConfiguredError.
+  const routed = createDynamicStageRoutedJobFinderAiClient(() => ({
+    fingerprint: "unconfigured",
+    useLegacyEnvClient: false,
+    baseEnv: {},
+    primary: {
+      apiKey: "",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "chat_completions",
+      model: "deepseek-v4.1-flash",
+      reasoningEffort: "high",
+    },
+    stages: {},
+  }));
+  const toolError: unknown = await routed
+    .chatWithTools!([{ role: "user", content: "Synthetic" }], [], {
+      reasoningTask: "listing_read",
+    })
+    .catch((error: unknown) => error);
+  expect(toolError).toBeInstanceOf(AiProviderNotConfiguredError);
+  expect(getAiProviderAccessFailure(toolError)).toEqual(failure);
 });

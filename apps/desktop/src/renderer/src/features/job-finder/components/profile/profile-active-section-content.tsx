@@ -37,6 +37,15 @@ interface ProfileActiveSectionContentProps {
     ProfileFieldArrayKeyName
   >;
   experienceOptions?: readonly { value: string; label: string }[];
+  /**
+   * A record a review item asked to edit. An unsaved imported suggestion is
+   * shown only once it is asked for, so this both shows and opens it.
+   */
+  focusRecord?: {
+    section: "experience" | "background";
+    recordId: string;
+    signal: string;
+  } | null;
   projectOptions?: readonly { value: string; label: string }[];
   isProfileMutationPending: boolean;
   isSourceDebugPending: (targetId: string) => boolean;
@@ -64,6 +73,7 @@ export function ProfileActiveSectionContent({
   backgroundArrays,
   experienceArray,
   experienceOptions,
+  focusRecord = null,
   projectOptions,
   isProfileMutationPending,
   isSourceDebugPending,
@@ -83,6 +93,12 @@ export function ProfileActiveSectionContent({
     experience: (
       <ProfileExperienceTab
         experienceArray={experienceArray}
+        focusRecordId={
+          focusRecord?.section === "experience" ? focusRecord.recordId : null
+        }
+        focusRecordOpenSignal={
+          focusRecord?.section === "experience" ? focusRecord.signal : null
+        }
         profileForm={profileForm}
       />
     ),
@@ -90,6 +106,12 @@ export function ProfileActiveSectionContent({
       <ProfileBackgroundTab
         backgroundArrays={backgroundArrays}
         {...(experienceOptions ? { experienceOptions } : {})}
+        focusEducationRecordId={
+          focusRecord?.section === "background" ? focusRecord.recordId : null
+        }
+        focusEducationOpenSignal={
+          focusRecord?.section === "background" ? focusRecord.signal : null
+        }
         {...(projectOptions ? { projectOptions } : {})}
         profileForm={profileForm}
       />
@@ -109,6 +131,10 @@ export function ProfileActiveSectionContent({
     answers: <ProfileAnswersTab />,
     sources: (
       <ProfileJobSourcesTab
+        accountEmail={
+          profileForm.getValues("applicationIdentity.preferredEmail")?.trim() ||
+          profileForm.getValues("identity.email")?.trim() || null
+        }
         assistantStarterContext={{
           targetRoles: parseListInput(
             preferencesForm.getValues("targetRoles") ?? "",

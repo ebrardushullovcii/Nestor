@@ -19,6 +19,8 @@ export const contextTextKey = (text: string): string =>
 export function createContextArchive() {
   const prefixLength = (node: Prefix | null): number => node?.length ?? 0;
   const prefixes = new Map<string, Prefix>();
+  const rootTransitions = new Map<string, Prefix>();
+  let nextTransitions = new WeakMap<Prefix, Map<string, Prefix>>();
   let chunks = new WeakMap<
     AgentLoopMessage,
     { text: string; json: string; key: string }
@@ -42,17 +44,32 @@ export function createContextArchive() {
         chunk = { text: message.content, json, key: contextTextKey(json) };
         chunks.set(message, chunk);
       }
-      const key = contextTextKey(`${prefix?.key ?? ""}:${chunk.key}`);
-      let next: Prefix | undefined = prefixes.get(key);
+      let next: Prefix | undefined = prefix
+        ? nextTransitions.get(prefix)?.get(chunk.key)
+        : rootTransitions.get(chunk.key);
       if (!next) {
-        const text: string = `${prefix ? "," : "["}${chunk.json}`;
-        next = {
-          previous: prefix,
-          chunk: text,
-          length: prefixLength(prefix) + text.length,
-          key,
-        };
-        prefixes.set(key, next);
+        const key = contextTextKey(`${prefix?.key ?? ""}:${chunk.key}`);
+        next = prefixes.get(key);
+        if (!next) {
+          const text: string = `${prefix ? "," : "["}${chunk.json}`;
+          next = {
+            previous: prefix,
+            chunk: text,
+            length: prefixLength(prefix) + text.length,
+            key,
+          };
+          prefixes.set(key, next);
+        }
+        if (prefix) {
+          let transitions = nextTransitions.get(prefix);
+          if (!transitions) {
+            transitions = new Map();
+            nextTransitions.set(prefix, transitions);
+          }
+          transitions.set(chunk.key, next);
+        } else {
+          rootTransitions.set(chunk.key, next);
+        }
       }
       prefix = next;
     }
@@ -83,6 +100,8 @@ export function createContextArchive() {
   return Object.assign(build, {
     clear: () => {
       prefixes.clear();
+      rootTransitions.clear();
+      nextTransitions = new WeakMap();
       chunks = new WeakMap();
     },
   });

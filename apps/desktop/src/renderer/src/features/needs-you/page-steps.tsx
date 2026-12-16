@@ -1,16 +1,61 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
-import type { NeedsYouPageGroup, NeedsYouTriageItem } from "@nestor/contracts";
+import type {
+  DesktopBrowserState,
+  NeedsYouPageGroup,
+  NeedsYouTriageItem,
+} from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
-import { describeError } from "./task-pane";
+import { applyFailureLine } from "@renderer/features/applications/apply-failure";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
+import { describeError, useWaitingApplication } from "./task-pane";
+import { Disclosure } from "@renderer/components/ui/disclosure";
+import { OwnBrowserFinish } from "./own-browser-finish";
+import { handoffText } from "./handoff-text";
 import { siteCheck, useWorkThrough, workThrough } from "./work-through";
 import { SelectBox } from "./triage-cards";
 import { STEP_TITLE, itemDetailsRoute, plural } from "./triage-format";
 
+/** One subscription for the whole Workbench. Page titles, redirects and
+ * progress updates leave the cards alone unless a handoff changes. */
+export function useOpenPageTasks(enabled: boolean) {
+  const [ids, setIds] = useState<ReadonlySet<number> | null>(null);
+  useEffect(() => {
+    const browser = window.nestor.browser;
+    if (!enabled || !browser?.onStateChanged) {
+      setIds(null);
+      return;
+    }
+    let revision = -1;
+    let live = true;
+    const accept = (state: DesktopBrowserState) => {
+      if (!live || state.revision < revision) return;
+      revision = state.revision;
+      const next = new Set<number>();
+      for (const tab of state.tabs) {
+        if (tab.handoffTaskId) next.add(tab.handoffTaskId);
+      }
+      setIds((old) =>
+        old && old.size === next.size && [...next].every((id) => old.has(id))
+          ? old
+          : next,
+      );
+    };
+    const stop = browser.onStateChanged(accept);
+    void browser.getState().then(accept, () => undefined);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [enabled]);
+  return ids;
+}
+
 /** One employer's (or job site's) page steps, under how much they hold up. */
 export function PageGroup(props: {
+  openPages: ReadonlySet<number> | null;
   group: NeedsYouPageGroup;
   busy: boolean;
   isOn: (ids: readonly number[]) => boolean;
@@ -31,26 +76,27 @@ export function PageGroup(props: {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-medium">
           {group.waiting
-            ? `Blocking ${plural(group.waiting, "queued job", "queued jobs")} at ${group.label}`
+            ? `${plural(group.waiting, "application", "applications")} waiting at ${group.label}`
             : group.label}
         </h3>
-        {antiBot.length ? (
+        {antiBot.length > 1 ? (
           <Button
             disabled={props.busy}
             onClick={() => props.onPark(antiBot)}
             size="sm"
             variant="ghost"
           >
-            Park anti-bot
+            Park {antiBot.length} site checks
           </Button>
         ) : null}
       </header>
       <div className="grid gap-4">
         {group.items.map((item) => (
           <PageStep
+            openInNestor={props.openPages?.has(item.task.id) ?? null}
             busy={props.busy}
             item={item}
-            key={item.task.id}
+            key={`${item.task.id}:${item.accessCheck ?? "open"}:${item.failedChecks?.length ?? 0}`}
             onPark={() => props.onPark([item.task.id])}
             onResolved={() => props.onResolved(item.task.id)}
             onSelect={(on) => props.onSelect([item.task.id], on)}
@@ -69,6 +115,7 @@ export function PageGroup(props: {
  * say whether it was sent.
  */
 function PageStep(props: {
+  openInNestor: boolean | null;
   item: NeedsYouTriageItem;
   busy: boolean;
   selected: boolean;
@@ -77,22 +124,38 @@ function PageStep(props: {
   onSkip: () => void;
   onResolved: () => void;
 }) {
-  const { task } = props.item;
+  const { task, accessCheck, failedChecks = [] } = props.item;
+  const onlyFailures =
+    failedChecks.length > 0 && failedChecks.length === props.item.waiting;
   const { showToast } = useToast();
   const navigate = useNavigate();
   const { checks } = useWorkThrough();
-  const [working, setWorking] = useState<null | "open" | "check" | "sent">(
-    null,
-  );
+  const [working, setWorking] = useState<null | "open" | "check" | "sent" | "unsent">(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [openedHere, setOpenedHere] = useState(false);
+  const [showResources, setShowResources] = useState(false);
+  const application = props.item.applications[0];
+  const record = useWaitingApplication(
+    showResources && application
+      ? { id: application.id, state: "blocked" }
+      : null,
+  );
   const sourceCheck = task.source ? siteCheck(checks, [task.id]) : undefined;
+  const checkStatus =
+    accessCheck === "queued"
+      ? "Page check queued. Nestor will continue when the site lets it through."
+      : accessCheck === "checking"
+        ? "Nestor is checking this page. You can move on to the next step."
+        : null;
   const disabled = props.busy || working !== null;
+  const waiting = task.waitingFor ?? application;
   const run = async (
-    step: "open" | "check" | "sent",
+    step: "open" | "check" | "sent" | "unsent",
     work: () => Promise<void>,
   ) => {
     setWorking(step);
     setStatus(null);
+    setOpenedHere(false);
     try {
       await work();
     } catch (reason) {
@@ -101,17 +164,19 @@ function PageStep(props: {
       setWorking(null);
     }
   };
-  const openPage = () =>
+  const openPage = (inNestor = false) =>
     run("open", async () => {
       const opened = await window.nestor.needsYou.run("open_need", {
         id: task.id,
+        ...(inNestor ? { browser: "nestor" as const } : {}),
       });
       if (opened) {
-        setStatus(
-          task.blockedUrl
-            ? "Opened in your browser. Come back here when you've finished."
-            : "Opened in Nestor's browser. Finish the step there, then press Done — check now.",
-        );
+        if (task.blockedUrl && !inNestor) setShowResources(true);
+        if (task.blockedUrl && !inNestor)
+          setStatus(
+            "Opened in your browser. Come back here when you've finished.",
+          );
+        else setOpenedHere(true);
         return;
       }
       const now = await window.nestor.needsYou.run("get_need", { id: task.id });
@@ -134,6 +199,7 @@ function PageStep(props: {
         workThrough.check({
           id: task.id,
           kind: "site",
+          siteKind: task.kind === "captcha" ? "captcha" : "sign_in",
           label: task.source.label,
           taskIds: [task.id],
           sources: [{ id: task.source.id, url: task.source.url }],
@@ -153,6 +219,7 @@ function PageStep(props: {
         props.onResolved();
         showToast({ title: "Done. Applications continue.", tone: "success" });
       } else if (
+        now.checkPending ||
         now.applications.some((application) =>
           ["queued", "running"].includes(application.state),
         )
@@ -165,8 +232,8 @@ function PageStep(props: {
           "The site still needs the step. Finish it on the page, then check again.",
         );
     });
-  const markSent = () =>
-    run("sent", async () => {
+  const reportResult = (sent: boolean) =>
+    run(sent ? "sent" : "unsent", async () => {
       const now = await window.nestor.needsYou.run("get_need", { id: task.id });
       if (!now) {
         props.onResolved();
@@ -177,27 +244,42 @@ function PageStep(props: {
         throw new Error(
           "No application is waiting on this now. Check it in Applications.",
         );
-      let moved = 0;
-      for (const waiting of now.applications)
-        if (
-          await window.nestor.jobFinder.reportApplicationSend({
-            id: waiting.id,
-            sent: true,
-          })
-        )
-          moved++;
-      if (!moved)
+      if (
+        !application ||
+        !now.applications.some((row) => row.id === application.id) ||
+        !(await window.nestor.jobFinder.reportApplicationSend({
+          id: application.id,
+          sent,
+        }))
+      )
         throw new Error(
           "This application had already moved on. Check it in Applications.",
         );
       props.onResolved();
-      showToast({ title: "Moved to Applied.", tone: "success" });
+      showToast({
+        title: sent
+          ? "Moved to Applied."
+          : "Marked as not sent. Apply won't send it again by itself.",
+        tone: "success",
+      });
     });
-  const title = task.source
-    ? `Sign in to ${task.source.label}`
-    : task.blockedUrl
-      ? "Finish it in your own browser"
-      : STEP_TITLE[task.kind];
+  const retryCheck = (id: number) =>
+    run("check", async () => {
+      const queued = await window.nestor.jobFinder.retryApplication({ id });
+      if (!queued)
+        setStatus(
+          "Apply couldn’t restart. Review the application and its resume.",
+        );
+    });
+  const title = onlyFailures
+    ? "Page check failed"
+    : task.source
+      ? task.kind === "captcha"
+        ? `Verify ${task.source.label}`
+        : `Sign in to ${task.source.label}`
+      : task.blockedUrl
+        ? "Finish it in your own browser"
+        : STEP_TITLE[task.kind];
   return (
     <article
       aria-label={title}
@@ -212,46 +294,99 @@ function PageStep(props: {
         />
         <div className="grid min-w-0 flex-1 gap-1">
           <h4 className="font-medium">{title}</h4>
-          {task.prompt.trim() ? (
-            <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
-              {task.prompt}
+          {!onlyFailures && task.prompt.trim() ? (
+            <p className="whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
+              {handoffText(task.prompt, record)}
             </p>
           ) : null}
-          {task.waitingFor ? (
+          {waiting ? (
             <p className="text-(length:--text-small) text-foreground-muted">
-              {task.waitingFor.title} · {task.waitingFor.company}
-              {task.waitingFor.count > 1
-                ? ` +${task.waitingFor.count - 1}`
-                : ""}
+              {waiting.title} · {waiting.company}
+              {props.item.waiting > 1 ? ` +${props.item.waiting - 1}` : ""}
             </p>
           ) : null}
         </div>
       </div>
+      {failedChecks.map(({ id, jobId, reason }) => {
+        const failed = props.item.applications.find((row) => row.id === id);
+        return (
+          <div className="grid gap-2 pl-7" key={id} data-failed-check={id}>
+            <p className="break-words text-sm" role="alert">
+              {props.item.waiting > 1 && failed
+                ? `${failed.title} · ${failed.company} — `
+                : ""}
+              {applyFailureLine(reason)}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                disabled={disabled}
+                onClick={() => void retryCheck(id)}
+                size="sm"
+              >
+                Try again
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  void navigate(`/job-finder/applications?jobId=${jobId}`)
+                }
+              >
+                Open in Applications
+              </Button>
+            </div>
+          </div>
+        );
+      })}
       <div className="flex flex-wrap items-center gap-2 pl-7">
-        <Button disabled={disabled} onClick={() => void openPage()}>
-          {working === "open"
-            ? "Opening…"
-            : task.blockedUrl
-              ? "Open in my browser"
-              : "Open page"}
-        </Button>
-        {task.blockedUrl ? (
-          <Button
-            disabled={disabled}
-            onClick={() => void markSent()}
-            variant="outline"
-          >
-            I sent it
+        {!onlyFailures ? (
+          <Button disabled={disabled} onClick={() => void openPage()}>
+            {working === "open"
+              ? "Opening…"
+              : task.blockedUrl
+                ? "Open in my browser"
+                : "Open page"}
           </Button>
+        ) : null}
+        {onlyFailures ? null : task.blockedUrl ? (
+          <>
+            <Button
+              disabled={disabled}
+              onClick={() => void openPage(true)}
+              variant="outline"
+            >
+              Open in Nestor
+            </Button>
+            {application && props.item.waiting === 1 ? (
+              <>
+                <Button
+                  disabled={disabled}
+                  onClick={() => void reportResult(true)}
+                  variant="outline"
+                >
+                  {working === "sent" ? "Recording…" : "I sent it"}
+                </Button>
+                <Button
+                  disabled={disabled}
+                  onClick={() => void reportResult(false)}
+                  variant="outline"
+                >
+                  {working === "unsent" ? "Recording…" : "It didn’t go through"}
+                </Button>
+              </>
+            ) : null}
+          </>
         ) : (
           <Button
-            disabled={disabled || sourceCheck === "checking"}
+            disabled={disabled || sourceCheck === "checking" || !!accessCheck}
             onClick={() => void checkNow()}
             variant="outline"
           >
-            {working === "check" || sourceCheck === "checking"
-              ? "Checking…"
-              : "Done — check now"}
+            {accessCheck === "queued"
+              ? "Check queued"
+              : working === "check" || sourceCheck === "checking" || accessCheck
+                ? "Checking…"
+                : CONFIRM_STEP_DONE_ACTION}
           </Button>
         )}
         <Button
@@ -282,10 +417,47 @@ function PageStep(props: {
           <ArrowRight />
         </Button>
       </div>
-      {status || sourceCheck === "still" ? (
+      {task.blockedUrl && application && props.item.waiting === 1 ? (
+        <Disclosure
+          className="pl-7"
+          summary="Answer sheet and résumé"
+          open={showResources}
+          onOpenChange={setShowResources}
+        >
+          {showResources ? (
+            record === null ? (
+              <p role="alert" className="text-sm text-foreground-soft">
+                Couldn’t load the answers and files. Close and reopen this
+                section to try again.
+              </p>
+            ) : (
+              <OwnBrowserFinish
+                resourcesOnly
+                blockedUrl={task.blockedUrl}
+                disabled={disabled}
+                record={record}
+                onOpen={(browser) => void openPage(browser === "nestor")}
+                onSettle={null}
+              />
+            )
+          ) : null}
+        </Disclosure>
+      ) : null}
+      {checkStatus || status || openedHere || sourceCheck === "still" ? (
         <p className="pl-7 text-sm text-foreground-soft" role="status">
-          {status ??
-            "Still can't read it. Open it, finish signing in, then check again."}
+          {checkStatus ??
+            status ??
+            (sourceCheck === "still"
+              ? task.kind === "captcha"
+                ? "Still can't read it. Open it, finish the security check, then check again."
+                : "Still can't read it. Open it, finish signing in, then check again."
+              : task.blockedUrl
+                ? "Use Nestor to review the page. Finish in your browser, then record the result here."
+                : props.openInNestor === false
+                  ? task.kind === "captcha"
+                    ? "This step is no longer open in Nestor. Reopen the page here to finish the security check."
+                    : "This step is no longer open in Nestor. Any sign-in you finished stays kept on this device — you can reopen this page here."
+                  : `Opened in Nestor’s browser. Use Hide to keep the form open. Return with the Browser button at the top, then press “${CONFIRM_STEP_DONE_ACTION}”.`)}
         </p>
       ) : null}
     </article>

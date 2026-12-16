@@ -53,9 +53,20 @@ const fold = (text: string) =>
     .trim();
 
 const NUMBER =
-  /(?<![\p{L}\p{N}])\d[\d,]*(?:\.\d+)?%?(?![\p{L}\p{N}])/gu;
+  /(?<![\p{L}\p{N}])\d+(?:,\d{3})*(?:\.\d+)?(?:[kKMB]|%)?(?![\p{L}\p{N}])/gu;
+
+// Compare the same quantity across display formats (40k, 40,000). Keep a
+// percentage distinct from a count and never discard an unfamiliar value.
+function numericValue(raw: string): string {
+  const value = raw.replace(/,/gu, "");
+  const suffix = value.slice(-1);
+  const power = suffix === "B" ? 9 : suffix === "M" ? 6 : /[kK]/u.test(suffix) ? 3 : 0;
+  if (!power) return value;
+  const scaled = Number(value.slice(0, -1) + "e" + power);
+  return Number.isSafeInteger(scaled) ? String(scaled) : value;
+}
 const numbersIn = (text: string) =>
-  (text.match(NUMBER) ?? []).map((value) => value.replace(/,/gu, ""));
+  (text.match(NUMBER) ?? []).map(numericValue);
 
 const NUMBER_WORDS: Record<string, string> = {
   one: "1",
@@ -176,7 +187,7 @@ export function assessFacts(input: FactInputs): {
     const flagged = check?.verdict === "stretch";
     const normalized = withNumberWords(line.text);
     for (const match of normalized.matchAll(new RegExp(NUMBER.source, "gu"))) {
-      const value = match[0].replace(/,/gu, "");
+      const value = numericValue(match[0]);
       if (sourceNumbers.has(value)) continue;
       const inYears = /^\s+years?\b/iu.test(
         normalized.slice(match.index + match[0].length),
@@ -202,7 +213,7 @@ export function assessFacts(input: FactInputs): {
         });
     if (line.where === "entry") {
       const parts = line.text
-        .split(/\s*[-��|,]\s*/u)
+        .split(/\s*[-–—\uFFFD|,]\s*/u)
         .map(fold)
         .filter(Boolean);
       for (const part of parts)

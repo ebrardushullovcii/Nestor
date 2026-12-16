@@ -32,7 +32,7 @@ const resumeApproachOptions: readonly ChoiceCardOption<ResumeApproach>[] = [
   {
     id: "aggressive",
     label: "Aggressive",
-    detail: "May stretch, with your say-so.",
+    detail: "Bold job claims. Approval required.",
   },
 ];
 

@@ -1,4 +1,4 @@
-import { reportSelfLimitHit, selfLimitSlice } from "@nestor/core";
+import { reportSelfLimitHit } from "@nestor/core";
 import {
   SharedAgentCompactionPolicySchema,
   SharedAgentCompactionSnapshotSchema,
@@ -12,13 +12,6 @@ import type { SourceInstructionFinalReviewPhaseContext } from "./source-instruct
 
 const NORMALIZED_CONTEXT_EXHAUSTED_REASON =
   "Context budget exhausted after compaction.";
-const MAX_PHASE_CONFIRMED_FACTS = 12;
-const MAX_PHASE_ATTEMPTED_ACTIONS = 10;
-const MAX_AGGREGATED_CONFIRMED_FACTS = 16;
-const MAX_BLOCKER_NOTES = 8;
-const MAX_AVOID_STRATEGY_FINGERPRINTS = 12;
-const MAX_PRESERVED_CONTEXT_LINES = 12;
-const MAX_STICKY_WORKFLOW_STATE_LINES = 16;
 
 function estimateTokens(value: string): number {
   return Math.ceil(value.length / 4);
@@ -64,18 +57,8 @@ function summarizePhaseContext(
     compactionState: parsedCompactionState?.success
       ? parsedCompactionState.data
       : null,
-    confirmedFacts: selfLimitSlice(
-      uniqueStrings(context.confirmedFacts),
-      0,
-      MAX_PHASE_CONFIRMED_FACTS,
-      "packages/job-finder/src/internal/shared-agent-handoff-compaction.ts:67",
-    ),
-    attemptedActions: selfLimitSlice(
-      uniqueStrings(context.attemptedActions),
-      0,
-      MAX_PHASE_ATTEMPTED_ACTIONS,
-      "packages/job-finder/src/internal/shared-agent-handoff-compaction.ts:73",
-    ),
+    confirmedFacts: uniqueStrings(context.confirmedFacts),
+    attemptedActions: uniqueStrings(context.attemptedActions),
   };
 }
 
@@ -190,59 +173,32 @@ export function compactSourceInstructionReviewPhaseContexts(input: {
         estimatedTokensAfter: totalAfter,
         summary:
           "Source-debug final review handoff switched to summary-first phase context to stay within budget.",
-        confirmedFacts: selfLimitSlice(
-          uniqueStrings(
-            summarizedPhaseContexts.flatMap(
-              (context) => context.confirmedFacts,
+        confirmedFacts: uniqueStrings(
+          summarizedPhaseContexts.flatMap((context) => context.confirmedFacts),
+        ),
+        blockerNotes: uniqueStrings(
+          summarizedPhaseContexts.flatMap((context) =>
+            context.blockerSummary ? [context.blockerSummary] : [],
+          ),
+        ),
+        avoidStrategyFingerprints: uniqueStrings(
+          summarizedPhaseContexts.flatMap(
+            (context) =>
+              context.compactionState?.avoidStrategyFingerprints ?? [],
+          ),
+        ),
+        preservedContext: uniqueStrings(
+          summarizedPhaseContexts.flatMap((context) => [
+            `Phase ${context.phase}: ${context.resultSummary}`,
+          ]),
+        ),
+        stickyWorkflowState: uniqueStrings(
+          summarizedPhaseContexts.flatMap((context) => [
+            `Phase goal: ${context.phaseGoal}`,
+            ...context.successCriteria.map(
+              (criterion) => `Success criterion: ${criterion}`,
             ),
-          ),
-          0,
-          MAX_AGGREGATED_CONFIRMED_FACTS,
-          "packages/job-finder/src/internal/shared-agent-handoff-compaction.ts:193",
-        ),
-        blockerNotes: selfLimitSlice(
-          uniqueStrings(
-            summarizedPhaseContexts.flatMap((context) =>
-              context.blockerSummary ? [context.blockerSummary] : [],
-            ),
-          ),
-          0,
-          MAX_BLOCKER_NOTES,
-          "packages/job-finder/src/internal/shared-agent-handoff-compaction.ts:203",
-        ),
-        avoidStrategyFingerprints: selfLimitSlice(
-          uniqueStrings(
-            summarizedPhaseContexts.flatMap(
-              (context) =>
-                context.compactionState?.avoidStrategyFingerprints ?? [],
-            ),
-          ),
-          0,
-          MAX_AVOID_STRATEGY_FINGERPRINTS,
-          "packages/job-finder/src/internal/shared-agent-handoff-compaction.ts:213",
-        ),
-        preservedContext: selfLimitSlice(
-          uniqueStrings(
-            summarizedPhaseContexts.flatMap((context) => [
-              `Phase ${context.phase}: ${context.resultSummary}`,
-            ]),
-          ),
-          0,
-          MAX_PRESERVED_CONTEXT_LINES,
-          "packages/job-finder/src/internal/shared-agent-handoff-compaction.ts:224",
-        ),
-        stickyWorkflowState: selfLimitSlice(
-          uniqueStrings(
-            summarizedPhaseContexts.flatMap((context) => [
-              `Phase goal: ${context.phaseGoal}`,
-              ...context.successCriteria.map(
-                (criterion) => `Success criterion: ${criterion}`,
-              ),
-            ]),
-          ),
-          0,
-          MAX_STICKY_WORKFLOW_STATE_LINES,
-          "packages/job-finder/src/internal/shared-agent-handoff-compaction.ts:234",
+          ]),
         ),
       }),
       normalizedFailureReason:

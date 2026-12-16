@@ -60,7 +60,7 @@ export function guardApplicationPreparationSession(
     uploadFile: (ref, file) => guard(() => session.uploadFile(ref, file)),
     clickAction: (ref) => guard(() => session.clickAction(ref)),
     followLink: (ref) => guard(() => session.followLink(ref)),
-    navigate: (url) => guard(() => session.navigate(url), url),
+    navigate: (...args) => guard(() => session.navigate(...args), args[0]),
     clickElement: (ref, options) =>
       guard(() => session.clickElement(ref, options)),
     ...(session.clickWithoutWrites

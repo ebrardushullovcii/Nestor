@@ -2,18 +2,22 @@ import {
   JOB_COMMANDS,
   JOBS_CHANGED_CHANNEL,
   JOBS_RUN_CHANNEL,
+  JOBS_SEARCH_PALETTE_CHANNEL,
   JOBS_SEARCH_STATUS_CHANNEL,
   JOBS_SUBSCRIBE_CHANNEL,
   JobChangeSchema,
   JobSearchStatusSchema,
   type JobCommandName,
+  type JobCommandOutputs,
   type JobSearchStatus,
 } from "@nestor/contracts";
-import { createSearchSourcesStore } from "@nestor/db/job-store";
 import {
-  createJobCommandRunner,
-  type JobSearchControl,
-  type RunJobCommand,
+  createSearchSourcesStore,
+  readPersistedJobSearchStatus,
+} from "@nestor/db/job-store";
+import type {
+  JobSearchControl,
+  RunJobCommand,
 } from "@nestor/job-finder/job-commands";
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 
@@ -22,6 +26,7 @@ import { registerServiceStopper } from "./service-stoppers";
 
 /** A search runner that also reports its progress. */
 export interface JobSearchService extends JobSearchControl {
+  refreshDailyFits(signal: AbortSignal): Promise<string>;
   scheduleProfileFit(): void;
   suspend?(): void;
   onStatus(listener: (status: JobSearchStatus) => void): () => void;
@@ -46,15 +51,10 @@ export function onJobSearchStatus(
   };
 }
 
-/** Reads the active runner's status synchronously if loaded, otherwise SQLite's latest. */
+/** Reads the active runner's status synchronously if loaded, otherwise SQLite's persisted state. */
 export function getCurrentJobSearchStatus(): JobSearchStatus {
   if (searchService) return searchService.status();
-  return {
-    search: getJobStore().searches.latest(),
-    sources: [],
-    progress: null,
-    sourceRevision: 0,
-  };
+  return readPersistedJobSearchStatus(getJobStore());
 }
 
 function clearStartupScoreTimer(): void {
@@ -108,7 +108,7 @@ export function setJobSearchServiceFactory(
   createSearchService = factory;
 }
 
-async function getSearchService(): Promise<JobSearchService> {
+export async function getSearchService(): Promise<JobSearchService> {
   if (closing) throw new Error("Job search is shutting down.");
   if (searchService) return searchService;
   if (!createSearchService) {
@@ -159,6 +159,11 @@ async function getSearchService(): Promise<JobSearchService> {
   }
 }
 
+export async function refreshDailyFits(signal: AbortSignal): Promise<string> {
+  const service = await getSearchService();
+  return service.refreshDailyFits(signal);
+}
+
 /** Scores new jobs and saved jobs that are due for a refresh. */
 export function scoreUnscoredJobs(): void {
   if (closing) return;
@@ -173,12 +178,66 @@ export function scoreUnscoredJobs(): void {
 }
 
 let runner: RunJobCommand | null = null;
+let runnerPromise: Promise<RunJobCommand> | null = null;
+
+async function getJobCommandRunner(): Promise<RunJobCommand> {
+  if (runner) return runner;
+  runnerPromise ??= import("@nestor/job-finder/job-commands").then(
+    ({ createJobCommandRunner }) => {
+      runner ??= createJobCommandRunner({
+        store: getJobStore(),
+        search: getSearchService,
+        siteProfiles: async () => {
+          const { startJobFinderRuntime } = await import("./job-finder/runtime");
+          return (await startJobFinderRuntime()).siteProfiles;
+        },
+        currentSearch: () => searchService,
+        readScorerRoute: async () => {
+          // Fit may use a different model and price from the primary client.
+          const { resolveDesktopAiRouting } = await import(
+            "./ai-provider-control"
+          );
+          const routing = resolveDesktopAiRouting();
+          const route = routing.stages.fit ?? routing.primary;
+          return { model: route.model, provider: route.baseUrl };
+        },
+      });
+      return runner;
+    },
+  );
+  try {
+    return await runnerPromise;
+  } catch (error) {
+    runnerPromise = null;
+    throw error;
+  }
+}
 
 /** The same commands the screens use; the Assistant calls this directly. */
 export async function runJobCommand<K extends JobCommandName>(
   name: K,
   input: unknown,
-) {
+): Promise<JobCommandOutputs[K]> {
+  // Fast-path launch-critical reads so opening Home never waits to load the
+  // full job-commands module graph (source probes, profile commands, etc.).
+  if (!runner) {
+    if (name === "stage_counts") {
+      JOB_COMMANDS.stage_counts.input.parse(input ?? {});
+      return getJobStore().stageCounts() as JobCommandOutputs[K];
+    }
+    if (name === "search_status") {
+      JOB_COMMANDS.search_status.input.parse(input ?? {});
+      return getCurrentJobSearchStatus() as JobCommandOutputs[K];
+    }
+    if (name === "get_job") {
+      const { id } = JOB_COMMANDS.get_job.input.parse(input ?? {});
+      return getJobStore().getJob(id) as JobCommandOutputs[K];
+    }
+    if (name === "list_jobs") {
+      const parsed = JOB_COMMANDS.list_jobs.input.parse(input ?? {});
+      return getJobStore().listJobs(parsed) as JobCommandOutputs[K];
+    }
+  }
   if (
     name === "move_jobs" &&
     JOB_COMMANDS.move_jobs.input.parse(input).to === "shortlisted"
@@ -187,47 +246,20 @@ export async function runJobCommand<K extends JobCommandName>(
     const { startJobFinderRuntime } = await import("./job-finder/runtime");
     await startJobFinderRuntime();
   }
-  runner ??= createJobCommandRunner({
-    store: getJobStore(),
-    search: getSearchService,
-    currentSearch: () => searchService,
-    readScorerRoute: async () => {
-      const { createDesktopJobFinderAiClient } = await import(
-        "./job-finder/runtime"
-      );
-      const status = createDesktopJobFinderAiClient().getStatus();
-      return {
-        model: status.model,
-        provider: status.baseUrl ?? status.label,
-      };
-    },
-  });
-  return runner(name, input);
+  const execute = await getJobCommandRunner();
+  return execute(name, input);
 }
 
 function fromMainFrame(event: IpcMainInvokeEvent): boolean {
   return event.senderFrame === event.sender.mainFrame;
 }
 
-/** Registered at startup, so the first screen never waits on old services. */
-export function registerJobRoutes(ipcMain: IpcMain): void {
-  ipcMain.handle(JOBS_RUN_CHANNEL, (event, request: unknown) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    const { name, input } = (request ?? {}) as {
-      name?: unknown;
-      input?: unknown;
-    };
-    return runJobCommand(String(name) as JobCommandName, input);
-  });
-  ipcMain.handle(JOBS_SUBSCRIBE_CHANNEL, (event) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    const contents = event.sender;
-    if (!subscribers.has(contents)) {
-      subscribers.add(contents);
-      contents.once("destroyed", () => subscribers.delete(contents));
-    }
-    return { ok: true as const };
-  });
+/**
+ * Opens the job store and subscribes change broadcast + startup scoring timer.
+ * Safe to invoke right after `createMainWindow()` so SQLite open overlaps with
+ * Chromium spawning the renderer process.
+ */
+export function attachJobStoreWatchers(): void {
   closing = false;
   clearStartupScoreTimer();
   unsubscribeStoreChanges?.();
@@ -265,6 +297,34 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
       broadcastToJobSubscribers(JOBS_CHANGED_CHANNEL, checked.data);
     else
       console.warn("[Desktop] Dropped a malformed job change.", checked.error);
+    // Keep search/fit status truthful before the runner has booted.
+    if (
+      !searchService &&
+      (subscribers.size > 0 || searchStatusListeners.size > 0) &&
+      (change.cause === "found" ||
+        change.cause === "fit" ||
+        change.cause === "move" ||
+        change.cause === "undo" ||
+        change.cause === "stage" ||
+        change.cause === "profile" ||
+        change.cause === "settings" ||
+        change.cause === "saved_answers" ||
+        change.cause === "application_fit")
+    ) {
+      const persisted = JobSearchStatusSchema.safeParse(
+        readPersistedJobSearchStatus(store),
+      );
+      if (persisted.success) {
+        broadcastToJobSubscribers(JOBS_SEARCH_STATUS_CHANNEL, persisted.data);
+        for (const listener of [...searchStatusListeners]) {
+          try {
+            listener(persisted.data);
+          } catch {
+            // Isolate main-process listener errors.
+          }
+        }
+      }
+    }
   });
   if (
     store.searches.latest()?.state === "running" ||
@@ -276,6 +336,44 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
       if (!closing) scoreUnscoredJobs();
     }, 5_000);
     startupScoreTimer.unref?.();
+  }
+}
+
+/** Registered at startup, so the first screen never waits on old services. */
+export function registerJobRoutes(
+  ipcMain: IpcMain,
+  options: { deferStoreOpen?: boolean } = {},
+): void {
+  ipcMain.handle(JOBS_RUN_CHANNEL, (event, request: unknown) => {
+    if (!fromMainFrame(event)) throw new Error("Not allowed.");
+    const { name, input } = (request ?? {}) as {
+      name?: unknown;
+      input?: unknown;
+    };
+    return runJobCommand(String(name) as JobCommandName, input);
+  });
+  ipcMain.handle(JOBS_SEARCH_PALETTE_CHANNEL, (event, request: unknown) => {
+    if (!fromMainFrame(event)) throw new Error("Not allowed.");
+    const { text, perStage } = (request ?? {}) as {
+      text?: unknown;
+      perStage?: unknown;
+    };
+    return getJobStore().searchPalette(
+      typeof text === "string" ? text : "",
+      typeof perStage === "number" ? perStage : 8,
+    );
+  });
+  ipcMain.handle(JOBS_SUBSCRIBE_CHANNEL, (event) => {
+    if (!fromMainFrame(event)) throw new Error("Not allowed.");
+    const contents = event.sender;
+    if (!subscribers.has(contents)) {
+      subscribers.add(contents);
+      contents.once("destroyed", () => subscribers.delete(contents));
+    }
+    return { ok: true as const };
+  });
+  if (!options.deferStoreOpen) {
+    attachJobStoreWatchers();
   }
 }
 

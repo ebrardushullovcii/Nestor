@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nestor Browser Companion settings</title>
+    <link rel="icon" href="icons/icon-32.png" />
+    <link rel="stylesheet" href="pages.css" />
+  </head>
+  <body>
+    <main>
+      <header class="brand">
+        <img src="icons/logo.svg" alt="" />
+        <div>
+          <h1>Nestor Browser Companion</h1>
+          <p>Settings</p>
+        </div>
+      </header>
+
+      <section class="card">
+        <div class="status-row">
+          <h2>Connection</h2>
+          <span id="status-badge" class="badge" data-tone="off">Looking for Nestor</span>
+        </div>
+        <p id="status-detail" class="muted"></p>
+        <dl id="connection-facts" class="facts" hidden>
+          <dt>Name in Nestor</dt><dd id="fact-browser">—</dd>
+          <dt>Nestor address</dt><dd id="fact-port">—</dd>
+          <dt>Nestor version</dt><dd id="fact-nestor">—</dd>
+          <dt>Tabs in use</dt><dd id="fact-tabs">0</dd>
+        </dl>
+        <form id="pair-form" class="inline" autocomplete="off" hidden>
+          <input id="pair-code" class="code" type="text" maxlength="9" placeholder="XXXX-XXXX" aria-label="Connection code" spellcheck="false" />
+          <button id="pair-button" class="primary" type="submit">Connect</button>
+        </form>
+        <p id="pair-message" class="message" hidden></p>
+        <div class="actions">
+          <button id="reconnect" type="button">Reconnect</button>
+          <button id="repair-toggle" type="button" hidden>Connect again</button>
+          <button id="disconnect" class="danger" type="button" hidden>Disconnect</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>How Nestor names this browser</h2>
+        <p>Shown in Nestor when you pick a browser. Leave blank to use the detected name.</p>
+        <form id="identity-form" autocomplete="off">
+          <label class="field">
+            <span>Browser name</span>
+            <input id="browser-label" type="text" maxlength="80" />
+          </label>
+          <label class="field">
+            <span>Profile</span>
+            <input id="profile-label" type="text" maxlength="80" placeholder="Work, Personal…" />
+            <small>Helps tell profiles of the same browser apart.</small>
+          </label>
+          <div class="actions">
+            <button class="primary" type="submit">Save</button>
+            <span id="identity-saved" class="message" data-tone="ok" hidden>Saved</span>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>Nestor's tabs</h2>
+        <label class="toggle">
+          <input id="separate-window" type="checkbox" />
+          <span><strong>Open in a separate window</strong><small>Otherwise they open in the background in a collapsed “Nestor” tab group in your current window.</small></span>
+        </label>
+        <label class="toggle">
+          <input id="mute-tabs" type="checkbox" />
+          <span><strong>Mute Nestor's tabs</strong><small>Pages Nestor opens stay silent.</small></span>
+        </label>
+      </section>
+
+      <footer><span id="version"></span> · Connects only to the Nestor app on this computer (127.0.0.1).</footer>
+    </main>
+    <script type="module" src="settings.js"></script>
+  </body>
+</html>

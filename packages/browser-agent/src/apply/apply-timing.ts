@@ -1,6 +1,95 @@
-import type { ApplyAgentTiming, ModelTokenUsage } from "@nestor/contracts";
+import { createHash } from "node:crypto";
+import {
+  APPLY_REQUEST_TOOL_CALLS_RECORDED,
+  type ApplyAgentTiming,
+  type ModelTokenUsage,
+} from "@nestor/contracts";
+import type { AgentLoopTurnEvent } from "@nestor/agent-runtime";
 import type { LLMClient } from "../agent/contracts";
-import type { ApplyPageHands } from "./types";
+import { screenKey } from "./form-replay";
+import type { ApplyExecutionOutcome } from "./policy-executor";
+import type {
+  ApplyFormObservation,
+  ApplyPageHands,
+  ApplyProposal,
+} from "./types";
+
+const messageJsonCharsCache = new WeakMap<
+  object,
+  {
+    content: unknown;
+    toolCalls: unknown;
+    continuation: unknown;
+    images: unknown;
+    chars: number;
+  }
+>();
+
+function serializedMessagesChars(messages: readonly unknown[]): number {
+  if (messages.length === 0) return 2;
+  let total = 2 + (messages.length - 1);
+  for (const message of messages) {
+    if (message && typeof message === "object") {
+      const record = message as Record<string, unknown>;
+      const cached = messageJsonCharsCache.get(message);
+      if (
+        cached &&
+        cached.content === record.content &&
+        cached.toolCalls === record.toolCalls &&
+        cached.continuation === record.continuation &&
+        cached.images === record.images
+      ) {
+        total += cached.chars;
+        continue;
+      }
+      const chars = JSON.stringify(message).length;
+      messageJsonCharsCache.set(message, {
+        content: record.content,
+        toolCalls: record.toolCalls,
+        continuation: record.continuation,
+        images: record.images,
+        chars,
+      });
+      total += chars;
+    } else {
+      total += JSON.stringify(message).length;
+    }
+  }
+  return total;
+}
+
+const isFieldWrite = (proposal: ApplyProposal) =>
+  proposal.tool === "type" ||
+  proposal.tool === "select" ||
+  proposal.tool === "set_checkbox";
+
+/** The step a press left, by the site's step marker or, without one, its fields. */
+function formStepIdentity(observation: ApplyFormObservation): string {
+  return JSON.stringify({
+    url: observation.url,
+    step: observation.step,
+    controls:
+      observation.step.label !== null || observation.step.index !== null
+        ? undefined
+        : observation.controls.map(
+            ({ ref, kind, label, groupLabel, visible }) => ({
+              ref,
+              kind,
+              label,
+              groupLabel,
+              visible,
+            }),
+          ),
+  });
+}
+
+/** A short one-way fingerprint of the page address (no query) and step. */
+export function applyPageStepHash(observation: ApplyFormObservation): string {
+  return createHash("sha256")
+    .update(screenKey(observation))
+    .digest("hex")
+    .slice(0, 16);
+}
 
 let nextProfileId = 0;
 
@@ -51,6 +140,7 @@ export function createApplyTiming(now: () => Date) {
     requests: [],
   };
   let observationChars = 0;
+  let pageStepHash: string | undefined;
   const answerSources: Array<{
     storedFactFills: number;
     answersWaited: number;
@@ -67,6 +157,23 @@ export function createApplyTiming(now: () => Date) {
     object,
     { startedAt: number; loop: boolean; kind: "question" | "answer" | "other" }
   >();
+  /** Adds one to a counter of the request (model turn) now being carried out. */
+  const count = (
+    field:
+      | "fieldsAttempted"
+      | "fieldsFilled"
+      | "storedFactFills"
+      | "answersWaited"
+      | "stepsAdvanced",
+  ) => {
+    const request = timing.requests.at(-1);
+    if (request) request[field] = (request[field] ?? 0) + 1;
+  };
+  const storedFactFilled = () => {
+    const counts = answerSources.at(-1);
+    if (counts) counts.storedFactFills += 1;
+    count("storedFactFills");
+  };
   const step = (toolName: string, durationMs: number) => {
     timing.longestSteps = [...timing.longestSteps, { toolName, durationMs }]
       .sort((a, b) => b.durationMs - a.durationMs)
@@ -94,34 +201,84 @@ export function createApplyTiming(now: () => Date) {
     setObservationChars: (chars: number) => {
       observationChars = chars;
     },
-    onStepAdvanced: () => {
-      const request = timing.requests.at(-1);
-      if (request) request.stepsAdvanced = (request.stepsAdvanced ?? 0) + 1;
+    setPage: (observation: ApplyFormObservation) => {
+      pageStepHash = applyPageStepHash(observation);
     },
-    onUploadAttached: () => {
+    onTurnEvent: (event: AgentLoopTurnEvent) => {
       const request = timing.requests.at(-1);
-      if (request) request.uploadsAttached = (request.uploadsAttached ?? 0) + 1;
+      if (!request) return;
+      if (event.type === "reconnected") request.reconnected = true;
+      else if (event.type === "no_tool_reply") request.noToolReply = true;
+      else {
+        const names = (request.toolNames ??= []);
+        const statuses = (request.toolStatuses ??= []);
+        if (names.length < APPLY_REQUEST_TOOL_CALLS_RECORDED) {
+          names.push(event.toolName.slice(0, 100) || "unnamed");
+          statuses.push(event.status);
+        }
+        if (event.status === "not_attempted")
+          request.unattemptedCount = (request.unattemptedCount ?? 0) + 1;
+      }
     },
-    onStoredFactFilled: () => {
-      const counts = answerSources.at(-1);
-      if (counts) counts.storedFactFills += 1;
+    /** Entries inside one batched call that never ran. */
+    onEntriesNotAttempted: (count: number) => {
       const request = timing.requests.at(-1);
-      if (request) request.storedFactFills = (request.storedFactFills ?? 0) + 1;
+      if (request && count > 0)
+        request.unattemptedCount = (request.unattemptedCount ?? 0) + count;
     },
+    onStepAdvanced: () => count("stepsAdvanced"),
+    // Confirmation can arrive on a later observation. Credit the request
+    // which selected the file, even when the model has since called finish.
+    trackUpload: () => {
+      const request = timing.requests.at(-1);
+      return () => {
+        if (request) request.uploadsAttached = (request.uploadsAttached ?? 0) + 1;
+      };
+    },
+    onStoredFactFilled: () => storedFactFilled(),
     onAnswerWaited: () => {
       const counts = answerSources.at(-1);
       if (counts) counts.answersWaited += 1;
-      const request = timing.requests.at(-1);
-      if (request) request.answersWaited = (request.answersWaited ?? 0) + 1;
+      count("answersWaited");
     },
     answerSourcesPerTurn: () => answerSources.map((counts) => ({ ...counts })),
-    onFieldAttempt: () => {
-      const request = timing.requests.at(-1);
-      if (request) request.fieldsAttempted = (request.fieldsAttempted ?? 0) + 1;
+    onFieldAttempt: () => count("fieldsAttempted"),
+    onFieldFilled: () => count("fieldsFilled"),
+    /**
+     * One browser operation, from a single tool call or a fill_fields entry,
+     * is about to run. Pair with `onProposalOutcome`.
+     */
+    onProposalStart: (proposal: ApplyProposal) => {
+      if (isFieldWrite(proposal)) count("fieldsAttempted");
     },
-    onFieldFilled: () => {
-      const request = timing.requests.at(-1);
-      if (request) request.fieldsFilled = (request.fieldsFilled ?? 0) + 1;
+    /** Counts what one browser operation achieved for the current request. */
+    onProposalOutcome: (
+      proposal: ApplyProposal,
+      before: ApplyFormObservation,
+      outcome: ApplyExecutionOutcome,
+    ) => {
+      // A write that lands on a clickable ref, a verification code or a picker
+      // search reports "moved"; it still went through.
+      if (
+        isFieldWrite(proposal) &&
+        (outcome.kind === "filled" || outcome.kind === "moved")
+      ) {
+        count("fieldsFilled");
+        if (
+          outcome.kind === "filled" &&
+          outcome.filled.answer.sourceKind !== "generated"
+        )
+          storedFactFilled();
+      }
+      if (
+        proposal.tool === "click" &&
+        outcome.kind === "moved" &&
+        before.actions.some(
+          (action) => action.ref === proposal.ref && action.kind === "advance",
+        ) &&
+        formStepIdentity(before) !== formStepIdentity(outcome.observation)
+      )
+        count("stepsAdvanced");
     },
     onToolTiming: ({
       toolName,
@@ -237,7 +394,7 @@ export function createApplyTiming(now: () => Date) {
           answerSources.push({ storedFactFills: 0, answersWaited: 0 });
           timing.requests.push({
             turn: timing.modelTurns,
-            historyChars: JSON.stringify(messages).length,
+            historyChars: serializedMessagesChars(messages),
             observationChars,
             fieldsAttempted: 0,
             fieldsFilled: 0,
@@ -245,6 +402,12 @@ export function createApplyTiming(now: () => Date) {
             answersWaited: 0,
             stepsAdvanced: 0,
             uploadsAttached: 0,
+            toolNames: [],
+            toolStatuses: [],
+            unattemptedCount: 0,
+            reconnected: false,
+            noToolReply: false,
+            ...(pageStepHash ? { pageStepHash } : {}),
           });
         } else timing.auxiliaryModelCalls += 1;
         const usage = timing.tokenUsage!;
@@ -392,9 +555,13 @@ export function createApplyTiming(now: () => Date) {
         uploadMs: timing.uploadMs + pendingMs("uploadMs"),
         // Record owning tool spans once, rather than their nested reads again.
         longestSteps: [...timing.longestSteps],
-        requests: timing.requests
-          .slice(0, 1000)
-          .map((request) => ({ ...request })),
+        requests: timing.requests.slice(0, 1000).map((request) => ({
+          ...request,
+          ...(request.toolNames ? { toolNames: [...request.toolNames] } : {}),
+          ...(request.toolStatuses
+            ? { toolStatuses: [...request.toolStatuses] }
+            : {}),
+        })),
       };
     },
   };

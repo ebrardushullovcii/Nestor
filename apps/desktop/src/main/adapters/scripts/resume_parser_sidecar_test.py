@@ -1,6 +1,8 @@
 import pathlib
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from docx import Document
 from docx.enum.section import WD_SECTION_START
@@ -8,7 +10,30 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE
 
-from resume_parser_sidecar import extract_docx_text, iter_docx_block_text, repair_pdf_token_wraps
+from resume_parser_sidecar import build_response, extract_docx_text, iter_docx_block_text, repair_pdf_token_wraps
+
+
+class ParserVersionTests(unittest.TestCase):
+    def test_frozen_parser_version_tracks_binary_not_extraction_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            document = root / "profile.txt"
+            document.write_text("Jordan Example", encoding="utf-8")
+            request = {"filePath": str(document), "requestId": "example"}
+
+            def versions(contents, extraction):
+                binary = root / ("parser-" + extraction)
+                binary.write_bytes(contents)
+                extract_dir = root / extraction
+                extract_dir.mkdir()
+                with patch.object(sys, "frozen", True, create=True), \
+                     patch.object(sys, "_MEIPASS", str(extract_dir), create=True), \
+                     patch.object(sys, "executable", str(binary)):
+                    return build_response(request)["parserManifest"]["executorVersions"]
+
+            original = versions(b"parser v1", "a")
+            self.assertEqual(original, versions(b"parser v1", "b"))
+            self.assertNotEqual(original, versions(b"parser v2", "c"))
 
 
 class DocxBlockTextTests(unittest.TestCase):
@@ -83,6 +108,13 @@ class DocxBlockTextTests(unittest.TestCase):
         self.assertEqual(repair_pdf_token_wraps("https://example.test/jordan\nBuilt reliable systems."), "https://example.test/jordan\nBuilt reliable systems.")
         self.assertEqual(repair_pdf_token_wraps("https://example.test/jordan\nskills"), "https://example.test/jordan\nskills")
         self.assertEqual(repair_pdf_token_wraps("https://example.test\nnext"), "https://example.test\nnext")
+
+    def test_preserves_adjacent_contact_urls_and_repairs_a_wrap_in_the_second(self):
+        text = "Contact: code.example.test/alex\nnotes.example.test/project-exam\nple"
+        self.assertEqual(
+            repair_pdf_token_wraps(text),
+            "Contact: code.example.test/alex\nnotes.example.test/project-example",
+        )
 
 
 if __name__ == "__main__":

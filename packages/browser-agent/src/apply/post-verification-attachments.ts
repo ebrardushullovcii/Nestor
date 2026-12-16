@@ -253,6 +253,7 @@ export function sanitizeSiteQuotaReached(input: {
       URL.parse(startingUrl)?.origin ??
       quota.origin,
     quote: sanitizeText(quota.quote),
+    ...(quota.employer ? { employer: sanitizeText(quota.employer) } : {}),
     ...(quota.resetHint ? { resetHint: sanitizeText(quota.resetHint) } : {}),
   };
 }

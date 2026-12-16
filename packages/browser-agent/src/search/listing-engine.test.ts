@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   CandidateProfileSchema,
   DiscoveryPageReadError,
@@ -171,6 +171,234 @@ function metadataClient(
   };
 }
 
+test.each(["http", "browser"] as const)(
+  "the %s listing read retains the places behind a tooltip even if the reader only reports the count",
+  async (lane) => {
+    const client = metadataClient("Real Employer", "3 Locations");
+    const html = `<main><h1>Engineer</h1>
+      <span data-bs-toggle="tooltip" data-html="true"
+        title="&lt;div&gt;Dublin, IRL&lt;/div&gt;&lt;div&gt;Lisbon, PRT&lt;/div&gt;&lt;div&gt;Zürich, CHE&lt;/div&gt;">3 Locations</span>
+      <span hidden title="Hidden text">Other</span>
+      <p>Build platform tools.</p></main>`;
+    const result = await readListings({
+      cards: [card("Engineer")],
+      lane,
+      client,
+      readPage: (url) =>
+        Promise.resolve({
+          html:
+            lane === "browser"
+              ? html.replace("title=", "data-bs-original-title=")
+              : html,
+          finalUrl: url,
+          ...(lane === "browser"
+            ? {
+                visibleText:
+                  "Engineer\n3 Locations\nBuild platform tools.\nAdditional frame content: Maintain high-availability services across regions and support the on-call team.",
+              }
+            : {}),
+        }),
+    });
+    const request = client.chatWithTools.mock.calls[0][0][1].content;
+    const saved = result.jobs[0];
+    expect(saved.location).toBe("3 Locations");
+    if (lane === "browser")
+      expect(saved.description).toContain("Additional frame content");
+    for (const evidence of [request, saved.description]) {
+      expect(evidence).toContain("Dublin, IRL · Lisbon, PRT · Zürich, CHE");
+      expect(evidence).not.toContain("Hidden text");
+      expect(evidence).not.toContain("<div>");
+    }
+  },
+);
+
+test.each(["&#x2B;", "&#43;", "&plus;"])(
+  "HTML-encoded %s in a JSON-LD type keeps inventory, duties and page metadata readable",
+  async (plus) => {
+    const listing = card("Engineer", "jobs/45");
+    const client = metadataClient();
+    const record = {
+      "@type": "JobPosting",
+      title: listing.title,
+      hiringOrganization: { name: "Real Employer" },
+      url: listing.url,
+      description: "<p>Develop secure integrations with C++.</p>",
+      datePosted: "2026-12-08",
+      validThrough: "2027-01-01",
+    };
+    const script =
+      '<script type="application/ld' +
+      plus +
+      'json">' +
+      JSON.stringify({ "@graph": [record] }) +
+      "</script>";
+    expect(readInventoryHtml(script, source.url, source).cards).toMatchObject([
+      { url: listing.url, title: listing.title },
+    ]);
+    expect(readListingHtml(script, listing.title).renderSuggested).toBe(false);
+    const result = await readListings({
+      cards: [listing],
+      lane: "http",
+      client,
+      readPage: (url) =>
+        Promise.resolve({
+          html: script + '<main></main><script src="/app.js"></script>',
+          finalUrl: url,
+        }),
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.jobs).toMatchObject([
+      {
+        description: "Develop secure integrations with C++.",
+        postedAt: "2026-12-08T00:00:00.000Z",
+      },
+    ]);
+    const request = JSON.parse(
+      client.chatWithTools.mock.calls[0][0][1].content,
+    ) as unknown;
+    expect(request).toMatchObject({
+      listings: [
+        {
+          published: {
+            company: "Real Employer",
+            postedAt: "2026-12-08T00:00:00.000Z",
+            validThrough: "2027-01-01T00:00:00.000Z",
+          },
+        },
+      ],
+    });
+  },
+);
+
+test.each(["http", "browser"] as const)(
+  "the %s reader sees a description published in the head of a script shell, once, and decides completeness",
+  async (lane) => {
+    const listing = card("Engineer");
+    const description =
+      "Build APIs & tools.\n\nRequirements: SQL and Go.\nBenefits: annual leave.";
+    const html =
+      "<title>Engineer at Real Employer</title>" +
+      [
+        'name="description"',
+        'property="og:description"',
+        'property="twitter:description"',
+      ]
+        .map(
+          (attr) =>
+            '<meta content="' +
+            description.replace("&", "&amp;") +
+            '" ' +
+            attr +
+            ">",
+        )
+        .join("") +
+      '<main></main><script src="/app.js"></script>';
+    const client = metadataClient();
+    const input = {
+      cards: [listing],
+      lane,
+      continueInBrowser: lane === "browser",
+      client,
+      readPage: (url: string) => Promise.resolve({ html, finalUrl: url }),
+    };
+    const result = await readListings(input);
+    expect(result.jobs).toMatchObject([
+      { description, facts: { fullListingRead: true } },
+    ]);
+    const request = JSON.parse(
+      client.chatWithTools.mock.calls[0][0][1].content,
+    ) as unknown;
+    expect(request).toMatchObject({
+      listings: [{ metaDescriptions: [description] }],
+    });
+    const preview = await readListings({
+      ...input,
+      client: metadataClient("Employer", "Europe", [], false),
+    });
+    expect(preview.jobs).toEqual([]);
+    expect(preview.failures).toMatchObject([
+      { url: listing.url, requiresBrowser: true },
+    ]);
+  },
+);
+
+test("duty screening and the later detail read share a page with only a published description", async () => {
+  const listing = card("Engineer");
+  const description = "Design, test and maintain distributed services.";
+  const chatWithTools = vi
+    .fn<LLMClient["chatWithTools"]>()
+    .mockResolvedValueOnce({ content: '{"keep":{"0":2}}' })
+    .mockResolvedValueOnce({ content: '{"keep":{"0":1}}' });
+  const readPage = vi.fn((url: string) =>
+    Promise.resolve({
+      html:
+        '<meta property="og:description" content="' +
+        description +
+        '"><main></main>',
+      finalUrl: url,
+    }),
+  );
+  const screened = await screenCards({
+    cards: [listing],
+    goals: {
+      targetRoles: ["Software Engineer"],
+      relatedRoles: [],
+      strategy: "target_roles",
+    },
+    client: { chatWithTools },
+    readPage,
+  });
+  expect(chatWithTools.mock.calls[1][0][1].content).toContain(description);
+  const result = await readListings({
+    cards: screened.related,
+    client: metadataClient(),
+    readPage,
+  });
+  expect(result.jobs[0]?.description).toBe(description);
+  expect(readPage).toHaveBeenCalledOnce();
+});
+
+test("a rendered non-vacancy decision does not claim a complete read or override the reader's interaction decision", async () => {
+  const listing = card("Engineer");
+  const client = metadataClient();
+  client.chatWithTools.mockResolvedValueOnce({
+    content: JSON.stringify({
+      jobs: [
+        {
+          id: 0,
+          title: "",
+          company: "",
+          location: "",
+          workModes: [],
+          sourceJobId: null,
+          employmentType: null,
+          seniority: null,
+          salaryText: null,
+          isListing: false,
+          fullListingRead: false,
+          requiresInteraction: false,
+        },
+      ],
+    }),
+  });
+  const result = await readListings({
+    cards: [listing],
+    client,
+    lane: "browser",
+    continueInBrowser: true,
+    readPage: (url) =>
+      Promise.resolve({ html: "<main>Company blog</main>", finalUrl: url }),
+  });
+  expect(result.jobs).toEqual([]);
+  expect(result.failures).toEqual([
+    {
+      url: listing.url,
+      reason:
+        "The reader did not identify the requested vacancy on the page it received.",
+    },
+  ]);
+});
+
 test("an HTTP detail page with only a preview goes to the browser without a full-read claim", async () => {
   const requested = card("Backend Engineer");
   const client = metadataClient("Employer", "Europe", ["remote"], false);
@@ -291,9 +519,279 @@ test("card location restrictions and separate posting notes survive a complete l
   expect(result.jobs[0]?.description).toContain(notes);
   expect(result.jobs[0]?.facts).toMatchObject({
     listingLocation: listing.locationHint,
-    listingCardText: listing.text,
+    listingCardText: `${listing.text}\n\nListing card location: Croatia`,
     fullListingRead: true,
   });
+});
+
+test("a cached full body keeps conflicting inventory, detail and visible work requirements", async () => {
+  const listing = card("Backend Engineer", "7");
+  const posting = {
+    "@type": "JobPosting",
+    title: listing.title,
+    url: listing.url,
+    jobLocationType: "TELECOMMUTE",
+  };
+  const script = (country: string) =>
+    `<script type="application/ld+json">${JSON.stringify({
+      ...posting,
+      applicantLocationRequirements: { name: country },
+    })}</script>`;
+  const [inventory] = readInventoryHtml(
+    script("Uruguay"),
+    source.url,
+    source,
+  ).cards;
+  const listingText = "100% Remote. Build the engineering platform.";
+  const notes = "Argentina only\nTime zone: UTC−3\nTravel: 10%";
+  const html = `${script("Argentina")}<main><article>${listingText}</article>
+    <aside><div>Argentina only</div><div>Time zone: UTC−3</div><div>Travel: 10%</div></aside>
+    </main>`;
+  const client = metadataClient();
+  client.chatWithTools.mockImplementationOnce((messages) => {
+    expect(messages[0].content).toContain("Even when fullListingRead=true");
+    expect(messages[0].content).toContain("travel, time zones");
+    for (const field of [
+      "hiringPlaceEvidence",
+      "timeZoneEvidence",
+      "travelEvidence",
+    ])
+      expect(messages[0].content).toContain(`"${field}":string|null`);
+    const { listings } = JSON.parse(messages[1].content) as {
+      listings: { pageText: string; published: unknown; card: string }[];
+    };
+    expect(listings[0].card).toContain("Uruguay");
+    for (const note of notes.split("\n"))
+      expect(listings[0].pageText).toContain(note);
+    expect(listings[0].published).toMatchObject({
+      location: "Remote (Argentina)",
+      applicantLocationRequirements: { name: "Argentina" },
+      jobLocationType: "TELECOMMUTE",
+    });
+    return Promise.resolve({
+      content: JSON.stringify({
+        jobs: [
+          {
+            id: 0,
+            title: listing.title,
+            company: "Employer",
+            location: "Argentina",
+            workModes: ["remote"],
+            sourceJobId: null,
+            employmentType: null,
+            seniority: null,
+            salaryText: null,
+            fullListingRead: true,
+            hiringPlaceEvidence: "Argentina only",
+            timeZoneEvidence: "Time zone: UTC−3",
+            travelEvidence: "Travel: 10%",
+            descriptionSupplement: null,
+          },
+        ],
+      }),
+    });
+  });
+  const readPage = vi.fn(() => Promise.reject(new Error("Already read")));
+  const result = await readListings({
+    cards: [
+      {
+        ...inventory,
+        listingPage: { html, finalUrl: listing.url },
+        listingText,
+      },
+    ],
+    client,
+    readPage,
+  });
+  expect(result.failures).toEqual([]);
+  expect(readPage).not.toHaveBeenCalled();
+  const [job] = result.jobs;
+  expect(job?.location).toBe("Argentina");
+  expect(job?.description).toBe(listingText);
+  expect(job?.facts?.listingCardText).toContain(
+    "Listing hiring place: Argentina only",
+  );
+  expect(job?.facts?.listingCardText).toContain(
+    "Listing time zone: Time zone: UTC−3",
+  );
+  expect(job?.facts?.listingCardText).toContain("Listing travel: Travel: 10%");
+  expect(job).not.toHaveProperty("hiringPlaceEvidence");
+  expect(job?.facts?.listingCardText).toContain(
+    'Inventory JobPosting: {"applicantLocationRequirements":{"name":"Uruguay"}',
+  );
+  expect(job?.facts?.listingCardText).toContain(
+    'Detail JobPosting: {"applicantLocationRequirements":{"name":"Argentina"}',
+  );
+});
+
+test("rendered repeat reads replace each labeled quote while keeping the full body", async () => {
+  const listing = {
+    ...card("Engineer", "7"),
+    listingText: "Cached preview",
+    listingPage: {
+      html: "<main>Cached preview</main>",
+      finalUrl: "https://board.example/7",
+    },
+  };
+  const duties =
+    "100% Remote. Build and maintain payment services. Own deployment tooling and production reliability. Work with engineering teams on incident response.";
+  const current = {
+    hiringPlaceEvidence: "Hiring locations\nArgentina only",
+    timeZoneEvidence: "Hiring time zone: UTC−3",
+    travelEvidence: "Quarterly travel",
+  };
+  const readPage = vi.fn(() =>
+    Promise.resolve({
+      finalUrl: listing.url,
+      html: `<main><article><h1>Engineer</h1><p>${duties}</p></article></main>`,
+      visibleText: [
+        listing.title,
+        duties,
+        ...Object.values(current),
+        "No sponsorship",
+      ].join("\n"),
+    }),
+  );
+  const client = metadataClient();
+  client.chatWithTools.mockImplementation((messages) => {
+    const { listings } = JSON.parse(messages[1].content) as {
+      listings: { pageText: string }[];
+    };
+    for (const value of Object.values(current))
+      expect(listings[0].pageText).toContain(value);
+    return Promise.resolve({
+      content: JSON.stringify({
+        jobs: [
+          {
+            id: 0,
+            title: listing.title,
+            company: "Employer",
+            location: "Argentina",
+            workModes: ["remote"],
+            sourceJobId: null,
+            employmentType: null,
+            seniority: null,
+            salaryText: null,
+            fullListingRead: true,
+            ...current,
+            descriptionSupplement: "No sponsorship",
+          },
+        ],
+      }),
+    });
+  });
+  const read = async () => {
+    const { jobs, failures } = await readListings({
+      cards: [listing],
+      client,
+      readPage,
+      lane: "browser",
+      continueInBrowser: true,
+    });
+    expect(failures).toEqual([]);
+    expect(jobs[0].description).toBe(
+      `Engineer\n\n${duties}\n\nListing page metadata:\nNo sponsorship`,
+    );
+    return jobs[0].facts?.listingCardText;
+  };
+  const original = await read();
+  expect(original).toContain(
+    "Listing hiring place: Hiring locations Argentina only",
+  );
+  current.hiringPlaceEvidence = "Hiring locations\nArgentina or Uruguay";
+  current.timeZoneEvidence = "Overlap 10:00–13:00 UTC";
+  current.travelEvidence = "Annual travel";
+  const revised = await read();
+  expect(revised).toContain(
+    "Listing hiring place: Hiring locations Argentina or Uruguay",
+  );
+  expect(revised).toContain("Listing time zone: Overlap 10:00–13:00 UTC");
+  expect(revised).toContain("Listing travel: Annual travel");
+  expect(revised).not.toContain("Argentina only");
+  expect(await read()).toBe(revised);
+  expect(readPage).toHaveBeenCalledTimes(3);
+});
+
+test("a complete reread can remove the last labeled restriction when the card repeats the body", async () => {
+  const listing = { ...card("Engineer", "7"), text: "Engineer" };
+  const result = await readListings({
+    cards: [listing],
+    client: metadataClient(),
+    readPage: () =>
+      Promise.resolve({
+        html: "<main><h1>Engineer</h1><p>Build APIs.</p></main>",
+        finalUrl: listing.url,
+      }),
+  });
+  expect(result.jobs[0].facts).toMatchObject({
+    fullListingRead: true,
+    listingCardText: "",
+  });
+});
+
+test("a visible byline leaves the full published body available alongside the sidebar", async () => {
+  const listing = card("Engineer", "7");
+  const description =
+    "Own the deployment tools. Work with our infrastructure team.";
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "JobPosting",
+    title: listing.title,
+    description,
+    jobLocation: "Remote",
+    applicantLocationRequirements: { name: "Argentina" },
+    jobLocationType: "TELECOMMUTE",
+  })}</script><main><h1>Engineer</h1><p>100% Remote</p><aside>Argentina only</aside></main>`;
+  const client = metadataClient();
+  const result = await readListings({
+    cards: [listing],
+    client,
+    readPage: () =>
+      Promise.resolve({ html, finalUrl: listing.url, visibleText: "" }),
+  });
+  expect(result.failures).toEqual([]);
+  const input = client.chatWithTools.mock.calls[0][0][1].content;
+  expect(input).toContain("Argentina only");
+  expect(input).toContain(description);
+  expect(result.jobs[0].description).toContain("100% Remote");
+  expect(result.jobs[0].description).toContain(description);
+  expect(result.jobs[0].facts?.listingCardText).toContain(
+    'Detail JobPosting: {"jobLocation":"Remote","applicantLocationRequirements":{"name":"Argentina"},"jobLocationType":"TELECOMMUTE"}',
+  );
+});
+
+test("complete provider reads retain the original card and provider facts together", async () => {
+  const listing = {
+    ...card("Engineer", "1"),
+    text: "Engineer · Berlin only",
+    locationHint: "Berlin",
+    listingText: "Build APIs from home.",
+    providerFacts: {
+      company: "Employer",
+      location: "Remote in Germany",
+      workModes: ["remote"] as const,
+      employmentType: null,
+      salaryText: null,
+      postedAt: null,
+      applyUrl: null,
+      facts: {
+        listingCardText: "Travel: Twice a month to Munich",
+        listingLocation: "Bavaria",
+      },
+    },
+  };
+  const client = metadataClient();
+  const readPage = vi.fn(() => Promise.reject(new Error("Provider complete")));
+  const { jobs } = await readListings({ cards: [listing], client, readPage });
+  expect(readPage).not.toHaveBeenCalled();
+  expect(client.chatWithTools).not.toHaveBeenCalled();
+  expect(jobs[0]?.location).toBe("Remote in Germany");
+  expect(jobs[0]?.facts?.listingLocation).toBe("Berlin");
+  const evidence = jobs[0]?.facts?.listingCardText;
+  expect(evidence).toContain(listing.text);
+  expect(evidence).toContain("Provider card: Travel: Twice a month to Munich");
+  expect(evidence).toContain("Listing card location: Berlin");
+  expect(evidence).toContain("Provider card location: Bavaria");
+  expect(evidence).toContain("Provider location: Remote in Germany");
 });
 
 test.each([
@@ -1282,28 +1780,51 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
                 verdict.preferences.explanation,
               ],
               c: [verdict.coverage.assessment, verdict.coverage.explanation],
-              e: ["compatible", "Berlin", "unknown", "DE"],
+              e: {
+                status: "compatible",
+                quote: "Berlin",
+                explanation: "The employer offers Berlin, where you live.",
+                kind: "onsite",
+                countries: "DE",
+              },
             },
           ],
         }),
       });
     }),
   };
+  const postingDateEvidence = {
+    card: { text: "Posted last week", observedAt: "2026-12-05T15:00:00.000Z" },
+    detail: { text: "Reposted yesterday", observedAt: "2026-12-06T12:00:00.000Z" },
+  };
   const employerPageLocation = {
     pageUrl: "https://employer.example/apply/analyst",
     quote: "All applicants must be based in Germany.",
+  };
+  const employerPosting = {
+    pageUrl: "https://employer.example/jobs/analyst",
+    title: job.title,
+    jobLocations: ["Berlin"],
+    metadata: { offices: [{ name: "Dublin" }] },
   };
   const fits = await fitJobs({
     client,
     profile,
     goals: { targetRoles: ["Data Analyst"], locations: ["Berlin"] },
     jobs: [
-      { ...job, facts: { ...job.facts, employerPageLocation } },
+      { ...job, facts: { ...job.facts, employerPageLocation, employerPosting, postingDateEvidence } },
       { ...job, id: 2, fit: { ...verdict, scoredAt: now } },
     ],
   });
   expect(fits).toHaveLength(1);
   expect(fits[0]).toMatchObject({ id: 1, ...verdict });
+  expect(fits[0]?.eligibility).toEqual({
+    quote: "Berlin",
+    explanation: "The employer offers Berlin, where you live.",
+    assessment: "compatible",
+    kind: "onsite",
+    countries: ["DE"],
+  });
   expect(typeof fits[0].scoredAt).toBe("string");
   expect(
     await fitJobs({
@@ -1319,13 +1840,15 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
   ) as { listings: unknown[] };
   expect(fitInput.listings[0]).toMatchObject({
     description: job.description,
-    location: job.location,
+    savedLocationSummary: job.location,
     employerPageLocation,
+    employerPosting,
+    postingDateEvidence,
   });
   expect(fitInput).not.toHaveProperty("passages");
   const [fitSystem] = client.chatWithTools.mock.calls[0][0];
   expect(fitSystem.content).toContain(
-    "no existing authorization in any offered country",
+    "every reachable option requires existing authorization the person lacks",
   );
   expect(fitSystem.content).toContain(
     "Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good)",
@@ -1921,6 +2444,11 @@ test("reads public embedded vacancy JSON and encoded provider descriptions witho
                   title: "Data Analyst",
                   absolute_url: "https://boards.greenhouse.io/sample/jobs/1",
                   location: { name: "Remote" },
+                  metadata: [
+                    { name: "Hiring places", value: "Argentina only" },
+                    { name: "Hiring time zone", value: "UTC−3" },
+                    { name: "Travel", value: "Quarterly" },
+                  ],
                   first_published: "2025-08-27T10:34:20-04:00",
                   updated_at: "2026-11-19T10:12:25-05:00",
                   content,
@@ -1946,6 +2474,13 @@ test("reads public embedded vacancy JSON and encoded provider descriptions witho
   expect(result.jobs[0]?.description).toContain(
     "Build SQL reports & dashboards.",
   );
+  expect(result.jobs[0]?.facts?.listingCardText).toContain(
+    "Hiring places: Argentina only",
+  );
+  expect(result.jobs[0]?.facts?.listingCardText).toContain(
+    "Hiring time zone: UTC−3",
+  );
+  expect(result.jobs[0]?.facts?.listingCardText).toContain("Travel: Quarterly");
   expect(client.chatWithTools).not.toHaveBeenCalled();
   expect(readPage).toHaveBeenCalledTimes(2);
 });
@@ -2624,7 +3159,7 @@ test.each([401, 403])(
   },
 );
 
-test("a successful access step rechecks rendered inventory before claiming coverage", async () => {
+test("an access recheck adds cards without replacing the incomplete browser collection", async () => {
   const readPage = vi
     .fn()
     .mockRejectedValueOnce(new DiscoveryPageReadError(401))
@@ -2639,14 +3174,19 @@ test("a successful access step rechecks rendered inventory before claiming cover
     browserAccessAuthorized: true,
     navigateFallback: () =>
       Promise.resolve({
-        cards: [card("Platform engineer")],
+        cards: [card("Platform engineer", "jobs/other")],
         complete: false,
         pagesRead: 1,
         notes: [],
       }),
   });
   expect(readPage).toHaveBeenCalledTimes(2);
-  expect(result.complete).toBe(true);
+  expect(result.complete).toBe(false);
+  expect(result.cards.map((item) => item.url).sort()).toEqual([
+    source.url + "jobs/1",
+    source.url + "jobs/other",
+  ]);
+  expect(result.notes.join(" ")).not.toContain("all observed pages covered");
   expect(result.notes.join(" ")).not.toContain("HTTP 401");
 });
 
@@ -4131,6 +4671,9 @@ test("selectRelevantDirectories fails open on out-of-range indices and Quick alr
       }),
   });
   expect(quick.stoppedAtBoundary).toBe(true);
+  expect(quick.complete).toBe(true);
+  expect(quick.notes.join(" ")).toContain("Stopped Quick refresh");
+  expect(quick.notes.join(" ")).not.toContain("all in-window pages covered");
   expect(quick.pagesRead).toBe(2);
 
   // A subsequent Thorough run sharing the same pageLog continues into page 3.
@@ -4413,3 +4956,556 @@ test("collectSource preserves listsOnlyActiveOpenings when a recognized ATS boar
     true,
   );
 });
+
+test("readListings returns jobs in deterministic input order across varied concurrent page_read completion orders", async () => {
+  // Each body exceeds 25k chars so 3 cards split into 3 separate page_read batches (40k weight cap).
+  const makeBody = (label: string) =>
+    `${label} engineering role building web products. ` +
+    `${label} details `.repeat(1600);
+  const cards = [
+    card("Role Alpha", "alpha"),
+    card("Role Beta", "beta"),
+    card("Role Gamma", "gamma"),
+  ];
+  const pages = new Map(
+    cards.map((entry) => [
+      entry.url,
+      {
+        finalUrl: entry.url,
+        html: `<main><h1>${entry.title}</h1><p>${makeBody(entry.title)}</p></main>`,
+      },
+    ]),
+  );
+
+  const runWithDelays = async (delaysMs: Record<string, number>) => {
+    const streamedOrder: string[] = [];
+    const client: LLMClient = {
+      chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
+        const payload = JSON.parse(String(messages[1]?.content ?? "{}")) as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        const firstTitle = payload.listings[0]?.title ?? "";
+        const delay = delaysMs[firstTitle] ?? 0;
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        return {
+          content: JSON.stringify({
+            jobs: payload.listings.map((item) => ({
+              id: item.id,
+              title: item.title,
+              company: "Synthetic Co",
+              location: "Remote - US",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: "Full-time",
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: item.url,
+              applyUrl: null,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+            })),
+          }),
+        };
+      }),
+    };
+    const result = await readListings({
+      cards,
+      client,
+      readPage: (url) => Promise.resolve(pages.get(url)!),
+      onRead: (_batchCards, part) => {
+        streamedOrder.push(...part.jobs.map((job) => job.title));
+      },
+    });
+    return {
+      returnedOrder: result.jobs.map((job) => job.title),
+      streamedOrder,
+      calls: (client.chatWithTools as ReturnType<typeof vi.fn>).mock.calls.length,
+    };
+  };
+
+  const forward = await runWithDelays({
+    "Role Alpha": 0,
+    "Role Beta": 15,
+    "Role Gamma": 30,
+  });
+  const reversed = await runWithDelays({
+    "Role Alpha": 40,
+    "Role Beta": 20,
+    "Role Gamma": 0,
+  });
+  const scrambled = await runWithDelays({
+    "Role Alpha": 25,
+    "Role Beta": 0,
+    "Role Gamma": 50,
+  });
+
+  expect(forward.calls).toBe(3);
+  expect(reversed.calls).toBe(3);
+  expect(scrambled.calls).toBe(3);
+  // Streaming onRead still fires incrementally in completion order (e.g. Gamma before Alpha).
+  expect(reversed.streamedOrder).toContain("Role Gamma");
+  expect(forward.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
+  expect(reversed.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
+  expect(scrambled.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
+});
+
+test.each([
+  {
+    label: "Ashby board page",
+    url: "https://jobs.ashbyhq.com/sample",
+    employerPage: "https://jobs.ashbyhq.com/sample",
+    // The provider's embed mode for the sampled posting is tried too.
+    embedProbe: "https://jobs.ashbyhq.com/Sample/ash-1?embed=js",
+    feed: {
+      jobs: [
+        {
+          id: "ash-1",
+          title: "Product Engineer",
+          jobUrl: "https://jobs.ashbyhq.com/Sample/ash-1",
+          applyUrl: "https://jobs.ashbyhq.com/Sample/ash-1/application",
+          location: "Remote",
+          descriptionPlain: "Build product analytics features in TypeScript.",
+        },
+        {
+          id: "ash-2",
+          title: "Support Engineer",
+          jobUrl: "https://jobs.ashbyhq.com/Sample/ash-2",
+          location: "Remote",
+          descriptionPlain: "Answer technical questions from customers.",
+        },
+      ],
+    },
+  },
+  {
+    label: "Greenhouse metadata",
+    url: "https://boards.greenhouse.io/sample",
+    employerPage: "https://boards-api.greenhouse.io/v1/boards/sample",
+    embedProbe: null,
+    feed: {
+      jobs: [
+        {
+          id: 101,
+          title: "Product Engineer",
+          absolute_url: "https://job-boards.greenhouse.io/sample/jobs/101",
+          location: { name: "Remote" },
+          content: "<p>Build product analytics features in TypeScript.</p>",
+        },
+        {
+          id: 102,
+          title: "Support Engineer",
+          absolute_url: "https://job-boards.greenhouse.io/sample/jobs/102",
+          location: { name: "Remote" },
+          content: "<p>Answer technical questions from customers.</p>",
+        },
+      ],
+    },
+  },
+])(
+  "a failed $label keeps the working provider feed and records what the hosted pages answered",
+  async ({ url, employerPage, embedProbe, feed }) => {
+    // Live 2026-12-14: PostHog's hosted Ashby board and postings answered 404
+    // while its public posting API listed every current vacancy.
+    const reads: string[] = [];
+    const onPage = vi.fn();
+    const inventory = await collectSource({
+      source: { id: "board", label: "Sample", url },
+      onPage,
+      readPage: (target) => {
+        reads.push(target);
+        if (target.includes("posting-api") || target.endsWith("/jobs?content=true"))
+          return Promise.resolve({ finalUrl: target, html: JSON.stringify(feed) });
+        return Promise.reject(new DiscoveryPageReadError(404));
+      },
+    });
+    expect(inventory).toMatchObject({ complete: true, lane: "http" });
+    expect(inventory.cards.map((card) => card.title)).toEqual([
+      "Product Engineer",
+      "Support Engineer",
+    ]);
+    const sample = inventory.cards[0].url;
+    // One feed, the failed employer page, one sampled hosted posting.
+    expect(reads.filter((target) => target === employerPage)).toHaveLength(1);
+    expect(reads.slice(2)).toEqual(
+      embedProbe ? [sample, embedProbe] : [sample],
+    );
+    for (const card of inventory.cards) {
+      expect(card.listingText).toBeTruthy();
+      // No employer name was read, so no provider facts claim one.
+      expect(card.providerFacts).toBeUndefined();
+      expect(card.text).toContain(
+        `Provider hosted page check when this listing was collected: ${employerPage} answered HTTP 404; sampled posting page ${sample} answered HTTP 404. This listing was read from the provider's public job feed.`,
+      );
+    }
+    // Cards reach detail work with the evidence already on them.
+    expect(onPage.mock.calls.flat(2)).toEqual(inventory.cards);
+    expect(inventory.notes.join(" ")).toContain(
+      `The provider page ${employerPage} answered HTTP 404, so the employer name was not read from it`,
+    );
+  },
+);
+
+test("a provider feed whose hosted postings still load says so and keeps the employer evidence absent", async () => {
+  const url = "https://jobs.ashbyhq.com/sample";
+  const inventory = await collectSource({
+    source: { id: "board", label: "Sample", url },
+    readPage: (target) =>
+      target === url
+        ? Promise.reject(new DiscoveryPageReadError(503))
+        : Promise.resolve({
+            finalUrl: target,
+            html: target.includes("posting-api")
+              ? JSON.stringify({
+                  jobs: [
+                    {
+                      id: "ash-1",
+                      title: "Product Engineer",
+                      jobUrl: "https://jobs.ashbyhq.com/sample/ash-1",
+                      descriptionPlain: "Build product analytics features.",
+                    },
+                  ],
+                })
+              : "<main><h1>Product Engineer</h1></main>",
+          }),
+  });
+  expect(inventory.complete).toBe(true);
+  expect(inventory.cards[0].text).toContain(
+    `${url} answered HTTP 503; sampled posting page https://jobs.ashbyhq.com/sample/ash-1 loaded.`,
+  );
+});
+
+test("a board whose hosted pages are off links each posting's page and form in the provider's embed mode", async () => {
+  // Live 2026-12-14: PostHog's hosted Ashby board and postings answered 404;
+  // Ashby's embed mode served the posting, its form and the employer's name.
+  const url = "https://jobs.ashbyhq.com/sample";
+  const appData = (id: string) =>
+    `<script>window.__appData = ${JSON.stringify({
+      organization: {
+        name: "Sample Analytics",
+        customJobsPageUrl: "https://sample.example/careers",
+      },
+      posting: { id, title: "Product Engineer" },
+    })};</script>`;
+  const reads: string[] = [];
+  const inventory = await collectSource({
+    source: { id: "board", label: "Sample", url },
+    readPage: (target) => {
+      reads.push(target);
+      if (target.includes("posting-api"))
+        return Promise.resolve({
+          finalUrl: target,
+          html: JSON.stringify({
+            jobs: ["ash-1", "ash-2"].map((id) => ({
+              id,
+              title: ` Engineer ${id} `,
+              jobUrl: `https://jobs.ashbyhq.com/Sample/${id}`,
+              applyUrl: `https://jobs.ashbyhq.com/Sample/${id}/application`,
+              location: "Remote",
+              descriptionPlain: "Build product analytics features.",
+            })),
+          }),
+        });
+      if (target.endsWith("?embed=js"))
+        return Promise.resolve({ finalUrl: target, html: appData("ash-1") });
+      return Promise.reject(new DiscoveryPageReadError(404));
+    },
+  });
+  expect(inventory.complete).toBe(true);
+  expect(reads).toHaveLength(4);
+  expect(inventory.cards.map((card) => card.title)).toEqual([
+    "Engineer ash-1",
+    "Engineer ash-2",
+  ]);
+  for (const [index, card] of inventory.cards.entries()) {
+    const hosted = `https://jobs.ashbyhq.com/Sample/ash-${index + 1}`;
+    expect(card.url).toBe(`${hosted}?embed=js`);
+    expect(card.sourceJobId).toBe(`ash-${index + 1}`);
+    expect(card.providerFacts).toMatchObject({
+      company: "Sample Analytics",
+      applyUrl: `${hosted}/application?embed=js`,
+      facts: { employerPosting: { pageUrl: `${hosted}?embed=js` } },
+    });
+    expect(card.text).toContain(
+      `so this listing links there instead of its hosted page ${hosted}. The employer's own careers page, as the provider names it: https://sample.example/careers.`,
+    );
+  }
+  expect(inventory.notes.join(" ")).toContain(
+    "named the employer Sample Analytics; each listing links its page and application form there.",
+  );
+});
+
+test("an embed page for another posting does not stand in for the sampled one", async () => {
+  const url = "https://jobs.ashbyhq.com/sample";
+  const inventory = await collectSource({
+    source: { id: "board", label: "Sample", url },
+    readPage: (target) =>
+      target.includes("posting-api")
+        ? Promise.resolve({
+            finalUrl: target,
+            html: JSON.stringify({
+              jobs: [
+                {
+                  id: "ash-1",
+                  title: "Engineer",
+                  jobUrl: "https://jobs.ashbyhq.com/Sample/ash-1",
+                  descriptionPlain: "Build features.",
+                },
+              ],
+            }),
+          })
+        : target.endsWith("?embed=js")
+          ? Promise.resolve({
+              finalUrl: target,
+              html: `<script>window.__appData = {"organization":{"name":"Other"},"posting":null};</script>`,
+            })
+          : Promise.reject(new DiscoveryPageReadError(404)),
+  });
+  expect(inventory.cards[0].providerFacts).toBeUndefined();
+  expect(inventory.cards[0].text).toContain(
+    "This listing was read from the provider's public job feed.",
+  );
+});
+
+describe("a careers page's own declared feed", () => {
+  const page = (feedHref: string) =>
+    `<html><head><title>Jobs</title><link rel="alternate" type="application/atom+xml" title="Jobs feed" href="${feedHref}"></head><body><main><h1>Working here</h1><p>Read about us.</p><form><input type="email" name="email"><button>Notify me</button></form></main></body></html>`;
+  const atom = (alternate: string, entries: string) =>
+    `<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><link href="https://synthetic.example/feed/jobs.xml" rel="self" type="application/atom+xml" /><link href="${alternate}" rel="alternate" type="text/html" /><title>Jobs</title>${entries}</feed>`;
+  const reader =
+    (pages: Record<string, string>) =>
+    (target: string): Promise<{ html: string; finalUrl: string }> =>
+      target in pages
+        ? Promise.resolve({ html: pages[target], finalUrl: target })
+        : Promise.reject(new DiscoveryPageReadError(404));
+  const source = {
+    id: "careers",
+    label: "Synthetic",
+    url: "https://synthetic.example/jobs/",
+  };
+
+  test("an empty feed that names the page confirms there are no openings", async () => {
+    // Live 2026-12-14: 37signals' jobs page links its own empty Atom feed.
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("/feed/jobs.xml"),
+        "https://synthetic.example/feed/jobs.xml": atom(
+          "https://synthetic.example/jobs",
+          "",
+        ),
+      }),
+    });
+    expect(inventory).toMatchObject({
+      complete: true,
+      emptyConfirmed: true,
+      requiresBrowser: false,
+      cards: [],
+    });
+    expect(inventory.notes.join(" ")).toContain(
+      "https://synthetic.example/feed/jobs.xml, the feed https://synthetic.example/jobs/ publishes of itself, lists no openings.",
+    );
+  });
+
+  test.each([
+    atom(source.url, "").replace("</feed>", ""),
+    atom(source.url, "<entry><title>Engineer</title></entry>"),
+    atom(source.url, "<entry><title>&#99999999;</title></entry>"),
+    `<rss><channel><link>${source.url}</link><item/></channel></rss>`,
+  ])("a truncated or unreadable list never proves a page empty (%#)", async (body) => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("/feed/jobs.xml"),
+        "https://synthetic.example/feed/jobs.xml": body,
+      }),
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.requiresBrowser).toBe(true);
+    expect(inventory.emptyConfirmed).toBeUndefined();
+  });
+
+  test("a feed of another page proves nothing about this one", async () => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("/feed/blog.xml"),
+        "https://synthetic.example/feed/blog.xml": atom(
+          "https://synthetic.example/blog",
+          "",
+        ),
+      }),
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.emptyConfirmed).toBeUndefined();
+  });
+
+  test("an unreadable declared feed is reported and proves nothing", async () => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({ [source.url]: page("/feed/jobs.xml") }),
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.notes.join(" ")).toContain(
+      "The feed https://synthetic.example/feed/jobs.xml that https://synthetic.example/jobs/ declares could not be read (HTTP 404).",
+    );
+  });
+
+  test("feed entries become listings, and the page still needs its own read", async () => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("https://synthetic.example/feed/jobs.xml"),
+        "https://synthetic.example/feed/jobs.xml": atom(
+          "https://synthetic.example/jobs/",
+          `<entry><title>Data &amp; Platform Engineer</title><link rel="alternate" href="https://synthetic.example/jobs/data-platform"/><published>2026-12-01T10:00:00Z</published><summary type="html">&lt;p&gt;Remote, Europe.&lt;/p&gt;</summary></entry>`,
+        ),
+      }),
+    });
+    expect(inventory.cards).toEqual([
+      expect.objectContaining({
+        url: "https://synthetic.example/jobs/data-platform",
+        title: "Data & Platform Engineer",
+        text: "Data & Platform Engineer\nRemote, Europe.",
+        postedAt: "2026-12-01T10:00:00.000Z",
+      }),
+    ]);
+    expect(inventory.complete).toBe(false);
+    expect(inventory.requiresBrowser).toBe(true);
+  });
+});
+
+test("a provider feed the site rate limits is reported and tried again, not read as an empty board", async () => {
+  const url = "https://synthetic.wd1.myworkdayjobs.com/en-US/Careers";
+  const inventory = await collectSource({
+    source: { id: "wd", label: "Synthetic", url },
+    readPage: (target, options) =>
+      options.jsonQuery
+        ? Promise.reject(
+            new DiscoveryPageReadError(429, target, {
+              rateLimited: true,
+              retryAfterMs: 30_000,
+            }),
+          )
+        : Promise.resolve({
+            finalUrl: target,
+            html: "<html><body><div id='root'></div><script src='/app.js'></script></body></html>",
+          }),
+  });
+  expect(inventory.complete).toBe(false);
+  expect(inventory.cutShort).toBe(true);
+  expect(inventory.requiresBrowser).toBe(true);
+  expect(inventory.notes[0]).toBe(
+    `The provider's public job feed for ${url} could not be read (HTTP 429: the site asked us to slow down and wait 30 s); the board page was read instead.`,
+  );
+});
+
+test.each(["browser", "http"] as const)(
+  "%s detail reads include only the requested row group, including its apply link",
+  async (lane) => {
+    const client = metadataClient();
+    const selected = card("Engineer", "jobs/b");
+    const rows = (id: string, message: string) => `
+      <tr data-id="${id}"><td><a itemprop="url" href="/jobs/${id}">Engineer</a></td></tr>
+      <tr data-id="${id}"><td><div itemprop="description">${message}</div>
+      <a href="/apply/${id}">Apply</a></td></tr>`;
+    const html = `<main><table>${rows("a", "Wrong employer")}${rows("b", "Build robots")}
+      <tr data-id="b"><td>On site in Porto</td></tr>${rows("c", "Other employer")}</table></main>`;
+    const result = await readListings({
+      client,
+      lane,
+      cards: [selected],
+      readPage: () => Promise.resolve({
+        html,
+        visibleText: "Wrong employer ".repeat(200) + "Build robots. Other employer",
+        finalUrl: selected.url,
+      }),
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.jobs[0]?.description).toContain("Build robots");
+    expect(result.jobs[0]?.description).toContain("On site in Porto");
+    expect(result.jobs[0]?.description).not.toContain("Wrong employer");
+    const sent = JSON.stringify(client.chatWithTools.mock.calls.map(([messages]) => messages));
+    expect(sent).toContain("Build robots");
+    expect(sent).toContain("https://board.example/apply/b");
+    expect(sent).not.toMatch(/Wrong employer|Other employer|apply\/[ac]/u);
+  },
+);
+
+test.each([true, false])("employer menus keep the real action and role facts separate from sibling titles (catalogue loaded: %s)", async (loaded) => {
+  const selected = card("Engineer", "jobs/b");
+  const html = `<table>
+    ${loaded ? '<tr data-id="a"><td>Other vacancy</td></tr>' : ""}
+    <tr data-id="b"><td><a itemprop="url" href="/jobs/b">Engineer</a></td></tr>
+    <tr data-id="b"><td><div itemprop="description">
+      <div><a href="/org"><h2>Robot Labs</h2></a>
+        <a data-job-id="b" href="/apply/b">Apply</a>
+        <p><strong>Residence:</strong><br>Must live in <a href="/city">Porto</a></p>
+        <p>Openings:</p><div><a href="/jobs/c">Artist</a><a href="/jobs/d">Other developer</a></div>
+      </div>
+      <div><h1>Engineer</h1></div>
+      <p>Build robots.</p><div><a href="/one">First requirement</a><a href="/two">Second requirement</a></div>
+    </div></td></tr></table><p>All region filters</p>`;
+  const result = await readListings({
+    cards: [selected],
+    client: metadataClient(),
+    readPage: (url) => Promise.resolve({ html, finalUrl: url }),
+  });
+  const description = result.jobs[0]?.description;
+  expect(description).not.toMatch(/Artist|Other developer|Openings:|All region filters/u);
+  expect(description).toContain("Must live in Porto");
+  expect(description).toContain("Build robots");
+  expect(description).toContain("Second requirement");
+  expect(result.jobs[0]?.applyUrl).toBe("https://board.example/apply/b");
+});
+
+test.each(["…", "...", " in Milan"])("published snippets preserve different claims but omit repeated prefixes (%s)", async (suffix) => {
+  const title = "Engineer";
+  const description = "Build robots with our automation team";
+  const html = `<script type="application/ld+json">${JSON.stringify({ "@type": "JobPosting", title, description: description+suffix })}</script>
+    <main><h1>Engineer</h1><p>${description} in Porto.</p></main>`;
+  const result = await readListings({
+    cards: [card(title)],
+    client: metadataClient(),
+    readPage: (url) => Promise.resolve({ html, finalUrl: url }),
+  });
+  const prose = result.jobs[0]?.description;
+  expect(prose).toContain("in Porto.");
+  expect(prose?.split(description)).toHaveLength(suffix.includes("Milan") ? 3 : 2);
+  if (suffix.includes("Milan")) expect(prose).toContain("in Milan");
+});
+
+test("the first browser read can observe a late header outside main without copying navigation", async () => {
+  const selected = card("Engineer");
+  const html = '<header role="banner">Site chrome<h1>Engineer</h1></header><main>Build robots in Porto</main>';
+  const result = await readListings({
+    cards: [selected],
+    lane: "browser",
+    continueInBrowser: true,
+    client: metadataClient(),
+    readPage: (url, opts) => {
+      expect(opts?.ready?.("<main></main><script src='/load.js'></script>")).toBe(false);
+      expect(opts?.ready?.("<header hidden><h1>Engineer</h1></header><main>Loading</main>")).toBe(false);
+      expect(opts?.ready?.(html)).toBe(true);
+      return Promise.resolve({ html, finalUrl: url });
+    },
+  });
+  expect(result.failures).toEqual([]);
+  expect(result.jobs[0]?.description).toContain("Build robots");
+  expect(result.jobs[0]?.description).not.toContain("Site chrome");
+});
+
+test.each(["Build robots.\n• Use tools.", "Build robots.\nUse too\nOnly Porto residents."])(
+  "publish new information once when the source repeats formatted or partial lines (%s)",
+  async (description) => {
+    const content = JSON.stringify({ "@type": "JobPosting", title: "Engineer", description });
+    const html = '<script type="application/ld+json">' + content + '</script><main><h1>Engineer</h1><p>Build robots.</p><h2>Requirements</h2><ul><li>Use tools.</li></ul></main>';
+    const result = await readListings({
+      cards: [card("Engineer")],
+      client: metadataClient(),
+      readPage: (url) => Promise.resolve({ html, finalUrl: url }),
+    });
+    expect(result.jobs[0]?.description?.split("Build robots.")).toHaveLength(2);
+    if (description.includes("Porto")) expect(result.jobs[0]?.description).toContain("Only Porto residents.");
+  },
+);

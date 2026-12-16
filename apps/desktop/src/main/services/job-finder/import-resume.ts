@@ -4,6 +4,7 @@ import path from "node:path";
 import { withModelProviderProgress } from "@nestor/ai-providers";
 import {
   canRetrySavedResumeImport,
+  RESUME_IMPORT_AI_UNAVAILABLE,
   type CandidateProfile,
   type ResumeImportProgressEvent,
   type ResumeImportRun,
@@ -17,6 +18,13 @@ import {
 import { generateResumeVisionImages } from "../../adapters/resume-vision-images";
 import { startJobFinderRuntime } from "./runtime";
 import { getJobFinderDocumentsDirectory } from "./paths";
+import {
+  isDesktopResumeImportActive,
+  stopDesktopResumeImports,
+  trackDesktopResumeImport,
+} from "./import-resume-state";
+
+export { isDesktopResumeImportActive, stopDesktopResumeImports };
 
 export interface ImportResumeFromSourcePathOptions {
   onProgress?: (event: ResumeImportProgressEvent) => void;
@@ -78,22 +86,52 @@ export class ResumeImportRetryUnavailableError extends Error {}
 export class ResumeImportUnreadableFileError extends Error {}
 
 /**
- * A damaged or truncated PDF must never replace a working resume: it would be
- * attached to applications as-is. A scanned PDF with no text is still a valid
- * file and passes; only a file that does not open as a PDF with pages fails.
+ * A damaged, truncated, or empty resume file must never replace a working
+ * resume: it would be attached to applications as-is. A scanned PDF with no
+ * text is still a valid file and passes; only a PDF that does not open with
+ * pages, a DOCX that is not a valid ZIP archive, or an empty plain-text /
+ * Markdown file fails.
  */
 export async function assertResumeFileOpens(
   filePath: string,
   fileName: string,
 ): Promise<void> {
-  if (detectResumeDocumentFileKind(filePath) !== "pdf") {
+  const fileKind = detectResumeDocumentFileKind(filePath);
+  if (fileKind === "pdf") {
+    const pageCount = await getPdfPageCount(filePath).catch(() => 0);
+    if (pageCount < 1) {
+      throw new ResumeImportUnreadableFileError(
+        `${fileName} could not be opened as a PDF; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a DOCX or text copy.`,
+      );
+    }
     return;
   }
-  const pageCount = await getPdfPageCount(filePath).catch(() => 0);
-  if (pageCount < 1) {
-    throw new ResumeImportUnreadableFileError(
-      `${fileName} could not be opened as a PDF; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a DOCX or text copy.`,
-    );
+
+  if (fileKind === "docx") {
+    const bytes = await readFile(filePath).catch(() => null);
+    const isZipHeader =
+      bytes !== null &&
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      bytes[2] === 0x03 &&
+      bytes[3] === 0x04;
+    if (!isZipHeader) {
+      throw new ResumeImportUnreadableFileError(
+        `${fileName} could not be opened as a DOCX; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a PDF or text copy.`,
+      );
+    }
+    return;
+  }
+
+  if (fileKind === "plain_text" || fileKind === "markdown") {
+    const bytes = await readFile(filePath).catch(() => null);
+    const text = bytes ? bytes.toString("utf8") : "";
+    if (!text.trim()) {
+      throw new ResumeImportUnreadableFileError(
+        `${fileName} is empty and has no resume text to import. Your current resume is unchanged. Choose another file or paste your resume text.`,
+      );
+    }
   }
 }
 
@@ -133,21 +171,6 @@ export async function retryInterruptedResumeImport(
   });
 }
 
-const activeDesktopImports = new Map<Promise<unknown>, AbortController>();
-
-export function isDesktopResumeImportActive(): boolean {
-  return activeDesktopImports.size > 0;
-}
-
-/**
- * Stops every import this window started and waits for each to end, so a
- * reset never races a file copy or profile write it is about to clear.
- */
-export async function stopDesktopResumeImports(): Promise<void> {
-  for (const controller of activeDesktopImports.values()) controller.abort();
-  await Promise.allSettled([...activeDesktopImports.keys()]);
-}
-
 export function importResumeFromSourcePath(
   sourcePath: string,
   options: ImportResumeFromSourcePathOptions = {},
@@ -157,10 +180,7 @@ export function importResumeFromSourcePath(
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   const work = importResumeFile(sourcePath, { ...options, signal });
-  activeDesktopImports.set(work, controller);
-  void work
-    .finally(() => activeDesktopImports.delete(work))
-    .catch(() => undefined);
+  trackDesktopResumeImport(work, controller);
   return work;
 }
 
@@ -169,7 +189,11 @@ async function importResumeFile(
   options: ImportResumeFromSourcePathOptions,
 ): Promise<ImportedResume> {
   const targetDirectory = getJobFinderDocumentsDirectory();
-  const { profileService, repository } = await startJobFinderRuntime();
+  const { profileService, repository, aiClient } =
+    await startJobFinderRuntime();
+  if (!aiClient.getStatus("writing").ready) {
+    throw new Error(RESUME_IMPORT_AI_UNAVAILABLE);
+  }
   const readImported = async (): Promise<ImportedResume> => ({
     profile: await repository.getProfile(),
     latestResumeImportRun: await repository.getLatestResumeImportRun(),

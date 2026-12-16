@@ -19,33 +19,7 @@ export const TAILOR_BASE_PREFIX = "tailor_base:";
 export const TAILOR_REWRITE_NOTE_SOURCE_ID = "tailor_rewrite_note";
 export const TAILOR_APPLIED_NOTE_SOURCE_ID = "tailor_applied_note";
 
-const MAX_SNAPSHOT_CHARS = 1_500;
-const MAX_NOTE_CHARS = 600;
 const MAX_REASON_TERMS = 3;
-
-const STOP_WORDS = new Set([
-  "a",
-  "an",
-  "and",
-  "as",
-  "at",
-  "be",
-  "by",
-  "for",
-  "from",
-  "in",
-  "into",
-  "is",
-  "of",
-  "on",
-  "or",
-  "our",
-  "the",
-  "to",
-  "using",
-  "with",
-  "your",
-]);
 
 function normalizeCompare(value: string | null | undefined): string {
   return (value ?? "")
@@ -53,13 +27,6 @@ function normalizeCompare(value: string | null | undefined): string {
     .toLowerCase()
     .replace(/\s+/gu, " ")
     .trim();
-}
-
-function tokenizeCompare(value: string | null | undefined): string[] {
-  return normalizeCompare(value)
-    .replace(/[^a-z0-9+#./-]+/gu, " ")
-    .split(/\s+/u)
-    .filter((token) => token.length > 1 && !STOP_WORDS.has(token));
 }
 
 function uniqueCaseInsensitive(values: readonly string[]): string[] {
@@ -76,18 +43,15 @@ function uniqueCaseInsensitive(values: readonly string[]): string[] {
   return out;
 }
 
-function clampSnippet(value: string, max = MAX_SNAPSHOT_CHARS): string {
-  const trimmed = value.trim();
-  if (trimmed.length <= max) return trimmed;
-  return `${trimmed.slice(0, max - 1).trimEnd()}…`;
-}
-
-function makeTailorRef(sourceId: string, snippet: string): ResumeDraftSourceRef {
+function makeTailorRef(
+  sourceId: string,
+  snippet: string,
+): ResumeDraftSourceRef {
   return {
     id: `meta:${sourceId}`,
     sourceKind: "job",
     sourceId,
-    snippet: clampSnippet(snippet),
+    snippet: snippet.trim(),
   };
 }
 
@@ -124,7 +88,7 @@ export function attachUserRewriteNoteToDraft(
   draft: ResumeDraft,
   note: string,
 ): ResumeDraft {
-  const trimmed = clampSnippet(note, MAX_NOTE_CHARS);
+  const trimmed = note.trim();
   if (!trimmed || draft.sections.length === 0) return draft;
   return {
     ...draft,
@@ -172,6 +136,27 @@ export function stripPendingUserRewriteNote(draft: ResumeDraft): ResumeDraft {
   };
 }
 
+/** A targeted revision keeps the original comparison, even when the profile
+ * has since changed. Only the pending instruction becomes the applied note. */
+export function recordAppliedRevision(
+  draft: ResumeDraft,
+  note: string,
+): ResumeDraft {
+  return {
+    ...draft,
+    sections: draft.sections.map((section, index) => {
+      const sourceRefs = section.sourceRefs.filter(
+        (ref) =>
+          ref.sourceId !== TAILOR_REWRITE_NOTE_SOURCE_ID &&
+          ref.sourceId !== TAILOR_APPLIED_NOTE_SOURCE_ID,
+      );
+      if (index === 0 && note.trim())
+        sourceRefs.push(makeTailorRef(TAILOR_APPLIED_NOTE_SOURCE_ID, note));
+      return { ...section, sourceRefs };
+    }),
+  };
+}
+
 /**
  * Shared all-modes writing craft context passed identically across Light,
  * Tailored, and Aggressive modes (ADR 0018 compliant — zero mode branching,
@@ -195,13 +180,8 @@ export function buildAllModesResumeCraftContext(
   domainVocabulary: string[];
   priorityThemes: string[];
 } {
-  const cleanNote = rewriteNote?.trim()
-    ? clampSnippet(rewriteNote, MAX_NOTE_CHARS)
-    : null;
-  const domainVocabulary = uniqueCaseInsensitive(job.keySkills ?? []).slice(
-    0,
-    16,
-  );
+  const cleanNote = rewriteNote?.trim();
+  const domainVocabulary = uniqueCaseInsensitive(job.keySkills ?? []);
   const roleLabel = job.title.trim() || "this role";
   const companyNotes: string[] = [];
   if (cleanNote) {
@@ -220,9 +200,9 @@ export function buildAllModesResumeCraftContext(
     );
   }
   priorityThemes.push(
-    `Open the summary and lead each role's strongest bullets with concrete outcomes directly relevant to ${roleLabel}.`,
-    "State each metric and deliverable once; avoid repeating the same figure across both the summary and experience bullets.",
-    "Order core and additional skills with the posting's own technologies first, followed only by candidate skills relevant to this posting.",
+    `Choose the strongest accomplishments for ${roleLabel}. Open with the best evidence of doing the work this employer needs done. Let the lead bullets add detail about how the person did it.`,
+    "Keep decisive qualifications and exact language proficiencies unambiguous, separate career-wide tenure from narrower tool or role durations, keep visible experience chronology consistent with the summary's years-of-experience claim (do not prune an earlier role leaving an unexplained multi-year gap after graduation while still claiming those years), use consistent implied-first-person English resume voice (no 'I' and no third-person '-s' verbs, with past tense for every ended role and every completed build or project with achieved metrics, and no internal review words like 'recorded' or 'proposed' in public text), preserve distinct prior achievements and hard numbers with natural grammar when tightening, and keep real metrics and scale figures strictly attached to the recorded actions and stack that produced them rather than newly proposed frameworks. Avoid overreaching a target-role headline on a career pivot unless the candidate's approved profile or selected mode framing supports it. Cut repetition before cutting evidence.",
+    "Order core and additional skills with the posting's own technologies first, followed only by candidate skills relevant to this posting, with clean resume capitalization. Explain a proposed extension on the skill itself and on any prose line using it. Keep the work in each employer's own industry when demonstrating transferable skills.",
   );
   return {
     companyNotes,
@@ -243,152 +223,37 @@ function termAppearsInText(text: string, term: string): boolean {
   return new RegExp(`(^|[^a-z0-9])${escaped}(?![a-z0-9])`, "iu").test(text);
 }
 
-function newlySurfacedTerms(
-  tailoredText: string,
-  baseText: string,
+/** Describe an observable difference only. The writer's actual links
+ * to the listing and source material live in writerReview. */
+function buildTextChangeReason(
+  text: string,
   postingTerms: readonly string[],
-): string[] {
-  return postingTerms
-    .filter(
-      (term) =>
-        termAppearsInText(tailoredText, term) &&
-        !termAppearsInText(baseText, term),
-    )
+): string {
+  const named = postingTerms
+    .filter((term) => termAppearsInText(text, term))
     .slice(0, MAX_REASON_TERMS);
+  return named.length
+    ? `Also in the listing: ${named.join(", ")}.`
+    : "Wording changed.";
 }
 
-function emphasizedPostingTerms(
-  tailoredText: string,
-  postingTerms: readonly string[],
-): string[] {
-  return postingTerms
-    .filter((term) => termAppearsInText(tailoredText, term))
-    .slice(0, MAX_REASON_TERMS);
-}
-
-function hasNumber(value: string): boolean {
-  return /\d/u.test(value);
-}
-
-function noteOverlap(note: string | null, text: string): boolean {
-  if (!note) return false;
-  const noteTokens = tokenizeCompare(note);
-  if (noteTokens.length === 0) return false;
-  const textTokens = new Set(tokenizeCompare(text));
-  return noteTokens.some((token) => token.length >= 3 && textTokens.has(token));
-}
-
-function buildTextChangeReason(input: {
-  kind: "summary" | "entry_summary" | "bullet";
-  baseText: string;
-  tailoredText: string;
-  postingTerms: readonly string[];
-  roleTitle: string;
-  rewriteNote: string | null;
-}): string {
-  const { kind, baseText, tailoredText, postingTerms, roleTitle, rewriteNote } =
-    input;
-  const addedTerms = newlySurfacedTerms(tailoredText, baseText, postingTerms);
-  const matchingTerms =
-    addedTerms.length > 0
-      ? addedTerms
-      : emphasizedPostingTerms(tailoredText, postingTerms);
-  const keptMetric =
-    hasNumber(baseText) && hasNumber(tailoredText) && kind === "bullet";
-  const tightened =
-    baseText.trim().length > 0 &&
-    tailoredText.trim().length < baseText.trim().length * 0.85;
-  const matchesNote = noteOverlap(rewriteNote, tailoredText);
-
-  if (addedTerms.length > 0) {
-    const termsText = addedTerms.join(", ");
-    if (kind === "summary") {
-      return `Aligned opening with ${roleTitle} and surfaced ${termsText}.`;
-    }
-    return keptMetric
-      ? `Tailored around ${termsText} while keeping your quantified result.`
-      : `Tailored around ${termsText} for ${roleTitle}.`;
-  }
-  if (matchesNote && rewriteNote) {
-    return `Updated per your note: "${clampSnippet(rewriteNote, 90)}".`;
-  }
-  if (tightened) {
-    return matchingTerms.length > 0
-      ? `Tightened wording while foregrounding ${matchingTerms.join(", ")}.`
-      : "Tightened wording for clarity and page fit.";
-  }
-  if (!baseText.trim()) {
-    return matchingTerms.length > 0
-      ? `Added to highlight ${matchingTerms.join(", ")} for ${roleTitle}.`
-      : `Added to connect your saved record to ${roleTitle}.`;
-  }
-  if (kind === "summary") {
-    return matchingTerms.length > 0
-      ? `Reframed summary around ${matchingTerms.join(", ")} for ${roleTitle}.`
-      : `Reframed opening around ${roleTitle} priorities.`;
-  }
-  return matchingTerms.length > 0
-    ? `Reframed around ${matchingTerms.join(", ")} for ${roleTitle}.`
-    : `Reframed to match ${roleTitle} priorities.`;
-}
-
-function matchBaseBullet(
+function baseBulletText(
   bullet: ResumeDraftBullet,
   baseBullets: readonly string[],
   profileRecordId: string | null,
-  usedIndices: Set<number>,
-): { text: string; index: number } | null {
-  if (baseBullets.length === 0) return null;
-
-  // 1. Exact achievement reference recorded on the bullet by the writer.
-  if (profileRecordId) {
-    const prefix = `experience:${profileRecordId}:achievement:`;
-    for (const ref of bullet.sourceRefs) {
-      if (ref.sourceId?.startsWith(prefix)) {
-        const idx = Number(ref.sourceId.slice(prefix.length));
-        if (Number.isInteger(idx) && idx >= 0 && idx < baseBullets.length) {
-          usedIndices.add(idx);
-          return { text: baseBullets[idx]!, index: idx };
-        }
-      }
-    }
-  }
-
-  // 2. Exact normalized text match.
-  const normBullet = normalizeCompare(bullet.text);
-  for (let i = 0; i < baseBullets.length; i += 1) {
-    if (usedIndices.has(i)) continue;
-    if (normalizeCompare(baseBullets[i]) === normBullet) {
-      usedIndices.add(i);
-      return { text: baseBullets[i]!, index: i };
-    }
-  }
-
-  // 3. Best token overlap match with unused base bullets.
-  const bulletTokens = new Set(tokenizeCompare(bullet.text));
-  if (bulletTokens.size === 0) return null;
-  let bestIdx = -1;
-  let bestScore = 0;
-  for (let i = 0; i < baseBullets.length; i += 1) {
-    if (usedIndices.has(i)) continue;
-    const candidateTokens = new Set(tokenizeCompare(baseBullets[i]));
-    if (candidateTokens.size === 0) continue;
-    let shared = 0;
-    for (const token of bulletTokens) {
-      if (candidateTokens.has(token)) shared += 1;
-    }
-    const denominator = Math.min(bulletTokens.size, candidateTokens.size);
-    const score = shared / denominator;
-    if (score >= 0.35 && score > bestScore) {
-      bestScore = score;
-      bestIdx = i;
-    }
-  }
-  if (bestIdx >= 0) {
-    usedIndices.add(bestIdx);
-    return { text: baseBullets[bestIdx]!, index: bestIdx };
-  }
-  return null;
+): string {
+  const linked = baseBullets.filter((_, index) =>
+    bullet.sourceRefs.some(
+      (ref) =>
+        ref.sourceKind === "profile" &&
+        ref.sourceId === `experience:${profileRecordId}:achievement:${index}`,
+    ),
+  );
+  return linked.length
+    ? linked.join("\n")
+    : (baseBullets.find(
+        (text) => normalizeCompare(text) === normalizeCompare(bullet.text),
+      ) ?? "");
 }
 
 function collectBaseProfileSkills(
@@ -456,9 +321,7 @@ export function annotateDraftWithChangeReasons(input: {
   rewriteNote?: string | null;
 }): ResumeDraft {
   const { draft, baseDraft, profile, job } = input;
-  const rewriteNote = input.rewriteNote?.trim()
-    ? clampSnippet(input.rewriteNote, MAX_NOTE_CHARS)
-    : null;
+  const rewriteNote = input.rewriteNote?.trim();
   const postingTerms = collectPostingTerms(job);
   const roleTitle = job.title.trim() || "this role";
   const baseHeadline = resolveBaseProfileHeadline(profile);
@@ -490,79 +353,69 @@ export function annotateDraftWithChangeReasons(input: {
       sectionKind === "projects" && entry.profileRecordId
         ? projectById.get(entry.profileRecordId)
         : undefined;
-    const baseEntrySummary =
-      (baseExp?.summary ?? baseProject?.summary ?? "")?.trim() ?? "";
+    const baseEntrySummary = baseProject
+      ? (baseDraft?.sections
+          .find((section) => section.kind === "projects")
+          ?.entries.find(
+            (item) => item.profileRecordId === entry.profileRecordId,
+          )
+          ?.summary?.trim() ?? "")
+      : (baseExp?.summary?.trim() ?? "");
     const baseBullets = baseExp?.achievements ?? [];
 
     const extraEntryRefs: ResumeDraftSourceRef[] = [];
+    if (baseEntrySummary) {
+      extraEntryRefs.push(
+        makeTailorRef(`${TAILOR_BASE_PREFIX}entry_summary`, baseEntrySummary),
+      );
+    }
     if (!entry.included && (baseExp || baseProject)) {
       extraEntryRefs.push(
         makeTailorRef(
           `${TAILOR_REASON_PREFIX}entry`,
-          `Hidden to keep focus on roles most relevant to ${roleTitle}.`,
+          "Hidden from this resume.",
         ),
       );
     } else if (
       entry.summary?.trim() &&
       normalizeCompare(entry.summary) !== normalizeCompare(baseEntrySummary)
     ) {
-      if (baseEntrySummary) {
-        extraEntryRefs.push(
-          makeTailorRef(`${TAILOR_BASE_PREFIX}entry_summary`, baseEntrySummary),
-        );
-      }
       extraEntryRefs.push(
         makeTailorRef(
           `${TAILOR_REASON_PREFIX}entry`,
-          buildTextChangeReason({
-            kind: "entry_summary",
-            baseText: baseEntrySummary,
-            tailoredText: entry.summary.trim(),
-            postingTerms,
-            roleTitle,
-            rewriteNote,
-          }),
+          buildTextChangeReason(entry.summary, postingTerms),
         ),
       );
     }
 
-    const usedIndices = new Set<number>();
     const bullets = entry.bullets.map((bullet): ResumeDraftBullet => {
       const cleanBulletRefs = stripTailorMetadataRefs(bullet.sourceRefs);
-      const matched = matchBaseBullet(
+      const matched = baseBulletText(
         bullet,
         baseBullets,
         entry.profileRecordId,
-        usedIndices,
       );
       const extraBulletRefs: ResumeDraftSourceRef[] = [];
       if (matched) {
         extraBulletRefs.push(
-          makeTailorRef(`${TAILOR_BASE_PREFIX}bullet`, matched.text),
+          makeTailorRef(`${TAILOR_BASE_PREFIX}bullet`, matched),
         );
       }
       if (!bullet.included) {
         extraBulletRefs.push(
           makeTailorRef(
             `${TAILOR_REASON_PREFIX}bullet`,
-            "Hidden to stay concise and fit the page target.",
+            "Hidden from this resume.",
           ),
         );
       } else if (
         !matched ||
-        normalizeCompare(bullet.text) !== normalizeCompare(matched.text)
+        normalizeCompare(bullet.text) !== normalizeCompare(matched)
       ) {
         extraBulletRefs.push(
           makeTailorRef(
             `${TAILOR_REASON_PREFIX}bullet`,
-            buildTextChangeReason({
-              kind: "bullet",
-              baseText: matched?.text ?? "",
-              tailoredText: bullet.text.trim(),
-              postingTerms,
-              roleTitle,
-              rewriteNote,
-            }),
+            buildTextChangeReason(bullet.text, postingTerms),
           ),
         );
       }
@@ -594,19 +447,6 @@ export function annotateDraftWithChangeReasons(input: {
       ),
   );
 
-  function serializeBoundedSkillsList(
-    skills: readonly string[],
-    maxChars = 1_400,
-  ): string {
-    const kept: string[] = [];
-    for (const skill of skills.slice(0, 60)) {
-      const candidate = JSON.stringify([...kept, skill]);
-      if (candidate.length > maxChars) break;
-      kept.push(skill);
-    }
-    return JSON.stringify(kept);
-  }
-
   let skillsAnnotated = false;
   const sections = draft.sections.map((section, index): ResumeDraftSection => {
     const cleanRefs = stripTailorMetadataRefs(section.sourceRefs);
@@ -618,19 +458,14 @@ export function annotateDraftWithChangeReasons(input: {
           makeTailorRef(TAILOR_APPLIED_NOTE_SOURCE_ID, rewriteNote),
         );
       }
-      if (headlineChanged) {
-        if (baseHeadline) {
-          extraRefs.push(
-            makeTailorRef(`${TAILOR_BASE_PREFIX}headline`, baseHeadline),
-          );
-        }
+      if (baseHeadline) {
         extraRefs.push(
-          makeTailorRef(
-            `${TAILOR_REASON_PREFIX}headline`,
-            noteOverlap(rewriteNote, tailoredHeadline) && rewriteNote
-              ? `Updated headline per your note: "${clampSnippet(rewriteNote, 80)}".`
-              : `Aligned headline with ${roleTitle}.`,
-          ),
+          makeTailorRef(`${TAILOR_BASE_PREFIX}headline`, baseHeadline),
+        );
+      }
+      if (headlineChanged) {
+        extraRefs.push(
+          makeTailorRef(`${TAILOR_REASON_PREFIX}headline`, "Headline changed."),
         );
       }
     }
@@ -649,14 +484,7 @@ export function annotateDraftWithChangeReasons(input: {
         extraRefs.push(
           makeTailorRef(
             `${TAILOR_REASON_PREFIX}summary`,
-            buildTextChangeReason({
-              kind: "summary",
-              baseText: baseSummary,
-              tailoredText: tailoredSummary,
-              postingTerms,
-              roleTitle,
-              rewriteNote,
-            }),
+            buildTextChangeReason(tailoredSummary, postingTerms),
           ),
         );
       }
@@ -687,7 +515,7 @@ export function annotateDraftWithChangeReasons(input: {
         extraRefs.push(
           makeTailorRef(
             `${TAILOR_BASE_PREFIX}skills`,
-            serializeBoundedSkillsList(baseSkills),
+            JSON.stringify(baseSkills),
           ),
         );
       }
@@ -699,14 +527,14 @@ export function annotateDraftWithChangeReasons(input: {
             added.length > MAX_REASON_TERMS
               ? ` +${added.length - MAX_REASON_TERMS} more`
               : "";
-          parts.push(`added ${shown}${more} from the posting`);
+          parts.push(`added ${shown}${more}`);
         } else if (reordered) {
           const top = visibleSkills.slice(0, MAX_REASON_TERMS).join(", ");
           parts.push(`moved ${top} to the front for ${roleTitle}`);
         }
         if (trimmed.length > 0) {
           parts.push(
-            `trimmed ${trimmed.length} lower-priority ${trimmed.length === 1 ? "skill" : "skills"}`,
+            `trimmed ${trimmed.length} ${trimmed.length === 1 ? "skill" : "skills"}`,
           );
         }
         const sentence = parts.join(" and ");

@@ -17,6 +17,7 @@ test("reads earlier progress and round-trips filled values and post-press facts"
     sends: [
       {
         sendCallId: "send-1",
+        eligibilityInstruction: "always_apply",
         observation: {
           pageUrl: progress.pageUrl,
           step: progress.step,

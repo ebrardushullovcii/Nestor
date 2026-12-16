@@ -4,11 +4,14 @@ import { useEffect, useRef, useState } from "react";
 export function useProfileAutosave<T>(input: {
   value: T | null;
   blocked: boolean;
+  /** Whether unmounting should still flush a pending edit (default true). */
+  flushOnUnmount?: boolean;
   preserve?: ((value: T) => Promise<void>) | undefined;
   save: (value: T) => Promise<boolean | void> | void;
 }) {
   const latest = useRef(input),
     mounted = useRef(true),
+    cancelled = useRef(false),
     pending = useRef(false),
     attempted = useRef<string | null>(null),
     succeeded = useRef<string | null>(null),
@@ -19,6 +22,7 @@ export function useProfileAutosave<T>(input: {
   const key = input.value === null ? null : JSON.stringify(input.value);
   const flush = useRef<() => void>(() => {});
   flush.current = () => {
+    if (cancelled.current) return;
     const current = latest.current;
     if (
       current.value === null ||
@@ -33,9 +37,12 @@ export function useProfileAutosave<T>(input: {
             : "Could not keep your unsaved changes.",
         );
     });
-    // Leaving the screen still saves: a hold only defers writes while the
-    // person stays here, and the save's revision checks guard any overlap.
-    if (pending.current || (current.blocked && mounted.current)) return;
+    // Leaving the screen still saves ordinary edits unless the caller held
+    // unmount saves back (e.g. an unresolved background conflict).
+    const allowSave = mounted.current
+      ? !current.blocked
+      : current.flushOnUnmount !== false;
+    if (pending.current || !allowSave) return;
     const fingerprint = JSON.stringify(current.value);
     if (fingerprint === attempted.current) return;
     attempted.current = fingerprint;
@@ -60,10 +67,11 @@ export function useProfileAutosave<T>(input: {
         pending.current = false;
         inFlight.current = null;
         if (mounted.current) setCompleted((version) => version + 1);
-        else flush.current();
+        else if (!cancelled.current) flush.current();
       });
   };
   useEffect(() => {
+    cancelled.current = false;
     if (input.value === null) return;
     void input.preserve?.(input.value).catch((reason: unknown) => {
       if (mounted.current)
@@ -88,7 +96,12 @@ export function useProfileAutosave<T>(input: {
   }, []);
   return {
     error,
+    /** Suppresses any queued or unmount save (used when discarding edits). */
+    cancel: () => {
+      cancelled.current = true;
+    },
     retry: () => {
+      cancelled.current = false;
       attempted.current = null;
       flush.current();
     },

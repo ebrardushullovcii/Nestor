@@ -103,14 +103,20 @@ const OWN_PLACEMENT_CLAMP_PATTERN =
 
 /**
  * A dialog, or the unportalled dropdown shape `Columns` used: an `absolute`
- * surface hung off `top-full` inside layout it does not own.
+ * surface hung off `top-full` inside layout it does not own. Match JSX
+ * attributes, not a focus query such as closest('[role="dialog"]').
  */
 const DIALOG_SURFACE_PATTERN =
-  /role=["']dialog["']|absolute\s+(?:right|left)-0\s+top-full/;
+  /\srole\s*=\s*["']dialog["']|absolute\s+(?:right|left)-0\s+top-full/;
 const PORTAL_PATTERN =
   /createPortal|from "@renderer\/components\/ui\/(popover|dialog)"/;
 
 describe("floating surface adoption", () => {
+  it("distinguishes declaring a dialog from finding the focused dialog", () => {
+    expect('<section role="dialog">').toMatch(DIALOG_SURFACE_PATTERN);
+    expect("node.closest('[role=\"dialog\"]')").not.toMatch(DIALOG_SURFACE_PATTERN);
+  });
+
   it("scans a non-trivial slice of the feature tree", () => {
     // A collector that silently found nothing would make every rule vacuous.
     expect(SOURCE_FILES.length).toBeGreaterThan(100);

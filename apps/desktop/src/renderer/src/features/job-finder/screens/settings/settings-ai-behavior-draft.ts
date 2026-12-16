@@ -41,6 +41,9 @@ export function useAiBehaviorSliceSave<Slice>(args: {
   failedMessage: string;
   savedMessage: string;
   undoneMessage: string;
+  /** When set, marks this section dirty with Save disabled until fixed. */
+  validationError?: string | null;
+  validationDirtyReason?: string | undefined;
 }) {
   const { onUpdateAiBehavior, seed, settings, toInput } = args;
   const saved = seed(settings);
@@ -81,19 +84,19 @@ export function useAiBehaviorSliceSave<Slice>(args: {
     saveState.status === "failed" &&
     JSON.stringify(toInput(draft)) !== savedKey;
 
-  const sendLatest = (options: { offerUndo: boolean }) => {
+  const sendLatest = (options: { offerUndo: boolean }): Promise<boolean> => {
     if (textTimerRef.current) {
       clearTimeout(textTimerRef.current);
       textTimerRef.current = null;
     }
     if (inFlightRef.current) {
-      return;
+      return Promise.resolve(true);
     }
     const next = latestDraftRef.current;
     const input = toInput(next);
     const key = JSON.stringify(input);
     if (key === sentRef.current.key) {
-      return;
+      return Promise.resolve(true);
     }
     const previous = sentRef.current;
     sentRef.current = { draft: next, key };
@@ -103,9 +106,9 @@ export function useAiBehaviorSliceSave<Slice>(args: {
     const undo = () => {
       latestDraftRef.current = previous.draft;
       setDraft(previous.draft);
-      sendLatest({ offerUndo: false });
+      void sendLatest({ offerUndo: false });
     };
-    void runSectionSave({
+    return runSectionSave({
       execute: async () => {
         const result = await onUpdateRef.current(
           input,
@@ -116,15 +119,18 @@ export function useAiBehaviorSliceSave<Slice>(args: {
       },
       failedMessage: args.failedMessage,
       savedMessage: options.offerUndo ? args.savedMessage : args.undoneMessage,
-    }).finally(() => {
+    }).then((ok) => {
       inFlightRef.current = false;
       if (!committed) {
         // Retry sends the newest draft again.
         sentRef.current = previous;
-        return;
+        return false;
       }
       // A choice made while this save ran goes out now.
-      sendLatest({ offerUndo: true });
+      if (JSON.stringify(toInputRef.current(latestDraftRef.current)) !== sentRef.current.key) {
+        return sendLatest({ offerUndo: true });
+      }
+      return ok;
     });
   };
 
@@ -137,15 +143,30 @@ export function useAiBehaviorSliceSave<Slice>(args: {
     setDraft(next);
     resetSectionSave();
     if (when === "now") {
-      sendLatest({ offerUndo: true });
+      void sendLatest({ offerUndo: true });
       return;
     }
     if (textTimerRef.current) clearTimeout(textTimerRef.current);
     textTimerRef.current = setTimeout(
-      () => sendLatest({ offerUndo: true }),
+      () => void sendLatest({ offerUndo: true }),
       TEXT_SAVE_DELAY_MS,
     );
   };
+
+  const cancelPendingTextSave = (
+    revert?: (current: Slice, committed: Slice) => Slice,
+  ) => {
+    if (textTimerRef.current) {
+      clearTimeout(textTimerRef.current);
+      textTimerRef.current = null;
+    }
+    if (revert) {
+      const next = revert(latestDraftRef.current, sentRef.current.draft);
+      latestDraftRef.current = next;
+      setDraft(next);
+    }
+  };
+
   const sendTypedText = () => sendLatest({ offerUndo: true });
 
   // Typed text still waiting for its pause goes out when Settings closes.
@@ -161,9 +182,14 @@ export function useAiBehaviorSliceSave<Slice>(args: {
     [],
   );
 
+  const hasValidationError = Boolean(args.validationError);
   useRegisterSettingsDirtySection({
     anchorId: args.anchorId,
-    isDirty: hasOutstandingSectionChanges(hasUnsavedChanges, saveState),
+    dirtyReason: hasValidationError ? args.validationDirtyReason : undefined,
+    isDirty:
+      hasOutstandingSectionChanges(hasUnsavedChanges, saveState) ||
+      hasValidationError,
+    isSaveDisabled: hasValidationError,
     isSaving: isSavePending,
     label: args.label,
     onSave: sendTypedText,
@@ -172,6 +198,7 @@ export function useAiBehaviorSliceSave<Slice>(args: {
   });
 
   return {
+    cancelPendingTextSave,
     draft,
     edit,
     hasUnsavedChanges,

@@ -10,8 +10,12 @@ import {
 } from "@nestor/contracts";
 import {
   assistantCommandTools,
+  followStartedSearch,
+  trackerReadReceipts,
   guardResumeEditor,
   resumeCommandReceipts,
+  resumeExportResult,
+  resumeReadResult,
   resumeResultData,
   needsYouCommandTools,
   guardProfileCommand,
@@ -25,9 +29,8 @@ import { getJobStore } from "../job-store";
 import {
   ASSISTANT_JOB_COMMANDS,
   ASSISTANT_RESUME_COMMANDS,
-  assistantJobListPage,
+  assistantJobListResult,
   assistantJobCounts,
-  readAssistantJobs,
   countAssistantJobs,
 } from "@nestor/job-finder/resumes";
 import { runResumeCommand } from "../../routes/resumes";
@@ -107,16 +110,33 @@ export function assistantAppCommands() {
       {
         group: "tracking",
         results: {
-          list_applications: (page) => ({
-            summary: `${page.rows.length} applications on this page; ${page.total}${page.totalCapped ? "+" : ""} match.`,
-            data: page,
-          }),
-          get_application: (value) => ({
-            summary: value
-              ? `${value.job.title} at ${value.job.company}: ${TRACKER_STATUS_LABEL[value.row.status]}.`
-              : "That application was not found.",
+          ...trackerReadReceipts,
+          check_replies: (value, _input, context) =>
+            trackerChange(
+              value,
+              value.summary ?? "Checked mailbox for employer replies.",
+              context,
+            ),
+          get_reply_check_status: (value) => ({
+            summary:
+              value.summary ??
+              (value.status === "running"
+                ? "Checking mailbox for employer replies."
+                : "No reply check has run yet."),
             data: value,
           }),
+          resolve_possible_match: (value, input, context) =>
+            trackerChange(
+              value,
+              !value.resolved
+                ? "That reply was already settled."
+                : value.update
+                  ? `Recorded the reply on ${value.update.company} · ${value.update.title}.`
+                  : input.jobId === null
+                    ? "Dismissed the reply."
+                    : "Settled the reply; it changed nothing on that application.",
+              context,
+            ),
           set_status: (value, input, context) =>
             trackerChange(
               value,
@@ -202,6 +222,14 @@ export function assistantAppCommands() {
         },
         results: {
           ...profilePatchReceiptsForCommands.results,
+          start_search: (status, _input, { session }) =>
+            followStartedSearch(status, session, "The search"),
+          keep_reading: (status, _input, { session }) =>
+            followStartedSearch(
+              status,
+              session,
+              "Reading on where the last search stopped",
+            ),
           stage_counts: (counts) => ({
             summary: "Current job counts.",
             data: assistantJobCounts(counts),
@@ -227,6 +255,21 @@ export function assistantAppCommands() {
               ),
             },
           }),
+          save_source_openings: (result) => {
+            const added = result.saved.filter((job) => job.added).length;
+            const existing = result.saved.length - added;
+            return {
+              summary: [
+                `${added} added to Found`,
+                existing && `${existing} already saved`,
+                result.missing.length &&
+                  `${result.missing.length} not verified`,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              data: result,
+            };
+          },
           add_sites: (value, _input, context) =>
             siteChange(
               value,
@@ -263,17 +306,17 @@ export function assistantAppCommands() {
           }),
 
           list_jobs: async (_page, input, { session }) => {
-            const page = readAssistantJobs(getJobStore(), input);
+            const { page, label, summary, data } = assistantJobListResult(
+              getJobStore(),
+              input,
+            );
             await session.createResultSet({
               kind: "jobs",
-              label: "Jobs",
+              label,
               itemIds: page.rows.map((row) => String(row.id)),
               source: "tool_query",
             });
-            return {
-              summary: `${page.rows.length} jobs on this page; ${page.total}${page.totalCapped ? "+" : ""} match.`,
-              data: assistantJobListPage(getJobStore(), page),
-            };
+            return { summary, data };
           },
           get_job: async (job, _input, { session }) => {
             if (job)
@@ -336,7 +379,7 @@ export function assistantAppCommands() {
         before: {
           save_resume: resumeReceipts.before,
           edit_resume: resumeReceipts.before,
-          approve_resume: resumeReceipts.before,
+          approve_resume: resumeReceipts.beforeApprove,
           set_resume_level: (input, context) =>
             guardResumeEditor(input.jobId, context),
           rewrite_resume: (input, context) =>
@@ -353,46 +396,27 @@ export function assistantAppCommands() {
           approve_resume: ["action_approve_resumes"],
         },
         results: {
-          export_resume_pdf: async (value, input) => {
-            if (!value.outputPath)
-              return {
-                summary: "PDF export cancelled. No file was written.",
-                data: value,
-              };
-            const { job } = await runResumeCommand("get_resume", {
-              jobId: input.jobId,
-            });
-            return {
-              summary: `Exported the saved resume PDF for ${job.title} at ${job.company} to ${value.outputPath}.`,
-              data: value,
-            };
-          },
+          export_resume_pdf: (value, input) =>
+            resumeExportResult(
+              value,
+              async () =>
+                (await runResumeCommand("get_resume", { jobId: input.jobId }))
+                  .job,
+            ),
           list_shortlisted: async (_page, input, { session }) => {
-            const page = readAssistantJobs(getJobStore(), input);
+            const { page, label, summary, data } = assistantJobListResult(
+              getJobStore(),
+              input,
+            );
             await session.createResultSet({
               kind: "jobs",
-              label: "Shortlisted",
+              label,
               itemIds: page.rows.map((row) => String(row.id)),
               source: "tool_query",
             });
-            return {
-              summary: `${page.total} jobs match.`,
-              data: assistantJobListPage(getJobStore(), page),
-            };
+            return { summary, data };
           },
-          get_resume: (value) => ({
-            summary: `${value.job.title} at ${value.job.company}: ${value.resume?.state ?? "no resume yet"}. Edit with edit_resume; resume.updatedAt is the required revision.`,
-            data: {
-              job: {
-                id: value.job.id,
-                title: value.job.title,
-                company: value.job.company,
-                stage: value.job.stage,
-              },
-              resume: value.resume ? resumeResultData(value.resume) : null,
-              templates: value.templates,
-            },
-          }),
+          get_resume: resumeReadResult,
           undo_resume_change: (value) => ({
             summary: "Undid the resume change.",
             data: resumeResultData(value),

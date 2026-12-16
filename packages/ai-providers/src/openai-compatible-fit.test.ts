@@ -1,5 +1,6 @@
-import { describe, expect, test } from "vitest";
-import { SourceIntelligenceArtifactSchema } from "@nestor/contracts";
+import { buildSharedEligibilityGuidance } from "@nestor/core";
+import { describe, expect, test, vi } from "vitest";
+import * as contracts from "@nestor/contracts";
 import {
   createJobFinderAiClientFromEnvironment,
   createOpenAiCompatibleJobFinderAiClient,
@@ -9,6 +10,7 @@ import { normalizeExtractedJobs } from "./openai-compatible-jobs";
 import {
   JOB_FIT_JUDGING_BATCH_SIZE,
   buildFitEvidenceInstructions,
+  buildFitVerdictContext,
   buildFitScoringInstructions,
   buildJobFitAssessmentPayload,
   buildJobFitJudgingPayload,
@@ -118,13 +120,28 @@ test.each([
         }>;
         expect(messages[0]!.content).toContain(buildFitScoringInstructions());
         expect(messages[0]!.content).toContain(
+          "When all parts are required, show partial support if only some are evidenced",
+        );
+        expect(messages[0]!.content).toContain(
+          "When the employer accepts alternatives, one supported option suffices.",
+        );
+        expect(messages[0]!.content).toContain(
+          "Never assume willingness or current proficiency.",
+        );
+        expect(messages[0]!.content).toContain(
+          "attribute material alternatives to the employer and say when the person's willingness is unknown.",
+        );
+        expect(messages[0]!.content).toContain(
+          "Do not list an unused option as a required gap.",
+        );
+        expect(messages[0]!.content).toContain(
           "Attribute material location evidence in your explanation to the employer's text or the job board's label.",
         );
         expect(messages[0]!.content).toContain(
           "An explicit employer hiring or residence rule for this role takes precedence over a conflicting board label.",
         );
         expect(messages[0]!.content).toContain(
-          "If every offered country excludes both where the person can work now and where they would move, that is a confirmed non-negotiable place conflict: apply step 2.",
+          "If every employer location excludes home and accepted moves, or requires unmet residence or presence, apply step 2 even with work authorization and no sponsorship needed.",
         );
         expect(messages[0]!.content).toContain(
           "say that the hiring scope is unverified and weigh that uncertainty in the score",
@@ -136,7 +153,7 @@ test.each([
           "that country mismatch is a material eligibility tradeoff (apply step 5, never apply_with_original or strong_fit)",
         );
         expect(messages[0]!.content).toContain(
-          "Work authorization for a country alone does not satisfy a residence or country-remote location label",
+          buildSharedEligibilityGuidance(),
         );
         expect(messages[0]!.content).toContain(
           "infer the posting country's local currency when the posting makes that the natural reading, and state the assumption",
@@ -205,12 +222,12 @@ test.each([
         jobs: [{ jobId: "one", posting: createJobPosting() }],
       });
       expect(JSON.parse(mock.getCapturedBody())).toMatchObject({
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         reasoning: { effort: expected },
       });
       await client.assessJobFit({ ...input, job: createJobPosting() });
       expect(JSON.parse(mock.getCapturedBody())).toMatchObject({
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         reasoning: { effort: "high" },
       });
     } finally {
@@ -305,22 +322,70 @@ describe("batch fit judging", () => {
     ]);
   });
 
+  test.each([null, "CET (UTC+1)"])(
+    "batch and full reads share the verdict context's saved time zone (%s)",
+    (timeZone) => {
+      const profile = { ...createProfile(), timeZone };
+      const searchPreferences = createPreferences();
+      const input = { profile, searchPreferences, assessmentDate: "2026-12-10" };
+      const batch = buildJobFitJudgingRequest({ ...input, jobs: [] });
+      const full = buildJobFitAssessmentPayload({
+        ...input,
+        job: createJobPosting(),
+      });
+      const context = buildFitVerdictContext(profile, searchPreferences);
+      for (const person of [batch.person, full.profile, context.person]) {
+        if (timeZone) expect(person).toHaveProperty("timeZone", timeZone);
+        else expect(person).not.toHaveProperty("timeZone");
+      }
+    },
+  );
+
   test("gives both judges explicit country and office constraints (R3-017)", () => {
     const prompt = buildJobFitJudgingPrompt();
     expect(prompt).toContain(buildFitEvidenceInstructions());
     expect(prompt).toContain("never overrides a country restriction");
     expect(prompt).toContain("actual office city");
     const profile = createProfile();
+    profile.currentCountry = "France";
+    profile.currentCity = "Paris";
     profile.workEligibility.authorizedWorkCountries = ["Canada"];
     profile.workEligibility.requiresVisaSponsorship = true;
-    const payload = buildJobFitJudgingPayload({
+    const searchPreferences = createPreferences();
+    searchPreferences.discovery.remoteCountsAsAnyLocation = false;
+    const input = {
       assessmentDate: "2026-10-04",
       profile,
-      searchPreferences: createPreferences(),
-      jobs: [],
+      searchPreferences,
+      savedAnswers: [
+        {
+          question: "Need sponsorship?",
+          country: "CA",
+          answer: "No",
+          savedAt: 1234,
+        },
+      ],
+    };
+    const payload = buildJobFitJudgingRequest({ ...input, jobs: [] });
+    const full = buildJobFitAssessmentPayload({
+      ...input,
+      job: createJobPosting(),
     });
+    for (const facts of [payload.person, full.profile]) {
+      expect(facts).toMatchObject({
+        currentCountry: "France",
+        currentCity: "Paris",
+      });
+    }
+    for (const goals of [payload.goals, full.searchPreferences]) {
+      expect(goals["Reachable remote work matches any preferred place"]).toBe(
+        "No",
+      );
+    }
+    expect(payload.savedAnswers).toEqual(input.savedAnswers);
+    expect(full.savedAnswers).toEqual(input.savedAnswers);
     expect(payload.person.workEligibility).toMatchObject({
-      "Countries where the person is legally allowed to work (citizenship, residence, visa or permit)":
+      "Countries with legal work authorization (independent of physical location)":
         profile.workEligibility.authorizedWorkCountries,
       "Need visa sponsorship":
         profile.workEligibility.requiresVisaSponsorship === null
@@ -339,7 +404,7 @@ describe("batch fit judging", () => {
       "unless a confirmed single-country relocation exception permits this person to apply",
     );
     expect(buildFitEvidenceInstructions()).toContain(
-      "hard country or residency restrictions incompatible with the person's current location and work-authorization facts must never be scored as a strong match",
+      "Unresolved conflicting location evidence also needs review.",
     );
     expect(buildFitEvidenceInstructions()).not.toContain("step 2 below 60");
     const scoring = buildFitScoringInstructions();
@@ -730,7 +795,7 @@ test("bounds twenty-job batch evidence while keeping eligibility facts", () => {
   expect(payload.person.projects).toHaveLength(8);
   expect(payload.person.proofBank).toHaveLength(8);
   expect(payload.person.workEligibility).toMatchObject({
-    "Countries where the person is legally allowed to work (citizenship, residence, visa or permit)":
+    "Countries with legal work authorization (independent of physical location)":
       profile.workEligibility.authorizedWorkCountries,
     "Need visa sponsorship":
       profile.workEligibility.requiresVisaSponsorship === null
@@ -740,6 +805,58 @@ test("bounds twenty-job batch evidence while keeping eligibility facts", () => {
           : "No",
   });
   expect(buildJobFitJudgingPrompt()).toContain("bounded excerpts");
+});
+
+test("fit resolves only visible distinct proof evidence and refreshes edited sources", () => {
+  const profile = contracts.CandidateProfileSchema.parse({
+    ...createProfile(),
+    projects: [{ id: "p", name: "Atlas" }],
+    experiences: [{ id: "e", companyName: "Northwind" }],
+    proofBank: Array.from({ length: 9 }, (_, i) => ({
+      id: `proof_${i}`,
+      title: "Launch",
+      claim: "Shipped the first release.",
+      projectIds: i < 7 ? ["p"] : [],
+      experienceId: i === 7 ? "e" : null,
+    })),
+  });
+  const input = {
+    assessmentDate: "2026-10-04",
+    profile,
+    searchPreferences: createPreferences(),
+    jobs: [{ jobId: "job_1", posting: createJobPosting() }],
+  };
+  const batch = () => buildJobFitJudgingPayload(input).person.proofBank;
+  const full = () =>
+    buildFitVerdictContext(profile, input.searchPreferences).person.proofBank;
+  const resolve = vi.spyOn(contracts, "resolveProofBankProvenance");
+  try {
+    const first = batch();
+    expect(first).toHaveLength(8);
+    expect(first[0]?.provenance.projects?.[0]?.name).toBe("Atlas");
+    expect(first[7]?.provenance.employerName).toBe("Northwind");
+    expect(batch()).toEqual(first);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve.mock.calls[0]![0].proofBank).toHaveLength(2);
+
+    const all = full();
+    expect(all.map((proof) => proof.id)).toEqual(
+      profile.proofBank.map((proof) => proof.id),
+    );
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(resolve.mock.calls[1]![0].proofBank).toHaveLength(1);
+    all[0]!.provenance.projects![0]!.name = "Changed output";
+    expect(batch()).toEqual(first);
+
+    profile.projects[0]!.name = "Atlas II";
+    expect(batch()[0]?.provenance.projects?.[0]?.name).toBe("Atlas II");
+    profile.experiences[0]!.companyName = "Contoso";
+    expect(full()[7]?.provenance.employerName).toBe("Contoso");
+    profile.proofBank[0]!.projectIds = [];
+    expect(batch()[0]?.provenance.attribution).toBe("unattributed");
+  } finally {
+    resolve.mockRestore();
+  }
 });
 
 test("the fit prompt has the model estimate pay across tax bases itself", () => {
@@ -1130,7 +1247,7 @@ test("a full fit request keeps current evidence and goals while excluding saved 
       { length: 25 },
       (_, index) => `Current qualification ${index}`,
     ),
-    sourceIntelligence: SourceIntelligenceArtifactSchema.parse({
+    sourceIntelligence: contracts.SourceIntelligenceArtifactSchema.parse({
       reliability: {
         failureFingerprints: ["SOURCE_DIAGNOSTICS_ONLY".repeat(100)],
       },
@@ -1278,4 +1395,43 @@ test("buildJobFitJudgingRequest serializes valid Dates, nullifies invalid Dates,
   expect(serialized).toContain("2026-10-15T12:30:00.000Z");
   expect(serialized).toContain('"badDate":null');
   expect(serialized).toContain('"self":"[Circular]"');
+});
+
+test("buildJobFitJudgingRequest and fit instructions preserve known vs unknown atsProvider and posting-date attribution", () => {
+  const atsJob = {
+    ...createJobPosting(),
+    canonicalUrl: "https://jobs.ashbyhq.com/exampleco/eu-req",
+    atsProvider: "ashby",
+    location: "Europe",
+  };
+  const unknownSourceJob = {
+    ...createJobPosting(),
+    canonicalUrl: "https://board.example.test/jobs/99",
+    atsProvider: null,
+    location: "Europe",
+  };
+  const built = buildJobFitJudgingRequest({
+    assessmentDate: "2026-12-13",
+    profile: createProfile(),
+    searchPreferences: createPreferences(),
+    jobs: [
+      { jobId: "ats", posting: atsJob },
+      { jobId: "board", posting: unknownSourceJob },
+    ],
+  });
+  const atsCol = built.jobColumns.indexOf("atsProvider");
+  expect(atsCol).toBeGreaterThanOrEqual(0);
+  expect(built.jobs[0]![atsCol]).toBe("ashby");
+  expect(built.jobs[1]![atsCol]).toBeNull();
+
+  const evidence = buildFitEvidenceInstructions();
+  const scoring = buildFitScoringInstructions();
+  expect(evidence).toContain("atsProvider");
+  expect(evidence).toContain(
+    "Do not dismiss an employer ATS header as a board label or let broader body boilerplate copied across sibling requisitions override a narrower requisition title or ATS location.",
+  );
+  expect(evidence).toContain(
+    "Evaluate time-zone limits independently against home and timeZone even when a location list includes home's country.",
+  );
+  expect(scoring).toContain("only when a date is this posting's publication");
 });

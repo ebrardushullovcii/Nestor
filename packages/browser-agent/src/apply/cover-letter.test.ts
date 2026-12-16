@@ -390,6 +390,18 @@ test("cover letters and intro-note grounding carry explicit employer/project or 
   expect(request.prompt).toContain(
     "name each employer or project explicitly in its own clause",
   );
+  expect(request.prompt).toContain(
+    "Within a paragraph dedicated to a single employer or project",
+  );
+  expect(request.prompt).toContain("skip canned openers");
+  expect(request.prompt).toContain("without a laundry-list skills recap");
+  expect(request.prompt).toContain("even for short letters");
+  expect(request.prompt).toContain(
+    "Make the target role, employer, and the person's grounded motivation clear early",
+  );
+  expect(request.prompt).toContain(
+    "Present each accomplishment, duty, and tool once",
+  );
   expect(request.prompt).toContain('"employerName": "Harbor Data L.L.C"');
   expect(request.prompt).toContain('"attribution": "unattributed"');
   expect(
@@ -408,4 +420,23 @@ test("cover letters and intro-note grounding carry explicit employer/project or 
     ),
   ).toBe(true);
   expect(request.groundedIn.join(" ")).not.toContain("..");
+});
+
+test("cover letter prompt enforces a unified candidate voice and avoids meta-tailoring or dense bullet copy-paste", () => {
+  const request = buildCoverLetterRequest({
+    sources: sources("Own identity, SSO, and platform reliability."),
+    preference: {
+      tone: "plain_professional",
+      length: "standard",
+      language: null,
+      sample: null,
+    },
+  });
+
+  expect(request.prompt).toContain("unified candidate voice");
+  expect(request.prompt).toContain("attached resume IS the candidate's own background");
+  expect(request.prompt).toContain("never contrast 'my profile' with 'my attached CV'");
+  expect(request.prompt).toContain("never mention resume tailoring, drafting, tailoring modes, or skill extensions");
+  expect(request.prompt).toContain("verbatim copy-paste of multi-metric resume bullets");
+  expect(request.prompt).toContain("40-word metric-packed sentences");
 });

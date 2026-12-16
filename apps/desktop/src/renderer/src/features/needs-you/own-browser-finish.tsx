@@ -8,11 +8,8 @@ import {
   SquareCheck,
   X,
 } from "lucide-react";
-import {
-  isNonApplicationFormNoiseAnswer,
-  type ApplicationDetails,
-  type ApplicationReviewAnswer,
-} from "@nestor/contracts";
+import type { ApplicationDetails, ApplicationReviewAnswer } from "@nestor/contracts";
+import { formProgress } from "../applications/form-progress";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
@@ -49,16 +46,6 @@ export function handAnswer(answer: ApplicationReviewAnswer): {
   return { kind: "text", values: [answer.answer] };
 }
 
-function answerSheetRows(
-  details: ApplicationDetails | null | undefined,
-): ApplicationReviewAnswer[] {
-  const card = details?.reviewCard;
-  if (!card?.answers.length) return [];
-  return card.answers.filter(
-    (answer) => !isNonApplicationFormNoiseAnswer(answer, card.pageUrl),
-  );
-}
-
 /** What Copy puts on the clipboard for one answer. */
 function answerText(answer: ApplicationReviewAnswer): string {
   return handAnswer(answer).values.join(", ");
@@ -67,7 +54,8 @@ function answerText(answer: ApplicationReviewAnswer): string {
 /** Every answer under its question, followed by the resume's file path. */
 export function allAnswersText(details: ApplicationDetails): string {
   const card = details.reviewCard;
-  const rows = answerSheetRows(details);
+  const { answers, profileDetails } = formProgress(card);
+  const rows = [...profileDetails, ...answers];
   return [
     ...rows.map(
       (answer) =>
@@ -87,50 +75,60 @@ interface FinishFile {
   fileName: string;
   labels: string[];
   path: string | null;
-  attached: boolean;
+  status: "prepared" | "uploaded" | "retained" | "recorded";
 }
 
-/** One line per file, under each of the form's names for it. */
+const fileStatus = {
+  prepared: "Prepared for this application",
+  uploaded: "Uploaded by Apply",
+  retained: "Already on the form",
+  recorded: "Attachment recorded",
+} satisfies Record<FinishFile["status"], string>;
+
+/** The selected résumé has a local path. Names on the site alone cannot identify it. */
 function finishFiles(details: ApplicationDetails): FinishFile[] {
   const files: FinishFile[] = [];
-  if (details.resumeFileName) {
-    files.push({
-      fileName: details.resumeFileName,
-      labels: ["Resume"],
-      path: details.resumeFilePath ?? null,
-      attached: false,
-    });
-  }
-  for (const file of details.reviewCard?.attachments ?? []) {
-    const same = files.find((entry) => entry.fileName === file.fileName);
-    if (same) {
-      if (!same.labels.includes(file.label)) same.labels.push(file.label);
-      same.attached = true;
-      continue;
+  const selected: FinishFile | null = details.resumeFileName
+    ? {
+        fileName: details.resumeFileName,
+        labels: ["Resume"],
+        path: details.resumeFilePath ?? null,
+        status: "prepared",
+      }
+    : null;
+  if (selected) files.push(selected);
+  for (const [index, file] of (details.reviewCard?.attachments ?? []).entries()) {
+    const matched = selected && details.resumeAttachmentIndexes?.includes(index);
+    const status = file.retained
+      ? "retained"
+      : matched || file.uploadedAt || file.savedSha256
+        ? "uploaded"
+        : "recorded";
+    if (matched && (selected.status === "prepared" || selected.status === status)) {
+      if (!selected.labels.includes(file.label)) selected.labels.push(file.label);
+      selected.status = status;
+    } else {
+      files.push({
+        fileName: file.fileName,
+        labels: [file.label],
+        path: null,
+        status,
+      });
     }
-    files.push({
-      fileName: file.fileName,
-      labels: [file.label],
-      path: null,
-      attached: true,
-    });
   }
   return files;
 }
 
 function filesLeadCopy(files: FinishFile[]): string {
-  const attachedCount = files.filter((file) => file.attached).length;
-  if (attachedCount === files.length) {
-    return files.length === 1
-      ? "The same file Apply attached. Drag it from the folder onto the form, or paste its path in the file picker."
-      : "The same files Apply attached. Drag them from the folder onto the form, or paste their paths in the file picker.";
+  if (new Set(files.map((file) => file.fileName)).size < files.length)
+    return "Some files share a name. Check which version the form needs before choosing a file.";
+  if (files.length === 1 && files[0]?.path) {
+    if (files[0].status === "uploaded")
+      return "The same file Apply attached. Drag it from the folder onto the form, or paste its path in the file picker.";
+    if (files[0].status === "prepared")
+      return "The resume prepared for this application. Drag it from the folder onto the form, or paste its path in the file picker.";
   }
-  if (attachedCount === 0) {
-    return "The resume prepared for this application. Drag it from the folder onto the form, or paste its path in the file picker.";
-  }
-  return attachedCount === 1
-    ? "The resume prepared for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker."
-    : "The resume prepared for this application and the files Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.";
+  return "Check what’s already on the form in your browser. Attach any missing files.";
 }
 
 const SHOW_FILE_LABEL =
@@ -250,7 +248,7 @@ function FileRow(props: {
   const { file } = props;
   const [notice, setNotice] = useState<string | null>(null);
   const subtitle = props.showAttachmentStatus
-    ? `${file.labels.join(", ")} · ${file.attached ? "attached by Apply" : "not attached by Apply"}`
+    ? `${file.labels.join(", ")} · ${fileStatus[file.status]}`
     : file.labels.join(", ");
   return (
     <li
@@ -324,6 +322,8 @@ function FileRow(props: {
  */
 export function OwnBrowserFinish(props: {
   blockedUrl: string;
+  /** Workbench already shows the open and settlement controls. */
+  resourcesOnly?: boolean;
   /** The waiting application's record; undefined while it loads. */
   record: ApplicationDetails | null | undefined;
   disabled: boolean;
@@ -331,7 +331,7 @@ export function OwnBrowserFinish(props: {
   onSettle: ((sent: boolean) => void) | null;
 }) {
   const { record } = props;
-  const answers = answerSheetRows(record);
+  const { answers, profileDetails } = formProgress(record?.reviewCard ?? null);
   const letter = record?.reviewCard?.letter ?? null;
   const letterGroundedIn = formatReviewGrounding(
     letter?.groundedIn,
@@ -339,11 +339,13 @@ export function OwnBrowserFinish(props: {
     record,
   );
   const files = record ? finishFiles(record) : [];
-  const hasMixedAttachmentState =
-    files.some((file) => file.attached) && files.some((file) => !file.attached);
+  const showAttachmentStatus =
+    files.length > 1 || files[0]?.status !== "uploaded" || !files[0]?.path;
   const site = record?.application.company ?? "the employer";
-  const unconfirmed = record?.receipt?.outcome === "outcome_uncertain";
-  const hasAnswerSheet = answers.length > 0 || letter !== null;
+  const unconfirmed =
+    record?.receipt?.outcome === "outcome_uncertain" ||
+    record?.otherSendReceipts?.some((receipt) => receipt.outcome === "outcome_uncertain");
+  const hasAnswerSheet = answers.length > 0 || profileDetails.length > 0 || letter !== null;
   const noPreparedAnswers = Boolean(record) && !hasAnswerSheet && !unconfirmed;
   let n = 0;
   return (
@@ -351,29 +353,34 @@ export function OwnBrowserFinish(props: {
       className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6"
       data-own-browser-finish
     >
-      <Step n={++n} title="Open the application in your browser">
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={props.disabled} onClick={() => props.onOpen("own")}>
-            <ExternalLink aria-hidden />
-            Open in my browser
-          </Button>
-          <Button
-            disabled={props.disabled}
-            onClick={() => props.onOpen("nestor")}
-            variant="outline"
-          >
-            Open in Nestor
-          </Button>
-        </div>
-        <p className="text-sm text-foreground-soft">
-          {noPreparedAnswers
-            ? "Your browser opens the apply link fresh."
-            : "Your browser opens the apply link fresh. The filled page stays in Nestor."}
-        </p>
-        <p className="break-all text-xs text-foreground-muted">
-          {props.blockedUrl}
-        </p>
-      </Step>
+      {props.resourcesOnly ? null : (
+        <Step n={++n} title="Open the application in your browser">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={props.disabled}
+              onClick={() => props.onOpen("own")}
+            >
+              <ExternalLink aria-hidden />
+              Open in my browser
+            </Button>
+            <Button
+              disabled={props.disabled}
+              onClick={() => props.onOpen("nestor")}
+              variant="outline"
+            >
+              Open in Nestor
+            </Button>
+          </div>
+          <p className="text-sm text-foreground-soft">
+            {noPreparedAnswers
+              ? "Your browser opens the apply link fresh."
+              : "Your browser opens the apply link fresh. Copy any answers you need from the sheet below."}
+          </p>
+          <p className="break-all text-xs text-foreground-muted">
+            {props.blockedUrl}
+          </p>
+        </Step>
+      )}
 
       {record === undefined ? (
         <li className="pl-9 text-sm text-foreground-soft" role="status">
@@ -385,8 +392,8 @@ export function OwnBrowserFinish(props: {
         <li className="pl-9" data-own-browser-no-answers>
           <p className="rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2 text-sm text-foreground-soft">
             {files.length > 0
-              ? "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser and attach the resume file below."
-              : "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser."}
+              ? "No answers were recorded to copy. Fill the form in your browser and attach any requested files from the list below."
+              : "No answers were recorded to copy. Fill the form in your browser."}
           </p>
         </li>
       ) : null}
@@ -417,6 +424,27 @@ export function OwnBrowserFinish(props: {
           n={++n}
           title="Answer sheet"
         >
+          {profileDetails.length ? (
+            <section className="grid gap-2" data-own-browser-profile>
+              <h4 className="text-sm font-medium">Profile details to copy</h4>
+              <p className="text-sm text-foreground-soft">
+                Nestor has no record of entering these details on the form.
+              </p>
+              <ul
+                aria-label="Profile details to copy"
+                className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) border border-(--surface-panel-border)"
+              >
+                {profileDetails.map((answer) => (
+                  <AnswerRow
+                    answer={answer}
+                    disabled={props.disabled}
+                    key={answer.fieldKey}
+                    record={record}
+                  />
+                ))}
+              </ul>
+            </section>
+          ) : null}
           {answers.length ? (
             <p className="text-sm text-foreground-soft">
               {answers.length === 1 ? "1 answer" : `${answers.length} answers`},
@@ -472,19 +500,19 @@ export function OwnBrowserFinish(props: {
       {files.length > 0 ? (
         <Step
           n={++n}
-          title={files.length === 1 ? "Attach this file" : "Attach these files"}
+          title={files.length === 1 && files[0]?.status === "prepared" ? "Attach this file" : "Files for this form"}
         >
           <p className="text-sm text-foreground-soft">{filesLeadCopy(files)}</p>
           <ul
             aria-label="Files to attach"
             className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) border border-(--surface-panel-border)"
           >
-            {files.map((file) => (
+            {files.map((file, index) => (
               <FileRow
                 disabled={props.disabled}
                 file={file}
-                key={file.fileName}
-                showAttachmentStatus={hasMixedAttachmentState}
+                key={`${index}:${file.fileName}`}
+                showAttachmentStatus={showAttachmentStatus}
               />
             ))}
           </ul>

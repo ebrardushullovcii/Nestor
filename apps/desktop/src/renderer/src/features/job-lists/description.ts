@@ -69,3 +69,28 @@ export function cleanDescription(
   // Never empty a description that said something.
   return kept.length > 0 ? kept : paragraphs;
 }
+
+interface CleanableJobDescription {
+  description: string;
+  title: string;
+  company: string;
+  location: string;
+}
+
+const cleanedDescriptionCache = new WeakMap<
+  CleanableJobDescription,
+  string[]
+>();
+
+/**
+ * Memoized paragraph list for a job detail object. Shared with the detail
+ * cache so prefetched jobs clean their descriptions off the keydown frame.
+ */
+export function getCleanedDescription(job: CleanableJobDescription): string[] {
+  let cached = cleanedDescriptionCache.get(job);
+  if (!cached) {
+    cached = cleanDescription(job.description, job);
+    cleanedDescriptionCache.set(job, cached);
+  }
+  return cached;
+}

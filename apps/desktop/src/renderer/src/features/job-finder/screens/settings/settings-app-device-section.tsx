@@ -14,6 +14,7 @@ import {
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
 import { SettingsRow } from "./settings-row";
+import { SettingsExternalBrowserSection } from "./settings-external-browser-section";
 import { SettingsSpeedControl } from "./settings-speed-control";
 import {
   hasOutstandingSectionChanges,
@@ -114,8 +115,8 @@ export function SettingsAppDeviceSection({
     [],
   );
 
-  const saveTheme = (theme: AppearanceTheme) => {
-    void runSectionSave({
+  const saveTheme = (theme: AppearanceTheme): Promise<boolean> =>
+    runSectionSave({
       execute: async () => {
         try {
           const saved = await onUpdateAppearanceTheme(theme);
@@ -134,7 +135,6 @@ export function SettingsAppDeviceSection({
         "Appearance was not saved. Retry before leaving this page.",
       savedMessage: "Appearance saved.",
     });
-  };
   // A theme is one click: it shows and saves at once, like the switch below.
   // Picking one used to wait for a separate Save appearance press.
   const updateSelectedTheme = (theme: AppearanceTheme) => {
@@ -144,7 +144,7 @@ export function SettingsAppDeviceSection({
     setSelectedTheme(theme);
     applyAppearancePreference(theme, getSystemPrefersDark());
     resetSectionSave();
-    if (theme !== settings.appearanceTheme) saveTheme(theme);
+    if (theme !== settings.appearanceTheme) void saveTheme(theme);
   };
   // A switch acts when flipped: this layout choice saves at once instead of
   // waiting for Save appearance, and goes back if the save fails.
@@ -168,11 +168,11 @@ export function SettingsAppDeviceSection({
     }
   };
   // Retry after a failed save.
-  const saveAppearanceTheme = () => {
+  const saveAppearanceTheme = (): Promise<boolean> => {
     if (!hasUnsavedChanges || isSavePending) {
-      return;
+      return Promise.resolve(true);
     }
-    saveTheme(selectedTheme);
+    return saveTheme(selectedTheme);
   };
 
   useRegisterSettingsDirtySection({
@@ -189,18 +189,17 @@ export function SettingsAppDeviceSection({
     <section className="surface-panel-shell grid min-w-0 content-start gap-4 rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="grid min-w-0 max-w-[70ch] flex-1 gap-1">
-          <h3
-            className="min-w-0 font-semibold text-(--text-headline)"
-          >
+          <h3 className="min-w-0 font-semibold text-(--text-headline)">
             App & device
           </h3>
           <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            How Nestor looks and how much it does at once on this computer.
+            How Nestor looks, how much it does at once on this computer, and
+            which browser it applies in.
           </p>
         </div>
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={saveAppearanceTheme}
+          onSave={() => void saveAppearanceTheme()}
           saveState={saveState}
           subject="appearance"
         />
@@ -263,6 +262,12 @@ export function SettingsAppDeviceSection({
         ) : null}
         {onUpdateWorkspaceBehavior ? (
           <SettingsSpeedControl
+            onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
+            settings={settings}
+          />
+        ) : null}
+        {onUpdateWorkspaceBehavior ? (
+          <SettingsExternalBrowserSection
             onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
             settings={settings}
           />

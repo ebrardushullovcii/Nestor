@@ -1086,7 +1086,10 @@ describe("resume generation quality", () => {
           "Northwind Labs builds internal tooling for design teams.",
         ],
         domainVocabulary: ["workflow systems"],
-        priorityThemes: ["platform ownership"],
+        priorityThemes: [
+          "Keep the headline I edited and rewrite the opening.",
+          "Use the best example of platform ownership.",
+        ],
       },
     };
 
@@ -1097,6 +1100,10 @@ describe("resume generation quality", () => {
     expect(result.targetedKeywords).toEqual(
       expect.arrayContaining(["React", "Greenhouse", "workflow systems"]),
     );
+    for (const instruction of input.researchContext.priorityThemes) {
+      expect(result.targetedKeywords).not.toContain(instruction);
+      expect(result.fullText).not.toContain(instruction);
+    }
     expect(result.coreSkills).not.toEqual(
       expect.arrayContaining(["Northwind Labs", "Greenhouse"]),
     );

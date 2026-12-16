@@ -50,12 +50,15 @@ type SearchRecord = {
   error: string | null;
 };
 
-function toSearch(record: SearchRecord | undefined): JobSearchRecord | null {
+function toSearch(
+  record: SearchRecord | undefined,
+  parseSettings: (json: string) => JobSearchSettings,
+): JobSearchRecord | null {
   if (!record) return null;
   return {
     id: record.id,
     state: record.state,
-    settings: JobSearchSettingsSchema.parse(JSON.parse(record.settings_json)),
+    settings: parseSettings(record.settings_json),
     startedAt: toIso(record.started_at),
     finishedAt: record.finished_at === null ? null : toIso(record.finished_at),
     sourcesTotal: record.sources_total,
@@ -70,6 +73,16 @@ function toSearch(record: SearchRecord | undefined): JobSearchRecord | null {
 }
 
 export function createSearches(sql: Statements): JobSearches {
+  let cachedSettings: { json: string; value: JobSearchSettings } | null = null;
+  const parseSettings = (json: string): JobSearchSettings => {
+    if (cachedSettings?.json !== json) {
+      cachedSettings = {
+        json,
+        value: JobSearchSettingsSchema.parse(JSON.parse(json)),
+      };
+    }
+    return structuredClone(cachedSettings.value);
+  };
   // Running rows and their durable source queue survive quit/crash. The runner
   // resumes them; only the person's Stop changes a search to stopped.
   const get = (id: string) =>
@@ -77,6 +90,7 @@ export function createSearches(sql: Statements): JobSearches {
       sql("SELECT * FROM searches WHERE id = ?").get(id) as
         | SearchRecord
         | undefined,
+      parseSettings,
     );
   return {
     start(settings, sourcesTotal) {
@@ -123,6 +137,7 @@ export function createSearches(sql: Statements): JobSearches {
         sql("SELECT * FROM searches ORDER BY started_at DESC LIMIT 1").get() as
           | SearchRecord
           | undefined,
+        parseSettings,
       ),
   };
 }

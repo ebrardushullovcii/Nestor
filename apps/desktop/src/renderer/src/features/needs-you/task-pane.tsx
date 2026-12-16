@@ -1,18 +1,33 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Link } from "react-router-dom";
 import type {
   ApplicationDetails,
   CandidateAssetKind,
   NeedsYouDetails,
-  NeedsYouDraft,
+  NeedsYouTriageCommandOutput,
+  WorkbenchDraft,
   NeedsYouTask,
 } from "@nestor/contracts";
 import {
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
+  PROFILE_ANSWER_TARGETS,
   STEP_PRESSED_ANSWER,
   UPLOAD_ATTACHED_ANSWER,
+  isEligibilityConflictConfirmKey,
   isStepHandoverPrompt,
   isUploadRepairPrompt,
+  reusableAnswerCountry,
 } from "@nestor/contracts";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { TextLink } from "@renderer/components/ui/text-link";
@@ -28,9 +43,22 @@ import {
 import { ActionNeededLine } from "@renderer/features/applications/action-needed-line";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
+import { HOLD_MS } from "@renderer/features/job-lists/use-store-list";
+import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
+import { PriorDecisions } from "./prior-decisions";
 import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
+import {
+  applicationStepsRoute,
+  EMPLOYER_ANSWER_SCOPE,
+  eligibilityAlwaysToast,
+  eligibilityOption,
+  eligibilityScopeLine,
+  itemDetailsRoute,
+  plural,
+  shortItem,
+} from "./triage-format";
 import { SourceNeedPane } from "./source-need-pane";
 import { siteCheck, useWorkThrough } from "./work-through";
 
@@ -79,7 +107,7 @@ export const describeError = (error: unknown) =>
  * the form and whether it was sent. Undefined while it loads, null when it
  * cannot be read (the line then says so rather than guessing).
  */
-function useWaitingApplication(
+export function useWaitingApplication(
   application: { id: number; state: string } | null,
 ) {
   const [record, setRecord] = useState<ApplicationDetails | null | undefined>(
@@ -111,6 +139,20 @@ function taskActionLine(
   details: NeedsYouDetails,
   record: ApplicationDetails | null | undefined,
 ): ActionNeeded {
+  if (
+    details.task.kind === "question" &&
+    details.applications.length > 1 &&
+    details.task.input !== "file" &&
+    !isStepHandoverPrompt(details.task.prompt) &&
+    !isUploadRepairPrompt(details.task.prompt)
+  ) {
+    return {
+      site: actionSite(details.task, details.applications),
+      action: `The same question is waiting on ${details.applications.length} applications.`,
+      done: null,
+      sent: null,
+    };
+  }
   const line = {
     site: actionSite(details.task, details.applications),
     action: taskAction(details.task, {
@@ -122,11 +164,8 @@ function taskActionLine(
       unconfirmedSend: record?.receipt?.outcome === "outcome_uncertain",
     }),
   };
-  if (details.applications.length > 1) {
-    const each = `shown on each of the ${details.applications.length} applications in Applications.`;
-    return { ...line, done: each, sent: each };
-  }
-  if (record === undefined) return { ...line, done: null, sent: null };
+  if (details.applications.length > 1 || record === undefined)
+    return { ...line, done: null, sent: null };
   if (record === null)
     return {
       ...line,
@@ -136,34 +175,177 @@ function taskActionLine(
   return { ...line, done: doneSoFar(record), sent: sentStatus(record) };
 }
 
+function draftDestination(draft: WorkbenchDraft, details: NeedsYouDetails) {
+  const context = draft.workbench;
+  if (!context) return null;
+  if (draft.remember) {
+    const country = reusableAnswerCountry(details.task);
+    const scope =
+      country === null
+        ? "For the waiting applications only."
+        : country
+          ? `For all sites hiring in ${country}.`
+          : "For all sites.";
+    return context.profileTarget
+      ? `${scope} Also updates ${PROFILE_ANSWER_TARGETS[context.profileTarget].label} in Profile.`
+      : scope;
+  }
+  const selected = context.applicationIds;
+  const matches = details.applications.filter((row) =>
+    selected.includes(row.id),
+  );
+  if (matches.length === 1 && selected.length === 1)
+    return `Only for ${matches[0]!.title} at ${matches[0]!.company}.`;
+  if (matches.length && matches.length === selected.length)
+    return `Only for the ${selected.length} selected roles at ${matches[0]!.company}.`;
+  return selected.length === 1
+    ? "Only for the role selected in Workbench."
+    : "Only for the roles selected in Workbench.";
+}
+
+function MatchingRoles({
+  details,
+  draft,
+  allSites,
+}: {
+  details: NeedsYouDetails;
+  draft: WorkbenchDraft;
+  allSites: boolean;
+}) {
+  const answer = draft.answer.trim();
+  const group = draft.workbench?.taskIds;
+  // A refresh of the waiting applications invalidates every prior choice,
+  // even if the task IDs and answer are unchanged.
+  const scope = useMemo(
+    () =>
+      ({
+        taskIds: group ?? [details.task.id],
+        answerScope: allSites ? "global" : "remember",
+        input: details.task.input,
+      }) as const,
+    [details, group, allSites],
+  );
+  type Result = NeedsYouTriageCommandOutput<"preview_answer_reuse"> | "error";
+  const [preview, setPreview] = useState<{
+    scope: typeof scope;
+    results: Map<string, Result>;
+  }>();
+  const matches =
+    preview?.scope === scope ? preview.results.get(answer) : undefined;
+
+  useEffect(() => {
+    let live = true;
+    function show(result: Result) {
+      if (!live) return;
+      // Revisit fixed options immediately while refreshing from the store.
+      // Never accumulate a history of typed answers.
+      const fixed = scope.input === "choice" || scope.input === "boolean";
+      setPreview((previous) => {
+        const results = new Map(
+          fixed && previous?.scope === scope ? previous.results : undefined,
+        );
+        results.set(answer, result);
+        return { scope, results };
+      });
+    }
+    const read = () =>
+      void window.nestor.needsYou
+        .triage("preview_answer_reuse", {
+          taskIds: scope.taskIds,
+          answer,
+          answerScope: scope.answerScope,
+        })
+        .then(show, () => show("error"));
+    const timer = scope.input === "text" ? setTimeout(read, 250) : undefined;
+    if (!timer) read();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [scope, answer]);
+
+  return (
+    <div className="min-h-[2lh] text-sm break-words" aria-live="polite">
+      {matches === undefined ? (
+        <p className="text-foreground-muted">Checking other open questions…</p>
+      ) : matches === "error" ? (
+        <p className="text-xs text-foreground-muted">
+          Couldn’t check which other open questions match. Remembering can still
+          answer them.
+        </p>
+      ) : matches.length === 0 ? (
+        <p className="text-foreground-muted">
+          No other open questions match this answer.
+        </p>
+      ) : matches.length === 1 ? (
+        <p>
+          Also answers an open question for {matches[0]!.title} at{" "}
+          {matches[0]!.company}.
+        </p>
+      ) : (
+        <Disclosure
+          size="block"
+          summary={`Also answers open questions for ${plural(matches.length, "role", "roles")}`}
+        >
+          <ul className="grid gap-1 px-2 pb-2">
+            {matches.map((row) => (
+              <li key={row.id}>{formatApplications([row])}</li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
+export type AnswerReceipt = {
+  roles: NeedsYouDetails["applications"];
+  result: NeedsYouTriageCommandOutput<"answer_needs_you_group">;
+  description: string;
+  /** The question and the value saved, named again if Undo can't reach a form. */
+  answered?: { question: string; value: string };
+};
+
 /** Each mounted editor belongs to one task. Async reads and saves cannot retarget it. */
 export function TaskPane(props: {
   id: number;
+  forApplicationId?: number | null;
+  pendingProgress?: boolean;
+  onPrepared?: ((available: boolean) => void) | undefined;
   onEditing: (editing: boolean) => void;
-  onResolved: (id: number, message: string) => void;
+  onResolved: (id: number, message: string, answer?: AnswerReceipt) => void;
   onMissing?: (id: number) => void;
+  onPark?: (id: number, parked: boolean) => Promise<boolean>;
 }) {
   const { id, onEditing, onResolved } = props;
+  const detailId = useListDetailRegionId();
   const { showToast } = useToast();
   const onMissing = useRef(props.onMissing);
-  onMissing.current = props.onMissing;
+  onMissing.current = props.onPrepared ? undefined : props.onMissing;
   const [details, setDetails] = useState<NeedsYouDetails | null>(null);
   const [loaded, setLoaded] = useState(false);
   const rememberHint = useId();
-  const [draft, setDraft] = useState<NeedsYouDraft>({
+  const [allSitesCountry, setAllSitesCountry] = useState<string | null>(null);
+  const [draft, setDraft] = useState<WorkbenchDraft>({
     answer: "",
-    remember: true,
+    remember: false,
     revision: 0,
   });
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [fileKind, setFileKind] = useState<CandidateAssetKind>("other");
+  const [roleId, setRoleId] = useState<number | null>(null);
   const latest = useRef(draft);
+  const unsaved = useRef(false);
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saves = useRef(Promise.resolve());
   const live = useRef(true);
   const conflict = useRef(false);
+  // The commit itself can notify this pane that its question has gone.
+  // Keep the submitted draft visible while the next editor is prepared.
+  const answering = useRef(false);
+  const [answered, setAnswered] = useState(false);
 
   useEffect(() => {
     live.current = true;
@@ -176,10 +358,19 @@ export function TaskPane(props: {
         setFileKind(value?.task.askReason?.selectedDocument?.kind ?? "other");
         const restored = value?.draft ?? {
           answer: "",
-          remember: true,
+          remember: false,
           revision: 0,
         };
         latest.current = restored;
+        const savedIds = value?.draft?.workbench?.applicationIds;
+        setRoleId(
+          savedIds?.length === 1
+            ? savedIds[0]!
+            : (props.forApplicationId ??
+                (value?.applications.length === 1
+                  ? value.applications[0]!.id
+                  : null)),
+        );
         setDraft(restored);
         setLoaded(true);
       })
@@ -192,7 +383,7 @@ export function TaskPane(props: {
     return () => {
       live.current = false;
     };
-  }, [id]);
+  }, [id, props.forApplicationId]);
 
   // Access steps and a question's native format can change while it is open.
   // Refresh the question metadata, retaining the editor's own unsaved draft.
@@ -201,11 +392,11 @@ export function TaskPane(props: {
     if (!loaded) return;
     let live = true;
     const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause !== "application") return;
+      if (change.cause !== "application" || answering.current) return;
       void window.nestor.needsYou
         .run("get_need", { id })
         .then((value) => {
-          if (live)
+          if (live && !answering.current)
             setDetails((previous) =>
               !accessTask && previous && value
                 ? {
@@ -241,6 +432,7 @@ export function TaskPane(props: {
           "This answer changed in another window. Reopen the question to read the saved draft.",
         );
       }
+      if (latest.current === value) unsaved.current = false;
       latest.current = { ...latest.current, revision: result.revision };
     });
     saves.current = attempt.catch((reason) => {
@@ -250,14 +442,19 @@ export function TaskPane(props: {
   }
   const saveRef = useRef(saveDraft);
   saveRef.current = saveDraft;
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const flush = () => {
       if (pending.current) void saveRef.current().catch(() => undefined);
-    },
-    [],
-  );
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
 
-  function edit(value: Partial<NeedsYouDraft>) {
+  function edit(value: Partial<WorkbenchDraft>) {
+    unsaved.current = true;
     latest.current = { ...latest.current, ...value };
     setDraft(latest.current);
     onEditing(true);
@@ -274,39 +471,189 @@ export function TaskPane(props: {
     try {
       await action();
     } catch (reason) {
+      answering.current = false;
       setError(describeError(reason));
     } finally {
-      if (live.current) setBusy(false);
+      if (live.current && !answering.current) setBusy(false);
     }
   }
-  // A refused upload belongs to one application's page: its answer is
-  // never saved for other forms.
+  const country = details ? reusableAnswerCountry(details.task) : null;
+  // A direct link from one job is scoped to that job. The same task opened
+  // from the inbox still offers the usual shared and reusable answer.
+  const linkedRole = props.forApplicationId;
+  const sharedQuestion =
+    linkedRole != null &&
+    details?.task.kind === "question" &&
+    details.applications.length > 1;
+  const linkedRoleFinished =
+    linkedRole != null &&
+    details?.task.kind === "question" &&
+    !details.applications.some((row) => row.id === linkedRole);
   const perApplication =
     !!details?.task &&
-    (isUploadRepairPrompt(details.task.prompt) ||
-      isStepHandoverPrompt(details.task.prompt));
+    (sharedQuestion ||
+      country === null ||
+      details.task.answerScope === "employer" ||
+      details.task.input === "file" ||
+      isUploadRepairPrompt(details.task.prompt) ||
+      isStepHandoverPrompt(details.task.prompt) ||
+      isEligibilityConflictConfirmKey(details.task.key));
+  const byRole =
+    perApplication &&
+    details?.task.kind === "question" &&
+    (details.task.input === "file" ||
+      isStepHandoverPrompt(details.task.prompt) ||
+      sharedQuestion ||
+      !draft.workbench);
+  const role = byRole
+    ? details?.applications.find((app) => app.id === roleId)
+    : undefined;
+  const needsRole = byRole && !role;
+  const roleDraft = role
+    ? {
+        remember: false,
+        workbench: {
+          applicationIds: [role.id],
+          taskIds: [id],
+          profileTarget: null,
+        },
+      }
+    : {};
+  const pageRoles = role ? [role] : [];
+  const allSites = !!country && allSitesCountry === country;
+  const reuseScope = [
+    !allSites && details?.task.scope.siteOrigin
+      ? siteHost(details.task.scope.siteOrigin)
+      : "all sites",
+    country,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   async function answer() {
+    if (needsRole || !details) return;
     await saveDraft();
-    const result = await window.nestor.needsYou.run("answer_need", {
-      id,
-      answer: latest.current.answer,
-      remember: latest.current.remember && !perApplication,
-    });
-    onEditing(false);
-    onResolved(
-      id,
-      result.resolved
-        ? `Answer saved. ${result.queued === 1 ? "One application continues." : `${result.queued} applications continue.`}`
-        : "This question was already answered or is no longer needed.",
+    const { workbench, remember, revision, answer: text } = latest.current;
+    const { task, applications } = details;
+    const always =
+      text === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+        ? task.eligibilityContinuation
+        : undefined;
+    // A Workbench draft already has a destination. Ordinary items start
+    // with just the displayed roles, even when they span several employers.
+    const selected =
+      always?.applicationIds ??
+      (workbench && !remember
+        ? workbench.applicationIds
+        : role
+          ? [role.id]
+          : undefined);
+    const scope = selected
+      ? "employer"
+      : !remember
+        ? "listed"
+        : workbench || allSites
+          ? "global"
+          : "remember";
+    answering.current = true;
+    const result = await window.nestor.needsYou.triage(
+      "answer_needs_you_group",
+      {
+        taskIds: workbench?.taskIds ?? [id],
+        answer: text,
+        draftRevision: revision,
+        answerScope: scope,
+        ...(scope === "global"
+          ? { profileTarget: workbench?.profileTarget ?? null }
+          : scope === "listed"
+            ? { applicationIds: applications.map((row) => row.id) }
+            : selected
+              ? { applicationIds: selected }
+              : {}),
+      },
     );
+    const roles = applications.filter(
+      (row) => !selected || selected.includes(row.id),
+    );
+    const receipt = always ? eligibilityAlwaysToast(result.resolved) : null;
+    const confirmation = isEligibilityConflictConfirmKey(task.key);
+    const skipped = confirmation && text === ELIGIBILITY_CONFLICT_SKIP_ANSWER;
+    const title =
+      receipt?.title ??
+      (confirmation
+        ? skipped
+          ? "Skipped this job."
+          : "Confirmed for this job."
+        : [
+            `Answered ${plural(result.resolved, "item", "items")}.`,
+            result.queued
+              ? `${plural(result.queued, "application queued", "applications queued")}.`
+              : "",
+            result.rechecking
+              ? `Scheduled ${plural(result.rechecking, "application", "applications")} for another check.`
+              : "",
+            result.leftOpen.length
+              ? `This answer didn’t cover ${plural(result.leftOpen.length, "item", "items")}.`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" "));
+    const destination = workbench
+      ? draftDestination(latest.current, details)
+      : scope === "listed" || selected
+        ? `For ${plural(roles.length, "role", "roles")} only.`
+        : `Saved for ${reuseScope}.`;
+    setAnswered(true);
+    onResolved(id, title, {
+      roles: skipped ? [] : roles,
+      result,
+      answered: { question: shortItem(task), value: text },
+      description:
+        receipt?.description ??
+        [shortItem(task), destination].filter(Boolean).join(" · "),
+    });
   }
   const task = details?.task;
+  const savedRoles = details?.draft?.workbench?.applicationIds;
+  const hasSharedDraft =
+    sharedQuestion &&
+    !!details.draft?.answer.trim() &&
+    (details.draft.remember ||
+      !savedRoles ||
+      savedRoles.length !== 1 ||
+      (details.draft.workbench?.taskIds?.length ?? 0) > 1);
+  const openedForAnotherRole =
+    props.forApplicationId &&
+    savedRoles?.length &&
+    !details?.draft?.remember &&
+    details?.draft?.answer.trim() &&
+    !savedRoles.includes(props.forApplicationId);
   const { checks } = useWorkThrough();
   const single =
     details && !task?.source && details.applications.length === 1
       ? details.applications[0]!
       : null;
   const record = useWaitingApplication(single);
+  // Only automatic transitions wait for the progress and lead line.
+  // A slow auxiliary read must not block the next answer.
+  const preparing = !!props.onPrepared;
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!preparing) return;
+    const timer = setTimeout(() => setExpired(true), HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [preparing]);
+  const available =
+    !!task && (task.kind !== "question" || !!details.applications.length);
+  const waiting =
+    !loaded ||
+    (available &&
+      !expired &&
+      (props.pendingProgress || (!!single && record === undefined)));
+  useLayoutEffect(() => {
+    if (waiting || !props.onPrepared) return;
+    if (error) showToast({ title: error, tone: "warning" });
+    props.onPrepared(available);
+  }, [waiting, available, error, showToast, props.onPrepared]);
   const formUrl = task ? captchaFormUrl(task, record) : null;
   /** Opens the waiting page in Nestor's browser; a run under way owns it. */
   async function openInNestor(blocked: boolean) {
@@ -351,32 +698,73 @@ export function TaskPane(props: {
         : "Marked as not sent. Apply won't send it again by itself.",
     );
   }
+  // The list promotes this same keyed editor once its first paint is ready.
+  if (props.onPrepared) return null;
   return (
     <section
-      id="list-detail"
+      id={detailId}
+      inert={busy}
       aria-label="Task details"
+      aria-busy={!loaded || busy}
+      data-toast-keep-clear={task?.kind === "question" || undefined}
       data-needs-detail-id={task?.id}
       className="surface-panel-shell min-h-0 min-w-0 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
     >
       {!loaded ? (
         <p role="status">Loading question…</p>
-      ) : !task ? (
+      ) : !task || (task.kind === "question" && !details.applications.length) ? (
         <p>This item is no longer waiting for you.</p>
+      ) : linkedRoleFinished ? (
+        <div className="grid gap-3 text-sm">
+          <p>This application is no longer waiting for this answer.</p>
+          <TextLink asChild>
+            <Link to={itemDetailsRoute(id)}>See who still needs an answer</Link>
+          </TextLink>
+        </div>
+      ) : hasSharedDraft ? (
+        <div className="grid gap-3 text-sm">
+          <p>
+            This question already has a draft for more than one role. Review it
+            before continuing.
+          </p>
+          <TextLink asChild>
+            <Link to={itemDetailsRoute(id)}>Review saved selection</Link>
+          </TextLink>
+        </div>
+      ) : openedForAnotherRole ? (
+        <div className="grid gap-3 text-sm">
+          <h2 className="font-medium">{handoffText(task.prompt, null)}</h2>
+          <p>
+            This request is shared. You have an unfinished{" "}
+            {task.input === "file" ? "file selection" : "answer"} for another
+            application. Finish or clear it before answering here.
+          </p>
+          <TextLink asChild>
+            <Link to={itemDetailsRoute(id)}>Review saved selection</Link>
+          </TextLink>
+        </div>
       ) : task.source ? (
         <SourceNeedPane
           check={siteCheck(checks, [task.id])}
           host={siteHost(task.source.url)}
+          prompt={task.prompt}
           site={{
             id: task.id,
             kind: "site",
+            siteKind: task.kind === "captcha" ? "captcha" : "sign_in",
             label: task.source.label,
             taskIds: [task.id],
             sources: [{ id: task.source.id, url: task.source.url }],
           }}
         />
       ) : (
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 [&>*]:min-w-0 [&>button]:justify-self-start">
-          <ActionNeededLine line={taskActionLine(details, record)} />
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 [&>*]:min-w-0 [&>button]:justify-self-start">
+          <div className="grid gap-1">
+            <ActionNeededLine
+              line={taskActionLine(details, record)}
+              parked={!!task.parkedAt}
+            />
+          </div>
           {task.kind === "question" ? (
             // The question is the pane's title; the job it is for and why
             // it was asked sit under it, quieter.
@@ -385,7 +773,7 @@ export function TaskPane(props: {
                 {handoffText(task.prompt, record)}
               </h2>
               <p className="text-sm text-foreground-soft">
-                {formatApplications(details.applications)}
+                {formatApplications(role ? [role] : details.applications)}
               </p>
               {task.askReason ? (
                 <div className="mt-1 grid gap-1 text-sm" data-needs-ask-reason>
@@ -401,13 +789,16 @@ export function TaskPane(props: {
                           ? "Nestor pressed this step's button once, but the form did not show the next step."
                           : task.askReason.check === "step_handover"
                             ? "Nestor could not prove this button only moves the form to its next step, so pressing it is yours."
-                            : ASK_REASON_LEAD[task.askReason.kind]}
+                            : task.askReason.check ===
+                                "eligibility_conflict_confirmation"
+                              ? "This job states an eligibility requirement that conflicts with your profile, and your setting asks once before applying."
+                              : ASK_REASON_LEAD[task.askReason.kind]}
                   </p>
                   {task.askReason.detail &&
                   task.askReason.check !== "pay_permission" ? (
                     <Disclosure summary="What Nestor saw">
                       <p className="max-w-prose break-words px-2 pb-1 text-foreground-soft">
-                        {task.askReason.detail}
+                        {handoffText(task.askReason.detail, record)}
                       </p>
                     </Disclosure>
                   ) : null}
@@ -424,16 +815,57 @@ export function TaskPane(props: {
               ))}
             </div>
           )}
+          {byRole && (details.applications.length > 1 || !role) ? (
+            <label className="grid gap-2 text-sm">
+              Role
+              <select
+                value={role?.id ?? ""}
+                disabled={busy || (!!draft.answer.trim() && !!draft.workbench)}
+                onChange={(event) =>
+                  setRoleId(Number(event.target.value) || null)
+                }
+                className="h-10 min-w-0 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3"
+              >
+                <option value="">Choose an application</option>
+                {details.applications.map((app) => (
+                  <option key={app.id} value={app.id}>
+                    {[app.company, app.title, app.location, "#" + app.id]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {sharedQuestion &&
+          role &&
+          task.input !== "file" &&
+          !isStepHandoverPrompt(task.prompt) &&
+          !isUploadRepairPrompt(task.prompt) &&
+          !draft.answer.trim() ? (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              <TextLink asChild>
+                <Link to={applicationStepsRoute(role.id)}>
+                  Choose more roles
+                </Link>
+              </TextLink>
+              {country !== null && task.answerScope !== "employer" ? (
+                <TextLink asChild>
+                  <Link to={itemDetailsRoute(id)}>
+                    Answer for all waiting roles
+                  </Link>
+                </TextLink>
+              ) : null}
+            </div>
+          ) : null}
           {task.kind === "question" && isStepHandoverPrompt(task.prompt) ? (
             <div className="grid gap-3 [&>button]:justify-self-start">
               <p className="max-w-prose text-sm text-foreground-soft">
-                Job Finder filled what it could on this page. In Fill in for me
-                it presses a step's own button only on a numbered step whose
-                next step it can confirm, and never a button that could send
-                your application. Open the application, press it yourself, then
-                come back here.
+                Open the application and check where the form is now. If the
+                step is still waiting, complete it there. Then return here to
+                continue.
               </p>
-              {details.applications.map((application) => (
+              {pageRoles.map((application) => (
                 <Button
                   key={application.id}
                   variant="outline"
@@ -452,16 +884,18 @@ export function TaskPane(props: {
                     })
                   }
                 >
-                  {details.applications.length === 1
-                    ? "Open application"
-                    : `Open ${application.title}`}
+                  Open application
                 </Button>
               ))}
               <Button
-                disabled={busy}
+                disabled={busy || needsRole}
                 onClick={() =>
                   void act(async () => {
-                    edit({ answer: STEP_PRESSED_ANSWER, remember: false });
+                    edit({
+                      answer: STEP_PRESSED_ANSWER,
+                      remember: false,
+                      ...(details.applications.length > 1 ? roleDraft : {}),
+                    });
                     await answer();
                   })
                 }
@@ -484,125 +918,188 @@ export function TaskPane(props: {
                     </p>
                   ) : null}
                   <p className="text-sm text-foreground-soft">
-                    Your other answers are kept. Open the application to finish
-                    attaching the file on the site.
+                    Choose a file here or open the application to attach it on
+                    the site. Your other answers are kept.
                   </p>
-                  {details.applications.map((application) => (
-                    <Button
-                      key={application.id}
-                      disabled={busy}
-                      onClick={() =>
-                        void act(async () => {
-                          if (
-                            !(await openPreparedApplication(
-                              application.id,
-                              showToast,
-                            ))
-                          )
-                            throw new Error(
-                              "The form could not be opened. Try opening it again from Applications.",
-                            );
-                        })
-                      }
-                    >
-                      {details.applications.length === 1
-                        ? "Open application"
-                        : `Open ${application.title}`}
-                    </Button>
-                  ))}
-                  {isUploadRepairPrompt(task.prompt) ? (
-                    <Button
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() =>
-                        void act(async () => {
-                          // The site's word was wrong or stale: the person
-                          // sees the file on the page and says so.
-                          edit({
-                            answer: UPLOAD_ATTACHED_ANSWER,
-                            remember: false,
-                          });
-                          await answer();
-                        })
-                      }
-                    >
-                      It's attached on the site
-                    </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {pageRoles.map((application) => (
+                      <Button
+                        key={application.id}
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
+                          void act(async () => {
+                            if (
+                              !(await openPreparedApplication(
+                                application.id,
+                                showToast,
+                              ))
+                            )
+                              throw new Error(
+                                "The form could not be opened. Try opening it again from Applications.",
+                              );
+                          })
+                        }
+                      >
+                        Open application
+                      </Button>
+                    ))}
+                    {isUploadRepairPrompt(task.prompt) ? (
+                      <Button
+                        variant="outline"
+                        disabled={busy || needsRole}
+                        onClick={() =>
+                          void act(async () => {
+                            // The site's word was wrong or stale: the person
+                            // sees the file on the page and says so.
+                            edit({
+                              answer: UPLOAD_ATTACHED_ANSWER,
+                              remember: false,
+                              ...(details.applications.length > 1
+                                ? roleDraft
+                                : {}),
+                            });
+                            await answer();
+                          })
+                        }
+                      >
+                        It's attached on the site
+                      </Button>
+                    ) : null}
+                  </div>
+                  {!draft.answer ? (
+                    <div className="flex flex-wrap items-end gap-2">
+                      <label className="grid flex-auto gap-2 text-sm">
+                        File type
+                        <select
+                          disabled={busy}
+                          value={fileKind}
+                          onChange={(event) =>
+                            setFileKind(
+                              event.target.value as CandidateAssetKind,
+                            )
+                          }
+                          className="h-9 min-w-0 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-sm"
+                        >
+                          {(
+                            [
+                              ["other", "Other document"],
+                              ["resume", "Resume / CV"],
+                              ["cover_letter", "Cover letter"],
+                              ["work_sample", "Work sample"],
+                              ["portfolio", "Portfolio"],
+                              ["certificate", "Certificate"],
+                              ["transcript", "Transcript"],
+                              ["image", "Image"],
+                            ] as const
+                          ).map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <Button
+                        disabled={busy || needsRole}
+                        onClick={() =>
+                          void act(async () => {
+                            if (!role) return;
+                            const result =
+                              await window.nestor.jobFinder.importCandidateAsset(
+                                {
+                                  kind: fileKind,
+                                  consentScope: "job_application_attachment",
+                                  forJob: {
+                                    jobId: String(role.jobId),
+                                    title: role.title,
+                                    company: role.company,
+                                  },
+                                },
+                              );
+                            if (result.status === "imported")
+                              edit({
+                                ...roleDraft,
+                                answer: `Use ${result.asset.originalName} (saved file ${result.asset.id}).`,
+                              });
+                          })
+                        }
+                      >
+                        Choose a file
+                      </Button>
+                    </div>
                   ) : null}
-                  <label className="grid gap-2">
-                    File type
-                    <select
-                      value={fileKind}
-                      onChange={(event) =>
-                        setFileKind(event.target.value as CandidateAssetKind)
-                      }
-                      className="h-10 max-w-xs rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-sm"
-                    >
-                      {(
-                        [
-                          ["other", "Other document"],
-                          ["resume", "Resume / CV"],
-                          ["cover_letter", "Cover letter"],
-                          ["work_sample", "Work sample"],
-                          ["portfolio", "Portfolio"],
-                          ["certificate", "Certificate"],
-                          ["transcript", "Transcript"],
-                          ["image", "Image"],
-                        ] as const
-                      ).map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <Button
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() =>
-                      void act(async () => {
-                        const application = details.applications[0];
-                        const result =
-                          await window.nestor.jobFinder.importCandidateAsset({
-                            kind: fileKind,
-                            consentScope: "job_application_attachment",
-                            forJob:
-                              (!draft.remember || perApplication) && application
-                                ? {
-                                    jobId: String(application.jobId),
-                                    title: application.title,
-                                    company: application.company,
-                                  }
-                                : null,
-                          });
-                        if (result.status === "imported")
-                          edit({
-                            answer: `Use ${result.asset.originalName} (saved file ${result.asset.id}).`,
-                          });
-                      })
-                    }
-                  >
-                    Choose a file
-                  </Button>
                   {draft.answer ? (
-                    <p className="break-words text-sm">
-                      {draft.answer.replace(/ \(saved file .*\)\.$/u, "")}
-                    </p>
+                    <div className="flex flex-wrap gap-2 text-sm">
+                      <p className="min-w-0 break-words">
+                        {draft.answer.replace(/ \(saved file .*\)\.$/u, "")}
+                      </p>
+                      <button
+                        type="button"
+                        className="underline"
+                        disabled={busy}
+                        onClick={() =>
+                          edit({
+                            answer: "",
+                            remember: false,
+                            workbench: {
+                              applicationIds: [],
+                              profileTarget: null,
+                            },
+                          })
+                        }
+                      >
+                        Clear selection
+                      </button>
+                    </div>
                   ) : null}
                 </div>
               ) : (
-                <AnswerField
-                  disabled={busy}
-                  labelHidden
-                  onChange={(answer) => edit({ answer })}
-                  question={task}
-                  value={draft.answer}
-                />
+                <>
+                  <PriorDecisions
+                    decisions={details.priorDecisions}
+                    disabled={busy || needsRole}
+                    onUse={(answer) =>
+                      edit({
+                        answer,
+                        ...(details.applications.length > 1 && role
+                          ? roleDraft
+                          : {}),
+                      })
+                    }
+                    question={task}
+                  />
+                  <AnswerField
+                    disabled={busy || needsRole}
+                    labelHidden
+                    onChange={(answer) =>
+                      edit({
+                        answer,
+                        ...(details.applications.length > 1 && role
+                          ? roleDraft
+                          : {}),
+                      })
+                    }
+                    question={task}
+                    value={draft.answer}
+                  />
+                </>
               )}
-              {perApplication ? (
+              {task.input !== "file" &&
+              draft.workbench &&
+              draft.answer.trim() ? (
                 <p className="text-xs text-foreground-muted">
-                  This is for this application only. Nothing is saved for other
-                  forms.
+                  {draftDestination(draft, details)} Change who gets this answer
+                  in Workbench.
+                </p>
+              ) : perApplication ? (
+                <p className="text-xs text-foreground-muted">
+                  {isEligibilityConflictConfirmKey(task.key)
+                    ? eligibilityScopeLine(task)
+                    : task.answerScope === "employer" &&
+                        task.input !== "file" &&
+                        !isStepHandoverPrompt(task.prompt)
+                      ? EMPLOYER_ANSWER_SCOPE
+                      : "This is for this application only. Nothing is saved for other forms."}
                 </p>
               ) : (
                 <>
@@ -625,32 +1122,66 @@ export function TaskPane(props: {
                     />
                     <span className="grid gap-0.5">
                       <span className="font-medium text-foreground">
-                        Save this answer for next time
+                        Remember for matching questions
                       </span>
                       <span
                         aria-hidden="true"
                         className="text-xs text-foreground-muted"
                         id={rememberHint}
                       >
-                        It fills this question on later forms. Saved answers
-                        stay in Needs you, where you can change them.
+                        Saves for {reuseScope}. Matching open questions can be
+                        answered now, even if their options differ.
                       </span>
                     </span>
                   </label>
+                  {draft.remember && country && task.scope.siteOrigin ? (
+                    <label className="grid gap-1 text-sm">
+                      Where to reuse this answer
+                      <select
+                        className="h-9 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2"
+                        disabled={busy}
+                        value={allSitesCountry === country ? "global" : "site"}
+                        onChange={(event) =>
+                          setAllSitesCountry(
+                            event.target.value === "global" ? country : null,
+                          )
+                        }
+                      >
+                        <option value="site">This site only · {country}</option>
+                        <option value="global">Every site · {country}</option>
+                      </select>
+                    </label>
+                  ) : null}
                   <p className="text-xs text-foreground-muted">
-                    One answer covers every application waiting on this
-                    question.
+                    {draft.remember
+                      ? `For ${plural(details.applications.length, "listed role", "listed roles")} and matching questions.`
+                      : `Only for ${plural(details.applications.length, "listed role", "listed roles")}. Nothing is saved for reuse.`}
                   </p>
                 </>
               )}
+              {draft.remember && draft.answer.trim() && !perApplication ? (
+                <MatchingRoles
+                  details={details}
+                  draft={draft}
+                  allSites={!!draft.workbench || allSites}
+                />
+              ) : null}
               {/* The pane's one way forward, so it is the filled action. */}
-              <Button
-                disabled={busy || !draft.answer.trim()}
-                onClick={() => void act(answer)}
-                variant="primary"
-              >
-                {busy ? "Saving…" : "Save and continue"}
-              </Button>
+              {task.input !== "file" || draft.answer ? (
+                <Button
+                  disabled={busy || needsRole || !draft.answer.trim()}
+                  onClick={() => void act(answer)}
+                  variant="primary"
+                >
+                  {busy
+                    ? answered ? "Saved" : "Saving…"
+                    : task.eligibilityContinuation &&
+                        draft.answer ===
+                          ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+                      ? eligibilityOption(task, draft.answer)
+                      : "Save and continue"}
+                </Button>
+              ) : null}
             </>
           ) : task.blockedUrl ? (
             <>
@@ -765,9 +1296,12 @@ export function TaskPane(props: {
                           );
                         else
                           setStatus(
-                            now.applications.some((application) =>
-                              ["queued", "running"].includes(application.state),
-                            )
+                            now.checkPending ||
+                              now.applications.some((application) =>
+                                ["queued", "running"].includes(
+                                  application.state,
+                                ),
+                              )
                               ? task.kind === "other"
                                 ? "Job Finder is checking where the application can continue."
                                 : task.kind === "sign_in"
@@ -779,11 +1313,63 @@ export function TaskPane(props: {
                     })
                   }
                 >
-                  Check again
+                  {CONFIRM_STEP_DONE_ACTION}
                 </Button>
               </div>
             </>
           )}
+          {details.applications.length > 1 ? (
+            <Disclosure
+              summary={`Progress and send status for ${details.applications.length} applications`}
+            >
+              <ul className="grid gap-2 px-2 pb-2 text-sm">
+                {details.applications.map((application) => (
+                  <li key={application.id} className="break-words">
+                    <TextLink asChild>
+                      <Link
+                        to={`/job-finder/applications?jobId=${application.jobId}`}
+                      >
+                        {application.title} at {application.company}
+                        {application.location
+                          ? ` · ${application.location}`
+                          : ""}
+                      </Link>
+                    </TextLink>
+                  </li>
+                ))}
+              </ul>
+            </Disclosure>
+          ) : null}
+          {props.onPark ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-foreground-soft">
+              <span className="min-w-44 flex-1">
+                {task.parkedAt
+                  ? details.applications.length > 1
+                    ? `These ${details.applications.length} applications are waiting. Other roles can continue.`
+                    : "This application stays here while other roles can continue."
+                  : details.applications.length > 1
+                    ? `Parking sets this aside for all ${details.applications.length} applications.`
+                    : "You can set this aside and keep your progress."}
+              </span>
+              <Button
+                disabled={busy}
+                size="toolbar"
+                variant="outline"
+                onClick={() =>
+                  void act(async () => {
+                    // Persist any pending text before changing the task in both views.
+                    await saves.current;
+                    if (unsaved.current) await saveDraft();
+                    if (!live.current) return;
+                    const changed = await props.onPark?.(id, !task.parkedAt);
+                    if (changed && live.current) onEditing(false);
+                  })
+                }
+              >
+                {task.parkedAt ? "Unpark" : "Park for later"}
+              </Button>
+            </div>
+          ) : null}
         </div>
       )}
       {status ? (
@@ -807,13 +1393,14 @@ export function TaskPane(props: {
                   });
                   const restored = value?.draft ?? {
                     answer: "",
-                    remember: true,
+                    remember: false,
                     revision: 0,
                   };
                   latest.current = restored;
                   setDraft(restored);
                   setDetails(value);
                   conflict.current = false;
+                  unsaved.current = false;
                   onEditing(false);
                 })
               }

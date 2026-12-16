@@ -422,3 +422,26 @@ test("hash-fragment changes do not cause stale_control for a native form button 
   expect(result.facts.actionCompleted).toBe(true);
   expect(await page.locator("#status").textContent()).toBe("Message sent");
 });
+
+test("a page that cannot be read before the press says so, instead of calling its control stale", async () => {
+  const { page, server } = await createPage(
+    `<form action='/submit-confirmed' method='post'><button>Apply</button></form>`,
+  );
+  const observation = await observeApplicationForm(page);
+  const input = {
+    expectedObservation: observation.identity,
+    expectedControl: observation.controls[0]!.identity,
+    expectedPageOrigin: expectedOrigin(page),
+    allowedOrigins: [expectedOrigin(page)],
+    veto: () => true,
+    callId: "model_send_unreadable",
+  };
+  await page.close();
+  const result = await executeExactlyOneFinalAction(page, input);
+  expect(result).toMatchObject({
+    outcome: "not_submitted",
+    reason: "observation_failed",
+    facts: { actionAttempted: false, actionIssued: false },
+  });
+  expect(server.acceptedSubmissions).toHaveLength(0);
+});

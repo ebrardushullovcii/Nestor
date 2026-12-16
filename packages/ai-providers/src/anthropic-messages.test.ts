@@ -922,6 +922,9 @@ describe("Messages agent turns through the client", () => {
         origin: "transport_idle",
         idleReason: "no_model_progress",
       });
+      // The client loads on the first Messages attempt. Start counting
+      // simulated stream time only once it has reached the mock transport.
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
       for (let tick = 0; tick < 2; tick++) {
         await vi.advanceTimersByTimeAsync(60_000);
         stream.enqueue(encoder.encode(heartbeat));
@@ -1577,6 +1580,26 @@ describe("Messages tool input schemas", () => {
       input_schema: Record<string, unknown>;
     }>)
       expect(acceptable(tool.input_schema)).toBe(true);
+  });
+
+  test("caches transformed tool input schemas across turns by object identity", () => {
+    const schema = {
+      type: "object",
+      anyOf: [
+        {
+          properties: { a: { type: "string" } },
+          required: ["a"],
+        },
+        {
+          properties: { b: { type: "number" } },
+          required: ["b"],
+        },
+      ],
+    };
+    const first = messagesToolInputSchema(schema);
+    const second = messagesToolInputSchema(schema);
+    expect(second).toBe(first);
+    expect(acceptable(first as unknown as Record<string, unknown>)).toBe(true);
   });
 });
 

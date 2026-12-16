@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { SavedFormAnswer } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
 import { describeError } from "./task-pane";
 import { fallbackProblem, OptionFallbackField } from "./option-fallback-field";
+import { plural } from "./triage-format";
+
+export function savedAnswerOptions(options: readonly string[]) {
+  return options.length
+    ? `${plural(options.length, "option", "options")} (${options.join(", ")})`
+    : "";
+}
 
 export function SavedAnswerPane(props: {
   id: number;
@@ -12,6 +20,7 @@ export function SavedAnswerPane(props: {
   onForget: (ids: number[]) => Promise<void>;
   onMissing?: (id: number) => void;
 }) {
+  const detailId = useListDetailRegionId();
   const [value, setValue] = useState<SavedFormAnswer | null>(null);
   const onMissing = useRef(props.onMissing);
   onMissing.current = props.onMissing;
@@ -45,7 +54,7 @@ export function SavedAnswerPane(props: {
   }, [props.id]);
   return (
     <section
-      id="list-detail"
+      id={detailId}
       aria-label="Saved answer"
       data-needs-detail-id={value?.id}
       className="surface-panel-shell min-h-0 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"

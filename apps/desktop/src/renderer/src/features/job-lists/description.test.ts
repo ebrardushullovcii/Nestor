@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cleanDescription } from "./description";
+import { cleanDescription, getCleanedDescription } from "./description";
 
 const header = {
   title: "Senior Frontend Engineer",
@@ -71,5 +71,17 @@ describe("cleanDescription", () => {
     ).toEqual([
       "Senior Frontend Engineer at Pine Ledger Co, building ledgers.",
     ]);
+  });
+
+  it("memoizes cleaned paragraphs per job object via getCleanedDescription", () => {
+    const job = {
+      ...header,
+      description:
+        "Senior Frontend Engineer at Pine Ledger Co.\n\nYou will build product UI.",
+    };
+    const first = getCleanedDescription(job);
+    const second = getCleanedDescription(job);
+    expect(first).toEqual(["You will build product UI."]);
+    expect(second).toBe(first);
   });
 });

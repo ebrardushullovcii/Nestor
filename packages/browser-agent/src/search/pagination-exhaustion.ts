@@ -201,7 +201,16 @@ function median(values: readonly number[]): number {
 }
 
 function cardPostedMs(card: ListingCard): number | null {
-  const raw = card.postedAt ?? card.providerFacts?.postedAt;
+  // Relative labels can inform pagination without becoming published timestamps.
+  const raw =
+    card.postedAt ??
+    card.providerFacts?.postedAt ??
+    (card.postedAtText && card.postedAtObservedAt
+      ? parseRelativePostingDate(
+          card.postedAtText,
+          Date.parse(card.postedAtObservedAt),
+        )
+      : null);
   if (!raw) return null;
   const parsed = Date.parse(raw);
   return Number.isFinite(parsed) ? parsed : null;

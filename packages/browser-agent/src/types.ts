@@ -12,6 +12,7 @@ import type {
   KnownJobUrlLookup,
   CandidateProfile,
   AgentDiscoveryProgress,
+  EligibilityConflictBehavior,
   JobSource,
   SavedFitAnswer,
   SavedOptionFallback,
@@ -64,6 +65,8 @@ export interface AgentConfig extends BrowserPermissionPolicy {
     text: string;
     /** True during pre-writer verification (checks live open status and hard eligibility). */
     verifyEligibility?: boolean;
+    /** Effective eligibility-conflict policy for this read; Daily run always keeps "skip". */
+    eligibilityConflictPolicy?: EligibilityConflictBehavior;
   };
   /** Global/country-scoped confirmed saved answers (work auth, citizenship, sponsorship) for eligibility verification. */
   savedAnswers?: readonly SavedFitAnswer[];

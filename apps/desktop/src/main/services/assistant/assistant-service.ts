@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { BrowserWindow } from "electron";
-import { resolveAssistantModelRouteFromEnvironment } from "@nestor/ai-providers";
+import { describeAssistantModelRouteFromEnvironment } from "@nestor/ai-providers/assistant-model-route";
 import { AssistantEventSchema, type AssistantEvent } from "@nestor/contracts";
 import {
   createAssistantRepository,
@@ -14,8 +14,9 @@ import {
   createAssistantModelHandle,
   createScriptedAssistantModelHandle,
   decideUnderGrants,
+  type AssistantModelHandle,
   type AssistantModelResolution,
-} from "@nestor/job-finder";
+} from "@nestor/job-finder/assistant-host";
 
 import { getJobFinderUserDataDirectory } from "../job-finder/paths";
 import { isDesktopTestApiEnabled } from "../job-finder/test-api";
@@ -83,14 +84,54 @@ export function resolveAssistantModel(
       ),
     };
   }
-  const effectiveEnv = resolveDesktopAssistantEnv(env);
-  const resolution = resolveAssistantModelRouteFromEnvironment(effectiveEnv);
-  if (!resolution.available) {
-    return { kind: "unavailable", detail: resolution.detail };
+  // Keep the status and deferred client on the same settings for this turn.
+  const effectiveEnv = { ...resolveDesktopAssistantEnv(env) };
+  const summary = describeAssistantModelRouteFromEnvironment(effectiveEnv);
+  if (!summary.available) {
+    return { kind: "unavailable", detail: summary.detail };
   }
+  let liveHandlePromise: Promise<AssistantModelHandle> | null = null;
+  const loadLiveHandle = (): Promise<AssistantModelHandle> => {
+    liveHandlePromise ??= import("@nestor/ai-providers")
+      .then(({ resolveAssistantModelRouteFromEnvironment }) => {
+        const resolved =
+          resolveAssistantModelRouteFromEnvironment(effectiveEnv);
+        if (!resolved.available) {
+          throw new Error(resolved.detail);
+        }
+        return createAssistantModelHandle(resolved.route, resolved.fallback);
+      })
+      .catch((error) => {
+        liveHandlePromise = null;
+        throw error;
+      });
+    return liveHandlePromise;
+  };
   return {
     kind: "ready",
-    handle: createAssistantModelHandle(resolution.route, resolution.fallback),
+    handle: {
+      name: summary.route.model,
+      scripted: false,
+      capabilities: {
+        contextWindowTokens: summary.route.capabilities.contextWindowTokens,
+        reservedOutputTokens: summary.route.capabilities.reservedOutputTokens,
+        images: summary.route.capabilities.images,
+      },
+      createModel(conversationId) {
+        let model: ReturnType<AssistantModelHandle["createModel"]> | undefined;
+        return {
+          async chatWithTools(messages, tools, options) {
+            const live = await loadLiveHandle();
+            model ??= live.createModel(conversationId);
+            return model.chatWithTools(messages, tools, options);
+          },
+        };
+      },
+      async summarize(conversationId, prompt) {
+        const live = await loadLiveHandle();
+        return live.summarize ? live.summarize(conversationId, prompt) : "";
+      },
+    },
   };
 }
 

@@ -6,11 +6,42 @@ import {
 } from "../visual-page-tools";
 import {
   FILL_FIELDS_TOOL_DEFINITION,
+  fillFieldsDefinition,
   getApplyToolDefinitions,
   parseFillFields,
   parseApplyProposal,
 } from "./apply-tools";
 import type { ApplyFormObservation, ApplyPageHands } from "./types";
+
+test("Send distinguishes an earlier application upload from a site profile preview", () => {
+  const submit = getApplyToolDefinitions().find(
+    (tool) => tool.function.name === "submit_application",
+  );
+  const field = submit?.function.parameters.properties.savedResume;
+  const description =
+    field && typeof field === "object" && "description" in field
+      ? field.description
+      : undefined;
+  expect(description).toContain("uploaded for this application");
+  expect(description).toContain("existing site profile");
+  expect(parseApplyProposal("submit_application", '{"ref":"a0"}')).toEqual({
+    ok: true,
+    proposal: { tool: "submit_application", ref: "a0" },
+  });
+});
+
+test("navigate preserves edits by default and accepts a fresh read on request", () => {
+  const url = "https://board.example.test/status";
+  const navigate = getApplyToolDefinitions().find((tool) => tool.function.name === "navigate");
+  expect(navigate?.function.parameters.properties.fresh).toMatchObject({type:"boolean"});
+  expect(parseApplyProposal("navigate", JSON.stringify({url}))).toEqual({
+    ok:true, proposal:{tool:"navigate",url},
+  });
+  expect(parseApplyProposal("navigate", JSON.stringify({url, fresh:true}))).toEqual({
+    ok:true, proposal:{tool:"navigate",url,fresh:true},
+  });
+  expect(parseApplyProposal("navigate", JSON.stringify({url, fresh:"true"}))).toMatchObject({ok:false});
+});
 
 test("finish publishes the same nonblank prior-submission fields it parses", () => {
   const finish = getApplyToolDefinitions().find(
@@ -49,7 +80,8 @@ test("batch entries parse to the same proposals as the single-field tools", () =
     fields,
   });
   for (const field of fields) {
-    expect(parseApplyProposal(field.tool, JSON.stringify(field))).toEqual({
+    const { tool, ...args } = field;
+    expect(parseApplyProposal(tool, JSON.stringify(args))).toEqual({
       ok: true,
       proposal: field,
     });
@@ -174,6 +206,27 @@ test("thenContinue accepts a ref or a blank string and rejects non-strings", () 
   ).toHaveProperty("thenContinue");
 });
 
+test("field tools supply only the current employer's available source arguments", () => {
+  const answer = {
+    priorRole: { title: "Analyst", company: "Northwind" },
+    storedFactId: "employerAnswer.2",
+    prompt: "Have you worked here?",
+    answer: "Yes",
+    options: ["Yes", "No"],
+    siteOrigin: "https://careers.example.test",
+    country: "",
+    savedAt: 123,
+  };
+  const withdrawn = { ...answer, storedFactId: "employerAnswer.9", withdrawnAt: 125 };
+  const description = fillFieldsDefinition([answer, withdrawn]).function.description;
+  expect(description).toContain('{"storedFactId":"employerAnswer.2"}');
+  expect(description).not.toContain("employerAnswer.9");
+  expect(description).not.toContain(answer.prompt);
+  expect(fillFieldsDefinition([withdrawn])).toBe(FILL_FIELDS_TOOL_DEFINITION);
+  expect(fillFieldsDefinition([])).toBe(FILL_FIELDS_TOOL_DEFINITION);
+  expect(FILL_FIELDS_TOOL_DEFINITION.function.description).not.toContain(answer.storedFactId);
+});
+
 test("stored fact references survive single-field and batch parsing", () => {
   for (const field of [
     { tool: "type", ref: "c0", text: "Li", storedFactId: "profile.firstName" },
@@ -190,12 +243,44 @@ test("stored fact references survive single-field and batch parsing", () => {
       storedFactId: "profile.skills.1",
     },
   ]) {
-    const single = parseApplyProposal(field.tool, JSON.stringify(field));
+    const { tool, ...args } = field;
+    const single = parseApplyProposal(tool, JSON.stringify(args));
     expect(single).toEqual({ ok: true, proposal: field });
     expect(parseFillFields(JSON.stringify({ fields: [field] }))).toEqual({
       ok: true,
       fields: [field],
     });
+  }
+});
+
+test("field schemas report malformed source arguments without guessing the source or echoing it", () => {
+  const items = FILL_FIELDS_TOOL_DEFINITION.function.parameters.properties.fields.items;
+  expect(items.additionalProperties).toBe(false);
+  for (const tool of ["type", "select", "set_checkbox"]) {
+    const definition = getApplyToolDefinitions().find((d) => d.function.name === tool);
+    expect(definition?.function.parameters.additionalProperties).toBe(false);
+    const args = { ref: "c1", ...(
+      tool === "type" ? { text: "Yes" } :
+      tool === "select" ? { option: "Yes" } : { checked: true }
+    ) };
+    for (const malformed of [
+      { "storedFactId private-data": "employerAnswer.4" },
+      { storedFactId: 4 },
+      { groundedIn: ["saved", 4] },
+    ]) {
+      const bad = { ...args, ...malformed };
+      for (const parsed of [
+        parseApplyProposal(tool, JSON.stringify(bad)),
+        parseFillFields(JSON.stringify({ fields: [{ tool, ...bad }] })),
+      ]) {
+        expect(parsed.ok).toBe(false);
+        if (!parsed.ok) {
+          expect(parsed.error).toMatch(/storedFactId|groundedIn/);
+          expect(parsed.error).not.toContain("private-data");
+        }
+      }
+    }
+    expect(parseApplyProposal(tool, JSON.stringify(args)).ok).toBe(true);
   }
 });
 
@@ -343,6 +428,13 @@ test("finish accepts { ref, question } in forPerson and publishes matching JSON 
     items?: { oneOf?: Array<Record<string, unknown>> };
   };
   expect(forPerson.description).toContain("{ref, question}");
+  const details = JSON.stringify(forPerson.items);
+  expect(details).toContain("A rule for unlisted employers answers prior employment here too");
+  const tools = JSON.stringify(getApplyToolDefinitions());
+  expect(tools).toContain("A standing instruction for omissions is evidence within its scope");
+  expect(tools).not.toContain("Missing history cannot support a negative answer");
+  expect(details).toContain("only if this employer-specific answer is still unknown");
+  expect(details).not.toContain("Ask separately for each employer even when the words are identical");
   expect(forPerson.items?.oneOf).toContainEqual(
     expect.objectContaining({
       required: ["ref"],
@@ -352,6 +444,49 @@ test("finish accepts { ref, question } in forPerson and publishes matching JSON 
       }) as Record<string, unknown>,
     }),
   );
+});
+
+test("finish distinguishes a six-part Rails textarea from Talk360 years and separate fields", () => {
+  const finish = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const { description } = finish?.function.parameters.properties.forPerson as {
+    description: string;
+  };
+  expect(description).toContain("a separate concise question per missing fact");
+  expect(description).toContain("multi-part essay in one textarea");
+  expect(description).toContain("answerScope: 'employer'");
+  expect(description).toContain("Do not link it to a portable fact");
+  const forPerson = [
+    {
+      ref: "c1",
+      question:
+        "Describe your Rails years, versions, largest project, role, scaling challenges and results.",
+      answerScope: "employer",
+    },
+    {
+      ref: "c2",
+      question: "How many years of Rails experience do you have?",
+      answerScope: "global",
+      factKey: "rails_years",
+    },
+    {
+      ref: "c3",
+      question: "Which Rails versions have you used?",
+      answerScope: "global",
+      factKey: "rails_versions",
+    },
+  ];
+  expect(
+    parseApplyProposal(
+      "finish",
+      JSON.stringify({
+        reason: "The essay and two separate fields still need answers.",
+        needsPerson: true,
+        forPerson,
+      }),
+    ),
+  ).toMatchObject({ ok: true, proposal: { forPerson } });
 });
 
 test("finish rejects needsPerson: true with empty or omitted forPerson so the model supplies a handoff item", () => {
@@ -567,13 +702,29 @@ test("runtime validation still enforces pointer drag/hold and finish consolidate
 
 test("fill_fields description matches upload-halt and ordinary-field-continuation behavior", () => {
   const description = FILL_FIELDS_TOOL_DEFINITION.function.description;
+  expect(description).toContain("Keep correct committed answers and uploads");
+  expect(description).toContain("exact storedFactId");
+  expect(description).toContain("Omit unused properties");
   expect(description).toContain(
     "A failed or site-rejected upload halts remaining batch entries",
   );
   expect(description).toContain("thenContinue");
   expect(description).toContain("finishWhenReady");
   expect(description).toContain("returns a fresh page read");
-  expect(description).toContain("independent ordinary field errors");
+  expect(description).toContain(
+    "other entries still run after an ordinary failed entry",
+  );
+  expect(description).toContain(
+    'any failed entry leaves Continue unpressed (reported as "Continue not pressed: entry N failed.")',
+  );
+  expect(description).toContain(
+    "keeps finishWhenReady from finishing, with a one-line reason naming the failed entry or new validation errors",
+  );
+  const properties = FILL_FIELDS_TOOL_DEFINITION.function.parameters
+    .properties as Record<string, { description?: string }>;
+  expect(properties.thenContinue?.description).toContain(
+    "pressed only after every entry in the batch went through",
+  );
 });
 
 test("finish forPerson description clarifies non-own_browser cards have no answer sheet", () => {
@@ -783,4 +934,131 @@ test("finish tool accepts structured Needs you fact links on ref and refs items 
     }),
   );
   expect(invalidScope.ok).toBe(false);
+});
+
+// Batch 3 (Ensono #729): a self-note "Leave the Ensono form open; after you
+// confirm … I will complete the picker and submit" became an on-page step,
+// and the eligibility card quoted preferredRelocationRegions to the person.
+test("finish keeps onPage for the person's own page step and eligibility facts in plain words", () => {
+  const finish = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const properties = finish?.function.parameters.properties as Record<
+    string,
+    {
+      description?: string;
+      properties?: Record<string, { description?: string }>;
+      items?: { oneOf?: Array<{ properties?: Record<string, { description?: string }> }> };
+    }
+  >;
+  const forPerson = properties.forPerson;
+  expect(forPerson?.description).toContain(
+    "Never add an onPage item to keep the tab open, to wait for the person's answers or eligibility choice, or to say what Nestor will do afterwards",
+  );
+  const onPage = forPerson?.items?.oneOf?.find((entry) => entry.properties?.onPage)
+    ?.properties?.onPage;
+  expect(onPage?.description).toContain(
+    "A step the person must perform on the web page themselves",
+  );
+  expect(onPage?.description).toContain(
+    "Never a note to keep the tab open or a description of what Nestor will do after the person answers.",
+  );
+  const applicantFact =
+    properties.eligibilityConflictConfirmation?.properties?.applicantFact;
+  expect(applicantFact?.description).toContain(
+    "in the plain everyday words the person would use",
+  );
+  expect(applicantFact?.description).toContain(
+    "Never use internal field or record names such as preferredRelocationRegions",
+  );
+  expect(applicantFact?.description).toContain("applicantLocationRequirements");
+  expect(applicantFact?.description).toContain(
+    'Never write a subjectless fragment like "lives in Kosovo"',
+  );
+
+  const requirement =
+    properties.eligibilityConflictConfirmation?.properties?.requirement;
+  expect(requirement?.description).toContain("applicantLocationRequirements");
+
+  // Explanations/summaries (finish.reason) must also avoid raw JSON-LD / schema
+  // keys and never promise a question-only pause tab stays open in RAM.
+  const reason = properties.reason;
+  expect(reason?.description).toContain("applicantLocationRequirements");
+  expect(reason?.description).toContain(
+    "For a question-only or eligibility-choice pause with no onPage step, do not say the browser tab was left open",
+  );
+  expect(reason?.description).toContain(
+    "closes the tab on settle, then reopens and continues automatically once the person answers",
+  );
+  expect(forPerson?.description).toContain("applicantLocationRequirements");
+  expect(forPerson?.description).toContain(
+    "closes the tab on settle, and reopens and continues automatically once they answer",
+  );
+
+  const pickers = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "inspect_pickers",
+  );
+  expect(pickers?.function.description).toContain(
+    "search again with the common English or ASCII spelling and with the country name before asking the person",
+  );
+});
+
+test("deduplicated finish fact-link branches stay schema-identical, inline storedFactId avoids redundant record_answer_source, and submit_application prefers finish.sendOutcome for terminal outcomes", async () => {
+  const definitions = getApplyToolDefinitions();
+  const finish = definitions.find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const forPerson = finish?.function.parameters.properties.forPerson as {
+    items?: {
+      oneOf?: Array<{
+        properties?: Record<string, Record<string, unknown>>;
+      }>;
+    };
+  };
+  const branches = forPerson.items?.oneOf ?? [];
+  const factLinkKeys = [
+    "eligibilityKind",
+    "eligibilityCountry",
+    "roleSpecific",
+    "answerScope",
+    "profileTarget",
+    "factKey",
+    "sameAsTaskId",
+  ] as const;
+  const stripDescription = (schema: Record<string, unknown>) => {
+    const { description: _desc, ...rest } = schema;
+    void _desc;
+    return rest;
+  };
+  const primaryBranch = branches[1]?.properties ?? {};
+  for (const key of factLinkKeys) {
+    expect(typeof primaryBranch[key]?.description).toBe("string");
+  }
+  for (const idx of [2, 3, 4]) {
+    const branchProps = branches[idx]?.properties ?? {};
+    for (const key of factLinkKeys) {
+      expect(branchProps[key]).toEqual(stripDescription(primaryBranch[key]));
+    }
+  }
+
+  expect(FILL_FIELDS_TOOL_DEFINITION.function.description).toContain(
+    "do not repeat it with record_answer_source",
+  );
+  expect(
+    FILL_FIELDS_TOOL_DEFINITION.function.parameters.properties.fields.items
+      .properties.storedFactId.description,
+  ).toContain("do not repeat with record_answer_source");
+
+  const { answerSourceTool } = await import("./answer-source-tool");
+  const sourceTool = answerSourceTool({} as never, () => null);
+  expect(sourceTool.definition.function.description).toContain(
+    "already recorded and do not need record_answer_source",
+  );
+
+  const submit = definitions.find(
+    ({ function: definition }) => definition.name === "submit_application",
+  );
+  expect(submit?.function.description).toContain(
+    "pass sendOutcome directly inside finish in the same turn instead of a separate record_send_outcome turn",
+  );
 });

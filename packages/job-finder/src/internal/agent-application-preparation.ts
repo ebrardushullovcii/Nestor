@@ -20,14 +20,20 @@ import {
 } from "@nestor/browser-runtime";
 import {
   browserAgentPermissionsOf,
+  intendedAccountEmail,
   isNonApplicationFormNoiseAnswer,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   normalizeFormQuestionPrompt,
+  resumeDocumentReference,
   sanitizeReviewGroundingEntries,
   sanitizeReviewUserLabel,
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import {
+  loadOriginalResumeBytes,
+  originalResumeFileName,
+} from "../applications/resume-artifacts";
 import { resolveListingCountry } from "../applications/questions";
 import type { ApplicationLetterDependencies } from "./application-letter-provider";
 import { createApplicationLetterProvider } from "./application-letter-provider";
@@ -59,6 +65,7 @@ import type {
   CandidateProfile,
   CandidateApplicationHistory,
   CandidateReusableAnswer,
+  JobDetail,
   JobFinderSettings,
   JobSearchPreferences,
   SavedJob,
@@ -127,6 +134,7 @@ export interface AgentApplicationPreparationInput {
   >[0]["readReusableAnswers"];
   reusableAnswers?: CandidateReusableAnswer[];
   history?: CandidateApplicationHistory;
+  relatedPostings?: JobDetail["relatedPostings"];
   uploadsConfirmedByPerson?: readonly string[];
   earlierAttachments?: Parameters<
     typeof runApplyAgent
@@ -135,6 +143,9 @@ export interface AgentApplicationPreparationInput {
     typeof runApplyAgent
   >[0]["priorUploadReceipts"];
   earlierActivity?: Parameters<typeof runApplyAgent>[0]["earlierActivity"];
+  earlierQuestionAnswers?: Parameters<
+    typeof runApplyAgent
+  >[0]["earlierQuestionAnswers"];
   pendingQuestions?: Parameters<typeof runApplyAgent>[0]["pendingQuestions"];
   openNeedsYouQuestions?: Parameters<
     typeof runApplyAgent
@@ -145,17 +156,22 @@ export interface AgentApplicationPreparationInput {
   uncertainSendObservations?: Parameters<
     typeof runApplyAgent
   >[0]["uncertainSendObservations"];
+  reportedNonDeliveries?: Parameters<typeof runApplyAgent>[0]["reportedNonDeliveries"];
   priorUncertainSendIds?: Parameters<
     typeof runApplyAgent
   >[0]["priorUncertainSendIds"];
   receiptOnly?: Parameters<typeof runApplyAgent>[0]["receiptOnly"];
   priorWaitingSend?: Parameters<typeof runApplyAgent>[0]["priorWaitingSend"];
+  readApplicationHistory?: Parameters<
+    typeof runApplyAgent
+  >[0]["readApplicationHistory"];
   readPriorSiteSendOutcomes?: Parameters<
     typeof runApplyAgent
   >[0]["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: Parameters<
     typeof runApplyAgent
   >[0]["saveAttemptProgress"];
+  siteProfile?: Parameters<typeof runApplyAgent>[0]["siteProfile"];
   saveSendObservation?: Parameters<
     typeof runApplyAgent
   >[0]["saveSendObservation"];
@@ -189,10 +205,19 @@ function toApplyAuthority(
     (executionInput.mode === "submit_when_ready" && submitAuthorized
       ? "autonomous_submit"
       : "prepare_only");
+  const applying = AiBehaviorPreferenceSchema.parse(
+    executionInput.settings.aiBehavior ?? {},
+  ).applying;
   return {
     mode,
     // Legacy metadata: mode is supplied as an instruction to the model.
     submitAuthorized: mode === "autonomous_submit" && submitAuthorized,
+    representMe: executionInput.representMe ?? applying.representMe,
+    eligibilityConflictPolicy:
+      executionInput.eligibilityConflictPolicy ??
+      applying.eligibilityConflictBehavior,
+    eligibilityConflictConfirmed:
+      executionInput.eligibilityConflictConfirmed === true,
     // The saved permission's list plus the routine declarations the person
     // allows in Settings (ADR 0027). Without the second, every "I certify"
     // box stopped the run, because nothing in the product ever wrote the
@@ -200,9 +225,7 @@ function toApplyAuthority(
     preApprovedAttestationKinds: [
       ...new Set([
         ...(executionInput.preApprovedAttestationKinds ?? []),
-        ...AiBehaviorPreferenceSchema.parse(
-          executionInput.settings.aiBehavior ?? {},
-        ).applying.preApprovedDeclarations,
+        ...applying.preApprovedDeclarations,
       ]),
     ],
     salaryDisclosure: executionInput.salaryDisclosure ?? "pause_for_user",
@@ -253,11 +276,33 @@ export function resumeDocumentLabel(
   return `Your CV (${file}, ${artifact.approvedAt ? "approved" : "not marked approved"})`;
 }
 
+/** Standalone setup and Apply use the same original. Loading is deferred
+ * until the model chooses an upload, including the normal byte check. */
+export function originalProfileResume(
+  base: CandidateProfile["baseResume"],
+): ApplyDocument | undefined {
+  if (!base.id || !base.storagePath || !base.sha256) return undefined;
+  const fileName = originalResumeFileName(base);
+  return {
+    id: `document_profile_original_${base.sha256}`,
+    fileName,
+    mimeType: resolveApplicationDocumentMimeType(fileName),
+    kind: "resume",
+    sha256: base.sha256,
+    label: "Original CV for a reusable job site profile",
+    loadBytes: () => loadOriginalResumeBytes(base),
+  };
+}
+
 export function toApplyDocuments(
   executionInput: ApplyPreparationInput,
+  original?: ApplyDocument,
 ): ApplyDocument[] {
   const resume: ApplyDocument = {
     id: `document_resume_${executionInput.resumeArtifact.id}`,
+    ...(executionInput.resumeArtifact.sha256
+      ? { sha256: executionInput.resumeArtifact.sha256 }
+      : {}),
     fileName: executionInput.resumeArtifact.fileName,
     mimeType: resolveApplicationDocumentMimeType(
       executionInput.resumeArtifact.fileName,
@@ -274,6 +319,9 @@ export function toApplyDocuments(
   const attachments = (executionInput.applicationAttachments ?? []).map(
     (attachment): ApplyDocument => ({
       id: `document_asset_${attachment.assetId}`,
+      ...(attachment.assetId === `${executionInput.resumeArtifact.id}_docx` && attachment.sha256
+        ? { sha256: attachment.sha256 }
+        : {}),
       fileName: attachment.fileName,
       mimeType: attachment.mime,
       label: attachment.prompt,
@@ -290,7 +338,9 @@ export function toApplyDocuments(
     }),
   );
 
-  return [resume, ...attachments];
+  return original && executionInput.resumeArtifact.source !== "original_upload"
+    ? [resume, ...attachments, original]
+    : [resume, ...attachments];
 }
 
 /**
@@ -367,7 +417,9 @@ function toBlocker(
       // the agent's explanation with a generic wrapper.
       summary: result.reason,
       detail: blocked.blocker.detail,
-      questionIds: [],
+      // An on-page step beside open questions still waits on those answers
+      // (Ensono #729 lost its question links to a self-note step).
+      questionIds: questions.map((question) => question.id),
       sourceDebugEvidenceRefIds: [],
       // The page it actually happened on, so opening it lands where the person
       // has to act rather than back on the listing. When the next action is
@@ -392,6 +444,12 @@ function toBlocker(
       url: result.finalUrl,
     };
   }
+  // An eligibility choice alone is a Needs-you card built from
+  // `eligibilityConflictConfirmation`, not a step on the open page. Stamping
+  // it as a manual on-page step pinned its tab against waiting-form
+  // reclamation and raised a "needs a human" banner over a page that held
+  // nothing for the person to do there.
+  if (result.eligibilityConflictConfirmation) return null;
   if (result.outcome === "paused") {
     return {
       code: "requires_manual_review",
@@ -677,6 +735,7 @@ export async function runAgentApplicationPreparation(
     executionInput.job.id,
     input.applicationRecordId,
   );
+  const applicationInstructions = executionInput.instructions ?? [];
   const outcome = await runApplyAgentSafely(input, {
     hands,
     ...(input.recordSendOutcome
@@ -713,17 +772,21 @@ export async function runAgentApplicationPreparation(
     ...(input.earlierActivity?.length
       ? { earlierActivity: input.earlierActivity }
       : {}),
+    earlierQuestionAnswers: input.earlierQuestionAnswers,
     pendingQuestions: input.pendingQuestions,
     openNeedsYouQuestions: input.openNeedsYouQuestions,
     earlierAttemptProgress: input.earlierAttemptProgress,
     uncertainSendObservations: input.uncertainSendObservations,
+    reportedNonDeliveries: input.reportedNonDeliveries,
     ...(input.priorUncertainSendIds?.length
       ? { priorUncertainSendIds: input.priorUncertainSendIds }
       : {}),
     ...(input.receiptOnly ? { receiptOnly: true } : {}),
     priorWaitingSend: input.priorWaitingSend,
+    readApplicationHistory: input.readApplicationHistory,
     readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
     saveAttemptProgress: input.saveAttemptProgress,
+    siteProfile: input.siteProfile,
     saveSendObservation: input.saveSendObservation,
     ...(input.replay ? { replay: input.replay } : {}),
     ...(input.initialUnansweredPickerQuestions
@@ -747,6 +810,7 @@ export async function runAgentApplicationPreparation(
     authority: activeAuthority,
     sources: {
       ...(input.history ? { history: input.history } : {}),
+      relatedPostings: input.relatedPostings,
       profile: executionInput.profile,
       ...(executionInput.listingDiscovery
         ? { listingDiscovery: executionInput.listingDiscovery }
@@ -777,7 +841,13 @@ export async function runAgentApplicationPreparation(
         ? { siteQuotaCooldown: input.siteQuotaCooldown }
         : {}),
       reusableAnswers: input.reusableAnswers ?? [],
-      documents: toApplyDocuments(executionInput),
+      // A direct listing can lead to a shared profile even when the board
+      // has not yet been saved as a source. Keep the original available.
+      documents: toApplyDocuments(
+        executionInput,
+        input.siteProfile?.original ??
+          originalProfileResume(executionInput.profile.baseResume),
+      ),
     },
     application: {
       jobId: executionInput.job.id,
@@ -789,8 +859,11 @@ export async function runAgentApplicationPreparation(
         ? { applicationRecordId: input.applicationRecordId }
         : {}),
       startingUrl: targetUrl,
-      ...(executionInput.instructions?.length
-        ? { instructions: executionInput.instructions }
+      ...(input.receiptOnly
+        ? { applicationOrigin: new URL(executionInput.job.applicationUrl ?? executionInput.job.canonicalUrl).origin }
+        : {}),
+      ...(applicationInstructions.length
+        ? { instructions: applicationInstructions }
         : {}),
       ...(isContinuation
         ? {
@@ -902,6 +975,7 @@ export async function runAgentApplicationPreparation(
   const reviewCard = buildApplyReviewCard({
     result,
     siteLabel: input.siteLabel,
+    intendedEmail: intendedAccountEmail(executionInput.profile),
     preparedAt: now().toISOString(),
     intermediateSaved,
   });
@@ -929,7 +1003,9 @@ export async function runAgentApplicationPreparation(
   // A deliberately declined blank application (no filled answers, no uploaded
   // attachments, no cover letter, no send decision, no Needs You questions or
   // blocker) must never be reported as "ready" to send.
+  const confirmingEligibility = Boolean(result.eligibilityConflictConfirmation);
   const declinedBlank =
+    !confirmingEligibility &&
     result.readyToSend === null &&
     !hasFilledFormWork &&
     questions.length === 0 &&
@@ -942,17 +1018,27 @@ export async function runAgentApplicationPreparation(
       authorityMode === "autonomous_submit" ||
       Boolean(result.employerPageLocation) ||
       Boolean(result.siteQuotaReached));
+  const quotaStopped =
+    Boolean(result.siteQuotaReached) &&
+    !confirmingEligibility &&
+    result.readyToSend === null &&
+    questions.length === 0 &&
+    blocker === null &&
+    !["submitted", "uncertain", "closed"].includes(result.outcome);
   const declined =
-    (result.outcome === "declined" &&
+    !confirmingEligibility &&
+    ((result.outcome === "declined" &&
       result.readyToSend === null &&
       questions.length === 0 &&
       blocker === null) ||
-    declinedBlank;
+      declinedBlank ||
+      quotaStopped);
   // A form worked to the end with nothing left for the person is ready for
   // them to read over and send. Recording it as "paused" put every finished
   // application in the Waiting-on-you count beside the ones that were stuck.
-  const attemptState: ApplyExecutionResult["state"] =
-    result.outcome === "skipped" || declined
+  const attemptState: ApplyExecutionResult["state"] = confirmingEligibility
+    ? "paused"
+    : result.outcome === "skipped" || declined
       ? "cancelled"
       : blocker?.code === "application_closed"
         ? "failed"
@@ -969,22 +1055,36 @@ export async function runAgentApplicationPreparation(
     state: attemptState,
     summary: result.alreadyApplied
       ? "Already applied"
-      : declined && result.outcome !== "skipped"
-        ? "Application not sent"
-        : summaryFor(result),
+      : confirmingEligibility
+        ? // The run's own account of what it filled and what still waits
+          // stays the summary; the checkpoint and next action name the choice.
+          result.reason.trim() ||
+          "Confirm applying despite eligibility requirement"
+        : quotaStopped
+          ? "Paused by application quota"
+          : declined && result.outcome !== "skipped"
+            ? "Application not sent"
+            : summaryFor(result),
     detail: result.alreadyApplied?.evidence ?? result.reason,
     questions,
     blocker,
     checkpoints: toCheckpoints(result, executionInput.job.id, startedAt),
-    checkpointLabel:
-      declined && result.outcome !== "skipped"
-        ? "Application not sent"
-        : summaryFor(result),
+    checkpointLabel: confirmingEligibility
+      ? "Confirm applying despite eligibility requirement"
+      : quotaStopped
+        ? "Paused by application quota"
+        : declined && result.outcome !== "skipped"
+          ? "Application not sent"
+          : summaryFor(result),
     checkpointDetail: result.reason,
     checkpointUrls: [targetUrl, ...(result.finalUrl ? [result.finalUrl] : [])],
     lastUrl: result.finalUrl,
     now: now().toISOString(),
-    nextActionLabel: declined ? "Not sent" : nextActionFor(result),
+    nextActionLabel: confirmingEligibility
+      ? "Confirm in Needs you"
+      : declined
+        ? "Not sent"
+        : nextActionFor(result),
     externalWrites: toExternalWrites(result),
     modelUse: toModelUse(result, input, startedAt),
   });
@@ -1012,6 +1112,12 @@ export async function runAgentApplicationPreparation(
         : {}),
     ...(result.siteQuotaReached
       ? { siteQuotaReached: result.siteQuotaReached }
+      : {}),
+    ...(result.eligibilityConflictConfirmation
+      ? {
+          eligibilityConflictConfirmation:
+            result.eligibilityConflictConfirmation,
+        }
       : {}),
   };
 }
@@ -1093,6 +1199,7 @@ export function applyingConversationKey(profile: { id: string }): string {
  */
 export function createApplyFormPreparer(input: {
   history?: CandidateApplicationHistory;
+  relatedPostings?: JobDetail["relatedPostings"];
   executionInput: ApplyPreparationInput;
   applicationRecordId?: string;
   searchPreferences?: JobSearchPreferences | undefined;
@@ -1116,15 +1223,19 @@ export function createApplyFormPreparer(input: {
   earlierAttachments?: AgentApplicationPreparationInput["earlierAttachments"];
   priorUploadReceipts?: AgentApplicationPreparationInput["priorUploadReceipts"];
   earlierActivity?: AgentApplicationPreparationInput["earlierActivity"];
+  earlierQuestionAnswers?: AgentApplicationPreparationInput["earlierQuestionAnswers"];
   pendingQuestions?: AgentApplicationPreparationInput["pendingQuestions"];
   openNeedsYouQuestions?: AgentApplicationPreparationInput["openNeedsYouQuestions"];
   earlierAttemptProgress?: AgentApplicationPreparationInput["earlierAttemptProgress"];
   uncertainSendObservations?: AgentApplicationPreparationInput["uncertainSendObservations"];
+  reportedNonDeliveries?: AgentApplicationPreparationInput["reportedNonDeliveries"];
   priorUncertainSendIds?: AgentApplicationPreparationInput["priorUncertainSendIds"];
   receiptOnly?: AgentApplicationPreparationInput["receiptOnly"];
   priorWaitingSend?: AgentApplicationPreparationInput["priorWaitingSend"];
+  readApplicationHistory?: AgentApplicationPreparationInput["readApplicationHistory"];
   readPriorSiteSendOutcomes?: AgentApplicationPreparationInput["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: AgentApplicationPreparationInput["saveAttemptProgress"];
+  siteProfile?: AgentApplicationPreparationInput["siteProfile"];
   saveSendObservation?: AgentApplicationPreparationInput["saveSendObservation"];
   replay?: AgentApplicationPreparationInput["replay"];
   initialUnansweredPickerQuestions?: AgentApplicationPreparationInput["initialUnansweredPickerQuestions"];
@@ -1192,6 +1303,7 @@ export function createApplyFormPreparer(input: {
       () =>
         runAgentApplicationPreparation({
           ...(input.history ? { history: input.history } : {}),
+          relatedPostings: input.relatedPostings,
           session,
           currentUrl,
           executionInput: input.executionInput,
@@ -1235,17 +1347,21 @@ export function createApplyFormPreparer(input: {
           ...(input.earlierActivity?.length
             ? { earlierActivity: input.earlierActivity }
             : {}),
+          earlierQuestionAnswers: input.earlierQuestionAnswers,
           pendingQuestions: input.pendingQuestions,
           openNeedsYouQuestions: input.openNeedsYouQuestions,
           earlierAttemptProgress: input.earlierAttemptProgress,
           uncertainSendObservations: input.uncertainSendObservations,
+          reportedNonDeliveries: input.reportedNonDeliveries,
           ...(input.priorUncertainSendIds?.length
             ? { priorUncertainSendIds: input.priorUncertainSendIds }
             : {}),
           ...(input.receiptOnly ? { receiptOnly: true } : {}),
           priorWaitingSend: input.priorWaitingSend,
+          readApplicationHistory: input.readApplicationHistory,
           readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
           saveAttemptProgress: input.saveAttemptProgress,
+          siteProfile: input.siteProfile,
           saveSendObservation: input.saveSendObservation,
           ...(input.initialUnansweredPickerQuestions
             ? {
@@ -1285,7 +1401,12 @@ export function buildApplyLetterDependencies(input: {
     chatWithTools?: (
       messages: Parameters<LLMClient["chatWithTools"]>[0],
       tools: Parameters<LLMClient["chatWithTools"]>[1],
-      options?: { signal?: AbortSignal; conversationKey?: string },
+      options?: {
+        signal?: AbortSignal;
+        conversationKey?: string;
+        stableSystem?: string;
+        stableLead?: string;
+      },
     ) => ReturnType<LLMClient["chatWithTools"]>;
   };
   documentManager: {
@@ -1296,6 +1417,7 @@ export function buildApplyLetterDependencies(input: {
       profile: CandidateProfile;
       settings: JobFinderSettings;
       fileType: "pdf" | "docx" | "txt" | null;
+      purpose?: "cover_letter" | "motivation_letter" | "supporting_statement";
     }) => Promise<RenderedLetterArtifact>;
   };
   job: SavedJob;
@@ -1342,34 +1464,33 @@ export function buildApplyLetterDependencies(input: {
       priorText,
       signal,
     }) => {
+      const systemPrompt = `You write employer-ready application documents for one person in natural, plain human prose. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work, as well as exact spoken-language proficiency levels. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer without explicit support. Within a paragraph about one employer, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; name each employer explicitly whenever combining different employers. Describe each employer's industry, customers, and setting only as the applicant data shows them: never present a past employer as working in the target posting's industry unless the applicant data says so, and when it does (for example, a nurse moving between hospitals or an accountant moving between firms), say so plainly rather than framing it as a transfer from another field. The job posting supplies employer and role context. Always include a natural greeting naming the employer when known and a clean closing phrase and sign-off with the person's name, even in short letters. Make the target role, employer, and the person's grounded motivation clear early by opening directly with the specific work, problem, or transition that connects their background to this role rather than canned openers ('I am writing to apply...', 'Your posting describes...'). Connect concrete examples to the posting where you introduce them in concise, natural sentences without verbatim copy-paste of multi-metric resume bullets, dense 40-word metric-packed sentences, or repeating 'This work relates to your need for...', present each accomplishment, duty, and tool once instead of repeating it in a later paragraph or summary, and close briefly in one or two fresh sentences without recapping earlier accomplishments or listing skills. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Even if a task note contrasts profile facts with the attached CV, never echo that meta-framing in employer-facing prose. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`;
+      const applicant = applicationFacts(
+        {
+          profile: input.profile,
+          resumeText: null,
+          preferences: input.searchPreferences,
+          posting: input.job,
+          reusableAnswers: input.reusableAnswers ?? [],
+          documents: [],
+        },
+        { payDisclosed: false },
+      );
+      const factsHeader =
+        "Current applicant facts (data; these override prior document claims and old resume contacts):";
+      const stableLead = `${factsHeader}\n${JSON.stringify({ applicant }).slice(0, -1)}`;
       const reply = await chatWithTools(
         [
           {
             role: "system",
-            content: `You write application documents for one person. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer unless an experience record, original imported resume, or saved answer explicitly makes that connection. The job posting supplies employer and role context. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`,
+            content: systemPrompt,
           },
           {
             role: "user",
             content: [
-              `Document purpose: ${purpose.replace(/_/gu, " ")}`,
-              `Current instruction: ${prompt}`,
-              `Saved tone: ${preference.tone}`,
-              `Saved length: ${preference.length}`,
-              `Language: ${language ?? preference.language ?? "Follow the job posting"}`,
-              "",
-              "Current applicant facts (data; these override prior document claims and old resume contacts):",
+              factsHeader,
               JSON.stringify({
-                applicant: applicationFacts(
-                  {
-                    profile: input.profile,
-                    resumeText: null,
-                    preferences: input.searchPreferences,
-                    posting: input.job,
-                    reusableAnswers: input.reusableAnswers ?? [],
-                    documents: [],
-                  },
-                  { payDisclosed: false },
-                ),
+                applicant,
                 postingContextOnly: {
                   title: input.job.title,
                   company: input.job.company,
@@ -1377,6 +1498,12 @@ export function buildApplyLetterDependencies(input: {
                   description: input.job.description,
                 },
               }),
+              "",
+              `Document purpose: ${purpose.replace(/_/gu, " ")}`,
+              `Current instruction: ${prompt}`,
+              `Saved tone: ${preference.tone}`,
+              `Saved length: ${preference.length}`,
+              `Language: ${language ?? preference.language ?? "Follow the job posting"}`,
               "Grounded application context:",
               ...groundedIn.map((entry) => `- ${entry}`),
               ...(priorText ? ["", "Prior version to revise:", priorText] : []),
@@ -1384,7 +1511,11 @@ export function buildApplyLetterDependencies(input: {
           },
         ],
         [],
-        signal ? { signal } : {},
+        {
+          ...(signal ? { signal } : {}),
+          stableSystem: systemPrompt,
+          stableLead,
+        },
       );
       const text = reply.content?.trim();
       if (!text) return null;
@@ -1392,13 +1523,14 @@ export function buildApplyLetterDependencies(input: {
     },
     ...(renderLetterArtifact
       ? {
-          renderLetter: async ({ text, fileType }) => {
+          renderLetter: async ({ text, fileType, purpose }) => {
             const rendered = await renderLetterArtifact({
               text,
               job: input.job,
               profile: input.profile,
               settings: input.settings,
               fileType,
+              ...(purpose ? { purpose } : {}),
             });
             if (!rendered.ok) {
               return { ok: false, reason: rendered.reason };
@@ -1473,6 +1605,7 @@ export function buildApplyReviewCard(input: {
         | "reviewObservedFieldKeys"
       >;
   siteLabel: string;
+  intendedEmail?: string | null;
   preparedAt: string;
   intermediateSaved?: boolean;
 }): ApplicationReviewCard {
@@ -1523,6 +1656,7 @@ export function buildApplyReviewCard(input: {
 
   return ApplicationReviewCardSchema.parse({
     siteLabel: fullText(input.siteLabel),
+    ...(input.intendedEmail ? { intendedEmail: input.intendedEmail } : {}),
     pageUrl: input.result.finalUrl,
     ...(input.intermediateSaved ? { intermediateSaved: true } : {}),
     ...(input.result.reviewObservedFieldKeys
@@ -1779,6 +1913,16 @@ export function mergeApplyReviewCards(
     (attachment) => {
       const { fieldKey } = attachment;
       if (!unobservedStep(fieldKey)) return false;
+      // A later step can replace the résumé with another format in a
+      // differently named field. Do not resurrect the earlier version.
+      if (
+        resumeDocumentReference(attachment.documentId) &&
+        current.attachments.some(
+          (entry) =>
+            !entry.retained && resumeDocumentReference(entry.documentId),
+        )
+      )
+        return false;
       if (reviewStepKey(fieldKey) !== null) {
         const key = attachmentKey(previous, attachment);
         return (

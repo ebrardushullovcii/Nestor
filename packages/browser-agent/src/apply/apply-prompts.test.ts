@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyObservationView,
   createApplySystemPrompt,
+  createApplyUserPrompt,
   describeObservation,
   describeObservationUpdate,
   formatApplyObservationView,
@@ -10,12 +11,17 @@ import {
 import { observedCommittedCallingCode } from "./phone-answer";
 import { buildApplyFormObservation } from "./page-hands";
 import { applicationResumeFactsMessage } from "./model-facts";
+import { LANGUAGE_REQUIREMENT_RULE } from "../shared-eligibility";
+import { describeBrowserPermissions } from "../browser-permission-policy";
 import type { ApplyAgentConfig } from "./types";
 
 function promptConfig(
   mode: ApplyAgentConfig["authority"]["mode"] = "autonomous_submit",
 ): ApplyAgentConfig {
   return {
+    // The task includes UTC milliseconds. A wall clock ending in :01.350Z
+    // would otherwise look like a hard-coded pay multiplier in the prompt.
+    now: () => new Date("2026-11-09T08:30:00.000Z"),
     hands: {} as ApplyAgentConfig["hands"],
     authority: {
       mode,
@@ -38,7 +44,74 @@ function promptConfig(
   };
 }
 
+function taskConfig(
+  mode: ApplyAgentConfig["authority"]["mode"],
+): ApplyAgentConfig {
+  const config = promptConfig(mode);
+  config.sources.posting = {
+    ...config.sources.posting,
+    title: "Engineer",
+    company: "Acme",
+  };
+  return config;
+}
+
 describe("createApplySystemPrompt", () => {
+  it("gives a retry the original call to check before filling, distinct from a first application", () => {
+    const config = promptConfig();
+    config.sources.posting = { ...config.sources.posting, title: "Analyst", company: "Acme" };
+    const first = createApplyUserPrompt(config);
+    expect(first).not.toContain("Earlier sends");
+    expect(first).toContain("Keep correct committed answers");
+    expect(first).toContain("Only refill what is missing, wrong or rejected.");
+    const retry = createApplyUserPrompt({
+      ...config,
+      reportedNonDeliveries: [{
+        sendCallId: "call_original",
+        attemptedAt: "2026-11-09T08:30:00Z",
+        reportedAt: "2026-11-09T08:40:00Z",
+        actionIssued: null,
+        destination: { origin: "https://jobs.replica.test", safePath: "/apply/1" },
+      }],
+    });
+    expect(retry).toContain("call_original");
+    expect(retry).toContain("The person marked");
+    expect(retry).toContain("Before filling or sending");
+    expect(retry).toContain("record_send_outcome with the original sendCallId");
+    expect(retry).toContain("never received, continue");
+    expect(retry).not.toContain("Only refill");
+  });
+
+  it("distinguishes reusable board setup from a job submission, including a saved file when no source was registered", () => {
+    const config = promptConfig();
+    const sources = {
+      ...config.sources,
+      posting: { ...config.sources.posting, title: "Analyst", company: "Acme" },
+    };
+    expect(createApplySystemPrompt(config)).toContain(
+      "Signup and profile saves never confirm submission",
+    );
+    const ordinary = createApplyUserPrompt({ ...config, sources });
+    expect(ordinary).toContain("savedResume in submit_application");
+    expect(ordinary).not.toContain("record_site_profile");
+    const board = createApplyUserPrompt({
+      ...config,
+      sources,
+      siteProfile: {
+        label: "Example",
+        url: "https://board.test/",
+        save: () => true,
+      },
+    });
+    for (const prompt of [ordinary, board]) {
+      expect(prompt).toContain("use only the original CV, even when Apply sends that profile without a separate upload");
+      expect(prompt).toContain("For an attachment or choice limited to this application, use the selected job resume");
+      expect(prompt).toContain("Omit it for a new application upload or unclear reuse");
+    }
+    expect(board).toContain("record_site_profile");
+    expect(board).toContain("savedResume in submit_application");
+  });
+
   it("stays at or under 12 KiB (12,288 UTF-8 bytes) across realistic configs", () => {
     const allDeclarations: ApplyAgentConfig["authority"]["preApprovedAttestationKinds"] =
       [
@@ -54,6 +127,8 @@ describe("createApplySystemPrompt", () => {
         ...promptConfig("autonomous_submit"),
         authority: {
           ...promptConfig("autonomous_submit").authority,
+          representMe: true,
+          eligibilityConflictPolicy: "ask_once",
           preApprovedAttestationKinds: allDeclarations,
           salaryDisclosure: "answer_from_profile",
         },
@@ -112,6 +187,144 @@ describe("createApplySystemPrompt", () => {
     }
   });
 
+  it("keeps at least 400 bytes of the 12 KiB budget free for every setting combination", () => {
+    const allDeclarations: ApplyAgentConfig["authority"]["preApprovedAttestationKinds"] =
+      [
+        "truthfulness_certification",
+        "privacy_notice_acknowledgement",
+        "terms_acceptance",
+        "background_check_consent",
+        "equal_opportunity_self_identification",
+        "marketing_contact_consent",
+      ];
+    let largest = 0;
+    for (const mode of [
+      "prepare_only",
+      "confirm_before_submit",
+      "autonomous_submit",
+    ] as const)
+      for (const representMe of [true, false])
+        for (const [eligibilityConflictPolicy, eligibilityConflictConfirmed] of [
+          ["skip", false],
+          ["ask_once", false],
+          ["always_apply", false],
+          ["always_apply", true],
+        ] as const)
+          for (const coverLetterPolicy of [
+            "never",
+            "when_required",
+            "when_possible",
+          ] as const)
+            for (const writtenAnswerLength of ["short", "full"] as const)
+              for (const salaryDisclosure of [
+                "answer_from_profile",
+                "pause_for_user",
+              ] as const)
+                for (const on of [true, false]) {
+                  const base = promptConfig(mode);
+                  const bytes = Buffer.byteLength(
+                    createApplySystemPrompt({
+                      ...base,
+                      authority: {
+                        ...base.authority,
+                        representMe,
+                        eligibilityConflictPolicy,
+                        eligibilityConflictConfirmed,
+                        preApprovedAttestationKinds: allDeclarations,
+                        salaryDisclosure,
+                      },
+                      writing: {
+                        coverLetterPolicy,
+                        writtenAnswerLength,
+                        preApprovedDeclarations: [...allDeclarations],
+                      },
+                      browserPermissions: {
+                        solveCaptchas: on,
+                        signIn: on,
+                        googleSignIn: on,
+                        createAccounts: on,
+                      },
+                    }),
+                    "utf8",
+                  );
+                  largest = Math.max(largest, bytes);
+                }
+    // Detail that does not need to sit in the system prompt belongs in the
+    // first task message, so the next fix does not have to rewrite this one.
+    expect(12_288 - largest).toBeGreaterThanOrEqual(400);
+  });
+
+  // Batch 3 (EverAI #726, Ensono #729): the task message carries the detail
+  // the 12 KiB system prompt has no room for.
+  it("tells the task to apply a saved pay rule to gross bands, retry location spellings and keep onPage for the person's own step", () => {
+    for (const mode of [
+      "prepare_only",
+      "confirm_before_submit",
+      "autonomous_submit",
+    ] as const) {
+      const system = createApplySystemPrompt(promptConfig(mode)).replace(
+        /\s+/gu,
+        " ",
+      );
+      expect(system).toContain(
+        "Read preferences.compensation and saved pay answers/rules for gross/net",
+      );
+      const task = createApplyUserPrompt(taskConfig(mode));
+      // A banded gross choice such as "Up to 70,000€" … "More than 130,000€"
+      // with a saved "convert net to gross as a careful person would" rule
+      // and an after_tax profile range is answered from the rule.
+      expect(task).toContain(
+        "preferences.compensation holds figures and their tax basis only.",
+      );
+      expect(task).toContain(
+        "choose the band that contains the estimate (its midpoint for a range)",
+      );
+      expect(task).toContain(
+        "Following the person's rule is not inventing a multiplier.",
+      );
+      expect(task).toContain(
+        "try the common English or ASCII spelling without diacritics and the city with its country name before asking",
+      );
+      expect(task).toContain(
+        "forPerson onPage is only for an action the person must take on the web page themselves",
+      );
+      expect(task).toContain(
+        "Never use it to keep the tab open or to describe what Nestor will do after the person answers",
+      );
+    }
+    const receipt = createApplyUserPrompt({
+      ...taskConfig("autonomous_submit"),
+      receiptOnly: true,
+    });
+    expect(receipt).not.toContain("forPerson onPage is only");
+    expect(receipt).not.toContain("searchable location or city picker");
+  });
+
+  // An optional post-submit upsell (e.g. a video intro offering "Maybe
+  // later") covered the confirmation and left the send uncertain until a
+  // deferred receipt check. The guidance lives in the task message only.
+  it("lets the task dismiss a clearly optional post-submit prompt once to read the result, never re-submitting", () => {
+    const rule =
+      "After submit_application, if a clearly optional prompt or upsell (such as a video intro, survey or profile nudge offering Skip, Maybe later or No thanks) covers the result without showing the application form again, you may dismiss it once with that option to read the confirmation or status behind it. Never press submit again.";
+    for (const mode of [
+      "prepare_only",
+      "confirm_before_submit",
+      "autonomous_submit",
+    ] as const) {
+      expect(createApplyUserPrompt(taskConfig(mode))).toContain(rule);
+      expect(
+        createApplySystemPrompt(promptConfig(mode)).replace(/\s+/gu, " "),
+      ).not.toContain("Maybe later");
+    }
+    // A deferred receipt check can land on the same prompt.
+    expect(
+      createApplyUserPrompt({
+        ...taskConfig("autonomous_submit"),
+        receiptOnly: true,
+      }),
+    ).toContain(rule);
+  });
+
   describe.each([
     "prepare_only",
     "confirm_before_submit",
@@ -127,7 +340,8 @@ describe("createApplySystemPrompt", () => {
         "no-progress submit/CTA/pointer/checkbox loops",
         "check final CTA enabled",
         "own_browser if blocked/refused",
-        "(prior interviews/apps, product use, qualifications); prior employment uses work history",
+        "Missing records do not prove No for specific factual questions (prior employment, interviews, applications, product use, qualifications)",
+        "Work history confirms named employers. Never assume it lists every job.",
         "never fabricate samples/transcripts/certs",
         "Never guess Yes/No for required unrecorded personal checks",
         "willingness to relocate",
@@ -145,10 +359,15 @@ describe("createApplySystemPrompt", () => {
 
     it("batches visible fields, preserves edit semantics and verifies parsed dates", () => {
       expect(prompt).toContain(
-        "Batch all visible answerable fields, choices, and uploads per step in one fill_fields call",
+        "Batch visible fields, choices and uploads needing changes in one fill_fields call",
       );
       expect(prompt).toContain("Hispanic/Latino before Race");
       expect(prompt).toContain("inspect_pickers");
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "batch one select per missing option on the same ref",
+      );
+      expect(task).toContain("verify selectedItems");
       expect(prompt).toContain("type_keys/press_key");
       expect(prompt).toContain(
         "Use thenContinue for Next/Continue when required fields are answered",
@@ -180,12 +399,16 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain(
         "Missing records do not prove No for specific factual questions",
       );
-      expect(prompt).toContain("storedFactId optional");
+      expect(prompt).toContain("Copy storedFactId for each reuse, even Yes/No");
+      expect(prompt).not.toContain("storedFactId optional");
       expect(prompt).toContain("proofBank[].provenance");
       expect(prompt).toContain("never transfer across employers");
       expect(prompt).toContain("workAuthorizationInOwnWords");
       expect(prompt).toContain("willingToTravel");
       expect(prompt).toContain("ask only for missing commitments");
+      expect(prompt).toContain(
+        "General willingness does not confirm specific dates, frequency or duration. Reuse matching commitments.",
+      );
       expect(prompt).toContain(
         'Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer',
       );
@@ -199,6 +422,16 @@ describe("createApplySystemPrompt", () => {
       );
     });
 
+    it("grounds residence and sponsorship-free authorization in this role's location", () => {
+      expect(prompt).toContain("For each role check country scope");
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain("Never carry over a Yes from another location at the same employer");
+      expect(task).toContain("Remote - Europe role does not establish eligibility for a United Kingdom role");
+      expect(task).toContain('"Hybrid or remotely" proves neither residence there nor permission');
+      expect(task).toContain("Under always_apply, answer No for a known mismatch");
+      expect(task).toContain("pause in Needs you via forPerson");
+    });
+
     it("uses live eligibility and saved history to decline, and records narrower locations", () => {
       expect(prompt).toContain(
         "Distinguish physical residence from legal work authorization (authorization never satisfies current residence)",
@@ -209,12 +442,92 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("alreadyApplied");
     });
 
+    it("distinguishes missing facts from a negative answer across required choices", () => {
+      const config = promptConfig(mode);
+      config.sources.posting = {
+        ...config.sources.posting,
+        title: "Engineer",
+        company: "Acme",
+      };
+      const task = createApplyUserPrompt(config);
+      expect(task).toContain(
+        "A language missing from spokenLanguages has unknown proficiency: ask, never decline for it.",
+      );
+      expect(task).toContain("required Yes/No about recording an interview");
+      expect(task).toContain("ask once via forPerson");
+      // "No" about the person's own circumstances is a claim, not a default.
+      expect(task).toContain(
+        `Any Yes/No about the person's own history, legal status, obligations, relationships or health is a factual claim, and "No" asserts it as much as "Yes": non-compete or conflict of interest, relatives or friends at the employer, prior termination, criminal record, health or disability.`,
+      );
+      expect(task).toContain(
+        "otherwise ask once when required and leave it blank when optional",
+      );
+    });
+
+    it("distinguishes interviews from employment dates and covers requested prior roles", () => {
+      const config = taskConfig(mode);
+      const task = createApplyUserPrompt(config);
+      expect(task).toContain("availableStartDate is when employment can begin");
+      expect(task).toContain("An interview date or a time to take a call needs its own evidence");
+      expect(task).toContain("each requested role in the supplied history");
+      expect(task).toContain("Keep current roles open-ended");
+    });
+
+    it("keeps legal declarations within their proven time and legal scope", () => {
+      const prompt = createApplyUserPrompt(taskConfig(mode));
+      expect(prompt).toContain("time window and legal scope cover the question");
+      expect(prompt).toContain("No unspent/pending convictions");
+      expect(prompt).toContain("pleas in the last 10 years or ever. Ask once");
+    });
+
+    it("answers self-identification only from saved answers and declines without one", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "Self-identification (gender, race/ethnicity, veteran, disability) comes only from confirmed saved answers; Profile has no such fields",
+      );
+      expect(task).toContain(
+        '"No" (not a veteran, no disability) is a factual claim',
+      );
+      expect(task).toContain(
+        "choose the offered decline or prefer-not-to-say option when the question is required, and leave it blank when optional",
+      );
+      expect(prompt).toContain(
+        'Self-identification: saved answers only ("No" is a claim), else decline if required.',
+      );
+      expect(prompt).not.toContain("answered from your profile");
+    });
+
+    it("needs the person's recording decision for a box bundling recording with privacy consent", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "one checkbox bundling recording or an AI notetaker with privacy consent, needs its own recording decision (a saved answer, else ask once)",
+      );
+      expect(task).toContain(
+        "privacy and terms settings never cover the recording",
+      );
+    });
+
+    it("distinguishes batching questions from grouping controls for one answer", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain("one forPerson item per independent answer");
+      expect(task).toContain("Use refs together only for one answer");
+    });
+
+    it("states one language rule in the task and the system prompt", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(LANGUAGE_REQUIREMENT_RULE);
+      expect(LANGUAGE_REQUIREMENT_RULE).toContain(
+        "recorded proficiency in that language (spokenLanguages or a confirmed saved answer) is below the employer's required level",
+      );
+      expect(LANGUAGE_REQUIREMENT_RULE).toContain(
+        "never decline, reject or score it as a blocker",
+      );
+      expect(prompt).toContain("unlisted language = unknown");
+    });
+
     it("applies saved terms, separates optional consent and derives concise pay answers", () => {
       expect(prompt).toContain(
         "terms cover required agreements including arbitration and required privacy",
-      );
-      expect(prompt).toContain(
-        "Choose an offered opt-out for required unknown self-identification",
       );
       expect(prompt).toContain(
         "Leave optional extras (AI recording, default-CV switch) off unless authorized",
@@ -222,10 +535,43 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("clean number/range");
       expect(prompt).toContain("conversion math in groundedIn");
       expect(prompt).toContain("Annualize monthly × 12");
-      expect(prompt).toContain("preferences.compensation.taxBasis");
+      // Both sources together: the profile range and any saved rule.
       expect(prompt).toContain(
-        "for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field",
+        "Read preferences.compensation and saved pay answers/rules for gross/net",
       );
+      // No invented net-to-gross multiplier: a missing basis is asked once.
+      expect(prompt).not.toMatch(/1\.35|1\.55|net-to-gross/u);
+      expect(prompt).toContain("net↔gross per saved rule, else ask once");
+      expect(prompt).not.toContain("never convert net↔gross");
+      expect(prompt).toContain(
+        "Ask required current/past pay and equity unless saved.",
+      );
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn.",
+      );
+      // EverAI #726: a gross band the form cannot take as net is still
+      // covered by the person's rule, with no multiplier from us.
+      expect(task).toContain(
+        "The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier.",
+      );
+      // Opus R2 P2 #2 (Atlas Technica #734): keep period, tax basis (gross > net),
+      // and currency conversion consistent without prescribing a hardcoded multiplier.
+      expect(task).toContain(
+        "When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency (convert between currencies like EUR and USD rather than keeping the same number under a different currency symbol) consistent, and explain the conversion clearly in groundedIn.",
+      );
+      // Dense-form efficiency guidance lives in the task message (0 bytes added to system prompt).
+      expect(task).toContain(
+        "The page view already lists every visible control across the full length of the document, including fields below the current viewport (inViewport: false)",
+      );
+      expect(task).toContain(
+        "do not call observe immediately after a tool that already returned the fresh page view.",
+      );
+      expect(task).toContain(
+        "Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
+      );
+      expect(task).not.toMatch(/1\.35|1\.55|net-to-gross/u);
+      expect(task).not.toContain("never convert net to gross");
       expect(prompt).toContain("midpoint");
     });
 
@@ -242,12 +588,100 @@ describe("createApplySystemPrompt", () => {
       expect(enabled).toContain(
         "Accept enabled declarations without asking again",
       );
-      expect(enabled).toContain(
-        "marketing covers recruitment/talent-pool opt-ins",
-      );
+      const task = taskConfig(mode);
+      task.authority.preApprovedAttestationKinds =
+        config.authority.preApprovedAttestationKinds;
+      for (const message of [enabled, createApplyUserPrompt(task)]) {
+        expect(message).toContain("Future-use consent ON");
+        expect(message).toContain(
+          "Allow contact and data storage for future roles, including stated periods. Matching saved answers take priority",
+        );
+        expect(message).not.toContain("Future-use consent NOT pre-approved");
+      }
+      const instructions = createApplyUserPrompt(task);
+      expect(instructions).toContain("A saved refusal overrides it for matching terms");
+      expect(instructions).toContain("Use the permission for other periods without asking");
+      expect(instructions).not.toContain("needs its own decision");
       expect(enabled).toContain(
         "Ask only for separate commitments outside them",
       );
+    });
+
+    it("keeps a required privacy notice under the settings and leaves future data retention to the person", () => {
+      // System prompt: privacy and terms cover this application only.
+      expect(prompt).toContain(
+        "terms cover required agreements including arbitration and required privacy for this application",
+      );
+      expect(prompt).toContain("Future-use consent NOT pre-approved");
+      expect(prompt).not.toContain("Allow contact and data storage");
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "A privacy notice that must be acknowledged to process this application follows the privacy and terms settings.",
+      );
+      expect(task).toContain(
+        "Those settings alone never cover keeping data for future roles",
+      );
+      expect(task).toContain("Future-use consent NOT pre-approved");
+      expect(task).toContain("Use a matching confirmed answer");
+      expect(task).toContain("Leave required choices blank until answered");
+      expect(task).not.toContain("Allow contact and data storage");
+      expect(task).toContain(
+        "leave it unchecked or choose its decline option when optional, and ask once via forPerson when required",
+      );
+      expect(task).toContain(
+        "Default to global across employers for matching terms only",
+      );
+      expect(task).toContain(
+        "A different duration, purpose, start or recipient needs its own decision",
+      );
+      expect(task).toContain(
+        "Missing funding history or an unlisted skill level is unknown",
+      );
+      expect(task).toContain(
+        "use their rule for omissions only within that scope",
+      );
+      expect(task).toContain("answer No for unlisted past employment covers new employer names too");
+      expect(task).toContain(
+        "ensure the selected label and the explanation agree",
+      );
+      expect(task).toContain("a skill mention alone gives no self-rating");
+      expect(task).toContain("Read the posting and linked employer information yourself");
+      expect(task).toContain("collecting the required ones on this page together");
+      // A receipt check fills nothing, so it carries no form rules.
+      const receipt = createApplyUserPrompt({
+        ...taskConfig(mode),
+        receiptOnly: true,
+      });
+      expect(receipt).not.toContain("Consent to keep the person's data");
+      expect(receipt).not.toContain("phoneFacts.primary.callingCode");
+    });
+
+    it("asks for every recorded spoken language when a form asks which languages the person speaks", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "When a form asks which languages the person speaks, list every spokenLanguages entry, native languages included, each at its recorded level, not only the posting's language.",
+      );
+      // The conflict rule is unchanged beside it.
+      expect(task).toContain(LANGUAGE_REQUIREMENT_RULE);
+    });
+
+    it("distinguishes shared and application-only documents and uses a unified candidate voice in the task prompt without growing the system prompt", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain("unified candidate voice");
+      expect(task).toContain(
+        'never contrast "my profile" with "my attached CV" or "my resume"',
+      );
+      expect(task).toContain("never mention tailoring, tailoring modes, or skill extensions");
+      expect(task).toContain("verbatim copy-paste of multi-metric resume bullets");
+      expect(task).toContain("Never make a job-specific file the shared default");
+      expect(task).toContain("Do not claim a PDF was sent without evidence");
+      expect(task).not.toContain("YC Work at a Startup");
+      const receipt = createApplyUserPrompt({
+        ...taskConfig(mode),
+        receiptOnly: true,
+      });
+      expect(receipt).not.toContain("unified candidate voice");
+      expect(receipt).not.toContain("Never make a job-specific file the shared default");
     });
 
     it("requires evidence before an own-browser handoff and reports only completed work", () => {
@@ -295,14 +729,29 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain('"already signed in" if already authenticated');
     });
 
+    it("keeps the scope and reset of site limits grounded in the employer's notice", () => {
+      expect(prompt).toContain("scope: platform|employer|unknown");
+      expect(prompt).toContain(
+        "never use platform unless the limit clearly covers all employers",
+      );
+      expect(prompt).toContain("never invent resetAt for rolling limits");
+    });
+
+    it("distinguishes a pending send from a received application with a scheduled follow-up", () => {
+      expect(prompt).toContain("scheduled only");
+      expect(prompt).toContain("proof for this posting");
+    });
+
     it("checks uncertain sends, reuses the same intent for email verification and respects the saved send choice", () => {
       expect(prompt).toContain(
-        "Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox/challenge alone stays uncertain)",
+        "Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox alone stays uncertain)",
       );
+      expect(prompt).toContain("failed (unsent/challenge-held)");
+      expect(prompt).not.toContain("challenge alone stays uncertain");
       expect(prompt).toContain("for this posting");
       expect(prompt).toContain("record_send_outcome by sendCallId");
       expect(prompt).toContain(
-        "For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done",
+        "For emailed codes, open_tab to signed-in Gmail, stay there (wait 5–10s, recheck) until it arrives, call record_verification_code_lookup, switch_tab back once to type it, close_tab.",
       );
       expect(prompt).toContain(
         "clicking/submitting that code form continues that sendCallId",
@@ -320,10 +769,56 @@ describe("createApplySystemPrompt", () => {
       );
     });
 
-    it("surfaces an own-words declaration before drafting its essays", () => {
+    it("defaults Represent me to OFF while preserving enabled declarations, supports affirmative opt-in, and propagates eligibility conflict settings", () => {
+      // Default / not opted in: Represent me is OFF, yet enabled declarations stay intact.
+      expect(prompt).toContain("Represent me: OFF");
       expect(prompt).toContain(
-        'Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted)',
+        'hand "own words/no AI" & mandatory false "I did not use AI" certs to needsPerson (preserve draft/page)',
       );
+      expect(prompt).toContain("answer AI-use questions accurately");
+      expect(prompt).toContain(
+        "Enabled declarations: truthfulness certification, privacy acknowledgement, required terms (including arbitration).",
+      );
+
+      // Affirmative opt-in: Represent me is ON.
+      const onConfig = promptConfig(mode);
+      onConfig.authority.representMe = true;
+      const onPrompt = createApplySystemPrompt(onConfig);
+      expect(onPrompt).toContain("Represent me: ON");
+      expect(onPrompt).toContain(
+        'draft in person\'s voice even under "own words/no generic AI" guidance',
+      );
+      expect(onPrompt).toContain("answer AI-use questions accurately");
+      expect(onPrompt).toContain(
+        'mandatory false "I did not use AI" cert -> preserve draft/page, needsPerson',
+      );
+
+      // Explicitly turned OFF: honored without discarding enabled declarations.
+      const offConfig = promptConfig(mode);
+      offConfig.authority.representMe = false;
+      const offPrompt = createApplySystemPrompt(offConfig);
+      expect(offPrompt).toContain("Represent me: OFF");
+      expect(offPrompt).toContain("truthfulness certification");
+
+      const askOnceConfig = promptConfig(mode);
+      askOnceConfig.authority.eligibilityConflictPolicy = "ask_once";
+      const askOncePrompt = createApplySystemPrompt(askOnceConfig);
+      expect(askOncePrompt).toContain("Hard conflicts (ask once)");
+      expect(askOncePrompt).toContain("eligibilityConflictConfirmation");
+      expect(askOncePrompt).toContain("Never repeat it in forPerson");
+
+      const alwaysConfig = promptConfig(mode);
+      alwaysConfig.authority.eligibilityConflictPolicy = "always_apply";
+      const alwaysPrompt = createApplySystemPrompt(alwaysConfig);
+      expect(alwaysPrompt).toContain("Hard conflicts (always apply)");
+      expect(alwaysPrompt).toContain("answer accurately and continue");
+
+      const confirmedConfig = promptConfig(mode);
+      confirmedConfig.authority.eligibilityConflictPolicy = "always_apply";
+      confirmedConfig.authority.eligibilityConflictConfirmed = true;
+      const confirmedPrompt = createApplySystemPrompt(confirmedConfig);
+      expect(confirmedPrompt).toContain("Hard conflicts (confirmed)");
+      expect(confirmedPrompt).toContain("never low fit/location ambiguity");
     });
 
     it("separates phone dialing codes from country-list fallbacks, allows backupPhone only when primary is unavailable, and instructs ask-once policy reuse", () => {
@@ -331,10 +826,12 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toMatch(
         /verify page-prefilled\/parsed email, URLs, name, and phone character-for-character against contactFacts/iu,
       );
-      expect(prompt).toMatch(
+      // The detailed dialing-code rule is in the first task message.
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toMatch(
         /verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing \+code into the local number box, and never stretch a location fallback to a phone code/iu,
       );
-      expect(prompt).toMatch(
+      expect(task).toMatch(
         /Only if primary calling code is unavailable or mislisted, use backupPhone \/ phoneFacts\.backup if its code is offered and confirmed on read-back \(never replace an available primary code\); else follow a saved dialing-code rule \(across sites\) or pause on that step and ask once in forPerson without advancing or submitting/iu,
       );
     });
@@ -761,6 +1258,85 @@ describe("createApplySystemPrompt", () => {
     }
   });
 
+  it("splits still-empty fields into required visible, optional visible and hidden", () => {
+    const control = (
+      index: number,
+      overrides: Partial<
+        Parameters<typeof buildApplyFormObservation>[0]["controls"][number]
+      >,
+    ) => ({
+      index,
+      tagName: "input",
+      inputType: "text",
+      role: "",
+      id: `f${index}`,
+      name: `f${index}`,
+      label: `Field ${index}`,
+      groupLabel: "",
+      placeholder: "",
+      autocomplete: "",
+      required: false,
+      invalid: false,
+      validationMessage: "",
+      disabled: false,
+      readOnly: false,
+      visible: true,
+      value: "",
+      checked: false,
+      multiple: false,
+      options: [],
+      selectedOptionLabel: "",
+      ...overrides,
+    });
+    const observe = (controls: ReturnType<typeof control>[]) =>
+      buildApplyFormObservation(
+        {
+          url: "https://apply.example.test/form",
+          title: "Apply",
+          bodyText: "Apply",
+          controls,
+          actions: [],
+          links: [],
+          headings: [],
+          clickables: [],
+          openedTabs: [],
+          loading: false,
+          validationErrors: [],
+          stepLabel: null,
+        },
+        "2026-12-04T10:00:00.000Z",
+      );
+    // Every required visible field is filled; what remains empty is optional
+    // or a hidden backing input.
+    const before = observe([
+      control(0, { required: true, value: "" }),
+      control(1, { required: false }),
+      control(2, { required: true, visible: false }),
+      control(3, { required: false, visible: false }),
+    ]);
+    const after = observe([
+      control(0, { required: true, value: "Robin" }),
+      control(1, { required: false }),
+      control(2, { required: true, visible: false }),
+      control(3, { required: false, visible: false }),
+    ]);
+    const view = applyObservationView(after);
+    expect(view.emptyFields).toBe(3);
+    expect(view.emptyCounts).toEqual({
+      requiredVisible: 0,
+      optionalVisible: 1,
+      hidden: 2,
+    });
+    const update = describeObservationUpdate(after, before);
+    expect(update).toContain(
+      "Page update: 4 field handles; still empty: 0 required visible, 1 optional visible, 2 hidden or off-screen.",
+    );
+    expect(update).not.toMatch(/\b3 still empty\b/u);
+    expect(
+      applyObservationView(before).emptyCounts.requiredVisible,
+    ).toBe(1);
+  });
+
   it("extracts committed calling codes factually across phone widgets and ignores non-phone fields", () => {
     const rawControl = (
       index: number,
@@ -1041,6 +1617,55 @@ describe("createApplySystemPrompt", () => {
     );
     expect(rendered).toContain(
       "- https://widgets.embed.example.test (cross-origin, 500x400, 0 readable controls, 0 readable actions)",
+    );
+  });
+
+  it("clarifies notice/duration unit conversion, never fabricating a day for YYYY-MM-DD, 1-attempt visual CAPTCHA handoff, and own_browser tab close", () => {
+    const system = createApplySystemPrompt(promptConfig("autonomous_submit"));
+    const task = createApplyUserPrompt(taskConfig("autonomous_submit"));
+    expect(system).toContain("Start dates: 0d=today (convert units)");
+    expect(system).not.toContain("keep tab, finish needsPerson:true, onPage: own_browser");
+    expect(task).toContain("30 days or 4 weeks vs 1 month");
+    expect(task).toContain("convert cleanly instead of hesitating or asking");
+    expect(task).toContain("exact date fields (YYYY-MM-DD)");
+    expect(task).toContain("never fabricate a day of the month—ask once instead");
+    expect(task).toContain("Attempt solving a visual CAPTCHA genuinely once");
+    expect(task).toContain("spawns a second repeating image grid");
+    expect(task).toContain("For own_browser handoffs, Nestor closes the blocked tab on settle");
+    expect(task).toContain("never say the posting, form, or tab was left open");
+    const policy = describeBrowserPermissions({
+      browserPermissions: {
+        solveCaptchas: true,
+        signIn: true,
+        googleSignIn: true,
+        createAccounts: true,
+      },
+    });
+    expect(policy).toContain("make one genuine attempt at a visual challenge");
+    expect(policy).toContain("spawns a second repeating image grid");
+    expect(policy).toContain("stop immediately and hand off cleanly");
+  });
+
+  it("blocks cross-currency EUR-to-INR pay reuse, prevents relocation+sponsorship and covered-remote eligibility false positives, and routes stuck UI controls to onPage: other", () => {
+    const task = createApplyUserPrompt(taskConfig("autonomous_submit"));
+    expect(task).toContain("INR or Lacs per annum");
+    expect(task).toContain("never type a foreign-currency string like 'EUR 45,000'");
+    expect(task).toContain(
+      "where the posting explicitly offers visa sponsorship and/or relocation support",
+    );
+    expect(task).toContain(
+      "the country where they perform the role is their home country",
+    );
+    expect(task).toContain("use onPage: other on the open tab");
+    expect(task).toContain(
+      "reserve onPage: own_browser strictly for server-side anti-bot/WAF rejections",
+    );
+    expect(task).toContain("call fill_fields and inspect_pickers in the same turn");
+    expect(task).toContain(
+      "finish in that SAME turn by passing sendOutcome directly inside finish",
+    );
+    expect(task).toContain(
+      "For searchable school, university, degree, discipline, or employer pickers, try at most 1–2 real searches",
     );
   });
 });

@@ -1,6 +1,8 @@
 import reviewFixture from "./stored-json/application-review-card.full.json";
 import {
+  ApplicationListPageSchema,
   ApplyExecutionResultSchema,
+  eligibilityConflictConfirmKey,
   JobFilterSchema,
   SubmissionOutcomeRecordSchema,
 } from "@nestor/contracts";
@@ -14,6 +16,7 @@ import type {
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -27,16 +30,40 @@ import {
 } from "./applications";
 import {
   approveOriginalResumesForTests,
+  createJobFinderRepository,
   createPreferencesStore,
   createProfileStore,
   createResumeStore,
   createSendGuards,
   openJobStore,
+  resetJobStore,
   type JobStore,
 } from "./job-store";
 
 const stores: JobStore[] = [];
 const folders: string[] = [];
+
+it("counts recent outcomes once per normalized employer using the same rolling window as Apply", () => {
+  const { jobs, applications } = open();
+  const ids = add(jobs, 6);
+  applications.applyJobs({ selection: { ids } });
+  const now = Date.now();
+  const week = 7 * 24 * 60 * 60 * 1000;
+  for (const [i, id] of ids.entries()) {
+    jobs.sql("UPDATE jobs SET company=? WHERE id=?").run(i % 2 ? "ACME" : "Acme", id);
+    jobs.sql("UPDATE applications SET state=?, updated_at=?, submitted_at=? WHERE job_id=?").run(
+      i === 5 ? "queued" : i % 2 ? "uncertain" : "submitted",
+      i === 3 ? now - week - 1 : now - week,
+      i === 4 ? now - week - 1 : i === 0 ? now : null,
+      id,
+    );
+  }
+  const counts = applications.recentEmployerOutcomes(now);
+  expect(counts.size).toBe(1);
+  const [both] = counts.values();
+  expect(both).toEqual({ submittedCount: 2, totalCount: 3 });
+  expect(applications.countEmployerApplicationsInWindow("Acme", week, { now })).toMatchObject(both!);
+});
 
 it("stores the model's closed-posting outcome and retires the job out of shortlisted into hidden closed_listing", () => {
   const { jobs, applications } = open();
@@ -69,6 +96,47 @@ it("stores the model's closed-posting outcome and retires the job out of shortli
   expect(
     jobs.sql("SELECT hide_owner FROM jobs WHERE id = ?").get(jobId!),
   ).toEqual({ hide_owner: "closed_listing" });
+});
+
+it("projects empty ready reviews without returning form contents or changing application state", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+  const { id, attempt } = applications.claimNext()!;
+  applications.finishPreparation({ id, attempt, state: "ready" });
+  const summary = () =>
+    ApplicationListPageSchema.parse(
+      applications.listApplications({ state: "ready" }),
+    ).rows[0]!;
+  expect(summary().unfilledReady).toBeUndefined();
+  jobs.sql("UPDATE applications SET error='Review note' WHERE id=?").run(id);
+  expect(summary().unfilledReady).toBe(true);
+  jobs
+    .sql(
+      `INSERT INTO application_details
+       (application_id,attempt,resume_artifact_json,profile_digest,execution_json,review_json)
+       VALUES (?,?,'{}','','{"summary":"Review","detail":"Note"}','{}')`,
+    )
+    .run(id, attempt);
+  jobs.sql("UPDATE applications SET error=NULL WHERE id=?").run(id);
+  expect(summary()).toMatchObject({ state: "ready", unfilledReady: true });
+  expect(applications.getApplication(id)?.state).toBe("ready");
+  const review = jobs.sql(
+    "UPDATE application_details SET review_json=? WHERE application_id=?",
+  );
+  for (const card of [
+    { answers: reviewFixture.answers },
+    { attachments: reviewFixture.attachments },
+    { letter: { text: "Letter" } },
+    { intermediateSaved: true },
+  ]) {
+    review.run(JSON.stringify(card), id);
+    expect(summary()).toEqual(applications.getApplication(id));
+  }
+  review.run("{}", id);
+  jobs
+    .sql("UPDATE applications SET submission_outcome_json='{}' WHERE id=?")
+    .run(id);
+  expect(summary().unfilledReady).toBeUndefined();
 });
 
 it("the person's Send claims a Ready form once, keeps the send mark across a restart and clears it when the run ends", () => {
@@ -326,13 +394,17 @@ it("fit reads the person's confirmed saved answers with their scope, not unconfi
   remember("site-referral", "How did you hear about us?", "Company Website", {
     siteOrigin: "https://boards.greenhouse.io",
   });
+  const [permission, sponsorship] = readSavedApplicationAnswers(jobs);
+  expect(permission?.context?.savedAt).toEqual(expect.any(Number));
   expect(readSavedFitAnswers(jobs)).toEqual([
     {
       question: "Are you legally authorized to work in the United States?",
       answer: "Yes",
+      savedAt: permission?.context?.savedAt,
     },
     {
       question: "Will you now or in the future require sponsorship?",
+      savedAt: sponsorship?.context?.savedAt,
       answer: "No",
       country: "US",
     },
@@ -1316,7 +1388,190 @@ function question(
   };
 }
 
-it("claims a parked fact question once per settled edit, across a restart, without claiming file or access handoffs", () => {
+/**
+ * The in-app model's review after the person's facts change, here naming
+ * every waiting form it is shown (what a model with no better facts does).
+ */
+function reviewAll(
+  applications: ReturnType<typeof open>["applications"],
+  settledBy: number,
+) {
+  const review = applications.factsRecheck.review(settledBy);
+  if (review)
+    applications.factsRecheck.record(
+      review.revision,
+      review.considered,
+      review.applications.map((form) => form.applicationId),
+    );
+  return review;
+}
+
+it("reserves the literal eligibility confirmation prefix and reviews similarly named ordinary questions", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 2) } });
+  const confirm = applications.claimNext()!;
+  const ordinary = applications.claimNext()!;
+  applications.needsYou.request(
+    question(confirm.id, confirm.attempt, {
+      key: eligibilityConflictConfirmKey(confirm.id),
+    }),
+  );
+  applications.needsYou.request(
+    question(ordinary.id, ordinary.attempt, {
+      key: `eligibility-conflict-confirm:${ordinary.id}`,
+    }),
+  );
+  createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
+  const settledBy = Date.now() + 60_000;
+  const review = reviewAll(applications, settledBy);
+  expect(review?.considered).toEqual([ordinary.id]);
+  expect(applications.claimNext(new Set(), { settledBy, activeIds: [] })?.id).toBe(ordinary.id);
+  expect(applications.getApplication(confirm.id)?.state).toBe("needs_you");
+});
+
+it("publishes guided setup changes without rechecking parked questions or delaying real edits", async () => {
+  const { jobs, applications } = open();
+  const repository = createJobFinderRepository(jobs);
+  applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+  const row = applications.claimNext()!;
+  applications.needsYou.request(question(row.id, row.attempt));
+  const before = await repository.getProfileWithRevision();
+  const setup = await repository.getProfileSetupState();
+  const changes: JobChange[] = [];
+  jobs.onChange((change) => changes.push(change));
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    await repository.saveProfileSetupState({
+      ...setup,
+      status: "in_progress",
+      currentStep: "essentials",
+    });
+    expect(changes.map((change) => change.cause)).toEqual(["profile"]);
+    expect((await repository.getProfileWithRevision()).revision).toBe(
+      before.revision + 1,
+    );
+    const settled = { settledBy: now, activeIds: [] };
+    expect(applications.factsRecheck.review(now)).toBeNull();
+    expect(applications.hasClaimableWork(new Set(), settled)).toBe(false);
+    expect(applications.claimNext(new Set(), settled)).toBeNull();
+
+    createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
+    clock.mockReturnValue(now + 500);
+    await repository.saveProfileSetupState({
+      ...(await repository.getProfileSetupState()),
+      currentStep: "background",
+    });
+    expect(reviewAll(applications, now)?.considered).toEqual([row.id]);
+    expect(applications.claimNext(new Set(), settled)).toMatchObject({
+      id: row.id,
+      attempt: 2,
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each(["parked", "draft"] as const)(
+  "keeps every pending question on an application with a %s question when facts change",
+  (hold) => {
+    const { jobs, applications } = open();
+    const memory = applications.needsYou;
+    applications.applyJobs({ selection: { ids: add(jobs, 2) } });
+    const held = applications.claimNext()!;
+    const other = applications.claimNext()!;
+    const first = memory.request(question(held.id, held.attempt));
+    if (first.status !== "needs_you") throw new Error("Missing question");
+    const id = first.task.id;
+    for (const row of [held, other]) {
+      memory.request(
+        question(row.id, row.attempt, {
+          fieldKey: "postal",
+          key: "postal",
+          input: "text",
+          prompt: "Postal code?",
+        }),
+      );
+    }
+    const draft = {
+      id,
+      answer: "No",
+      remember: false,
+      revision: 0,
+      workbench: { applicationIds: [held.id], profileTarget: null },
+    };
+    if (hold === "parked") memory.park({ taskIds: [id], parked: true });
+    else expect(memory.saveDraft(draft).saved).toBe(true);
+    createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
+    const settled = { settledBy: Date.now() + 10_000, activeIds: [] };
+    const claim = () => applications.claimNext(new Set(), settled);
+    // The held form is not reviewed while the person holds its work.
+    expect(reviewAll(applications, settled.settledBy)?.considered).toEqual([
+      other.id,
+    ]);
+    expect(claim()?.id).toBe(other.id);
+    expect(applications.hasClaimableWork(new Set(), settled)).toBe(false);
+    expect(claim()).toBeNull();
+    if (hold === "parked") memory.park({ taskIds: [id], parked: false });
+    else {
+      expect(memory.details(id)?.draft?.answer).toBe("No");
+      memory.saveDraft({ ...draft, answer: "", revision: 1 });
+    }
+    expect(reviewAll(applications, settled.settledBy)?.considered).toEqual([
+      held.id,
+    ]);
+    expect(claim()).toMatchObject({ id: held.id, attempt: 2 });
+    expect(claim()).toBeNull();
+  },
+);
+
+it("holds grouped questions across restart until their shared draft is cleared", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-group-recheck-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const { jobs, applications } = open(file);
+  applications.applyJobs({ selection: { ids: add(jobs, 2) } });
+  const rows = [applications.claimNext()!, applications.claimNext()!];
+  const taskIds = rows.map((row) => {
+    const asked = applications.needsYou.request(
+      question(row.id, row.attempt, {
+        key: "permission-" + row.id,
+        factKey: "same-permission",
+      }),
+    );
+    if (asked.status !== "needs_you") throw new Error("Missing question");
+    return asked.task.id;
+  });
+  expect(taskIds[0]).not.toBe(taskIds[1]);
+  const draft = {
+    id: taskIds[0]!,
+    answer: "No",
+    remember: true,
+    revision: 0,
+    workbench: {
+      applicationIds: rows.map((row) => row.id),
+      profileTarget: null,
+      taskIds,
+    },
+  };
+  expect(applications.needsYou.saveDraft(draft).saved).toBe(true);
+  createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
+  jobs.close();
+  stores.splice(stores.indexOf(jobs), 1);
+  const restarted = open(file).applications;
+  const settled = { settledBy: Date.now() + 10_000, activeIds: [] };
+  const claim = () => restarted.claimNext(new Set(), settled);
+  expect(restarted.factsRecheck.review(settled.settledBy)).toBeNull();
+  expect(claim()).toBeNull();
+  restarted.needsYou.saveDraft({ ...draft, answer: "", revision: 1 });
+  expect(reviewAll(restarted, settled.settledBy)?.considered).toEqual(
+    rows.map((row) => row.id),
+  );
+  expect([claim()?.id, claim()?.id]).toEqual(rows.map((row) => row.id));
+  expect(claim()).toBeNull();
+});
+
+it("claims a waiting fact question once per settled edit, across a restart, without claiming file or access handoffs", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "nestor-fact-recheck-"));
   folders.push(folder);
   const file = path.join(folder, "job-store.sqlite");
@@ -1355,9 +1610,12 @@ it("claims a parked fact question once per settled edit, across a restart, witho
   }
   const { applications } = open(file);
   const eligible = { settledBy: now + 500, activeIds: [] };
-  expect(
-    applications.claimNext(new Set(), { ...eligible, settledBy: now }),
-  ).toBeNull();
+  // Reviewed once the edits settle, and only the form waiting on a fact.
+  expect(applications.factsRecheck.review(now)).toBeNull();
+  expect(reviewAll(applications, eligible.settledBy)?.considered).toEqual([
+    fact.id,
+  ]);
+  expect(applications.factsRecheck.review(eligible.settledBy)).toBeNull();
   expect(applications.hasClaimableWork(new Set(), eligible)).toBe(true);
   expect(
     applications.claimNext(new Set(), { ...eligible, activeIds: [fact.id] }),
@@ -1447,6 +1705,7 @@ it("keeps a shared card open when one application stops while the other is reche
     memory.request(question(row.id, row.attempt));
   createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
   const eligible = { settledBy: Date.now(), activeIds: [] };
+  reviewAll(applications, eligible.settledBy);
   const rechecking = applications.claimNext(new Set(), eligible)!;
   expect(rechecking.id).toBe(first.id);
   expect(applications.stop(second.id)).toBe(true);
@@ -2488,6 +2747,8 @@ describe("applications on the job store", () => {
       mfa: 0,
       other: 0,
       saved: 1,
+      cards: 1,
+      blocked: 1,
     });
   });
 
@@ -2710,6 +2971,78 @@ it("updates a posting's own handoff without changing another handoff on the same
   expect(memory.details(secondTask.id)?.applications).toMatchObject([
     { id: second.id },
   ]);
+});
+
+it("marks each application's own page check pending until Apply claims it", () => {
+  const { jobs, applications } = open();
+  const ids = add(jobs, 2);
+  applications.applyJobs({ selection: { ids } });
+  const memory = applications.needsYou;
+  const rows = ids.map((jobId) => {
+    const row = applications.claimNext()!;
+    applications.saveWork(row.id, {
+      attempt: row.attempt,
+      resumeArtifact: {
+        id: `resume_${row.jobId}`,
+        jobId: String(row.jobId),
+        source: "original_upload",
+        fileName: "resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve(`resume-${jobId}.pdf`),
+        approvedAt: new Date(0).toISOString(),
+      },
+      execution: ApplyExecutionResultSchema.parse({
+        state: "paused",
+        summary: "Paused on sign-in.",
+        detail: "Synthetic.",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: null,
+      }),
+      reviewCard: null,
+      authorityEnvelopeId: null,
+      profileDigest: "digest",
+    });
+    const requested = memory.request({
+      applicationId: row.id,
+      attempt: row.attempt,
+      fieldKey: "site_access",
+      key: "site_access",
+      kind: "sign_in",
+      scope: { siteOrigin: "https://jobs.example.test" },
+      prompt: "Sign in",
+      input: "text",
+      options: [],
+    });
+    if (requested.status !== "needs_you") throw new Error("No sign-in task");
+    return { ...row, taskId: requested.task.id };
+  });
+  const [first, second] = rows as [(typeof rows)[0], (typeof rows)[0]];
+  const pending = (taskId: number) =>
+    memory
+      .details(taskId)!
+      .applications.filter((application) => application.checkPending)
+      .map((application) => application.id);
+  expect(pending(first.taskId)).toEqual([]);
+  expect(memory.details(first.taskId)?.checkPending).toBeUndefined();
+  expect(applications.retryAccessForPerson(first.id, first.attempt)).toBe(
+    true,
+  );
+  // Only the application handed back waits on Apply's read.
+  expect(pending(first.taskId)).toEqual([first.id]);
+  expect(memory.details(first.taskId)?.checkPending).toBe(true);
+  expect(pending(second.taskId)).toEqual([]);
+  expect(memory.details(second.taskId)?.checkPending).toBeUndefined();
+  // Claimed: the page is Apply's to read now, no longer a pending hand-back.
+  const claimed = applications.claimNext()!;
+  expect(claimed).toMatchObject({ id: first.id, state: "running" });
+  expect(memory.details(first.taskId)?.applications).toEqual([
+    expect.objectContaining({ id: first.id, state: "running" }),
+  ]);
+  expect(pending(first.taskId)).toEqual([]);
+  expect(memory.details(first.taskId)?.checkPending).toBeUndefined();
+  expect(applications.claimNext()).toBeNull();
 });
 
 it("recovers each posting's instructions from a saved run linked to an old site card", () => {
@@ -3174,6 +3507,7 @@ it.each([
       applyUrl: jobs.getJob(row.jobId)?.applyUrl,
     });
     expect(history?.submissionOutcome).toEqual({
+      idempotencyKey: receipt.idempotencyKey,
       outcome,
       attemptedAt: at,
       verifiedAt: receipt.verifiedAt,
@@ -3244,6 +3578,237 @@ it("history includes all application records and tracker interviews with provena
       }),
     ]),
   );
+});
+
+it("reads only the changed journal and reuses the ledger across Apply progress and review writes", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 3) } });
+  const running = applications.claimNext()!;
+  const stopped = applications.claimNext()!;
+  jobs
+    .sql("UPDATE applications SET state='uncertain' WHERE id=?")
+    .run(stopped.id);
+  jobs
+    .sql(
+      `INSERT INTO application_details(application_id,attempt,resume_artifact_json,profile_digest,review_json)
+    SELECT id,attempt,'{}','','{}' FROM applications`,
+    )
+    .run();
+  applications.history();
+  const gets = vi.spyOn(StatementSync.prototype, "get");
+  const reads = vi.spyOn(StatementSync.prototype, "all");
+  try {
+    jobs
+      .sql("INSERT INTO application_attempt_progress VALUES (?,?, '{}')")
+      .run(running.id, running.attempt);
+    applications.history();
+    jobs
+      .sql(
+        "UPDATE application_details SET review_json=? WHERE application_id=?",
+      )
+      .run(
+        JSON.stringify({ pageUrl: "https://example.test/jobs/1234" }),
+        running.id,
+      );
+    expect(applications.getSubmissionReceipt(running.id)).toBeNull();
+    expect(applications.needsYou.counts().applicationActions).toBe(1);
+    applications.history();
+    const queries = (statements: unknown[]) =>
+      statements.map((statement) => (statement as StatementSync).sourceSQL);
+    expect(
+      queries(gets.mock.contexts).filter((query) =>
+        query.includes("execution_json"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      queries(reads.mock.contexts).filter((query) =>
+        /execution_json|FROM send_outcomes|FROM send_keys/u.test(query),
+      ),
+    ).toEqual([]);
+  } finally {
+    gets.mockRestore();
+    reads.mockRestore();
+  }
+  resetJobStore(jobs);
+  expect(applications.history()).toEqual({ applications: [], tracker: [] });
+  expect(applications.needsYou.counts().applicationActions).toBeUndefined();
+});
+
+it("refreshes journal URLs independently of live steps and tracker edits, including rollback and reopen", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-history-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const { jobs, applications } = open(file);
+  applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+  const row = applications.claimNext()!;
+  const asked = applications.needsYou.request(question(row.id, row.attempt));
+  if (asked.status !== "needs_you") throw new Error("Missing question");
+  const page = (n: number) => `https://example.test/jobs/${1000 + n}/apply`;
+  const review = (n: number) => JSON.stringify({ pageUrl: page(n) });
+  const read = () => applications.history().applications[0]!;
+  expect(read().recordedUrls).toBeUndefined();
+  jobs
+    .sql(
+      `INSERT INTO application_details
+    (application_id,attempt,resume_artifact_json,profile_digest,execution_json,review_json)
+    VALUES (?,?,'{}','',?,?)`,
+    )
+    .run(
+      row.id,
+      row.attempt,
+      JSON.stringify({
+        stepReceipts: [{ kind: "intermediate", url: page(1) }],
+      }),
+      review(2),
+    );
+  const edit =
+    "UPDATE application_details SET review_json=? WHERE application_id=?";
+  expect(read().recordedUrls).toEqual([page(2), page(1)]);
+  expect(() =>
+    jobs.transaction(() => {
+      jobs.sql(edit).run(review(3), row.id);
+      expect(read().recordedUrls).toEqual([page(3), page(1)]);
+      throw new Error("abort");
+    }),
+  ).toThrow("abort");
+  // A subsequent write must not reuse the revision seen inside the rollback.
+  jobs.sql(edit).run(review(4), row.id);
+  expect(read().recordedUrls).toEqual([page(4), page(1)]);
+  applications.needsYou.park({ taskIds: [asked.task.id], parked: true });
+  jobs
+    .sql(
+      `INSERT INTO tracker_events(job_id,kind,at,title,body,place)
+    VALUES (?,'note',1,'First','Initial note','Here'),(?,'note',2,'Second',NULL,NULL)`,
+    )
+    .run(row.jobId, row.jobId);
+  expect(read().openSteps).toMatchObject([{ parked: true }]);
+  applications.needsYou.park({ taskIds: [asked.task.id], parked: false });
+  jobs.sql("UPDATE tracker_events SET body='Fresh note' WHERE at=1").run();
+  const history = applications.history();
+  expect(history.applications[0]?.openSteps).toMatchObject([{ parked: false }]);
+  expect(history.tracker[0]?.events).toMatchObject([
+    { title: "Second", body: null, place: null },
+    { title: "First", body: "Fresh note", place: "Here" },
+  ]);
+  const peer = open(file).jobs;
+  peer.sql(edit).run(review(5), row.id);
+  expect(read().recordedUrls).toEqual([page(5), page(1)]);
+  peer.close();
+  jobs.close();
+  const reopened = open(file);
+  expect(reopened.applications.history().applications[0]?.recordedUrls).toEqual(
+    [page(5), page(1)],
+  );
+  reopened.jobs
+    .sql("DELETE FROM application_details WHERE application_id=?")
+    .run(row.id);
+  expect(
+    reopened.applications.history().applications[0]?.recordedUrls,
+  ).toBeUndefined();
+});
+
+it("keeps the current ledger revision across review edits, rollback, Undo and confirmation", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+  const row = applications.claimNext()!;
+  const at = "2026-12-01T10:00:00.000Z";
+  const receipts = (
+    ["outcome_uncertain", "not_submitted", "submitted"] as const
+  ).map((outcome) =>
+    SubmissionOutcomeRecordSchema.parse({
+      id: `receipt_${outcome}`,
+      preflightId: "preflight",
+      idempotencyKey: "press",
+      authorityEnvelopeId: "envelope",
+      authorityRevision: 1,
+      jobId: String(row.jobId),
+      applicationRecordId: `application_${row.id}`,
+      runId: `application_run_${row.id}`,
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      outcome,
+      attemptedAt: at,
+      verifiedAt: outcome === "outcome_uncertain" ? null : at,
+      evidence: [
+        {
+          id: "evidence",
+          kind: "operator_confirmation",
+          observedAt: at,
+          destination: {
+            origin: "https://example.test",
+            safePath: "/jobs/1234",
+          },
+          artifactRefId: null,
+          summary: outcome,
+        },
+      ],
+      retry: {
+        eligible: false,
+        blockReason:
+          outcome === "submitted"
+            ? "submission_confirmed"
+            : outcome === "not_submitted"
+              ? "policy_decision"
+              : "outcome_uncertain",
+      },
+    }),
+  );
+  for (const receipt of receipts) {
+    jobs
+      .sql("INSERT INTO send_outcomes(id,job_id,value) VALUES(?,?,?)")
+      .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+  }
+  jobs
+    .sql(
+      `UPDATE applications SET state='uncertain', submission_outcome_json=? WHERE id=?`,
+    )
+    .run(JSON.stringify(receipts[0]), row.id);
+  const point = (index: number) => {
+    const receipt = receipts[index]!;
+    jobs
+      .sql(
+        `INSERT INTO send_keys(id,idempotency_key,preflight_id,value)
+      VALUES('key','press','preflight',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`,
+      )
+      .run(JSON.stringify({ outcomeId: receipt.id, outcome: receipt.outcome }));
+  };
+  const check = (index: number) => {
+    const receipt = receipts[index]!;
+    expect(applications.needsYou.counts().applicationActions ?? 0).toBe(
+      index === 0 ? 1 : 0,
+    );
+    expect(applications.getSubmissionReceipt(row.id)).toEqual(receipt);
+    expect(
+      applications.history().applications[0]?.submissionOutcome?.outcome,
+    ).toBe(receipt.outcome);
+  };
+  point(1);
+  check(1);
+  expect(() =>
+    jobs.transaction(() => {
+      point(0);
+      check(0);
+      throw new Error("abort");
+    }),
+  ).toThrow("abort");
+  check(1);
+  point(0);
+  check(0);
+  jobs
+    .sql(
+      `INSERT INTO application_details(application_id,attempt,resume_artifact_json,profile_digest,review_json)
+    VALUES (?,?,'{}','','{}')`,
+    )
+    .run(row.id, row.attempt);
+  check(0);
+  point(2);
+  check(2);
+  jobs
+    .sql(
+      `UPDATE applications SET state='submitted', submitted_at=?, submission_outcome_json=? WHERE id=?`,
+    )
+    .run(Date.parse(at), JSON.stringify(receipts[2]), row.id);
+  point(0);
+  check(2);
 });
 
 it("Fit groups history by exact employer keys, omits junk labels, and includes recorded outcomes", () => {
@@ -3512,6 +4077,59 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
     );
   },
 );
+
+it("carries dated posting reads into Fit without treating them as applications or company restrictions", () => {
+  const { jobs } = open();
+  const [one, two, three, four] = add(jobs, 4, "found") as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  jobs.sql("UPDATE jobs SET company='Cloudwear' WHERE id<>?").run(four);
+  const at = "2026-12-10T12:00:00.000Z";
+  const save = jobs.sql(
+    `INSERT INTO resumes(job_id, state, level, updated_at, posting_result_json, error, recoverable_read)
+     VALUES (?, 'failed', 'tailored', ?, ?, ?, ?)`,
+  );
+  const reason = "The first read showed remote work. ".repeat(11);
+  const detail = "The form requires residency in Norway.";
+  const result = JSON.stringify({
+    category: "place",
+    reason: reason + detail + " Contact office@example.test",
+  });
+  save.run(one, Date.parse(at), result, null, 0);
+  save.run(
+    two,
+    Date.parse(at),
+    "null",
+    "The posting is closed: writer error",
+    0,
+  );
+  save.run(three, Date.parse(at), null, "The posting is closed: offline", 1);
+  save.run(four, Date.parse(at), result, null, 0);
+  const current = () =>
+    readFitCompanyApplicationHistory(jobs, ["Cloudwear"]).get("cloudwear");
+  const observed = current();
+  expect(observed).toMatchObject({
+    priorSends: [],
+    priorStops: [],
+    priorPostingReads: [
+      {
+        company: "Cloudwear",
+        title: "Engineer 0",
+        url: "https://jobs.example.test/0",
+        applyUrl: null,
+        updatedAt: at,
+        category: "place",
+      },
+    ],
+  });
+  expect(observed?.priorPostingReads?.[0]?.reason).toContain(detail);
+  expect(JSON.stringify(observed)).not.toContain("office@example.test");
+  jobs.sql("UPDATE resumes SET state='ready' WHERE job_id=?").run(one);
+  expect(current()).toBeUndefined();
+});
 
 it("readFitCompanyApplicationHistory includes dispositions, send_outcomes, recorded form URLs, tracker outcomes, and legal-form aliases", () => {
   const { jobs, applications } = open();
@@ -4872,7 +5490,7 @@ it("answering one Needs you question resumes only waiting applications across re
   ).toEqual({ status: "answered", answer: "Yes" });
 });
 
-it("forgetting a saved answer never wakes unrelated paused applications, while standalone remember preserves applicant-fact recheck", () => {
+it("standalone creation, edits and forgetting saved answers leave unrelated applications paused across restart", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "nestor-scoped-remember-"));
   folders.push(folder);
   const file = path.join(folder, "job-store.sqlite");
@@ -4927,10 +5545,9 @@ it("forgetting a saved answer never wakes unrelated paused applications, while s
   expect(first.applications.claimNext(new Set(), eligible)).toBeNull();
   expect(first.applications.getApplication(app2.id)?.state).toBe("needs_you");
 
-  // Standalone Saved answers edit (free-form prompt like "Good contact hours"
-  // for "When can we call?") still schedules a durable facts recheck for the
-  // Apply model across restart.
-  first.applications.needsYou.remember({
+  // A standalone edit is still a saved answer. No link connects contact
+  // hours to the question about a grade.
+  const contact = first.applications.needsYou.remember({
     key: "contact_hours",
     prompt: "Good contact hours",
     scope: {},
@@ -4938,6 +5555,12 @@ it("forgetting a saved answer never wakes unrelated paused applications, while s
     options: [],
     answer: "Weekdays after 2 PM",
   });
+  expect(
+    first.applications.needsYou.saveAnswer({
+      id: contact.id,
+      answer: "Mornings",
+    }),
+  ).toBe(true);
 
   first.jobs.close();
   stores.splice(stores.indexOf(first.jobs), 1);
@@ -4947,6 +5570,15 @@ it("forgetting a saved answer never wakes unrelated paused applications, while s
     settledBy: Date.now() + 60_000,
     activeIds: [] as number[],
   };
+  expect(reopened.applications.claimNext(new Set(), eligibleAfter)).toBeNull();
+  reopened.applications.needsYou.remember({
+    key: "canonical_high_school_math_grade",
+    prompt: "High school math grade",
+    scope: {},
+    input: "text",
+    options: [],
+    answer: "A",
+  });
   expect(reopened.applications.claimNext(new Set(), eligibleAfter)?.id).toBe(
     app2.id,
   );
@@ -6944,258 +7576,284 @@ it("resolving an uncertain send via send-guards projects stage, application_deta
   expect(applications.getResumeArtifact(rowP2.id, 2)?.sha256).toBe(shaV2);
 });
 
-it("send-guards resolution upgrades existing ready execution to submitted, invalidates sibling employer fits, and saveConfirmedSubmissionWork survives a Stop-before-finally race", async () => {
-  const { jobs: store, applications } = open();
-  const guards = createSendGuards(store);
-  const at = "2026-12-08T03:15:00.000Z";
-  const [job1, jobSibling, jobStopRace] = add(store, 3) as [
-    number,
-    number,
-    number,
-  ];
-  store
-    .sql("UPDATE jobs SET company = ?, url = ?, apply_url = ? WHERE id = ?")
-    .run(
-      "Upgrade Corp",
-      "https://ats.upgrade.test/roles/1",
-      "https://ats.upgrade.test/roles/1/apply",
-      job1,
-    );
-  store
-    .sql(
-      "UPDATE jobs SET company = ?, url = ?, apply_url = ?, stage = 'found', fit_score = 88, fit_stale = 0 WHERE id = ?",
-    )
-    .run(
-      "Upgrade Corp",
-      "https://ats.upgrade.test/roles/2",
-      "https://ats.upgrade.test/roles/2/apply",
-      jobSibling,
-    );
-  store.setStage([job1], "shortlisted");
+it.each(["uncertain", "stopped", "blocked", "closed"] as const)(
+  "send-guards resolution confirms the %s receipt, updates its job and survives a stop before cleanup",
+  async (before) => {
+    const { jobs: store, applications } = open();
+    const guards = createSendGuards(store);
+    const at = "2026-12-08T03:15:00.000Z";
+    const [job1, jobSibling, jobStopRace] = add(store, 3) as [
+      number,
+      number,
+      number,
+    ];
+    store
+      .sql("UPDATE jobs SET company = ?, url = ?, apply_url = ? WHERE id = ?")
+      .run(
+        "Upgrade Corp",
+        "https://ats.upgrade.test/roles/1",
+        "https://ats.upgrade.test/roles/1/apply",
+        job1,
+      );
+    store
+      .sql(
+        "UPDATE jobs SET company = ?, url = ?, apply_url = ?, stage = 'found', fit_score = 88, fit_stale = 0 WHERE id = ?",
+      )
+      .run(
+        "Upgrade Corp",
+        "https://ats.upgrade.test/roles/2",
+        "https://ats.upgrade.test/roles/2/apply",
+        jobSibling,
+      );
+    store.setStage([job1], "shortlisted");
 
-  applications.applyJobs({ selection: { ids: [job1] } });
-  const row = applications.claimNext()!;
-  const sha = "88".repeat(32);
-  const resume = {
-    id: `resume_${job1}_v1`,
-    jobId: String(job1),
-    source: "tailored_export" as const,
-    fileName: "upgrade.pdf",
-    sourceDocumentId: null,
-    exportArtifactId: null,
-    filePath: path.resolve("upgrade.pdf"),
-    sha256: sha,
-    approvedAt: at,
-  };
-  expect(
-    applications.saveWork(row.id, {
-      attempt: row.attempt,
-      resumeArtifact: resume,
-      execution: ApplyExecutionResultSchema.parse({
-        state: "ready",
-        summary: "Prepared form.",
-        detail: "Ready to submit.",
-        submittedAt: null,
-        outcome: null,
-        checkpoints: [],
-        questions: [],
-        blocker: null,
-        listingSignalEvidence: null,
-        consentDecisions: [],
-        replay: {
-          sourceInstructionArtifactId: null,
-          sourceDebugEvidenceRefIds: [],
-          lastUrl: "https://ats.upgrade.test/roles/1/apply",
-          checkpointUrls: [],
+    applications.applyJobs({ selection: { ids: [job1] } });
+    const row = applications.claimNext()!;
+    const sha = "88".repeat(32);
+    const resume = {
+      id: `resume_${job1}_v1`,
+      jobId: String(job1),
+      source: "tailored_export" as const,
+      fileName: "upgrade.pdf",
+      sourceDocumentId: null,
+      exportArtifactId: null,
+      filePath: path.resolve("upgrade.pdf"),
+      sha256: sha,
+      approvedAt: at,
+    };
+    expect(
+      applications.saveWork(row.id, {
+        attempt: row.attempt,
+        resumeArtifact: resume,
+        execution: ApplyExecutionResultSchema.parse({
+          state: "ready",
+          summary: "Prepared form.",
+          detail: "Ready to submit.",
+          submittedAt: null,
+          outcome: null,
+          checkpoints: [],
+          questions: [],
+          blocker: null,
+          listingSignalEvidence: null,
+          consentDecisions: [],
+          replay: {
+            sourceInstructionArtifactId: null,
+            sourceDebugEvidenceRefIds: [],
+            lastUrl: "https://ats.upgrade.test/roles/1/apply",
+            checkpointUrls: [],
+          },
+          visualEvidence: [],
+          visualObservationSets: [],
+          visualCheckpoints: [],
+          nextActionLabel: "Send application",
+          modelUse: [],
+          questionContexts: [],
+          applyUsageTotals: null,
+          skipReason: null,
+        }),
+        reviewCard: {
+          siteLabel: "Upgrade Corp",
+          pageUrl: "https://ats.upgrade.test/roles/1/apply",
+          answers: [
+            {
+              question: "Full Name",
+              answer: "Alex Upgrade",
+              source: "your profile",
+              written: false,
+              groundedIn: [],
+            },
+          ],
+          attachments: [
+            {
+              field: "Resume",
+              label: "Resume",
+              fileName: "stale.pdf",
+              savedSha256: sha,
+            },
+          ],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
         },
-        visualEvidence: [],
-        visualObservationSets: [],
-        visualCheckpoints: [],
-        nextActionLabel: "Send application",
-        modelUse: [],
-        questionContexts: [],
-        applyUsageTotals: null,
-        skipReason: null,
-      }),
-      reviewCard: {
-        siteLabel: "Upgrade Corp",
-        pageUrl: "https://ats.upgrade.test/roles/1/apply",
-        answers: [
-          {
-            question: "Full Name",
-            answer: "Alex Upgrade",
-            source: "your profile",
-            written: false,
-            groundedIn: [],
-          },
-        ],
-        attachments: [
-          {
-            field: "Resume",
-            label: "Resume",
-            fileName: "stale.pdf",
-            savedSha256: sha,
-          },
-        ],
-        letter: null,
-        waitingOnYou: [],
-        preparedAt: at,
-      },
-      authorityEnvelopeId: "env_upgrade",
-      profileDigest: "digest-upgrade",
-    }),
-  ).toBe(true);
-  applications.saveAttemptProgress(row.id, row.attempt, {
-    pageUrl: "https://ats.upgrade.test/roles/1/apply",
-    step: { label: null, index: null, total: null },
-    filledFields: ["Full Name"],
-    uploadedFiles: [],
-    invalidatedUploadReceipts: [
-      {
-        field: "Resume",
-        fileName: "stale.pdf",
-        origin: "https://ats.upgrade.test",
-        pageUrl: "https://ats.upgrade.test/roles/1/apply",
-        reason: "removed",
-      },
-    ],
-  });
-
-  const uncertain = SubmissionOutcomeRecordSchema.parse({
-    id: "out_upgrade_uncertain",
-    preflightId: "pre_upgrade",
-    idempotencyKey: "key_upgrade",
-    authorityEnvelopeId: "env_upgrade",
-    authorityRevision: 1,
-    jobId: String(job1),
-    applicationRecordId: `application_${row.id}`,
-    runId: `application_run_${row.id}`,
-    resultId: `application_${row.id}_attempt_${row.attempt}`,
-    outcome: "outcome_uncertain",
-    attemptedAt: at,
-    verifiedAt: null,
-    evidence: [],
-    retry: { eligible: false, blockReason: "outcome_uncertain" },
-  });
-  store
-    .sql(
-      "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
-    )
-    .run(
-      "sk_upgrade",
-      uncertain.idempotencyKey,
-      uncertain.preflightId,
-      JSON.stringify({
-        id: "sk_upgrade",
-        idempotencyKey: uncertain.idempotencyKey,
-        preflightId: uncertain.preflightId,
         authorityEnvelopeId: "env_upgrade",
-        authorityRevision: 1,
-        jobId: String(job1),
-        applicationRecordId: uncertain.applicationRecordId,
-        runId: uncertain.runId,
-        resultId: uncertain.resultId,
-        status: "outcome_uncertain",
-        outcome: "outcome_uncertain",
-        outcomeId: uncertain.id,
-        revision: 1,
-        createdAt: at,
-        updatedAt: at,
-        armedAt: at,
-        revokedAt: null,
+        profileDigest: "digest-upgrade",
       }),
-    );
-  store
-    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
-    .run(uncertain.id, String(job1), JSON.stringify(uncertain));
-  expect(applications.followSendLedger(row.id, row.attempt, uncertain)).toBe(
-    true,
-  );
-
-  // Reset sibling fit_stale to 0 right before resolveSubmissionOutcome so we
-  // prove send-guards itself triggers the invalidation (0 -> 4 for scored found).
-  store.sql("UPDATE jobs SET fit_stale = 0 WHERE id = ?").run(jobSibling);
-  expect(
-    (
-      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(jobSibling) as {
-        fit_stale: number;
-      }
-    ).fit_stale,
-  ).toBe(0);
-
-  // Resolve to submitted via send-guards -> must upgrade ready -> submitted,
-  // filter invalidated attachment, AND mark already-scored found sibling fit_stale = 4!
-  const confirmed = SubmissionOutcomeRecordSchema.parse({
-    ...uncertain,
-    id: "out_upgrade_confirmed",
-    outcome: "submitted",
-    verifiedAt: at,
-    evidence: [
-      {
-        id: "ev_up",
-        kind: "employer_site_state",
-        observedAt: at,
-        destination: {
+    ).toBe(true);
+    applications.saveAttemptProgress(row.id, row.attempt, {
+      pageUrl: "https://ats.upgrade.test/roles/1/apply",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full Name"],
+      uploadedFiles: [],
+      invalidatedUploadReceipts: [
+        {
+          field: "Resume",
+          fileName: "stale.pdf",
           origin: "https://ats.upgrade.test",
-          safePath: "/roles/1/thanks",
+          pageUrl: "https://ats.upgrade.test/roles/1/apply",
+          reason: "removed",
         },
-        artifactRefId: null,
-        summary: "Confirmed.",
-      },
-    ],
-    retry: { eligible: false, blockReason: "submission_confirmed" },
-  });
-  const res = await guards.resolveSubmissionOutcome({
-    expectedOutcomeId: uncertain.id,
-    expectedIdempotencyRevision: 1,
-    revisedAt: at,
-    outcome: confirmed,
-  });
-  expect(res.status).toBe("recorded");
-  const upgradedWork = applications.getWork(row.id);
-  expect(upgradedWork?.execution.state).toBe("submitted");
-  expect(upgradedWork?.execution.outcome).toBe("submitted");
-  expect(upgradedWork?.reviewCard?.attachments).toEqual([]);
-  const siblingRow = store
-    .sql("SELECT fit_stale FROM jobs WHERE id = ?")
-    .get(jobSibling) as { fit_stale: number };
-  expect(siblingRow.fit_stale).toBe(4);
+      ],
+    });
 
-  // Stop-before-finally race: saveConfirmedSubmissionWork accepts state === "stopped"
-  // when execution.state === "submitted" and currentAttempt matches.
-  store.setStage([jobStopRace], "shortlisted");
-  applications.applyJobs({ selection: { ids: [jobStopRace] } });
-  const raceRow = applications.claimNext()!;
-  expect(applications.stop(raceRow.id)).toBe(true);
-  expect(applications.getApplication(raceRow.id)?.state).toBe("stopped");
-  expect(
-    applications.saveConfirmedSubmissionWork(raceRow.id, {
-      currentAttempt: raceRow.attempt,
-      attempt: raceRow.attempt,
-      resumeArtifact: { ...resume, id: "r_race", jobId: String(jobStopRace) },
-      execution: {
-        ...upgradedWork!.execution,
-        state: "submitted",
-        outcome: "submitted",
-        applyUsageTotals: {
-          calls: 9,
-          unreportedCalls: 0,
-          inputTokens: 900,
-          outputTokens: 90,
-          cachedInputTokens: 0,
-          reasoningTokens: 0,
-          preparationAttempts: 1,
+    const uncertain = SubmissionOutcomeRecordSchema.parse({
+      id: "out_upgrade_uncertain",
+      preflightId: "pre_upgrade",
+      idempotencyKey: "key_upgrade",
+      authorityEnvelopeId: "env_upgrade",
+      authorityRevision: 1,
+      jobId: String(job1),
+      applicationRecordId: `application_${row.id}`,
+      runId: `application_run_${row.id}`,
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    store
+      .sql(
+        "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "sk_upgrade",
+        uncertain.idempotencyKey,
+        uncertain.preflightId,
+        JSON.stringify({
+          id: "sk_upgrade",
+          idempotencyKey: uncertain.idempotencyKey,
+          preflightId: uncertain.preflightId,
+          authorityEnvelopeId: "env_upgrade",
+          authorityRevision: 1,
+          jobId: String(job1),
+          applicationRecordId: uncertain.applicationRecordId,
+          runId: uncertain.runId,
+          resultId: uncertain.resultId,
+          status: "outcome_uncertain",
+          outcome: "outcome_uncertain",
+          outcomeId: uncertain.id,
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+        }),
+      );
+    store
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(uncertain.id, String(job1), JSON.stringify(uncertain));
+    expect(applications.followSendLedger(row.id, row.attempt, uncertain)).toBe(
+      true,
+    );
+
+    if (before !== "uncertain") {
+      // Simulate an interruption after the send but before the employer replies.
+      store
+        .sql(
+          `UPDATE applications SET state='stopped', disposition=?,
+      posting_closed=?, error='Stopped during verification' WHERE id=?`,
+        )
+        .run(
+          before === "blocked" ? "blocked" : null,
+          Number(before === "closed"),
+          row.id,
+        );
+    }
+    expect(applications.getApplication(row.id)?.state).toBe(before);
+    // Reset sibling fit_stale to 0 right before resolveSubmissionOutcome so we
+    // prove send-guards itself triggers the invalidation (0 -> 4 for scored found).
+    store.sql("UPDATE jobs SET fit_stale = 0 WHERE id = ?").run(jobSibling);
+    expect(
+      (
+        store
+          .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+          .get(jobSibling) as {
+          fit_stale: number;
+        }
+      ).fit_stale,
+    ).toBe(0);
+
+    // Resolve to submitted via send-guards -> must upgrade ready -> submitted,
+    // filter invalidated attachment, AND mark already-scored found sibling fit_stale = 4!
+    const confirmed = SubmissionOutcomeRecordSchema.parse({
+      ...uncertain,
+      id: "out_upgrade_confirmed",
+      outcome: "submitted",
+      verifiedAt: at,
+      evidence: [
+        {
+          id: "ev_up",
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: {
+            origin: "https://ats.upgrade.test",
+            safePath: "/roles/1/thanks",
+          },
+          artifactRefId: null,
+          summary: "Confirmed.",
         },
-      },
-      reviewCard: upgradedWork!.reviewCard,
-      authorityEnvelopeId: "env_race",
-      profileDigest: "digest-race",
-    }),
-  ).toBe(true);
-  expect(
-    applications.getWork(raceRow.id)?.execution.applyUsageTotals?.calls,
-  ).toBe(9);
-});
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    const res = await guards.resolveSubmissionOutcome({
+      expectedOutcomeId: uncertain.id,
+      expectedIdempotencyRevision: 1,
+      revisedAt: at,
+      outcome: confirmed,
+    });
+    expect(res.status).toBe("recorded");
+    expect(applications.getApplication(row.id)).toMatchObject({
+      state: "submitted",
+      submittedAt: at,
+      error: null,
+    });
+    expect(applications.getSubmissionReceipt(row.id)?.id).toBe(confirmed.id);
+    expect(store.getJob(job1)?.stage).toBe("applied");
+    const upgradedWork = applications.getWork(row.id);
+    expect(upgradedWork?.execution.state).toBe("submitted");
+    expect(upgradedWork?.execution.outcome).toBe("submitted");
+    expect(upgradedWork?.reviewCard?.attachments).toEqual([]);
+    const siblingRow = store
+      .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+      .get(jobSibling) as { fit_stale: number };
+    expect(siblingRow.fit_stale).toBe(4);
+
+    // Stop-before-finally race: saveConfirmedSubmissionWork accepts state === "stopped"
+    // when execution.state === "submitted" and currentAttempt matches.
+    store.setStage([jobStopRace], "shortlisted");
+    applications.applyJobs({ selection: { ids: [jobStopRace] } });
+    const raceRow = applications.claimNext()!;
+    expect(applications.stop(raceRow.id)).toBe(true);
+    expect(applications.getApplication(raceRow.id)?.state).toBe("stopped");
+    expect(
+      applications.saveConfirmedSubmissionWork(raceRow.id, {
+        currentAttempt: raceRow.attempt,
+        attempt: raceRow.attempt,
+        resumeArtifact: { ...resume, id: "r_race", jobId: String(jobStopRace) },
+        execution: {
+          ...upgradedWork!.execution,
+          state: "submitted",
+          outcome: "submitted",
+          applyUsageTotals: {
+            calls: 9,
+            unreportedCalls: 0,
+            inputTokens: 900,
+            outputTokens: 90,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            preparationAttempts: 1,
+          },
+        },
+        reviewCard: upgradedWork!.reviewCard,
+        authorityEnvelopeId: "env_race",
+        profileDigest: "digest-race",
+      }),
+    ).toBe(true);
+    expect(
+      applications.getWork(raceRow.id)?.execution.applyUsageTotals?.calls,
+    ).toBe(9);
+  },
+);
 
 it("confirming a prior attempt receipt without its archived resume never pairs it with a newer attempt draft PDF", async () => {
   const { jobs: store, applications } = open();
@@ -8331,6 +8989,21 @@ it("surfaces employer-wide unresolved Needs you summaries, employer filter/searc
   expect(applications.getApplication(can3App.id)?.state).toBe("queued");
   expect(memory.details(nwAsk.task.id)).not.toBeNull();
   expect(applications.getApplication(nw1App.id)?.state).toBe("needs_you");
+
+  // The same bulk request that skipped oai2 above can proceed after the
+  // question is parked. The original form still needs its own answer.
+  expect(memory.park({ taskIds: [oaiAsk.task.id], parked: true }).changed).toBe(
+    1,
+  );
+  const afterPark = applications.applyJobs({
+    selection: { ids: [oai2] },
+    bulk: true,
+    skipEmployersWithOpenNeedsYou: true,
+  });
+  expect(afterPark.queuedJobIds).toEqual([oai2]);
+  expect(applications.getApplication(oai1App.id)?.state).toBe("needs_you");
+  expect(memory.details(oaiAsk.task.id)?.task.parkedAt).toBeTruthy();
+  expect(memory.details(nwAsk.task.id)?.task.parkedAt).toBeUndefined();
 });
 
 it("keeps distinct employers isolated on shared ATS hosts (same key, identical prompt, and similar names like Acme Solutions vs Acme Software)", () => {
@@ -8848,4 +9521,888 @@ it("confirmed-submission-details matches upload invalidations across expanded mu
   expect(isolatedWork?.reviewCard?.attachments[0]?.fileName).toBe(
     "alex-resume.pdf",
   );
+});
+
+it("setResumeArtifact preserves prior execution, review card, and send evidence across crash/restart before the next checkpoint and supports both delayed attempt-1 and attempt-2 confirmations", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-set-resume-durable-"));
+  folders.push(folder);
+  const dbPath = path.join(folder, "job-finder.sqlite");
+  const { jobs, applications } = open(dbPath);
+  const [jobDelayed1, jobConfirm2] = add(jobs, 2) as [number, number];
+  const at = "2026-12-12T08:00:00.000Z";
+  const sha1 = "1".repeat(64);
+  const sha2 = "2".repeat(64);
+  const makeResume = (
+    jobId: number,
+    id: string,
+    sha: string,
+    fileName: string,
+  ): ApplicationResumeArtifact => ({
+    id,
+    jobId: String(jobId),
+    source: "tailored_export",
+    sourceDocumentId: null,
+    exportArtifactId: `exp_${id}`,
+    fileName,
+    filePath: path.join(folder, fileName),
+    sha256: sha,
+    approvedAt: at,
+    level: "tailored",
+  });
+
+  // Case 1: Attempt 1 saves full execution + review card; Attempt 2 calls
+  // setResumeArtifact and crashes before saveWork. After SQLite restart,
+  // Attempt 1's execution/review/checkpoints stay intact AND a delayed
+  // Attempt-1 confirmation upgrades them without losing answers or resume.
+  applications.applyJobs({ selection: { ids: [jobDelayed1] } });
+  const app1 = applications.claimNext()!;
+  const resume1 = makeResume(jobDelayed1, "r1", sha1, "attempt1.pdf");
+  const resume2 = makeResume(jobDelayed1, "r2", sha2, "attempt2.pdf");
+  expect(
+    applications.saveWork(app1.id, {
+      attempt: app1.attempt,
+      resumeArtifact: resume1,
+      execution: ApplyExecutionResultSchema.parse({
+        state: "paused",
+        summary: "Waiting on verification",
+        detail: "Filled 2 fields and submitted",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: "Open form",
+        checkpoints: [
+          {
+            id: "cp_action_1",
+            at,
+            label: "Filled application fields",
+            detail: "Entered work authorization and cover letter",
+            state: "paused",
+            visualEvidence: [],
+          },
+        ],
+      }),
+      reviewCard: {
+        siteLabel: "Acme",
+        pageUrl: "https://ats.acme.test/jobs/1/apply",
+        answers: [
+          {
+            question: "Why Acme?",
+            answer: "Distributed systems work",
+            source: "your profile",
+            written: false,
+            groundedIn: [],
+          },
+        ],
+        attachments: [
+          {
+            field: "Resume",
+            label: "Your CV",
+            fileName: "attempt1.pdf",
+            documentId: "document_resume_r1",
+            savedSha256: sha1,
+          },
+        ],
+        letter: {
+          text: "Cover letter body",
+          fields: ["Cover letter"],
+          groundedIn: [],
+        },
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_attempt_1",
+      profileDigest: "digest-1",
+    }),
+  ).toBe(true);
+  applications.finishPreparation({
+    id: app1.id,
+    attempt: app1.attempt,
+    state: "stopped",
+    error: "Interrupted",
+  });
+  applications.retryPreparation(app1.id, app1.attempt);
+  const app2 = applications.claimNext()!;
+  expect(app2.attempt).toBe(2);
+  expect(
+    applications.setResumeArtifact(app2.id, app2.attempt, resume2, "digest-2"),
+  ).toBe(true);
+  // Simulate crash/restart BEFORE Attempt 2 reaches saveWork.
+  jobs.close();
+
+  const restarted = open(dbPath);
+  const workAfterCrash = restarted.applications.getWork(app1.id);
+  expect(workAfterCrash?.attempt).toBe(1);
+  expect(workAfterCrash?.resumeArtifact.sha256).toBe(sha1);
+  expect(workAfterCrash?.authorityEnvelopeId).toBe("env_attempt_1");
+  expect(workAfterCrash?.execution.checkpoints[0]?.id).toBe("cp_action_1");
+  expect(workAfterCrash?.reviewCard?.answers[0]?.answer).toBe(
+    "Distributed systems work",
+  );
+  expect(workAfterCrash?.reviewCard?.letter?.text).toBe("Cover letter body");
+  expect(
+    restarted.applications.holdsFormAt("https://ats.acme.test/jobs/1/apply"),
+  ).toBe(true);
+  expect(restarted.applications.getResumeArtifact(app1.id, 1)?.sha256).toBe(
+    sha1,
+  );
+  expect(restarted.applications.getResumeArtifact(app1.id, 2)?.sha256).toBe(
+    sha2,
+  );
+  expect(restarted.applications.getResumeArtifact(app1.id)?.sha256).toBe(sha2);
+  expect(restarted.applications.resumePathsByHash(jobDelayed1, sha1)).toEqual([
+    resume1.filePath,
+  ]);
+  expect(restarted.applications.resumePathsByHash(jobDelayed1, sha2)).toEqual([
+    resume2.filePath,
+  ]);
+
+  // Delayed receipt confirms Attempt 1: upgrades Attempt 1's preserved details
+  // to submitted while keeping Attempt 2's staged draft archived separately.
+  const delayedAttempt1Receipt = SubmissionOutcomeRecordSchema.parse({
+    id: "out_delayed_1",
+    preflightId: "pre_delayed_1",
+    idempotencyKey: "key_delayed_1",
+    authorityEnvelopeId: "env_attempt_1",
+    authorityRevision: 1,
+    jobId: String(jobDelayed1),
+    applicationRecordId: `application_${app1.id}`,
+    runId: `application_run_${app1.id}`,
+    resultId: `application_${app1.id}_attempt_1`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_delayed_1",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://ats.acme.test",
+          safePath: "/jobs/1/thanks",
+        },
+        artifactRefId: null,
+        summary: "Delayed confirmation for Attempt 1.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  expect(
+    restarted.applications.followSendLedger(
+      app2.id,
+      app2.attempt,
+      delayedAttempt1Receipt,
+    ),
+  ).toBe(true);
+  const submittedWork1 = restarted.applications.getWork(app1.id);
+  expect(submittedWork1?.attempt).toBe(1);
+  expect(submittedWork1?.execution.state).toBe("submitted");
+  expect(submittedWork1?.execution.checkpoints[0]?.id).toBe("cp_action_1");
+  expect(submittedWork1?.reviewCard?.answers[0]?.answer).toBe(
+    "Distributed systems work",
+  );
+  expect(submittedWork1?.reviewCard?.letter?.text).toBe("Cover letter body");
+  expect(restarted.applications.getResumeArtifact(app1.id)?.sha256).toBe(sha1);
+  expect(restarted.applications.getResumeArtifact(app1.id, 2)?.sha256).toBe(
+    sha2,
+  );
+
+  // Case 2: Attempt 1 saved non-submitted ready work; Attempt 2 staged resume
+  // via setResumeArtifact, captured a pre-press sendSnapshot in attempt progress,
+  // and crashed after Attempt 2 confirmed in the send ledger (before saveWork).
+  restarted.applications.applyJobs({ selection: { ids: [jobConfirm2] } });
+  const c1 = restarted.applications.claimNext()!;
+  const cRes1 = makeResume(jobConfirm2, "c1", "3".repeat(64), "c1.pdf");
+  const cRes2 = makeResume(jobConfirm2, "c2", "4".repeat(64), "c2.pdf");
+  expect(
+    restarted.applications.saveWork(c1.id, {
+      attempt: 1,
+      resumeArtifact: cRes1,
+      execution: ApplyExecutionResultSchema.parse({
+        state: "ready",
+        summary: "Ready",
+        detail: "Ready",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: "Send",
+      }),
+      reviewCard: {
+        siteLabel: "Beta",
+        pageUrl: "https://ats.beta.test/jobs/2/apply",
+        answers: [
+          {
+            question: "Note",
+            answer: "Attempt 1 draft",
+            source: "your profile",
+            written: false,
+            groundedIn: [],
+          },
+        ],
+        attachments: [],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_c1",
+      profileDigest: "digest-c1",
+    }),
+  ).toBe(true);
+  restarted.applications.finishPreparation({
+    id: c1.id,
+    attempt: 1,
+    state: "ready",
+  });
+  restarted.applications.retryPreparation(c1.id, 1);
+  const c2 = restarted.applications.claimNext()!;
+  expect(c2.attempt).toBe(2);
+  expect(
+    restarted.applications.setResumeArtifact(c2.id, 2, cRes2, "digest-c2"),
+  ).toBe(true);
+  expect(
+    restarted.applications.saveAttemptProgress(c2.id, 2, {
+      pageUrl: "https://ats.beta.test/jobs/2/apply",
+      step: { label: "Review", index: 1, total: 1 },
+      filledFields: ["Note"],
+      uploadedFiles: [{ field: "Resume", fileName: "c2.pdf" }],
+      sends: [
+        {
+          sendCallId: "key_confirm_2",
+          observation: {
+            pageUrl: "https://ats.beta.test/jobs/2/apply",
+            step: { label: "Review", index: 1, total: 1 },
+            headings: [],
+            answeredFields: ["Note"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          review: {
+            siteLabel: "Beta",
+            pageUrl: "https://ats.beta.test/jobs/2/apply",
+            answers: [
+              {
+                question: "Note",
+                answer: "Attempt 2 sent answer",
+                source: "your profile",
+                written: false,
+                groundedIn: [],
+              },
+            ],
+            attachments: [
+              {
+                field: "Resume",
+                label: "Your CV",
+                fileName: "c2.pdf",
+                savedSha256: cRes2.sha256!,
+              },
+            ],
+            letter: null,
+            waitingOnYou: [],
+            preparedAt: at,
+          },
+        },
+      ],
+    }),
+  ).toBe(true);
+  const attempt2Receipt = SubmissionOutcomeRecordSchema.parse({
+    id: "out_confirm_2",
+    preflightId: "pre_confirm_2",
+    idempotencyKey: "key_confirm_2",
+    authorityEnvelopeId: "env_c2",
+    authorityRevision: 1,
+    jobId: String(jobConfirm2),
+    applicationRecordId: `application_${c2.id}`,
+    runId: `application_run_${c2.id}`,
+    resultId: `application_${c2.id}_attempt_2`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_confirm_2",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://ats.beta.test",
+          safePath: "/jobs/2/thanks",
+        },
+        artifactRefId: null,
+        summary: "Confirmed Attempt 2.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  expect(
+    restarted.applications.followSendLedger(c2.id, 2, attempt2Receipt),
+  ).toBe(true);
+  const promotedWork2 = restarted.applications.getWork(c2.id);
+  expect(promotedWork2?.attempt).toBe(2);
+  expect(promotedWork2?.execution.state).toBe("submitted");
+  expect(promotedWork2?.resumeArtifact.sha256).toBe(cRes2.sha256);
+  expect(promotedWork2?.reviewCard?.answers[0]?.answer).toBe(
+    "Attempt 2 sent answer",
+  );
+  // Attempt 1's older resume was cleanly archived when Attempt 2 was promoted.
+  expect(restarted.applications.getResumeArtifact(c2.id, 1)?.sha256).toBe(
+    cRes1.sha256,
+  );
+});
+
+it("cross-ATS exact-key remember preserves explicit employer/site/eligibility scopes, drafts, and confirmed facts", () => {
+  const { jobs, applications } = open();
+  const memory = applications.needsYou;
+  const ids = add(jobs, 8);
+  applications.applyJobs({ selection: { ids } });
+  const [
+    ghLead,
+    ghLinked,
+    leverLinkedDiffKey,
+    leverEmployerScoped,
+    leverDrafted,
+    ghEligDe,
+    leverEligDe,
+    leverEligGb,
+  ] = ids.map(() => applications.claimNext()!) as [
+    ReturnType<typeof applications.claimNext> & object,
+    ReturnType<typeof applications.claimNext> & object,
+    ReturnType<typeof applications.claimNext> & object,
+    ReturnType<typeof applications.claimNext> & object,
+    ReturnType<typeof applications.claimNext> & object,
+    ReturnType<typeof applications.claimNext> & object,
+    ReturnType<typeof applications.claimNext> & object,
+    ReturnType<typeof applications.claimNext> & object,
+  ];
+
+  const ghAsk = memory.request(
+    question(ghLead.id, ghLead.attempt, {
+      fieldKey: "spanish_gh",
+      key: "spanish_proficiency",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "Do you speak Spanish?",
+      input: "boolean",
+      reusePrompt: false,
+      factKey: "spanish_fact",
+    }),
+    { reuseAnswers: false },
+  );
+  if (ghAsk.status !== "needs_you") throw new Error("Expected ghAsk");
+
+  // Same-site different-key linked via factKey SHOULD recheck.
+  memory.request(
+    question(ghLinked.id, ghLinked.attempt, {
+      fieldKey: "spanish_level_gh",
+      key: "spanish_level_gh",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "Spanish level?",
+      input: "choice",
+      options: ["Basic", "Fluent"],
+      reusePrompt: false,
+      factKey: "spanish_fact",
+    }),
+    { reuseAnswers: false },
+  );
+
+  // Cross-ATS different-key linked via factKey stays paused without answerScope:"global".
+  memory.request(
+    question(leverLinkedDiffKey.id, leverLinkedDiffKey.attempt, {
+      fieldKey: "spanish_level_lever",
+      key: "spanish_level_lever",
+      scope: { siteOrigin: "https://jobs.lever.co" },
+      prompt: "Spanish level?",
+      input: "choice",
+      options: ["Basic", "Fluent"],
+      reusePrompt: false,
+      factKey: "spanish_fact",
+    }),
+    { reuseAnswers: false },
+  );
+
+  // Cross-ATS exact-key marked employer-scoped stays paused.
+  memory.request(
+    question(leverEmployerScoped.id, leverEmployerScoped.attempt, {
+      fieldKey: "spanish_emp",
+      key: "spanish_proficiency",
+      scope: { siteOrigin: "https://jobs.lever.co" },
+      prompt: "Do you speak Spanish?",
+      input: "boolean",
+      reusePrompt: false,
+      answerScope: "employer",
+    }),
+    { reuseAnswers: false },
+  );
+
+  // Cross-ATS exact-key with an unfinished draft stays paused.
+  const draftedAsk = memory.request(
+    question(leverDrafted.id, leverDrafted.attempt, {
+      fieldKey: "spanish_draft",
+      key: "spanish_proficiency",
+      scope: { siteOrigin: "https://jobs.ashbyhq.com" },
+      prompt: "Do you speak Spanish?",
+      input: "boolean",
+      reusePrompt: false,
+    }),
+    { reuseAnswers: false },
+  );
+  if (draftedAsk.status !== "needs_you") throw new Error("Expected draftedAsk");
+  memory.saveDraft({
+    id: draftedAsk.task.id,
+    answer: "No",
+    remember: false,
+    revision: 0,
+  });
+
+  // Unconfirmed suggestion never wakes paused apps.
+  memory.remember({
+    key: "spanish_proficiency",
+    prompt: "Do you speak Spanish?",
+    scope: {},
+    input: "boolean",
+    options: [],
+    answer: "Yes",
+    needsConfirmation: true,
+  });
+  const eligible = {
+    settledBy: Date.now() + 60_000,
+    activeIds: [] as number[],
+  };
+  expect(applications.claimNext(new Set(), eligible)).toBeNull();
+
+  // Answer GH lead with remember:true (no answerScope): wakes ghLead + same-site ghLinked,
+  // leaves cross-ATS different-key, employer-scoped, and drafted tasks paused.
+  memory.answer({ id: ghAsk.task.id, answer: "Yes", remember: true });
+  const claimed1 = applications.claimNext(new Set(), eligible);
+  const claimed2 = applications.claimNext(new Set(), eligible);
+  expect([claimed1?.id, claimed2?.id].sort()).toEqual(
+    [ghLead.id, ghLinked.id].sort(),
+  );
+  expect(applications.claimNext(new Set(), eligible)).toBeNull();
+  expect(readSavedFitAnswers(jobs)).toEqual([]);
+
+  // Country-scoped eligibility answered without answerScope:"global" stays site-only.
+  const eligReason = (country: string, seed: string) => ({
+    kind: "no_source" as const,
+    detail: "Confirm permit.",
+    eligibilityContext: {
+      kind: "visa_sponsorship" as const,
+      country,
+      jobId: null,
+      fingerprint: seed.repeat(64),
+    },
+  });
+  const ghEligAsk = memory.request(
+    question(ghEligDe.id, ghEligDe.attempt, {
+      fieldKey: "sponsor_gh",
+      key: "sponsor_key",
+      scope: { siteOrigin: "https://boards.greenhouse.io", country: "DE" },
+      prompt: "Need sponsorship in Germany?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: eligReason("DE", "a"),
+    }),
+    { reuseAnswers: false },
+  );
+  if (ghEligAsk.status !== "needs_you") throw new Error("Expected ghEligAsk");
+  memory.request(
+    question(leverEligDe.id, leverEligDe.attempt, {
+      fieldKey: "sponsor_lever_de",
+      key: "sponsor_key",
+      scope: { siteOrigin: "https://jobs.lever.co", country: "DE" },
+      prompt: "Need sponsorship in Germany?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: eligReason("DE", "b"),
+    }),
+    { reuseAnswers: false },
+  );
+  memory.request(
+    question(leverEligGb.id, leverEligGb.attempt, {
+      fieldKey: "sponsor_lever_gb",
+      key: "sponsor_key",
+      scope: { siteOrigin: "https://jobs.lever.co", country: "GB" },
+      prompt: "Need sponsorship in UK?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: eligReason("GB", "c"),
+    }),
+    { reuseAnswers: false },
+  );
+
+  memory.answer({ id: ghEligAsk.task.id, answer: "No", remember: true });
+  expect(applications.claimNext(new Set(), eligible)?.id).toBe(ghEligDe.id);
+  expect(applications.claimNext(new Set(), eligible)).toBeNull();
+  expect(applications.getApplication(leverEligDe.id)?.state).toBe("needs_you");
+  expect(applications.getApplication(leverEligGb.id)?.state).toBe("needs_you");
+
+  // Promoting that site-scoped DE answer to global wakes Lever DE (with undo), never Lever GB.
+  const siteSaved = memory.getAnswerByKey({
+    key: "sponsor_key",
+    scope: { country: "DE", siteOrigin: "https://boards.greenhouse.io" },
+  })!;
+  const promoted = memory.promoteAnswers({ ids: [siteSaved.id] });
+  expect(promoted).toMatchObject({ promoted: 1, rechecking: 1 });
+  expect(memory.undoBulk({ undoId: promoted.undoId! }).skipped).toBe(0);
+  expect(applications.claimNext(new Set(), eligible)).toBeNull();
+  memory.promoteAnswers({ ids: [siteSaved.id] });
+  expect(applications.claimNext(new Set(), eligible)?.id).toBe(leverEligDe.id);
+  expect(applications.claimNext(new Set(), eligible)).toBeNull();
+  expect(applications.getApplication(leverEligGb.id)?.state).toBe("needs_you");
+});
+
+it("marks only untouched quota-paused rows recoverable for bulk re-queue after cooldown expiry without polluting prior_verdict_json", () => {
+  const { jobs, applications } = open();
+  const [untouchedRunning, attemptedRunning, untouchedQueued] = add(
+    jobs,
+    3,
+  ) as [number, number, number];
+  const origin = "https://quota-recover.example.test";
+  for (const [idx, jobId] of [
+    untouchedRunning,
+    attemptedRunning,
+    untouchedQueued,
+  ].entries()) {
+    jobs
+      .sql("UPDATE jobs SET url = ?, apply_url = ? WHERE id = ?")
+      .run(`${origin}/jobs/${idx + 1}`, `${origin}/apply/${idx + 1}`, jobId);
+  }
+
+  applications.applyJobs(
+    {
+      selection: { ids: [untouchedRunning, attemptedRunning, untouchedQueued] },
+      bulk: true,
+    },
+    "autonomous_submit",
+  );
+
+  // Claim two rows: one has no prior attempt (untouchedRunning), one gets a recorded failure then retries (attemptedRunning).
+  const runningUntouchedClaimed = applications.claimNext()!;
+  const attemptedClaimed = applications.claimNext()!;
+  expect(runningUntouchedClaimed.jobId).toBe(untouchedRunning);
+  expect(attemptedClaimed.jobId).toBe(attemptedRunning);
+  applications.finishPreparation({
+    id: attemptedClaimed.id,
+    attempt: attemptedClaimed.attempt,
+    state: "failed",
+    error: "Temporary page error.",
+  });
+  expect(
+    applications.retryPreparation(
+      attemptedClaimed.id,
+      attemptedClaimed.attempt,
+      {
+        automatic: true,
+      },
+    ),
+  ).toBe(true);
+  // Queue order has untouchedQueued ahead of the retry; exclude it so we claim the retry cleanly.
+  const untouchedQueuedId = applications.forJobs([untouchedQueued])[0]!.id;
+  const thirdRetryClaimed = applications.claimNext(
+    new Set(),
+    undefined,
+    new Set([untouchedQueuedId]),
+  )!;
+  expect(thirdRetryClaimed.jobId).toBe(attemptedRunning);
+  expect(thirdRetryClaimed.attempt).toBe(2);
+
+  // Active cooldown pauses queued untouched row and running untouched row (restoring attempt=0),
+  // while leaving previously attempted row at attempt=2 and non-recoverable in bulk.
+  const now = Date.now();
+  applications.recordSiteQuotaCooldown({
+    origin,
+    quote: "Site quota reached.",
+    scope: "site",
+    cooldownHours: 24,
+    now,
+  });
+  expect(
+    applications.pauseQueuedForSiteQuota(origin, "Paused by site quota."),
+  ).toBe(1);
+  expect(
+    applications.pauseRunningForSiteQuota(
+      runningUntouchedClaimed.id,
+      runningUntouchedClaimed.attempt,
+      "Paused by site quota.",
+    ),
+  ).toBe(true);
+  expect(
+    applications.pauseRunningForSiteQuota(
+      thirdRetryClaimed.id,
+      thirdRetryClaimed.attempt,
+      "Paused by site quota.",
+    ),
+  ).toBe(true);
+
+  expect(applications.forJobs([untouchedQueued])[0]).toMatchObject({
+    state: "stopped",
+    attempt: 0,
+  });
+  expect(applications.forJobs([untouchedRunning])[0]).toMatchObject({
+    state: "stopped",
+    attempt: 0,
+  });
+  expect(applications.forJobs([attemptedRunning])[0]).toMatchObject({
+    state: "stopped",
+    attempt: 2,
+  });
+
+  // While cooldown is active, bulk apply skips both untouched rows with site_quota_cooldown.
+  const whileActive = applications.applyJobs(
+    {
+      selection: { ids: [untouchedQueued, untouchedRunning, attemptedRunning] },
+      bulk: true,
+    },
+    "autonomous_submit",
+  );
+  expect(whileActive.queued).toBe(0);
+  expect(whileActive.skipped).toMatchObject([
+    { jobId: untouchedRunning, reason: "site_quota_cooldown" },
+    { jobId: untouchedQueued, reason: "site_quota_cooldown" },
+  ]);
+
+  // Once cooldown expires, bulk apply re-queues only the untouched quota-paused rows
+  // and keeps prior_verdict_json null on them.
+  jobs
+    .sql("UPDATE site_quota_cooldowns SET expires_at = ? WHERE origin = ?")
+    .run(now - 1000, origin);
+  const afterExpiry = applications.applyJobs(
+    {
+      selection: { ids: [untouchedQueued, untouchedRunning, attemptedRunning] },
+      bulk: true,
+    },
+    "autonomous_submit",
+  );
+  expect(afterExpiry.queuedJobIds).toEqual([untouchedRunning, untouchedQueued]);
+  expect(
+    jobs
+      .sql(
+        "SELECT prior_verdict_json, site_quota_paused FROM applications WHERE job_id IN (?, ?) ORDER BY job_id",
+      )
+      .all(untouchedQueued, untouchedRunning),
+  ).toEqual([
+    { prior_verdict_json: null, site_quota_paused: 0 },
+    { prior_verdict_json: null, site_quota_paused: 0 },
+  ]);
+  expect(applications.forJobs([attemptedRunning])[0]).toMatchObject({
+    state: "stopped",
+    attempt: 2,
+  });
+});
+
+it("persists companion docx artifacts across archive and restart, protects docx paths in pdfPathsInUse, and resolves child docx digests in findResumeArtifact and resumePathsByHash", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-docx-lookup-"));
+  folders.push(folder);
+  const dbPath = path.join(folder, "job-finder.sqlite");
+  const { jobs, applications } = open(dbPath);
+  applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+  const first = applications.claimNext()!;
+
+  const v1PdfSha = "1".repeat(64);
+  const v1DocxSha = "2".repeat(64);
+  const v2PdfSha = "3".repeat(64);
+  const v2DocxSha = "4".repeat(64);
+
+  const v1Artifact: ApplicationResumeArtifact = {
+    id: `resume_${first.jobId}_${v1PdfSha}`,
+    jobId: String(first.jobId),
+    source: "tailored_export",
+    sourceDocumentId: null,
+    exportArtifactId: `job_resume:${first.jobId}:2026-12-13T10:00:00.000Z:${v1PdfSha}`,
+    fileName: "jamie-v1.pdf",
+    filePath: path.join(folder, "v1", "jamie-v1.pdf"),
+    sha256: v1PdfSha,
+    docx: {
+      fileName: "jamie-v1.docx",
+      filePath: path.join(folder, "v1", "jamie-v1.docx"),
+      sha256: v1DocxSha,
+    },
+    approvedAt: "2026-12-13T10:00:00.000Z",
+    level: "aggressive",
+    textContent: "V1 approved words",
+  };
+
+  expect(
+    applications.setResumeArtifact(
+      first.id,
+      first.attempt,
+      v1Artifact,
+      "profile-v1",
+    ),
+  ).toBe(true);
+  applications.recoverPreparation();
+  const second = applications.claimNext()!;
+
+  const v2Artifact: ApplicationResumeArtifact = {
+    ...v1Artifact,
+    id: `resume_${first.jobId}_${v2PdfSha}`,
+    exportArtifactId: `job_resume:${first.jobId}:2026-12-13T11:00:00.000Z:${v2PdfSha}`,
+    fileName: "jamie-v2.pdf",
+    filePath: path.join(folder, "v2", "jamie-v2.pdf"),
+    sha256: v2PdfSha,
+    docx: {
+      fileName: "jamie-v2.docx",
+      filePath: path.join(folder, "v2", "jamie-v2.docx"),
+      sha256: v2DocxSha,
+    },
+    approvedAt: "2026-12-13T11:00:00.000Z",
+    textContent: "V2 approved words",
+  };
+  expect(
+    applications.setResumeArtifact(
+      second.id,
+      second.attempt,
+      v2Artifact,
+      "profile-v2",
+    ),
+  ).toBe(true);
+
+  jobs.close();
+  stores.splice(stores.indexOf(jobs), 1);
+
+  const { jobs: reopenedJobs, applications: reopenedApps } = open(dbPath);
+  const reopenedResumes = createResumeStore(reopenedJobs);
+
+  // Active and archived artifacts preserve their docx metadata across restart.
+  expect(reopenedApps.getResumeArtifact(first.id, first.attempt)).toEqual(
+    v1Artifact,
+  );
+  expect(reopenedApps.getResumeArtifact(first.id, second.attempt)).toEqual(
+    v2Artifact,
+  );
+
+  // Cleanup protection includes both active and archived docx paths.
+  const inUse = reopenedResumes.pdfPathsInUse();
+  expect(inUse).toContain(v1Artifact.docx!.filePath);
+  expect(inUse).toContain(v2Artifact.docx!.filePath);
+
+  // resumePathsByHash resolves both PDF and child DOCX digests across active and archived rows.
+  expect(reopenedApps.resumePathsByHash(first.jobId, v1DocxSha)).toEqual([
+    v1Artifact.docx!.filePath,
+  ]);
+  expect(reopenedApps.resumePathsByHash(first.jobId, v2DocxSha)).toEqual([
+    v2Artifact.docx!.filePath,
+  ]);
+
+  // findResumeArtifact supports parent ID + PDF digest, parent ID + child DOCX digest,
+  // and `${parentId}_docx` + child DOCX digest, while rejecting mismatched digests.
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      v1Artifact.id,
+      second.attempt,
+      v1PdfSha,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      v1Artifact.id,
+      second.attempt,
+      v1DocxSha,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      `${v1Artifact.id}_docx`,
+      second.attempt,
+      v1DocxSha,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      `${v1Artifact.id}_docx`,
+      second.attempt,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      `${v1Artifact.id}_docx`,
+      second.attempt,
+      v1PdfSha,
+    ),
+  ).toBeNull();
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      v1Artifact.id,
+      second.attempt,
+      v2DocxSha,
+    ),
+  ).toBeNull();
+});
+
+it("stores single-attempt submitted snapshots in application_details + resume_pdf_assets and archives displaced attempts in application_resume_archive", () => {
+  const { jobs, applications } = open();
+  const resumes = createResumeStore(jobs);
+  const [jobId] = add(jobs, 1);
+  const pdf1 = "/tmp/archive-contract-v1.pdf";
+  const pdf2 = "/tmp/archive-contract-v2.pdf";
+  const sha1 = "a1".repeat(32);
+  const sha2 = "b2".repeat(32);
+
+  // Attempt 1: single-attempt preparation/submission stays in application_details + resume_pdf_assets,
+  // with 0 rows in application_resume_archive (which holds displaced prior attempts).
+  applications.applyJobs({ selection: { ids: [jobId!] } });
+  const a1 = applications.claimNext()!;
+  const artifact1: ApplicationResumeArtifact = {
+    id: `export_${jobId}_v1`,
+    jobId: String(jobId),
+    source: "tailored_export",
+    sourceDocumentId: null,
+    level: "tailored",
+    fileName: "v1.pdf",
+    filePath: pdf1,
+    sha256: sha1,
+    textContent: "Attempt 1 tailored resume",
+    exportArtifactId: `exp_${jobId}_v1`,
+    approvedAt: "2026-12-14T10:00:00.000Z",
+  };
+  expect(
+    applications.setResumeArtifact(a1.id, a1.attempt, artifact1, "d1"),
+  ).toBe(true);
+  expect(
+    jobs
+      .sql(
+        "SELECT COUNT(*) AS count FROM application_resume_archive WHERE application_id = ?",
+      )
+      .get(a1.id),
+  ).toEqual({ count: 0 });
+  expect(applications.getResumeArtifact(a1.id, 1)?.sha256).toBe(sha1);
+  expect(applications.resumePathsByHash(jobId!, sha1)).toEqual([pdf1]);
+  expect(resumes.applicationResumeFile(`exp_${jobId}_v1`)).toEqual({
+    path: pdf1,
+    sha256: sha1,
+  });
+
+  // Attempt 2 displaces Attempt 1 -> Attempt 1 moves into application_resume_archive,
+  // while Attempt 2 occupies application_details and both remain resolvable.
+  applications.recoverPreparation();
+  const a2 = applications.claimNext()!;
+  expect(a2.attempt).toBe(2);
+  const artifact2: ApplicationResumeArtifact = {
+    ...artifact1,
+    id: `export_${jobId}_v2`,
+    fileName: "v2.pdf",
+    filePath: pdf2,
+    sha256: sha2,
+    textContent: "Attempt 2 tailored resume",
+    exportArtifactId: `exp_${jobId}_v2`,
+  };
+  expect(
+    applications.setResumeArtifact(a2.id, a2.attempt, artifact2, "d2"),
+  ).toBe(true);
+  const archivedRows = jobs
+    .sql(
+      "SELECT attempt FROM application_resume_archive WHERE application_id = ? ORDER BY attempt",
+    )
+    .all(a2.id);
+  expect(archivedRows).toEqual([{ attempt: 1 }]);
+  expect(applications.getResumeArtifact(a2.id, 1)?.sha256).toBe(sha1);
+  expect(applications.getResumeArtifact(a2.id, 2)?.sha256).toBe(sha2);
+  expect(resumes.applicationResumeFile(`exp_${jobId}_v1`)).toEqual({
+    path: pdf1,
+    sha256: sha1,
+  });
+  expect(resumes.applicationResumeFile(`exp_${jobId}_v2`)).toEqual({
+    path: pdf2,
+    sha256: sha2,
+  });
 });

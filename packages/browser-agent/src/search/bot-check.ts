@@ -95,23 +95,28 @@ export function isBotCheckInterstitial(
   );
 }
 
+export const BOT_CHECK_CHALLENGE_SELECTOR =
+  '#challenge-form, [id^="cf-chl"], form[action*="challenge"], iframe[src*="challenge-platform"], iframe[src*="captcha"], iframe[src*="turnstile"], script[src*="challenge-platform"]';
+
 /** Structure is read only; no challenge is clicked or solved. */
 export async function inspectBotCheckInterstitial(
   observation: BotCheckPage,
   page?: Page,
+  hasChallengeElement?: () => Promise<boolean>,
 ): Promise<boolean> {
   if (isBotCheckInterstitial(observation)) return true;
+  if (hasChallengeElement) {
+    const detected = await hasChallengeElement().catch(() => false);
+    return isBotCheckInterstitial(observation, detected === true);
+  }
   if (!page) return false;
-  const hasChallengeElement = await page
-    .evaluate(() =>
-      Boolean(
-        document.querySelector(
-          '#challenge-form, [id^="cf-chl"], form[action*="challenge"], iframe[src*="challenge-platform"], iframe[src*="captcha"], iframe[src*="turnstile"], script[src*="challenge-platform"]',
-        ),
-      ),
+  const detected = await page
+    .evaluate(
+      (selector) => Boolean(document.querySelector(selector)),
+      BOT_CHECK_CHALLENGE_SELECTOR,
     )
     .catch(() => false);
-  return isBotCheckInterstitial(observation, hasChallengeElement === true);
+  return isBotCheckInterstitial(observation, detected === true);
 }
 
 /** Ray ids and detail URLs can change on every retry; the source host cannot. */

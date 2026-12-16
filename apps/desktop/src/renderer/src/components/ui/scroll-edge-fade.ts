@@ -39,15 +39,21 @@ export function useScrollEdgeFade(
       host && selector ? host.querySelector<HTMLElement>(selector) : host;
     if (!row) return undefined;
     const paint = () => paintScrollEdges(row);
-    paint();
     row.addEventListener("scroll", paint, { passive: true });
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(paint);
-    observer?.observe(row);
-    for (const child of row.children) observer?.observe(child);
+    if (typeof ResizeObserver === "undefined") {
+      paint();
+      return () => {
+        row.removeEventListener("scroll", paint);
+      };
+    }
+    // ResizeObserver delivers its initial measurement right after layout
+    // without forcing a synchronous style/layout flush during mount.
+    const observer = new ResizeObserver(paint);
+    observer.observe(row);
+    for (const child of row.children) observer.observe(child);
     return () => {
       row.removeEventListener("scroll", paint);
-      observer?.disconnect();
+      observer.disconnect();
     };
   }, [root, selector]);
 }

@@ -4,7 +4,7 @@ import {
   aiAccessNeedsYouBlocks,
   checkAiAccessAgain,
   onAiAccessChange,
-} from "@nestor/ai-providers";
+} from "@nestor/ai-providers/access-state";
 import {
   AiAccountNeedRequestSchema,
   AiAccountNeedSchema,
@@ -13,48 +13,32 @@ import {
   type AiAccountNeed,
   type NeedsYouCommandName,
   type NeedsYouCommandOutput,
-  type NeedsYouTask,
 } from "@nestor/contracts";
 import type { IpcMain } from "electron";
 import { shell } from "electron";
-import { getApplicationStore } from "../services/job-finder/application-store";
+import {
+  getApplicationStore,
+  getSourceHandoffs,
+} from "../services/job-finder/application-store";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
-import { runJobCommand } from "../services/job-commands";
+import { getSearchService, runJobCommand } from "../services/job-commands";
 import { getJobStore } from "../services/job-store";
-import { createSourceHandoffs } from "../services/job-finder/source-handoffs";
-import { registerServiceStopper } from "../services/service-stoppers";
 import {
   createNeedsYouTriageRunner,
   registerNeedsYouTriageRoute,
 } from "./needs-you-triage";
 
-let sourceHandoffs: Promise<ReturnType<typeof createSourceHandoffs>> | null =
-  null;
-async function openSource(task: NeedsYouTask) {
-  sourceHandoffs ??= (async () => {
-    const handoffs = createSourceHandoffs({
-      browser: await loadEmbeddedBrowser(),
-      task: (id) => getApplicationStore().needsYou.details(id)?.task ?? null,
-    });
-    registerServiceStopper(getJobStore().onChange(handoffs.reconcile));
-    return handoffs;
-  })().catch((error) => {
-    sourceHandoffs = null;
-    throw error;
-  });
-  return (await sourceHandoffs).open(task);
-}
-
 /**
  * Apply's service starts with the Job Finder runtime; both load on first
  * use rather than with main.
  */
-async function applicationService() {
-  const [{ startJobFinderRuntime }, { getApplicationService }] =
+async function applicationService(explicitResume = false) {
+  const [{ startJobFinderRuntime, noteExplicitUserStart }, { getApplicationService }] =
     await Promise.all([
       import("../services/job-finder/runtime"),
       import("../services/applications"),
     ]);
+  if (explicitResume) noteExplicitUserStart();
   await startJobFinderRuntime();
   return getApplicationService();
 }
@@ -71,23 +55,36 @@ const run = createNeedsYouCommandRunner(getApplicationStore, {
       const url = new URL(task.blockedUrl);
       if (!["https:", "http:"].includes(url.protocol))
         throw new Error("This job link cannot be opened.");
-      // Open the posting's apply link, independent of the retained Nestor tab.
-      await shell.openExternal(url.href);
+      // This is the person's page. Use their chosen profile even when the
+      // operating system's default browser is a different app.
+      const { openPersonalHandoff } = await import(
+        "../services/browser/companion/load-companion-relay"
+      );
+      if (!(await openPersonalHandoff(id, url.href)))
+        await shell.openExternal(url.href);
       return true;
     }
     if (task.source) {
-      return openSource(task);
+      // The first action after a restart can be a saved source handoff.
+      // Initialize the same hosts and retry callback as a fresh search.
+      await getSearchService();
+      return getSourceHandoffs(await loadEmbeddedBrowser()).open(task);
     }
     const service = await applicationService();
     for (const application of applications) {
-      if ((await service.open(application.id)).opened) {
+      const result =
+        task.blockedUrl || task.kind === "question"
+          ? await service.open(application.id)
+          : await service.open(application.id, id);
+      if (result.opened) {
         return true;
       }
     }
     return false;
   },
   check: async (id) => {
-    return (await applicationService()).checkAccess(id);
+    const service = await applicationService(true);
+    return service.checkAccess(id);
   },
 });
 
@@ -95,8 +92,19 @@ const run = createNeedsYouCommandRunner(getApplicationStore, {
 export async function runNeedsYouCommand<K extends NeedsYouCommandName>(
   name: K,
   input: unknown,
+  origin: "screen" | "assistant" = "assistant",
 ): Promise<NeedsYouCommandOutput<K>> {
   const result = await run(name, input);
+  if (name === "answer_need" && result && typeof result === "object" &&
+      "queued" in result && result.queued > 0) {
+    try {
+      await applicationService(origin === "screen");
+    } catch (error) {
+      // The answer is already durable. Retrying the save would mislead the person.
+      return { ...result, applyStartError: error instanceof Error ? error.message : "Could not start Apply." };
+    }
+    return result;
+  }
   if (
     [
       "answer_need",
@@ -190,6 +198,7 @@ export function registerNeedsYouRoutes(ipcMain: IpcMain): void {
     return runNeedsYouCommand(
       request.name as NeedsYouCommandName,
       request.input,
+      "screen",
     );
   });
 }

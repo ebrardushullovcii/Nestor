@@ -1,9 +1,10 @@
 import {
+  TRACKER_QUIET_DAYS,
   TRACKER_STATUS_LABEL,
   matchesAssistantListView,
   trackerFilterStatusValues,
-  type TrackerFilterInput,
   type TrackerFilter,
+  type TrackerReplySource,
   type TrackerRow,
   type TrackerSort,
   type TrackerStatus,
@@ -21,6 +22,8 @@ import {
   Columns3,
   Download,
   ListChecks,
+  Loader2,
+  MailCheck,
   Save,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -46,10 +49,10 @@ import {
   countSelected,
   isSelected,
   isSelecting,
-  LIST_DETAIL_REGION_ID,
   LIST_ROW_SELECT_PAD_CLASS,
   ListDetailLayout,
   ListPane,
+  ListReadError,
   ListRowCheck,
   listRowPlacement,
   NO_SELECTION,
@@ -57,9 +60,11 @@ import {
   plural,
   stepSelectAll,
   toggleSelection,
+  useListDetailRegionId,
   useListKeys,
   useRowPress,
   useStoreList,
+  type ListKeys,
   type ListRowState,
   type ListSelection,
   CountFigure,
@@ -83,6 +88,7 @@ import {
 } from "./application-detail";
 import { ApplicationsBoard, BoardDetailSheet } from "./applications-board";
 import {
+  affectsTracker,
   countGroup,
   describeSince,
   shownGroups,
@@ -94,7 +100,12 @@ import {
   STAGE_GROUPS,
 } from "./tracker-format";
 import { describeError } from "./use-application";
+import { ReplyTracking, type ChangeScope } from "./reply-tracking";
+import { BoardCheckNotice } from "./board-check-notice";
+import { ReplyCheckNotice } from "./reply-check-notice";
+import { useReplyCheck } from "./use-reply-check";
 import { savedFileToast } from "@renderer/features/job-finder/lib/saved-file-toast";
+import { useLockedFrameUnscrolled } from "./use-locked-frame-unscrolled";
 
 type Layout = "list" | "board";
 type Density = "compact" | "comfortable";
@@ -109,7 +120,7 @@ const COLUMN_LABEL: Record<Column, string> = {
 };
 const ALL_COLUMNS = Object.keys(COLUMN_LABEL) as Column[];
 const PREFS_KEY = "nestor.applications.view";
-const QUIET_DAYS = 14;
+const QUIET_DAYS = TRACKER_QUIET_DAYS;
 const FILTER_ID = "applications-filter";
 
 const EMPTY_COUNTS = Object.fromEntries(
@@ -150,7 +161,7 @@ const NO_FILTER: FilterState = {
 };
 
 /** Stages always shown inline as chips (even at 0) when the filter bar uses chips. */
-const PRIMARY_CHIP_GROUPS = new Set(["applying", "applied"]);
+const PRIMARY_CHIP_GROUPS = new Set(["applying", "applied", "needs_you", "not_sent", "ready"]);
 
 /**
  * Applications: every application from the moment Apply takes it, where it
@@ -166,7 +177,13 @@ export function ApplicationsScreen() {
   const showChange = useTrackerChangeToast();
   const [prefs, setPrefs] = useState<Prefs>(readPrefs);
   const [filter, setFilter] = useState<FilterState>(NO_FILTER);
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const [searchParams] = useSearchParams();
+  const { key: navigationKey } = useLocation();
+  const linked = Number(searchParams.get("jobId") ?? "");
+  const hasLinkedJob = Number.isInteger(linked) && linked > 0;
+  const [activeId, setActiveId] = useState<number | null>(() =>
+    hasLinkedJob ? linked : null,
+  );
   // On the board, details open only when a card is clicked.
   const [sheetOpen, setSheetOpen] = useState(false);
   // The list view's details, stacked beside a docked assistant, open as a
@@ -192,6 +209,7 @@ export function ApplicationsScreen() {
     { filter: FilterState; archivedCount?: number }
   >({
     key: JSON.stringify(query),
+    refreshOn: affectsTracker,
     load: async ({ cursor, limit }) => ({
       ...(await window.nestor.tracker.run("list_applications", {
         ...query,
@@ -210,82 +228,139 @@ export function ApplicationsScreen() {
     window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   }, [prefs]);
 
+  const headerRef = useRef<HTMLDivElement>(null);
+  useLockedFrameUnscrolled(headerRef);
+  const sideLoadedRef = useRef(false);
+  const sideDirtyRef = useRef(false);
+  const onShownSideChangeRef = useRef<(() => void) | null>(null);
+  const sideSeqRef = useRef(0);
   const loadSide = useCallback(() => {
-    void window.nestor.tracker
-      .run("list_views", {})
-      .then((result) => setViews(result.views));
-    void window.nestor.tracker
-      .run("list_tags", {})
-      .then((result) => setTags(result.tags));
-    void window.nestor.tracker
-      .run("list_applications", { due: true, limit: 1 })
-      .then((page) => setDueCount(page.total));
+    sideLoadedRef.current = true;
+    sideDirtyRef.current = false;
+    const seq = ++sideSeqRef.current;
+    void Promise.allSettled([
+      window.nestor.tracker.run("list_views", {}),
+      window.nestor.tracker.run("list_tags", {}),
+      window.nestor.tracker.run("list_applications", { due: true, limit: 1 }),
+    ]).then(([viewsResult, tagsResult, dueResult]) => {
+      if (seq !== sideSeqRef.current) return;
+      if (viewsResult.status === "fulfilled") {
+        const nextViews = viewsResult.value.views;
+        setViews((prev) =>
+          prev.length === nextViews.length &&
+          (prev.length === 0 ||
+            JSON.stringify(prev) === JSON.stringify(nextViews))
+            ? prev
+            : nextViews,
+        );
+      }
+      if (tagsResult.status === "fulfilled") {
+        const nextTags = tagsResult.value.tags;
+        setTags((prev) =>
+          prev.length === nextTags.length &&
+          prev.every(
+            (item, index) =>
+              item.tag === nextTags[index]?.tag &&
+              item.count === nextTags[index]?.count,
+          )
+            ? prev
+            : nextTags,
+        );
+      }
+      if (dueResult.status === "fulfilled") {
+        setDueCount(dueResult.value.total);
+      }
+    });
   }, []);
   useEffect(() => {
-    loadSide();
     return window.nestor.jobs.onChange((change) => {
       // Apply's queue and sends move the counts and follow-ups too.
-      if (change.cause === "tracker" || change.cause === "application")
-        loadSide();
+      if (change.cause !== "tracker" && change.cause !== "application") return;
+      if (onShownSideChangeRef.current) onShownSideChangeRef.current();
+      else sideDirtyRef.current = true;
     });
-  }, [loadSide]);
+  }, []);
+  // Wait for the primary list read before starting secondary chrome queries
+  // (saved views, tags, due count) so the cold visit prioritizes list + detail
+  // IPCs and finishes in a single batched side-data commit.
+  const primarySettled = !list.loading;
+  useEffectWhileKeptRouteShown(() => {
+    onShownSideChangeRef.current = loadSide;
+    if (primarySettled && (!sideLoadedRef.current || sideDirtyRef.current))
+      loadSide();
+    return () => {
+      onShownSideChangeRef.current = null;
+    };
+  }, [loadSide, primarySettled]);
 
   // `?jobId=` opens that application, for links from Home and the Assistant.
-  const [searchParams] = useSearchParams();
-  const { key: navigationKey } = useLocation();
-  const linked = Number(searchParams.get("jobId") ?? "");
   useEffect(() => {
-    if (!Number.isInteger(linked) || linked <= 0) return;
+    if (!hasLinkedJob) return;
     setActiveId(linked);
     setSheetOpen(true);
     listSheet.openIfStacked();
-  }, [linked, navigationKey, listSheet.openIfStacked]);
+  }, [hasLinkedJob, linked, navigationKey, listSheet.openIfStacked]);
 
-  // A new list starts with nothing ticked (still in select mode, if it
-  // was); its first application opens.
+  // Commit the first rows with their active application so the cold visit
+  // never paints an intermediate "Pick an application" frame or delays
+  // `get_application` until a passive effect after mount.
+  if (
+    activeId === null &&
+    !hasLinkedJob &&
+    !list.loading &&
+    !list.error &&
+    list.filter === query &&
+    list.rows[0]
+  ) {
+    setActiveId(list.rows[0].id);
+  }
+
+  // A link can open a job thousands of rows beyond the first page. Keep
+  // that explicit target when its accompanying view finishes loading.
+  const linkedFilter = useRef<FilterState | null>(null);
   useEffect(() => setSelection(clearSelected), [query]);
   const previousFilter = useRef(query);
   useEffect(() => {
     if (list.loading || list.error || list.filter !== query) return;
+    const changedFilter =
+      previousFilter.current !== query &&
+      linkedFilter.current !== query &&
+      !matchesAssistantListView(previousFilter.current, {
+        ...query,
+        sort: previousFilter.current.sort,
+      });
     if (
       activeId === null ||
-      (prefs.layout === "list" &&
-        previousFilter.current !== query &&
-        !list.rows.some((row) => row.id === activeId))
+      (changedFilter && !list.rows.some((row) => row.id === activeId))
     ) {
       setActiveId(list.rows[0]?.id ?? null);
+      if (changedFilter) setSheetOpen(false);
     }
     previousFilter.current = query;
-  }, [
-    activeId,
-    list.loading,
-    list.error,
-    list.filter,
-    list.rows,
-    prefs.layout,
-    query,
-  ]);
+  }, [activeId, list.loading, list.error, list.filter, list.rows, query]);
 
   useAssistantTrackerView(searchParams.get("applications"), {
     requestId: navigationKey,
     current: { ...query, ...prefs },
     setSelection,
     applyView(view) {
-      setFilter((current) => {
-        const next = {
-          statuses: view.statuses ?? current.statuses,
-          tag: view.tag === undefined ? current.tag : view.tag,
-          text: view.text ?? current.text,
-          due: view.due ?? current.due,
-          quietForDays:
-            view.quietForDays === undefined
-              ? current.quietForDays
-              : view.quietForDays,
-          archived: view.archived ?? current.archived,
-          sort: view.sort ?? current.sort,
-        };
-        return matchesAssistantListView(current, next) ? current : next;
-      });
+      const next = {
+        statuses: view.statuses ?? query.statuses,
+        tag: view.tag === undefined ? query.tag : view.tag,
+        text: view.text ?? query.text,
+        due: view.due ?? query.due,
+        activity: view.activity ?? null,
+        quietForDays:
+          view.quietForDays === undefined
+            ? query.quietForDays
+            : view.quietForDays,
+        archived: view.archived ?? query.archived,
+        sort: view.sort ?? query.sort,
+      };
+      if (!matchesAssistantListView(query, next)) {
+        if (Number.isInteger(linked) && linked > 0) linkedFilter.current = next;
+        setFilter(next);
+      }
       setPrefs((current) => {
         const nextLayout = view.archived
           ? "list"
@@ -341,6 +416,7 @@ export function ApplicationsScreen() {
         tag: query.tag,
         text: query.text,
         due: query.due,
+        activity: query.activity,
         quietForDays: query.quietForDays,
         archived: query.archived,
       };
@@ -358,7 +434,7 @@ export function ApplicationsScreen() {
     [],
   );
 
-  useListKeys({
+  const listKeys: ListKeys = {
     rows: list.rows,
     activeId,
     setActiveId,
@@ -376,7 +452,7 @@ export function ApplicationsScreen() {
     clearSelection: () => setSelection(NO_SELECTION),
     loadMore: () => void list.loadMore(),
     filterSelector: `#${FILTER_ID}`,
-  });
+  };
 
   const exportCsv = async () => {
     try {
@@ -419,24 +495,42 @@ export function ApplicationsScreen() {
   };
 
   const counts = list.counts;
-  const firstStep = useFirstApplicationStep();
   // Every application once: the tracker's statuses (Applying counts only
   // those in flight) plus the ones Apply could not finish.
   const total = trackerFilterStatusValues.reduce(
     (sum, s) => sum + (counts[s] ?? 0),
     0,
   );
+  const sentTrackedCount =
+    total -
+    (counts.applying ?? 0) -
+    (counts.ready ?? 0) -
+    (counts.needs_you ?? 0) -
+    (counts.not_sent ?? 0);
+  const hasSentApplications = sentTrackedCount > 0 || archivedCount > 0;
+  const replyCheck = useReplyCheck(hasSentApplications);
+  const [replyTracking, setReplyTracking] = useState<"settings" | TrackerReplySource | null>(null);
+  // Returning from a role should keep the same history, even after its last Undo.
+  const [replyScope, setReplyScope] = useState<ChangeScope>("all");
+  const reviewChanges = (source: TrackerReplySource) => {
+    setReplyScope(source);
+    setReplyTracking(source);
+  };
+  const reviewReplies = searchParams.get("review") === "replies";
+  useEffectWhileKeptRouteShown(() => {
+    if (reviewReplies) {
+      setReplyScope("mailbox");
+      setReplyTracking("mailbox");
+    }
+  }, [reviewReplies, navigationKey]);
+  const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
   const visibleGroups = shownGroups(counts);
-  // Keep active/occupied stage chips inline and fold zero-count hiring stages
-  // into a compact menu so the filter bar stays readable at 1440px & 125% zoom
-  // without ever clipping Save view.
+  // Keep work in progress separate from hiring outcomes at every volume.
   const inlineGroups = visibleGroups.filter(
-    (group) =>
-      PRIMARY_CHIP_GROUPS.has(group.id) ||
-      countGroup(counts, group.statuses) > 0 ||
-      groupId === group.id,
+    (group) => PRIMARY_CHIP_GROUPS.has(group.id) ||
+      (group.id === groupId && group.id !== "interview"),
   );
   const foldedGroups = visibleGroups.filter(
     (group) => !inlineGroups.some((item) => item.id === group.id),
@@ -451,8 +545,33 @@ export function ApplicationsScreen() {
   const showBulkMarkNoReply =
     !filter.archived &&
     (filter.quietForDays !== null || groupId === "applied");
-  const showBulkMove = !filter.archived && groupId !== "not_sent";
+  // Apply-owned rows cannot move. An all-pages selection can also include
+  // hiring stages beyond the currently loaded rows.
+  const showBulkMove =
+    !filter.archived &&
+    selectedCount > 0 &&
+    (selection.all && list.nextCursor !== null
+      ? !["applying", "ready", "needs_you", "not_sent"].includes(groupId ?? "")
+      : list.rows.some(
+          (row) =>
+            isSelected(selection, row.id) &&
+            row.status !== "applying" &&
+            row.status !== "not_sent",
+        ));
 
+  const handleActivate = useCallback(
+    (id: number) => {
+      setActiveId(id);
+      listSheet.openIfStacked();
+    },
+    [listSheet.openIfStacked],
+  );
+  const handleListRetry = useCallback(() => {
+    void latest.current.list.refresh();
+  }, []);
+  const handleListLoadMore = useCallback(() => {
+    void latest.current.list.loadMore();
+  }, []);
   const handleQuickMarkNoReply = useCallback(
     (jobId: number) => {
       setMoving(true);
@@ -462,26 +581,97 @@ export function ApplicationsScreen() {
     },
     [setStatus],
   );
+  const renderSkeletonRow = useCallback(
+    (index: number) => (
+      <ApplicationRowSkeleton
+        columns={showColumns}
+        density={prefs.density}
+        index={index}
+      />
+    ),
+    [prefs.density, showColumns],
+  );
+  const renderRow = useCallback(
+    (row: TrackerRow, state: ListRowState) => (
+      <ApplicationRow
+        {...state}
+        columns={showColumns}
+        density={prefs.density}
+        onActivate={handleActivate}
+        onQuickMarkNoReply={
+          showQuickNoReply && row.status === "applied"
+            ? handleQuickMarkNoReply
+            : undefined
+        }
+        onToggle={toggle}
+        quickActionBusy={moving}
+        row={row}
+      />
+    ),
+    [
+      handleActivate,
+      handleQuickMarkNoReply,
+      moving,
+      prefs.density,
+      showColumns,
+      showQuickNoReply,
+      toggle,
+    ],
+  );
 
   // Wraps cleanly instead of horizontally clipping Save view at 1440px / 125% zoom.
   const searchInput = (
     <Input
       aria-label="Find an application"
-      className="h-8 min-w-0 flex-1"
+      className="h-8 min-w-32 flex-1"
       id={FILTER_ID}
       onChange={(event) =>
         setFilter((f) => ({ ...f, text: event.target.value }))
       }
-      placeholder="Search company or role"
+      placeholder="Company or role"
       type="search"
       value={filter.text}
     />
   );
+  // Saved views can select a single Closed outcome or span several stages.
+  const rejectedOnly = !filter.archived && filter.statuses.length === 1 && filter.statuses[0] === "rejected";
+  const customStages =
+    !filter.archived && !groupId && filter.statuses.length > 0
+      ? filter.statuses.length > 1
+        ? plural(filter.statuses.length, "stage")
+        : TRACKER_STATUS_LABEL[filter.statuses[0] as TrackerStatus]
+      : null;
+  const quickView = (next: Partial<FilterState>) => {
+    setFilter({ ...NO_FILTER, ...next });
+  };
   const filters = (
     <div
       className="@container/filters flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2"
       data-application-filters
     >
+      <div className="flex w-full flex-wrap items-center gap-1" role="group" aria-label="Quick filters">
+        <FilterChip
+          label="All"
+          active={!filter.archived && !filter.statuses.length && !filter.activity && !filter.due && !filter.quietForDays && !filter.tag && !filter.text}
+          count={total}
+          countKnown={list.countsKnown}
+          onClick={() => setFilter(NO_FILTER)}
+        />
+        <FilterChip label="Needs follow-up" active={filter.due}
+          count={dueCount} countKnown={list.countsKnown}
+          onClick={() => quickView({ due: true, sort: "next" })} />
+        <FilterChip label="Interviews" active={groupId === "interview"}
+          count={counts.interview} countKnown={list.countsKnown}
+          onClick={() => quickView({ statuses: ["interview"], sort: "next" })} />
+        <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
+          onClick={() => quickView({ activity: "unconfirmed" })} />
+        <FilterChip label="Rejected" active={rejectedOnly}
+          count={counts.rejected} countKnown={list.countsKnown}
+          onClick={() => quickView({ statuses: ["rejected"] })} />
+        <FilterChip label="Recent replies" active={filter.activity === "recent_replies"}
+          title="Applications with replies in the last 7 days"
+          onClick={() => quickView({ activity: "recent_replies" })} />
+      </div>
       {prefs.layout === "board" ? (
         <div className="min-w-40">{searchInput}</div>
       ) : null}
@@ -499,14 +689,24 @@ export function ApplicationsScreen() {
           setFilter((f) => ({
             ...f,
             archived: false,
+            activity: null,
+            due: false,
+            quietForDays: null,
             statuses: group ? [...group.statuses] : [],
           }));
         }}
-        value={filter.archived ? "" : (groupId ?? "")}
+        value={
+          filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
+        }
       >
         <option value="">
           All stages ({countText(total, list.countsKnown)})
         </option>
+        {customStages ? (
+          <option disabled value="custom">
+            {customStages}
+          </option>
+        ) : null}
         {visibleGroups.map((group) => (
           <option key={group.id} value={group.id}>
             {group.label} (
@@ -522,15 +722,13 @@ export function ApplicationsScreen() {
         )}
         role="group"
       >
-        <FilterChip
-          active={!filter.archived && filter.statuses.length === 0}
-          count={total}
-          countKnown={list.countsKnown}
-          label="All"
-          onClick={() =>
-            setFilter((f) => ({ ...f, archived: false, statuses: [] }))
-          }
-        />
+        {customStages && !rejectedOnly ? (
+          <FilterChip
+            active
+            label={customStages}
+            onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
+          />
+        ) : null}
         {inlineGroups.map((group) => (
           <FilterChip
             active={!filter.archived && groupId === group.id}
@@ -538,12 +736,18 @@ export function ApplicationsScreen() {
             countKnown={list.countsKnown}
             key={group.id}
             label={group.label}
+            {...(group.hint ? { title: group.hint } : {})}
             onClick={() =>
               setFilter((f) => ({
                 ...f,
                 archived: false,
+                activity: null,
+                due: false,
+                quietForDays: null,
                 statuses:
-                  !f.archived && groupId === group.id ? [] : [...group.statuses],
+                  !f.archived && groupId === group.id
+                    ? []
+                    : [...group.statuses],
               }))
             }
           />
@@ -560,6 +764,9 @@ export function ApplicationsScreen() {
               setFilter((f) => ({
                 ...f,
                 archived: false,
+                activity: null,
+                due: false,
+                quietForDays: null,
                 statuses: [...group.statuses],
               }));
             }}
@@ -569,7 +776,10 @@ export function ApplicationsScreen() {
             {foldedGroups.map((group) => (
               <option key={group.id} value={group.id}>
                 {group.label} (
-                {countText(countGroup(counts, group.statuses), list.countsKnown)}
+                {countText(
+                  countGroup(counts, group.statuses),
+                  list.countsKnown,
+                )}
                 )
               </option>
             ))}
@@ -577,17 +787,15 @@ export function ApplicationsScreen() {
         ) : null}
       </div>
       <FilterChip
-        active={filter.due}
-        label="Follow-ups due"
-        onClick={() => setFilter((f) => ({ ...f, due: !f.due }))}
-      />
-      <FilterChip
         active={filter.quietForDays !== null}
         label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
         onClick={() =>
           setFilter((f) => ({
             ...f,
             archived: false,
+            activity: null,
+            due: false,
+            statuses: [],
             quietForDays: f.quietForDays === null ? QUIET_DAYS : null,
           }))
         }
@@ -605,6 +813,8 @@ export function ApplicationsScreen() {
             setFilter((f) => ({
               ...f,
               archived: !f.archived,
+              activity: null,
+              due: false,
               statuses: !f.archived ? [] : f.statuses,
               quietForDays: !f.archived ? null : f.quietForDays,
             }));
@@ -614,7 +824,7 @@ export function ApplicationsScreen() {
       {tags.length > 0 ? (
         <select
           aria-label="Tag"
-          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) =>
             setFilter((f) => ({ ...f, tag: event.target.value || null }))
           }
@@ -642,7 +852,7 @@ export function ApplicationsScreen() {
       ) : views.length > 1 ? (
         <select
           aria-label="Saved views"
-          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) => {
             const view = views.find((v) => String(v.id) === event.target.value);
             if (view) applyView(view);
@@ -672,7 +882,7 @@ export function ApplicationsScreen() {
         </Button>
       ) : (
         <form
-          className="ml-auto flex shrink-0 items-center gap-1"
+          className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1"
           onSubmit={(event) => {
             event.preventDefault();
             if (naming.trim()) void saveView(naming.trim());
@@ -705,12 +915,31 @@ export function ApplicationsScreen() {
     </div>
   );
 
-  const detail = <ApplicationDetail framed={false} jobId={activeId} />;
+  const detail = (
+    <ApplicationDetail
+      framed={false}
+      id="applications-board-detail"
+      jobId={activeId}
+      rows={list.rows}
+    />
+  );
+  const emptyApplications = (
+    <ListEmpty
+      action={{
+        label: firstStep.label,
+        onClick: () => void navigate(firstStep.to),
+      }}
+      detail={firstStep.detail}
+      title="No applications yet"
+    />
+  );
   const listDetail = (
     <ApplicationDetail
+      firstRead={!list.countsKnown && list.loading}
       jobId={activeId}
       list={besideList(list)}
       onBack={listSheet.close}
+      rows={list.rows}
     />
   );
 
@@ -724,29 +953,77 @@ export function ApplicationsScreen() {
       lockContentHeight
       lockStacked={prefs.layout !== "board"}
       topContent={
-        <div className="grid gap-3">
+        <div className="flex min-w-0 flex-col gap-3" ref={headerRef}>
+          {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={
               <>
                 {dueCount > 0 && !filter.due ? (
                   <Button
+                    className="max-w-52"
                     onClick={() =>
                       setFilter({ ...NO_FILTER, due: true, sort: "next" })
                     }
                     size="toolbar"
+                    title={`Follow up on ${plural(dueCount, "application")}`}
                     // With an application open, its own action leads.
                     variant={activeId === null ? "primary" : "outline"}
                   >
-                    Follow up on {plural(dueCount, "application")}
+                    <span className="truncate">
+                      Follow up on {plural(dueCount, "application")}
+                    </span>
                   </Button>
                 ) : null}
+                <div className="inline-flex items-center">
+                {hasSentApplications ? (
+                  <Button
+                    className="rounded-r-none"
+                    aria-busy={replyCheck.isRunning || undefined}
+                    data-check-replies
+                    disabled={replyCheck.isRunning}
+                    onClick={() => void replyCheck.checkReplies()}
+                    size="toolbar"
+                    title="Check your signed-in mailbox for employer replies, interviews and rejections"
+                    variant="outline"
+                  >
+                    {replyCheck.isRunning ? (
+                      <Loader2 aria-hidden className="animate-spin" />
+                    ) : (
+                      <MailCheck aria-hidden />
+                    )}
+                    {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
+                  </Button>
+                ) : null}
+                <ReplyTracking
+                  adjacent={hasSentApplications}
+                  possibleMatches={replyCheck.state.possibleMatches}
+                  mailboxAvailability={replyCheck.state.availability}
+                  updates={replyCheck.state.changesToReview?.count ?? 0}
+                  open={replyTracking !== null}
+                  scope={replyScope}
+                  onScopeChange={setReplyScope}
+                  reviewSource={replyTracking === "board" || replyTracking === "mailbox" ? replyTracking : undefined}
+                  onOpenChange={(open) => setReplyTracking(open ? "settings" : null)}
+                  onView={(jobId) => {
+                    setReplyTracking(null);
+                    setSelection(NO_SELECTION);
+                    if (prefs.layout === "board") {
+                      setActiveId(jobId);
+                      setSheetOpen(true);
+                    } else {
+                      handleActivate(jobId);
+                    }
+                  }}
+                />
+                </div>
                 <Button
                   onClick={() => void exportCsv()}
                   size="toolbar"
+                  title="Export CSV"
                   variant="outline"
                 >
                   <Download aria-hidden />
-                  Export
+                  <span className="sr-only xl:not-sr-only">Export</span>
                 </Button>
                 {prefs.layout === "board" ? (
                   // Bulk work across stages happens in the list: Select on
@@ -761,7 +1038,7 @@ export function ApplicationsScreen() {
                     variant="ghost"
                   >
                     <ListChecks aria-hidden />
-                    Select
+                    <span className="sr-only xl:not-sr-only">Select</span>
                   </Button>
                 ) : null}
                 <SegmentedControl<Layout>
@@ -783,6 +1060,17 @@ export function ApplicationsScreen() {
             description="Every application, where it stands and what is next."
             title="Applications"
           />
+          {hasSentApplications ? (
+            <BoardCheckNotice onReview={() => reviewChanges("board")} />
+          ) : null}
+          {replyCheck.showNotice ? (
+            <ReplyCheckNotice
+              ambiguous={replyCheck.ambiguous}
+              onDismiss={replyCheck.dismissNotice}
+              onReview={() => reviewChanges("mailbox")}
+              state={replyCheck.state}
+            />
+          ) : null}
           {filters}
         </div>
       }
@@ -801,11 +1089,20 @@ export function ApplicationsScreen() {
           <ApplicationsBoard
             activeId={sheetOpen ? activeId : null}
             counts={counts}
-            emptyAction={{
-              label: firstStep.label,
-              onClick: () => void navigate(firstStep.to),
-            }}
-            filter={withoutStatuses(query)}
+            empty={
+              list.error ? (
+                <ListReadError
+                  error={list.error}
+                  onRetry={() => void list.refresh()}
+                  what="Applications"
+                />
+              ) : list.countsKnown ? (
+                emptyApplications
+              ) : (
+                <span role="status">Loading applications…</span>
+              )
+            }
+            filter={query}
             onActivate={(id) => {
               setActiveId(id);
               setSheetOpen(true);
@@ -826,6 +1123,7 @@ export function ApplicationsScreen() {
             selectedIds: [...selection.ids],
             all: selection.all,
           }}
+          detailId="applications-list-detail"
           detail={listDetail}
           sheet={{
             open: listSheet.open && activeId !== null,
@@ -943,6 +1241,7 @@ export function ApplicationsScreen() {
               endNote={
                 filter.statuses.length > 0 ||
                 filter.tag ||
+                filter.activity ||
                 filter.text.trim() ||
                 filter.due ||
                 filter.quietForDays !== null ||
@@ -965,14 +1264,7 @@ export function ApplicationsScreen() {
                     title="No archived applications"
                   />
                 ) : total === 0 ? (
-                  <ListEmpty
-                    action={{
-                      label: firstStep.label,
-                      onClick: () => void navigate(firstStep.to),
-                    }}
-                    detail={firstStep.detail}
-                    title="No applications yet"
-                  />
+                  emptyApplications
                 ) : (
                   <ListEmpty
                     action={{
@@ -987,52 +1279,30 @@ export function ApplicationsScreen() {
                   />
                 )
               }
+              estimatedRowHeight={prefs.density === "compact" ? 53 : 65}
               fillStacked
               hasMore={list.nextCursor !== null}
+              immediatePlaceholder={!list.countsKnown}
               label="Applications"
               loading={list.loading}
               error={list.error}
-              onRetry={() => void list.refresh()}
+              onRetry={handleListRetry}
               noun="application"
               windowed
-              onLoadMore={() => void list.loadMore()}
+              onLoadMore={handleListLoadMore}
               onSelectionChange={setSelection}
-              renderSkeletonRow={(index) => (
-                <ApplicationRowSkeleton
-                  columns={showColumns}
-                  density={prefs.density}
-                  index={index}
-                />
-              )}
-              renderRow={(row, state) => (
-                <ApplicationRow
-                  {...state}
-                  columns={showColumns}
-                  density={prefs.density}
-                  onActivate={(id) => {
-                    setActiveId(id);
-                    listSheet.openIfStacked();
-                  }}
-                  onQuickMarkNoReply={
-                    showQuickNoReply && row.status === "applied"
-                      ? handleQuickMarkNoReply
-                      : undefined
-                  }
-                  onToggle={toggle}
-                  quickActionBusy={moving}
-                  row={row}
-                />
-              )}
+              renderSkeletonRow={renderSkeletonRow}
+              renderRow={renderRow}
               rows={list.rows}
               selectedCount={selectedCount}
               selection={selection}
               toolbar={
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   {searchInput}
                   <ViewOptions prefs={prefs} setPrefs={setPrefs} />
                   <select
                     aria-label="Sort"
-                    className="h-8 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-xs"
+                    className="h-8 shrink-0 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-xs"
                     onChange={(event) =>
                       setFilter((f) => ({
                         ...f,
@@ -1057,20 +1327,16 @@ export function ApplicationsScreen() {
   );
 }
 
-function withoutStatuses(
-  query: TrackerFilterInput & { sort: TrackerSort },
-): Omit<TrackerFilterInput, "statuses"> {
-  return {
-    tag: query.tag,
-    text: query.text,
-    due: query.due,
-    quietForDays: query.quietForDays,
-    archived: query.archived,
-  };
+// The board has independent, paged columns. Its arrow keys must not
+// change the open card or select rows in the hidden list.
+function ListShortcuts(props: ListKeys) {
+  useListKeys(props);
+  return null;
 }
 
 function FilterChip(props: {
   label: string;
+  title?: string;
   count?: number;
   /** False while the count is unread (a failed first read): "–", not 0. */
   countKnown?: boolean;
@@ -1080,6 +1346,7 @@ function FilterChip(props: {
   return (
     <button
       aria-pressed={props.active}
+      title={props.title}
       className={cn(
         FILTER_CHIP_CLASS,
         props.active && FILTER_CHIP_ACTIVE_CLASS,
@@ -1278,6 +1545,7 @@ const ApplicationRow = memo(function ApplicationRow(
   },
 ) {
   const { row } = props;
+  const detailId = useListDetailRegionId();
   const shows = (column: Column) => props.columns.includes(column);
   const status = describeStatus(row);
   const tags = shows("tags") && row.tags.length > 0 ? row.tags.join(", ") : "";
@@ -1288,6 +1556,18 @@ const ApplicationRow = memo(function ApplicationRow(
   // Wide rows fill their third column with the next step: the scheduled
   // one, else what the stage waits on, so no row ends in empty width.
   const next = shows("next") ? describeNext(row) : null;
+  // A narrow list has no timing column, so the status column's second line
+  // carries the next step instead of "Since": when it is due, or how long
+  // a Quiet row has gone without news.
+  const narrowNext =
+    timing && next
+      ? row.nextAt
+        ? { text: describeDue(row.nextAt), title: row.nextTitle ?? "" }
+        : row.status === "applied" && next.act
+          ? { text: next.text, title: next.text }
+          : null
+      : null;
+  const overdue = row.nextAt && Date.parse(row.nextAt) <= Date.now();
   const hasQuickNoReply = Boolean(props.onQuickMarkNoReply);
   return (
     <li
@@ -1303,7 +1583,7 @@ const ApplicationRow = memo(function ApplicationRow(
         onToggle={props.onToggle}
       />
       <SelectableRow
-        aria-controls={LIST_DETAIL_REGION_ID}
+        aria-controls={detailId}
         // Named from its data, the same at every width: the narrow row
         // folds its next step into the status column.
         aria-label={[
@@ -1347,24 +1627,20 @@ const ApplicationRow = memo(function ApplicationRow(
                 {status.label}
               </StatusBadge>
             ) : null}
-            {/* A narrow list has no timing column: the next step, when
-                there is one, takes the "Since" line's place. */}
-            {timing && shows("next") && row.nextAt ? (
+            {narrowNext ? (
               <span
-                className="max-w-full truncate font-medium @2xl/approw:hidden"
-                title={row.nextTitle ?? ""}
+                className={cn("max-w-full truncate font-medium @2xl/approw:hidden", overdue && "text-(--warning-text)")}
+                data-narrow-next
+                title={narrowNext.title}
               >
-                {describeDue(row.nextAt)}
+                {narrowNext.text}
               </span>
             ) : null}
             {shows("since") ? (
               <span
                 className={cn(
                   "text-foreground-soft",
-                  timing &&
-                    shows("next") &&
-                    row.nextAt &&
-                    "hidden @2xl/approw:inline",
+                  narrowNext && "hidden @2xl/approw:inline",
                 )}
               >
                 {describeSince(row)}
@@ -1386,6 +1662,7 @@ const ApplicationRow = memo(function ApplicationRow(
                 className={cn(
                   "truncate",
                   next.act ? "font-medium" : "text-foreground-soft",
+                  overdue && "text-(--warning-text)",
                 )}
                 data-next-step={next.act ? "act" : "wait"}
                 title={next.text}
@@ -1411,11 +1688,11 @@ const ApplicationRow = memo(function ApplicationRow(
       </SelectableRow>
       {props.onQuickMarkNoReply ? (
         <div
-          className="absolute inset-y-0 right-2 z-10 flex items-center"
+          className="absolute inset-y-0 right-3 z-10 flex items-center"
           data-row-quick-action
         >
           <Button
-            aria-label={`Mark ${row.company} as no reply`}
+            aria-label={`Mark ${row.title} at ${row.company} as no reply`}
             data-row-mark-no-reply
             disabled={props.quickActionBusy}
             onClick={(event) => {
@@ -1446,7 +1723,7 @@ const ApplicationRow = memo(function ApplicationRow(
  */
 function applicationRowGridClassName(stage: boolean, timing: boolean) {
   return cn(
-    "grid w-full items-center gap-3 rounded-none border-x-0 border-t-0 border-b border-b-(--surface-panel-border) pr-3 text-left text-sm focus-visible:z-10",
+    "grid w-full items-center gap-3 rounded-none border-x-0 border-t-0 border-b border-b-(--surface-panel-border) pr-4 text-left text-sm focus-visible:z-10",
     stage && timing
       ? "grid-cols-[minmax(8rem,1fr)_9.5rem] @2xl/approw:grid-cols-[minmax(10rem,1fr)_9.5rem_minmax(11rem,1fr)]"
       : stage
@@ -1531,49 +1808,46 @@ function ApplicationRowSkeleton(props: {
 
 /**
  * With no applications yet, the empty list leads to the step that comes
- * next from where the person is: finishing setup, approving the resumes that
- * are written, reading the ones to review, sorting found jobs, or a first
- * search. Never to an empty Approved tab.
+ * next from where the person is. Opening a shortlist doesn't start Apply.
  */
-function useFirstApplicationStep(): {
+function useFirstApplicationStep(empty: boolean): {
   label: string;
   detail: string;
   to: string;
 } {
-  const stages = useStageCounts();
+  const stages = useStageCounts(empty);
   const setup = useLaunchReads().context?.profileSetupState?.status ?? null;
   if (setup === "not_started" || setup === "in_progress")
     return {
       label: setup === "not_started" ? "Set up your profile" : "Finish setup",
       detail:
-        "Apply sends your shortlisted resumes with your profile; each application shows up here.",
+        "Set up your profile so Apply can use your details on job applications.",
       to: "/job-finder/profile/setup",
     };
   if (stages && stages.resume > 0)
     return {
-      label: `Apply to ${plural(stages.resume, "approved job")}`,
-      detail:
-        "Their resumes are approved. Apply sends them; each one shows up here.",
+      label: `See ${plural(stages.resume, "approved job")}`,
+      detail: "Choose a job in Shortlisted and select Apply to track it here.",
       to: "/job-finder/review-queue?tab=approved",
     };
   if (stages && stages.shortlisted > 0)
     return {
-      label: `Review ${plural(stages.shortlisted, "resume")}`,
+      label: `See ${plural(stages.shortlisted, "shortlisted job")}`,
       detail:
-        "Approve a resume in Shortlisted and Apply sends it; it shows up here.",
+        "Choose a job and select Apply. Resume approval is optional except for Aggressive drafts.",
       to: "/job-finder/review-queue",
     };
   if (stages && stages.found > 0)
     return {
       label: "Sort found jobs",
       detail:
-        "Shortlist the jobs you want; each gets a resume to approve, then Apply sends it.",
+        "Shortlist a job to prepare a resume. Track it here when you start Apply.",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     };
   return {
     label: "Find jobs",
     detail:
-      "Search your job sites, shortlist, approve a resume, and Apply sends it here.",
+      "Find a job and add it to Shortlisted. Applications appear here when you start Apply.",
     to: JOB_FINDER_ROUTE_PATHS.discovery,
   };
 }

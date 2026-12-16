@@ -11,6 +11,8 @@ import type {
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
+  ReopenConfirmedSendInput,
+  ReopenConfirmedSendResult,
   CheckUncertainSendResult,
   ApplicationsForJobsInput,
   ApplicationDetails,
@@ -214,6 +216,9 @@ declare global {
         resolveUncertainSend: (
           input: ResolveUncertainSendInput,
         ) => Promise<boolean>;
+        reopenConfirmedSend: (
+          input: ReopenConfirmedSendInput,
+        ) => Promise<ReopenConfirmedSendResult>;
         checkUncertainSend: (
           input: ApplicationTarget,
         ) => Promise<CheckUncertainSendResult>;

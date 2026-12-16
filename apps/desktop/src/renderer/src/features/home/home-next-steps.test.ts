@@ -1,4 +1,6 @@
 import {
+  AssistantTrackerViewSchema,
+  TRACKER_QUIET_DAYS,
   trackerFilterStatusValues,
   type HomeSummary,
   type JobSearchStatus,
@@ -6,7 +8,13 @@ import {
 } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
 
-import { describeApply, firstRunPath, nextSteps } from "./home-screen";
+import {
+  applicationsViewHref,
+  describeApply,
+  firstRunPath,
+  nextSteps,
+  shortlistedViewHref,
+} from "./home-screen";
 
 const noStatuses = Object.fromEntries(
   trackerFilterStatusValues.map((status) => [status, 0]),
@@ -37,6 +45,47 @@ function summary(toReview: number): HomeSummary {
 }
 
 describe("Home's next steps", () => {
+  it("links each waiting application group to the right jobs without suggesting a second attempt", () => {
+    const steps = nextSteps({
+      ...summary(0),
+      shortlisted: {
+        statusCounts: { apply_paused: 2 },
+        approvedStatusCounts: { apply_paused: 1 },
+        retryCounts: { failures: 0, postings: 0 },
+      },
+    });
+    expect(steps.map(({ text, to }) => [text, to])).toEqual([
+      [
+        "2 applications waiting for AI access",
+        "/job-finder/review-queue?tab=shortlisted&status=apply_paused",
+      ],
+      [
+        "1 application waiting for AI access",
+        "/job-finder/review-queue?tab=approved&status=apply_paused",
+      ],
+    ]);
+    for (const step of steps) expect(step.detail).toContain("retry automatically");
+  });
+
+  it("keeps the new, failed and uncertain jobs on separate Approved links", () => {
+    const steps = nextSteps({
+      ...summary(0),
+      readyToApply: 2,
+      shortlisted: {
+        statusCounts: { apply_failed: 3 },
+        retryCounts: { failures: 0, postings: 0 },
+        approvedStatusCounts: { approved_ready: 2, apply_failed: 1, uncertain: 4 },
+      },
+    });
+    expect(steps.map(({ id, to }) => [id, to])).toEqual([
+      ["approved-uncertain", "/job-finder/review-queue?tab=approved&status=uncertain"],
+      ["shortlisted-apply-failed", "/job-finder/review-queue?status=apply_failed"],
+      ["approved-apply-failed", "/job-finder/review-queue?tab=approved&status=apply_failed"],
+      ["apply", "/job-finder/review-queue?tab=approved&status=approved_ready"],
+    ]);
+    expect(steps.at(-1)?.text).toBe("Apply to 2 approved jobs");
+  });
+
   it("makes the resume count and its pronoun agree", () => {
     expect(nextSteps(summary(1)).map((step) => step.text)).toEqual([
       "Read 1 resume and approve it",
@@ -113,6 +162,14 @@ describe("Home's next steps", () => {
 });
 
 describe("what Apply is doing", () => {
+  it("counts an answered form awaiting approval only once", () => {
+    expect(describeApply({
+      ...summary(0),
+      applyWorking: 1,
+      applyWaiting: { needsYou: 0, ready: 0, resumeApproval: 1 },
+    })).toBe("1 application awaiting resume approval.");
+  });
+
   it("never counts work waiting on the person as Apply's", () => {
     expect(
       describeApply({
@@ -243,6 +300,39 @@ describe("Home's next steps while the AI or a search is stopped", () => {
       expect(steps.map((step) => step.id)).toEqual(["triage"]);
     }
   });
+
+  it("shows pending fit scoring on Home when saved jobs are stuck without scores after Stop", () => {
+    const found = summary(0);
+    found.jobs.found = 4;
+    const steps = nextSteps(found, "completed", {
+      search: {
+        search: { state: "stopped", sourcesDone: 2, sourcesTotal: 2 } as never,
+        parked: null,
+        fitRunning: false,
+        fitChecking: 4,
+      },
+    });
+    expect(steps[0]).toEqual({
+      id: "fit-pending",
+      text: "4 found jobs still need a fit score",
+      detail:
+        "Saved listings are kept. Open Find jobs to judge fit without reading sites again.",
+      action: "Open Find jobs",
+      to: "/job-finder/discovery",
+    });
+
+    // When both sites and fit stopped early, one combined stopped-search step names both.
+    const both = nextSteps(found, "completed", {
+      search: {
+        search: { state: "stopped", sourcesDone: 1, sourcesTotal: 2 } as never,
+        parked: null,
+        fitRunning: false,
+        fitChecking: 4,
+      },
+    });
+    expect(both.map((step) => step.id)).toEqual(["search-stopped", "triage"]);
+    expect(both[0]!.detail).toContain("4 saved jobs also need a fit score.");
+  });
 });
 
 describe("firstRunPath", () => {
@@ -326,6 +416,210 @@ describe("firstRunPath", () => {
       detail: "Paused: Nestor sent an invalid AI request.",
       done: false,
       warning: true,
+    });
+  });
+});
+
+describe("Home's follow-up steps", () => {
+  const view = (to: string) => {
+    const url = new URL(to, "https://app.test");
+    expect(url.pathname).toBe("/job-finder/applications");
+    return AssistantTrackerViewSchema.parse(
+      JSON.parse(url.searchParams.get("applications")!),
+    );
+  };
+
+  it("opens Applications filtered to exactly the due rows it counts and agrees in number at volume", () => {
+    const one = summary(0);
+    one.followUpsDue = 1;
+    expect(nextSteps(one)[0]).toMatchObject({
+      id: "follow-ups",
+      text: "Follow up on 1 application",
+      detail:
+        "A reminder or interview you set has come due. Log what happened, tick it done, or move its date.",
+    });
+
+    const due = summary(0);
+    due.followUpsDue = 45;
+    const [step] = nextSteps(due);
+    expect(step).toMatchObject({
+      id: "follow-ups",
+      text: "Follow up on 45 applications",
+      detail:
+        "Reminders or interviews you set have come due. Log what happened, tick them done, or move their dates.",
+    });
+    expect(view(step!.to)).toMatchObject({
+      due: true,
+      quietForDays: null,
+      statuses: [],
+      archived: false,
+      sort: "next",
+    });
+  });
+
+  it("names quiet applications with nothing scheduled and opens the Quiet filter", () => {
+    const quiet = summary(0);
+    quiet.quietApplied = 180;
+    const [step] = nextSteps(quiet);
+    expect(step).toMatchObject({
+      id: "quiet",
+      text: `Check 180 applications with no news for ${TRACKER_QUIET_DAYS}+ days`,
+    });
+    // A logged note keeps a row Quiet, so the copy never claims nothing
+    // was logged.
+    expect(step!.detail).not.toMatch(/nothing logged/iu);
+    expect(step!.detail).toMatch(/note doesn’t count/u);
+    expect(view(step!.to)).toMatchObject({
+      due: false,
+      quietForDays: TRACKER_QUIET_DAYS,
+      archived: false,
+    });
+    // Older summaries without the count add no step.
+    expect(nextSteps(summary(0))).toEqual([]);
+  });
+
+  it("builds a full view so links never keep an earlier filter", () => {
+    expect(view(applicationsViewHref({ sort: "next" }))).toEqual({
+      statuses: [],
+      tag: null,
+      text: "",
+      due: false,
+      quietForDays: null,
+      archived: false,
+      sort: "next",
+    });
+  });
+});
+
+describe("Home's structured Shortlisted steps", () => {
+  it("separates Aggressive pending drafts, ready resumes, write failures, AI access, unverified postings, and ruled-out postings without calling exclusions 'couldn’t be written'", () => {
+    const home = summary(5);
+    home.resumes = { writing: 2, toReview: 5, failed: 3 };
+    home.shortlisted = {
+      statusCounts: {
+        needs_approval: 2,
+        resume_ready: 3,
+        ai_access: 1,
+        write_failed: 2,
+        unverified: 4,
+        closed: 5,
+        place: 3,
+        person_exclusion: 4,
+        not_a_listing: 1,
+        mismatch: 1,
+        writing: 2,
+      },
+      retryCounts: { failures: 3, postings: 18 },
+      exclusionKinds: { duplicate: 2, cooldown: 1 },
+    };
+
+    const steps = nextSteps(home);
+    const serialized = JSON.stringify(steps);
+    expect(serialized).not.toContain("couldn’t be written");
+    expect(serialized).not.toContain("couldn't be written");
+
+    expect(steps.map((step) => step.id)).toEqual([
+      "shortlisted-needs-approval",
+      "review",
+      "shortlisted-ai-access",
+      "shortlisted-write-failed",
+      "shortlisted-unverified",
+      "shortlisted-posting-verdicts",
+    ]);
+
+    expect(steps[0]).toMatchObject({
+      id: "shortlisted-needs-approval",
+      text: "Review and approve 2 Aggressive resumes",
+      to: shortlistedViewHref({ shortlistStatus: "needs_approval" }),
+    });
+    expect(steps[1]).toMatchObject({
+      id: "review",
+      text: "Review 3 resumes or apply now",
+      detail: "Ready to review or apply directly · 2 still being written.",
+      to: shortlistedViewHref({ shortlistStatus: "resume_ready" }),
+    });
+    expect(steps[2]).toMatchObject({
+      id: "shortlisted-ai-access",
+      text: "Retry 1 resume paused by AI access",
+      to: shortlistedViewHref({ shortlistStatus: "ai_access" }),
+    });
+    expect(steps[3]).toMatchObject({
+      id: "shortlisted-write-failed",
+      text: "Retry 2 failed resumes",
+      to: shortlistedViewHref({ shortlistStatus: "write_failed" }),
+    });
+    expect(steps[4]).toMatchObject({
+      id: "shortlisted-unverified",
+      text: "Recheck 4 unverified postings",
+      to: shortlistedViewHref({ shortlistStatus: "unverified" }),
+    });
+    expect(steps[5]).toMatchObject({
+      id: "shortlisted-posting-verdicts",
+      text: "Review 14 ruled-out shortlisted postings",
+      action: "Open closed",
+      to: shortlistedViewHref({ shortlistStatus: "closed" }),
+    });
+    expect(steps[5]!.detail).toContain("5 closed");
+    expect(steps[5]!.detail).toContain("3 location restriction");
+    expect(steps[5]!.detail).toContain(
+      "4 eligibility restriction (2 already applied, 1 employer cooldown, 1 other)",
+    );
+    expect(steps[5]!.links).toEqual([
+      {
+        label: "Posting closed (5)",
+        to: "/job-finder/review-queue?status=closed",
+      },
+      {
+        label: "Location restriction (3)",
+        to: "/job-finder/review-queue?status=place",
+      },
+      {
+        label: "Eligibility restriction (4)",
+        to: "/job-finder/review-queue?status=person_exclusion",
+      },
+      {
+        label: "Intake closed (1)",
+        to: "/job-finder/review-queue?status=not_a_listing",
+      },
+      {
+        label: "Different role (1)",
+        to: "/job-finder/review-queue?status=mismatch",
+      },
+    ]);
+  });
+
+  it("keeps legacy person_exclusion rows honest without guessing subtypes and targets single categories directly", () => {
+    const home = summary(0);
+    home.shortlisted = {
+      statusCounts: { person_exclusion: 3 },
+      retryCounts: { failures: 0, postings: 3 },
+    };
+    const [step] = nextSteps(home);
+    expect(step).toMatchObject({
+      id: "shortlisted-posting-person_exclusion",
+      text: "Review 3 shortlisted jobs with an eligibility restriction",
+      to: "/job-finder/review-queue?status=person_exclusion",
+    });
+    expect(step?.links).toBeUndefined();
+    expect(step?.detail).not.toContain("cooldown");
+    expect(step?.detail).not.toContain("already applied");
+  });
+
+  it("surfaces write-on-demand shortlisted jobs truthfully even alongside ready resumes instead of claiming they are being written", () => {
+    const home = summary(2);
+    home.shortlisted = {
+      statusCounts: { resume_ready: 2, on_demand: 4, can_apply: 6 },
+      retryCounts: { failures: 0, postings: 0 },
+    };
+    const steps = nextSteps(home);
+    expect(steps.map((step) => step.id)).toEqual([
+      "review",
+      "shortlisted-on-demand",
+    ]);
+    expect(steps[1]).toMatchObject({
+      id: "shortlisted-on-demand",
+      text: "Apply to 4 shortlisted jobs on demand",
+      to: "/job-finder/review-queue?status=on_demand",
     });
   });
 });

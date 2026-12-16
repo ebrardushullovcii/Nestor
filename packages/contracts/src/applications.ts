@@ -15,12 +15,14 @@ import {
   ApplyEmployerNeedsYouNoticeSchema,
   EmployerNeedsYouSummarySchema,
 } from "./employer-needs-you";
-import { ResumeLevelSchema } from "./resumes";
+import { ResumeLevelSchema, ResumePostingResultSchema } from "./resumes";
 import { IsoDateTimeSchema } from "./base";
 import { JobIdSchema, JobSelectionSchema } from "./jobs";
 import { ApplicationReviewCardSchema } from "./apply";
+import { ApplicationBlockerCodeSchema } from "./discovery";
 import {
   ApplyAlreadyAppliedSchema,
+  ApplySiteQuotaReachedSchema,
   ConsolidateQuestionIdsSchema,
   NeedsYouAnswerScopeSchema,
   NeedsYouFactLinksSchema,
@@ -29,6 +31,7 @@ import {
 } from "./apply-send-outcome";
 import {
   ApplicationApplyModeSchema,
+  ReceiptCheckSchema,
   SubmissionOutcomeRecordSchema,
 } from "./application-authority";
 
@@ -60,7 +63,7 @@ export const ApplyJobsResultSchema = z.object({
   queued: z.number().int().nonnegative(),
   /** Already queued, sent, or otherwise protected from another attempt. */
   unchanged: z.number().int().nonnegative(),
-  /** Ids that are missing or whose resume is not ready yet (still writing or failed). */
+  /** Ids that are missing, still writing/failed, or Aggressive drafts awaiting approval. */
   notReady: z.number().int().nonnegative(),
 });
 export type ApplyJobsResult = z.infer<typeof ApplyJobsResultSchema>;
@@ -82,6 +85,10 @@ export const applicationWorkStates = [
 export const ApplicationWorkStateSchema = z.enum(applicationWorkStates);
 export type ApplicationWorkState = z.infer<typeof ApplicationWorkStateSchema>;
 
+/** Exact stop reason when an Aggressive resume requires personal approval before Apply can continue. */
+export const AGGRESSIVE_APPROVAL_REQUIRED_ERROR =
+  "Approve the current Aggressive resume draft before applying or sending.";
+
 const ApplyJobSkipSchema = z.object({
   jobId: JobIdSchema,
   title: z.string().nullable(),
@@ -91,12 +98,14 @@ const ApplyJobSkipSchema = z.object({
     "job_moved",
     "resume_waiting",
     "resume_failed",
+    "resume_approval_required",
     "application_exists",
     "employer_needs_you",
     "employer_pacing_limit",
     "site_quota_cooldown",
   ]),
   applicationState: ApplicationWorkStateSchema.nullable(),
+  postingResult: ResumePostingResultSchema.optional(),
   detail: z.string().nullable(),
 });
 export type ApplyJobSkip = z.infer<typeof ApplyJobSkipSchema>;
@@ -112,6 +121,14 @@ export const ApplyJobsQueueResultSchema = ApplyJobsResultSchema.extend({
 export type ApplyJobsQueueResult = z.infer<typeof ApplyJobsQueueResultSchema>;
 
 export const ApplicationIdSchema = z.number().int().positive();
+/**
+ * While Apply fills in the form, its AI request has no model output yet:
+ * `waiting` for the provider to answer or for a free provider slot,
+ * `reconnecting` after an attempt failed and another one is on its way.
+ * Transient and in memory only; absent once the model answers.
+ */
+export const ApplicationModelWaitSchema = z.enum(["waiting", "reconnecting"]);
+export type ApplicationModelWait = z.infer<typeof ApplicationModelWaitSchema>;
 export const ApplicationRowSchema = z.object({
   id: ApplicationIdSchema,
   jobId: JobIdSchema,
@@ -120,6 +137,22 @@ export const ApplicationRowSchema = z.object({
   company: z.string(),
   location: z.string(),
   state: ApplicationWorkStateSchema,
+  /** The application keeps its questions or place in line until the person approves the draft. */
+  resumeApprovalRequired: z.boolean().optional(),
+  /** Number of unresolved presses for this application in the review queue. */
+  uncertainSendCount: z.number().int().positive().optional(),
+  /** The original send awaits an automatic, verification-only receipt check. */
+  receiptCheckPending: z.boolean().optional(),
+  /** When the pending receipt check is scheduled to run (ISO-8601), if delayed for an observed release window. */
+  receiptCheckAt: IsoDateTimeSchema.optional(),
+  /** Why automatic checking ended without a finding for this send. */
+  receiptCheckInterruption: z.enum(["stopped", "failed"]).optional(),
+  /** Latest investigation shown on the unresolved delivery card. */
+  receiptCheck: ReceiptCheckSchema.optional(),
+  /** The same retained outcome note shown in the application's send history. */
+  receiptCheckNote: z.string().optional(),
+  /** Only while `state` is `running`: what the AI request is waiting on. */
+  modelWait: ApplicationModelWaitSchema.optional(),
   attempt: z.number().int().nonnegative(),
   queuedAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -131,6 +164,29 @@ export const ApplicationTargetSchema = z
   .object({ id: ApplicationIdSchema })
   .strict();
 export type ApplicationTarget = z.infer<typeof ApplicationTargetSchema>;
+/**
+ * Who stopped Apply, as the caller of Stop knows it. A stop records the
+ * matching reason on its row; a stop without a known cause records none, so
+ * nothing is attributed that the caller did not say.
+ */
+export const ApplicationStopCauseSchema = z.enum([
+  "person",
+  "assistant",
+  "daily_run_stop",
+]);
+export type ApplicationStopCause = z.infer<typeof ApplicationStopCauseSchema>;
+/** A person's correction of a send record, distinct from a failed attempt. */
+export const APPLICATION_NOT_SENT_BY_PERSON =
+  "You reported that this application was not sent.";
+/** No reason was supplied. This is still eligible for the next bulk retry. */
+export const APPLY_ENDED_WITHOUT_REASON =
+  "Apply ended this run without sending, and the model gave no reason.";
+export const APPLICATION_STOP_REASONS = {
+  person: "You stopped Apply on this application.",
+  assistant: "The assistant stopped Apply on this application from chat.",
+  daily_run_stop:
+    "You stopped the daily run while this application was queued or in progress.",
+} as const satisfies Record<ApplicationStopCause, string>;
 export const ApplicationCommandResultSchema = z.boolean();
 export const OpenApplicationResultSchema = z.object({
   opened: z.boolean(),
@@ -150,6 +206,28 @@ export const ResolveUncertainSendInputSchema = z
   .strict();
 export type ResolveUncertainSendInput = z.infer<
   typeof ResolveUncertainSendInputSchema
+>;
+/**
+ * The person doubts a send recorded as confirmed. Reopening appends an
+ * uncertain revision of that send to the ledger; it never sends anything,
+ * and the original confirmation stays in the send history.
+ */
+export const ReopenConfirmedSendInputSchema = z
+  .object({
+    id: ApplicationIdSchema,
+    note: z.string().max(500).optional(),
+  })
+  .strict();
+export type ReopenConfirmedSendInput = z.infer<
+  typeof ReopenConfirmedSendInputSchema
+>;
+export const ReopenConfirmedSendResultSchema = z.object({
+  reopened: z.boolean(),
+  reason: z.enum(["not_confirmed", "no_ledger_record", "stale"]).optional(),
+  outcome: SubmissionOutcomeRecordSchema.optional(),
+});
+export type ReopenConfirmedSendResult = z.infer<
+  typeof ReopenConfirmedSendResultSchema
 >;
 /** Outcome of an AI verification-only check on an uncertain send (never re-submits). */
 export const CheckUncertainSendResultSchema = z.object({
@@ -185,6 +263,14 @@ export const SentResumeSchema = z.discriminatedUnion("provenance", [
     .object({
       ...sentResumeMetadata,
       provenance: z.literal("verified_sent_pdf"),
+      available: z.literal(true),
+      fileName: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      ...sentResumeMetadata,
+      provenance: z.literal("verified_sent_docx"),
       available: z.literal(true),
       fileName: z.string().min(1),
     })
@@ -232,6 +318,8 @@ export const ApplicationDetailsSchema = z.object({
    * attach it when they finish the application in their own browser.
    */
   resumeFilePath: z.string().nullable().optional(),
+  /** Entries in reviewCard.attachments linked to the prepared résumé by bytes or document identity. */
+  resumeAttachmentIndexes: z.array(z.number().int().nonnegative()).optional(),
   sentResume: SentResumeSchema.nullish(),
   /** A recorded upload on an earlier send attempt, separate from this receipt. */
   earlierPdfUpload: z
@@ -243,8 +331,31 @@ export const ApplicationDetailsSchema = z.object({
     .optional(),
   reviewCard: ApplicationReviewCardSchema.nullable(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
+  /** The choice in effect for this receipt. Never read from today's preferences. */
+  eligibilityChoice: z
+    .enum(["this_job", "always_for_picks", "saved_setting", "confirmed_for_job"])
+    .optional(),
+  otherSendReceipts: z.array(SubmissionOutcomeRecordSchema).optional(),
+  /**
+   * Every ledger record for this application, oldest first, when a later
+   * record revised an earlier one (a reopened confirmation and how it was
+   * settled). The original evidence stays readable here.
+   */
+  sendHistory: z.array(SubmissionOutcomeRecordSchema).optional(),
+  /**
+   * Ids of the sendHistory records the send ledger holds in effect now, one
+   * per send call. Records of the same call (same idempotencyKey) that are
+   * not listed were replaced by a later revision of that one send.
+   */
+  sendHistoryInEffect: z.array(z.string().min(1)).optional(),
   /** The employer site showed a prior submission for this posting. */
   alreadyApplied: ApplyAlreadyAppliedSchema.optional(),
+  /** Structured blocker code from the latest execution, when recorded. */
+  blockerCode: ApplicationBlockerCodeSchema.optional(),
+  /** Structured flag when the employer's site explicitly refused a request. */
+  requestRejected: z.literal(true).optional(),
+  /** Structured site/employer application quota refusal, when observed. */
+  siteQuotaReached: ApplySiteQuotaReachedSchema.optional(),
   /** Recorded form work from the earlier attempt that pressed an unconfirmed Send. */
   earlierSendForm: z
     .object({
@@ -281,7 +392,12 @@ export const ApplicationListQuerySchema = z
   .strict();
 export type ApplicationListQuery = z.input<typeof ApplicationListQuerySchema>;
 export const ApplicationListPageSchema = z.object({
-  rows: z.array(ApplicationRowSchema),
+  rows: z.array(
+    ApplicationRowSchema.extend({
+      /** Ready list only. The recorded attempt has no filled form to review. */
+      unfilledReady: z.literal(true).optional(),
+    }),
+  ),
   nextCursor: z.string().nullable(),
 });
 export type ApplicationListPage = z.infer<typeof ApplicationListPageSchema>;
@@ -327,6 +443,14 @@ export {
 
 export const NeedsYouTaskSchema = z.object({
   askReason: ApplicationQuestionAskReasonSchema.optional(),
+  /** The exact picks offered by Always, including this job first. */
+  eligibilityContinuation: z
+    .object({
+      applicationIds: z.array(z.number().int().positive()).min(1),
+      companies: z.array(z.string()),
+      ready: z.number().int().nonnegative(),
+    })
+    .optional(),
   id: z.number().int().positive(),
   kind: NeedsYouKindSchema,
   key: z.string().min(1),
@@ -360,6 +484,18 @@ export const NeedsYouTaskSchema = z.object({
   parkedAt: IsoDateTimeSchema.optional(),
 });
 export type NeedsYouTask = z.infer<typeof NeedsYouTaskSchema>;
+
+/** Empty means unrestricted by country. Null means the answer belongs to the
+ * waiting application(s) because a country alone cannot express its scope. */
+export function reusableAnswerCountry(
+  task: Pick<NeedsYouTask, "scope" | "askReason">,
+): string | null {
+  const eligibility = task.askReason?.eligibilityContext;
+  if (eligibility?.jobId != null) return null;
+  return (
+    eligibility?.country || task.scope.country || (eligibility ? null : "")
+  );
+}
 
 /**
  * The chosen options of a "select all that apply" answer, or null when the
@@ -396,14 +532,65 @@ export function formatMultiChoiceAnswer(
 }
 
 export const NeedsYouCountsSchema = z.object({
+  /** Separate from application tasks and from search sign-ins. */
+  siteProfileSteps: z.array(z.object({
+    siteId: z.number().int().positive(),
+    label: z.string(),
+    kind: z.enum(["sign_in", "details"]),
+    instruction: z.string().trim().min(1),
+    reportedAt: z.string().datetime(),
+  })).optional(),
+  // Per-kind totals include parked items so All items can still page them.
+  parked: z.number().int().nonnegative().optional(),
+  applicationActions: z.number().int().nonnegative().optional(),
   question: z.number().int().nonnegative(),
   sign_in: z.number().int().nonnegative(),
   captcha: z.number().int().nonnegative(),
   mfa: z.number().int().nonnegative(),
   other: z.number().int().nonnegative().default(0),
   saved: z.number().int().nonnegative(),
+  /**
+   * Answers kept to one employer or role that later forms may still use
+   * (not in `saved`; withdrawn ones are in `withdrawnEmployerAnswers`).
+   */
+  employerAnswers: z.number().int().nonnegative().optional(),
+  /** Answers kept to one employer or role that the person withdrew. */
+  withdrawnEmployerAnswers: z.number().int().nonnegative().optional(),
+  /**
+   * Workbench cards, parked items left out: a question one answer covers is
+   * one card however many items (and applications) it links.
+   */
+  cards: z.number().int().nonnegative().optional(),
+  /** Distinct applications those cards hold up. */
+  blocked: z.number().int().nonnegative().optional(),
 });
 export type NeedsYouCounts = z.infer<typeof NeedsYouCountsSchema>;
+/** Unfiltered Workbench totals. Parked items stay in All items and the
+ * application list supplies the ready and uncertain rows separately.
+ * `total` counts cards, ready or uncertain applications and job site setups.
+ * `activeTasks` keeps the raw unparked items behind the cards. */
+export function needsYouWorkload(counts: NeedsYouCounts) {
+  const parked = counts.parked ?? 0;
+  const applicationActions = counts.applicationActions ?? 0;
+  const activeTasks =
+    counts.question +
+    counts.sign_in +
+    counts.captcha +
+    counts.mfa +
+    counts.other -
+    parked;
+  const cards = counts.cards ?? activeTasks;
+  const siteSetupSteps = counts.siteProfileSteps?.length ?? 0;
+  return {
+    activeTasks,
+    cards,
+    blocked: counts.blocked ?? null,
+    parked,
+    applicationActions,
+    siteSetupSteps,
+    total: cards + applicationActions + siteSetupSteps,
+  };
+}
 export const NeedsYouPageSchema = z.object({
   rows: z.array(NeedsYouTaskSchema),
   nextCursor: z.number().int().positive().nullable(),
@@ -470,11 +657,14 @@ export const AnswerNeedsYouInputSchema = z
     answer: z.string().min(1).max(20000),
     remember: z.boolean(),
     /**
-     * `global` saves the answer for every site and employer (and the
+     * `global` saves across sites within the question's country (and the
      * Profile when `profileTarget` is given) and continues every open item
-     * linked to the same fact. Omitted keeps `remember`'s own scope.
+     * linked to the same fact. Job-specific or unresolved eligibility stays
+     * with the waiting applications. Omitted keeps `remember`'s own scope.
      */
     answerScope: NeedsYouAnswerScopeSchema.optional(),
+    /** The exact waiting roles at one company that get the answer. */
+    applicationIds: z.array(z.number().int().positive()).min(1).optional(),
     profileTarget: ProfileAnswerTargetSchema.optional(),
   })
   .strict();
@@ -506,7 +696,18 @@ export const NeedsYouDraftSchema = z.object({
   revision: z.number().int().nonnegative(),
 });
 export type NeedsYouDraft = z.infer<typeof NeedsYouDraftSchema>;
-export const SaveNeedsYouDraftInputSchema = NeedsYouDraftSchema.extend({
+/** Which roles and destination the person was editing. Never an answer or authorization. */
+export const WorkbenchDraftSchema = NeedsYouDraftSchema.extend({
+  workbench: z
+    .object({
+      applicationIds: z.array(z.number().int().positive()),
+      taskIds: z.array(z.number().int().positive()).min(1).optional(),
+      profileTarget: ProfileAnswerTargetSchema.nullable(),
+    })
+    .optional(),
+});
+export type WorkbenchDraft = z.infer<typeof WorkbenchDraftSchema>;
+export const SaveNeedsYouDraftInputSchema = WorkbenchDraftSchema.extend({
   id: z.number().int().positive(),
 }).strict();
 export type SaveNeedsYouDraftInput = z.infer<
@@ -519,7 +720,40 @@ export const SaveNeedsYouDraftResultSchema = z.object({
 export type SaveNeedsYouDraftResult = z.infer<
   typeof SaveNeedsYouDraftResultSchema
 >;
+/**
+ * An answer the person gave earlier for one role only, shown with its
+ * original scope next to a question that asks it again. It is context for
+ * the person's decision: it never answers this item or widens its scope.
+ * - `same_question`: the same question key or wording.
+ * - `same_fact`: the same fact the asking model named.
+ * - `same_employer_choices`: the same employer's form offered the identical
+ *   list of choices.
+ */
+export const NeedsYouPriorDecisionSchema = z.object({
+  taskId: z.number().int().positive(),
+  scope: z.literal("one_role_only"),
+  match: z.enum(["same_question", "same_fact", "same_employer_choices"]),
+  /** The roles it was given for. */
+  roles: z
+    .array(
+      z.object({
+        applicationId: z.number().int().positive(),
+        company: z.string(),
+        title: z.string(),
+      }),
+    )
+    .min(1),
+  prompt: z.string(),
+  answer: z.string(),
+  options: z.array(z.string()),
+  resolvedAt: IsoDateTimeSchema,
+});
+export type NeedsYouPriorDecision = z.infer<typeof NeedsYouPriorDecisionSchema>;
 export const NeedsYouDetailsSchema = z.object({
+  /** A handback has been requested but the worker has yet to claim it. */
+  checkPending: z.boolean().optional(),
+  /** Answers given earlier for one role only to this question, newest first. */
+  priorDecisions: z.array(NeedsYouPriorDecisionSchema).optional(),
   task: NeedsYouTaskSchema,
   applications: z.array(
     ApplicationRowSchema.pick({
@@ -529,9 +763,12 @@ export const NeedsYouDetailsSchema = z.object({
       company: true,
       location: true,
       state: true,
+    }).extend({
+      /** This application's own page check is requested and not yet claimed. */
+      checkPending: z.boolean().optional(),
     }),
   ),
-  draft: NeedsYouDraftSchema.nullable(),
+  draft: WorkbenchDraftSchema.nullable(),
 });
 export type NeedsYouDetails = z.infer<typeof NeedsYouDetailsSchema>;
 export const SavedFormAnswerSummarySchema = z.object({
@@ -548,6 +785,7 @@ export const SavedFormAnswerSummarySchema = z.object({
   preview: z.string(),
   scope: FormAnswerScopeSchema,
   input: NeedsYouTaskSchema.shape.input,
+  options: NeedsYouTaskSchema.shape.options.default([]),
   updatedAt: IsoDateTimeSchema,
 });
 export type SavedFormAnswerSummary = z.infer<
@@ -615,6 +853,8 @@ export type RememberFormAnswerInput = z.input<
 >;
 export interface FormAnswerLookup {
   key: string;
+  /** Hiring country for the exact question, when known. */
+  country?: string | undefined;
   prompt: string;
   reusePrompt: boolean;
   kind?: z.infer<typeof CandidateAnswerKindSchema>;
@@ -729,3 +969,55 @@ export const isStepHandoverPrompt = (prompt: string): boolean =>
   /^Press .+ on the site, then continue$/u.test(prompt);
 export const isUploadRepairPrompt = (prompt: string): boolean =>
   /— upload (?:failed|not confirmed)$/u.test(prompt);
+
+/** Structural key prefix for one-time confirmation on an explicitly selected job with a hard eligibility conflict. */
+export const ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX =
+  "eligibility_conflict_confirm:";
+export const ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER = "Apply anyway (this job)";
+export const ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER =
+  "Always apply to jobs I pick";
+export const ELIGIBILITY_CONFLICT_SKIP_ANSWER = "Skip this job";
+export const ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS = [
+  ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER,
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
+] as const;
+export const eligibilityConflictConfirmKey = (applicationId: number): string =>
+  `${ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX}${applicationId}`;
+export const isEligibilityConflictConfirmKey = (key: string): boolean =>
+  key.startsWith(ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX);
+function finishEligibilitySentence(text: string): string {
+  const collapsed = text.replace(/\s+/gu, " ").trim();
+  if (!collapsed) return "";
+  const capitalized = /^[a-z]/u.test(collapsed)
+    ? `${collapsed[0]!.toUpperCase()}${collapsed.slice(1)}`
+    : collapsed;
+  return /[.!?]$/u.test(capitalized) ? capitalized : `${capitalized}.`;
+}
+
+function formatEligibilityApplicantFact(applicantFact: string): string {
+  const collapsed = applicantFact.replace(/\s+/gu, " ").trim();
+  if (!collapsed) return "";
+  if (/^you(?:\s|'re|'ve|’re|’ve)\b/iu.test(collapsed)) {
+    const rest = `${collapsed[0]!.toLowerCase()}${collapsed.slice(1)}`;
+    return finishEligibilitySentence(`Your profile shows ${rest}`);
+  }
+  return finishEligibilitySentence(collapsed);
+}
+
+export function formatEligibilityConflictConfirmPrompt(conflict: {
+  requirement: string;
+  applicantFact?: string | null;
+}): string {
+  const requirement = finishEligibilitySentence(conflict.requirement);
+  const applicantFact = conflict.applicantFact
+    ? formatEligibilityApplicantFact(conflict.applicantFact)
+    : "";
+  return [
+    requirement,
+    ...(applicantFact ? [applicantFact] : []),
+    "Apply anyway? Nestor will still answer the employer accurately.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}

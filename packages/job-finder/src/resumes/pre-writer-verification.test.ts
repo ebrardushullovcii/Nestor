@@ -5,6 +5,7 @@ import {
   type AiAccessStatus,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
+import { createHttpPageReader } from "@nestor/browser-runtime";
 import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,
@@ -29,6 +30,8 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -141,6 +144,7 @@ function makePostingDiscovery(
 }
 
 async function setupApplyEnv(options: {
+  databasePath?: string;
   writeResumesOnShortlist: boolean;
   tailoringMode?: "conservative" | "balanced" | "aggressive";
   resumeApplicationMode?: "tailored_per_job" | "original_resume";
@@ -193,7 +197,7 @@ async function setupApplyEnv(options: {
   await writeFile(tailoredPdfPath, tailoredBytes);
   const tailoredSha = createHash("sha256").update(tailoredBytes).digest("hex");
 
-  const store: JobStore = openJobStore(":memory:");
+  const store: JobStore = openJobStore(options.databasePath ?? ":memory:");
   const seed = createSeed();
   seed.profile.baseResume.storagePath = originalPdfPath;
   seed.profile.baseResume.sha256 = createHash("sha256")
@@ -382,6 +386,7 @@ async function setupApplyEnv(options: {
 
   return {
     store,
+    preferences,
     applications,
     resumes,
     seed,
@@ -403,7 +408,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     async () => {
       const env = await setupApplyEnv({
         writeResumesOnShortlist: false,
-        tailoringMode: "aggressive",
+        tailoringMode: "balanced",
         readsByUrl: {
           // 1. Closed posting returned with fullPostingText: false (verifies rejected card_only reads are never dropped!)
           "https://replica.test/jobs/1": {
@@ -451,6 +456,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
           },
         },
       });
+
+      env.preferences.settings.patch({
+        fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+      });
+      env.seed.settings = env.preferences.settings.read();
 
       // Seed a prior cooldown stop for Employer 4 so companyApplicationHistory is passed to the reader.
       const [priorCooldownJob] = env.store.saveFoundJobs({
@@ -545,7 +555,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       expect(
         env.createResumeDraft.mock.calls[0]?.[0].searchPreferences
           .tailoringMode,
-      ).toBe("aggressive");
+      ).toBe("balanced");
       expect(env.resumes.get(eligibleId!)?.state).toBe("ready");
       expect(env.resumes.get(eligibleId!)?.draft?.writerVersion).toBe(
         RESUME_WRITER_VERSION,
@@ -605,10 +615,28 @@ describe("pre-writer posting verification and on-demand resumes", () => {
         jobs: [makeJob(100)],
       }).added;
       env.store.moveJobs({ selection: { ids: [jobId!] }, to: "shortlisted" });
-      env.applications.applyJobs(
+      const queue = () => env.applications.applyJobs(
         { selection: { ids: [jobId!] } },
         "confirm_before_submit",
       );
+      if (expectedLevel === "aggressive") {
+        expect(queue()).toMatchObject({
+          queued: 0,
+          skipped: [{ jobId, reason: "resume_approval_required" }],
+        });
+        expect(env.createResumeDraft).not.toHaveBeenCalled();
+        expect(env.executeApplicationFlow).not.toHaveBeenCalled();
+        env.resumeService.start();
+        env.resumeService.setLevel(jobId!, "aggressive");
+        await vi.waitFor(() =>
+          expect(env.resumes.get(jobId!)?.state).toBe("ready"),
+        );
+        const draft = env.resumes.get(jobId!)!;
+        expect(draft.approvedAt).toBeNull();
+        expect(queue().queued).toBe(0);
+        await env.resumeService.approve(jobId!, draft.updatedAt);
+      }
+      expect(queue().queued).toBe(1);
       await env.applicationService.start();
       await vi.waitFor(
         () => expect(env.executeApplicationFlow).toHaveBeenCalledOnce(),
@@ -735,6 +763,17 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       "Closed intake waitlist",
     );
     expect(env.resumes.get(regionId!)?.error).toContain("UK residents");
+    expect(env.resumes.get(regionId!)?.postingResult).toEqual({
+      category: "place",
+      reason: "Restricted to UK residents.",
+    });
+    expect(env.resumes.get(waitlistId!)?.postingResult?.category).toBe(
+      "not_a_listing",
+    );
+    expect(env.resumes.get(cooldownId!)?.postingResult?.category).toBe(
+      "person_exclusion",
+    );
+    expect(env.resumes.get(closedId!)?.postingResult?.category).toBe("closed");
     expect(env.resumes.get(cooldownId!)?.error).toContain("6-month cooldown");
     expect(env.resumes.get(fitBlockedId!)?.error).toContain(
       "US work authorization",
@@ -751,6 +790,168 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(env.createResumeDraft.mock.calls[0]?.[0].job.canonicalUrl).toBe(
       "https://replica.test/jobs/16",
     );
+  });
+
+  // Overnight: the shortlist writer settled "ask_once" as "skip", so some
+  // selected Poland/UK remote roles stopped on work-auth grounds before
+  // Apply could ask, while others went on to Apply under the same setting.
+  it("keeps a selected job's place or language conflict for Apply under ask_once and always_apply on the shortlist writer, while skip still reports it", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+      readsByUrl: {
+        "https://replica.test/jobs/71": {
+          employerPageLocation: {
+            pageUrl: "https://replica.test/jobs/71",
+            quote: "Candidates need the right to work in Poland.",
+            eligibilityNote: "Polish work authorization is required. Your profile lists Kosovo only.",
+          },
+          description:
+            "Remote in Poland. Candidates need the right to work in Poland. Build TypeScript services.",
+        },
+        "https://replica.test/jobs/72": {
+          description:
+            "Remote in the United Kingdom. UK right to work required. Build TypeScript services.",
+        },
+        "https://replica.test/jobs/73": {
+          description: "Remote in Germany. German work permit required.",
+          searchRejection: {
+            category: "place",
+            reason: "German work permit required.",
+          },
+        },
+      },
+    });
+    const [askOnceId, alwaysApplyId, skipId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [71, 72, 73].map((n) => makeJob(n)),
+    }).added as [number, number, number];
+    const readFor = (n: number) =>
+      env.discoveryCalls
+        .filter((call) => call.url === `https://replica.test/jobs/${n}`)
+        .at(-1)
+        ?.siteInstructions.join("\n") ?? "";
+    const reportsConflict =
+      "category 'place' if the live/open posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction";
+    const keepsConflict =
+      "Do NOT reject with category 'place' or for required spoken/written language under 'person_exclusion'";
+    env.resumeService.start();
+
+    // Default setting: ask once during Apply.
+    expect(
+      env.preferences.settings.read().aiBehavior?.applying
+        ?.eligibilityConflictBehavior ?? "ask_once",
+    ).toBe("ask_once");
+    env.store.moveJobs({ selection: { ids: [askOnceId] }, to: "shortlisted" });
+    await vi.waitFor(
+      () => expect(env.resumes.get(askOnceId)?.state).toBe("ready"),
+      { timeout: 10_000 },
+    );
+    expect(readFor(71)).toContain(
+      "chose to be asked once, during Apply, about any location, residence, work-permit/authorization, or spoken/written language requirement",
+    );
+    expect(env.store.getJob(askOnceId)?.facts.employerPageLocation?.eligibilityNote)
+      .toBe("Polish work authorization is required. Your profile lists Kosovo only.");
+    expect(readFor(71)).toContain(keepsConflict);
+    expect(readFor(71)).not.toContain(reportsConflict);
+    // Closed postings, waitlists, duplicates and cooldowns still stop.
+    expect(readFor(71)).toContain(
+      "category 'closed' ONLY if the posting itself is proven closed",
+    );
+    expect(readFor(71)).toContain("exclusionKind: 'cooldown'");
+
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "always_apply" },
+    });
+    env.seed.settings = env.preferences.settings.read();
+    env.store.moveJobs({
+      selection: { ids: [alwaysApplyId] },
+      to: "shortlisted",
+    });
+    await vi.waitFor(
+      () => expect(env.resumes.get(alwaysApplyId)?.state).toBe("ready"),
+      { timeout: 10_000 },
+    );
+    expect(readFor(72)).toContain(
+      "authorized applying with their real, accurate details",
+    );
+    expect(readFor(72)).toContain(keepsConflict);
+
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+    });
+    env.seed.settings = env.preferences.settings.read();
+    env.store.moveJobs({ selection: { ids: [skipId] }, to: "shortlisted" });
+    await vi.waitFor(
+      () => expect(env.resumes.get(skipId)?.state).toBe("failed"),
+      { timeout: 10_000 },
+    );
+    expect(readFor(73)).toContain(reportsConflict);
+    expect(readFor(73)).not.toContain(keepsConflict);
+    expect(env.resumes.get(skipId)?.postingResult).toEqual({
+      category: "place",
+      reason: "German work permit required.",
+    });
+    expect(env.createResumeDraft).toHaveBeenCalledTimes(2);
+  });
+
+  it("rechecks a restricted role on request and preserves Fit when a later live read is open", async () => {
+    let open = false;
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: false,
+      readsByUrl: {
+        "https://replica.test/jobs/18": () =>
+          open
+            ? {
+                description:
+                  "Remote TypeScript services role. Location to be arranged.",
+              }
+            : {
+                searchRejection: {
+                  category: "place",
+                  reason: "Northland residents only.",
+                },
+              },
+      },
+    });
+    const id = env.store.saveFoundJobs({ searchId: null, jobs: [makeJob(18)] })
+      .added[0]!;
+    env.store.setFit([
+      {
+        id,
+        score: 90,
+        summary: "Strong TypeScript experience.",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+    env.store.setStage([id], "shortlisted");
+    env.resumeService.start();
+    env.resumeService.rewrite(id);
+    await vi.waitFor(() =>
+      expect(env.resumes.get(id)?.postingResult?.category).toBe("place"),
+    );
+    const revision = env.resumes.get(id)!.updatedAt;
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
+    expect(
+      env.resumeService.list({ stage: "shortlisted" }).resumeRetryCounts,
+    ).toEqual({ failures: 0, postings: 1 });
+    expect(
+      env.applications.applyJobs({ selection: { ids: [id] } }).skipped[0]
+        ?.postingResult,
+    ).toEqual({ category: "place", reason: "Northland residents only." });
+    open = true;
+    env.resumeService.rewrite(id, revision);
+    expect(env.resumes.get(id)?.postingResult).toBeUndefined();
+    await vi.waitFor(() => expect(env.resumes.get(id)?.state).toBe("ready"));
+    expect(env.createResumeDraft).toHaveBeenCalledTimes(1);
+    expect(env.store.getJob(id)?.fit?.score).toBe(90);
+    expect(env.resumes.statuses([id]).get(id)?.postingResult).toBeUndefined();
+    expect(
+      env.resumeService.list({ stage: "shortlisted" }).resumeRetryCounts,
+    ).toEqual({ failures: 0, postings: 0 });
+    expect(() => env.resumeService.rewrite(id, revision)).toThrow("changed");
+    expect(env.resumes.get(id)?.state).toBe("ready");
   });
 
   it("legacy stale writerVersion rewrite on Apply skips waitlisted, region-ineligible, and cooldown postings with ZERO resume_writer calls", async () => {
@@ -808,7 +1009,12 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       () => {
         const rows = env.applications.forJobs(ids);
         expect(rows).toHaveLength(3);
-        expect(rows.every((row) => row.state === "skipped")).toBe(true);
+        const byJob = new Map(rows.map((row) => [row.jobId, row.state]));
+        expect(byJob.get(ids[0]!)).toBe("skipped");
+        // Under default ask_once, an explicit selection with a hard place
+        // conflict asks once in Needs you before writing any resume.
+        expect(byJob.get(ids[1]!)).toBe("needs_you");
+        expect(byJob.get(ids[2]!)).toBe("skipped");
       },
       { timeout: 10_000 },
     );
@@ -964,7 +1170,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
 
     const env = await setupApplyEnv({
       writeResumesOnShortlist: false,
-      tailoringMode: "aggressive",
+      tailoringMode: "balanced",
       onDiscovery: (discoveryOptions) => {
         if (
           switchToOriginalDuringDiscoveryJobId !== null &&
@@ -977,7 +1183,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       createResumeDraft: async (input, base) => {
         if (
           input.job.canonicalUrl === "https://replica.test/jobs/41" &&
-          input.searchPreferences.tailoringMode === "aggressive"
+          input.searchPreferences.tailoringMode === "balanced"
         ) {
           enteredApplyWrite();
           await applyWriteGate;
@@ -1008,18 +1214,18 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     // Start applicationService FIRST (before resumeService) to verify resumeService.start() does NOT clobber active on-demand write lease!
     await env.applicationService.start();
 
-    // Case A: User calls setLevel(levelRaceId, "light") while Apply is mid-writeResume for "aggressive".
+    // Case A: User calls setLevel(levelRaceId, "light") while Apply is mid-writeResume for "tailored".
     env.applications.applyJobs({ selection: { ids: [levelRaceId] } });
     await applyWriteEntered;
     expect(env.resumes.get(levelRaceId)).toMatchObject({
-      level: "aggressive",
+      level: "tailored",
       state: "writing",
     });
 
     // Starting resumeService mid-write MUST NOT requeue/clobber Apply's active writing lease.
     env.resumeService.start();
     expect(env.resumes.get(levelRaceId)).toMatchObject({
-      level: "aggressive",
+      level: "tailored",
       state: "writing",
     });
 
@@ -1032,7 +1238,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       });
     });
 
-    // Now Apply's stale "aggressive" write resolves: lease MUST prevent overwriting "light", and Apply reuses the ready "light" resume!
+    // Now Apply's stale "tailored" write resolves: lease MUST prevent overwriting "light", and Apply reuses the ready "light" resume!
     releaseApplyWrite();
     await vi.waitFor(() => {
       expect(env.applications.forJobs([levelRaceId])[0]?.state).toBe("ready");
@@ -1043,7 +1249,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     });
     const savedLightJson = JSON.stringify(env.resumes.get(levelRaceId)?.draft);
     expect(savedLightJson).toContain("conservative");
-    expect(savedLightJson).not.toContain("aggressive");
+    expect(savedLightJson).not.toContain("balanced");
 
     // Case B: User switches level to "original" while Apply is mid-writeResume -> Apply reuses ready original instead of failing.
     env.applications.applyJobs({ selection: { ids: [originalRaceId] } });
@@ -1126,7 +1332,9 @@ describe("pre-writer posting verification and on-demand resumes", () => {
           env.applications.forJobs(ids).map((row) => [row.jobId, row]),
         );
         expect(byJob.get(liveEligibleId)?.state).toBe("ready");
-        expect(byJob.get(liveIneligibleId)?.state).toBe("skipped");
+        // Under default ask_once, an explicitly selected job with a confirmed
+        // live 'place' conflict asks once in Needs you with 0 writer calls.
+        expect(byJob.get(liveIneligibleId)?.state).toBe("needs_you");
       },
       { timeout: 10_000 },
     );
@@ -1146,6 +1354,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     );
     expect(read52?.siteInstructions.join("\n")).toContain(
       '"kind":"eligibility"',
+    );
+    // The verifier gets the actual setting. Even if it reports the conflict
+    // directly, Apply still turns that verdict into the one question.
+    expect(read52?.siteInstructions.join("\n")).toContain(
+      "chose to be asked once, during Apply",
     );
 
     // Eligible live page wrote 1 resume; ineligible live page made 0 resume_writer calls.
@@ -1235,6 +1448,53 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(explicitRead?.siteInstructions.join("\n")).toContain(
       "Previously skipped by Apply.",
     );
+  });
+
+  it("can verify a prior posting read even without an application or tracker record", async () => {
+    const url = "https://replica.test/jobs/74";
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: false,
+      tailoringMode: "balanced",
+      readsByUrl: {
+        [url]: {
+          description: "This employer has closed this vacancy.",
+          searchRejection: { category: "closed", reason: "Intake has ended." },
+        },
+      },
+    });
+    const [prior, target] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(73, { company: "Peak Studio", title: "Design Engineer" }),
+        makeJob(74, { company: "Peak Studio", title: "Platform Lead", url }),
+      ],
+    }).added;
+    env.store
+      .sql(
+        `INSERT INTO resumes (job_id, state, level, updated_at, posting_result_json)
+         VALUES (?, 'failed', 'tailored', ?, ?)`,
+      )
+      .run(
+        prior!,
+        Date.now(),
+        JSON.stringify({
+          category: "place",
+          reason: "London residence required.",
+        }),
+      );
+    env.store.moveJobs({ selection: { ids: [target!] }, to: "shortlisted" });
+    env.applications.applyJobs({ selection: { ids: [target!] } });
+    await env.applicationService.start();
+    await vi.waitFor(() => {
+      const read = env.discoveryCalls.find((call) => call.url === url);
+      const instructions = read?.siteInstructions.join("\n");
+      expect(instructions).toContain("priorPostingReads");
+      expect(instructions).toContain("Design Engineer");
+      expect(instructions).toContain("London residence required.");
+      expect(instructions).toContain(
+        "A different role can have different requirements",
+      );
+    });
   });
 
   it("passes companyHistory to the pre-writer listing reader when only recordedOutcomes is non-empty", async () => {
@@ -1714,7 +1974,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       },
       { timeout: 10_000 },
     );
-    expect(env.resumes.get(unreadableId)?.state).toBe("ready");
+    expect(env.resumes.get(unreadableId)).toMatchObject({
+      state: "ready",
+      error: null,
+    });
+    expect(env.resumes.get(unreadableId)?.recoverableRead).toBeUndefined();
     expect(env.executeApplicationFlow).toHaveBeenCalledTimes(1);
 
     // 4. When AI access recovers, the 402-refused job retries live verification and succeeds.
@@ -1985,7 +2249,13 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     }).added as [number];
     env.store.moveJobs({ selection: { ids: [jobId] }, to: "shortlisted" });
 
-    // Attempt 1: skipped before executeApplicationFlow -> NO application_details row exists.
+    // Attempt 1: under explicit skip policy, skipped before executeApplicationFlow -> NO application_details row exists.
+    env.preferences.settings.patch({
+      fields: {
+        "aiBehavior.applying.eligibilityConflictBehavior": "skip",
+      },
+    });
+    env.seed.settings = env.preferences.settings.read();
     env.applications.applyJobs({ selection: { ids: [jobId] } });
     await env.applicationService.start();
     await vi.waitFor(
@@ -2665,6 +2935,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
         capturedOptions.push(opts);
       },
     });
+    // "skip" reports the restriction; "ask_once" keeps it for Apply.
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+    });
+    env.seed.settings = env.preferences.settings.read();
     const [jobId] = env.store.saveFoundJobs({
       searchId: null,
       jobs: [
@@ -2747,6 +3022,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
                 canonicalUrl: "https://ats.example.test/harbor/jobs/201",
                 title: "Senior TypeScript Engineer 201",
                 location: "Northland / Westland - Remote",
+                producingPageUrl: "https://ats.example.test/harbor/jobs/201",
+                employerPageLocation: {
+                  pageUrl: "https://ats.example.test/harbor/jobs/201",
+                  quote: "Northland / Westland - Remote",
+                },
                 description:
                   "Live employer careers page: open to residents of Northland and Westland only.",
                 searchRejection: {
@@ -2782,6 +3062,13 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(env.store.getJob(jobId)?.stage).toBe("shortlisted");
     expect(env.store.getJob(jobId)?.stageNote).toBeNull();
 
+    expect(env.store.getJob(jobId)?.facts).toMatchObject({
+      listingLocation: "Anywhere in the World",
+      employerPageLocation: {
+        pageUrl: "https://ats.example.test/harbor/jobs/201",
+        quote: "Northland / Westland - Remote",
+      },
+    });
     const verifyCall = capturedOptions.find(
       (opts) =>
         opts.requestedListing?.url ===
@@ -2952,6 +3239,10 @@ describe("pre-writer posting verification and on-demand resumes", () => {
                   "https://employer.example.test/jobs/finance-lead",
                 title: "Finance Lead",
                 description: "Employer Apply link redirected to Finance Lead.",
+                employerPageLocation: {
+                  pageUrl: "https://employer.example.test/jobs/finance-lead",
+                  quote: "Eastland only",
+                },
                 requestedListingMatch: {
                   same: false,
                   reason:
@@ -2991,11 +3282,55 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(env.resumes.get(redirectMismatchId)?.error).toContain(
       "opened a different role",
     );
+    expect(
+      env.store.getJob(redirectMismatchId)?.facts.employerPageLocation,
+    ).toBeUndefined();
     expect(env.store.getJob(redirectMismatchId)?.stageNote).toBe(
       "Closed: prior check.",
     );
     expect(env.createResumeDraft).toHaveBeenCalledTimes(1);
     expect(env.createResumeDraft.mock.calls[0]?.[0].job.title).toContain("202");
+  });
+
+  it("replaces an unreadable shortlist check with Apply's closed outcome without writing a resume", async () => {
+    let blocked = true;
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      readsByUrl: {
+        "https://replica.test/jobs/206": () => ({
+          searchRejection: blocked
+            ? { category: "unreadable", reason: "Site requires sign-in." }
+            : { category: "closed", reason: "The role was filled." },
+        }),
+      },
+    });
+    const id = env.store.saveFoundJobs({ searchId: null, jobs: [makeJob(206)] })
+      .added[0]!;
+    env.resumeService.start();
+    env.store.setStage([id], "shortlisted");
+    await vi.waitFor(
+      () => expect(env.resumes.get(id)?.recoverableRead).toBe(true),
+      { timeout: 10_000 },
+    );
+    expect(env.resumes.get(id)?.error).toBe(
+      "The posting could not be verified: Site requires sign-in.",
+    );
+
+    blocked = false;
+    expect(
+      env.applications.applyJobs({ selection: { ids: [id] } }).queued,
+    ).toBe(1);
+    await env.applicationService.start();
+    await vi.waitFor(
+      () => expect(env.applications.forJobs([id])[0]?.state).toBe("closed"),
+      { timeout: 10_000 },
+    );
+    expect(env.store.getJob(id)?.stage).toBe("hidden");
+    expect(env.resumeService.list({ stage: "shortlisted" })).toMatchObject({
+      rows: [],
+      resumeRetryCounts: { failures: 0, postings: 0 },
+    });
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
   });
 
   it("uses clean single-posting verification copy when pre-resume hits a Cloudflare Turnstile block without search-stage fallback text", async () => {
@@ -3056,13 +3391,29 @@ describe("pre-writer posting verification and on-demand resumes", () => {
 
     const resume = env.resumes.get(jobId);
     expect(resume?.recoverableRead).toBe(true);
-    expect(resume?.error).toContain(
+    expect(resume?.error).toBe(
       "Could not verify this posting because a site security check blocked access.",
     );
     expect(resume?.error).not.toContain("Stopped early after reading");
     expect(resume?.error).not.toContain("How many were kept");
     expect(env.store.getJob(jobId)?.stage).toBe("shortlisted");
     expect(env.createResumeDraft).not.toHaveBeenCalled();
+    const failed = env.resumeService.list({ stage: "shortlisted" });
+    expect(failed.resumeRetryCounts).toEqual({ failures: 0, postings: 1 });
+    expect(failed.rows[0]).toMatchObject({
+      canApply: true,
+      canApplyInBulk: true,
+      resume: { recoverableRead: true, error: resume?.error },
+    });
+    expect(failed.rows[0]?.resume?.postingResult).toBeUndefined();
+
+    env.resumeService.rewrite(jobId, resume!.updatedAt);
+    await vi.waitFor(() => expect(env.resumes.get(jobId)?.state).toBe("ready"));
+    expect(env.createResumeDraft).toHaveBeenCalledTimes(1);
+    const recovered = env.resumeService.list({ stage: "shortlisted" });
+    expect(recovered.resumeRetryCounts).toEqual({ failures: 0, postings: 0 });
+    expect(recovered.rows[0]?.resume?.error).toBeNull();
+    expect(recovered.rows[0]?.resume?.recoverableRead).toBeUndefined();
   });
 
   it("starts pre-writer verification directly on a specific external employer applyUrl and keeps same-host or generic portals on job.url", async () => {
@@ -3196,6 +3547,12 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       },
     });
 
+    // "skip" reports a required-language conflict; "ask_once" keeps it for Apply.
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+    });
+    env.seed.settings = env.preferences.settings.read();
+
     // Seed a confirmed prior submission on a distinct board/job row that shares the
     // same employer ATS URL under a slightly different employer display name.
     const [priorSubmittedJobId] = env.store.saveFoundJobs({
@@ -3234,10 +3591,19 @@ describe("pre-writer posting verification and on-demand resumes", () => {
           company: "Orbit Platform Division",
           title: "Senior Platform Engineer",
           url: "https://board-b.example.test/jobs/221",
-          applyUrl: "https://ats.orbit.example.test/jobs/req-221/apply",
+          applyUrl: null,
         }),
       ],
     }).added as [number, number];
+
+    // An older database can still have two jobs when the second board only
+    // exposed its ATS destination after discovery. Current ingestion would
+    // have merged them had that destination been present on the card.
+    const destination = "https://ats.orbit.example.test/jobs/req-221/apply";
+    env.store.sql("UPDATE jobs SET apply_url = ? WHERE id = ?")
+      .run(destination, duplicateJobId);
+    env.store.sql("UPDATE job_sightings SET apply_url = ? WHERE job_id = ?")
+      .run(destination, duplicateJobId);
 
     env.store.moveJobs({
       selection: { ids: [germanJobId, duplicateJobId] },
@@ -3391,6 +3757,182 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     );
   });
 
+  it("discards late positive and restricted reads after another writer replaces their leases", async () => {
+    const jobs = [makeJob(801), makeJob(802)];
+    const ids = new Map<string, number>();
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      onDiscovery(options) {
+        const url = options.requestedListing!.url;
+        const id = ids.get(url);
+        if (!id) return;
+        ids.delete(url);
+        // Another writer takes the row without aborting this reader's signal.
+        env.resumes.setLevel(id, "light");
+        return makePostingDiscovery(
+          env.seed.savedJobs[0]!,
+          url,
+          options.requestedListing!.title,
+          {
+            description: "Late response from the previous lease.",
+            producingPageUrl: url,
+            employerPageLocation: { quote: "Northland only", pageUrl: url },
+            ...(url === jobs[0]!.url
+              ? {
+                  searchRejection: {
+                    category: "place",
+                    reason: "Not eligible.",
+                  },
+                }
+              : {}),
+          },
+        );
+      },
+    });
+    const added = env.store.saveFoundJobs({ searchId: null, jobs }).added;
+    for (const id of added) ids.set(env.store.getJob(id)!.url, id);
+    env.store.moveJobs({ selection: { ids: added }, to: "shortlisted" });
+    env.resumeService.start();
+    await vi.waitFor(
+      () => {
+        for (const id of added) {
+          expect(env.resumes.get(id)).toMatchObject({
+            state: "ready",
+            level: "light",
+          });
+        }
+      },
+      { timeout: 10_000 },
+    );
+    expect(env.createResumeDraft).toHaveBeenCalledTimes(2);
+    for (const id of added) {
+      expect(env.store.getJob(id)?.facts.employerPageLocation).toBeUndefined();
+    }
+  }, 15_000);
+
+  it("keeps a newer employer observation when an older listing read finishes last", async () => {
+    const env = await setupApplyEnv({ writeResumesOnShortlist: false });
+    const [id] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(803)],
+    }).added as [number];
+    const pageUrl = "https://employer.example.test/803";
+    const newer = { pageUrl, quote: "New scope", location: "Westland" };
+    const read = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: (job) => {
+        env.store.recordEmployerPageLocation(id, newer);
+        return Promise.resolve({
+          ...env.seed.savedJobs[0]!,
+          canonicalUrl: job.url,
+          producingPageUrl: pageUrl,
+          description: "Build distributed TypeScript services.",
+          employerPageLocation: {
+            pageUrl,
+            quote: "Old scope",
+            location: "Northland",
+          },
+        });
+      },
+    });
+    const refreshed = await read(
+      env.store.getJob(id)!,
+      new AbortController().signal,
+    );
+    expect(refreshed.facts.employerPageLocation).toEqual(newer);
+    expect(env.store.getJob(id)?.facts.employerPageLocation).toEqual(newer);
+  });
+
+  it("keeps board and live employer evidence across a restriction, SQLite reopen and changed eligible read", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "nestor-listing-location-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const databasePath = path.join(dir, "jobs.sqlite");
+    const employer = "https://employer.example.test/live/42";
+    const restricted = {
+      quote: "Philippines",
+      pageUrl: employer,
+      eligibilityNote: "You live outside the Philippines, where this employer hires.",
+    };
+    const original = makeJob(42, {
+      location: "Anywhere",
+      facts: { listingCardText: "Senior TypeScript Engineer — Anywhere" },
+    });
+    const observed = employer + "?tracking=1#application";
+    const env = await setupApplyEnv({
+      databasePath,
+      writeResumesOnShortlist: true,
+      readsByUrl: {
+        [original.url]: {
+          fullPostingText: false,
+          producingPageUrl: observed,
+          employerPageLocation: { ...restricted, pageUrl: observed },
+          searchRejection: {
+            category: "place",
+            reason: "The hiring country excludes this candidate.",
+          },
+        },
+      },
+    });
+    const [id] = env.store.saveFoundJobs({ searchId: null, jobs: [original] })
+      .added as [number];
+    env.store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+    env.resumeService.start();
+    await vi.waitFor(() => expect(env.resumes.get(id)?.state).toBe("failed"), {
+      timeout: 10_000,
+    });
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
+    expect(env.resumes.get(id)?.postingResult?.category).toBe("place");
+    env.resumeService.stop();
+    env.store.close();
+
+    const reopened = openJobStore(databasePath);
+    try {
+      const board = {
+        listingLocation: "Anywhere",
+        listingCardText: original.facts?.listingCardText,
+      };
+      expect(reopened.getJob(id)).toMatchObject({
+        stage: "shortlisted",
+        description: original.description,
+        facts: { ...board, employerPageLocation: restricted },
+      });
+      reopened.setStage([id], "found");
+      expect(reopened.getJobForFit(id)?.facts.employerPageLocation).toEqual(
+        restricted,
+      );
+      const revised = {
+        pageUrl: employer,
+        quote: "We now hire worldwide.",
+        location: "Worldwide",
+      };
+      const read = createResumeListingReader({
+        store: reopened,
+        resumes: createResumeStore(reopened),
+        readPosting: (job) =>
+          Promise.resolve({
+            ...env.seed.savedJobs[0]!,
+            canonicalUrl: job.url,
+            description: "Build distributed systems across regions.",
+            producingPageUrl: employer,
+            employerPageLocation: revised,
+          }),
+      });
+      const refreshed = await read(
+        reopened.getJob(id)!,
+        new AbortController().signal,
+      );
+      const expected = {
+        location: "Worldwide",
+        facts: { ...board, employerPageLocation: revised },
+      };
+      expect(refreshed).toMatchObject(expected);
+      expect(reopened.getJobForFit(id)).toMatchObject(expected);
+    } finally {
+      reopened.close();
+    }
+  });
+
   it("vets Greenhouse, Ashby, and Lever postings directly over HTTP JSON with zero browser reads, surfaces location/office/secondaryLocations verbatim, and skips resume_writer on region-ineligible roles", async () => {
     const httpCalls: string[] = [];
     const vettingPrompts: string[] = [];
@@ -3400,7 +3942,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       httpCalls.push(url);
       if (url.includes("boards-api.greenhouse.io/v1/boards/acme/jobs/1001")) {
         return Promise.resolve({
-          finalUrl: url,
+          finalUrl: "https://live.example.test/postings/1001?via=api",
           html: JSON.stringify({
             id: 1001,
             title: "Senior TypeScript Engineer",
@@ -3490,6 +4032,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
             sameReason: "Exact Ashby posting ID match.",
             needsBrowserVerification: false,
             location: "Remote - United States",
+            employerPageLocation: {
+              quote:
+                "Candidates must reside and be authorized to work in the United States.",
+              location: "United States",
+            },
             rejection: {
               category: "place",
               reason:
@@ -3515,6 +4062,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
           sameReason: "Exact Greenhouse posting ID match.",
           needsBrowserVerification: false,
           location: "Remote - Global",
+          employerPageLocation: { quote: "Remote - Global" },
           rejection: null,
         }),
       });
@@ -3571,6 +4119,20 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(env.runAgentDiscovery).not.toHaveBeenCalled();
     expect(waitForBrowserReady).not.toHaveBeenCalled();
     expect(httpCalls).toHaveLength(3);
+
+    expect(env.store.getJob(ghId)?.facts.employerPageLocation).toEqual({
+      pageUrl: "https://live.example.test/postings/1001",
+      quote: "Remote - Global",
+    });
+    expect(env.store.getJob(ashbyId)?.facts.employerPageLocation).toEqual({
+      pageUrl: "https://api.ashbyhq.com/posting-api/job-board/acme",
+      quote:
+        "Candidates must reside and be authorized to work in the United States.",
+      location: "United States",
+    });
+    expect(
+      env.store.getJob(leverId)?.facts.employerPageLocation,
+    ).toBeUndefined();
 
     // Ashby's structured postalAddress + secondaryLocations reached the model verbatim.
     const ashbyPrompt = vettingPrompts.find((text) =>
@@ -3632,7 +4194,172 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     );
     expect(onDemandEnv.runAgentDiscovery).not.toHaveBeenCalled();
     expect(onDemandEnv.executeApplicationFlow).toHaveBeenCalledTimes(1);
+    expect(
+      onDemandEnv.store.getJob(onDemandGhId)?.facts.employerPageLocation,
+    ).toEqual(env.store.getJob(ghId)?.facts.employerPageLocation);
   });
+
+  it.each([
+    { removed: 404, transient: 503, provider: "smartrecruiters" },
+    { removed: 410, transient: 500, provider: "rippling" },
+  ])(
+    "writes only the open job in a mixed shortlist with $provider HTTP $removed and HTTP $transient",
+    async ({ removed, transient, provider }) => {
+      const smart = "https://jobs.smartrecruiters.com/Replica";
+      const rippling = "https://ats.rippling.com/replica/jobs";
+      const openUrl = smart + "/701-engineer";
+      const closedUrl =
+        provider === "smartrecruiters"
+          ? smart + "/702-engineer"
+          : rippling + "/r702";
+      const retryUrl =
+        provider === "smartrecruiters"
+          ? rippling + "/r703"
+          : smart + "/703-engineer";
+      const smartApi = "/api.smartrecruiters.com/v1/companies/Replica/postings";
+      const ripplingApi =
+        "/api.rippling.com/platform/api/ats/v1/board/replica/jobs";
+      const closedPath =
+        provider === "smartrecruiters"
+          ? smartApi + "/702"
+          : ripplingApi + "/r702";
+      const retryPath =
+        provider === "smartrecruiters"
+          ? ripplingApi + "/r703"
+          : smartApi + "/703";
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        const path = request.url!;
+        requests.push(path);
+        if (path === smartApi + "/701") {
+          response.writeHead(200, { "Content-Type": "application/json" });
+          response.end(
+            JSON.stringify({
+              id: "701",
+              name: "Senior TypeScript Engineer 701",
+              company: { name: "Employer 701" },
+              postingUrl: openUrl,
+              active: true,
+              location: { fullLocation: "Remote" },
+              jobAd: {
+                sections: {
+                  jobDescription: {
+                    text: "Build a live TypeScript event pipeline.",
+                  },
+                },
+              },
+            }),
+          );
+          return;
+        }
+        response.writeHead(
+          path === closedPath ? removed : path === retryPath ? transient : 501,
+        );
+        response.end();
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      cleanups.push(async () => {
+        const closed = once(server, "close");
+        server.close();
+        await closed;
+      });
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Missing port");
+      const readHttpPage = createHttpPageReader({
+        fetch: (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          return fetch(
+            `http://127.0.0.1:${address.port}/${url.host}${url.pathname}${url.search}`,
+            init,
+          );
+        },
+      });
+      const chatWithTools = vi.fn<
+        NonNullable<JobFinderAiClient["chatWithTools"]>
+      >(() =>
+        Promise.resolve({
+          content: JSON.stringify({
+            same: true,
+            sameReason: "Same active posting.",
+            needsBrowserVerification: false,
+            rejection: null,
+          }),
+        }),
+      );
+      // A missing API record is evidence for the browser agent. Only its
+      // confirmation on the employer page should close a shortlisted job.
+      const env = await setupApplyEnv({
+        writeResumesOnShortlist: true,
+        readHttpPage,
+        chatWithTools,
+        readsByUrl: {
+          [closedUrl]: {
+            fullPostingText: false,
+            searchRejection: {
+              category: "closed",
+              reason: "The employer confirms the posting has been removed.",
+            },
+          },
+          [retryUrl]: new Error(
+            `Employer page also returned HTTP ${transient}.`,
+          ),
+        },
+      });
+      const ids = env.store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          makeJob(702, { url: closedUrl, applyUrl: closedUrl }),
+          makeJob(703, { url: retryUrl, applyUrl: retryUrl }),
+          makeJob(701, { url: openUrl, applyUrl: openUrl }),
+        ],
+      }).added;
+      expect(ids).toHaveLength(3);
+      const [closedId, retryId, openId] = ids as [number, number, number];
+      env.store.moveJobs({ selection: { ids }, to: "shortlisted" });
+      env.resumeService.start();
+      await vi.waitFor(
+        () => {
+          expect(env.resumes.get(openId)?.state).toBe("ready");
+          expect(env.resumes.get(closedId)?.state).toBe("failed");
+          expect(env.resumes.get(retryId)?.state).toBe("failed");
+        },
+        { timeout: 10_000 },
+      );
+
+      expect(requests.sort()).toEqual(
+        [smartApi + "/701", closedPath, retryPath].sort(),
+      );
+      expect(chatWithTools).toHaveBeenCalledTimes(1);
+      expect(env.discoveryCalls.map((call) => call.url).sort()).toEqual(
+        [closedUrl, retryUrl].sort(),
+      );
+      const instructions = (url: string) =>
+        env.discoveryCalls
+          .find((call) => call.url === url)
+          ?.siteInstructions.join("\n");
+      expect(instructions(closedUrl)).toContain(
+        `Employer ATS (${provider}) returned HTTP ${removed}`,
+      );
+      expect(instructions(retryUrl)).not.toContain(
+        "Live structured ATS check:",
+      );
+      expect(env.resumes.get(closedId)?.postingResult?.category).toBe("closed");
+      expect(env.store.getJob(closedId)?.stage).toBe("hidden");
+      expect(env.store.getJob(closedId)?.stageNote).toContain("Closed:");
+      expect(env.resumes.get(retryId)?.recoverableRead).toBe(true);
+      expect(env.resumes.get(retryId)?.postingResult).toBeFalsy();
+      expect(env.store.getJob(retryId)?.stage).toBe("shortlisted");
+      expect(env.store.getJob(openId)?.stage).toBe("shortlisted");
+      expect(env.createResumeDraft).toHaveBeenCalledTimes(1);
+      const writtenJob = env.createResumeDraft.mock.calls[0]?.[0].job;
+      expect(writtenJob?.title).toBe("Senior TypeScript Engineer 701");
+      expect(writtenJob?.description).toContain(
+        "Build a live TypeScript event pipeline.",
+      );
+    },
+  );
 
   it("falls back cleanly to browser verification and awaits waitForBrowserReady on 404, HTML response, unsupported host, and needsBrowserVerification", async () => {
     const waitForBrowserReady = vi.fn(() => Promise.resolve());

@@ -175,6 +175,29 @@ export function getTestBrowserSessionDetail(
   return readTrimmedEnvValue(env.NESTOR_TEST_BROWSER_SESSION_DETAIL);
 }
 
+/**
+ * Loopback-only local replica mailbox URL for isolated desktop tests.
+ * Ignored outside `NESTOR_ENABLE_TEST_API=1` and never accepts non-loopback hosts.
+ */
+export function getTestReplyMailboxUrl(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (!isDesktopTestApiEnabled(env)) return null;
+  const raw = readTrimmedEnvValue(env.NESTOR_TEST_REPLY_MAILBOX_URL);
+  if (!raw) return null;
+  const parsed = URL.parse(raw);
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    (parsed.hostname !== "127.0.0.1" &&
+      parsed.hostname !== "localhost" &&
+      parsed.hostname !== "[::1]")
+  ) {
+    return null;
+  }
+  return parsed.href;
+}
+
 export function getDesktopTestDelayMs(
   value: string | undefined,
   envVarName: string,

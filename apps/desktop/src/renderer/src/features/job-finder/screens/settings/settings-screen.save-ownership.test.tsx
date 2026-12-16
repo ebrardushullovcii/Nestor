@@ -18,8 +18,22 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  Link,
+  MemoryRouter,
+  RouterProvider,
+  createMemoryRouter,
+} from "react-router-dom";
+import type {
+  AiProviderControlState,
+  AiUsageSummary,
+  DesktopAiBridge,
+} from "@nestor/contracts";
+import {
+  getJobFinderWindowCloseConfirmation,
+  resetJobFinderWindowCloseGuardForTests,
+} from "@renderer/pages/job-finder-window-close-guard";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   getStickyBottomChromeGapPx,
   SHELL_SCROLLING_ROUTE_BOTTOM_GUTTER_CANCEL_CLASS,
@@ -379,5 +393,434 @@ describe("Settings save bar reaches the window bottom", () => {
         scrollOwnerBottomPaddingPx: SHELL_SCROLLING_ROUTE_BOTTOM_GUTTER_PX,
       }),
     ).toBe(SHELL_SCROLLING_ROUTE_BOTTOM_GUTTER_PX);
+  });
+});
+
+function makeAiProviderState(): AiProviderControlState {
+  return {
+    settings: {
+      configuredInApp: false,
+      providerId: "opencode_go",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "responses",
+      model: "muse-ember-1.1-free",
+      reasoningEffort: "high",
+      stageOverrides: {},
+      updatedAt: null,
+    },
+    effective: {
+      providerId: "opencode_go",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "responses",
+      model: "muse-ember-1.1-free",
+      reasoningEffort: "high",
+      source: "default",
+      hasApiKey: false,
+      keySource: "none",
+      maskedKey: null,
+    },
+    encryptionAvailable: true,
+    keys: [
+      {
+        providerId: "opencode_go",
+        source: "none",
+        maskedKey: null,
+        hasSavedKey: false,
+        hasEnvKey: false,
+        updatedAt: null,
+      },
+      {
+        providerId: "deepseek",
+        source: "none",
+        maskedKey: null,
+        hasSavedKey: false,
+        hasEnvKey: false,
+        updatedAt: null,
+      },
+      {
+        providerId: "openai",
+        source: "none",
+        maskedKey: null,
+        hasSavedKey: false,
+        hasEnvKey: false,
+        updatedAt: null,
+      },
+      {
+        providerId: "anthropic",
+        source: "none",
+        maskedKey: null,
+        hasSavedKey: false,
+        hasEnvKey: false,
+        updatedAt: null,
+      },
+      {
+        providerId: "custom",
+        source: "none",
+        maskedKey: null,
+        hasSavedKey: false,
+        hasEnvKey: false,
+        updatedAt: null,
+      },
+    ],
+    envSummary: {
+      hasApiKey: false,
+      baseUrl: null,
+      model: null,
+      apiMode: null,
+      reasoningEffort: null,
+    },
+  };
+}
+
+function makeEmptyUsage(): AiUsageSummary {
+  const zero = {
+    calls: 0,
+    okCalls: 0,
+    errorCalls: 0,
+    cancelledCalls: 0,
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    cacheHitRate: 0,
+    reasoningShare: 0,
+    estimatedCostUsd: 0,
+  };
+  return {
+    generatedAt: "2026-12-12T10:00:00.000Z",
+    windowDays: 30,
+    today: zero,
+    last7d: zero,
+    last30d: zero,
+    byStage: [],
+    byPurpose: [],
+    byModel: [],
+    bySite: [],
+  };
+}
+
+// The data router builds a fetch Request for each navigation, and jsdom's
+// AbortSignal fails Node's brand check inside it; React Router reads only
+// the url, method and signal.
+class NavigationRequestStub {
+  method: string;
+  signal: unknown;
+  url: string;
+  constructor(
+    input: string | URL,
+    init?: { method?: string; signal?: unknown },
+  ) {
+    this.url = String(input);
+    this.method = (init?.method ?? "GET").toUpperCase();
+    this.signal = init?.signal ?? null;
+  }
+}
+
+describe("Settings AI provider honest saving and leave guard", () => {
+  beforeAll(() => {
+    vi.stubGlobal("Request", NavigationRequestStub);
+  });
+
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    resetJobFinderWindowCloseGuardForTests();
+    Reflect.deleteProperty(window, "nestor");
+  });
+
+  it("explains honestly that AI provider and key changes apply when saved, guards navigation, and protects credentials", async () => {
+    let aiState = makeAiProviderState();
+    const updateSettings = vi.fn(
+      (input: Parameters<DesktopAiBridge["updateSettings"]>[0]) => {
+        aiState = {
+          ...aiState,
+          settings: {
+            ...aiState.settings,
+            configuredInApp: input.configuredInApp ?? true,
+            providerId: input.providerId ?? aiState.settings.providerId,
+            model: input.model ?? aiState.settings.model,
+            reasoningEffort:
+              input.reasoningEffort ?? aiState.settings.reasoningEffort,
+          },
+          effective: {
+            ...aiState.effective,
+            source: input.configuredInApp ? "in_app" : "default",
+            providerId: input.providerId ?? aiState.effective.providerId,
+            model: input.model ?? aiState.effective.model,
+            reasoningEffort:
+              input.reasoningEffort ?? aiState.effective.reasoningEffort,
+          },
+        };
+        return Promise.resolve(aiState);
+      },
+    );
+    const saveApiKey = vi.fn(() => Promise.resolve(aiState));
+    const aiBridge: DesktopAiBridge = {
+      getState: vi.fn(() => Promise.resolve(aiState)),
+      updateSettings,
+      saveApiKey,
+      clearApiKey: vi.fn(() => Promise.resolve(aiState)),
+      testConnection: vi.fn(),
+      getUsageSummary: vi.fn(() => Promise.resolve(makeEmptyUsage())),
+      getSearchUsage: vi.fn(),
+      getSiteYieldMetrics: vi.fn(),
+    };
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { ai: aiBridge },
+    });
+
+    const callbacks = createCallbacks();
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/job-finder/settings",
+          element: (
+            <div>
+              <Link to="/job-finder/home">Go home</Link>
+              <SettingsScreen
+                availableResumeTemplates={[]}
+                browser={null}
+                onResetWorkspace={callbacks.onResetWorkspace}
+                onUpdateAiBehavior={callbacks.onUpdateAiBehavior}
+                onUpdateAppearanceTheme={callbacks.onUpdateAppearanceTheme}
+                onUpdateApplicationDefaults={
+                  callbacks.onUpdateApplicationDefaults
+                }
+                onUpdateWorkspaceBehavior={callbacks.onUpdateWorkspaceBehavior}
+                settings={parseSettings()}
+              />
+            </div>
+          ),
+        },
+        {
+          path: "/job-finder/home",
+          element: <p data-testid="home-screen">Home screen</p>,
+        },
+      ],
+      { initialEntries: ["/job-finder/settings"] },
+    );
+
+    render(<RouterProvider router={router} />);
+
+    expect(
+      screen.getByText(/AI provider and key changes apply when you save them/i),
+    ).toBeTruthy();
+
+    await screen.findByTestId("settings-ai-provider-form");
+
+    // Edit AI provider & paste an API key: sticky unsaved bar + window close guard activate.
+    fireEvent.change(screen.getByLabelText("Default reasoning effort"), {
+      target: { value: "low" },
+    });
+    fireEvent.change(screen.getByLabelText("API key for OpenCode Go"), {
+      target: { value: "sk-never-leak-this-secret" },
+    });
+
+    await waitFor(() => expect(unsavedBar()).not.toBeNull());
+    expect(unsavedBar()?.textContent).toContain(
+      "Unsaved changes in AI provider.",
+    );
+    const closeConfirmation = getJobFinderWindowCloseConfirmation();
+    expect(closeConfirmation?.reasons).toContain(
+      "Unsaved changes in AI provider",
+    );
+    expect(JSON.stringify(closeConfirmation)).not.toContain(
+      "sk-never-leak-this-secret",
+    );
+
+    // Navigating away opens the leave dialog instead of silently dropping edits.
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Leave Settings?")).toBeTruthy();
+    expect(dialog.textContent).not.toContain("sk-never-leak-this-secret");
+
+    // Staying preserves the draft and does not commit.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay on this page" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByLabelText<HTMLSelectElement>("Default reasoning effort").value,
+    ).toBe("low");
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Navigating again and choosing Save and leave saves and navigates.
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    const secondDialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(secondDialog).getByRole("button", { name: "Save and leave" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("home-screen")).toBeTruthy(),
+    );
+    expect(saveApiKey).toHaveBeenCalledWith({
+      providerId: "opencode_go",
+      apiKey: "sk-never-leak-this-secret",
+    });
+    expect(updateSettings).toHaveBeenCalledOnce();
+    expect(getJobFinderWindowCloseConfirmation()).toBeNull();
+  });
+
+  it("allows Discard and leave without saving AI provider edits", async () => {
+    const aiState = makeAiProviderState();
+    const updateSettings = vi.fn(() => Promise.resolve(aiState));
+    const aiBridge: DesktopAiBridge = {
+      getState: vi.fn(() => Promise.resolve(aiState)),
+      updateSettings,
+      saveApiKey: vi.fn(() => Promise.resolve(aiState)),
+      clearApiKey: vi.fn(() => Promise.resolve(aiState)),
+      testConnection: vi.fn(),
+      getUsageSummary: vi.fn(() => Promise.resolve(makeEmptyUsage())),
+      getSearchUsage: vi.fn(),
+      getSiteYieldMetrics: vi.fn(),
+    };
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { ai: aiBridge },
+    });
+
+    const callbacks = createCallbacks();
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/job-finder/settings",
+          element: (
+            <div>
+              <Link to="/job-finder/home">Go home</Link>
+              <SettingsScreen
+                availableResumeTemplates={[]}
+                browser={null}
+                onResetWorkspace={callbacks.onResetWorkspace}
+                onUpdateAiBehavior={callbacks.onUpdateAiBehavior}
+                onUpdateAppearanceTheme={callbacks.onUpdateAppearanceTheme}
+                onUpdateApplicationDefaults={
+                  callbacks.onUpdateApplicationDefaults
+                }
+                onUpdateWorkspaceBehavior={callbacks.onUpdateWorkspaceBehavior}
+                settings={parseSettings()}
+              />
+            </div>
+          ),
+        },
+        {
+          path: "/job-finder/home",
+          element: <p data-testid="home-screen">Home screen</p>,
+        },
+      ],
+      { initialEntries: ["/job-finder/settings"] },
+    );
+
+    render(<RouterProvider router={router} />);
+    await screen.findByTestId("settings-ai-provider-form");
+
+    fireEvent.change(screen.getByLabelText("AI provider"), {
+      target: { value: "deepseek" },
+    });
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Discard and leave" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("home-screen")).toBeTruthy(),
+    );
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps the leave dialog open when Save and leave fails, and guards invalid weekly employer limits too", async () => {
+    const aiState = makeAiProviderState();
+    const updateSettings = vi.fn(() =>
+      Promise.reject(new Error("Provider save failed")),
+    );
+    const aiBridge: DesktopAiBridge = {
+      getState: vi.fn(() => Promise.resolve(aiState)),
+      updateSettings,
+      saveApiKey: vi.fn(() => Promise.resolve(aiState)),
+      clearApiKey: vi.fn(() => Promise.resolve(aiState)),
+      testConnection: vi.fn(),
+      getUsageSummary: vi.fn(() => Promise.resolve(makeEmptyUsage())),
+      getSearchUsage: vi.fn(),
+      getSiteYieldMetrics: vi.fn(),
+    };
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { ai: aiBridge },
+    });
+
+    const callbacks = createCallbacks();
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/job-finder/settings",
+          element: (
+            <div>
+              <Link to="/job-finder/home">Go home</Link>
+              <SettingsScreen
+                availableResumeTemplates={[]}
+                browser={null}
+                onResetWorkspace={callbacks.onResetWorkspace}
+                onUpdateAiBehavior={callbacks.onUpdateAiBehavior}
+                onUpdateAppearanceTheme={callbacks.onUpdateAppearanceTheme}
+                onUpdateApplicationDefaults={
+                  callbacks.onUpdateApplicationDefaults
+                }
+                onUpdateWorkspaceBehavior={callbacks.onUpdateWorkspaceBehavior}
+                settings={parseSettings()}
+              />
+            </div>
+          ),
+        },
+        {
+          path: "/job-finder/home",
+          element: <p data-testid="home-screen">Home screen</p>,
+        },
+      ],
+      { initialEntries: ["/job-finder/settings"] },
+    );
+
+    render(<RouterProvider router={router} />);
+    await screen.findByTestId("settings-ai-provider-form");
+
+    fireEvent.change(screen.getByLabelText("Default reasoning effort"), {
+      target: { value: "low" },
+    });
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save and leave" }),
+    );
+    expect(
+      await within(dialog).findByText(/Your changes could not be saved/i),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("home-screen")).toBeNull();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Stay on this page" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByLabelText<HTMLSelectElement>("Default reasoning effort").value,
+    ).toBe("low");
+
+    // Discard AI provider edit, then enter invalid weekly employer limit ("0").
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    const pacingInput = screen.getByLabelText<HTMLInputElement>(
+      /Max applications per employer \(7 days\)/i,
+    );
+    fireEvent.change(pacingInput, { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    const pacingDialog = await screen.findByRole("dialog");
+    expect(pacingDialog.textContent).toContain(
+      "Fix the weekly employer limit in Applying",
+    );
+    fireEvent.click(
+      within(pacingDialog).getByRole("button", { name: "Save and leave" }),
+    );
+    expect(
+      await within(pacingDialog).findByText(/Your changes could not be saved/i),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("home-screen")).toBeNull();
   });
 });

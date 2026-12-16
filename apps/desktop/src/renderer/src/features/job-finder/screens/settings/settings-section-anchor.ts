@@ -19,7 +19,11 @@ export function focusSettingsSection(sectionId: string): boolean {
   }
 
   const scrollOwner = target.closest<HTMLElement>("main.screen-scroll-area");
-  if (scrollOwner) {
+  if (scrollOwner && target.hasAttribute("data-settings-first-section")) {
+    // The first section starts immediately after the page title and nav.
+    // Aligning the section itself clips the title on short windows.
+    scrollOwner.scrollTop = 0;
+  } else if (scrollOwner) {
     // scrollIntoView also scrolls the outer document, even with overflow:hidden.
     // That moves the entire shell behind its fixed header and exposes a bottom gap.
     const clearance =

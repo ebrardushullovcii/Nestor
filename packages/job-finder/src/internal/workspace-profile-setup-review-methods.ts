@@ -1,4 +1,5 @@
 import {
+  applyCompensationPreferenceChange,
   CandidateProfessionalSummarySchema,
   CandidateProfileSchema,
   CandidateWorkEligibilitySchema,
@@ -244,7 +245,12 @@ export function createWorkspaceProfileSetupReviewMethods(input: {
         },
       );
 
-      nextProfile = mergedImportResult.profile;
+      // Confirm applies a saved suggestion. It did not read the source again
+      // and must not advance its analysis date or change its provenance.
+      nextProfile = {
+        ...mergedImportResult.profile,
+        baseResume: nextProfile.baseResume,
+      };
       nextSearchPreferences = mergedImportResult.searchPreferences;
     }
 
@@ -300,19 +306,48 @@ export function createWorkspaceProfileSetupReviewMethods(input: {
         }
       } else if (targetItem.target.domain === "search_preferences") {
         const key = targetItem.target.key as keyof JobSearchPreferences;
-        const currentValue = nextSearchPreferences[key];
-        const clearedValue = Array.isArray(currentValue)
-          ? []
-          : typeof currentValue === "number"
-            ? null
-            : null;
+        if (key === "salaryCurrency") {
+          nextSearchPreferences = normalizeSearchPreferences(
+            JobSearchPreferencesSchema.parse({
+              ...nextSearchPreferences,
+              salaryCurrency: null,
+              compensation: applyCompensationPreferenceChange(
+                nextSearchPreferences.compensation,
+                { currency: null, currencyStatus: "needs_clarification" },
+              ),
+            }),
+          );
+        } else if (key === "compensation") {
+          nextSearchPreferences = normalizeSearchPreferences(
+            JobSearchPreferencesSchema.parse({
+              ...nextSearchPreferences,
+              minimumSalaryUsd: null,
+              targetSalaryUsd: null,
+              salaryCurrency: null,
+              compensation: {
+                minimum: null,
+                maximum: null,
+                interval: "year",
+                currency: null,
+                currencyStatus: "needs_clarification",
+              },
+            }),
+          );
+        } else {
+          const currentValue = nextSearchPreferences[key];
+          const clearedValue = Array.isArray(currentValue)
+            ? []
+            : typeof currentValue === "number"
+              ? null
+              : null;
 
-        nextSearchPreferences = normalizeSearchPreferences(
-          JobSearchPreferencesSchema.parse({
-            ...nextSearchPreferences,
-            [key]: clearedValue,
-          }),
-        );
+          nextSearchPreferences = normalizeSearchPreferences(
+            JobSearchPreferencesSchema.parse({
+              ...nextSearchPreferences,
+              [key]: clearedValue,
+            }),
+          );
+        }
       } else if (targetItem.target.domain === "work_eligibility") {
         const currentValue =
           nextProfile.workEligibility[
@@ -417,6 +452,7 @@ export function createWorkspaceProfileSetupReviewMethods(input: {
       searchPreferences: nextSearchPreferences,
       latestResumeImportRunId:
         currentSetupContext.latestResumeImportRun?.id ?? null,
+      latestResumeImportRunStatus: resolvedRun()?.status ?? null,
       latestResumeImportReviewCandidates: nextCandidates.filter(
         (candidate) =>
           candidate.resolution === "needs_review" ||

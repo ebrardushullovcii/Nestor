@@ -18,7 +18,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SettingsAiBehaviorSection } from "./settings-ai-behavior-section";
+import {
+  GOOGLE_SIGN_IN_URL,
+  SettingsAiBehaviorSection,
+} from "./settings-ai-behavior-section";
 
 /**
  * The AI behavior section, as a person meets it.
@@ -230,17 +233,51 @@ describe("SettingsAiBehaviorSection", () => {
     });
   });
 
-  it("says the agent picks among the signed-in Google accounts (ADR 0079)", () => {
-    renderSection(vi.fn(() => Promise.resolve(true)));
+  it("says the agent picks among the signed-in Google accounts (ADR 0079), offers a direct Google sign-in button, and describes vault passwords and emailed codes accurately", async () => {
+    const command = vi.fn(() => Promise.resolve({}));
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { browser: { command } },
+    });
+    const onUpdateAiBehavior = vi.fn(() => Promise.resolve(true));
+    try {
+      renderSection(onUpdateAiBehavior);
 
-    const group = within(screen.getByTestId("settings-ai-browser"));
-    // No rule picks the Google account by the Profile email any more.
-    expect(group.queryByText(/matches your Profile email/)).toBeNull();
-    expect(
-      group.getByText(
-        /sees which Google accounts are signed in here and picks the one that fits the site/,
-      ),
-    ).toBeTruthy();
+      const group = within(screen.getByTestId("settings-ai-browser"));
+      // No rule picks the Google account by the Profile email any more.
+      expect(group.queryByText(/matches your Profile email/)).toBeNull();
+      expect(
+        group.getByText(
+          /sees which Google accounts are signed in here and picks the one that fits the site/,
+        ),
+      ).toBeTruthy();
+
+      // Vault password generation and emailed verification code copy matches actual capabilities.
+      expect(group.queryByText(/Choosing a password/)).toBeNull();
+      expect(
+        group.getByText(
+          /vault generates, stores, and types a private password for new accounts/i,
+        ),
+      ).toBeTruthy();
+      expect(
+        group.getAllByText(/read emailed verification codes/i).length,
+      ).toBeGreaterThanOrEqual(2);
+
+      // Direct Google sign-in action uses the existing safe browser open command
+      // without automatically changing any permission.
+      fireEvent.click(
+        group.getByRole("button", { name: "Open Google sign-in" }),
+      );
+      await waitFor(() =>
+        expect(command).toHaveBeenCalledWith({
+          type: "open",
+          url: GOOGLE_SIGN_IN_URL,
+        }),
+      );
+      expect(onUpdateAiBehavior).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, "nestor");
+    }
   });
 
   it("shows saved browser permissions as they are", () => {

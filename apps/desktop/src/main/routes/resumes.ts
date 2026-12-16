@@ -1,5 +1,4 @@
 import { getJobStore } from "../services/job-store";
-import { listLocalResumeTemplates } from "../../shared/job-finder-resume-renderer";
 import {
   RESUMES_EXPORT_PDF_CHANNEL,
   RESUMES_PREVIEW_CHANNEL,
@@ -23,7 +22,8 @@ import {
  * routes at startup stays cheap.
  */
 async function resumeService() {
-  const { startJobFinderRuntime } = await import("../services/job-finder");
+  const { startJobFinderRuntime } =
+    await import("../services/job-finder/runtime");
   await startJobFinderRuntime();
   const { getResumeService } = await import("../services/resumes");
   return getResumeService();
@@ -49,8 +49,13 @@ async function exportResumePdf(
 }
 
 async function createRunner(sender: WebContents | null = null) {
-  const { createResumeCommandRunner, createResumeCommandReads } =
-    await import("@nestor/job-finder/resumes");
+  const [
+    { createResumeCommandRunner, createResumeCommandReads },
+    { listLocalResumeTemplates },
+  ] = await Promise.all([
+    import("@nestor/job-finder/resumes"),
+    import("../../shared/job-finder-resume-renderer"),
+  ]);
   return createResumeCommandRunner(
     resumeService,
     () =>

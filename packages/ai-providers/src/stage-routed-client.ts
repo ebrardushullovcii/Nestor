@@ -1,10 +1,11 @@
 import type {
   AiApiMode,
-  AiReasoningEffort,
+  AiProviderQuotaSnapshot,
   AiRoutingStage,
   TestAiConnectionResult,
 } from "@nestor/contracts";
 import {
+  AiProviderNotConfiguredError,
   describeAiAccessFailure,
   isAccountQuotaRefusal,
   parseAdvisedRetryAfterMs,
@@ -23,111 +24,18 @@ import { buildModelUrl } from "./openai-compatible-transport";
 import type {
   ChatWithToolsOptions,
   JobFinderAiClient,
-  StringMap,
 } from "./shared";
+import {
+  buildEnvForResolvedAiRoute,
+  type ResolvedAiRouteConfig,
+  type StageRoutedClientResolution,
+} from "./route-env";
 
-export interface ResolvedAiRouteConfig {
-  readonly apiKey: string | null;
-  readonly baseUrl: string;
-  readonly apiMode: AiApiMode;
-  readonly model: string;
-  readonly reasoningEffort: AiReasoningEffort;
-  /** True when the user explicitly chose an effort override for this stage. */
-  readonly overrideTaskEfforts?: boolean;
-}
-
-export interface StageRoutedClientResolution {
-  readonly fingerprint: string;
-  readonly useLegacyEnvClient: boolean;
-  readonly baseEnv: StringMap;
-  readonly primary: ResolvedAiRouteConfig;
-  readonly stages: Partial<Record<AiRoutingStage, ResolvedAiRouteConfig>>;
-}
-
-const STAGE_TASK_ENV_VARS: Record<AiRoutingStage, readonly string[]> = {
-  discovery: [
-    "NESTOR_AI_SEARCH_REASONING_EFFORT",
-    "NESTOR_AI_PAGE_READ_REASONING_EFFORT",
-    "NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT",
-    "NESTOR_AI_LISTING_READ_REASONING_EFFORT",
-  ],
-  fit: ["NESTOR_AI_FIT_REASONING_EFFORT"],
-  writing: [
-    "NESTOR_AI_RESUME_WRITER_REASONING_EFFORT",
-    "NESTOR_AI_RESUME_IMPORT_REASONING_EFFORT",
-    "NESTOR_AI_CLAIM_CHECK_REASONING_EFFORT",
-  ],
-  apply: ["NESTOR_AI_APPLY_REASONING_EFFORT"],
-  assistant: ["NESTOR_AI_ASSISTANT_REASONING_EFFORT"],
+export {
+  buildEnvForResolvedAiRoute,
+  type ResolvedAiRouteConfig,
+  type StageRoutedClientResolution,
 };
-
-/**
- * Builds an isolated env snapshot for one resolved route so the existing
- * `createJobFinderAiClientFromEnvironment` and `resolveAssistantModelRouteFromEnvironment`
- * factories construct full agentic clients without mutating `process.env`.
- */
-export function buildEnvForResolvedAiRoute(
-  baseEnv: StringMap,
-  route: ResolvedAiRouteConfig,
-  stage?: AiRoutingStage,
-): StringMap {
-  const next: Record<string, string | undefined> = { ...baseEnv };
-  if (route.apiKey) {
-    next.NESTOR_AI_API_KEY = route.apiKey;
-    next.NESTOR_AI_ASSISTANT_API_KEY = route.apiKey;
-    next.NESTOR_AI_VISION_API_KEY = route.apiKey;
-    next.NESTOR_RESUME_VISION_API_KEY = route.apiKey;
-    next.NESTOR_BROWSER_VISION_API_KEY = route.apiKey;
-  } else {
-    delete next.NESTOR_AI_API_KEY;
-    delete next.NESTOR_AI_ASSISTANT_API_KEY;
-    delete next.NESTOR_AI_VISION_API_KEY;
-    delete next.NESTOR_RESUME_VISION_API_KEY;
-    delete next.NESTOR_BROWSER_VISION_API_KEY;
-  }
-  next.NESTOR_AI_BASE_URL = route.baseUrl;
-  next.NESTOR_AI_MODEL = route.model;
-  next.NESTOR_AI_API_MODE = route.apiMode;
-  next.NESTOR_AI_REASONING_EFFORT = route.reasoningEffort;
-  next.NESTOR_AI_AGENT_REASONING_EFFORT = route.reasoningEffort;
-  // ADR 0018: apply route selection consistently across all tailoring levels.
-  next.NESTOR_AI_AGGRESSIVE_MODEL = route.model;
-  next.NESTOR_AI_AGGRESSIVE_API_MODE = route.apiMode;
-  next.NESTOR_AI_AGGRESSIVE_REASONING_EFFORT = route.reasoningEffort;
-  next.NESTOR_AI_VISION_BASE_URL = route.baseUrl;
-  next.NESTOR_AI_VISION_MODEL = route.model;
-  next.NESTOR_AI_VISION_API_MODE = route.apiMode;
-  next.NESTOR_AI_VISION_REASONING_EFFORT = route.reasoningEffort;
-  next.NESTOR_RESUME_VISION_BASE_URL = route.baseUrl;
-  next.NESTOR_RESUME_VISION_MODEL = route.model;
-  next.NESTOR_RESUME_VISION_API_MODE = route.apiMode;
-  next.NESTOR_BROWSER_VISION_BASE_URL = route.baseUrl;
-  next.NESTOR_BROWSER_VISION_MODEL = route.model;
-  next.NESTOR_BROWSER_VISION_API_MODE = route.apiMode;
-  next.NESTOR_AI_ASSISTANT_BASE_URL = route.baseUrl;
-  next.NESTOR_AI_ASSISTANT_MODEL = route.model;
-  next.NESTOR_AI_ASSISTANT_API_MODE = route.apiMode;
-  next.NESTOR_AI_ASSISTANT_REASONING_EFFORT = route.reasoningEffort;
-
-  // When routing a specific stage override, clear/apply only that stage's
-  // task-effort env vars so unrelated stage defaults stay untouched.
-  if (stage) {
-    for (const key of STAGE_TASK_ENV_VARS[stage]) {
-      if (route.overrideTaskEfforts) {
-        next[key] = route.reasoningEffort;
-      } else {
-        delete next[key];
-      }
-    }
-  } else {
-    for (const vars of Object.values(STAGE_TASK_ENV_VARS)) {
-      for (const key of vars) {
-        delete next[key];
-      }
-    }
-  }
-  return next;
-}
 
 function classifyChatWithToolsStage(
   options: ChatWithToolsOptions | undefined,
@@ -240,7 +148,7 @@ export function createDynamicStageRoutedJobFinderAiClient(
   };
 
   return {
-    getStatus: () => clientFor().getStatus(),
+    getStatus: (stage) => clientFor(stage).getStatus(),
     extractProfileFromResume: (input) =>
       clientFor("writing").extractProfileFromResume(input),
     extractResumeImportStage: (input) =>
@@ -282,6 +190,9 @@ export function createDynamicStageRoutedJobFinderAiClient(
       const stage = classifyChatWithToolsStage(options);
       const target = clientFor(stage);
       if (!target.chatWithTools) {
+        if (target.getStatus().kind === "deterministic") {
+          return Promise.reject(new AiProviderNotConfiguredError());
+        }
         return Promise.reject(
           new Error("The active AI provider does not support tool calls."),
         );
@@ -353,12 +264,157 @@ function hasValidProtocolCompletion(
   return Array.isArray(record.content) || record.type === "message";
 }
 
+function parseNonNegativeFloat(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
+
+function parseNonNegativeInt(value: unknown): number | null {
+  const num = parseNonNegativeFloat(value);
+  return num === null ? null : Math.round(num);
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function formatCompactUsd(amount: number): string {
+  if (amount <= 0) return "$0.00";
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  return `$${amount.toFixed(2)}`;
+}
+
+function extractProviderQuotaSnapshot(
+  parsedBody: unknown,
+  headers: Headers,
+): AiProviderQuotaSnapshot | null {
+  const body = asObject(parsedBody);
+  const usage = asObject(body?.usage);
+  const opencode = asObject(usage?.opencode);
+  const allowanceObj = asObject(opencode?.allowance);
+
+  const billingSource =
+    typeof opencode?.billing_source === "string" &&
+    opencode.billing_source.trim()
+      ? opencode.billing_source.trim()
+      : null;
+
+  const remainingUsd =
+    parseNonNegativeFloat(opencode?.remaining_allowance) ??
+    parseNonNegativeFloat(opencode?.allowance_remaining) ??
+    parseNonNegativeFloat(opencode?.remaining_usd) ??
+    parseNonNegativeFloat(allowanceObj?.remaining) ??
+    parseNonNegativeFloat(allowanceObj?.remaining_usd) ??
+    parseNonNegativeFloat(headers.get("x-opencode-allowance-remaining")) ??
+    parseNonNegativeFloat(headers.get("x-credit-remaining")) ??
+    null;
+
+  const limitUsd =
+    parseNonNegativeFloat(opencode?.allowance_limit) ??
+    parseNonNegativeFloat(opencode?.limit_usd) ??
+    parseNonNegativeFloat(allowanceObj?.limit) ??
+    parseNonNegativeFloat(allowanceObj?.limit_usd) ??
+    parseNonNegativeFloat(headers.get("x-opencode-allowance-limit")) ??
+    null;
+
+  const usedUsd =
+    parseNonNegativeFloat(opencode?.allowance_used) ??
+    parseNonNegativeFloat(opencode?.used_usd) ??
+    parseNonNegativeFloat(allowanceObj?.used) ??
+    parseNonNegativeFloat(allowanceObj?.used_usd) ??
+    null;
+
+  const requestAllowanceUsd =
+    parseNonNegativeFloat(opencode?.allowance) ??
+    parseNonNegativeFloat(opencode?.list_cost) ??
+    parseNonNegativeFloat(usage?.cost) ??
+    null;
+
+  const rateLimitRemainingRequests = parseNonNegativeInt(
+    headers.get("x-ratelimit-remaining-requests"),
+  );
+  const rateLimitLimitRequests = parseNonNegativeInt(
+    headers.get("x-ratelimit-limit-requests"),
+  );
+  const rateLimitRemainingTokens = parseNonNegativeInt(
+    headers.get("x-ratelimit-remaining-tokens"),
+  );
+  const rateLimitLimitTokens = parseNonNegativeInt(
+    headers.get("x-ratelimit-limit-tokens"),
+  );
+
+  const hasAnySignal =
+    billingSource !== null ||
+    remainingUsd !== null ||
+    limitUsd !== null ||
+    usedUsd !== null ||
+    requestAllowanceUsd !== null ||
+    rateLimitRemainingRequests !== null ||
+    rateLimitRemainingTokens !== null;
+
+  if (!hasAnySignal) return null;
+
+  const parts: string[] = [];
+  if (billingSource) {
+    parts.push(`Plan: ${billingSource}`);
+  }
+  if (remainingUsd !== null && limitUsd !== null) {
+    parts.push(
+      `${formatCompactUsd(remainingUsd)} remaining of ${formatCompactUsd(limitUsd)}`,
+    );
+  } else if (remainingUsd !== null) {
+    parts.push(`${formatCompactUsd(remainingUsd)} remaining`);
+  } else if (usedUsd !== null && limitUsd !== null) {
+    parts.push(
+      `${formatCompactUsd(Math.max(0, limitUsd - usedUsd))} remaining of ${formatCompactUsd(limitUsd)}`,
+    );
+  } else if (requestAllowanceUsd !== null) {
+    parts.push(`Probe cost: ${formatCompactUsd(requestAllowanceUsd)}`);
+  }
+  if (
+    rateLimitRemainingRequests !== null &&
+    rateLimitLimitRequests !== null
+  ) {
+    parts.push(
+      `${rateLimitRemainingRequests.toLocaleString()}/${rateLimitLimitRequests.toLocaleString()} req/min left`,
+    );
+  }
+  if (rateLimitRemainingTokens !== null && rateLimitLimitTokens !== null) {
+    parts.push(
+      `${Math.round(rateLimitRemainingTokens / 1_000).toLocaleString()}k/${Math.round(rateLimitLimitTokens / 1_000).toLocaleString()}k tok/min left`,
+    );
+  }
+
+  return {
+    billingSource,
+    remainingUsd,
+    limitUsd,
+    usedUsd,
+    requestAllowanceUsd,
+    rateLimitRemainingRequests,
+    rateLimitLimitRequests,
+    rateLimitRemainingTokens,
+    rateLimitLimitTokens,
+    summary: parts.length > 0 ? parts.join(" · ") : null,
+    observedAt: new Date().toISOString(),
+  };
+}
+
 function safeConnectionFailureMessage(
   status: number,
   providerMessage: string,
   code: string | null,
   apiKey: string,
   retryAfterMs: number | null,
+  model: string,
 ): {
   kind: TestAiConnectionResult["kind"];
   message: string;
@@ -372,7 +428,7 @@ function safeConnectionFailureMessage(
     retryAfterMs,
     code,
   );
-  // A 404 is reported below as a rejected model or endpoint.
+  // Report model availability separately from account access below.
   if (accessFailure && accessFailure.reason !== "route") {
     const safeMsg =
       accessFailure.reason === "authentication" ||
@@ -397,7 +453,17 @@ function safeConnectionFailureMessage(
       actionUrl: null,
     };
   }
-  if (status === 400 || status === 404) {
+  if (accessFailure?.reason === "route") {
+    const detail = sanitizedProviderMsg
+      ? `${sanitizedProviderMsg} — `
+      : `Model "${model}" is unavailable on this endpoint (HTTP ${status}) — `;
+    return {
+      kind: "invalid_request",
+      message: `${detail}test another available model, such as deepseek-v4.1-flash on OpenCode Go or muse-ember-1.1 on the Meta Model API.`,
+      actionUrl: null,
+    };
+  }
+  if (status === 400) {
     return {
       kind: "invalid_request",
       message:
@@ -568,6 +634,7 @@ export async function testAiProviderConnection(input: {
           embeddedCode,
           apiKey,
           parseAdvisedRetryAfterMs(embeddedMsg),
+          model,
         );
         return {
           ok: false,
@@ -577,6 +644,8 @@ export async function testAiProviderConnection(input: {
           latencyMs: elapsed(),
           message: failure.message,
           actionUrl: failure.actionUrl,
+          httpStatus: embeddedStatus,
+          providerQuota: null,
         };
       }
       if (!hasValidProtocolCompletion(parsedBody, input.apiMode)) {
@@ -589,16 +658,26 @@ export async function testAiProviderConnection(input: {
           message:
             "Endpoint responded 200 OK, but the response did not match the selected API protocol.",
           actionUrl: null,
+          httpStatus: response.status,
+          providerQuota: null,
         };
       }
+      const providerQuota = extractProviderQuotaSnapshot(
+        parsedBody,
+        response.headers,
+      );
       return {
         ok: true,
         kind: "ok",
         provider: providerOrigin,
         model,
         latencyMs: elapsed(),
-        message: `Connected to ${model} (${elapsed()} ms).`,
+        message: providerQuota?.summary
+          ? `Connected to ${model} (${elapsed()} ms). ${providerQuota.summary}.`
+          : `Connected to ${model} (${elapsed()} ms).`,
         actionUrl: null,
+        httpStatus: response.status,
+        providerQuota,
       };
     }
     const { message: providerMessage, code } = extractErrorDetails(rawBody);
@@ -611,6 +690,7 @@ export async function testAiProviderConnection(input: {
       code,
       apiKey,
       retryAfterMs,
+      model,
     );
     return {
       ok: false,
@@ -620,6 +700,8 @@ export async function testAiProviderConnection(input: {
       latencyMs: elapsed(),
       message: failure.message,
       actionUrl: failure.actionUrl,
+      httpStatus: response.status,
+      providerQuota: null,
     };
   } catch (error) {
     const aborted =

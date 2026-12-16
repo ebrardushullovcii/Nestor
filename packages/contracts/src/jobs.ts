@@ -1,6 +1,6 @@
 import { JobSiteSelectionSchema } from "./job-sites";
 import { z } from "zod";
-import { WorkModeSchema, type WorkMode } from "./base";
+import { IsoDateTimeSchema, WorkModeSchema, type WorkMode } from "./base";
 import { JOB_FIT_BANDS } from "./plain-values";
 
 /** The short fit reason's length the fit model aims for, in characters: a narrow row's room. Longer ones are kept; the row fits them. */
@@ -11,8 +11,10 @@ export const FIT_SHORT_MAX = 32;
  * in one indexed column, so each screen lists and counts its own stage:
  *
  * - `found`: a search found it and nobody has decided yet (Find jobs)
- * - `hidden`: the person hid it, or retention/closure did; only age-owned
- *   hides can return automatically when the date range includes them
+ * - `hidden`: the person hid it, or retention/closure/eligibility did;
+ *   age-owned hides return automatically when the date range includes them,
+ *   and eligibility-owned hides return automatically when a later rescore
+ *   clears the block
  * - `shortlisted`: picked; its resume is being written or reviewed
  * - `resume`: its resume is approved and Apply can take it
  * - `applied`: the application went out (Applications)
@@ -32,10 +34,27 @@ export const triageStageValues = ["found", "hidden", "shortlisted"] as const;
 export const TriageStageSchema = z.enum(triageStageValues);
 export type TriageStage = z.infer<typeof TriageStageSchema>;
 
+/** Who placed a job in `hidden`. */
+export const jobHideOwnerValues = [
+  "person",
+  "age_retention",
+  "closed_listing",
+  "ineligible_listing",
+] as const;
+export const JobHideOwnerSchema = z.enum(jobHideOwnerValues);
+export type JobHideOwner = z.infer<typeof JobHideOwnerSchema>;
+
 export const JobStageCountsSchema = z.object({
   found: z.number().int().nonnegative(),
   hidden: z.number().int().nonnegative(),
   shortlisted: z.number().int().nonnegative(),
+  /**
+   * Subset of `shortlisted` not already handed off to Apply (queued, running,
+   * held in Needs you, ready to send, waiting on AI access, awaiting a receipt
+   * check / uncertain send, or closed), keeping unapproved Aggressive resumes
+   * awaiting approval. Omitted when equal to `shortlisted`.
+   */
+  shortlistedToReview: z.number().int().nonnegative().optional(),
   resume: z.number().int().nonnegative(),
   applied: z.number().int().nonnegative(),
 });
@@ -58,15 +77,44 @@ export type JobSort = z.infer<typeof JobSortSchema>;
 /** A job's id in the store: a small positive integer. */
 export const JobIdSchema = z.number().int().positive();
 
-/** Which jobs of one stage a list shows. Every field maps to an indexed column. */
+export const SavedJobReviewSchema = z.enum([
+  "all",
+  "changes",
+  "new_good",
+  "unconfirmed",
+]);
+export type SavedJobReview = z.infer<typeof SavedJobReviewSchema>;
+
+export const ShortlistStatusSchema = z.enum([
+  "can_apply", "needs_approval", "approved_ready", "resume_ready", "on_demand", "ready", "needs_you", "uncertain",
+  "applying", "checking_receipt", "apply_paused", "apply_failed", "not_sent", "stopped", "writing", "paused", "waiting",
+  "ai_access", "write_failed", "unverified", "place", "person_exclusion", "mismatch", "closed", "not_a_listing",
+]);
+export type ShortlistStatus = z.infer<typeof ShortlistStatusSchema>;
+
+/** Which jobs of one stage a list shows. Review adds a local full-text scan. */
 export const JobFilterSchema = z
   .object({
     stage: JobStageSchema,
     /** Only jobs this search found first. */
     searchId: z.string().min(1).max(200).nullable().default(null),
+    /** An exact publication date boundary shared by pages, counts and bulk actions.
+     * A discovery timestamp is never substituted for a missing posting date. */
+    posted: z
+      .union([
+        z.literal("undated"),
+        z.object({ since: IsoDateTimeSchema }).strict(),
+        z.object({ before: IsoDateTimeSchema }).strict(),
+      ])
+      .optional(),
+    /** Any recorded sighting on these sources. An empty selection matches nothing. */
+    sourceIds: z.array(z.string().min(1)).optional(),
     /** Only assessed jobs scored at least this fit. */
     minFit: z.number().int().min(0).max(100).nullable().default(null),
-    /** Words that must appear in the title, company or location. */
+    /** Review also searches saved descriptions and current and earlier fit explanations. */
+    review: SavedJobReviewSchema.optional(),
+    /** Current Shortlisted work, shared by the list and actions across pages. */
+    shortlistStatus: ShortlistStatusSchema.optional(),
     text: z.string().max(200).default(""),
     /** Any of these work modes; empty means all. */
     workModes: z.array(WorkModeSchema).max(4).default([]),
@@ -77,6 +125,8 @@ export type JobFilterInput = z.input<typeof JobFilterSchema>;
 
 export const JobListQuerySchema = JobFilterSchema.extend({
   sort: JobSortSchema.default("best_fit"),
+  /** Put a directly opened job first if it matches. Pass the same id on later pages. */
+  firstJobId: JobIdSchema.optional(),
   /** Opaque position from the previous page's `nextCursor`. */
   cursor: z.string().max(400).nullable().default(null),
   limit: z.number().int().min(1).max(200).default(50),
@@ -91,6 +141,8 @@ export const JobRowSchema = z.object({
   stageChangedAt: z.string(),
   /** Why the app put it in this stage, e.g. why a search hid it. */
   stageNote: z.string().nullable(),
+  /** Who hid the job when it is in `hidden`; omitted when not hidden. */
+  hideOwner: JobHideOwnerSchema.nullable().optional(),
   title: z.string(),
   company: z.string(),
   location: z.string(),
@@ -106,8 +158,18 @@ export const JobRowSchema = z.object({
    * step wrote none (older rows), which then cut the line with "…".
    */
   fitShort: z.string().nullable().optional(),
+  /** The latest model assessment explicitly leaves eligibility unresolved. */
+  eligibilityUnconfirmed: z.boolean().optional(),
+  /** Weekly employer slots used, including applications in flight.
+   * Applies to bulk applications and Daily, never individual Apply. */
+  employerPacing: z.object({
+    used: z.number().int().nonnegative(),
+    limit: z.number().int().positive(),
+  }).optional(),
   /** The stored score predates the current listing or fit context. */
   fitStale: z.boolean().optional(),
+  /** Previous distinct score, only in saved-job review. */
+  previousFitScore: z.number().int().min(0).max(100).optional(),
   postedAt: z.string().nullable(),
   foundAt: z.string(),
   /** The search that found it first. */
@@ -116,13 +178,15 @@ export const JobRowSchema = z.object({
   sourceLabel: z.string(),
   /** How many sites list it. */
   sourceCount: z.number().int().positive(),
+  /** Names from matching sightings, including those after first discovery. */
+  matchingSourceLabels: z.array(z.string()).optional(),
 });
 export type JobRow = z.infer<typeof JobRowSchema>;
 
 export const JobListPageSchema = z.object({
   rows: z.array(JobRowSchema),
   nextCursor: z.string().nullable(),
-  /** Jobs matching the filter. Beyond the stage alone, counted up to `JOB_TOTAL_CAP`. */
+  /** Exact for a stage or saved-job review. Other filtered lists count up to `JOB_TOTAL_CAP`. */
   total: z.number().int().nonnegative(),
   totalCapped: z.boolean(),
   /**
@@ -135,7 +199,7 @@ export const JobListPageSchema = z.object({
 });
 export type JobListPage = z.infer<typeof JobListPageSchema>;
 
-/** A filtered count stops here so its cost never grows with the job count. */
+/** Ordinary filtered pages stop counting here. Saved review returns exact totals. */
 export const JOB_TOTAL_CAP = 1000;
 
 export const JobFitSchema = z.object({
@@ -154,6 +218,11 @@ export const JobFitSchema = z.object({
     })
     .optional(),
   score: z.number().int().min(0).max(100),
+  /**
+   * The Fit model's own conclusion that this vacancy no longer accepts
+   * applications. Saving it retires a `found` job as a closed listing.
+   */
+  closed: z.boolean().optional(),
   summary: z.string(),
   reasons: z.array(z.string()),
   gaps: z.array(z.string()),
@@ -167,8 +236,30 @@ export const JobFitSchema = z.object({
   coverage: z
     .object({ assessment: z.string(), explanation: z.string() })
     .optional(),
+  /**
+   * The model's interpretation. Keep its citation distinct from observed fields.
+   * Saving `assessment: "blocked"` retires an unlocked `found` job into `hidden`
+   * under `hideOwner: "ineligible_listing"`, and a later non-blocked rescore
+   * restores it back to `found`.
+   */
+  eligibility: z
+    .object({
+      assessment: z.enum(["compatible", "review", "blocked"]),
+      explanation: z.string(),
+      quote: z.string(),
+      kind: z.string(),
+      countries: z.array(z.string()),
+    })
+    .optional(),
 });
 export type JobFit = z.infer<typeof JobFitSchema>;
+
+export const JobFitHistoryEntrySchema = z.object({
+  jobId: JobIdSchema,
+  before: JobFitSchema,
+  after: JobFitSchema,
+});
+export type JobFitHistoryEntry = z.infer<typeof JobFitHistoryEntrySchema>;
 
 export const JobSightingSchema = z.object({
   sourceId: z.string(),
@@ -183,6 +274,8 @@ export type JobSighting = z.infer<typeof JobSightingSchema>;
 export const EmployerPageLocationEvidenceSchema = z.object({
   pageUrl: z.string(),
   quote: z.string().min(1),
+  /** Personal comparison kept separate from the employer's exact words. */
+  eligibilityNote: z.string().trim().min(1).optional(),
   /** Optional concise normalized location label (e.g. "Remote, United Kingdom"). */
   location: z.string().min(1).optional(),
 });
@@ -190,16 +283,95 @@ export type EmployerPageLocationEvidence = z.infer<
   typeof EmployerPageLocationEvidenceSchema
 >;
 
+const PostingDateQuoteSchema = z.object({
+  text: z.string(),
+  observedAt: IsoDateTimeSchema,
+});
+
+/** Authored labels are relative to the observation, never the current clock. */
+export const PostingDateEvidenceSchema = z.object({
+  card: PostingDateQuoteSchema.optional(),
+  detail: PostingDateQuoteSchema.optional(),
+});
+
+export const SourcePostingDateSchema = z.object({
+  sourceKind: z.enum(["employer_ats", "employer_direct", "board"]),
+  sourceId: z.string(),
+  sourceLabel: z.string(),
+  url: z.string(),
+  postedAt: IsoDateTimeSchema,
+});
+export type SourcePostingDate = z.infer<typeof SourcePostingDateSchema>;
+
+export const AtsAvailabilityEvidenceSchema = z.object({
+  provider: z.string(),
+  requestedUrl: z.string(),
+  observedUrl: z.string(),
+  observedAt: IsoDateTimeSchema,
+  reason: z.enum(["http_not_found", "not_listed"]),
+  status: z.number().int().optional(),
+  detail: z.string(),
+});
+export type AtsAvailabilityEvidence = z.infer<
+  typeof AtsAvailabilityEvidenceSchema
+>;
+
+export const ApplyLinkRedirectEvidenceSchema = z.object({
+  requestedUrl: z.string(),
+  landedUrl: z.string(),
+  observedAt: IsoDateTimeSchema,
+  differentHost: z.boolean(),
+  genericOrNonPosting: z.boolean(),
+});
+export type ApplyLinkRedirectEvidence = z.infer<
+  typeof ApplyLinkRedirectEvidenceSchema
+>;
+
+export const ActiveFeedEvidenceSchema = z.object({
+  sourceId: z.string(),
+  sourceLabel: z.string(),
+  lastSeenAt: IsoDateTimeSchema,
+  lastCompleteReadAt: IsoDateTimeSchema,
+  absentFromLatestCompleteRead: z.boolean(),
+});
+export type ActiveFeedEvidence = z.infer<typeof ActiveFeedEvidenceSchema>;
+
 /** Listing facts a screen shows in detail and the resume writer reads. */
 export const JobListingFactsSchema = z.object({
   /** A successful read of this posting body, rather than a results card. */
   fullListingRead: z.boolean().optional(),
   /** The board apply URL whose landing was established, or null after a failed lookup. */
   applyLinkFollowedUrl: z.string().nullable().optional(),
+  /** Factual redirect observation when following an apply link landed on a different host or generic index. */
+  applyLinkRedirectEvidence: ApplyLinkRedirectEvidenceSchema.optional(),
   /** Original board listing location retained when employerPageLocation updates jobs.location. */
   listingLocation: z.string().optional(),
   /** Evidence from the vacancy's results card before a detail page was read. */
   listingCardText: z.string().optional(),
+  postingDateEvidence: PostingDateEvidenceSchema.optional(),
+  /** Observed publication dates preserved per source (employer ATS vs direct vs board). */
+  sourcePostingDates: z.array(SourcePostingDateSchema).optional(),
+  /** Typed observation when the employer's structured ATS endpoint reported this posting unavailable. */
+  atsAvailabilityEvidence: AtsAvailabilityEvidenceSchema.optional(),
+  /** Factual sighting evidence from complete active-only ATS feed reads. */
+  activeFeedEvidence: ActiveFeedEvidenceSchema.optional(),
+  /** Direct posting read through a listing's apply link. Only role-specific
+   * location fields belong in jobLocations. Offices stay under metadata. */
+  employerPosting: z
+    .object({
+      pageUrl: z.string(),
+      title: z.string(),
+      jobLocations: z.array(z.string()),
+      company: z.string().optional(),
+      sourceJobId: z.string().optional(),
+      locationDetails: z.array(z.string()).optional(),
+      workModes: z.array(WorkModeSchema).optional(),
+      employmentType: z.string().optional(),
+      salaryText: z.string().optional(),
+      postedAt: z.string().optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+    })
+    .optional(),
   employerPageLocation: EmployerPageLocationEvidenceSchema.optional(),
   keySkills: z.array(z.string()).default([]),
   responsibilities: z.array(z.string()).default([]),
@@ -234,6 +406,27 @@ export const JobDetailSchema = JobRowSchema.extend({
   /** True when the person explicitly requested a fresh Fit judgment even if inputs match. */
   fitForceRescore: z.boolean().optional(),
   sightings: z.array(JobSightingSchema),
+  /**
+   * Other saved postings indexed under this employer and title, or whose
+   * listing on the same board carries this listing's posting number, across
+   * all stages.
+   */
+  relatedPostings: z
+    .array(
+      JobRowSchema.pick({
+        id: true,
+        title: true,
+        company: true,
+        location: true,
+        stage: true,
+        fitScore: true,
+      }).extend({
+        url: z.string(),
+        /** The board posting number both listings' addresses carry. */
+        sharedPostingNumber: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 export type JobDetail = z.infer<typeof JobDetailSchema>;
 
@@ -294,6 +487,8 @@ export type MoveJobsResult = z.infer<typeof MoveJobsResultSchema>;
 /**
  * Sent after every write so a screen refreshes only when it shows one of
  * these stages. `ids` names the jobs when there are few; null means many.
+ * `application_progress` refreshes live Apply labels for those jobs only.
+ * It has no stages because the queue and saved job data did not change.
  * `ai_account` says the AI account started or stopped refusing calls: it
  * touches no job, and Needs you, its count and Home read it again.
  */
@@ -305,6 +500,7 @@ export const JobChangeSchema = z.object({
     "undo",
     "stage",
     "application",
+    "application_progress",
     "application_fit",
     "tracker",
     "resume",
@@ -315,6 +511,8 @@ export const JobChangeSchema = z.object({
     "settings",
     "ai_account",
   ]),
+  /** Send state or receipt timing changed. Refresh the tracker and running count together. */
+  deliveryChanged: z.literal(true).optional(),
   stages: z.array(JobStageSchema),
   ids: z.array(JobIdSchema).nullable(),
   searchId: z.string().nullable(),
@@ -351,7 +549,7 @@ export interface FoundJob {
   facts?: JobListingFactsInput;
   /** Set when the search decided not to keep it: saved hidden, with this reason. */
   hiddenReason?: string;
-  hideOwner?: "person" | "age_retention" | "closed_listing";
+  hideOwner?: JobHideOwner;
 }
 
 export interface SaveFoundJobsResult {
@@ -475,12 +673,21 @@ export const JobSearchSourceQuerySchema = z
     searchId: z.string().nullable().default(null),
     text: z.string().trim().max(200).default(""),
     state: JobSearchSourceStateSchema.shape.state.nullable().default(null),
+    outcome: z.enum(["added", "no_additions", "unfinished"]).nullable().default(null),
     after: z.number().int().nonnegative().default(0),
     limit: z.number().int().min(1).max(100).default(25),
   })
   .strict();
 export type JobSearchSourceQuery = z.input<typeof JobSearchSourceQuerySchema>;
 export const JobSearchSourcePageSchema = z.object({
+  /** All sites matching text and state, before the outcome filter or cursor. */
+  overview: z.object({
+    sites: z.number().int().nonnegative(),
+    newJobs: z.number().int().nonnegative(),
+    addingSites: z.number().int().nonnegative(),
+    unfinishedSites: z.number().int().nonnegative(),
+    seenWithoutAdditions: z.number().int().nonnegative(),
+  }).optional(),
   rows: z.array(JobSearchSourceRowSchema),
   nextCursor: z.number().int().positive().nullable(),
   total: z.number().int().nonnegative(),
@@ -499,6 +706,8 @@ export const JobSearchProgressSchema = z.object({
   failed: z.number(),
   /** Sites a Quick search left with more listings to read. */
   partial: z.number(),
+  /** Sites stopped before finishing when the person ended the search early. */
+  stopped: z.number().int().nonnegative().optional(),
 });
 
 export type JobSearchProgress = z.infer<typeof JobSearchProgressSchema>;
@@ -510,6 +719,12 @@ export const JobSearchStatusSchema = z.object({
   fitError: z.string().nullable().optional(),
   fitChecking: z.number().int().nonnegative().optional(),
   fitRechecking: z.number().int().nonnegative().optional(),
+  /** Open Found jobs with an earlier view-deferred score (fit_stale = 4). */
+  fitDeferred: z.number().int().nonnegative().optional(),
+  /** True while background or manual fit scoring is yielding to active Apply work. */
+  fitWaitingOnApply: z.boolean().optional(),
+  /** Jobs scored so far in the current standalone fit pass. */
+  fitPassScored: z.number().int().nonnegative().optional(),
   search: JobSearchRecordSchema.nullable(),
   /**
    * The search stopped taking new work after an AI provider refusal.
@@ -545,7 +760,11 @@ export const JobFitSummarySchema = z.object({
 });
 export type JobFitSummary = z.infer<typeof JobFitSummarySchema>;
 
-export const rescoreSavedScopeValues = ["found", "found_and_hidden"] as const;
+export const rescoreSavedScopeValues = [
+  "missing_and_stale",
+  "found",
+  "found_and_hidden",
+] as const;
 export const RescoreSavedScopeSchema = z.enum(rescoreSavedScopeValues);
 export type RescoreSavedScope = z.infer<typeof RescoreSavedScopeSchema>;
 
@@ -572,6 +791,8 @@ export const RescoreSavedJobsPreviewSchema = z.object({
   cachedCount: z.number().int().nonnegative(),
   deferredCount: z.number().int().nonnegative(),
   alreadyQueuedCount: z.number().int().nonnegative(),
+  /** Subset of alreadyQueuedCount with no stored score yet (fit_score = -1). */
+  unscoredCount: z.number().int().nonnegative().optional(),
   estimatedBatches: z.number().int().nonnegative(),
   estimatedInputTokens: z.number().int().nonnegative(),
   estimatedCachedInputTokens: z.number().int().nonnegative(),
@@ -587,6 +808,27 @@ export const RescoreSavedJobsPreviewSchema = z.object({
 export type RescoreSavedJobsPreview = z.infer<
   typeof RescoreSavedJobsPreviewSchema
 >;
+
+// Selected re-scores always require an explicit selection. Filter-wide
+// selection resolves once at preview, including matches beyond loaded pages.
+export const SelectedFitIdsSchema = z
+  .object({ ids: z.array(JobIdSchema).min(1) })
+  .strict();
+export const SelectedFitPreviewSchema = z.union([
+  SelectedFitIdsSchema,
+  z
+    .object({
+      filter: JobFilterSchema.extend({ stage: z.literal("found") }),
+      except: z.array(JobIdSchema).default([]),
+    })
+    .strict(),
+]);
+/** No eligible matches is a valid preview, never a valid confirmation. */
+export const SelectedFitPreviewResultSchema =
+  RescoreSavedJobsPreviewSchema.extend({
+    ids: z.array(JobIdSchema),
+  });
+export type SelectedFitPreview = z.infer<typeof SelectedFitPreviewResultSchema>;
 
 export const RescoreSavedJobsResultSchema = z.object({
   queued: z.number().int().nonnegative(),

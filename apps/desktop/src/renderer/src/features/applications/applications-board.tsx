@@ -1,5 +1,8 @@
 import {
-  type TrackerFilterInput,
+  CLOSED_TRACKER_STATUSES,
+  TRACKER_STATUS_LABEL,
+  type TrackerFilter,
+  type TrackerSort,
   type TrackerRow,
   type TrackerStatus,
   type TrackerStatusCounts,
@@ -14,17 +17,20 @@ import {
 } from "react";
 
 import { Button } from "@renderer/components/ui/button";
+import { Dialog } from "@renderer/components/ui/dialog";
 import { useStoreList } from "@renderer/features/job-lists";
-import { ListEmpty } from "@renderer/features/job-lists/list-empty";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { cn } from "@renderer/lib/cn";
 
 import { useSetStatus } from "./application-detail";
 import {
+  affectsTracker,
   countGroup,
   describeDue,
+  describeSince,
   describeStatus,
-  formatDay,
+  OPEN_STATUSES,
   STAGE_DOT,
   STAGE_GROUPS,
 } from "./tracker-format";
@@ -37,15 +43,12 @@ const DRAG_TYPE = "application/x-nestor-job";
 /** While a card is dragged over a stage: the focus ring's colour and tint. */
 const DROP_TARGET_CLASS = "ring-2 ring-(--ring) bg-(--accent-tint)";
 
-/** Where a drop on this stage moves a card; Apply-owned and Closed stages take none. */
-function dropStatus(group: Group): Exclude<TrackerStatus, "applying"> | null {
-  return group.id === "applying" ||
-    group.id === "ready" ||
-    group.id === "needs_you" ||
-    group.id === "not_sent" ||
-    group.id === "closed"
-    ? null
-    : (group.statuses[0] as Exclude<TrackerStatus, "applying">);
+type DropTarget = TrackerStatus | "closed";
+type MoveCard = (id: number, target: DropTarget) => void;
+
+function dropStatus(group: Group): DropTarget | null {
+  if (group.id === "closed") return "closed";
+  return OPEN_STATUSES.find((status) => status === group.id) ?? null;
 }
 
 /** A stage's colour dot, the same as its colour on Home. */
@@ -70,13 +73,19 @@ export function StageDot(props: { stage: string }) {
 }
 
 /** Drag-over state for one drop target. */
-function useDrop(target: Exclude<TrackerStatus, "applying"> | null) {
-  const setStatus = useSetStatus();
+function useDrop(target: DropTarget | null, move: MoveCard) {
   const [over, setOver] = useState(false);
   return {
     over,
     handlers: {
-      onDragLeave: () => setOver(false),
+      onDragLeave: (event: ReactDragEvent) => {
+        if (
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )
+          return;
+        setOver(false);
+      },
       onDragOver: (event: ReactDragEvent) => {
         if (!target || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
         event.preventDefault();
@@ -85,9 +94,9 @@ function useDrop(target: Exclude<TrackerStatus, "applying"> | null) {
       },
       onDrop: (event: ReactDragEvent) => {
         setOver(false);
-        const id = Number(event.dataTransfer.getData(DRAG_TYPE));
-        if (target && Number.isInteger(id))
-          void setStatus({ ids: [id] }, target);
+        if (!target || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
+        event.preventDefault();
+        move(Number(event.dataTransfer.getData(DRAG_TYPE)), target);
       },
     },
   };
@@ -101,15 +110,25 @@ function useDrop(target: Exclude<TrackerStatus, "applying"> | null) {
  * right like every other label. Drag a card to another stage to move it.
  */
 export function ApplicationsBoard(props: {
-  filter: Omit<TrackerFilterInput, "statuses">;
+  filter: TrackerFilter & { sort: TrackerSort };
   counts: TrackerStatusCounts;
   activeId: number | null;
   onActivate: (id: number) => void;
   /** The one next step on an empty board. */
-  emptyAction: { label: string; onClick: () => void };
+  empty: ReactNode;
   /** Room on the right for the details sheet, so every column scrolls clear of it. */
   sheetOpen?: boolean;
 }) {
+  const setStatus = useSetStatus();
+  const dragged = useRef<TrackerRow | null>(null);
+  const [closing, setClosing] = useState<TrackerRow | null>(null);
+  const move: MoveCard = (id, target) => {
+    const row = dragged.current;
+    dragged.current = null;
+    if (!row || row.id !== id || target === row.status) return;
+    if (target === "closed") setClosing(row);
+    else void setStatus({ ids: [id] }, target);
+  };
   const total = STAGE_GROUPS.reduce(
     (sum, group) => sum + countGroup(props.counts, group.statuses),
     0,
@@ -122,23 +141,32 @@ export function ApplicationsBoard(props: {
         data-board-empty
         role="region"
       >
-        <ListEmpty
-          action={props.emptyAction}
-          detail="Approve resumes in Shortlisted and Apply sends them; each one gets a card here, in the stage it has reached."
-          title="No applications yet"
-        />
+        {props.empty}
       </div>
     );
-  const occupied = STAGE_GROUPS.filter(
-    (group) => countGroup(props.counts, group.statuses) > 0,
-  );
-  const empty = STAGE_GROUPS.filter(
-    (group) =>
-      !group.onlyWhenAny && countGroup(props.counts, group.statuses) === 0,
-  );
+  // A saved view can include just one outcome from the Closed column.
+  // Query only the intersection, so cards agree with List and bulk selection.
+  const { statuses } = props.filter;
+  const occupied = statuses.length
+    ? STAGE_GROUPS.map((group) => ({
+        ...group,
+        statuses: group.statuses.filter((status) => statuses.includes(status)),
+      })).filter((group) => group.statuses.length > 0)
+    : STAGE_GROUPS.filter(
+        (group) => countGroup(props.counts, group.statuses) > 0,
+      );
+  const empty = statuses.length
+    ? []
+    : STAGE_GROUPS.filter(
+        (group) =>
+          !group.onlyWhenAny && countGroup(props.counts, group.statuses) === 0,
+      );
   return (
     <div
       aria-label="Applications by stage"
+      onDragEnd={() => {
+        dragged.current = null;
+      }}
       className={cn(
         "flex min-h-0 min-w-0 flex-1 gap-3 overflow-x-auto pb-2",
         props.sheetOpen && "pr-[29rem]",
@@ -152,6 +180,10 @@ export function ApplicationsBoard(props: {
           group={group}
           key={group.id}
           onActivate={props.onActivate}
+          onDragCard={(row) => {
+            dragged.current = row;
+          }}
+          onMove={move}
         />
       ))}
       {empty.length > 0 ? (
@@ -165,18 +197,57 @@ export function ApplicationsBoard(props: {
           </h3>
           <ul className="grid list-none gap-0.5 p-0">
             {empty.map((group) => (
-              <EmptyStage group={group} key={group.id} />
+              <EmptyStage group={group} key={group.id} onMove={move} />
             ))}
           </ul>
         </section>
       ) : null}
+      <Dialog
+        description={
+          closing ? (
+            <span className="break-words">
+              {closing.title} at {closing.company}
+            </span>
+          ) : null
+        }
+        footer={
+          <Button
+            onClick={() => setClosing(null)}
+            type="button"
+            variant="ghost"
+          >
+            Cancel
+          </Button>
+        }
+        onClose={() => setClosing(null)}
+        open={closing !== null}
+        size="sm"
+        title="How did this application end?"
+      >
+        <div className="grid gap-2">
+          {CLOSED_TRACKER_STATUSES.map((status) => (
+            <Button
+              key={status}
+              onClick={() => {
+                if (!closing) return;
+                setClosing(null);
+                void setStatus({ ids: [closing.id] }, status);
+              }}
+              type="button"
+              variant="outline"
+            >
+              {TRACKER_STATUS_LABEL[status]}
+            </Button>
+          ))}
+        </div>
+      </Dialog>
     </div>
   );
 }
 
-function EmptyStage(props: { group: Group }) {
+function EmptyStage(props: { group: Group; onMove: MoveCard }) {
   const target = dropStatus(props.group);
-  const drop = useDrop(target);
+  const drop = useDrop(target, props.onMove);
   return (
     <li
       aria-label={`${props.group.label}, 0`}
@@ -197,7 +268,9 @@ function EmptyStage(props: { group: Group }) {
 
 function BoardColumn(props: {
   group: Group;
-  filter: Omit<TrackerFilterInput, "statuses">;
+  onDragCard: (row: TrackerRow) => void;
+  onMove: MoveCard;
+  filter: TrackerFilter & { sort: TrackerSort };
   activeId: number | null;
   onActivate: (id: number) => void;
 }) {
@@ -205,12 +278,15 @@ function BoardColumn(props: {
   const sentinel = useRef<HTMLDivElement>(null);
   const list = useStoreList<TrackerRow, TrackerStatusCounts>({
     key: JSON.stringify([group.id, props.filter]),
+    refreshOn: affectsTracker,
+    // A page at a time, the first included; a refresh rereads what is shown.
+    pageSize: CARD_PAGE,
     load: ({ cursor, limit }) =>
       window.nestor.tracker.run("list_applications", {
         ...props.filter,
         statuses: [...group.statuses],
         cursor,
-        limit: Math.min(limit, CARD_PAGE),
+        limit,
       }),
   });
   const { loadMore } = list;
@@ -230,7 +306,7 @@ function BoardColumn(props: {
   }, [hasMore, loadMore, list.rows.length]);
 
   const target = dropStatus(group);
-  const drop = useDrop(target);
+  const drop = useDrop(target, props.onMove);
 
   return (
     <section
@@ -282,6 +358,7 @@ function BoardColumn(props: {
             <BoardCard
               active={row.id === props.activeId}
               onActivate={props.onActivate}
+              onDragCard={props.onDragCard}
               row={row}
             />
           </li>
@@ -294,11 +371,13 @@ function BoardColumn(props: {
 
 function BoardCard(props: {
   row: TrackerRow;
+  onDragCard: (row: TrackerRow) => void;
   active: boolean;
   onActivate: (id: number) => void;
 }) {
   const { row } = props;
   const status = describeStatus(row);
+  const movable = row.status !== "applying" && row.status !== "not_sent";
   return (
     <button
       aria-pressed={props.active}
@@ -307,19 +386,29 @@ function BoardCard(props: {
         props.active &&
           "border-(--row-selected-bar) ring-1 ring-(--row-selected-bar)",
       )}
-      draggable={row.status !== "applying" && row.status !== "not_sent"}
+      data-board-card-id={row.id}
+      draggable={movable}
       onClick={() => props.onActivate(row.id)}
       onDragStart={(event) => {
+        if (!movable) {
+          event.preventDefault();
+          return;
+        }
+        event.currentTarget.focus({ preventScroll: true });
+        props.onDragCard(row);
         event.dataTransfer.setData(DRAG_TYPE, String(row.id));
         event.dataTransfer.effectAllowed = "move";
       }}
       type="button"
     >
-      <span className="truncate font-semibold">{row.company}</span>
-      <span className="truncate text-foreground-soft">{row.title}</span>
+      <span className="truncate font-semibold" title={row.company}>
+        {row.company}
+      </span>
+      <span className="truncate text-foreground-soft" title={row.title}>
+        {row.title}
+      </span>
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
-        {row.status === "applying" ||
-        ["rejected", "withdrawn", "no_reply"].includes(row.status) ? (
+        {!movable || CLOSED_TRACKER_STATUSES.includes(row.status) ? (
           <StatusBadge className="whitespace-nowrap" tone={status.tone}>
             {status.label}
           </StatusBadge>
@@ -329,9 +418,7 @@ function BoardCard(props: {
             {describeDue(row.nextAt)}: {row.nextTitle}
           </span>
         ) : (
-          <span className="whitespace-nowrap">
-            Since {formatDay(row.statusAt)}
-          </span>
+          <span className="whitespace-nowrap">{describeSince(row)}</span>
         )}
       </span>
     </button>
@@ -346,28 +433,70 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
+/** Shown and not inside a kept route that is hidden. */
+function onScreen(node: Element): boolean {
+  return !node.closest('[data-kept-route="hidden"]');
+}
+
 /**
  * The open card's details, as a sheet over the right of the board, so the
  * board keeps the whole width. Escape or the close button puts it away; in a
- * field, Escape leaves the field first.
+ * field, Escape leaves the field first (to the close button), so a second
+ * Escape closes. Focus goes back to the card, in its new column if it moved.
  */
 export function BoardDetailSheet(props: {
   onClose: () => void;
   children: ReactNode;
 }) {
   const onClose = useRef(props.onClose);
+  const closeButton = useRef<HTMLButtonElement>(null);
   onClose.current = props.onClose;
-  useEffect(() => {
+  useEffectWhileKeptRouteShown(() => {
+    const opener = document.activeElement;
+    const openerCard =
+      opener instanceof HTMLElement ? opener.dataset.boardCardId : undefined;
+    closeButton.current?.focus({ preventScroll: true });
+    const modalOpen = () =>
+      [...document.querySelectorAll('[aria-modal="true"]')].some(onScreen);
     // Capture, so the list's own Escape (clear the ticks) waits its turn.
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (isTyping(event.target)) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (modalOpen()) return;
       event.preventDefault();
       onClose.current();
     };
+    // In a field, after the field's own handlers had their turn (an editor's
+    // Escape cancels it): leave the field for the close button.
+    const onFieldKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const field = event.target;
+      if (!isTyping(field) || !(field instanceof HTMLElement)) return;
+      const button = closeButton.current;
+      if (!button || !button.closest('[role="dialog"]')?.contains(field))
+        return;
+      if (modalOpen()) return;
+      event.preventDefault();
+      button.focus({ preventScroll: true });
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onFieldKey);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onFieldKey);
+      // A move to another stage redraws the card in that column.
+      const card =
+        opener instanceof HTMLElement && opener.isConnected
+          ? opener
+          : openerCard
+            ? [
+                ...document.querySelectorAll<HTMLElement>(
+                  `[data-board-card-id="${Number(openerCard)}"]`,
+                ),
+              ].find(onScreen)
+            : undefined;
+      if (card && onScreen(card)) card.focus();
+    };
   }, []);
   return (
     <div
@@ -378,6 +507,7 @@ export function BoardDetailSheet(props: {
       <div className="flex shrink-0 justify-end px-2 pt-2">
         <Button
           aria-label="Close details"
+          ref={closeButton}
           onClick={props.onClose}
           size="icon-sm"
           title="Close · Esc"

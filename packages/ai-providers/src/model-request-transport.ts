@@ -54,6 +54,7 @@ import {
   currentModelRequestYield,
   recordModelRequestEvent,
   recordModelRequestRejection,
+  recordModelRequestProgress,
   finishModelRequestProgress,
 } from "./model-request-events";
 import {
@@ -63,6 +64,7 @@ import {
   formatRetryAfterDuration,
   isAccountQuotaRefusal,
   isLongRetryAfterAccountPause,
+  modelCredentialId,
   nextAiProviderRequestSeq,
   aiKeyOwnerOf,
   noteAiProviderAccessFailure,
@@ -118,6 +120,8 @@ const REQUEST_SHAPE_STATUSES: ReadonlySet<number> = new Set([
 const ROUTE_OR_ACCOUNT_STATUSES: ReadonlySet<number> = new Set([
   401, 402, 403, 404,
 ]);
+
+const NON_WHITESPACE_RE = /\S/;
 
 const TRANSIENT_MESSAGE_PATTERN =
   /rate.?limit|overload|temporar|too many requests|try again|prefill_cap_refused|at capacity|econnreset|econnrefused|etimedout|enotfound|eai_again|epipe|socket hang up|network|fetch failed|terminated|premature|502|503|504/i;
@@ -487,7 +491,12 @@ export function computeRetryDelayMs(input: {
   random?: () => number;
 }): number {
   const random = input.random ?? Math.random;
-  if (input.retryAfterMs != null) return Math.max(0, input.retryAfterMs);
+  if (
+    input.retryAfterMs != null &&
+    (input.retryAfterMs > 0 || input.attempt === 0)
+  ) {
+    return Math.max(0, input.retryAfterMs);
+  }
   const exponential = Math.min(
     input.maxDelayMs,
     input.baseDelayMs === 0 ? 0 : input.baseDelayMs * 2 ** input.attempt,
@@ -627,7 +636,8 @@ function foldChatCompletionsChunk(
         }
         if (typeof fn.arguments === "string") {
           entry.arguments += fn.arguments;
-          if (fn.arguments.trim()) emit?.({ type: "tool_call_delta", index });
+          if (NON_WHITESPACE_RE.test(fn.arguments))
+            emit?.({ type: "tool_call_delta", index });
         }
       }
       state.toolCalls.set(index, entry);
@@ -742,7 +752,9 @@ async function readStreamedPayload(
     try {
       parsed = JSON.parse(data);
     } catch {
-      return;
+      // A complete data event was lost. Even a later [DONE] cannot make
+      // the accumulated text or tool arguments safe to release.
+      throw new ModelStreamIncompleteError("malformed JSON in stream event");
     }
     observeUsage?.(parsed);
     const errorMessage = readErrorMessage(parsed);
@@ -819,7 +831,7 @@ async function readStreamedPayload(
     if (
       type === "response.function_call_arguments.delta" &&
       typeof parsed.delta === "string" &&
-      parsed.delta.trim()
+      NON_WHITESPACE_RE.test(parsed.delta)
     ) {
       emit?.({
         type: "tool_call_delta",
@@ -889,11 +901,29 @@ async function readStreamedPayload(
       }
       onBytes(value);
       buffered += decoder.decode(value, { stream: true });
-      let newlineIndex = buffered.indexOf("\n");
+      let lineStart = 0;
+      let newlineIndex = buffered.indexOf("\n", lineStart);
       while (newlineIndex >= 0 && !sawDone) {
-        consumeLine(buffered.slice(0, newlineIndex));
-        buffered = buffered.slice(newlineIndex + 1);
-        newlineIndex = buffered.indexOf("\n");
+        consumeLine(buffered.slice(lineStart, newlineIndex));
+        lineStart = newlineIndex + 1;
+        newlineIndex = buffered.indexOf("\n", lineStart);
+      }
+      if (lineStart > 0) {
+        buffered =
+          lineStart >= buffered.length ? "" : buffered.slice(lineStart);
+      }
+    }
+    if (sawDone && !reachedEof && !signal.aborted) {
+      // If the server already delivered EOF right after [DONE] / completion,
+      // consume it in one non-blocking microtask so undici returns the socket
+      // to its HTTP keep-alive pool instead of aborting the TCP/TLS connection.
+      const pending = Symbol("pending");
+      const probe = reader.read();
+      const settled = await Promise.race([probe, Promise.resolve(pending)]);
+      if (settled !== pending && settled.done) {
+        reachedEof = true;
+      } else {
+        void probe.catch(() => undefined);
       }
     }
     if (!sawDone) {
@@ -1121,6 +1151,7 @@ interface ProviderRoute {
   reportedLimit: number;
   generation: number;
   successes: number;
+  consecutiveFailures: number;
   slotWaiters: Set<() => void>;
 }
 
@@ -1136,11 +1167,7 @@ function providerRoute(
     routes = new Map();
     providerRoutes.set(fetchImpl, routes);
   }
-  const key = JSON.stringify([
-    isOpenCodeBaseUrl(input.url) ? originOf(input.url) : input.url,
-    credentialKey(input.url, input.headers),
-    input.body.model,
-  ]);
+  const key = `${isOpenCodeBaseUrl(input.url) ? originOf(input.url) : input.url}\0${modelCredentialId(input.url, input.headers)}\0${typeof input.body.model === "string" ? input.body.model : ""}`;
   let route = routes.get(key);
   if (!route) {
     route = {
@@ -1150,6 +1177,7 @@ function providerRoute(
       reportedLimit: Infinity,
       generation: 0,
       successes: 0,
+      consecutiveFailures: 0,
       slotWaiters: new Set(),
     };
     routes.set(key, route);
@@ -1157,22 +1185,24 @@ function providerRoute(
   return route;
 }
 
-function noteRateLimit(
+function noteRouteFailure(
   route: ProviderRoute,
-  error: ModelRequestHttpError,
   generation: number,
+  rateLimitError?: ModelRequestHttpError,
 ): void {
-  const advertised = Number(
-    /concurrency limit for this model \(current limit:\s*(\d+)\)/iu.exec(
-      error.message,
-    )?.[1],
-  );
-  if (Number.isSafeInteger(advertised) && advertised > 0) {
-    route.reportedLimit = advertised;
-    route.capacity = Math.min(route.capacity, advertised);
+  if (rateLimitError) {
+    const advertised = Number(
+      /concurrency limit for this model \(current limit:\s*(\d+)\)/iu.exec(
+        rateLimitError.message,
+      )?.[1],
+    );
+    if (Number.isSafeInteger(advertised) && advertised > 0) {
+      route.reportedLimit = advertised;
+      route.capacity = Math.min(route.capacity, advertised);
+    }
   }
-  // Several in-flight requests can report the same saturation. Back off
-  // once for that group, leaving work queued for the next available slot.
+  // Several in-flight requests can report the same saturation or outage.
+  // Back off once for that group, leaving peers queued behind a recovery probe.
   if (generation !== route.generation) return;
   route.capacity = Math.max(
     1,
@@ -1180,6 +1210,7 @@ function noteRateLimit(
   );
   route.generation++;
   route.successes = 0;
+  route.consecutiveFailures++;
 }
 
 function releaseProviderSlot(
@@ -1188,6 +1219,9 @@ function releaseProviderSlot(
   succeeded: boolean,
 ): void {
   route.active--;
+  if (succeeded) {
+    route.consecutiveFailures = 0;
+  }
   if (
     succeeded &&
     generation === route.generation &&
@@ -1210,20 +1244,6 @@ function originOf(url: string): string {
   }
 }
 
-function credentialKey(url: string, headers: Record<string, string>): string {
-  let origin = url;
-  try {
-    origin = new URL(url).origin;
-  } catch {
-    // An unparsable URL keys on itself.
-  }
-  const authorization = Object.entries(headers)
-    .filter(([name]) => /^(authorization|x-api-key|api-key)$/i.test(name))
-    .map(([, value]) => value)
-    .join("|");
-  return `${origin}|${authorization}`;
-}
-
 export { resetModelCredentialRejections } from "./ai-provider-access-state";
 
 /**
@@ -1235,7 +1255,7 @@ export async function performModelRequest(
   input: PerformModelRequestInput,
 ): Promise<ChatCompletionsPayload> {
   const fetchImpl = input.fetchImpl ?? fetch;
-  const credentials = credentialKey(input.url, input.headers);
+  const credentials = modelCredentialId(input.url, input.headers);
   const rejection = cachedAiProviderRejection(credentials, fetchImpl);
   const keyOwner = aiKeyOwnerOf(input.headers);
   if (rejection) {
@@ -1276,6 +1296,7 @@ export async function performModelRequest(
         retryAt += MODEL_AUTH_FAILURE_PAUSE_MS;
       noteAiProviderAccessFailure({
         credentials,
+        startedSeq,
         fetchImpl,
         provider: originOf(input.url),
         status: error.status,
@@ -1302,8 +1323,9 @@ async function performModelRequestAttempts(
   const baseDelayMs =
     input.retryBaseDelayMs ?? DEFAULT_MODEL_RETRY_BASE_DELAY_MS;
   const maxDelayMs = input.retryMaxDelayMs ?? DEFAULT_MODEL_RETRY_MAX_DELAY_MS;
-  // The Anthropic SDK sets its own stream flag; the body stays as built.
-  const requestBody = JSON.stringify(
+  // The Anthropic SDK serializes its own body; avoid a duplicate full-history
+  // JSON.stringify on every Messages turn when tracing is off.
+  const requestPayload =
     streaming && input.apiMode !== "messages"
       ? {
           ...input.body,
@@ -1312,8 +1334,9 @@ async function performModelRequestAttempts(
             ? { stream_options: { include_usage: true } }
             : {}),
         }
-      : input.body,
-  );
+      : input.body;
+  const requestBody =
+    input.apiMode === "messages" ? null : JSON.stringify(requestPayload);
   const headers = {
     ...input.headers,
     ...(streaming ? { Accept: "text/event-stream, application/json" } : {}),
@@ -1373,11 +1396,12 @@ async function performModelRequestAttempts(
       traceEvent("provider_request", {
         id: traceId,
         endpoint: input.url,
-        purpose: input.purpose,
+        purpose: usage.metadata.purpose,
         apiMode: input.apiMode,
         attempt,
         openCodeSessionId: input.headers[OPENCODE_SESSION_HEADER],
-        request: JSON.parse(requestBody),
+        request:
+          requestBody !== null ? JSON.parse(requestBody) : requestPayload,
       });
     let reportedSignature = "";
     const observeTraceResponse = (payload: unknown) => {
@@ -1432,42 +1456,70 @@ async function performModelRequestAttempts(
     let heartbeatCount = 0;
     let socketIdleTimer: ReturnType<typeof setTimeout> | undefined;
     let modelProgressIdleTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastSocketActivityAt = Date.now();
+    let lastModelProgressAt = Date.now();
     const clearIdleTimers = () => {
       clearTimeout(socketIdleTimer);
+      socketIdleTimer = undefined;
       clearTimeout(modelProgressIdleTimer);
+      modelProgressIdleTimer = undefined;
     };
-    const armIdle = (
-      timer: ReturnType<typeof setTimeout> | undefined,
+    const scheduleDeadlineTimer = (
       delay: number | null,
       reason: ModelIdleReason,
+      getLastAt: () => number,
+      setTimer: (t: ReturnType<typeof setTimeout> | undefined) => void,
     ) => {
-      clearTimeout(timer);
       if (
         delay === null ||
         !Number.isFinite(delay) ||
         attemptController.signal.aborted
-      )
-        return undefined;
-      return setTimeout(() => {
+      ) {
+        setTimer(undefined);
+        return;
+      }
+      const fire = () => {
+        if (attemptController.signal.aborted) {
+          setTimer(undefined);
+          return;
+        }
+        const remaining = delay - (Date.now() - getLastAt());
+        if (remaining > 0) {
+          setTimer(setTimeout(fire, remaining));
+          return;
+        }
         abortOrigin = "transport_idle";
         idleReason = reason;
         clearIdleTimers();
         attemptController.abort();
-      }, delay);
+      };
+      setTimer(setTimeout(fire, delay));
     };
     const armSocketIdle = () => {
-      socketIdleTimer = armIdle(
-        socketIdleTimer,
-        socketIdleMs,
-        "socket_silence",
-      );
+      lastSocketActivityAt = Date.now();
+      if (socketIdleTimer === undefined) {
+        scheduleDeadlineTimer(
+          socketIdleMs,
+          "socket_silence",
+          () => lastSocketActivityAt,
+          (timer) => {
+            socketIdleTimer = timer;
+          },
+        );
+      }
     };
     const armModelProgressIdle = () => {
-      modelProgressIdleTimer = armIdle(
-        modelProgressIdleTimer,
-        modelProgressIdleMs,
-        "no_model_progress",
-      );
+      lastModelProgressAt = Date.now();
+      if (modelProgressIdleTimer === undefined && modelProgressIdleMs !== null) {
+        scheduleDeadlineTimer(
+          modelProgressIdleMs,
+          "no_model_progress",
+          () => lastModelProgressAt,
+          (timer) => {
+            modelProgressIdleTimer = timer;
+          },
+        );
+      }
     };
     const onCallerAbort = () => {
       abortOrigin ??=
@@ -1483,6 +1535,7 @@ async function performModelRequestAttempts(
     const onModelEvent = (event: ModelStreamEvent) => {
       if (attemptController.signal.aborted) return;
       if (isModelStreamProgress(event)) {
+        recordModelRequestProgress(input);
         armModelProgressIdle();
         if (traceId) {
           const at = Date.now();
@@ -1599,7 +1652,7 @@ async function performModelRequestAttempts(
       const response = await fetchWithActivity(input.url, {
         method: "POST",
         headers,
-        body: requestBody,
+        body: requestBody ?? JSON.stringify(requestPayload),
         signal: attemptController.signal,
       });
       httpStatus = response.status;
@@ -1772,7 +1825,7 @@ async function performModelRequestAttempts(
             ...(typeof input.body.model === "string"
               ? { model: input.body.model }
               : {}),
-            ...(input.purpose ? { purpose: input.purpose } : {}),
+            purpose: usage.metadata.purpose,
             attempt,
             httpStatus: 429,
             ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
@@ -1793,31 +1846,42 @@ async function performModelRequestAttempts(
       if (!retry) {
         throw toError(normalized);
       }
+      const isRouteFailure =
+        retry.reason === "http_status" ||
+        retry.reason === "transient_message" ||
+        retry.reason === "incomplete_stream" ||
+        retry.reason === "network";
+      const routeAttempt = isRouteFailure
+        ? generation === route.generation
+          ? route.consecutiveFailures
+          : Math.max(0, route.consecutiveFailures - 1)
+        : 0;
+      const backoffAttempt = Math.max(
+        initialBackoffAttempt + attempt,
+        routeAttempt,
+      );
       const delayMs = computeRetryDelayMs({
-        attempt: initialBackoffAttempt + attempt,
+        attempt: backoffAttempt,
         baseDelayMs,
         maxDelayMs,
         retryAfterMs: retry.retryAfterMs,
       });
       retryAt = Date.now() + delayMs;
-      if (
-        retry.reason === "http_status" ||
-        retry.reason === "transient_message"
-      ) {
+      if (isRouteFailure) {
         route.retryAt = Math.max(route.retryAt, retryAt);
-        if (
+        const rateLimitError =
           normalized instanceof ModelRequestHttpError &&
           normalized.status === 429
-        ) {
-          rateLimitedOnThisCall = true;
-          noteRateLimit(route, normalized, generation);
-        }
+            ? normalized
+            : undefined;
+        if (rateLimitError) rateLimitedOnThisCall = true;
+        noteRouteFailure(route, generation, rateLimitError);
       }
       if (yieldControl?.shouldYield()) {
         throw new ModelRequestYieldedError(
           Math.max(retryAt, route.retryAt),
           rateLimitedOnThisCall,
-          initialBackoffAttempt + attempt + 1,
+          backoffAttempt + 1,
         );
       }
       emit({

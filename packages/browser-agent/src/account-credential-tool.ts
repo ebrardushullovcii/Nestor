@@ -1,9 +1,29 @@
 import { z } from "zod";
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
-import type { ApplyPageHands } from "./apply/types";
-import { describeObservation } from "./apply/apply-prompts";
+import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
 
-export function createSavedLoginTools(hands: ApplyPageHands): AgentLoopTool[] {
+type RefreshPage = () => Promise<string>;
+
+// The host owns both the next action's refs and the model's view history.
+// Keep the vault receipt (especially a pending draft ID) if the read fails.
+export function createVaultPageReader(
+  observe: () => Promise<ApplyFormObservation>,
+  describe: (page: ApplyFormObservation) => string,
+): RefreshPage {
+  return async () => {
+    try {
+      return describe(await observe());
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      return "The page could not be read after the vault action. Use observe to check the current fields before trying again.";
+    }
+  };
+}
+
+export function createSavedLoginTools(
+  hands: ApplyPageHands,
+  refreshPage: RefreshPage,
+): AgentLoopTool[] {
   return [
     {
       definition: {
@@ -11,10 +31,11 @@ export function createSavedLoginTools(hands: ApplyPageHands): AgentLoopTool[] {
         function: {
           name: "list_saved_logins",
           description:
-            "List safe saved-login metadata for this site. Choose a credentialId; no passwords are returned.",
+            "List saved IDs, usernames, origins and dates for this site without passwords. To choose an account, use its id as credentialId in fill_saved_login.",
           parameters: { type: "object", properties: {} },
         },
       },
+      describeError: () => "The vault could not list saved logins.",
       execute: async () => ({
         kind: "ok",
         content: JSON.stringify(
@@ -32,7 +53,7 @@ export function createSavedLoginTools(hands: ApplyPageHands): AgentLoopTool[] {
         function: {
           name: "fill_saved_login",
           description:
-            "Have the vault type the chosen saved password into an observed password ref, without returning the secret. Type the username from metadata yourself.",
+            "Fill only the observed password ref with the chosen saved login from list_saved_logins. Enter its username separately if needed. Inspect the returned page before continuing. This does not submit the form or return the password.",
           parameters: {
             type: "object",
             properties: {
@@ -43,6 +64,8 @@ export function createSavedLoginTools(hands: ApplyPageHands): AgentLoopTool[] {
           },
         },
       },
+      failureKind: "browser",
+      describeError: () => "The vault could not fill the named password field.",
       execute: async (raw) => {
         const args = parseToolArguments(raw);
         if (
@@ -61,7 +84,7 @@ export function createSavedLoginTools(hands: ApplyPageHands): AgentLoopTool[] {
         return {
           kind: "ok",
           status: ok ? "done" : "failed",
-          content: `${ok ? "The vault filled the password field." : "The vault could not fill that field; inspect the page and metadata."}\n${describeObservation(await hands.observe())}`,
+          content: `${ok ? "The vault filled the password field." : "The vault could not fill that field; inspect the page and metadata."}\n${await refreshPage()}`,
         };
       },
     },
@@ -70,9 +93,10 @@ export function createSavedLoginTools(hands: ApplyPageHands): AgentLoopTool[] {
 
 export function createAccountCredentialTools(
   hands: ApplyPageHands,
+  refreshPage: RefreshPage,
 ): AgentLoopTool[] {
   return [
-    createAccountDraftTool(hands),
+    createAccountDraftTool(hands, refreshPage),
     {
       definition: {
         type: "function",
@@ -87,6 +111,7 @@ export function createAccountCredentialTools(
           },
         },
       },
+      describeError: () => "The vault could not list pending signup drafts.",
       execute: async (raw) => {
         const parsed = z.object({}).strict().safeParse(parseToolArguments(raw));
         if (!parsed.success)
@@ -107,7 +132,7 @@ export function createAccountCredentialTools(
         };
       },
     },
-    fillAccountDraftTool(hands),
+    fillAccountDraftTool(hands, refreshPage),
     resolveAccountDraftTool(hands),
   ];
 }
@@ -123,7 +148,10 @@ export async function accountDraftFacts(
   return `Pending signup drafts for the open site's origin: ${JSON.stringify(list.credentials)}. They survived from an earlier signup attempt. Inspect the current page. Use fill_account_draft to complete signup or test sign-in with the same password. Resolve the draft after observing the site's result.`;
 }
 
-function fillAccountDraftTool(hands: ApplyPageHands): AgentLoopTool {
+function fillAccountDraftTool(
+  hands: ApplyPageHands,
+  refreshPage: RefreshPage,
+): AgentLoopTool {
   return {
     definition: {
       type: "function",
@@ -163,22 +191,23 @@ function fillAccountDraftTool(hands: ApplyPageHands): AgentLoopTool {
       return {
         kind: "ok",
         status: filled ? "done" : "failed",
-        content: filled
-          ? "The vault filled the pending signup password. Inspect the site's response after submitting the form."
-          : "That draft or password field is unavailable on this page. Inspect the page and draft metadata.",
+        content: `${filled ? "The vault filled the pending signup password." : "That draft or password field is unavailable on this page. Inspect the page and draft metadata."}\n${await refreshPage()}`,
       };
     },
   };
 }
 
-function createAccountDraftTool(hands: ApplyPageHands): AgentLoopTool {
+function createAccountDraftTool(
+  hands: ApplyPageHands,
+  refreshPage: RefreshPage,
+): AgentLoopTool {
   return {
     definition: {
       type: "function",
       function: {
         name: "generate_account_login",
         description:
-          "For a new password account, have the vault draft a strong password and type it into every observed password/confirm field you name. Supply the username and passwordRefs. The result contains the draft credentialId and metadata, never the password. A retry for the same site and username reuses the encrypted draft even after restart. Press Create Account, observe what the site says, then call resolve_account_login to save or discard it.",
+          "For a new password account, have the vault draft a strong password and type it into every observed password/confirm field you name. Supply the username and passwordRefs. The result contains the draft credentialId and metadata, never the password. A retry for the same site and username reuses the encrypted draft even after restart. Check the returned page for validation or changed fields. After signup, use the site's response to resolve_account_login.",
         parameters: {
           type: "object",
           properties: {
@@ -219,12 +248,20 @@ function createAccountDraftTool(hands: ApplyPageHands): AgentLoopTool {
           content:
             "This browser has no vault account-generation implementation. This is an app error, not a missing personal fact.",
         };
-      const result = await hands.generateAccountCredential(parsed.data);
+      const { ok, credentialId, origin, username, message } =
+        await hands.generateAccountCredential(parsed.data);
       return {
         kind: "ok",
-        status: result.ok ? "done" : "failed",
-        content: JSON.stringify(result),
-        progress: result.ok,
+        status: ok ? "done" : "failed",
+        content: JSON.stringify({
+          ok,
+          credentialId,
+          origin,
+          username,
+          message,
+          page: await refreshPage(),
+        }),
+        progress: ok,
       };
     },
   };

@@ -160,6 +160,43 @@ describe("profile import suggestion navigation", () => {
     });
   });
 
+  it("follows the saved review link when a lazy editor has a different id from the import", async () => {
+    document.body.innerHTML = `
+      <div id="profile-import-review-school">
+        <button aria-controls="education-record-saved">Edit this Education</button>
+      </div>
+      <button id="background-tab">Background</button>
+      <details id="education-record-saved">
+        <summary>Cloud Data</summary>
+        <div></div>
+      </details>
+    `;
+    const card = document.querySelector("details")!;
+    document.querySelector("button")!.focus();
+    expect(
+      focusProfileImportSuggestion(
+        buildCandidate({
+          id: "school",
+          key: "record",
+          recordId: "education_3",
+          section: "education",
+        }),
+      ),
+    ).toBe(true);
+    expect(card.open).toBe(true);
+    card.querySelector("div")!.innerHTML = `
+      <button>Remove</button>
+      <input disabled />
+      <input aria-label="School" />
+    `;
+    const school = card.querySelector<HTMLElement>('[aria-label="School"]')!;
+    const scrollIntoView = vi.fn();
+    school.scrollIntoView = scrollIntoView;
+    await Promise.resolve();
+    expect(document.activeElement).toBe(school);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
   it("uses instant navigation when reduced motion is requested", () => {
     document.body.innerHTML = `
       <button id="basics-tab">Basics</button>

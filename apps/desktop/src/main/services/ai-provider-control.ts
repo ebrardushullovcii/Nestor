@@ -1,10 +1,9 @@
+import { aiRoutingChanged } from "@nestor/ai-providers/access-state";
 import {
   buildEnvForResolvedAiRoute,
-  letAiCallsThroughNow,
-  testAiProviderConnection,
   type ResolvedAiRouteConfig,
   type StageRoutedClientResolution,
-} from "@nestor/ai-providers";
+} from "@nestor/ai-providers/route-env";
 import {
   AI_PROVIDER_PRESETS,
   AiApiModeSchema,
@@ -46,7 +45,7 @@ import {
 import { getJobStore } from "./job-store";
 
 const DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1";
-const DEFAULT_MODEL = "muse-ember-1.1-free";
+const DEFAULT_MODEL = "muse-ember-1.1";
 const DEFAULT_API_MODE: AiApiMode = "responses";
 const DEFAULT_EFFORT: AiReasoningEffort = "high";
 
@@ -312,6 +311,12 @@ export function createAiProviderControlService(
     const envSummary = resolveEnvSummary(env);
     const primary = readPrimaryEffective(settings, vault, env);
 
+    const writing = resolveStageRoute(
+      settings.stageOverrides.writing,
+      primary,
+      vault,
+      envSummary,
+    );
     const keys: AiProviderKeyStatus[] = AI_PROVIDER_PRESETS.map((preset) => {
       const meta = vault.getMetadata(preset.id);
       const hasEnvKey =
@@ -337,6 +342,14 @@ export function createAiProviderControlService(
 
     return AiProviderControlStateSchema.parse({
       settings,
+      writing: writing
+        ? {
+            providerId:
+              settings.stageOverrides.writing?.providerId ?? primary.providerId,
+            model: writing.model,
+            hasApiKey: Boolean(writing.apiKey),
+          }
+        : undefined,
       effective: {
         providerId: primary.providerId,
         baseUrl: primary.baseUrl,
@@ -463,14 +476,25 @@ export function createAiProviderControlService(
     ) as NodeJS.ProcessEnv;
   };
 
+  const changeRouting = (
+    change: () => void,
+    envOverride?: NodeJS.ProcessEnv,
+  ): AiProviderControlState => {
+    const before = resolveRouting(envOverride);
+    change();
+    aiRoutingChanged(before, resolveRouting(envOverride));
+    return getState(envOverride);
+  };
+
   const updateSettings = (
     input: UpdateAiProviderSettingsInput,
     envOverride?: NodeJS.ProcessEnv,
   ): AiProviderControlState => {
     const parsed = UpdateAiProviderSettingsInputSchema.parse(input);
-    createAiProviderSettingsStore(getStore()).update(parsed);
-    letAiCallsThroughNow();
-    return getState(envOverride);
+    return changeRouting(
+      () => createAiProviderSettingsStore(getStore()).update(parsed),
+      envOverride,
+    );
   };
 
   const saveApiKey = (
@@ -478,9 +502,10 @@ export function createAiProviderControlService(
     envOverride?: NodeJS.ProcessEnv,
   ): AiProviderControlState => {
     const parsed = SaveAiProviderApiKeyInputSchema.parse(input);
-    getVault().saveKey(parsed.providerId, parsed.apiKey);
-    letAiCallsThroughNow();
-    return getState(envOverride);
+    return changeRouting(
+      () => getVault().saveKey(parsed.providerId, parsed.apiKey),
+      envOverride,
+    );
   };
 
   const clearApiKey = (
@@ -488,9 +513,10 @@ export function createAiProviderControlService(
     envOverride?: NodeJS.ProcessEnv,
   ): AiProviderControlState => {
     const parsed = ClearAiProviderApiKeyInputSchema.parse(input);
-    getVault().clearKey(parsed.providerId);
-    letAiCallsThroughNow();
-    return getState(envOverride);
+    return changeRouting(
+      () => getVault().clearKey(parsed.providerId),
+      envOverride,
+    );
   };
 
   const testConnection = async (
@@ -523,6 +549,7 @@ export function createAiProviderControlService(
       explicitKey ??
       resolveProviderApiKey(providerId, vault, envSummary, baseUrl).apiKey;
 
+    const { testAiProviderConnection } = await import("@nestor/ai-providers");
     return testAiProviderConnection({
       apiKey: resolvedKey,
       baseUrl,

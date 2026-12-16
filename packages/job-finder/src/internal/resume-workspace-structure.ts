@@ -8,6 +8,7 @@ import type {
   ResumeRenderDocument,
   ResumeDraft,
   ResumeDraftBullet,
+  ResumeDraftEntry,
   ResumeDraftOrigin,
   ResumeDraftSection,
   ResumeResearchArtifact,
@@ -475,26 +476,31 @@ function parseResumeDateRange(value: string | null | undefined): {
   };
 }
 
-function formatEntryDateRange(
-  entry: {
-    dateRange?: string | null;
-    endDate?: string | null;
-    isCurrent?: boolean;
-    startDate?: string | null;
-  },
-  preferDisplayedDate = false,
+export function formatEntryDateRange(
+  entry: ResumeDraftEntry,
+  draft: ResumeDraft,
 ): string | null {
-  if (preferDisplayedDate && entry.dateRange) return entry.dateRange;
-  return (
-    formatDateRange(entry.startDate, entry.endDate, entry.isCurrent) ??
-    entry.dateRange ??
-    null
-  );
+  // Preserve a deliberately written or translated range. Imported ranges
+  // still get the usual month formatting from their structured endpoints.
+  if (
+    entry.dateRange &&
+    (draft.writtenLanguage ||
+      entry.sourceRefs.some(
+        (ref) =>
+          ref.sourceId === `draft:${draft.id}:field:${entry.id}:dateRange`,
+      ))
+  )
+    return entry.dateRange;
+  const formatted =
+    entry.entryType === "education" && !entry.isCurrent
+      ? formatEducationDateRange(entry.startDate, entry.endDate)
+      : formatDateRange(entry.startDate, entry.endDate, entry.isCurrent);
+  return formatted ?? entry.dateRange;
 }
 
 function toSectionPreviewLines(
   section: ResumeDraftSection,
-  preferDisplayedDate = false,
+  draft: ResumeDraft,
 ): string[] {
   const lines: string[] = [];
   const orderedSection = normalizeResumeDraftSectionEntryOrdering(section);
@@ -506,7 +512,7 @@ function toSectionPreviewLines(
   for (const entry of orderedSection.entries
     .filter((item) => item.included)
     .sort((left, right) => left.sortOrder - right.sortOrder)) {
-    const entryDateRange = formatEntryDateRange(entry, preferDisplayedDate);
+    const entryDateRange = formatEntryDateRange(entry, draft);
     const heading = joinCompact(
       [
         joinCompact([entry.title, entry.subtitle], " — "),
@@ -702,105 +708,6 @@ function selectCanonicalDateRange(input: {
     : null;
 }
 
-function tokenizeResumeDetail(value: string | null | undefined): string[] {
-  return (value ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-}
-
-function isProfessionalResumeSummary(
-  value: string | null | undefined,
-): boolean {
-  const trimmed = value?.trim() ?? "";
-  if (!trimmed) {
-    return false;
-  }
-
-  const normalized = normalizeText(trimmed);
-  const hasFirstPersonVoice = /\b(?:i|i'm|i've|me|my|mine)\b/i.test(trimmed);
-  const hasCareerChangeMeta =
-    /\b(?:decid(?:e|ed|ing)|passion|return(?:ed|ing)?|transition(?:ed|ing)?\s+back)\b/i.test(
-      trimmed,
-    );
-  const isLocationOnly =
-    /^(?:remote|hybrid|onsite|on-site)(?:(?:\s+in)|\s*,)?\s*[a-z\s,-]+$/i.test(
-      trimmed,
-    );
-
-  return Boolean(
-    normalized &&
-    !isLocationOnly &&
-    !(hasFirstPersonVoice && hasCareerChangeMeta),
-  );
-}
-
-function isWeakGeneratedSummary(input: {
-  generated: string | null | undefined;
-  title: string | null | undefined;
-  subtitle: string | null | undefined;
-  location: string | null | undefined;
-  dateRange: string | null | undefined;
-}): boolean {
-  const generated = input.generated?.trim() ?? "";
-  if (!isProfessionalResumeSummary(generated)) {
-    return true;
-  }
-
-  const tokens = tokenizeResumeDetail(generated);
-  if (tokens.length < 6) {
-    return true;
-  }
-
-  const normalizedGenerated = normalizeText(generated);
-  const metadataValues = [
-    input.title,
-    input.subtitle,
-    input.location,
-    input.dateRange,
-  ]
-    .filter((value): value is string => Boolean(value?.trim()))
-    .map((value) => normalizeText(value));
-  const combinedMetadataTokens = new Set(
-    metadataValues.flatMap((value) => tokenizeResumeDetail(value)),
-  );
-  const repeatsMetadataOnly =
-    tokens.length <= 10 &&
-    tokens.every((token) => combinedMetadataTokens.has(token));
-
-  return metadataValues.includes(normalizedGenerated) || repeatsMetadataOnly;
-}
-
-function selectEntrySummary(input: {
-  generated: string | null | undefined;
-  profile: string | null | undefined;
-  title: string | null | undefined;
-  subtitle: string | null | undefined;
-  location: string | null | undefined;
-  dateRange: string | null | undefined;
-}): string | null {
-  const generatedCandidate = input.generated?.trim() || null;
-  const profileCandidate = input.profile?.trim() || null;
-  const generated = isProfessionalResumeSummary(generatedCandidate)
-    ? generatedCandidate
-    : null;
-  const profile = isProfessionalResumeSummary(profileCandidate)
-    ? profileCandidate
-    : null;
-
-  if (!profile) {
-    return generated;
-  }
-
-  if (isWeakGeneratedSummary({ ...input, generated })) {
-    return profile;
-  }
-
-  return generated;
-}
-
 /** Source IDs carry the model's restatements across languages; no wording guess. */
 function mergeExperienceBullets(input: {
   entryId: string;
@@ -818,17 +725,17 @@ function mergeExperienceBullets(input: {
     index,
   }));
   const covered = new Set<string>();
-  const lines = input.tailored.flatMap((text, index) => {
+  const assignedIds = new Set<string>();
+  const lines = input.tailored.map((text, index) => {
     const refs = sources.filter(
       (source) =>
         input.sourceIds?.[index]?.includes(source.id) ||
         source.text.trim() === text.trim(),
     );
-    // Keep source facts once. A partly overlapping combined line is dropped;
-    // its uncovered facts are retained below and reach the language writer.
-    if (refs.some((source) => covered.has(source.id))) return [];
+    // A source can support several distinct lines. Only use coverage to
+    // decide which originals still need a hidden row.
     refs.forEach((source) => covered.add(source.id));
-    return [{ text, refs }];
+    return { text, refs };
   });
   // Every saved achievement stays on the draft. The ones the writer chose are
   // shown; the rest are kept hidden for the person to show again, so a long
@@ -843,20 +750,20 @@ function mergeExperienceBullets(input: {
       })),
   );
   return lines.map(({ text, refs }, index) => {
-    const bullet = createBullet(
-      refs[0]
-        ? `${input.entryId}_achievement_${refs[0].index}`
-        : `${input.entryId}_bullet_${index + 1}`,
-      text,
-      input.updatedAt,
-      input.origin,
-      [
-        ...input.sharedRefs,
-        ...refs.map((source) =>
-          createSourceRef("profile", source.id, source.text),
-        ),
-      ],
-    );
+    const sourceKey = refs[0]
+      ? `${input.entryId}_achievement_${refs[0].index}`
+      : null;
+    const id =
+      sourceKey && !assignedIds.has(sourceKey)
+        ? sourceKey
+        : `${input.entryId}_bullet_${index + 1}`;
+    assignedIds.add(id);
+    const bullet = createBullet(id, text, input.updatedAt, input.origin, [
+      ...input.sharedRefs,
+      ...refs.map((source) =>
+        createSourceRef("profile", source.id, source.text),
+      ),
+    ]);
     return shownCount > 0 && index >= shownCount
       ? { ...bullet, included: false }
       : bullet;
@@ -1066,14 +973,7 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
         startDate: profileExperience?.startDate ?? generatedDates.startDate,
         endDate: profileExperience?.endDate ?? generatedDates.endDate,
         isCurrent: profileExperience?.isCurrent ?? generatedDates.isCurrent,
-        summary: selectEntrySummary({
-          generated: entry.summary,
-          profile: profileExperience?.summary,
-          title: canonicalTitle,
-          subtitle: canonicalEmployer,
-          location: canonicalLocation,
-          dateRange: canonicalDateRange ?? entry.dateRange,
-        }),
+        summary: entry.summary ?? profileExperience?.summary ?? null,
         bullets: [],
         updatedAt: createdAt,
         origin,
@@ -1186,13 +1086,23 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
     );
   }
 
+  const hiddenProjects = (profile?.projects ?? [])
+    .filter((project) => draft.hiddenProjectIds?.includes(project.id))
+    .map((project) => ({
+      profileRecordId: project.id,
+      name: project.name,
+      role: project.role,
+      summary: project.summary,
+      outcome: project.outcome,
+      bullets: [],
+    }));
   const projectEntries = orderEntriesNewestFirst(
-    draft.projectEntries.map((entry, index) => {
+    [...draft.projectEntries, ...hiddenProjects].map((entry, index) => {
       const profileProject = profile?.projects.find(
         (project) => project.id === entry.profileRecordId,
       );
 
-      return createEntry({
+      const projectEntry = createEntry({
         id: entry.profileRecordId
           ? `project_${entry.profileRecordId}`
           : `project_entry_${index + 1}`,
@@ -1208,13 +1118,23 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
           outcome: entry.outcome,
           skills: profileProject?.skills,
         }),
-        bullets: entry.bullets,
         updatedAt: createdAt,
         origin,
         sortOrder: index,
         profileRecordId: entry.profileRecordId,
         sourceRefs: sharedRefs,
       });
+      projectEntry.included = index < draft.projectEntries.length;
+      projectEntry.bullets = entry.bullets.map((text, bulletIndex) =>
+        createBullet(
+          `${projectEntry.id}_bullet_${bulletIndex + 1}`,
+          text,
+          createdAt,
+          origin,
+          sharedRefs,
+        ),
+      );
+      return projectEntry;
     }),
   );
 
@@ -1434,7 +1354,7 @@ export function buildPreviewSectionsFromResumeDraft(
     .sort((left, right) => left.sortOrder - right.sortOrder)
     .map((section) => ({
       heading: section.label,
-      lines: toSectionPreviewLines(section, Boolean(draft.writtenLanguage)),
+      lines: toSectionPreviewLines(section, draft),
     }))
     .filter((section) => section.lines.length > 0);
 }
@@ -1450,8 +1370,8 @@ export function buildTailoredResumeTextFromResumeDraft(
     .join("\n\n");
 
   return [
-    identity.fullName ?? profile.fullName,
-    identity.headline ?? profile.headline,
+    identity.fullName,
+    identity.headline,
     joinCompact(
       [
         identity.location,
@@ -1475,7 +1395,6 @@ export function buildResumeRenderDocument(
 ): ResumeRenderDocument {
   const orderedDraft = normalizeResumeDraftEntryOrdering(draft);
   const includePreviewAnchors = options?.includePreviewAnchors ?? false;
-
   return {
     ...buildResumeRenderHeader(profile, orderedDraft),
     ...(includePreviewAnchors ? { includePreviewAnchors } : {}),
@@ -1498,10 +1417,7 @@ export function buildResumeRenderDocument(
           .filter((entry) => entry.included)
           .sort((left, right) => left.sortOrder - right.sortOrder)
           .map((entry) => {
-            const dateRange = formatEntryDateRange(
-              entry,
-              Boolean(draft.writtenLanguage),
-            );
+            const dateRange = formatEntryDateRange(entry, draft);
 
             return {
               id: entry.id,

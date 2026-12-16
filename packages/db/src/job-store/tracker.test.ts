@@ -1,10 +1,18 @@
-import type { FoundJob } from "@nestor/contracts";
+import {
+  AI_ACCESS_MESSAGES,
+  JobFilterSchema,
+  SubmissionOutcomeRecordSchema,
+  type FoundJob,
+} from "@nestor/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
 import {
   approveOriginalResumesForTests,
+  createResumeStore,
+  createSendGuards,
   openJobStore,
+  seedTrackerDemo,
   type JobStore,
 } from "./job-store";
 import { createTrackerStore, trackerPageSql } from "./tracker";
@@ -59,6 +67,287 @@ function sent(count: number) {
 }
 
 describe("applications tracker", () => {
+  it("lets one application in a reply batch be undone independently, preserving later edits", () => {
+    const { store, tracker, ids, send } = sent(3);
+    send(ids);
+    const first = ids[0]!;
+    const second = ids[1]!;
+    const journal = tracker.setStatus([first, second], "rejected").undoId!;
+    for (const id of [first, second]) {
+      store.sql(
+        `INSERT INTO tracker_reply_changes
+           (undo_id, job_id, status_before, status_after, outcome, automatic)
+         VALUES (?, ?, 'applied', 'rejected', 'rejected', 1)`,
+      ).run(journal, id);
+    }
+    expect(tracker.replyChanges()).toHaveLength(2);
+    expect(tracker.undoChange(journal, ids[2])).toEqual({ changed: 0, skipped: 0 });
+    expect(tracker.replyChanges()).toHaveLength(2);
+    expect(tracker.undoChange(journal, first).changed).toBeGreaterThan(0);
+    expect(tracker.getRow(first)?.status).toBe("applied");
+    expect(tracker.getRow(second)?.status).toBe("rejected");
+    expect(tracker.replyChanges()).toEqual([expect.objectContaining({
+      undoId: journal, jobId: second, automatic: true, source: "mailbox",
+      statusBefore: "applied", statusAfter: "rejected",
+    })]);
+    expect(tracker.undoChange(journal, first).changed).toBe(0);
+    tracker.setStatus([second], "interview");
+    expect(tracker.undoChange(journal).skipped).toBeGreaterThan(0);
+    expect(tracker.getRow(second)?.status).toBe("interview");
+    expect(tracker.replyChanges()).toEqual([]);
+  });
+
+  it("projects historical presses once per application and respects operator decisions, Undo and archive", async () => {
+    const { store, tracker, ids } = sent(5);
+    const apps = createApplicationStore(store);
+    const rows = ids.map((jobId) => apps.forJobs([jobId])[0]!);
+    const at = "2026-12-01T10:00:00.000Z";
+    const record = (
+      index: number,
+      key: string,
+      revision: string,
+      uncertain = true,
+    ) => {
+      const row = rows[index]!;
+      const receipt = SubmissionOutcomeRecordSchema.parse({
+        id: `out_${key}_${revision}`,
+        idempotencyKey: key,
+        preflightId: `pre_${key}`,
+        authorityEnvelopeId: "env_test",
+        authorityRevision: 1,
+        jobId: String(row.jobId),
+        applicationRecordId: `application_${row.id}`,
+        runId: `application_run_${row.id}`,
+        resultId: `application_${row.id}_attempt_1`,
+        outcome: uncertain ? "outcome_uncertain" : "not_submitted",
+        attemptedAt: at,
+        verifiedAt: uncertain ? null : at,
+        evidence: [
+          {
+            id: `ev_${key}_${revision}`,
+            kind: "operator_confirmation",
+            observedAt: at,
+            destination: { origin: "https://example.test", safePath: "/apply" },
+            artifactRefId: null,
+            summary: `Evidence ${key} ${revision}`,
+          },
+        ],
+        retry: {
+          eligible: false,
+          blockReason: uncertain ? "outcome_uncertain" : "policy_decision",
+        },
+      });
+      store
+        .sql("INSERT INTO send_outcomes (id,job_id,value) VALUES (?,?,?)")
+        .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+      const {
+        idempotencyKey,
+        preflightId,
+        authorityEnvelopeId,
+        authorityRevision,
+        jobId,
+        applicationRecordId,
+        runId,
+        resultId,
+        outcome,
+      } = receipt;
+      store
+        .sql(
+          `INSERT INTO send_keys (id,idempotency_key,preflight_id,value) VALUES (?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET value=excluded.value`,
+        )
+        .run(
+          `sk_${key}`,
+          key,
+          receipt.preflightId,
+          JSON.stringify({
+            id: `sk_${key}`,
+            idempotencyKey,
+            preflightId,
+            authorityEnvelopeId,
+            authorityRevision,
+            jobId,
+            applicationRecordId,
+            runId,
+            resultId,
+            outcome,
+            outcomeId: receipt.id,
+            status: uncertain ? "outcome_uncertain" : "resolved",
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+          }),
+        );
+      return receipt;
+    };
+    const save = (index: number, receipt: ReturnType<typeof record>) =>
+      store
+        .sql(
+          `UPDATE applications SET attempt=?, state=?, posting_closed=?, disposition=?,
+        submission_outcome_id=?, submission_outcome_json=? WHERE id=?`,
+        )
+        .run(
+          index === 2 ? 2 : 1,
+          index === 4 ? "uncertain" : "stopped",
+          Number(index === 2),
+          index === 3 ? "blocked" : null,
+          receipt.id,
+          JSON.stringify(receipt),
+          rows[index]!.id,
+        );
+    save(0, record(0, "first", "press"));
+    save(1, record(1, "second", "press"));
+    save(2, record(2, "fourth", "failed", false));
+    const siblings = ["one", "two", "three"];
+    for (const key of siblings) {
+      record(2, key, "press");
+      record(2, key, "checked", false);
+    }
+    save(3, record(3, "stale", "press"));
+    save(4, record(4, "current", "press"));
+    // Only the application still waiting on its send's outcome is open
+    // work, as Home and Applications' Unconfirmed filter count it. The
+    // stopped, closed and blocked ones were settled as work: their uncertain
+    // presses stay in their send history, not in Needs you.
+    expect(tracker.counts()).toMatchObject({ needs_you: 1, not_sent: 4 });
+    const checked = record(3, "stale", "checked", false);
+    expect(tracker.counts()).toMatchObject({ needs_you: 1, not_sent: 4 });
+    for (const key of siblings) record(2, key, "undo");
+
+    const filters = { statuses: ["needs_you" as const] };
+    const active = tracker.list(filters);
+    expect(active).toMatchObject({
+      total: 1,
+      counts: { needs_you: 1, not_sent: 4, applying: 0 },
+    });
+    expect(active.rows).toMatchObject([
+      { id: ids[4], work: "uncertain", status: "applying", attemptedAt: at },
+    ]);
+    expect(tracker.selectedIds({ filter: filters, except: [] })).toEqual([
+      ids[4],
+    ]);
+    expect(tracker.list({ ...filters, text: "Northfield" }).total).toBe(1);
+    expect(
+      tracker
+        .list({ statuses: ["not_sent"] })
+        .rows.map((row) => row.id)
+        .sort(),
+    ).toEqual(ids.slice(0, 4).sort());
+    expect(apps.getSubmissionReceipt(rows[3]!.id)).toEqual(checked);
+    expect(apps.needsYou.counts().applicationActions).toBe(1);
+    expect(
+      apps
+        .listApplications({ state: "uncertain" })
+        .rows.map((row) => [row.id, row.uncertainSendCount]),
+    ).toEqual([[rows[4]!.id, 1]]);
+    // History intact: the stopped ones still carry their unconfirmed presses.
+    expect(apps.getSendReview(rows[0]!.id)?.uncertainCount).toBe(1);
+    expect(apps.getSendReview(rows[1]!.id)?.uncertainCount).toBe(1);
+    const closed = rows[2]!;
+    expect(apps.getApplication(closed.id)).toMatchObject({
+      state: "closed",
+      attempt: 2,
+    });
+    const review = apps.getSendReview(closed.id)!;
+    expect(review.uncertainCount).toBe(3);
+    expect([review.receipt!, ...review.others].map((r) => r.id).sort()).toEqual(
+      ["out_fourth_failed", "out_one_undo", "out_three_undo", "out_two_undo"],
+    );
+    expect(apps.canResolveUncertainSend(closed.id, review.receipt!)).toBe(true);
+    tracker.setArchived([closed.jobId], true);
+    expect(tracker.counts().needs_you).toBe(1);
+    expect(apps.needsYou.counts().applicationActions).toBe(1);
+    expect(apps.listApplications({ state: "uncertain" }).rows).toHaveLength(1);
+    expect(tracker.list({ archived: true }).rows).toMatchObject([
+      { id: closed.jobId },
+    ]);
+    const guards = createSendGuards(store);
+    for (const key of siblings) {
+      const prior = [review.receipt!, ...review.others].find(
+        (r) => r.idempotencyKey === key,
+      )!;
+      const outcome = SubmissionOutcomeRecordSchema.parse({
+        ...prior,
+        id: `out_${key}_rechecked`,
+        outcome: "not_submitted",
+        verifiedAt: at,
+        retry: { eligible: false, blockReason: "policy_decision" },
+      });
+      const result = await guards.resolveSubmissionOutcome({
+        expectedOutcomeId: prior.id,
+        expectedIdempotencyRevision: 1,
+        outcome,
+      });
+      expect(result.status).toBe("recorded");
+      expect(apps.resolveUncertainSend(closed.id, outcome)).toBe(true);
+    }
+    expect(apps.getSendReview(closed.id)?.uncertainCount).toBe(0);
+    const closedRow = tracker.getRow(closed.jobId);
+    expect(closedRow?.work).toBe("closed");
+    expect(closedRow?.archivedAt).toEqual(expect.any(String));
+    expect(
+      store
+        .sql(
+          "SELECT state, posting_closed, submission_outcome_id FROM applications WHERE id=?",
+        )
+        .get(closed.id),
+    ).toEqual({
+      state: "stopped",
+      posting_closed: 1,
+      submission_outcome_id: "out_fourth_failed",
+    });
+    expect(store.sql("SELECT COUNT(*) AS n FROM send_outcomes").get()).toEqual({
+      n: 18,
+    });
+    const stopped = rows[0]!;
+    tracker.setArchived([stopped.jobId], true);
+    const prior = apps.getSubmissionReceipt(stopped.id)!;
+    const confirmed = SubmissionOutcomeRecordSchema.parse({
+      ...prior,
+      id: "out_first_verified",
+      outcome: "submitted",
+      verifiedAt: at,
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    expect(
+      (
+        await guards.resolveSubmissionOutcome({
+          expectedOutcomeId: prior.id,
+          expectedIdempotencyRevision: 1,
+          outcome: confirmed,
+        })
+      ).status,
+    ).toBe("recorded");
+    const stoppedRow = tracker.getRow(stopped.jobId);
+    expect(stoppedRow?.status).toBe("applied");
+    expect(stoppedRow?.archivedAt).toEqual(expect.any(String));
+    expect(apps.getSubmissionReceipt(stopped.id)).toEqual(confirmed);
+  });
+
+  it("counts the full bulk selection beyond 1,000 across pages and searches", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 1030 }, (_, i) => job(i + 1)),
+    });
+    seedTrackerDemo(store, added);
+    const tracker = createTrackerStore(store);
+    tracker.setStatus(added.slice(0, 5), "interview");
+    const filter = { statuses: ["applied" as const], text: "Northfield" };
+    const first = tracker.list({ ...filter, limit: 50 });
+    expect(first).toMatchObject({ total: 1025, totalCapped: false });
+    expect(first.rows).toHaveLength(50);
+    expect(first.nextCursor).toBeTruthy();
+    expect(tracker.list({ ...filter, cursor: first.nextCursor }).total).toBe(
+      tracker.selectedIds({ filter, except: [] }).length,
+    );
+    expect(tracker.list().total).toBe(1030);
+    expect(tracker.list({ statuses: ["applied", "applied"] }).total).toBe(1025);
+  });
+
   it("tracks an application from Apply's queue to sent, and the job leaves Shortlisted", () => {
     const { store, tracker, ids, send } = sent(2);
     expect(tracker.counts().applying).toBe(2);
@@ -74,6 +363,210 @@ describe("applications tracker", () => {
     expect(row.work).toBeNull();
     expect(store.getJob(ids[0]!)?.stage).toBe("applied");
     expect(tracker.counts()).toMatchObject({ applying: 1, applied: 1 });
+  });
+
+  it("schedules only the exact recorded application and positive attempt identity", () => {
+    const { store } = sent(1);
+    const apps = createApplicationStore(store);
+    const { id, attempt } = apps.claimNext()!;
+    expect(apps.beginSubmission(id, attempt)).toBe(true);
+    apps.submissionUnknown(id, attempt);
+    const app = `application_${id}`;
+    const check = (resultId: string) => {
+      const receipt = { applicationRecordId: app, outcome: "outcome_uncertain", resultId };
+      store.sql("UPDATE applications SET submission_outcome_json=? WHERE id=?").run(JSON.stringify(receipt), id);
+      return apps.scheduleReceiptCheck(id, attempt);
+    };
+    expect(check(`${app}_attempt_0`)).toBe(false);
+    expect(check(`${app}_attempt_01`)).toBe(false);
+    expect(check(`${app}Xattempt_1`)).toBe(false);
+    expect(check(`${app}_attempt_${attempt + 1}`)).toBe(false);
+    expect(check(`${app}_attempt_${attempt}`)).toBe(true);
+  });
+
+  it("counts a pending receipt check as work and keeps the send uncertain until the check ends", () => {
+    const { store, tracker, send } = sent(2);
+    const apps = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+    const shortlist = JobFilterSchema.parse({ stage: "resume" });
+    const scheduled = apps.claimNext()!;
+    const other = apps.claimNext()!;
+    const { id, attempt, jobId } = scheduled;
+    expect(apps.scheduleReceiptCheck(id, attempt + 1)).toBe(false);
+    expect(apps.beginSubmission(id, attempt)).toBe(true);
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(true);
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(false);
+    expect(apps.hasPendingReceiptCheck()).toBe(false);
+    apps.submissionUnknown(id, attempt);
+    expect(apps.beginSubmission(other.id, other.attempt)).toBe(true);
+    apps.submissionUnknown(other.id, other.attempt);
+
+    expect(apps.pendingReceiptChecks().map((row) => row.id)).toEqual([id]);
+    expect(apps.getSendReview(id)?.uncertainCount).toBe(1);
+    expect(apps.getApplication(id)).toMatchObject({
+      receiptCheckPending: true,
+      state: "uncertain",
+    });
+    expect(tracker.counts()).toMatchObject({ applying: 1, needs_you: 1 });
+    expect(tracker.list({ statuses: ["applying"] }).rows).toMatchObject([
+      { id: jobId, receiptCheckPending: true, work: "uncertain" },
+    ]);
+    expect(tracker.list({ statuses: ["needs_you"] }).rows).toMatchObject([
+      { id: other.jobId },
+    ]);
+    expect(apps.listApplications({ state: "uncertain" }).rows).toMatchObject([
+      { id: other.id },
+    ]);
+    expect(apps.needsYou.counts().applicationActions).toBe(1);
+    expect(resumes.statusCounts(shortlist)).toMatchObject({
+      checking_receipt: 1,
+      uncertain: 1,
+    });
+    expect(
+      store.listJobs({ ...shortlist, shortlistStatus: "checking_receipt" }).rows,
+    ).toMatchObject([{ id: jobId }]);
+
+    expect(apps.finishReceiptCheck(id, attempt + 1)).toBe(false);
+    expect(apps.hasPendingReceiptCheck()).toBe(true);
+    expect(apps.finishReceiptCheck(id, attempt)).toBe(true);
+    expect(apps.hasPendingReceiptCheck()).toBe(false);
+    expect(apps.needsYou.counts().applicationActions).toBe(2);
+    expect(tracker.counts()).toMatchObject({ applying: 0, needs_you: 2 });
+    const afterCheck = resumes.statusCounts(shortlist);
+    expect(afterCheck.checking_receipt ?? 0).toBe(0);
+    expect(afterCheck.uncertain).toBe(2);
+
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(true);
+    send([jobId]);
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(false);
+    // Reopening the same receipt later must not revive the interrupted check.
+    store.sql(
+      "UPDATE applications SET state='uncertain', submitted_at=NULL WHERE id=?",
+    ).run(id);
+    expect(apps.hasPendingReceiptCheck()).toBe(false);
+    expect(apps.needsYou.counts().applicationActions).toBe(2);
+  });
+
+  it("tracks delayed check_at timing across due queries, tracker rows, and explicit stop", () => {
+    const { store, tracker } = sent(2);
+    const apps = createApplicationStore(store);
+    const delayed = apps.claimNext()!;
+    const immediate = apps.claimNext()!;
+    const t0 = Date.parse("2026-12-14T12:00:00.000Z");
+    const checkAt = t0 + 300_000;
+    const deliveryUpdates: Array<number[] | null> = [];
+    store.onChange((change) => {
+      if (change.deliveryChanged) deliveryUpdates.push(change.ids);
+    });
+
+    expect(apps.beginSubmission(delayed.id, delayed.attempt)).toBe(true);
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, { checkAt }),
+    ).toBe(true);
+    // Re-scheduling with the same timestamp is a no-op; omitting checkAt keeps the scheduled time.
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, { checkAt }),
+    ).toBe(false);
+    expect(apps.scheduleReceiptCheck(delayed.id, delayed.attempt)).toBe(false);
+    apps.submissionUnknown(delayed.id, delayed.attempt);
+    expect(deliveryUpdates).toEqual([[delayed.jobId], [delayed.jobId]]);
+
+    expect(apps.hasPendingReceiptCheck()).toBe(true);
+    expect(apps.hasDueReceiptCheck(t0)).toBe(false);
+    expect(apps.pendingReceiptChecks({ dueAt: t0 })).toEqual([]);
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBe(checkAt);
+    expect(apps.getApplication(delayed.id)).toMatchObject({
+      state: "uncertain",
+      receiptCheckPending: true,
+      receiptCheckAt: new Date(checkAt).toISOString(),
+    });
+    expect(
+      tracker
+        .list({ statuses: ["applying"] })
+        .rows.find((row) => row.id === delayed.jobId),
+    ).toMatchObject({
+      id: delayed.jobId,
+      work: "uncertain",
+      receiptCheckPending: true,
+      receiptCheckAt: new Date(checkAt).toISOString(),
+    });
+
+    // Once due, it enters due queries and nextPendingReceiptCheckAt clears.
+    expect(apps.hasDueReceiptCheck(checkAt)).toBe(true);
+    expect(apps.pendingReceiptChecks({ dueAt: checkAt }).map((r) => r.id)).toEqual([
+      delayed.id,
+    ]);
+    expect(apps.nextPendingReceiptCheckAt(checkAt)).toBeNull();
+
+    // Immediate (NULL check_at) checks are due right away without disturbing delayed ones.
+    expect(apps.beginSubmission(immediate.id, immediate.attempt)).toBe(true);
+    expect(apps.scheduleReceiptCheck(immediate.id, immediate.attempt)).toBe(true);
+    apps.submissionUnknown(immediate.id, immediate.attempt);
+    expect(apps.hasDueReceiptCheck(t0)).toBe(true);
+    expect(apps.pendingReceiptChecks({ dueAt: t0 }).map((r) => r.id)).toEqual([
+      immediate.id,
+    ]);
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBe(checkAt);
+
+    // Explicit stop cancels the delayed check and ordinary scheduleReceiptCheck does not override it.
+    expect(apps.finishReceiptCheck(delayed.id, delayed.attempt, "stopped")).toBe(
+      true,
+    );
+    expect(deliveryUpdates.at(-1)).toEqual([delayed.jobId]);
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBeNull();
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, {
+        checkAt: checkAt + 60_000,
+      }),
+    ).toBe(false);
+    // An explicit fresh check reschedule can re-arm it.
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, {
+        checkAt: checkAt + 60_000,
+        reschedule: true,
+      }),
+    ).toBe(true);
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBe(checkAt + 60_000);
+  });
+
+  it("keeps a recoverable account pause active in the tracker and Shortlisted until Stop", () => {
+    const { store, tracker, ids } = sent(3);
+    const [waiting, ordinary, active] = ids as [number, number, number];
+    const apps = createApplicationStore(store);
+    const pause = store.sql(
+      "UPDATE applications SET state = 'failed', error = ? WHERE job_id = ?",
+    );
+    const message = `Apply: ${AI_ACCESS_MESSAGES.funding}`;
+    pause.run(message, waiting);
+    pause.run("Site could not open.", ordinary);
+    const shortlist = JobFilterSchema.parse({ stage: "resume" });
+    const resumes = createResumeStore(store);
+    expect(tracker.counts()).toMatchObject({ applying: 2, not_sent: 1 });
+    expect(tracker.list({ statuses: ["not_sent"] }).rows).toMatchObject([
+      { id: ordinary, work: "failed" },
+    ]);
+    expect(tracker.getRow(waiting)).toMatchObject({
+      status: "applying",
+      work: "failed",
+      workError: message,
+    });
+    expect(
+      tracker.selectedIds({ filter: { statuses: ["applying"] }, except: [] }).sort(),
+    ).toEqual([waiting, active]);
+    expect(resumes.statusCounts(shortlist)).toMatchObject({
+      apply_paused: 1,
+      apply_failed: 1,
+      applying: 1,
+      can_apply: 1,
+    });
+    expect(store.listJobs({ ...shortlist, shortlistStatus: "apply_paused" }).rows)
+      .toMatchObject([{ id: waiting }]);
+    expect(tracker.setArchived([waiting], true).changed).toBe(0);
+    const row = apps.forJobs([waiting])[0]!;
+    expect(apps.stopByCause(row.id, "person")).toBe(true);
+    expect(tracker.counts()).toMatchObject({ applying: 1, not_sent: 2 });
+    expect(tracker.setArchived([waiting], true).changed).toBe(1);
+    expect(tracker.getRow(waiting)?.work).toBe("stopped");
   });
 
   it("counts and lists failed, stopped, closed, and skipped applications apart from Applying", () => {
@@ -613,5 +1106,114 @@ describe("applications tracker", () => {
     expect(undoneSecond.skipped).toBeGreaterThanOrEqual(1);
     expect(tracker.getRow(ids[1]!)?.archivedAt).not.toBeNull();
     expect(tracker.getRow(ids[1]!)?.status).toBe("no_reply");
+  });
+
+  it("excludes archived interviews and reminders from agenda, restores on unarchive, and ignores non-due event kinds for next_at", () => {
+    const { tracker, ids, send } = sent(2);
+    send(ids);
+    const [activeId, archivedId] = ids as [number, number];
+    const now = Date.now();
+
+    const activeReminder = tracker.addEvent({
+      jobId: activeId,
+      kind: "reminder",
+      title: "Active follow-up",
+      dueAt: new Date(now + 3_600_000).toISOString(),
+    });
+    const archivedInterview = tracker.addEvent({
+      jobId: archivedId,
+      kind: "interview",
+      title: "Archived screen",
+      dueAt: new Date(now - 3_600_000).toISOString(),
+    });
+    // Notes with a dueAt must not pollute next_at or due counts.
+    tracker.addEvent({
+      jobId: activeId,
+      kind: "note",
+      title: "Acknowledgement receipt",
+      dueAt: new Date(now - 2 * 3_600_000).toISOString(),
+    });
+    expect(tracker.getRow(activeId)?.nextTitle).toBe("Active follow-up");
+    expect(tracker.list({ due: true }).rows.map((r) => r.id)).toEqual([
+      archivedId,
+    ]);
+
+    tracker.setStatus([archivedId], "no_reply");
+    const archived = tracker.setArchived([archivedId], true);
+    expect(tracker.list({ due: true }).total).toBe(0);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      activeReminder.id,
+    ]);
+
+    const restored = tracker.setArchived([archivedId], false);
+    expect(tracker.list({ due: true }).total).toBe(1);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      archivedInterview.id,
+      activeReminder.id,
+    ]);
+
+    // Undoing restore re-archives and re-hides from both due list and agenda.
+    expect(tracker.undoChange(restored.undoId!).changed).toBe(1);
+    expect(tracker.list({ due: true }).total).toBe(0);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      activeReminder.id,
+    ]);
+
+    // Undoing original archive is skipped because row was touched by later archive cycle? No, back to archived state -> wait: undo restores original unarchived row!
+    expect(tracker.undoChange(archived.undoId!).changed).toBe(1);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      archivedInterview.id,
+      activeReminder.id,
+    ]);
+  });
+
+  it("matches exact punctuated titles and literal symbols consistently across list, total, each, and selectedIds", () => {
+    const { store, tracker, ids, send } = sent(5);
+    const [exactId, plainId, parensId, cppId, cloudId] = ids as [
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Web Engineer - JS/TS/Flutter", exactId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Web Engineer JS TS Flutter", plainId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Web Engineer (JS/TS/Flutter)", parensId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("C++ / .NET Systems Engineer", cppId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Cloud Network Engineer", cloudId);
+    send(ids);
+
+    for (const [text, expected] of [
+      ["Web Engineer - JS/TS/Flutter", [exactId]],
+      ["-", [exactId]],
+      ["JS/TS/Flutter", [parensId, exactId]],
+      ["C++", [cppId]],
+      [".NET", [cppId]],
+    ] as const) {
+      const page = tracker.list({ text });
+      expect(page.rows.map((row) => row.id), `list(${text})`).toEqual(expected);
+      expect(page.total, `total(${text})`).toBe(expected.length);
+      expect(
+        [...tracker.each({ text })].map((row) => row.id),
+        `each(${text})`,
+      ).toEqual(expected);
+      expect(
+        tracker.selectedIds({
+          filter: { text },
+          except: [],
+        }),
+        `selectedIds(${text})`,
+      ).toEqual([...expected].sort((a, b) => a - b));
+    }
   });
 });

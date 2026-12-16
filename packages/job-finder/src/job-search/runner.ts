@@ -26,7 +26,6 @@ import {
   type JobSearchRecord,
   type JobSearchStatus,
   type JobSearchSettingsInput,
-  type JobSearchProgress,
   type SourceInventory,
 } from "@nestor/contracts";
 import { abortable, concurrency, errorMessage } from "./async";
@@ -53,27 +52,7 @@ import type {
   JobSearchRunner,
   JobSearchRunnerDeps,
 } from "./types";
-
-type FitQueue = ReturnType<typeof createFitQueue>;
-type PendingRateLimitContinuation = ReturnType<
-  ReturnType<typeof createSearchSourcesStore>["pendingRateLimitContinuations"]
->[number];
-interface ActiveSearch {
-  suspended?: boolean;
-  controller: AbortController;
-  record: JobSearchRecord | null;
-  starting: Promise<JobSearchRecord> | null;
-  fits: FitQueue | null;
-  ready: Promise<FitQueue | null>;
-  setReady(fits: FitQueue | null): void;
-  queueProgress?: () => Partial<JobSearchProgress>;
-  flush?: () => void;
-  enqueue?: (
-    target: JobDiscoveryTarget,
-    force: boolean,
-    full?: boolean,
-  ) => void;
-}
+import type { FitQueue, PendingRateLimitContinuation, ActiveSearch } from "./search-run-state";
 
 /** How long site progress gathers before it commits in one write. */
 const SOURCE_WRITE_GATHER_MS = 200;
@@ -93,22 +72,29 @@ export function createJobSearchRunner(
   let recovery: {
     controller: AbortController;
     result: Promise<number>;
+    revision: string;
+    selected: Set<number> | null;
   } | null = null;
   let revision = 0,
     siteDirty = false;
   let continuation: {
     timer: ReturnType<typeof setTimeout>;
     delay: number;
+    selected: Set<number> | null;
   } | null = null;
+  let deferredSelection: Set<number> | null = null;
+  let refusedSelection: Set<number> | null = null;
   let fitRetryDelay = FIT_RETRY_INITIAL_MS;
   let rateLimitContinuation: ReturnType<typeof setTimeout> | null = null;
   let recoveryQueue: FitQueue | null = null;
   let recoveryBackgroundIds: Set<number> | null = null;
   let recoveryRefreshRequested = false;
+  let recoveryPassScored = 0;
   let recoveryError: string | null = null;
   let fitRequestRejected = false;
   const providerWaits = new Set<object>();
   let visibleIds: readonly number[] = [];
+  let lastRemoteCountsAsAnyLocation = deps.readRemoteCountsAsAnyLocation?.();
   const clearRateLimitContinuationTimer = () => {
     if (rateLimitContinuation) clearTimeout(rateLimitContinuation);
     rateLimitContinuation = null;
@@ -163,14 +149,18 @@ export function createJobSearchRunner(
     if (continuation) clearTimeout(continuation.timer);
     continuation = null;
   };
-  const armFit = (delay: number, work: () => Promise<number>) => {
+  const armFit = (
+    delay: number,
+    work: () => Promise<number>,
+    selected: Set<number> | null = null,
+  ) => {
     clearFitContinuation();
     const timer = setTimeout(() => {
       continuation = null;
       void work().catch(() => undefined);
     }, delay);
     timer.unref();
-    continuation = { timer, delay };
+    continuation = { timer, delay, selected };
   };
   const fitAccessBlocked = () => {
     if (aiAccess.status() === "blocked") fitRefused = true;
@@ -185,14 +175,25 @@ export function createJobSearchRunner(
       : {}),
     canResume: () =>
       !recovery && !active && !fitRequestRejected && !fitAccessBlocked(),
-    onDeferred: clearFitContinuation,
-    onResume: (delayMs) => scheduleFit(delayMs),
+    onDeferred: () => {
+      deferredSelection = recovery
+        ? recovery.selected
+        : (continuation?.selected ?? null);
+      clearFitContinuation();
+      notify(true);
+    },
+    onResume: (delayMs) => scheduleFit(delayMs, false, deferredSelection),
   });
-  const scheduleFit = (delay = 300, failedWithoutProgress = false) => {
+  const scheduleFit = (
+    delay = 300,
+    failedWithoutProgress = false,
+    selected: Set<number> | null = null,
+  ) => {
     if (fitLifetime.signal.aborted || fitRequestRejected || fitAccessBlocked())
       return;
     if (!active && applyCoordinator.isApplyActive()) {
       applyCoordinator.defer();
+      deferredSelection = selected;
       return;
     }
     // Overlapping drains can finish the same live queue. Count its wait once.
@@ -203,12 +204,16 @@ export function createJobSearchRunner(
     );
     if (failedWithoutProgress)
       fitRetryDelay = Math.min(2 * wait, FIT_RETRY_MAX_MS);
-    armFit(wait, () => runner.scoreUnscored());
+    armFit(
+      wait,
+      () => runner.scoreUnscored(false, selected ? [...selected] : undefined),
+      selected,
+    );
   };
   const resetFitBackoff = () => {
     fitRetryDelay = FIT_RETRY_INITIAL_MS;
     if (continuation && continuation.delay > FIT_RETRY_INITIAL_MS)
-      scheduleFit(FIT_RETRY_INITIAL_MS);
+      scheduleFit(FIT_RETRY_INITIAL_MS, false, continuation.selected);
   };
   let profileFitTimer: ReturnType<typeof setTimeout> | null = null;
   let releaseFitPause: (() => void) | null = null;
@@ -226,6 +231,7 @@ export function createJobSearchRunner(
       if (profileFitTimer !== timer) return;
       const contextChanged = syncFitContextForView(context);
       refreshed = true;
+      if (contextChanged) notify();
       const fits = active?.fits ?? recoveryQueue;
       if (fits) {
         enqueueSavedFits(fits, contextChanged, fits === active?.fits);
@@ -266,6 +272,7 @@ export function createJobSearchRunner(
   const noteFitFailure = (error: unknown): string | null => {
     const access = getAiProviderAccessFailure(error);
     if (!access) return null;
+    refusedSelection = recovery?.selected ?? null;
     clearFitContinuation();
     fitRefused = true;
     return access.message;
@@ -279,7 +286,16 @@ export function createJobSearchRunner(
     }
     // This is the account's designated recheck. It must reach the provider
     // while blocked so a real answer can release the waiting work.
-    armFit(300, () => runner.scoreUnscored("accessRecheck"));
+    const selected = refusedSelection;
+    armFit(
+      300,
+      () =>
+        runner.scoreUnscored(
+          "accessRecheck",
+          selected ? [...selected] : undefined,
+        ),
+      selected,
+    );
     return true;
   };
   const aiAccess = deps.aiAccess ?? APP_AI_ACCESS;
@@ -298,8 +314,13 @@ export function createJobSearchRunner(
   let parked: Parked | null = null;
   const park = (block: Parked) => {
     if (continuation || recovery) {
+      if (!block.requestRejected) {
+        fitRefused = true;
+        refusedSelection = recovery
+          ? recovery.selected
+          : (continuation?.selected ?? null);
+      }
       clearFitContinuation();
-      if (!block.requestRejected) fitRefused = true;
       recoveryError = block.message;
       recovery?.controller.abort();
       notify();
@@ -361,13 +382,13 @@ export function createJobSearchRunner(
       retryRefused();
       if (
         !active &&
-        search?.state === "failed" &&
+        (search?.state === "failed" || search?.state === "done") &&
         isAiProviderAccessMessage(search.error)
       )
         scheduleRateLimitContinuation();
     }
   });
-  const offAiRecheck = aiAccess.onRecheck(retryRefused);
+  const offAiRecheck = aiAccess.onRecheck(retryRefused, ["discovery", "fit"]);
   // A refusal saved before this start is tried again now, unless the
   // account is known to refuse still.
   if (fitRefused && aiAccess.status() !== "blocked") retryRefusedFit();
@@ -387,8 +408,21 @@ export function createJobSearchRunner(
         applyCoordinator.noteApplyBusy();
       return;
     }
-    if (change.cause === "profile" || change.cause === "settings") {
+    if (change.cause === "profile") {
       scheduleProfileFit();
+      return;
+    }
+    if (change.cause === "settings") {
+      active?.wakeBrowserPool?.();
+      deps.engine.wakeBrowserQueue?.();
+      const nextRemote = deps.readRemoteCountsAsAnyLocation?.();
+      const remoteChanged =
+        deps.readRemoteCountsAsAnyLocation === undefined ||
+        nextRemote !== lastRemoteCountsAsAnyLocation;
+      lastRemoteCountsAsAnyLocation = nextRemote;
+      if (remoteChanged) {
+        scheduleProfileFit();
+      }
       return;
     }
     if (change.cause === "application_fit" && visibleIds.length) {
@@ -425,6 +459,15 @@ export function createJobSearchRunner(
         void pending.result.then(continueFit, continueFit);
       } else scheduleFit();
     }
+    if (
+      change.cause === "move" ||
+      change.cause === "undo" ||
+      change.cause === "stage" ||
+      change.cause === "found" ||
+      change.cause === "fit"
+    ) {
+      notify();
+    }
   });
   const listeners = new Set<(status: JobSearchStatus) => void>();
   let notification: ReturnType<typeof setTimeout> | null = null;
@@ -433,21 +476,56 @@ export function createJobSearchRunner(
       ? resultRows.compact(search.id)
       : { sources: [], progress: null };
     const fits = deps.store.fitCounts();
+    const deferred = deps.store.deferredFitCount();
+    const fitRunning = Boolean(
+      (active && !active.controller.signal.aborted) ||
+      (recovery && !recovery.controller.signal.aborted),
+    );
+    const waitingOnApply = Boolean(
+      !active && !recovery && applyCoordinator.deferred && fits.checking > 0,
+    );
+    const recoveryProgress = recoveryQueue
+      ? {
+          fitActive: recoveryQueue.activeCount,
+          fitQueued: recoveryQueue.pendingCount,
+        }
+      : {};
+    const baseProgress =
+      compact.progress ??
+      (fitRunning || providerWaits.size > 0
+        ? {
+            httpQueued: 0,
+            httpActive: 0,
+            browserQueued: 0,
+            browserActive: 0,
+            processing: 0,
+            fitQueued: 0,
+            fitActive: 0,
+            needsYou: 0,
+            failed: 0,
+            partial: 0,
+          }
+        : null);
     return {
-      fitRunning: Boolean(
-        (active && !active.controller.signal.aborted) ||
-        (recovery && !recovery.controller.signal.aborted),
-      ),
+      fitRunning,
       fitError:
         fits.checking > 0 ? (recoveryError ?? search?.error ?? null) : null,
       fitChecking: fits.checking,
       fitRechecking: fits.rechecking,
+      ...(deferred > 0 ? { fitDeferred: deferred } : {}),
+      ...(waitingOnApply ? { fitWaitingOnApply: true } : {}),
+      ...(recovery &&
+      !recovery.controller.signal.aborted &&
+      recoveryPassScored > 0
+        ? { fitPassScored: recoveryPassScored }
+        : {}),
       search: search ? structuredClone(search) : null,
       parked: parked ? { ...parked } : null,
       ...compact,
-      progress: compact.progress
+      progress: baseProgress
         ? {
-            ...compact.progress,
+            ...baseProgress,
+            ...recoveryProgress,
             ...active?.queueProgress?.(),
             providerWaiting: providerWaits.size > 0,
           }
@@ -542,6 +620,7 @@ export function createJobSearchRunner(
     forced: {
       ids: ReadonlySet<string>;
       full: boolean;
+      freshStart?: boolean;
       fullIds?: ReadonlySet<string>;
       rateLimitContinuation?: {
         resumedAt: number;
@@ -549,6 +628,7 @@ export function createJobSearchRunner(
       };
     },
   ) => {
+    if (run.controller.signal.aborted) return;
     recoveryError = null;
     setMaxListeners(0, run.controller.signal);
     const signal = run.controller.signal,
@@ -617,10 +697,8 @@ export function createJobSearchRunner(
       limit: concurrency(deps.concurrency?.sources, 12),
       perHost: concurrency(deps.concurrency?.perHost, 2),
     });
-    const browserLimit = concurrency(
-      deps.concurrency?.browser ?? deps.browserPages?.(),
-      2,
-    );
+    const readBrowserLimit = () =>
+      concurrency(deps.concurrency?.browser ?? deps.browserPages?.(), 2);
     // Keep collect and read lanes separate for ordering (so streamed detail
     // reads never queue behind a long collection backlog), while strictly
     // enforcing the person's shared searchPages cap across both lanes together.
@@ -649,6 +727,7 @@ export function createJobSearchRunner(
         hosts: Map<string, HostBucket>;
         turn: number;
       }) => {
+        const browserLimit = readBrowserLimit();
         const keys = [...lane.hosts.keys()];
         for (
           let checked = 0;
@@ -689,6 +768,9 @@ export function createJobSearchRunner(
         get queued() {
           return countQueued();
         },
+        wake() {
+          pump();
+        },
         idle() {
           return totalActive === 0 && countQueued() === 0
             ? Promise.resolve()
@@ -710,6 +792,7 @@ export function createJobSearchRunner(
             lane.hosts.set(host, bucket);
           }
           const group = bucket;
+          const browserLimit = readBrowserLimit();
           if (totalActive >= browserLimit || group.active >= 1) {
             traceEvent("host_queue_wait", {
               kind: "queued",
@@ -804,6 +887,7 @@ export function createJobSearchRunner(
     );
     if (visibleIds.length) fits.prioritize(visibleIds);
     run.fits = fits;
+    run.wakeBrowserPool = () => browserPool.wake();
     run.queueProgress = () => ({
       httpActive: http.active,
       httpQueued: http.queued,
@@ -842,6 +926,7 @@ export function createJobSearchRunner(
         !current(source) ||
         source.counted ||
         !source.collected ||
+        pipeline.hasPendingDirectories(source) ||
         source.processed < source.row.cards
       )
         return;
@@ -853,12 +938,10 @@ export function createJobSearchRunner(
             : "done";
       // Inventory alone is not proof of access: the selected details must
       // also have finished, without an access or read failure.
-      if (
+      const shouldCompleteAccess =
         (source.row.state === "done" || source.row.state === "partial") &&
         ((source.row.failedReads === 0 && !source.row.partialReads) ||
-          source.row.found > 0)
-      )
-        source.completeAccess?.();
+          source.row.found > 0);
       source.row.phase = null;
       const outsideWindow = source.row.outsideWindow ?? 0;
       const windowLabel =
@@ -890,10 +973,10 @@ export function createJobSearchRunner(
           ? ` ${source.removed} removed by the site (HTTP 404 or 410), recorded closed without a read.`
           : "") +
         (source.row.failedReads
-          ? ` ${source.row.failedReads} listing reads need attention.`
+          ? ` ${source.row.failedReads} listing${source.row.failedReads === 1 ? "" : "s"} could not be read.`
           : "") +
         (source.row.partialReads
-          ? ` ${source.row.partialReads} listing reads stopped at partial text.`
+          ? ` ${source.row.partialReads} ${source.row.partialReads === 1 ? "listing was" : "listings were"} read in part.`
           : "") +
         (source.notes.length
           ? ` Collector note: ${source.notes.join(" ")}`
@@ -906,7 +989,8 @@ export function createJobSearchRunner(
           : "");
       // The settled row, queue acknowledgement and count commit together.
       // A crash cannot acknowledge work whose result was not saved.
-      deps.store.transaction(() => {
+      const accessResolved = deps.store.transaction(() => {
+        const resolved = shouldCompleteAccess && source.completeAccess?.();
         resultRows.put(run.record!.id, source.row);
         if (
           resultRows.settle(
@@ -917,9 +1001,20 @@ export function createJobSearchRunner(
           )
         )
           update(run, { sourcesDone: 1 });
+        return resolved;
       });
       dirty.delete(source);
       revision++;
+      delete source.completeAccess;
+      source.finishCheck?.(
+        accessResolved
+          ? "resolved"
+          : source.row.state === "needs_you"
+            ? "sign_in"
+            : "unconfirmed",
+      );
+      delete source.finishCheck;
+      if (source.row.state === "done") pipeline.releaseCardEvidence(source);
       source.urls.clear();
       emitResumedRateLimit(source.target.id, source.row.state);
       emitScheduledRateLimit(source.target.id);
@@ -928,14 +1023,26 @@ export function createJobSearchRunner(
       source: SourceWork,
       message: string,
       blockedBy?: SourceInventory["blockedBy"],
+      parkedHandoff = false,
     ) => {
       if (!current(source)) return;
       const signInRequired = blockedBy === "sign_in";
       const securityCheck = blockedBy === "security_check";
+      const verificationHandoff = securityCheck && parkedHandoff;
       const id = Number(source.target.id);
-      if (signInRequired) {
+      if (signInRequired || verificationHandoff) {
         source.row.state = "needs_you";
-        access.request(id, message);
+        const taskId = access.request(
+          id,
+          message,
+          verificationHandoff ? "captcha" : "sign_in",
+        );
+        deps.onSourceAccessRequested?.(
+          id,
+          taskId,
+          signal,
+          source.target.startingUrl,
+        );
       } else {
         source.row.state = source.row.cards ? "partial" : "failed";
         source.failure = message;
@@ -1072,23 +1179,46 @@ export function createJobSearchRunner(
     ) => {
       const readSignal = parentSignal;
       const siteId = Number(source.target.id);
+      let recordedHealth: {
+        lane: string;
+        signInState: string;
+        provider: string | undefined;
+      } | null = null;
       const recordHealthy = (
         signedIn: boolean,
-        inventory?: SourceInventory,
+        forceRecord = false,
+        nextLane = lane,
+        nextProvider?: string,
       ) => {
+        const nextSignIn =
+          lane === "browser" && signedIn ? "signed_in" : "not_required";
+        if (
+          !forceRecord &&
+          !settledState(source.row.state) &&
+          recordedHealth &&
+          recordedHealth.lane === nextLane &&
+          recordedHealth.signInState === nextSignIn &&
+          recordedHealth.provider === nextProvider
+        ) {
+          return;
+        }
         siteRows.record(
           siteId,
           {
             lastSearchedAt: new Date().toISOString(),
             health: "healthy",
             staleReason: null,
-            lane: inventory?.lane ?? lane,
-            signInState:
-              lane === "browser" && signedIn ? "signed_in" : "not_required",
-            ...(inventory?.provider ? { provider: inventory.provider } : {}),
+            lane: nextLane,
+            signInState: nextSignIn,
+            ...(nextProvider ? { provider: nextProvider } : {}),
           },
           false,
         );
+        recordedHealth = {
+          lane: nextLane,
+          signInState: nextSignIn,
+          provider: nextProvider,
+        };
         siteDirty = true;
       };
       const recordAccess = (count: number) => {
@@ -1099,15 +1229,24 @@ export function createJobSearchRunner(
           source.row.state === "failed"
         )
           return;
-        const pendingAccess = access.pending(siteId);
+        const pendingKind = access.pendingKind(siteId);
+        const pendingAccess = pendingKind !== null;
         const signedIn =
-          pendingAccess || siteRows.get(siteId)?.signInState === "signed_in";
+          pendingKind === "sign_in" ||
+          (lane === "browser" &&
+            siteRows.get(siteId)?.signInState === "signed_in");
         source.completeAccess ??= () => {
-          access.complete(siteId);
-          recordHealthy(signedIn);
+          const stillPendingKind = access.pendingKind(siteId);
+          const stillPending = stillPendingKind !== null;
+          const resolved = stillPending && access.complete(siteId);
+          recordHealthy(
+            signedIn || stillPendingKind === "sign_in",
+            stillPending,
+          );
+          return resolved;
         };
-        // Keep an open sign-in ticket pending (and avoid marking health healthy)
-        // until detail reads finish verifying access.
+        // Keep an open source access ticket pending (and avoid marking health
+        // healthy) until detail reads finish verifying access.
         if (pendingAccess) return;
         recordHealthy(signedIn);
       };
@@ -1158,18 +1297,6 @@ export function createJobSearchRunner(
           (source.row.outsideWindow ?? 0) + inventory.outsideWindowCount;
         write(source);
       }
-      // A resumed inventory, a boundary-stopped inventory, or an inventory
-      // that omitted out-of-window cards cannot prove queued cards were removed.
-      if (
-        inventory.complete &&
-        !inventory.resumed &&
-        !inventory.stoppedAtBoundary &&
-        !inventory.outsideWindowCount
-      )
-        pipeline.refresh(
-          source,
-          new Set(inventory.cards.map((card) => card.url)),
-        );
       recordAccess(
         inventory.cards.length + (inventory.outsideWindowCount ?? 0),
       );
@@ -1206,12 +1333,29 @@ export function createJobSearchRunner(
         });
         return;
       }
+      // Quick browser coverage can finish at familiar history without
+      // repeating every open card. Only a fresh full list proves absence.
+      const fresh =
+        inventory.complete &&
+        !inventory.needsYou &&
+        !inventory.blockedBy &&
+        (source.row.lane !== "browser" ||
+          sourceSettings(settings, source).depth === "thorough") &&
+        !inventory.resumed &&
+        !inventory.stoppedAtBoundary &&
+        !inventory.outsideWindowCount;
+      await pipeline.finishCollection(
+        source,
+        fresh ? new Set(inventory.cards.map((card) => card.url)) : undefined,
+        { listsOnlyActiveOpenings: inventory.listsOnlyActiveOpenings === true },
+      );
       source.collected = true;
       if (inventory.needsYou || inventory.blockedBy)
         needsAccess(
           source,
           `${source.target.label}: ${inventory.notes.join(" ") || (inventory.blockedBy === "security_check" ? "A browser security check blocked the search." : "The site's sign-in or verification attempt still needs you on the open page.")}`,
           inventory.blockedBy,
+          inventory.needsYou === true,
         );
       else if (!inventory.complete) {
         // Cards collected before a restart or by an earlier attempt count:
@@ -1226,49 +1370,73 @@ export function createJobSearchRunner(
         source.row.state !== "needs_you" &&
         source.row.state !== "failed"
       ) {
+        // Detail reads can outlive collection. Keep only the site health fields
+        // in this callback, so it doesn't pin the collector's entire inventory.
+        const { lane: collectedLane, provider } = inventory;
         source.completeAccess = () => {
+          const pendingKind = access.pendingKind(siteId);
+          const pendingAccess = pendingKind !== null;
           const signedIn =
-            access.pending(siteId) ||
-            siteRows.get(siteId)?.signInState === "signed_in";
-          access.complete(siteId);
-          recordHealthy(signedIn, inventory);
+            pendingKind === "sign_in" ||
+            (lane === "browser" &&
+              (recordedHealth !== null
+                ? recordedHealth.signInState === "signed_in"
+                : siteRows.get(siteId)?.signInState === "signed_in"));
+          const resolved = pendingAccess && access.complete(siteId);
+          recordHealthy(signedIn, pendingAccess, collectedLane, provider);
+          return resolved;
         };
       }
       write(source);
       markDone(source);
     };
+    let enqueued = 0;
     const enqueue = (
       target: JobDiscoveryTarget,
       force: boolean,
       full = false,
+      initial?: {
+        freshStart: boolean;
+        sitesById?: ReadonlyMap<
+          number,
+          { lane: string; validatedInstructionId: string | null }
+        >;
+      },
     ) => {
       if (signal.aborted) return;
       const before = states.get(target.id);
       if (before && !before.counted) return;
-      if (before?.counted) update(run, { sourcesDone: -1 });
-      else if (run.enqueue) update(run, { sourcesTotal: 1 });
+      enqueued++;
       const source = sourceWork(target, full);
-      source.earlierFailure = resultRows.failure(run.record!.id, target.id);
-      // Keep reading continues the same inventory. Retrying a changed
-      // source or explicitly starting it over makes a fresh attempt.
-      if (
-        before?.counted &&
-        (!full || before.target.startingUrl !== target.startingUrl)
-      )
-        resultRows.clearProgress(run.record!.id, target.id);
-      // Keep saved-result counts when restarting an interrupted source; URL
-      // identity in the job store keeps already saved postings out of reads.
-      const previous = resultRows.get(run.record!.id, target.id);
-      if (previous) {
-        source.row.found = previous.found;
-        source.row.added = previous.added;
-        source.row.merged = previous.merged ?? 0;
-        source.row.hidden = previous.hidden;
+      if (!initial?.freshStart) {
+        const previous = resultRows.get(run.record!.id, target.id);
+        source.earlierFailure = resultRows.failure(run.record!.id, target.id);
+        // A restart loads only pending sites into memory. Retrying a site
+        // settled before the restart still replaces its original attempt.
+        if (!initial) {
+          if (previous) {
+            update(run, { sourcesDone: -1 });
+            // Retry refreshes the entry page but keeps unfinished detail work.
+            // Only an edited address invalidates the listings themselves.
+            if (previous.url !== target.startingUrl)
+              resultRows.clearProgress(run.record!.id, target.id);
+            else if (!full)
+              resultRows.clearCollection(run.record!.id, target.id);
+          } else update(run, { sourcesTotal: 1 });
+        }
+        // Keep saved-result counts when restarting an interrupted source; URL
+        // identity in the job store keeps already saved postings out of reads.
+        if (previous) {
+          source.row.found = previous.found;
+          source.row.added = previous.added;
+          source.row.merged = previous.merged ?? 0;
+          source.row.hidden = previous.hidden;
+        }
+        resultRows.clearRateLimitContinuation(run.record!.id, target.id);
+        resultRows.plan(run.record!.id, target, full);
       }
-      resultRows.clearRateLimitContinuation(run.record!.id, target.id);
-      resultRows.plan(run.record!.id, target, full);
       states.set(target.id, source);
-      pipeline.restore(source);
+      pipeline.restore(source, !initial);
       const previousNavigation = source.navigation?.read(target.startingUrl);
       if (previousNavigation?.outcome?.notes.length) {
         source.notes = previousNavigation.outcome.notes;
@@ -1276,8 +1444,16 @@ export function createJobSearchRunner(
       }
       write(source);
       const numericSiteId = Number(target.id);
+      const finishCheck = deps.onSourceCheck?.(
+        numericSiteId,
+        target.startingUrl,
+        signal,
+      );
+      if (finishCheck) source.finishCheck = finishCheck;
       const persistedSite = Number.isInteger(numericSiteId)
-        ? siteRows.get(numericSiteId)
+        ? initial?.sitesById
+          ? (initial.sitesById.get(numericSiteId) ?? null)
+          : siteRows.get(numericSiteId)
         : null;
       const validatedInstructionId =
         target.validatedInstructionId ??
@@ -1342,27 +1518,52 @@ export function createJobSearchRunner(
     try {
       // One transaction for the initial rows; no 900-site status array crosses IPC.
       deps.store.transaction(() => {
+        const sitesById =
+          targets.length > 1
+            ? new Map(
+                (
+                  deps.store
+                    .sql(
+                      "SELECT id, lane, validated_instruction_id AS validatedInstructionId FROM job_sites",
+                    )
+                    .all() as {
+                    id: number;
+                    lane: string;
+                    validatedInstructionId: string | null;
+                  }[]
+                ).map((row) => [row.id, row]),
+              )
+            : undefined;
+        const initial = {
+          freshStart: Boolean(forced.freshStart),
+          ...(sitesById ? { sitesById } : {}),
+        };
         for (const target of targets)
           enqueue(
             target,
             forced.ids.has(target.id),
             forced.fullIds?.has(target.id) ??
               (forced.full && forced.ids.has(target.id)),
+            initial,
           );
         flush();
       });
-      run.enqueue = enqueue;
+      run.enqueue = (target, force, full) =>
+        deps.store.transaction(() => enqueue(target, force, full));
       await pipeline.start();
       run.setReady(fits);
       if (!sentFits.paused) enqueueSavedFits(fits, false, true);
       for (;;) {
+        // A retry can collect and queue new cards entirely during fits.drain().
+        // Idle collectors alone don't mean those cards have been processed.
+        const pass = enqueued;
         await abortable(Promise.all([http.idle(), browserPool.idle()]), signal);
         await pipeline.drain();
         if (http.active || browserPool.active) continue;
         await abortable(Promise.all([http.idle(), browserPool.idle()]), signal);
         await pipeline.drain();
         await fits.drain();
-        if (!http.active && !browserPool.active) break;
+        if (pass === enqueued && !http.active && !browserPool.active) break;
       }
       signal.throwIfAborted();
       flush();
@@ -1381,18 +1582,42 @@ export function createJobSearchRunner(
         run.record!.sourcesTotal > 0 &&
         unreadable === run.record!.sourcesTotal &&
         run.record!.found === 0;
+      const needsYouKinds = new Set<string>();
+      if (needsYou > 0) {
+        for (const source of states.values()) {
+          if (source.row.state !== "needs_you") continue;
+          const pendingKind = access.pendingKind(Number(source.target.id));
+          if (pendingKind) needsYouKinds.add(pendingKind);
+        }
+      }
+      const onlySignIn =
+        needsYouKinds.size === 0 ||
+        (needsYouKinds.size === 1 && needsYouKinds.has("sign_in"));
+      const onlyCaptcha =
+        needsYouKinds.size === 1 && needsYouKinds.has("captcha");
       const blockedSummary = needsYou
-        ? `${needsYou} site${needsYou === 1 ? " needs" : "s need"} sign-in in Needs you. `
+        ? onlySignIn
+          ? `${needsYou} site${needsYou === 1 ? " needs" : "s need"} sign-in in Needs you. `
+          : onlyCaptcha
+            ? `${needsYou} site${needsYou === 1 ? " needs" : "s need"} verification in Needs you. `
+            : `${needsYou} site${needsYou === 1 ? " needs" : "s need"} sign-in or verification in Needs you. `
         : "";
       const recovery = failed
         ? "Check each site's results, fix the URL or try the board's main jobs URL, then search again."
-        : "Open Needs you to sign in, then retry.";
+        : onlySignIn
+          ? "Open Needs you to sign in, then retry."
+          : onlyCaptcha
+            ? "Open Needs you to finish the security check, then retry."
+            : "Open Needs you to finish each site step, then retry.";
       const providerError =
         providerAccessError ??
         (fitError && isAiProviderAccessMessage(fitError) ? fitError : null);
+      // Fit also checks previously saved jobs. A refusal there cannot undo
+      // completed site reads. Keep its reason for Retry fit and cold launch,
+      // and keep provider retries paused until access recovers.
       finish(
         run,
-        nothingReadable || providerError !== null ? "failed" : "done",
+        nothingReadable || providerAccessError !== null ? "failed" : "done",
         nothingReadable
           ? `${unreadable} site${unreadable === 1 ? "" : "s"} could not be read. ${blockedSummary}${recovery}`
           : (providerError ?? fitError),
@@ -1578,12 +1803,14 @@ export function createJobSearchRunner(
           } else {
             for (const target of targets) {
               resultRows.plan(run.record!.id, target, Boolean(forced?.full));
-              if (forced?.continueFrom)
+              if (forced?.rateLimitContinuation && forced.continueFrom)
                 resultRows.copyProgress(
                   forced.continueFrom,
                   run.record!.id,
                   target.id,
                 );
+              else
+                resultRows.carryProgress(run.record!.id, target, forced?.full);
             }
           }
           resultRows.pruneRetiredProgress(run.record!.id);
@@ -1599,6 +1826,7 @@ export function createJobSearchRunner(
                   execute(run, context, targets, {
                     ids: new Set(forced?.targets.map((target) => target.id)),
                     full: forced?.full ?? false,
+                    freshStart: !resume,
                     ...(fullIds ? { fullIds } : {}),
                     ...(forced?.rateLimitContinuation
                       ? { rateLimitContinuation: forced.rateLimitContinuation }
@@ -1619,7 +1847,7 @@ export function createJobSearchRunner(
             );
             run.setReady(null);
           });
-        notify();
+        notify(true);
         return started;
       })
       .catch((error: unknown) => {
@@ -1641,14 +1869,32 @@ export function createJobSearchRunner(
     }
     if (active) return;
     const batchSearchId = due[0]!.searchId;
-    const batch = due.filter((entry) => entry.searchId === batchSearchId);
-    const targets = batch.map((entry) => {
+    const batch: PendingRateLimitContinuation[] = [];
+    const targets: JobDiscoveryTarget[] = [];
+    for (const entry of due) {
+      if (entry.searchId !== batchSearchId) continue;
       const numericId = Number(entry.sourceId);
       const site = Number.isInteger(numericId) ? siteRows.get(numericId) : null;
-      return site
-        ? { ...jobSiteTarget(site), enabled: true }
-        : { ...entry.target, enabled: true };
-    });
+      const target = Number.isInteger(numericId)
+        ? site && jobSiteTarget(site)
+        : entry.target;
+      if (
+        !target ||
+        !isRunnableJobDiscoveryTarget(target) ||
+        target.startingUrl !== entry.target.startingUrl
+      ) {
+        // Retire only the timer. Work belongs to the old address and may
+        // still be resumed if the person restores or re-enables it.
+        resultRows.clearRateLimitContinuation(entry.searchId, entry.sourceId);
+        continue;
+      }
+      batch.push(entry);
+      targets.push(target);
+    }
+    if (!targets.length) {
+      scheduleRateLimitContinuation();
+      return;
+    }
     const originalSettings =
       deps.store.searches.get(batchSearchId)?.settings ??
       search?.settings ??
@@ -1721,13 +1967,19 @@ export function createJobSearchRunner(
         return site ? [{ ...jobSiteTarget(site), enabled: true }] : [];
       });
       if (targets.length === 0)
-        throw new Error("No site from the last search has more to read.");
+        throw new Error(
+          id !== undefined
+            ? "This site is no longer in your list."
+            : "No site from the last search has more to read.",
+        );
       const run = active;
       if (run) {
         await run.starting;
         await run.ready;
         if (!run.controller.signal.aborted && run.enqueue && run.record) {
           for (const target of targets) run.enqueue(target, true, true);
+          run.flush?.();
+          notify(true);
           return structuredClone(run.record);
         }
       }
@@ -1746,13 +1998,49 @@ export function createJobSearchRunner(
       clearRateLimitContinuationTimer();
       recovery?.controller.abort();
       clearProfileFitRefresh();
+      const markStoppedSources = (searchId: string) => {
+        deps.store.transaction(() => {
+          for (const { target, full } of resultRows.pending(searchId))
+            if (!resultRows.get(searchId, target.id))
+              resultRows.put(searchId, {
+                ...sourceWork(target, full).row,
+                state: "stopped",
+                phase: null,
+                message:
+                  "Stopped with 0 listing cards collected. Saved results are kept; Continue unfinished sites resumes remaining work.",
+              });
+          let after = 0;
+          for (;;) {
+            const page = resultRows.list({
+              searchId,
+              text: "",
+              state: null,
+              after,
+              limit: 100,
+            });
+            for (const row of page.rows)
+              if (row.state === "waiting" || row.state === "searching")
+                resultRows.put(searchId, {
+                  ...row,
+                  state: "stopped",
+                  phase: null,
+                  message: `Stopped with ${row.cards} listing cards collected. Saved results are kept; Continue unfinished sites resumes remaining work.`,
+                });
+            if (page.nextCursor === null) break;
+            after = page.nextCursor;
+          }
+        });
+        revision++;
+      };
       if (!active && parked) {
         // Stop on a parked search ends it as stopped, its saved results kept.
         parked = null;
         fitRefused = false;
-        if (search?.state === "running")
+        if (search?.state === "running") {
+          markStoppedSources(search.id);
           search =
             deps.store.searches.finish(search.id, "stopped", null) ?? search;
+        }
         notify(true);
         return;
       }
@@ -1760,26 +2048,7 @@ export function createJobSearchRunner(
       const run = active;
       run.flush?.();
       if (run.record) {
-        let after = 0;
-        for (;;) {
-          const page = resultRows.list({
-            searchId: run.record.id,
-            text: "",
-            state: null,
-            after,
-            limit: 100,
-          });
-          for (const row of page.rows)
-            if (row.state === "waiting" || row.state === "searching")
-              resultRows.put(run.record.id, {
-                ...row,
-                state: "stopped",
-                phase: null,
-                message: `Stopped with ${row.cards} listing cards collected. Saved results are kept; Continue unfinished sites resumes remaining work.`,
-              });
-          if (page.nextCursor === null) break;
-          after = page.nextCursor;
-        }
+        markStoppedSources(run.record.id);
       }
       run.controller.abort();
       run.setReady(null);
@@ -1820,6 +2089,27 @@ export function createJobSearchRunner(
       };
     },
     scheduleProfileFit,
+    async refreshDailyFits(signal: AbortSignal): Promise<string> {
+      // Join normal recovery without replacing viewport priorities or
+      // resetting Retry-After. A joined pass may predate a saved-answer edit
+      // whose invalidation has not yet reached SQLite.
+      signal.throwIfAborted();
+      const pass = runner.scoreUnscored();
+      const revision = recovery?.revision ?? deps.store.fitRevision();
+      await abortable(pass, signal);
+      if (fitRequestRejected) throw new Error(NESTOR_REQUEST_REJECTED_MESSAGE);
+      if (recoveryError) throw new Error(recoveryError);
+      if (fitLifetime.signal.aborted || fitRefused)
+        throw new Error("Fit scoring did not finish. Saved jobs are kept.");
+      // A concurrent search excludes bulk work. Apply can also suspend
+      // recovery. Don't spin waiting for a pass that cannot drain.
+      if (
+        (applyCoordinator.deferred || active) &&
+        deps.store.fitCounts().checking
+      )
+        throw new Error("Fit scoring is deferred while other work is active.");
+      return revision;
+    },
     prioritizeFit(ids) {
       if (fitLifetime.signal.aborted) return;
       if (
@@ -1840,7 +2130,11 @@ export function createJobSearchRunner(
         scheduleFit();
       }
     },
-    scoreUnscored(trigger: boolean | "accessRecheck" = false): Promise<number> {
+    scoreUnscored(
+      trigger: boolean | "accessRecheck" = false,
+      requested?: readonly number[],
+    ): Promise<number> {
+      if (requested?.length === 0) return Promise.resolve(0);
       if (trigger === true) {
         resetFitBackoff();
         applyCoordinator.resetRateLimit();
@@ -1850,12 +2144,13 @@ export function createJobSearchRunner(
         return Promise.resolve(0);
       if (recovery) {
         if (trigger === true) {
+          if (!requested) recovery.selected = null;
+          else for (const id of requested) recovery.selected?.add(id);
           recoveryRefreshRequested = true;
           const live = recoveryQueue;
           if (live) {
-            const refreshedIds = deps.store.unscoredJobIds(
-              Number.MAX_SAFE_INTEGER,
-            );
+            const refreshedIds =
+              requested ?? deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
             if (recoveryBackgroundIds) {
               for (const id of deps.store.backgroundFitJobIds(
                 Number.MAX_SAFE_INTEGER,
@@ -1865,7 +2160,8 @@ export function createJobSearchRunner(
             if (refreshedIds.length)
               live.refresh(refreshedIds, visibleIds, true);
           } else if (active?.fits && !active.controller.signal.aborted) {
-            enqueueSavedFits(active.fits, true, true);
+            if (requested) active.fits.refresh(requested, visibleIds, true);
+            else enqueueSavedFits(active.fits, true, true);
           }
         }
         return recovery.result;
@@ -1877,9 +2173,25 @@ export function createJobSearchRunner(
           aiAccess.letCallsThrough();
         fitRefused = false;
       }
+      // An explicit second selection may arrive before a retry of the first.
+      // Keep both groups, including across an Apply pause.
+      const selected = requested ? new Set(requested) : null;
+      if (selected) {
+        for (const id of continuation?.selected ?? []) selected.add(id);
+        if (applyCoordinator.deferred)
+          for (const id of deferredSelection ?? []) selected.add(id);
+      }
       clearFitContinuation();
       recoveryError = null;
+      recoveryPassScored = 0;
       const controller = new AbortController();
+      // Coalesce concurrent selected requests without waking unrelated ready
+      // rows. A regular recovery that was already running keeps its own work.
+      const readyIds = () => {
+        const ids = deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
+        const scope = recovery?.selected;
+        return scope ? ids.filter((id) => scope.has(id)) : ids;
+      };
       const result = Promise.resolve()
         .then(() =>
           withProviderProgress(
@@ -1900,12 +2212,15 @@ export function createJobSearchRunner(
               // Use the live queue, so recovery and discovery cannot score a job twice.
               if (run && !run.controller.signal.aborted && liveFits) {
                 const before = liveFits.scored;
-                enqueueSavedFits(liveFits, contextChanged, true);
+                if (recovery?.selected)
+                  liveFits.refresh(readyIds(), visibleIds, true);
+                else enqueueSavedFits(liveFits, contextChanged, true);
                 await liveFits.drain();
                 if (liveFits.needsAnotherPass && !controller.signal.aborted)
                   scheduleFit(
                     FIT_RETRY_INITIAL_MS,
                     liveFits.hadUnansweredJobs && liveFits.scored === before,
+                    recovery?.selected,
                   );
                 return liveFits.scored - before;
               }
@@ -1929,7 +2244,7 @@ export function createJobSearchRunner(
                 !fitRequestRejected &&
                 !fitRefused
               ) {
-                const ids = deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
+                const ids = readyIds();
                 if (!ids.length) break;
                 if (applyCoordinator.isApplyActive()) {
                   applyCoordinator.defer({ remainingCount: ids.length });
@@ -1943,9 +2258,7 @@ export function createJobSearchRunner(
                   );
                   if (controller.signal.aborted) break;
                   if (applyCoordinator.isApplyActive()) {
-                    const remainingAfterCooldown = deps.store.unscoredJobIds(
-                      Number.MAX_SAFE_INTEGER,
-                    ).length;
+                    const remainingAfterCooldown = readyIds().length;
                     if (remainingAfterCooldown > 0)
                       applyCoordinator.defer({
                         remainingCount: remainingAfterCooldown,
@@ -1979,6 +2292,7 @@ export function createJobSearchRunner(
                     if (count > 0 && !passController.signal.aborted)
                       applyCoordinator.noteScored();
                     totalScored += count;
+                    recoveryPassScored += count;
                     notify();
                   },
                   (error) => {
@@ -2055,9 +2369,7 @@ export function createJobSearchRunner(
                     retryAfterMs: number | null;
                     message: string;
                   };
-                  const remainingCount = deps.store.unscoredJobIds(
-                    Number.MAX_SAFE_INTEGER,
-                  ).length;
+                  const remainingCount = readyIds().length;
                   if (remainingCount === 0) break;
                   const { attempt, delayMs, retryAt } =
                     applyCoordinator.noteRateLimit(hit);
@@ -2083,9 +2395,7 @@ export function createJobSearchRunner(
                   );
                   if (controller.signal.aborted) break;
                   if (applyCoordinator.isApplyActive()) {
-                    const remainingAfterWait = deps.store.unscoredJobIds(
-                      Number.MAX_SAFE_INTEGER,
-                    ).length;
+                    const remainingAfterWait = readyIds().length;
                     if (remainingAfterWait > 0)
                       applyCoordinator.defer({
                         remainingCount: remainingAfterWait,
@@ -2097,9 +2407,7 @@ export function createJobSearchRunner(
                   continue;
                 }
                 if (fits.yielded) {
-                  const remaining = deps.store.unscoredJobIds(
-                    Number.MAX_SAFE_INTEGER,
-                  ).length;
+                  const remaining = readyIds().length;
                   if (remaining > 0)
                     applyCoordinator.defer({
                       remainingCount: remaining,
@@ -2123,6 +2431,7 @@ export function createJobSearchRunner(
                 scheduleFit(
                   FIT_RETRY_INITIAL_MS,
                   hadUnansweredJobs && totalScored === 0,
+                  recovery?.selected,
                 );
               return totalScored;
             },
@@ -2149,13 +2458,21 @@ export function createJobSearchRunner(
         .finally(() => {
           recoveryQueue = null;
           recoveryBackgroundIds = null;
-          if (recovery?.controller === controller) recovery = null;
-          notify();
+          if (recovery?.controller === controller) {
+            recovery = null;
+            recoveryPassScored = 0;
+          }
+          notify(true);
           if (applyCoordinator.deferred && !applyCoordinator.isApplyActive())
             applyCoordinator.tryResume();
         });
-      recovery = { controller, result };
-      notify();
+      recovery = {
+        controller,
+        result,
+        revision: deps.store.fitRevision(),
+        selected,
+      };
+      notify(true);
       return result;
     },
   } satisfies JobSearchRunner;

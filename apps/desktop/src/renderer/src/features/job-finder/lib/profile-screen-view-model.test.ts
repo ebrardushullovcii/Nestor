@@ -1,8 +1,6 @@
-import type { CandidateProfile } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
 import {
   countRequiredRemaining,
-  formatSectionProgressLabel,
   getSectionProgressState,
 } from "./profile-screen-progress";
 import { buildProfileScreenViewModel } from "./profile-screen-view-model";
@@ -12,6 +10,7 @@ function createBaseInput(
 ): Parameters<typeof buildProfileScreenViewModel>[0] {
   return {
     applicationIdentityValues: undefined,
+    readiness: { hasCoreIdentity: true, hasContactPath: true },
     certificationValues: [],
     companyBlacklist: "",
     companyWhitelist: "",
@@ -73,13 +72,6 @@ function createBaseInput(
     locations: "",
     minimumSalaryUsd: "",
     narrativeValues: undefined,
-    profile: {
-      fullName: "Alex Morgan",
-      preferredDisplayName: null,
-      headline: "Staff Engineer",
-      currentLocation: "Berlin, Germany",
-      yearsExperience: 8,
-    } as CandidateProfile,
     profileSkillValues: "",
     proofBankValues: [],
     projectValues: [],
@@ -103,6 +95,20 @@ function createBaseInput(
   };
 }
 
+it("only marks Job sites as missing after the site list confirms it", () => {
+  const remaining = (siteCounts: { all: number; enabled: number } | null) => {
+    const { sections } = buildProfileScreenViewModel(
+      createBaseInput({ siteCounts }),
+    );
+    const sites = sections.find((section) => section.id === "sources")!;
+    return countRequiredRemaining(sites.progress);
+  };
+  expect(remaining(null)).toBe(0);
+  expect(remaining({ all: 20, enabled: 20 })).toBe(0);
+  expect(remaining({ all: 20, enabled: 0 })).toBe(1);
+  expect(remaining({ all: 0, enabled: 0 })).toBe(1);
+});
+
 describe("buildProfileScreenViewModel preferences progress", () => {
   it("treats Preferences as complete after Guided Setup even when workModes is empty", () => {
     const viewModel = buildProfileScreenViewModel(
@@ -117,7 +123,6 @@ describe("buildProfileScreenViewModel preferences progress", () => {
     );
 
     expect(preferences).toBeDefined();
-    expect(preferences!.progress.required).toEqual({ filled: 1, total: 1 });
     expect(countRequiredRemaining(preferences!.progress)).toBe(0);
     expect(getSectionProgressState(preferences!.progress)).toBe("complete");
 
@@ -133,23 +138,27 @@ describe("buildProfileScreenViewModel preferences progress", () => {
     );
   });
 
-  it("shows 1 to fill in Preferences only when both targetRoles and jobFamilies are empty", () => {
-    const viewModel = buildProfileScreenViewModel(
+  it("does not ask for optional details or split names when setup is ready", () => {
+    const view = buildProfileScreenViewModel(
       createBaseInput({
+        identityValues: undefined,
+        summaryValues: undefined,
         targetRoles: "",
         jobFamilies: "",
-        workModes: ["remote"],
+        experienceValues: [],
       }),
     );
-    const preferences = viewModel.sections.find(
-      (section) => section.id === "preferences",
-    )!;
-
-    expect(preferences.progress.required).toEqual({ filled: 0, total: 1 });
-    expect(countRequiredRemaining(preferences.progress)).toBe(1);
-    expect(getSectionProgressState(preferences.progress)).toBe("remaining");
     expect(
-      formatSectionProgressLabel("preferences", preferences.progress),
-    ).toBe("1 to fill");
+      view.sections.map((section) => countRequiredRemaining(section.progress)),
+    ).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it("counts only the missing name and contact in Basics", () => {
+    const view = buildProfileScreenViewModel(
+      createBaseInput({
+        readiness: { hasCoreIdentity: true, hasContactPath: false },
+      }),
+    );
+    expect(countRequiredRemaining(view.sections[0]!.progress)).toBe(1);
   });
 });

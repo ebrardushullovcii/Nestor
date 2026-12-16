@@ -4,6 +4,8 @@ import {
   DEFAULT_DAILY_RUN_POSTED_WITHIN,
   DailyRunTimeLocalSchema,
   JOB_FIT_BANDS,
+  legacyResumePostingResult,
+  NO_DAILY_RUN_HELD_SLOTS,
   type DailyRunCycle,
   type DailyRunPostedWithin,
   type DailyRunState,
@@ -27,6 +29,7 @@ import { Switch } from "@renderer/components/ui/switch";
 import { useToast } from "@renderer/components/ui/toast";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { cn } from "@renderer/lib/cn";
+import { DailyRunHistory } from "./daily-run-history";
 
 const POPOVER_WIDTH = 352;
 
@@ -128,7 +131,7 @@ export function formatDailyRunInlinePhase(
       const parts: string[] = [];
       if (cycle.sentCount > 0) parts.push(`${cycle.sentCount} sent`);
       if (cycle.needsYouCount > 0)
-        parts.push(`${cycle.needsYouCount} needs you`);
+        parts.push(`${cycle.needsYouCount} needing attention`);
       return parts.length > 0 ? `Applying · ${parts.join(", ")}` : "Applying…";
     }
     case "stopping":
@@ -138,12 +141,56 @@ export function formatDailyRunInlinePhase(
   }
 }
 
+const plural = (n: number, one: string, many: string) =>
+  `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Today's cap usage. Sent means confirmed. Held work is listed separately,
+ * and a send confirmed later counts toward the day it was made.
+ */
+export function formatDailySendUsage(
+  state: Pick<DailyRunState, "sentToday" | "heldToday">,
+  cap: number | null,
+): { summary: string; detail: string | null } {
+  const sent = state.sentToday;
+  const { uncertain, sending, review, filling } = state.heldToday;
+  const held = uncertain + sending + review + filling;
+  const parts = [
+    uncertain > 0 &&
+      `${plural(uncertain, "send", "sends")} attempted today, not confirmed yet`,
+    sending > 0 && plural(sending, "send in progress", "sends in progress"),
+    review > 0 &&
+      `${plural(review, "Daily form", "Daily forms")} waiting for your review`,
+    filling > 0 &&
+      plural(filling, "form queued or being filled", "forms queued or being filled"),
+  ].filter((part): part is string => Boolean(part));
+  const later =
+    uncertain > 0
+      ? " A send confirmed later counts toward the day it was made."
+      : "";
+  if (cap === null) {
+    return {
+      summary: `${sent} sent today · No daily send limit`,
+      detail:
+        held > 0 ? `Not counted as sent yet: ${parts.join(", ")}.${later}` : null,
+    };
+  }
+  if (held === 0) {
+    return { summary: `${sent} of ${cap} sent today`, detail: null };
+  }
+  return {
+    summary: `${sent + held} of ${cap} daily slots used · ${sent} sent, ${held} held`,
+    detail: `Held by ${parts.join(", ")}.${later}`,
+  };
+}
+
 function formatLastCycleSummary(cycle: DailyRunCycle): string {
   const parts: string[] = [];
   if (cycle.sentCount > 0) parts.push(`${cycle.sentCount} sent`);
-  if (cycle.needsYouCount > 0) parts.push(`${cycle.needsYouCount} needs you`);
+  if (cycle.needsYouCount > 0)
+    parts.push(`${cycle.needsYouCount} needed attention at the time`);
   if (parts.length === 0 && cycle.appliedCount > 0) {
-    parts.push(`${cycle.appliedCount} applied`);
+    parts.push(`${cycle.appliedCount} queued`);
   }
   if (parts.length === 0 && cycle.shortlistedCount > 0) {
     parts.push(`${cycle.shortlistedCount} shortlisted`);
@@ -184,6 +231,7 @@ export function DailyRunControl() {
 
   const [state, setState] = useState<DailyRunState | null>(null);
   const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const [historyId, setHistoryId] = useState<string | null>(null);
   const [timeDraft, setTimeDraft] = useState("09:00");
   const [capDraft, setCapDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -191,7 +239,13 @@ export function DailyRunControl() {
   const lastPersistedCapRef = useRef<number | null | undefined>(undefined);
 
   const open = placement !== null;
-  useEffectWhileKeptRouteShown(() => () => setPlacement(null), []);
+  useEffectWhileKeptRouteShown(
+    () => () => {
+      setPlacement(null);
+      setHistoryId(null);
+    },
+    [],
+  );
 
   const syncDrafts = useCallback((next: DailyRunState, force = false) => {
     if (force || next.schedule.timeLocal !== lastPersistedTimeRef.current) {
@@ -305,6 +359,14 @@ export function DailyRunControl() {
   const effectivePostedWithin: DailyRunPostedWithin =
     schedule?.postedWithin ?? DEFAULT_DAILY_RUN_POSTED_WITHIN;
 
+  const sendUsage = formatDailySendUsage(
+    {
+      sentToday: state?.sentToday ?? 0,
+      heldToday: state?.heldToday ?? NO_DAILY_RUN_HELD_SLOTS,
+    },
+    schedule?.dailySendCap ?? null,
+  );
+
   const commitTime = (raw: string) => {
     setTimeDraft(raw);
     const parsed = DailyRunTimeLocalSchema.safeParse(raw);
@@ -387,6 +449,7 @@ export function DailyRunControl() {
         onClick={togglePopover}
         ref={triggerRef}
         size="sm"
+        title={inlineSummary ? `Daily run · ${inlineSummary}` : "Daily run"}
         type="button"
         variant="outline"
       >
@@ -410,7 +473,7 @@ export function DailyRunControl() {
         )}
         <span>Daily run</span>
         {inlineSummary ? (
-          <span className="max-w-44 truncate font-normal text-foreground-soft">
+          <span className="hidden max-w-44 truncate font-normal text-foreground-soft xl:inline">
             · {inlineSummary}
           </span>
         ) : null}
@@ -573,12 +636,15 @@ export function DailyRunControl() {
           />
         </div>
 
-        <p className="text-(length:--text-small) tabular-nums text-foreground-soft">
-          {schedule?.dailySendCap !== null &&
-          schedule?.dailySendCap !== undefined
-            ? `${state?.sentToday ?? 0} of ${schedule.dailySendCap} sent today`
-            : `${state?.sentToday ?? 0} sent today · No daily send limit`}
-        </p>
+        <div
+          className="grid gap-0.5 text-(length:--text-small) text-foreground-soft"
+          data-daily-send-usage
+        >
+          <p className="tabular-nums">{sendUsage.summary}</p>
+          {sendUsage.detail ? (
+            <p className="leading-snug">{sendUsage.detail}</p>
+          ) : null}
+        </div>
 
         <div className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-(--surface-panel-border) bg-(--surface-muted) px-3 py-2 text-(length:--text-small)">
           <div className="min-w-0">
@@ -625,7 +691,7 @@ export function DailyRunControl() {
                     className="inline-flex items-center gap-1 rounded-(--radius-small) px-1 py-0.5 text-(length:--text-small) font-medium text-(--link) hover:text-(--link-hover) focus-ring"
                     onClick={() => {
                       setPlacement(null);
-                      void navigate("/job-finder/needs-you");
+                      void navigate("/job-finder/actions");
                     }}
                     type="button"
                   >
@@ -653,7 +719,7 @@ export function DailyRunControl() {
                   `${activeCycle.shortlistedCount} shortlisted`,
                   `${activeCycle.sentCount} sent`,
                   ...(activeCycle.needsYouCount > 0
-                    ? [`${activeCycle.needsYouCount} needs you`]
+                    ? [`${activeCycle.needsYouCount} needing attention`]
                     : []),
                 ].join(" · ")}
               </p>
@@ -707,12 +773,35 @@ export function DailyRunControl() {
                 )}
               >
                 {formatLastCycleSummary(lastCycle)}
-                {lastCycle.error ? ` — ${lastCycle.error}` : ""}
+                {lastCycle.error &&
+                (lastCycle.status !== "completed" || !legacyResumePostingResult(lastCycle.error))
+                  ? ` — ${lastCycle.error}`
+                  : ""}
               </p>
             ) : null}
           </div>
         )}
+        {activeCycle || lastCycle ? (
+          <Button
+            data-daily-run-history
+            onClick={() => {
+              setPlacement(null);
+              setHistoryId(activeCycle?.id ?? lastCycle?.id ?? null);
+            }}
+            size="sm"
+            variant="outline"
+            type="button"
+          >
+            View run history
+          </Button>
+        ) : null}
       </Popover>
+      {historyId && (
+        <DailyRunHistory
+          initialCycleId={historyId}
+          onClose={() => setHistoryId(null)}
+        />
+      )}
     </div>
   );
 }

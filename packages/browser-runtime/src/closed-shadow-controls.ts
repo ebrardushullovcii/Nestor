@@ -8,6 +8,7 @@ import {
 import { pressableLabel } from "./pressable-label";
 import { readPressability, readFieldValidation } from "./element-state";
 interface DomNode {
+  nodeId?: number;
   nodeType: number;
   backendNodeId: number;
   shadowRootType?: string;
@@ -22,7 +23,55 @@ interface Target {
   document: number;
 }
 const targets = new WeakMap<Page, Map<string, Target>>();
+const cachedCdpSessions = new WeakMap<Page | Frame, Promise<CDPSession>>();
 let nextRef = 0;
+
+const DESCRIBE_CLOSED_CANDIDATE_FN = `function(selector) {
+  const control = (${describe.toString()}).call(this, selector);
+  if (!control) return null;
+  control.label = (${pressableLabel.toString()}).call(this);
+  const interaction = (${readPressability.toString()})(this);
+  control.disabled ||= interaction.disabled || interaction.inert;
+  const validation = (${readFieldValidation.toString()})(this, ${visiblePageText.toString()});
+  return { control, validation };
+}`;
+
+function getReusableCdpSession(
+  page: Page,
+  frame: Frame,
+): Promise<CDPSession> {
+  const target: Page | Frame = frame === page.mainFrame() ? page : frame;
+  const existing = cachedCdpSessions.get(target);
+  if (existing) return existing;
+  const pending = page
+    .context()
+    .newCDPSession(target)
+    .then((session) => {
+      const clear = () => {
+        if (cachedCdpSessions.get(target) === pending)
+          cachedCdpSessions.delete(target);
+      };
+      session.once?.("close", clear);
+      if (target === page) page.once?.("close", clear);
+      return session;
+    });
+  void pending.catch(() => {
+    if (cachedCdpSessions.get(target) === pending)
+      cachedCdpSessions.delete(target);
+  });
+  cachedCdpSessions.set(target, pending);
+  return pending;
+}
+
+function dropReusableCdpSession(
+  page: Page,
+  frame: Frame,
+  session?: CDPSession,
+): void {
+  const target: Page | Frame = frame === page.mainFrame() ? page : frame;
+  cachedCdpSessions.delete(target);
+  void session?.detach?.().catch(() => undefined);
+}
 
 // Serialized into the node's own document. No page values, hidden fields or
 // tokens are read: this is the same clickable surface as the ordinary DOM read.
@@ -153,86 +202,156 @@ export async function readClosedShadowControls(
 
   async function readFrame(frame: Frame): Promise<void> {
     if (!(await isVisibleFrame(frame))) return;
+    const readWithSession = async (session: CDPSession): Promise<void> => {
+      try {
+        const { root } = await session.send("DOM.getDocument", {
+          depth: -1,
+          pierce: true,
+        });
+        const candidates: number[] = [];
+        const candidateOrder = new Map<number, number>();
+        const nodeIdToBackend = new Map<number, number>();
+        const closedRoots: number[] = [];
+        const queryRootIds: number[] = [];
+        const visit = (node: DomNode, closed: boolean) => {
+          if (node.shadowRootType === "user-agent") return;
+          if (node.shadowRootType === "closed")
+            closedRoots.push(node.backendNodeId);
+          closed ||= node.shadowRootType === "closed";
+          if (closed && typeof node.nodeId === "number") {
+            nodeIdToBackend.set(node.nodeId, node.backendNodeId);
+            if (
+              node.shadowRootType === "closed" ||
+              node.shadowRootType === "open"
+            ) {
+              queryRootIds.push(node.nodeId);
+            }
+          }
+          if (closed && node.nodeType === 1) {
+            candidateOrder.set(node.backendNodeId, candidates.length);
+            candidates.push(node.backendNodeId);
+          }
+          for (const child of node.children ?? []) visit(child, closed);
+          for (const shadow of node.shadowRoots ?? []) visit(shadow, closed);
+          // Child document controls are read in that document, irrespective of
+          // whether the iframe's owner happens to be in a closed root.
+          if (node.contentDocument) visit(node.contentDocument, false);
+        };
+        visit(root, false);
+        if (closedRoots.length === 0 && candidates.length === 0) return;
+
+        // Narrow closed-shadow candidates to elements matching `selector` via
+        // CDP DOM.querySelectorAll (one call per closed/nested shadow root
+        // instead of three CDP calls per non-matching layout element).
+        let matchedCandidates = candidates;
+        if (queryRootIds.length > 0 && candidates.length > 0) {
+          try {
+            const queried = await Promise.all(
+              queryRootIds.map((nodeId) =>
+                session.send("DOM.querySelectorAll", { nodeId, selector }),
+              ),
+            );
+            const matchedSet = new Set<number>();
+            for (const { nodeIds } of queried) {
+              for (const nodeId of nodeIds) {
+                const backendId = nodeIdToBackend.get(nodeId);
+                if (backendId !== undefined) matchedSet.add(backendId);
+              }
+            }
+            matchedCandidates = [...matchedSet].sort(
+              (a, b) =>
+                (candidateOrder.get(a) ?? 0) - (candidateOrder.get(b) ?? 0),
+            );
+          } catch {
+            matchedCandidates = candidates;
+          }
+        }
+
+        const [visibleTexts, inspectedList] = await Promise.all([
+          Promise.all(
+            closedRoots.map((shadow) =>
+              inNode<string>(
+                session,
+                shadow,
+                `function() { return (${visiblePageText.toString()})(this); }`,
+              ),
+            ),
+          ),
+          Promise.all(
+            matchedCandidates.map(async (node) => ({
+              node,
+              inspected: await inNode<{
+                control: Omit<RawApplyClickable, "index" | "ref">;
+                validation: ReturnType<typeof readFieldValidation>;
+              } | null>(session, node, DESCRIBE_CLOSED_CANDIDATE_FN, [
+                selector,
+              ]),
+            })),
+          ),
+        ]);
+        for (const visible of visibleTexts) {
+          if (visible) text.push(visible);
+        }
+        const previousByNode = new Map<number, string>();
+        for (const [ref, target] of previous) {
+          if (
+            target.frame === frame &&
+            target.document === root.backendNodeId &&
+            !previousByNode.has(target.node)
+          ) {
+            previousByNode.set(target.node, ref);
+          }
+        }
+        for (const { node, inspected } of inspectedList) {
+          if (!inspected) continue;
+          const { control, validation } = inspected;
+          const ref = previousByNode.get(node) ?? `s${nextRef++}`;
+          if (validation.invalid)
+            validationErrors.push(
+              `${ref} ${control.label}: ${validation.validationMessage || "The page marks this control invalid."}`,
+            );
+          current.set(ref, { frame, node, document: root.backendNodeId });
+          controls.push({
+            ...control,
+            ref,
+            index: controls.length,
+          });
+        }
+      } finally {
+        // Release Chromium's InspectorDOMAgent node tracking so subsequent DOM
+        // edits do not stream DOM.* mutation events over the debugger bridge.
+        await session.send("DOM.disable").catch(() => undefined);
+      }
+    };
+    const target: Page | Frame = frame === page.mainFrame() ? page : frame;
+    const hadCached = cachedCdpSessions.has(target);
     let session: CDPSession;
     try {
-      session = await page
-        .context()
-        .newCDPSession(frame === page.mainFrame() ? page : frame);
+      session = await getReusableCdpSession(page, frame);
     } catch (error) {
       // In-process frames are included by their parent target's DOM tree.
       if (String(error).includes("part of the parent frame's session")) return;
       throw error;
     }
     try {
-      const { root } = await session.send("DOM.getDocument", {
-        depth: -1,
-        pierce: true,
-      });
-      const candidates: number[] = [];
-      const closedRoots: number[] = [];
-      const visit = (node: DomNode, closed: boolean) => {
-        if (node.shadowRootType === "user-agent") return;
-        if (node.shadowRootType === "closed")
-          closedRoots.push(node.backendNodeId);
-        closed ||= node.shadowRootType === "closed";
-        if (closed && node.nodeType === 1) candidates.push(node.backendNodeId);
-        for (const child of node.children ?? []) visit(child, closed);
-        for (const shadow of node.shadowRoots ?? []) visit(shadow, closed);
-        // Child document controls are read in that document, irrespective of
-        // whether the iframe's owner happens to be in a closed root.
-        if (node.contentDocument) visit(node.contentDocument, false);
-      };
-      visit(root, false);
-      for (const shadow of closedRoots) {
-        const visible = await inNode<string>(
-          session,
-          shadow,
-          `function() { return (${visiblePageText.toString()})(this); }`,
-        );
-        if (visible) text.push(visible);
+      await readWithSession(session);
+    } catch (error) {
+      dropReusableCdpSession(page, frame, session);
+      if (!hadCached || frame.isDetached() || page.isClosed()) throw error;
+      let fresh: CDPSession;
+      try {
+        fresh = await getReusableCdpSession(page, frame);
+      } catch (retryError) {
+        if (String(retryError).includes("part of the parent frame's session"))
+          return;
+        throw retryError;
       }
-      for (const node of candidates) {
-        const control = await inNode<Omit<
-          RawApplyClickable,
-          "index" | "ref"
-        > | null>(session, node, describe.toString(), [selector]);
-        if (!control) continue;
-        control.label = await inNode<string>(
-          session,
-          node,
-          pressableLabel.toString(),
-        );
-        const interaction = await inNode<ReturnType<typeof readPressability>>(
-          session,
-          node,
-          `function(){return (${readPressability.toString()})(this);}`,
-        );
-        control.disabled ||= interaction.disabled || interaction.inert;
-        const validation = await inNode<ReturnType<typeof readFieldValidation>>(
-          session,
-          node,
-          `function(){return (${readFieldValidation.toString()})(this,${visiblePageText.toString()});}`,
-        );
-        const existing = [...previous].find(
-          ([, target]) =>
-            target.frame === frame &&
-            target.node === node &&
-            target.document === root.backendNodeId,
-        );
-        const ref = existing?.[0] ?? `s${nextRef++}`;
-        if (validation.invalid)
-          validationErrors.push(
-            `${ref} ${control.label}: ${validation.validationMessage || "The page marks this control invalid."}`,
-          );
-        current.set(ref, { frame, node, document: root.backendNodeId });
-        controls.push({
-          ...control,
-          ref,
-          index: controls.length,
-        });
+      try {
+        await readWithSession(fresh);
+      } catch (retryError) {
+        dropReusableCdpSession(page, frame, fresh);
+        throw retryError;
       }
-    } finally {
-      await session.detach().catch(() => undefined);
     }
   }
 }

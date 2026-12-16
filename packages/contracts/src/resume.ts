@@ -696,7 +696,40 @@ export const ResumeLanguageTranslationSchema = z.object({
   ),
 });
 
+/** Historical writer citations, separate from approval and rendered content. */
+export const ResumeWriterReviewSchema = z.object({
+  lastRevision: z
+    .array(
+      z.object({
+        fieldId: NonEmptyStringSchema,
+        before: NonEmptyStringSchema,
+        after: NonEmptyStringSchema,
+      }),
+    )
+    .optional(),
+  lines: z.array(
+    z.object({
+      fieldId: NonEmptyStringSchema,
+      writtenText: NonEmptyStringSchema,
+      inferred: z.boolean(),
+      /** Concise plain-language note explaining what was proposed beyond saved Profile facts. */
+      assumption: NonEmptyStringSchema.nullable().optional(),
+      evidenceRefs: z.array(NonEmptyStringSchema),
+      jobRefs: z.array(NonEmptyStringSchema),
+    }),
+  ),
+  sources: z.array(
+    z.object({
+      id: NonEmptyStringSchema,
+      label: NonEmptyStringSchema,
+      text: NonEmptyStringSchema,
+    }),
+  ),
+});
+export type ResumeWriterReview = z.infer<typeof ResumeWriterReviewSchema>;
+
 export const ResumeDraftSchema = z.object({
+  writerReview: ResumeWriterReviewSchema.optional(),
   id: NonEmptyStringSchema,
   jobId: NonEmptyStringSchema,
   status: ResumeDraftStatusSchema,

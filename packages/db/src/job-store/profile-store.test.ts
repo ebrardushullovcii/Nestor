@@ -316,6 +316,45 @@ test("goals retain all constraints and reject an invalid partial range atomicall
   expect(preferences.goals.read().compensation.maximum).toBe(27);
 });
 
+test("compensation edits compare the projected pay and cannot revive an old USD amount", () => {
+  const { preferences, store } = setup();
+  const { goals } = preferences;
+  goals.patch({
+    fields: {
+      "compensation.minimum": 5000,
+      "compensation.interval": "month",
+      "compensation.currency": "USD",
+      "compensation.currencyStatus": "explicit",
+    },
+  });
+  // A workspace from before partial writes synchronized the legacy columns.
+  store
+    .sql(
+      "UPDATE profile_goals SET minimum_salary_usd=100,salary_currency='GBP'",
+    )
+    .run();
+  expect(goals.read().minimumSalaryUsd).toBe(60000);
+  expect(() =>
+    goals.patch({
+      fields: { minimumSalaryUsd: null },
+      expected: { minimumSalaryUsd: 100 },
+    }),
+  ).toThrow();
+  goals.patch({
+    fields: {
+      "compensation.minimum": null,
+      "compensation.currency": null,
+      "compensation.currencyStatus": "needs_clarification",
+    },
+    expected: { "compensation.minimum": 5000 },
+  });
+  expect(goals.read()).toMatchObject({
+    compensation: { minimum: null, currency: null, interval: "month" },
+    minimumSalaryUsd: null,
+    salaryCurrency: null,
+  });
+});
+
 test("the pay range's tax basis is stored, cleared, and added to a file from before it existed", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "nestor-pay-tax-basis-"));
   const file = path.join(dir, "jobs.sqlite");

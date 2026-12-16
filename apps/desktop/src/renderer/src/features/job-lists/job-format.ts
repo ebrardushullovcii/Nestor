@@ -11,6 +11,14 @@ import {
  */
 export type FitLevel = 0 | 1 | 2 | 3 | 4;
 
+/** The batch setting never limits an individual Apply. */
+export function describeEmployerPacing(row: JobRow): string | null {
+  if (!row.employerPacing) return null;
+  const { used, limit } = row.employerPacing;
+  if (used >= limit) return `Weekly batch limit reached (${used}/${limit})`;
+  return used ? `Weekly batch limit ${used}/${limit} used` : null;
+}
+
 /** How a fit score reads: one label form and its step on the meter. */
 export function describeFit(
   score: number | null,
@@ -87,6 +95,12 @@ export const STAGE_LABEL: Record<JobStage, string> = {
   applied: "Applied",
 };
 
+let numberFormatter: Intl.NumberFormat | null = null;
+export function formatCount(count: number): string {
+  numberFormatter ??= new Intl.NumberFormat();
+  return numberFormatter.format(count);
+}
+
 export function plural(count: number, noun: string): string {
-  return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
+  return `${formatCount(count)} ${noun}${count === 1 ? "" : "s"}`;
 }

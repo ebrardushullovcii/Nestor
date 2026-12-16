@@ -41,6 +41,7 @@ import {
   toCandidate,
 } from "./resume-import-candidate-utils";
 import { resolveResumeIdentity } from "./resume-identity";
+import { separateInlineSkillCategories } from "./resume-import-source-validation";
 import { extractLiteralCandidates } from "./resume-import-literal-extraction";
 import { completeResumeImport } from "./resume-import-completeness";
 import { enrichExperienceCandidatesFromNearbyMarkers } from "./resume-import-experience-markers";
@@ -52,18 +53,28 @@ import {
   type ResumeVisionExtractionResult,
 } from "@nestor/ai-providers";
 import {
+  isUntouchedFreshStartProfile,
   normalizeSharedMemoryCandidates,
   promoteGroundedSharedMemoryCandidates,
   reconcileCandidates,
 } from "./resume-import-reconciliation";
 import { createUniqueId, uniqueStrings, normalizeText } from "./shared";
-import { stripImportFormatting, isObject } from "./resume-import-common";
+import {
+  deriveBaseResumeSourceIdentity,
+  stripImportFormatting,
+  isObject,
+} from "./resume-import-common";
 import { deriveResumeTimelineRepairProposals } from "./resume-timeline-repair";
 import {
   buildResumeAnalysisCacheIdentity,
   cloneCachedResumeAnalysisArtifacts,
   findCompatibleResumeAnalysisCacheEntry,
+  readResumeSourceHistory,
 } from "./resume-analysis-cache";
+import {
+  markUnchangedSourceCandidatesSettled,
+  preserveUserCorrectionsForUnchangedSource,
+} from "./resume-import-unchanged-source";
 
 /**
  * With a model, the model reads every section and nothing else reads the
@@ -71,7 +82,75 @@ import {
  * rule reader stands in: regex literals beside the built-in stage reader.
  */
 function readsWithoutModel(ctx: Pick<ProfileContext, "aiClient">) {
-  return ctx.aiClient.getStatus().kind === "deterministic";
+  return ctx.aiClient.getStatus("writing").kind === "deterministic";
+}
+
+/**
+ * The model returned a fact for this field: a value, not an empty slot.
+ * Whether that fact is right is the model's call, not ours.
+ */
+function modelReturnedValue(candidate: ResumeImportFieldCandidate): boolean {
+  if (candidate.resolutionReason === "empty_record_candidate") return false;
+  const { value } = candidate;
+  if (value === null) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isObject(value))
+    return Object.values(value).some(
+      (entry) =>
+        entry !== null &&
+        entry !== false &&
+        !(typeof entry === "string" && !entry.trim()) &&
+        !(Array.isArray(entry) && entry.length === 0),
+    );
+  return true;
+}
+
+/**
+ * Offline rule reader only (no model configured): its regex readings count
+ * when a name, contact, role or school it found is in the text itself or was
+ * seen on the page. With a model this is the model's call instead.
+ */
+function ruleReaderFoundResumeDetails(
+  candidates: readonly ResumeImportFieldCandidate[],
+  bundle: { fullText?: string | null },
+): boolean {
+  const sourceText = normalizeText(
+    stripImportFormatting(bundle.fullText ?? ""),
+  );
+  const inText = (value: unknown) =>
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    sourceText.includes(normalizeText(stripImportFormatting(value)));
+  return candidates.some((candidate) => {
+    if (
+      ["invalid_source_structure", "empty_record_candidate"].includes(
+        candidate.resolutionReason ?? "",
+      )
+    )
+      return false;
+    const seen = (candidate.visualEvidence?.length ?? 0) > 0;
+    const { section, key } = candidate.target;
+    if (
+      (section === "identity" && key === "fullName") ||
+      (section === "contact" && ["email", "phone"].includes(key))
+    )
+      return inText(candidate.value) || seen;
+    if (
+      ["experience", "education"].includes(section) &&
+      isObject(candidate.value)
+    )
+      return (
+        seen ||
+        [
+          candidate.value.companyName,
+          candidate.value.schoolName,
+          candidate.value.title,
+          candidate.value.degree,
+        ].some(inText)
+      );
+    return false;
+  });
 }
 
 /** The rule reader's fill-ins for experience records, only without a model. */
@@ -309,6 +388,7 @@ async function attachImportedBaseResumeAfterStaleFinalization(input: {
 
 async function finalizeResumeImportRunAtRevision(input: {
   ctx: ProfileContext;
+  signal: AbortSignal | undefined;
   expectedProfileRevision: number;
   profile: CandidateProfile;
   searchPreferences: JobSearchPreferences;
@@ -336,6 +416,7 @@ async function finalizeResumeImportRunAtRevision(input: {
   run: ResumeImportRun;
   candidates: ResumeImportFieldCandidate[];
 }> {
+  throwIfImportStopped(input.signal);
   const outcome = await input.ctx.repository.finalizeResumeImportRun({
     savedAnswers: resumeImportSavedAnswers(input.fieldCandidates),
     profile: input.profile,
@@ -354,6 +435,7 @@ async function finalizeResumeImportRunAtRevision(input: {
     };
   }
 
+  throwIfImportStopped(input.signal);
   if (input.staleMode === "report_only") {
     return {
       ...outcome,
@@ -383,6 +465,7 @@ async function finalizeResumeImportRunAtRevision(input: {
     documentBundles: input.documentBundles,
     fieldCandidates: heldCandidates,
   });
+  throwIfImportStopped(input.signal);
   const attachedResume = await attachImportedBaseResumeAfterStaleFinalization({
     ctx: input.ctx,
     currentProfile: outcome.profile,
@@ -588,19 +671,25 @@ type PromiseSnapshot<T> =
 export const RESUME_IMPORT_CANCELLED_MESSAGE =
   "Import stopped. Your file is saved; continue manually or try it again later.";
 
+function throwIfImportStopped(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error(RESUME_IMPORT_CANCELLED_MESSAGE);
+}
+
 async function waitForImport<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) throw new Error(RESUME_IMPORT_CANCELLED_MESSAGE);
   let stop!: () => void;
   const cancelled = new Promise<never>((_resolve, reject) => {
     stop = () => reject(new Error(RESUME_IMPORT_CANCELLED_MESSAGE));
-    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
   });
   try {
-    return await Promise.race([promise, cancelled]);
+    const result = await Promise.race([promise, cancelled]);
+    throwIfImportStopped(signal);
+    return result;
   } finally {
     signal.removeEventListener("abort", stop);
   }
@@ -732,7 +821,13 @@ async function runResumeImportStage(
       stage,
       existingProfile: input.profile,
       existingSearchPreferences: input.searchPreferences,
-      documentBundle: bundle,
+      documentBundle:
+        stage === "background" && readsWithoutModel(ctx) && bundle.fullText
+          ? {
+              ...bundle,
+              fullText: separateInlineSkillCategories(bundle.fullText),
+            }
+          : bundle,
       ...(input.signal ? { signal: input.signal } : {}),
     });
     const parsedResult =
@@ -956,6 +1051,7 @@ async function completeDeferredVisionBranch(input: {
   baselineProfile: CandidateProfile;
   baselineSearchPreferences: JobSearchPreferences;
   textStageEdits: ImportEditComparison | null;
+  priorSourceCandidates?: readonly ResumeImportFieldCandidate[];
   visionTimeoutMs: number | null;
   /** A stopped import writes nothing more, even from this late branch. */
   signal?: AbortSignal;
@@ -990,14 +1086,16 @@ async function completeDeferredVisionBranch(input: {
         adjudication: modelRolesFor(appliedTextStageRun).adjudication,
       },
     });
+    const fieldCandidates = await preserveLatestCandidateDecisions(
+      ctx,
+      runId,
+      candidates,
+    );
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run: supersededRun,
       documentBundles: [bundle],
-      fieldCandidates: await preserveLatestCandidateDecisions(
-        ctx,
-        runId,
-        candidates,
-      ),
+      fieldCandidates,
     });
   };
 
@@ -1028,7 +1126,9 @@ async function completeDeferredVisionBranch(input: {
     const currentTextCandidates = currentCandidates.filter(
       (candidate) =>
         candidate.sourceKind !== "vision_omni" &&
-        candidate.sourceKind !== "adjudicator",
+        candidate.sourceKind !== "adjudicator" &&
+        (readsWithoutModel(ctx) ||
+          candidate.resolutionReason !== "grounded_completeness_suggestion"),
     );
     const preservedTextCandidates =
       currentTextCandidates.length > 0
@@ -1095,14 +1195,16 @@ async function completeDeferredVisionBranch(input: {
       },
     });
 
+    const fieldCandidates = await preserveLatestCandidateDecisions(
+      ctx,
+      runId,
+      provisionalCandidates,
+    );
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
-      fieldCandidates: await preserveLatestCandidateDecisions(
-        ctx,
-        runId,
-        provisionalCandidates,
-      ),
+      fieldCandidates,
     });
 
     let reconciledCandidates = preserveCurrentCandidateDecisions(
@@ -1139,23 +1241,24 @@ async function completeDeferredVisionBranch(input: {
       runId,
       reconciledCandidates,
     );
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
       fieldCandidates: reconciledCandidates,
     });
 
-    // A stop never waits on the adjudicator: its answer is dropped.
-    const adjudicationResult = await waitForImport(
-      maybeAdjudicateResumeImportCandidates(ctx, {
+    const adjudicationResult = await maybeAdjudicateResumeImportCandidates(
+      ctx,
+      {
         profile: latestProfile,
         searchPreferences: latestSearchPreferences,
         bundle,
         runId,
         now,
         candidates: reconciledCandidates,
-      }),
-      input.signal,
+        signal: input.signal,
+      },
     );
     reconciledCandidates = preserveCurrentCandidateDecisions(
       promoteGroundedSharedMemoryCandidates(
@@ -1224,10 +1327,15 @@ async function completeDeferredVisionBranch(input: {
         },
       ];
       if (input.textStageEdits) edits.push(input.textStageEdits);
-      const heldCandidates = holdConcurrentImportCandidates(
-        refreshSuggestions(run.trigger, candidates, input.baselineProfile),
-        edits,
-      );
+      const heldCandidates = preserveUserCorrectionsForUnchangedSource({
+        candidates: holdConcurrentImportCandidates(
+          refreshSuggestions(run.trigger, candidates, input.baselineProfile),
+          edits,
+        ),
+        priorSourceCandidates: input.priorSourceCandidates ?? [],
+        profile: latestProfile,
+        now,
+      });
       reconciledCandidates = heldCandidates;
       run = ResumeImportRunSchema.parse({
         ...run,
@@ -1248,6 +1356,7 @@ async function completeDeferredVisionBranch(input: {
       const merged = keepConcurrentImportEdits(imported, current, edits);
       return finalizeResumeImportRunAtRevision({
         ctx,
+        signal: input.signal,
         expectedProfileRevision: latestProfileRevision,
         profile: merged.profile,
         searchPreferences: merged.searchPreferences,
@@ -1324,6 +1433,7 @@ async function completeDeferredVisionBranch(input: {
     });
     const currentCandidates =
       await ctx.repository.listResumeImportFieldCandidates({ runId });
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run: failedRun,
       documentBundles: [bundle],
@@ -1379,6 +1489,7 @@ async function completeDeferredSharedMemoryStage(input: {
   now: string;
   baselineProfile: CandidateProfile;
   baselineSearchPreferences: JobSearchPreferences;
+  priorSourceCandidates?: readonly ResumeImportFieldCandidate[];
   signal?: AbortSignal;
 }): Promise<void> {
   const { ctx, promise, bundle, runId, now } = input;
@@ -1392,6 +1503,7 @@ async function completeDeferredSharedMemoryStage(input: {
     const persistedRun =
       (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
       input.run;
+    if (input.signal?.aborted) return;
 
     if (!measured.outcome.ok) {
       await ctx.repository.upsertResumeImportRun(
@@ -1448,6 +1560,7 @@ async function completeDeferredSharedMemoryStage(input: {
       const latestRun =
         (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
         persistedRun;
+      if (input.signal?.aborted) return "skipped";
 
       if (
         !isSameStoredResumeDocument(
@@ -1481,17 +1594,29 @@ async function completeDeferredSharedMemoryStage(input: {
         ...nonSharedMemoryCurrent,
         ...reconciledSharedMemory,
       ]).filter((candidate) => sharedMemoryIds.has(candidate.id));
-      const finalSharedMemory = refreshSuggestions(
-        latestRun.trigger,
-        holdChangedImportPreferences(
-          promotedSharedMemory,
+      const finalSharedMemory = preserveUserCorrectionsForUnchangedSource({
+        candidates: refreshSuggestions(
+          latestRun.trigger,
+          holdChangedImportPreferences(
+            promotedSharedMemory,
+            input.baselineProfile,
+            input.baselineSearchPreferences,
+            latestProfile,
+            latestSearchPreferences,
+          ),
           input.baselineProfile,
-          input.baselineSearchPreferences,
-          latestProfile,
-          latestSearchPreferences,
         ),
-        input.baselineProfile,
-      );
+        // Basics may have saved contact details, and the person may
+        // already have corrected them, before this reading completed.
+        priorSourceCandidates: [
+          ...nonSharedMemoryCurrent.filter(
+            ({ target }) => target.section === "contact",
+          ),
+          ...(input.priorSourceCandidates ?? []),
+        ],
+        profile: latestProfile,
+        now,
+      });
       const mergedCandidates = [
         ...nonSharedMemoryCurrent,
         ...finalSharedMemory,
@@ -1513,6 +1638,7 @@ async function completeDeferredSharedMemoryStage(input: {
       ]);
       const mergedWorkspace = applyResolvedResumeImportCandidatesToWorkspace({
         profile: latestProfile,
+        proofSource: input.baselineProfile,
         searchPreferences: latestSearchPreferences,
         candidates: finalSharedMemory,
         analysisProviderKind: updatedRun.analysisProviderKind,
@@ -1522,6 +1648,7 @@ async function completeDeferredSharedMemoryStage(input: {
 
       const finalization = await finalizeResumeImportRunAtRevision({
         ctx,
+        signal: input.signal,
         expectedProfileRevision: latestProfileState.revision,
         profile: mergedWorkspace.profile,
         searchPreferences: mergedWorkspace.searchPreferences,
@@ -1541,6 +1668,7 @@ async function completeDeferredSharedMemoryStage(input: {
       const latestRun =
         (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
         persistedRun;
+      if (input.signal?.aborted) return;
       await ctx.repository.upsertResumeImportRun(
         withSharedMemoryTiming(latestRun, stageTiming, stageFallbackWarnings),
       );
@@ -1626,6 +1754,7 @@ function hasReviewableTextVisionConflict(
 async function maybeAdjudicateResumeImportCandidates(
   ctx: ProfileContext,
   input: {
+    signal: AbortSignal | undefined;
     profile: CandidateProfile;
     searchPreferences: JobSearchPreferences;
     bundle: ResumeDocumentBundle;
@@ -1640,6 +1769,7 @@ async function maybeAdjudicateResumeImportCandidates(
   providerLabel: string | null;
   errorMessage: string | null;
 }> {
+  throwIfImportStopped(input.signal);
   if (!hasReviewableTextVisionConflict(input.candidates)) {
     return {
       candidates: [...input.candidates],
@@ -1661,12 +1791,16 @@ async function maybeAdjudicateResumeImportCandidates(
   }
 
   try {
-    const result = await ctx.aiClient.adjudicateResumeImportCandidates({
-      existingProfile: input.profile,
-      existingSearchPreferences: input.searchPreferences,
-      documentBundle: input.bundle,
-      candidates: input.candidates,
-    });
+    const result = await waitForImport(
+      ctx.aiClient.adjudicateResumeImportCandidates({
+        existingProfile: input.profile,
+        existingSearchPreferences: input.searchPreferences,
+        documentBundle: input.bundle,
+        candidates: input.candidates,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+      input.signal,
+    );
     const adjudicatedCandidates = result.candidates.map((candidate, index) =>
       toCandidate(
         input.bundle,
@@ -1681,11 +1815,12 @@ async function maybeAdjudicateResumeImportCandidates(
     return {
       candidates: [...input.candidates, ...adjudicatedCandidates],
       status: "completed",
-      providerKind: ctx.aiClient.getStatus().kind,
-      providerLabel: ctx.aiClient.getStatus().label,
+      providerKind: ctx.aiClient.getStatus("writing").kind,
+      providerLabel: ctx.aiClient.getStatus("writing").label,
       errorMessage: null,
     };
   } catch (error) {
+    throwIfImportStopped(input.signal);
     const message =
       error instanceof Error
         ? error.message
@@ -1693,8 +1828,8 @@ async function maybeAdjudicateResumeImportCandidates(
     return {
       candidates: [...input.candidates],
       status: branchStatusForFailure(message),
-      providerKind: ctx.aiClient.getStatus().kind,
-      providerLabel: ctx.aiClient.getStatus().label,
+      providerKind: ctx.aiClient.getStatus("writing").kind,
+      providerLabel: ctx.aiClient.getStatus("writing").label,
       errorMessage: message,
     };
   }
@@ -1879,19 +2014,37 @@ async function runResumeImportWorkflowInProcess(
           searchPreferences: input.searchPreferences,
           documentBundle: bundle,
           visionArtifact: visionNeeded ? input.visionArtifact : null,
-          // Re-read imports cached before proof-bank employer provenance prompt.
-          promptVersion: "resume-analysis-prompts-v5",
-          textProviderStatus: ctx.aiClient.getStatus(),
+          textProviderStatus: ctx.aiClient.getStatus("writing"),
           visionProviderStatus:
             visionNeeded && input.visionArtifact && ctx.visionProvider
               ? ctx.visionProvider.getStatus()
               : null,
         })
       : null;
-  const cachedAnalysis = await findCompatibleResumeAnalysisCacheEntry(
-    ctx,
-    analysisCacheIdentity,
-  );
+  // A reset to the blank workspace can replay the original analysis. With
+  // a populated profile keep its edits and carry forward only open reviews.
+  const preserveEdits = !isUntouchedFreshStartProfile(input.profile);
+  // A requested refresh still reads the source from scratch. Its null cache
+  // identity disables reuse, while previous decisions remain relevant.
+  const { cachedAnalysis, priorSourceCandidates } =
+    preserveEdits
+      ? await readResumeSourceHistory(ctx, {
+          identity: analysisCacheIdentity,
+          sourceSha256: input.profile.baseResume.sha256,
+          currentSourceResumeId:
+            input.trigger === "refresh"
+              ? input.profile.baseResume.id
+              : (supersededBaseResume?.id ?? null),
+          expectedFullText: bundle.fullText ?? null,
+          supersededWarning: RESUME_IMPORT_SUPERSEDED_MESSAGE,
+        })
+      : {
+          cachedAnalysis: await findCompatibleResumeAnalysisCacheEntry(
+            ctx,
+            analysisCacheIdentity,
+          ),
+          priorSourceCandidates: [],
+        };
 
   if (cachedAnalysis) {
     const cachedArtifacts = cloneCachedResumeAnalysisArtifacts({
@@ -1900,45 +2053,91 @@ async function runResumeImportWorkflowInProcess(
       sourceResumeId: input.profile.baseResume.id,
       now,
     });
-    const analysisWarnings = uniqueStrings([
-      ...relevantImportWarnings,
-      ...cachedAnalysis.run.warnings.filter(
-        (warning) =>
-          !warning.includes(
-            "the resume did not provide enough evidence to suggest",
-          ),
-      ),
-    ]);
     const latestPreferences = await ctx.repository.getSearchPreferences();
-    const latestProfile = await ctx.repository.getProfile();
-    cachedArtifacts.candidates = holdChangedImportPreferences(
-      cachedArtifacts.candidates,
-      input.profile,
-      input.searchPreferences,
-      latestProfile,
-      latestPreferences,
-    );
-    cachedArtifacts.candidates = refreshSuggestions(
-      input.trigger,
-      cachedArtifacts.candidates,
-      input.profile,
-    );
-    const completeness = completeResumeImport({
-      profile: input.profile,
-      preferences: latestPreferences,
-      bundle: cachedArtifacts.bundle,
-      candidates: cachedArtifacts.candidates,
-    });
-    cachedArtifacts.candidates = completeness.candidates;
-    analysisWarnings.push(...completeness.warnings);
-    const merged = applyResolvedResumeImportCandidatesToWorkspace({
-      profile: input.profile,
-      searchPreferences: latestPreferences,
-      candidates: cachedArtifacts.candidates,
-      analysisProviderKind: cachedAnalysis.run.analysisProviderKind,
-      analysisProviderLabel: cachedAnalysis.run.analysisProviderLabel,
-      analysisWarnings,
-    });
+    let analysisWarnings: string[];
+    let merged: {
+      profile: CandidateProfile;
+      searchPreferences: JobSearchPreferences;
+    };
+    if (preserveEdits) {
+      cachedArtifacts.candidates = preserveUserCorrectionsForUnchangedSource({
+        candidates: markUnchangedSourceCandidatesSettled(
+          cachedArtifacts.candidates,
+          now,
+        ),
+        priorSourceCandidates,
+        profile: input.profile,
+        now,
+      });
+      analysisWarnings = uniqueStrings([
+        ...relevantImportWarnings,
+        ...summarizeCandidateWarnings(cachedArtifacts.candidates),
+      ]);
+      const sourceIdentity = deriveBaseResumeSourceIdentity(
+        cachedArtifacts.candidates,
+      );
+      merged = {
+        profile: CandidateProfileSchema.parse({
+          ...input.profile,
+          baseResume: {
+            ...input.profile.baseResume,
+            ...(sourceIdentity ? { sourceIdentity } : {}),
+            extractionStatus: "ready",
+            lastAnalyzedAt: now,
+            analysisProviderKind: cachedAnalysis.run.analysisProviderKind,
+            analysisProviderLabel: cachedAnalysis.run.analysisProviderLabel,
+            analysisWarnings,
+          },
+        }),
+        searchPreferences: latestPreferences,
+      };
+    } else {
+      analysisWarnings = uniqueStrings([
+        ...relevantImportWarnings,
+        ...cachedAnalysis.run.warnings.filter(
+          (warning) =>
+            !warning.includes(
+              "the resume did not provide enough evidence to suggest",
+            ),
+        ),
+      ]);
+      const latestProfile = await ctx.repository.getProfile();
+      cachedArtifacts.candidates = holdChangedImportPreferences(
+        cachedArtifacts.candidates,
+        input.profile,
+        input.searchPreferences,
+        latestProfile,
+        latestPreferences,
+      );
+      cachedArtifacts.candidates = refreshSuggestions(
+        input.trigger,
+        cachedArtifacts.candidates,
+        input.profile,
+      );
+      if (readsWithoutModel(ctx)) {
+        const completeness = completeResumeImport({
+          profile: input.profile,
+          preferences: latestPreferences,
+          bundle: cachedArtifacts.bundle,
+          candidates: cachedArtifacts.candidates,
+        });
+        cachedArtifacts.candidates = completeness.candidates;
+        analysisWarnings.push(...completeness.warnings);
+      } else {
+        cachedArtifacts.candidates = cachedArtifacts.candidates.filter(
+          (candidate) =>
+            candidate.resolutionReason !== "grounded_completeness_suggestion",
+        );
+      }
+      merged = applyResolvedResumeImportCandidatesToWorkspace({
+        profile: input.profile,
+        searchPreferences: latestPreferences,
+        candidates: cachedArtifacts.candidates,
+        analysisProviderKind: cachedAnalysis.run.analysisProviderKind,
+        analysisProviderLabel: cachedAnalysis.run.analysisProviderLabel,
+        analysisWarnings,
+      });
+    }
     const candidateCounts = countResumeImportCandidates(
       cachedArtifacts.candidates,
     );
@@ -1976,13 +2175,15 @@ async function runResumeImportWorkflowInProcess(
       },
       analysisCacheIdentity,
       analysisCacheHit: true,
-      analysisCacheSourceRunId: cachedAnalysis.run.id,
+      analysisCacheSourceRunId:
+        cachedAnalysis.run.analysisCacheSourceRunId ?? cachedAnalysis.run.id,
       warnings: analysisWarnings,
       errorMessage: null,
       candidateCounts,
     });
     const finalization = await finalizeResumeImportRunAtRevision({
       ctx,
+      signal: input.signal,
       expectedProfileRevision,
       profile: merged.profile,
       searchPreferences: merged.searchPreferences,
@@ -2003,7 +2204,8 @@ async function runResumeImportWorkflowInProcess(
       },
     });
     try {
-      await ctx.repository.upsertResumeImportRun(cachedRun);
+      if (!input.signal?.aborted)
+        await ctx.repository.upsertResumeImportRun(cachedRun);
     } catch (telemetryError) {
       console.warn(
         "Resume import cache timing could not be persisted after finalization.",
@@ -2057,6 +2259,7 @@ async function runResumeImportWorkflowInProcess(
     },
   });
 
+  throwIfImportStopped(input.signal);
   await ctx.repository.replaceResumeImportRunArtifacts({
     run,
     documentBundles: [bundle],
@@ -2064,6 +2267,7 @@ async function runResumeImportWorkflowInProcess(
   });
 
   try {
+    throwIfImportStopped(input.signal);
     const textStartedAt = new Date().toISOString();
     const textBranchStartedAtMs = performance.now();
     const visionArtifact = visionNeeded ? input.visionArtifact : null;
@@ -2116,6 +2320,7 @@ async function runResumeImportWorkflowInProcess(
       fieldCandidates: [],
     });
 
+    throwIfImportStopped(input.signal);
     const textBranchPromise: Promise<ResumeImportBranchResult> =
       (async (): Promise<ResumeImportBranchResult> => {
         const literalCandidates = readsWithoutModel(ctx)
@@ -2258,6 +2463,7 @@ async function runResumeImportWorkflowInProcess(
       canRunVision && visionArtifact && visionProvider
         ? visionProvider
             .extractResumeVision({
+              ...(input.signal ? { signal: input.signal } : {}),
               existingProfile: input.profile,
               existingSearchPreferences: input.searchPreferences,
               documentBundle: bundle,
@@ -2365,6 +2571,7 @@ async function runResumeImportWorkflowInProcess(
         ]),
       ),
     );
+    throwIfImportStopped(input.signal);
     await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
@@ -2380,52 +2587,21 @@ async function runResumeImportWorkflowInProcess(
         { readByModel: !readsWithoutModel(ctx) },
       ),
     );
-    const sourceText = normalizeText(
-      stripImportFormatting(bundle.fullText ?? ""),
-    );
-    const usableResumeDetails = [
-      ...reconciledCandidates,
-      ...(readsWithoutModel(ctx)
-        ? extractLiteralCandidates(runId, bundle, now)
-        : []),
-    ].some((candidate) => {
-      if (
-        ["invalid_source_structure", "empty_record_candidate"].includes(
-          candidate.resolutionReason ?? "",
-        )
-      )
-        return false;
-      const matchesSource = (value: unknown) =>
-        typeof value === "string" &&
-        value.trim().length > 0 &&
-        sourceText.includes(normalizeText(stripImportFormatting(value)));
-      const hasVisualEvidence = (candidate.visualEvidence?.length ?? 0) > 0;
-      if (
-        candidate.target.section === "identity" &&
-        candidate.target.key === "fullName"
-      )
-        return matchesSource(candidate.value) || hasVisualEvidence;
-      if (
-        candidate.target.section === "contact" &&
-        ["email", "phone"].includes(candidate.target.key)
-      )
-        return matchesSource(candidate.value) || hasVisualEvidence;
-      if (
-        ["experience", "education"].includes(candidate.target.section) &&
-        isObject(candidate.value)
-      )
-        return (
-          hasVisualEvidence ||
+    // Whether this file is a resume is the model's call (ADR 0079): it is
+    // told to return no candidates for a document that is not one, and any
+    // fact it does return stands, in any language and however sparse. Only
+    // the offline rule reader, which cannot tell a resume from a shopping
+    // list, needs its readings grounded in the text first.
+    const usableResumeDetails = readsWithoutModel(ctx)
+      ? ruleReaderFoundResumeDetails(
           [
-            candidate.value.companyName,
-            candidate.value.schoolName,
-            candidate.value.title,
-            candidate.value.degree,
-          ].some(matchesSource)
-        );
-      return false;
-    });
-    if (input.signal?.aborted) throw new Error(RESUME_IMPORT_CANCELLED_MESSAGE);
+            ...reconciledCandidates,
+            ...extractLiteralCandidates(runId, bundle, now),
+          ],
+          bundle,
+        )
+      : reconciledCandidates.some(modelReturnedValue);
+    throwIfImportStopped(input.signal);
     if (!usableResumeDetails) {
       throw new Error(
         textStageTimings.some((stage) => stage.status !== "completed")
@@ -2456,16 +2632,17 @@ async function runResumeImportWorkflowInProcess(
       fieldCandidates: reconciledCandidates,
     });
 
-    const adjudicationResult = await waitForImport(
-      maybeAdjudicateResumeImportCandidates(ctx, {
+    const adjudicationResult = await maybeAdjudicateResumeImportCandidates(
+      ctx,
+      {
         profile: input.profile,
         searchPreferences: input.searchPreferences,
         bundle,
         runId,
         now,
         candidates: reconciledCandidates,
-      }),
-      input.signal,
+        signal: input.signal,
+      },
     );
     reconciledCandidates = promoteGroundedSharedMemoryCandidates(
       reconcileCandidates(
@@ -2522,14 +2699,24 @@ async function runResumeImportWorkflowInProcess(
       reconciledCandidates,
       input.profile,
     );
-    const completeness = completeResumeImport({
-      profile: input.profile,
-      preferences: latestPreferences,
-      bundle,
-      candidates: reconciledCandidates,
-    });
-    reconciledCandidates = completeness.candidates;
-    analysisWarnings.push(...completeness.warnings);
+    if (readsWithoutModel(ctx)) {
+      const completeness = completeResumeImport({
+        profile: input.profile,
+        preferences: latestPreferences,
+        bundle,
+        candidates: reconciledCandidates,
+      });
+      reconciledCandidates = completeness.candidates;
+      analysisWarnings.push(...completeness.warnings);
+    }
+    if (priorSourceCandidates.length > 0) {
+      reconciledCandidates = preserveUserCorrectionsForUnchangedSource({
+        candidates: reconciledCandidates,
+        priorSourceCandidates,
+        profile: input.profile,
+        now,
+      });
+    }
     const merged = applyResolvedResumeImportCandidatesToWorkspace({
       profile: input.profile,
       searchPreferences: latestPreferences,
@@ -2574,6 +2761,7 @@ async function runResumeImportWorkflowInProcess(
     const atomicallyFinalizedRun = run;
     let finalization = await finalizeResumeImportRunAtRevision({
       ctx,
+      signal: input.signal,
       expectedProfileRevision,
       profile: merged.profile,
       searchPreferences: merged.searchPreferences,
@@ -2647,6 +2835,14 @@ async function runResumeImportWorkflowInProcess(
         reconciledCandidates,
         input.profile,
       );
+      if (priorSourceCandidates.length > 0) {
+        reconciledCandidates = preserveUserCorrectionsForUnchangedSource({
+          candidates: reconciledCandidates,
+          priorSourceCandidates,
+          profile: retryProfile,
+          now,
+        });
+      }
       const retryImported = applyResolvedResumeImportCandidatesToWorkspace({
         ...current,
         candidates: reconciledCandidates.filter(
@@ -2668,6 +2864,7 @@ async function runResumeImportWorkflowInProcess(
       });
       finalization = await finalizeResumeImportRunAtRevision({
         ctx,
+        signal: input.signal,
         expectedProfileRevision: retryState.revision,
         profile: retryMerged.profile,
         searchPreferences: retryMerged.searchPreferences,
@@ -2706,7 +2903,8 @@ async function runResumeImportWorkflowInProcess(
       },
     });
     try {
-      await ctx.repository.upsertResumeImportRun(measuredRun);
+      if (!input.signal?.aborted)
+        await ctx.repository.upsertResumeImportRun(measuredRun);
       run = measuredRun;
     } catch (telemetryError) {
       console.warn(
@@ -2728,6 +2926,7 @@ async function runResumeImportWorkflowInProcess(
         now,
         baselineProfile: finalization.profile,
         baselineSearchPreferences: finalization.searchPreferences,
+        priorSourceCandidates,
         ...(input.signal ? { signal: input.signal } : {}),
       });
     }
@@ -2746,6 +2945,7 @@ async function runResumeImportWorkflowInProcess(
           (candidate) => candidate.sourceKind !== "vision_omni",
         ),
         textStageEdits,
+        priorSourceCandidates,
         visionTimeoutMs,
         ...(input.signal ? { signal: input.signal } : {}),
       });

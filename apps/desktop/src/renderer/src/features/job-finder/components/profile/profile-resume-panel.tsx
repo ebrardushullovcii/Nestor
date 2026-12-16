@@ -13,7 +13,7 @@ import {
   type ResumeImportRun,
   type ResumeTimelineRepairAction,
 } from "@nestor/contracts";
-import { ChevronDown, ChevronUp, RefreshCw, Upload } from "lucide-react";
+import { ChevronDown, ChevronUp, RefreshCw, Upload, X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import {
   formatDateOnly,
@@ -102,6 +102,8 @@ interface ProfileResumePanelProps {
    */
   onToggleDetails?: () => void;
   importDisabledReason?: string | null;
+  importError?: string | null;
+  onDismissImportError?: () => void;
   isProfileReady?: boolean;
   isAnalyzeProfilePending: boolean;
   isImportResumePending: boolean;
@@ -336,6 +338,8 @@ export function ProfileResumePanel({
   compact = false,
   onToggleDetails,
   importDisabledReason,
+  importError,
+  onDismissImportError,
   isProfileReady = false,
   isAnalyzeProfilePending,
   isImportResumePending,
@@ -356,21 +360,27 @@ export function ProfileResumePanel({
     sourceInfo?.hasResumeText ??
     Boolean(profile.baseResume.textContent?.trim());
   const rawFileName = profile.baseResume.fileName.trim();
-  const hasImportedResume =
+  // Older workspaces can retain extracted text without a file name.
+  // The editor receives presence flags instead of the private source body.
+  const hasFileName =
     rawFileName.length > 0 &&
     rawFileName.toLowerCase() !== RESUME_PLACEHOLDER_FILE_NAME.toLowerCase();
-  const showResumeTextRecovery = hasImportedResume && !resumeTextReadyToAnalyze;
-  const resumeFileName = hasImportedResume
-    ? rawFileName
-    : RESUME_PLACEHOLDER_FILE_NAME;
-  const originalFileNeedsReimport =
-    hasImportedResume &&
-    !(
-      sourceInfo?.hasSavedResumeFile ??
-      Boolean(
-        profile.baseResume.storagePath?.trim() && profile.baseResume.sha256,
-      )
+  const hasOriginalFile =
+    sourceInfo?.hasSavedResumeFile ??
+    Boolean(
+      profile.baseResume.storagePath?.trim() && profile.baseResume.sha256,
     );
+  const hasImportedResume =
+    hasFileName || resumeTextReadyToAnalyze || hasOriginalFile;
+  const showResumeTextRecovery = hasImportedResume && !resumeTextReadyToAnalyze;
+  const resumeFileName = hasFileName
+    ? rawFileName
+    : hasOriginalFile
+      ? "Saved resume file"
+      : resumeTextReadyToAnalyze
+        ? "Saved resume text"
+        : RESUME_PLACEHOLDER_FILE_NAME;
+  const originalFileNeedsReimport = hasImportedResume && !hasOriginalFile;
   const { headline: panelHeadline, description: panelDescription } =
     getResumePanelCopy({
       extractionStatus: profile.baseResume.extractionStatus,
@@ -380,9 +390,11 @@ export function ProfileResumePanel({
       resumeTextReadyToAnalyze,
     });
   const uploadedLabel =
-    hasImportedResume && profile.baseResume.uploadedAt
+    hasImportedResume && Date.parse(profile.baseResume.uploadedAt) > 0
       ? `Imported ${formatDateOnly(profile.baseResume.uploadedAt)}`
-      : "Import your resume to fill in this profile faster.";
+      : hasImportedResume
+        ? null
+        : "Import your resume to fill in this profile faster.";
   const resumeStripStatus = resolveResumeStripStatus({
     extractionStatus: profile.baseResume.extractionStatus,
     hasImportedResume,
@@ -477,6 +489,8 @@ export function ProfileResumePanel({
   const resumeStatusTone = resumeStripStatus.tone;
   // An import cut off by the app closing: its file is kept, so importing it
   // again is one press instead of finding the file in a picker.
+  const visibleImportError =
+    !isImportResumePending && importError?.trim() ? importError.trim() : null;
   const interruptedImport =
     isInterruptedResumeImportRun(latestResumeImportRun ?? null) &&
     !isImportResumePending;
@@ -618,6 +632,26 @@ export function ProfileResumePanel({
             </Button>
           ) : null}
         </div>
+        {visibleImportError ? (
+          <div
+            className="flex w-full flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-sm leading-6 text-(--warning-text)"
+            data-profile-resume-import-error
+            role="alert"
+          >
+            <p className="min-w-0 flex-1 basis-80">{visibleImportError}</p>
+            {onDismissImportError ? (
+              <Button
+                aria-label="Dismiss import error"
+                onClick={onDismissImportError}
+                size="icon-sm"
+                type="button"
+                variant="ghost"
+              >
+                <X className="size-4" />
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </section>
     );
   }
@@ -789,6 +823,26 @@ export function ProfileResumePanel({
               <p className="text-sm leading-6 text-foreground-soft">
                 {importDisabledReason}
               </p>
+            ) : null}
+            {visibleImportError ? (
+              <div
+                className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-4 py-3 text-sm leading-6 text-(--warning-text)"
+                data-profile-resume-import-error
+                role="alert"
+              >
+                <p className="min-w-0 flex-1 basis-80">{visibleImportError}</p>
+                {onDismissImportError ? (
+                  <Button
+                    aria-label="Dismiss import error"
+                    onClick={onDismissImportError}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <X className="size-4" />
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
             {originalFileNeedsReimport ? (
               <div

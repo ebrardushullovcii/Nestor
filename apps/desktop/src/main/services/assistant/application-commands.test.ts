@@ -106,13 +106,58 @@ function add(count: number) {
 
 function context(ids: number[] = []) {
   const grants: AssistantInstructionGrant[] = [];
+  let setCounter = 0;
   const ctx = {
     ports: {
       resolveReadyJobs: (selection: JobSelectionInput) =>
         Promise.resolve(applications.selectedJobIds(selection)),
+      readCommand: vi.fn((name: string, input: { jobId?: number }) => {
+        if (name === "get_resume" && input.jobId !== undefined) {
+          const row = jobs
+            .sql("SELECT level, state, approved_at, error FROM resumes WHERE job_id = ?")
+            .get(input.jobId) as
+            | {
+                level: string;
+                state: string;
+                approved_at: number | null;
+                error: string | null;
+              }
+            | undefined;
+          return Promise.resolve({
+            job: { id: input.jobId, title: `Engineer ${input.jobId}`, company: "Replica" },
+            resume: row
+              ? {
+                  level: row.level,
+                  state: row.state,
+                  approvedAt: row.approved_at
+                    ? new Date(row.approved_at).toISOString()
+                    : null,
+                  error: row.error,
+                }
+              : null,
+          });
+        }
+        return Promise.resolve(null);
+      }),
     },
     session: {
       assertCurrent: () => undefined,
+      watchRun: vi.fn(() => Promise.resolve()),
+      createResultSet: vi.fn(
+        (input: { kind: string; label: string; itemIds: readonly string[] }) =>
+          Promise.resolve({
+            id: `result_set_${++setCounter}`,
+            conversationId: "conversation",
+            kind: input.kind,
+            label: input.label,
+            itemIds: [...input.itemIds],
+            source: "tool_query",
+            coverage: null,
+            pageItems: [],
+            pageUrl: null,
+            createdAt: "2026-10-25T15:00:00Z",
+          }),
+      ),
       signal: new AbortController().signal,
       conversationId: "conversation",
       now: () => "2026-10-25T15:00:00Z",
@@ -193,7 +238,23 @@ it("freezes all approved jobs across pages, respects exclusions and keeps later 
       unchanged: 0,
       notReady: 0,
       refused: 1,
+      followed: [],
+      // A filter-wide batch is tracked as one durable apply_batch watch.
+      batchId: "result_set_1",
     });
+    expect(result.summary).toContain("tracks the batch automatically");
+    const { watchRun } = ctx.session as unknown as {
+      watchRun: ReturnType<typeof vi.fn>;
+    };
+    expect(watchRun).toHaveBeenCalledTimes(1);
+    expect(watchRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "apply_batch",
+        id: "result_set_1",
+      }),
+      "The filtered Apply batch the person started",
+      undefined,
+    );
     expect(applications.forJobs([ids[0]!, later])).toEqual([]);
     expect(
       applications
@@ -232,12 +293,28 @@ it("Assistant Apply all keeps a skipped job skipped; naming the job brings it ba
 it("uses one/selected ids, applies with an unapproved ready resume, counts one still writing as not ready, and never upgrades or duplicates existing Fill work", async () => {
   const ids = add(4);
   const { ctx } = context(ids);
+  const { watchRun } = ctx.session as unknown as {
+    watchRun: ReturnType<typeof vi.fn>;
+  };
   const selection = { ids: ids.slice(0, 2) };
   await record(ctx, selection, "prepare");
   const tool = assistantApplicationCommands().find(
     (t) => t.name === "apply_to_jobs",
   )!;
-  await tool.execute({ selection }, ctx);
+  const first = await tool.execute({ selection }, ctx);
+  // Jobs the person named are followed in this chat until they settle.
+  const followed = applications.forJobs(ids.slice(0, 2)).map((r) => r.id);
+  expect(first.data).toMatchObject({ queued: 2, followed });
+  expect(first.summary).toContain("This chat continues when each one is sent");
+  expect(watchRun).toHaveBeenCalledWith(
+    {
+      kind: "apply_run",
+      id: String(followed[0]),
+      jobIds: [String(ids[0])],
+    },
+    "The application the person asked for",
+    undefined,
+  );
   mode = "autonomous_submit";
   await record(ctx, selection, "prepare_and_send");
   expect((await tool.execute({ selection }, ctx)).data).toMatchObject({
@@ -259,7 +336,42 @@ it("uses one/selected ids, applies with an unapproved ready resume, counts one s
   await record(ctx, { ids: [ids[3]!] });
   expect(
     (await tool.execute({ selection: { ids: [ids[3]!] } }, ctx)).data,
-  ).toMatchObject({ queued: 0, notReady: 1 });
+  ).toMatchObject({ queued: 0, notReady: 1, resumePrepBatchId: "result_set_1" });
+  expect(watchRun).toHaveBeenCalledWith(
+    {
+      kind: "apply_queue",
+      id: "result_set_1",
+      jobIds: [String(ids[3])],
+    },
+    "Resumes finishing for the Apply request the person started",
+  );
+});
+
+it("tracks named multi-job batches (>2 jobs) as one apply_batch watch instead of spamming individual watches", async () => {
+  const ids = add(5);
+  const { ctx } = context(ids);
+  const { watchRun } = ctx.session as unknown as {
+    watchRun: ReturnType<typeof vi.fn>;
+  };
+  await record(ctx, { ids }, "prepare");
+  const result = await assistantApplicationCommands()
+    .find((t) => t.name === "apply_to_jobs")!
+    .execute({ selection: { ids } }, ctx);
+  expect(result.data).toMatchObject({
+    queued: 5,
+    followed: [],
+    batchId: "result_set_1",
+  });
+  expect(watchRun).toHaveBeenCalledTimes(1);
+  expect(watchRun).toHaveBeenCalledWith(
+    {
+      kind: "apply_batch",
+      id: "result_set_1",
+      jobIds: ids.map(String),
+    },
+    "The Apply batch the person started",
+    undefined,
+  );
 });
 
 it("freezes every To review job with a ready resume through the shortlisted filter", async () => {

@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   CandidateWorkEligibilitySchema,
   cleanFormQuestionPrompt,
+  formatEligibilityConflictConfirmPrompt,
   normalizeFormQuestionPrompt,
 } from "@nestor/contracts";
 import {
@@ -253,6 +254,32 @@ test("eligibility memory shares a resolved country across unrelated workEligibil
   ).not.toBe(
     describeFormQuestion(question, { id: 2, location: "Germany" }, limited).key,
   );
+  expect(
+    describeFormQuestion(
+      { ...question, roleSpecific: false },
+      { id: 2, location: "Germany" },
+      limited,
+    ).key,
+  ).toBe(one.key);
+});
+
+test("Apply can distinguish a country-wide sponsorship fact from a role-conditional one", () => {
+  const question: FormQuestion = {
+    prompt: "Would you need sponsorship?",
+    kind: "visa_sponsorship",
+    eligibilityCountry: "DE",
+    answerControlType: "boolean",
+    answerOptions: [],
+  };
+  const first = { id: 1, location: "Remote, Europe" };
+  const second = { id: 2, location: "United Kingdom" };
+  const countryWide = describeFormQuestion(question, first);
+  expect(countryWide.country).toBe("DE");
+  expect(describeFormQuestion(question, second).key).toBe(countryWide.key);
+  const conditional = { ...question, roleSpecific: true };
+  expect(describeFormQuestion(conditional, first).key).not.toBe(
+    describeFormQuestion(conditional, second).key,
+  );
 });
 
 test.each([
@@ -417,8 +444,44 @@ test("describeFormQuestion honors profileTarget workEligibility.requiresVisaSpon
     id: 5,
     location: "Remote, Americas",
   });
+  expect(de1.country).toBe("DE");
+  expect(gb.country).toBe("GB");
+  expect(emea.country).toBeUndefined();
   expect(de1.reusePrompt).toBe(false);
   expect(de1.key).toBe(de2.key);
   expect(de1.key).not.toBe(gb.key);
   expect(emea.key).not.toBe(usRemote.key);
+});
+
+test("eligibility conflict confirmation prompt formats complete human sentences without em-dash splices", () => {
+  const prompt = formatEligibilityConflictConfirmPrompt({
+    requirement: "UK work permit required; no sponsorship offered",
+    applicantFact: "You live in Kosovo and do not hold a UK work permit.",
+  });
+  expect(prompt).toBe(
+    "UK work permit required; no sponsorship offered. Your profile shows you live in Kosovo and do not hold a UK work permit. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+  // Persisting through cleanFormQuestionPrompt must keep clean sentences, never " — " splices.
+  expect(cleanFormQuestionPrompt(prompt)).toBe(prompt);
+  expect(cleanFormQuestionPrompt(prompt)).not.toContain(" — ");
+
+  // Already-framed profile sentence does not duplicate "Your profile shows".
+  expect(
+    formatEligibilityConflictConfirmPrompt({
+      requirement: "Must live in the UK.\nNo visa sponsorship is offered.",
+      applicantFact:
+        "Your profile shows you live in Kosovo and do not hold a UK work permit.",
+    }),
+  ).toBe(
+    "Must live in the UK. No visa sponsorship is offered. Your profile shows you live in Kosovo and do not hold a UK work permit. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+
+  // Requirement-only prompt (e.g. pre-Apply verification) stays a complete sentence.
+  const withoutFact = formatEligibilityConflictConfirmPrompt({
+    requirement: "This posting requires residence in Germany",
+  });
+  expect(withoutFact).toBe(
+    "This posting requires residence in Germany. Apply anyway? Nestor will still answer the employer accurately.",
+  );
+  expect(cleanFormQuestionPrompt(withoutFact)).toBe(withoutFact);
 });

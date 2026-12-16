@@ -1,4 +1,5 @@
 import { ipcRenderer } from "electron";
+import { companionBridge } from "./browser-companion";
 import type {
   AddBrowserJobResult,
   BrowserPasswordsList,
@@ -14,6 +15,7 @@ import type {
 // Main checks every input and result against its schema; the bridge passes
 // them through, so the preload builds no schema when the window opens.
 export const browserBridge: DesktopBrowserBridge = {
+  companion: companionBridge,
   passwords: {
     list: (input) =>
       ipcRenderer.invoke(

@@ -242,8 +242,15 @@ function isLikelyNameToken(value: string): boolean {
   return /^[A-Z][A-Za-z.'-]*$/.test(value) || /^[A-Z]{2,}$/.test(value);
 }
 
+function stripHeaderMarkdown(value: string): string {
+  return cleanLine(value)
+    .replace(/^#+\s*/, "")
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)$/, "$1")
+    .trim();
+}
+
 function isLikelyHeaderName(value: string): boolean {
-  const cleaned = cleanLine(value);
+  const cleaned = stripHeaderMarkdown(value);
 
   if (!cleaned || cleaned.length > 56) {
     return false;
@@ -272,7 +279,7 @@ function isLikelyHeaderName(value: string): boolean {
 }
 
 function extractNameFromHeaderLine(line: string): string | null {
-  const cleaned = cleanLine(line);
+  const cleaned = stripHeaderMarkdown(line);
 
   const tokens = cleaned.split(/\s+/).filter(Boolean);
 
@@ -282,7 +289,10 @@ function extractNameFromHeaderLine(line: string): string | null {
     tokenCount += 1
   ) {
     const candidate = cleanLine(tokens.slice(0, tokenCount).join(" "));
-    const remainder = cleanLine(tokens.slice(tokenCount).join(" "));
+    const remainder = cleanLine(tokens.slice(tokenCount).join(" ")).replace(
+      /^[|·•●;]\s*/,
+      "",
+    );
 
     if (!isLikelyHeaderName(candidate) || !remainder) {
       continue;
@@ -301,8 +311,14 @@ function extractNameFromHeaderLine(line: string): string | null {
   return null;
 }
 
+function stripLocationLabelPrefix(value: string): string {
+  return cleanLine(value.replace(/^(?:Address|Location)\s*:\s*/i, ""));
+}
+
 function trimTrailingContactFragments(value: string): string {
-  return cleanLine(value.split(/\s*[·|]\s*/)[0] ?? value)
+  return stripLocationLabelPrefix(
+    cleanLine(value.split(/\s*[·|•●;]\s*/)[0] ?? value),
+  )
     .replace(
       /\s+(?:\(?\+?\d[\d\s().-]{7,}\d\)?|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|https?:\/\/\S+|(?:www\.)?(?:linkedin|github)\.com\/\S+).*$/i,
       "",
@@ -314,23 +330,45 @@ function extractLocationFromHeaderLine(
   line: string,
   fullName: string | null,
 ): string | null {
-  let candidate = cleanLine(line);
+  let candidate = stripHeaderMarkdown(line);
 
   if (fullName) {
     const escapedName = fullName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    candidate = candidate.replace(new RegExp(`^${escapedName}\\s+`, "i"), "");
+    candidate = candidate.replace(
+      new RegExp(`^${escapedName}(?:\\s*[|·•●;]\\s*|\\s+)`, "i"),
+      "",
+    );
   }
 
-  const delimitedSegments = candidate
-    .split(/\s*[|·]\s*/)
+  const rawSegments = candidate
+    .split(/\s*[|·•●;]\s*/)
     .map((segment) => cleanLine(segment))
-    .filter(Boolean)
-    .reverse();
+    .filter(Boolean);
+  const labeledSegments = rawSegments.filter((segment) =>
+    /^(?:Address|Location)\s*:/i.test(segment),
+  );
+  const orderedSegments = [
+    ...labeledSegments,
+    ...rawSegments.filter(
+      (segment) => !/^(?:Address|Location)\s*:/i.test(segment),
+    ),
+  ];
 
-  for (const segment of delimitedSegments) {
+  for (const rawSegment of orderedSegments) {
+    const segment = stripLocationLabelPrefix(rawSegment);
+    if (
+      !segment ||
+      /^(?:Email|Phone|Tel|Mobile|Website|Portfolio|LinkedIn|GitHub)\s*:/i.test(
+        rawSegment,
+      ) ||
+      /[@]|https?:\/\/|\b(?:linkedin|github)\.com\b/i.test(segment) ||
+      /^\+?\d[\d\s().-]{6,}\d$/.test(segment)
+    ) {
+      continue;
+    }
     if (isLikelyHeaderLocation(segment)) return normalizeLocationLabel(segment);
     const segmentMatch = segment.match(
-      /([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|[A-Za-z][A-Za-z\s.'-]+))$/,
+      /([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|[A-Za-z][A-Za-z\s.'-]+(?:,\s*[A-Za-z][A-Za-z\s.'-]+)?))$/,
     );
     const segmentLocation = normalizeLocationLabel(
       segmentMatch?.[1] ?? segment,
@@ -345,7 +383,7 @@ function extractLocationFromHeaderLine(
   if (isLikelyHeaderLocation(candidate))
     return normalizeLocationLabel(candidate);
   const match = candidate.match(
-    /([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|[A-Za-z][A-Za-z\s.'-]+))$/,
+    /([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|[A-Za-z][A-Za-z\s.'-]+(?:,\s*[A-Za-z][A-Za-z\s.'-]+)?))$/,
   );
   return normalizeLocationLabel(match?.[1] ?? candidate);
 }
@@ -416,11 +454,14 @@ function inferCurrentLocation(
     0,
     firstSectionIndex >= 0 ? Math.min(firstSectionIndex, 8) : 8,
   );
-  const addressLine = lines.find((line) => /^Address:/i.test(line));
+  const addressLine = lines.find((line) => /^(?:Address|Location)\s*:/i.test(line));
 
   if (addressLine) {
     const cleaned = cleanLine(
-      addressLine.replace(/^Address:\s*/i, "").replace(/\s*\([^)]*\)\s*$/g, ""),
+      addressLine
+        .replace(/^(?:Address|Location)\s*:\s*/i, "")
+        .split(/\s*[|·•●;]\s*/)[0]
+        ?.replace(/\s*\([^)]*\)\s*$/g, "") ?? "",
     );
 
     if (cleaned) {
@@ -470,17 +511,15 @@ function inferCurrentLocation(
   const roleOrCompanyPattern =
     /\b(?:Engineer|Developer|Designer|Manager|Director|Analyst|Consultant|Specialist|Intern|Lead|Inc|Corp|LLC|Ltd|GmbH)\b/i;
 
-  const fallbackLine = lines
-    .slice(0, 12)
-    .find(
-      (line) =>
-        /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+$/.test(line) &&
-        !/–/.test(line) &&
-        !contactOrMetaPattern.test(line) &&
-        locationHintPattern.test(line) &&
-        !degreeOrSchoolPattern.test(line) &&
-        !roleOrCompanyPattern.test(line),
-    );
+  const fallbackLine = headerLines.find(
+    (line) =>
+      /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+$/.test(line) &&
+      !/–/.test(line) &&
+      !contactOrMetaPattern.test(line) &&
+      locationHintPattern.test(line) &&
+      !degreeOrSchoolPattern.test(line) &&
+      !roleOrCompanyPattern.test(line),
+  );
 
   return normalizeLocationLabel(fallbackLine ?? null);
 }
@@ -490,7 +529,7 @@ function inferPhone(
   existingPhone: string | null,
 ): string | null {
   const labeledMatch = resumeText.match(
-    /Phone:\s*([^\n]+?)(?:\s+Email:|\s+Website:|\s+Address:|$)/i,
+    /Phone:\s*([^\n|·•●]+?)(?:\s+Email:|\s+Website:|\s+Address:|\s+Location:|$)/i,
   );
 
   if (labeledMatch?.[1]) {

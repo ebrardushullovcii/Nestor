@@ -541,4 +541,207 @@ describe("Round 2 resume import accuracy", () => {
       );
     },
   );
+
+  test("preserves categorized skills, internships, euro/pound pay, and bare-dollar review clarification", async () => {
+    const eurResume = createTestBundle({
+      fullText: [
+        "Elena Vasquez",
+        "Senior Full-Stack Engineer",
+        "Email: elena@synthetic.test • +49 30 5550192 • Location: Munich, Bavaria, Germany • github.com/elenavasquez",
+        "SKILLS",
+        "Languages: TypeScript, Python, Go",
+        "Tools & Cloud: Docker, Kubernetes, AWS",
+        "Soft Skills: Technical mentorship, Systems thinking",
+        "WORK EXPERIENCE",
+        "Nordic Cloud GmbH, Munich, Germany",
+        "Senior Software Engineer | Mar 2023 – Present",
+        "- Led migration of invoicing pipelines to event-driven workers.",
+        "Bavaria Digital Systems — Munich, Germany",
+        "Software Developer | 06.2019 – 12.2020",
+        "- Implemented OAuth2 single sign-on and Playwright tests.",
+        "INTERNSHIPS",
+        "PixelForge Labs — Berlin, Germany",
+        "Software Engineering Intern | Jun 2018 – Aug 2018",
+        "- Built feature-flag inspection tooling in React and Node.js.",
+        "EDUCATION",
+        "University of Waterloo, B.Sc. in Software Engineering, 2019",
+        "WORK PREFERENCES",
+        "Full-time",
+        "Remote or Hybrid",
+        "Annual salary: €95,000 minimum",
+      ].join("\n"),
+    });
+    const freshSeed = () => ({
+      ...createSeed(),
+      profile: profile(),
+      searchPreferences: {
+        ...preferences(),
+        workModes: [],
+        employmentTypes: [],
+        minimumSalaryUsd: null,
+        targetSalaryUsd: null,
+        salaryCurrency: null,
+        compensation: {
+          minimum: null,
+          maximum: null,
+          interval: "year" as const,
+          currency: null,
+          currencyStatus: "needs_clarification" as const,
+        },
+      },
+    });
+    const seedEur = freshSeed();
+    const hEur = createProfileServiceHarness({
+      seed: seedEur,
+      aiClient: createAiClient(),
+    });
+    await hEur.profileWork.runResumeImport({
+      baseResume: {
+        ...seedEur.profile.baseResume,
+        id: "resume_eur_p19",
+        fileName: "elena.txt",
+        textContent: eurResume.fullText,
+      },
+      documentBundle: eurResume,
+    });
+    const profileEur = await hEur.repository.getProfile();
+    const prefsEur = await hEur.repository.getSearchPreferences();
+    expect(profileEur.currentLocation).toBe("Munich, Bavaria, Germany");
+    expect(profileEur.skillGroups.languagesAndFrameworks).toEqual([
+      "TypeScript",
+      "Python",
+      "Go",
+    ]);
+    expect(profileEur.skillGroups.tools).toEqual([
+      "Docker",
+      "Kubernetes",
+      "AWS",
+    ]);
+    expect(profileEur.skillGroups.softSkills).toEqual([
+      "Technical mentorship",
+      "Systems thinking",
+    ]);
+    expect(profileEur.experiences).toHaveLength(3);
+    expect(profileEur.experiences[0]).toMatchObject({
+      companyName: "Nordic Cloud GmbH",
+      title: "Senior Software Engineer",
+    });
+    expect(profileEur.experiences[1]).toMatchObject({
+      companyName: "Bavaria Digital Systems",
+      startDate: "2019-06",
+      endDate: "2020-12",
+    });
+    expect(profileEur.experiences[2]).toMatchObject({
+      companyName: "PixelForge Labs",
+      title: "Software Engineering Intern",
+      employmentType: "Internship",
+    });
+    expect(profileEur.education[0]).toMatchObject({
+      schoolName: "University of Waterloo",
+      degree: "B.Sc.",
+      fieldOfStudy: "Software Engineering",
+      endDate: "2019",
+    });
+    expect(prefsEur.workModes).toEqual(["remote", "hybrid"]);
+    expect(prefsEur.salaryCurrency).toBe("EUR");
+    expect(prefsEur.compensation).toMatchObject({
+      minimum: 95000,
+      currency: "EUR",
+      currencyStatus: "explicit",
+    });
+
+    const dollarResume = createTestBundle({
+      fullText: [
+        "linkedin.com/in/devon-brooks | devon@synthetic.test | Toronto, ON, Canada | +1 (416) 555-0188",
+        "Devon Brooks",
+        "Backend Platform Engineer",
+        "EXPERIENCE",
+        "Northstar Freight — Toronto, ON",
+        "Senior Backend Engineer | 2023-01 – Present",
+        "- Built idempotent webhook delivery processing 4M daily events.",
+        "WORK PREFERENCES",
+        "Full-time",
+        "Minimum salary: $115,000",
+      ].join("\n"),
+    });
+    const seedDollar = freshSeed();
+    const hDollar = createProfileServiceHarness({
+      seed: seedDollar,
+      aiClient: createAiClient(),
+    });
+    await hDollar.profileWork.runResumeImport({
+      baseResume: {
+        ...seedDollar.profile.baseResume,
+        id: "resume_dollar_p19",
+        fileName: "devon.txt",
+        textContent: dollarResume.fullText,
+      },
+      documentBundle: dollarResume,
+    });
+    await hDollar.profileWork.refreshProfileSetup();
+    const prefsDollar = await hDollar.repository.getSearchPreferences();
+    const setupDollar = await hDollar.repository.getProfileSetupState();
+    expect(prefsDollar.compensation).toMatchObject({
+      minimum: 115000,
+      currency: null,
+      currencyStatus: "needs_clarification",
+    });
+    expect(setupDollar.reviewItems).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          step: "targeting",
+          target: {
+            domain: "search_preferences",
+            key: "salaryCurrency",
+            recordId: null,
+          },
+          status: "pending",
+        }),
+      ]),
+    );
+  });
+
+  test("rejects title-headed non-resume notes the model reads as no resume, without replacing a working resume", async () => {
+    const notes = createTestBundle({
+      fullText:
+        "Weekly Grocery List\n- Oat milk\n- Sourdough bread\n- Coffee beans\nWeekend errands: water the balcony plants.",
+    });
+    const seed = createSeed();
+    const ai = createAiClient();
+    const { repository, profileWork } = createProfileServiceHarness({
+      seed,
+      // Whether a file is a resume is the model's call (ADR 0079): it
+      // returns no candidates for these notes.
+      aiClient: {
+        ...ai,
+        getStatus: () => ({ ...ai.getStatus(), kind: "openai_compatible" }),
+        extractResumeImportStage: (input) =>
+          Promise.resolve({
+            stage: input.stage,
+            analysisProviderKind: "openai_compatible",
+            analysisProviderLabel: "Scripted model",
+            candidates: [],
+            notes: ["This is a grocery list, not a resume."],
+          }),
+      },
+    });
+    const before = await repository.getProfile();
+    await expect(
+      profileWork.runResumeImport({
+        baseResume: {
+          ...seed.profile.baseResume,
+          id: "grocery_notes",
+          fileName: "grocery-notes.txt",
+          textContent: notes.fullText,
+        },
+        documentBundle: notes,
+      }),
+    ).rejects.toThrow(
+      "No resume details were found in this file. Choose another file.",
+    );
+    expect(await repository.getProfile()).toEqual(before);
+    expect((await repository.getLatestResumeImportRun())?.failureKind).toBe(
+      "invalid_document",
+    );
+  });
 });

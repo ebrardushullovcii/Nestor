@@ -1,9 +1,17 @@
 import type {
+  JobCommandInput,
   RescoreSavedJobsPreview,
   RescoreSavedScope,
+  SelectedFitPreview,
 } from "@nestor/contracts";
 import { RefreshCw } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import {
+  useCallback,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
@@ -16,11 +24,14 @@ import { useJobFinderOverlayOwnership } from "@renderer/features/job-finder/lib/
 import { plural } from "@renderer/features/job-lists";
 
 const SCOPE_OPTIONS = [
+  { value: "missing_and_stale", label: "Missing & stale" },
   { value: "found", label: "Found jobs" },
   { value: "found_and_hidden", label: "Found & hidden jobs" },
 ] as const satisfies readonly SegmentedControlOption<RescoreSavedScope>[];
 
 const SCOPE_WORDS: Record<RescoreSavedScope, string> = {
+  missing_and_stale:
+    "Only open Found jobs with no score yet or an earlier score.",
   found: "Every open job in Found.",
   found_and_hidden: "Every open job in Found and in Hidden.",
 };
@@ -65,16 +76,26 @@ function breakdown(preview: RescoreSavedJobsPreview): string[] {
     parts.push(
       `${preview.deferredCount.toLocaleString()} with an earlier score`,
     );
-  if (preview.alreadyQueuedCount > 0)
+  const unscored = preview.unscoredCount ?? 0;
+  if (unscored > 0) parts.push(`${unscored.toLocaleString()} without a score`);
+  const queuedOther = Math.max(0, preview.alreadyQueuedCount - unscored);
+  if (queuedOther > 0)
     parts.push(
-      `${preview.alreadyQueuedCount.toLocaleString()} already waiting for a score`,
+      `${queuedOther.toLocaleString()} already waiting for a score`,
     );
   return parts;
 }
 
+type Selection = JobCommandInput<"rescore_selected_preview">;
+export type RescoreOpenRequest = Selection | { scope: RescoreSavedScope };
+export type RescoreSelection = (request: RescoreOpenRequest) => void;
+
 type PreviewState =
   | { kind: "loading"; scope: RescoreSavedScope }
-  | { kind: "ready"; preview: RescoreSavedJobsPreview }
+  | {
+      kind: "ready";
+      preview: RescoreSavedJobsPreview & { ids?: SelectedFitPreview["ids"] };
+    }
   | { kind: "error"; scope: RescoreSavedScope; message: string };
 
 /**
@@ -84,12 +105,17 @@ type PreviewState =
  * the person confirms there.
  */
 export function RescoreSavedJobs(props: {
+  /** The same dialog stays mounted if a live list loses its selection. */
+  ref?: Ref<RescoreSelection>;
+  onSelectedQueued?: () => void;
+  onOpenAiSettings?: () => void;
   /** False hides the action: there is no saved job to score again. */
   available: boolean;
 }) {
   const { showToast } = useToast();
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<RescoreSavedScope>("found");
+  const [selection, setSelection] = useState<Selection | null>(null);
   const [state, setState] = useState<PreviewState>({
     kind: "loading",
     scope: "found",
@@ -111,24 +137,29 @@ export function RescoreSavedJobs(props: {
   // second click landing before React re-renders the disabled button.
   const submittingRef = useRef(false);
 
-  const loadPreview = useCallback((next: RescoreSavedScope) => {
-    const request = ++requestRef.current;
-    setState({ kind: "loading", scope: next });
-    window.nestor.jobs
-      .run("rescore_saved_preview", { scope: next })
-      .then((preview) => {
-        if (request !== requestRef.current) return;
-        setState({ kind: "ready", preview });
-      })
-      .catch((error: unknown) => {
-        if (request !== requestRef.current) return;
-        setState({
-          kind: "error",
-          scope: next,
-          message: describeError(error, "Couldn’t count your saved jobs."),
+  const loadPreview = useCallback(
+    (next: RescoreSavedScope, selected: Selection | null) => {
+      const request = ++requestRef.current;
+      setState({ kind: "loading", scope: next });
+      const read = selected
+        ? window.nestor.jobs.run("rescore_selected_preview", selected)
+        : window.nestor.jobs.run("rescore_saved_preview", { scope: next });
+      read
+        .then((preview) => {
+          if (request !== requestRef.current) return;
+          setState({ kind: "ready", preview });
+        })
+        .catch((error: unknown) => {
+          if (request !== requestRef.current) return;
+          setState({
+            kind: "error",
+            scope: next,
+            message: describeError(error, "Couldn’t count your saved jobs."),
+          });
         });
-      });
-  }, []);
+    },
+    [],
+  );
 
   const close = useCallback(() => {
     // An answer that arrives after closing is for a preview no one sees.
@@ -142,18 +173,27 @@ export function RescoreSavedJobs(props: {
   // dialog owns the window.
   useJobFinderOverlayOwnership({ active: open, close, modal: true });
 
-  const openPreview = () => {
-    openInstanceRef.current = ++dialogInstanceRef.current;
-    setScope("found");
-    setSubmitError(null);
-    setOpen(true);
-    loadPreview("found");
-  };
+  const openPreview = useCallback(
+    (request: RescoreOpenRequest | null) => {
+      openInstanceRef.current = ++dialogInstanceRef.current;
+      const initialScope: RescoreSavedScope =
+        request && "scope" in request ? request.scope : "found";
+      const selected: Selection | null =
+        request && !("scope" in request) ? request : null;
+      setScope(initialScope);
+      setSelection(selected);
+      setSubmitError(null);
+      setOpen(true);
+      loadPreview(initialScope, selected);
+    },
+    [loadPreview],
+  );
+  useImperativeHandle(props.ref, () => openPreview, [openPreview]);
 
   const chooseScope = (next: RescoreSavedScope) => {
     setScope(next);
     setSubmitError(null);
-    loadPreview(next);
+    loadPreview(next, null);
   };
 
   const preview =
@@ -161,7 +201,12 @@ export function RescoreSavedJobs(props: {
       ? state.preview
       : null;
   const rowCount = preview?.rowCount ?? 0;
-  const canConfirm = preview !== null && rowCount > 0 && !submitting;
+  const frozenIds = preview?.ids ?? [];
+  const canConfirm =
+    preview !== null &&
+    rowCount > 0 &&
+    !submitting &&
+    (!selection || frozenIds.length === rowCount);
 
   const confirm = async () => {
     if (!canConfirm || submittingRef.current) return;
@@ -170,17 +215,24 @@ export function RescoreSavedJobs(props: {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const result = await window.nestor.jobs.run("rescore_saved_jobs", {
-        scope,
-      });
+      const result = selection
+        ? await window.nestor.jobs.run("rescore_selected_jobs", {
+            ids: frozenIds,
+          })
+        : await window.nestor.jobs.run("rescore_saved_jobs", { scope });
       submittingRef.current = false;
       setSubmitting(false);
-      if (instance !== null && openInstanceRef.current === instance) close();
+      if (instance !== null && openInstanceRef.current === instance) {
+        close();
+        if (selection && result.queued > 0) props.onSelectedQueued?.();
+      }
       showToast({
         id: "find-jobs-rescore",
         title:
           result.queued > 0
-            ? `Re-scoring ${plural(result.queued, "saved job")}`
+            ? scope === "missing_and_stale" && !selection
+              ? `Scoring ${plural(result.queued, "missing or stale job")}`
+              : `Re-scoring ${plural(result.queued, "saved job")}`
             : "No saved jobs needed a new score",
         ...(result.queued > 0
           ? {
@@ -216,24 +268,29 @@ export function RescoreSavedJobs(props: {
 
   const confirmLabel = preview
     ? rowCount > 0
-      ? `Re-score ${plural(rowCount, "job")}`
+      ? scope === "missing_and_stale" && !selection
+        ? `Score ${plural(rowCount, "job")}`
+        : `Re-score ${plural(rowCount, "job")}`
       : "Nothing to re-score"
-    : "Re-score jobs";
+    : scope === "missing_and_stale" && !selection
+      ? "Score jobs"
+      : "Re-score jobs";
   const parts = preview ? breakdown(preview) : [];
 
   return (
     <>
-      <Button
-        disabled={!props.available}
-        onClick={openPreview}
-        size="toolbar"
-        title="See what a fresh fit score for your saved jobs would cover and cost, before anything runs"
-        type="button"
-        variant="outline"
-      >
-        <RefreshCw aria-hidden="true" />
-        Re-score saved jobs
-      </Button>
+      {props.available ? (
+        <Button
+          onClick={() => openPreview(null)}
+          size="toolbar"
+          title="See what a fresh fit score for your saved jobs would cover and cost, before anything runs"
+          type="button"
+          variant="outline"
+        >
+          <RefreshCw aria-hidden="true" />
+          Re-score saved jobs
+        </Button>
+      ) : null}
       <Dialog
         closeLabel="Cancel re-score"
         description="Asks for a fresh fit score on jobs you already found. Nothing runs until you confirm."
@@ -254,25 +311,33 @@ export function RescoreSavedJobs(props: {
         }
         onClose={close}
         open={open}
-        title="Re-score saved jobs"
+        title={selection ? "Re-score selected jobs" : "Re-score saved jobs"}
       >
         <div className="grid min-w-0 gap-4 p-1" data-rescore-preview>
-          <div className="grid gap-2">
-            <SegmentedControl
-              label="Jobs to re-score"
-              onValueChange={chooseScope}
-              options={SCOPE_OPTIONS}
-              value={scope}
-            />
+          {selection ? (
             <p className="text-(length:--text-small) leading-5 text-foreground-soft">
-              <span className="font-medium text-foreground">
-                {SCOPE_WORDS[scope]}
-              </span>{" "}
-              Applied and closed listings are left out. Current scores stay in
-              the list until each new one arrives, and shortlisted, ready and
-              on-screen jobs keep refreshing on their own as before.
+              Only the open Found jobs in this preview will be re-scored. New
+              matches won’t be added. Jobs that leave Found or close will be
+              skipped.
             </p>
-          </div>
+          ) : (
+            <div className="grid gap-2">
+              <SegmentedControl
+                label="Jobs to re-score"
+                onValueChange={chooseScope}
+                options={SCOPE_OPTIONS}
+                value={scope}
+              />
+              <p className="text-(length:--text-small) leading-5 text-foreground-soft">
+                <span className="font-medium text-foreground">
+                  {SCOPE_WORDS[scope]}
+                </span>{" "}
+                Applied and closed listings are left out. Current scores stay in
+                the list until each new one arrives, and shortlisted, ready and
+                on-screen jobs keep refreshing on their own as before.
+              </p>
+            </div>
+          )}
 
           <dl
             aria-busy={state.kind === "loading" || undefined}
@@ -344,7 +409,7 @@ export function RescoreSavedJobs(props: {
             >
               <span className="min-w-0 flex-1">{state.message}</span>
               <Button
-                onClick={() => loadPreview(scope)}
+                onClick={() => loadPreview(scope, selection)}
                 size="xs"
                 type="button"
                 variant="outline"
@@ -360,6 +425,20 @@ export function RescoreSavedJobs(props: {
             >
               {submitError}
             </p>
+          ) : null}
+          {submitError && props.onOpenAiSettings ? (
+            <Button
+              className="w-fit"
+              onClick={() => {
+                close();
+                props.onOpenAiSettings?.();
+              }}
+              type="button"
+              size="sm"
+              variant="outline"
+            >
+              Open AI settings
+            </Button>
           ) : null}
         </div>
       </Dialog>

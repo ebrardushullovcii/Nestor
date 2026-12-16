@@ -1,10 +1,16 @@
+import { APPLICATION_NOT_SENT_BY_PERSON } from "@nestor/contracts";
 import type {
+  ResumeFailure,
   ResumeLevel,
+  ResumePostingExclusionKind,
+  ResumePostingResult,
   ResumeStatus,
   ShortlistedApplication,
+  ShortlistedRow,
 } from "@nestor/contracts";
 
 import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
+import { aiAccessWait } from "../applications/ai-access-wait";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 
 export const LEVELS: readonly ResumeLevel[] = [
@@ -27,13 +33,77 @@ export const LEVEL_HINT: Record<ResumeLevel, string> = {
   light: "Your resume with light edits: wording and order for this job.",
   tailored: "Rewritten for this job from your real experience.",
   aggressive:
-    "Rewritten hard for this job: the most emphasis, still only true facts.",
+    "Bold, job-specific proposals marked as assumptions. Requires your approval before applying.",
 };
+
+/** Single-job retries can be available even when bulk Apply skips this job. */
+export function canApplyToJob(row: ShortlistedRow) {
+  return (
+    row.canApply ??
+    (row.canApplyInBulk ||
+      (row.resume?.state === "ready" &&
+        (row.resume.level !== "aggressive" || Boolean(row.resume.approvedAt))))
+  );
+}
+
+export const POSTING_LABEL: Record<ResumePostingResult["category"], string> = {
+  place: "Location restriction",
+  not_a_listing: "Intake closed",
+  person_exclusion: "Eligibility restriction",
+  closed: "Posting closed",
+  mismatch: "Different role",
+};
+
+export const EXCLUSION_KIND_LABEL: Record<ResumePostingExclusionKind, string> = {
+  duplicate: "Already applied",
+  cooldown: "Employer cooldown",
+  language: "Language requirement",
+};
+
+export function describeResumeFailure(failure: ResumeFailure): {
+  heading: string;
+} {
+  switch (failure.kind) {
+    case "site_protection":
+      return { heading: "Site security check blocked verification" };
+    case "auth_required":
+      return { heading: "Sign-in required to verify posting" };
+    case "manual_step_required":
+      return { heading: "Manual step required to verify posting" };
+    case "unreadable":
+      return { heading: "Posting could not be read" };
+    case "discovery":
+      return { heading: "Posting verification was interrupted" };
+    case "ai_access":
+      return {
+        heading:
+          failure.accessReason === "route"
+            ? "Selected AI model unavailable"
+            : "AI access paused",
+      };
+    case "generation":
+      return { heading: "Resume generation failed" };
+  }
+}
 
 /** What a row and the resume header say about where a resume is. */
 export function describeResume(
   resume: (ResumeStatus & { level: ResumeLevel }) | null,
+  canApply: boolean,
+  onDemand = false,
 ): { label: string; tone: BadgeTone; detail: string | null } {
+  if (resume?.state === "queued" && resume.error)
+    return { label: "Writing paused", tone: "warning", detail: resume.error };
+  if (canApply && (!resume || resume.state === "queued")) {
+    return { label: "Ready to apply", tone: "neutral", detail: null };
+  }
+  if (onDemand && (!resume || resume.state === "queued")) {
+    return {
+      label: "Needs approval",
+      tone: "warning",
+      detail: "Write and approve the Aggressive resume before applying.",
+    };
+  }
   if (!resume) {
     return {
       label: "Waiting",
@@ -61,18 +131,58 @@ export function describeResume(
             : `Writing the ${LEVEL_LABEL[resume.level]} resume. You can keep browsing while it finishes.`,
       };
     case "failed":
+      if (resume.recoverableRead)
+        return {
+          label: "Posting unverified",
+          tone: "warning",
+          detail: resume.error,
+        };
+      if (resume.postingResult)
+        return {
+          label: POSTING_LABEL[resume.postingResult.category],
+          tone: "neutral",
+          detail: resume.postingResult.reason,
+        };
+      if (resume.failure?.kind === "ai_access")
+        return {
+          label: "AI access paused",
+          tone: "warning",
+          detail: resume.error,
+        };
       return { label: "Not written", tone: "warning", detail: resume.error };
     case "ready":
+      if (resume.level === "aggressive") {
+        return {
+          label: "Needs approval",
+          tone: "warning",
+          detail:
+            "Review proposed assumptions and approve this exact draft before applying.",
+        };
+      }
       return { label: "To review", tone: "neutral", detail: null };
   }
 }
 
-/** What an approved job's row says while Apply works on it. */
-export const APPLICATION_BADGE: Record<
+/** The badge in the shortlist and its detail pane agrees with Applications. */
+export function applicationBadge(application: ShortlistedApplication) {
+  if (
+    application.status === "failed" &&
+    application.reason === APPLICATION_NOT_SENT_BY_PERSON
+  )
+    return { label: "Not sent", tone: "neutral" as const };
+  const paused =
+    application.status === "failed" && aiAccessWait(application.reason);
+  return paused
+    ? { label: paused.label, tone: "warning" as const }
+    : APPLICATION_BADGE[application.status];
+}
+
+const APPLICATION_BADGE: Record<
   ShortlistedApplication["status"],
   { label: string; tone: BadgeTone }
 > = {
   applying: { label: "Applying…", tone: APPLICATION_WORK_TONE.running },
+  checking_receipt: { label: "Receipt check", tone: APPLICATION_WORK_TONE.running },
   ready: { label: "Ready to send", tone: APPLICATION_WORK_TONE.ready },
   needs_you: { label: "Needs you", tone: APPLICATION_WORK_TONE.needs_you },
   // Sent, but Apply could not confirm it: the same words Applications uses.

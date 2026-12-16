@@ -1031,9 +1031,10 @@ export function buildDeterministicStructuredResumeDraft(
 ) {
   const baseDraft = buildDeterministicTailoredResume(input);
   const evidence = input.evidence;
+  // priorityThemes includes writing directions and private revision notes.
+  // Only vocabulary belongs in the editable draft and its text export.
   const researchTerms = uniqueStrings([
     ...(input.researchContext?.domainVocabulary ?? []),
-    ...(input.researchContext?.priorityThemes ?? []),
   ]).slice(0, 6);
   const summary = baseDraft.summary;
   const experienceHighlights: string[] = [];

@@ -6,8 +6,12 @@ import type {
   SavedFitAnswer,
   SavedOptionFallback,
 } from "@nestor/contracts";
-import { buildSharedEligibilityGuidance } from "../shared-eligibility";
+import {
+  buildSharedEligibilityGuidance,
+  candidateZoneOffsets,
+} from "../shared-eligibility";
 import { workEligibilityForModel } from "./listing-fit-person";
+import { atsProviderForUrl } from "./public-board-feed";
 
 /** Lossless per-batch dictionary: repeated lines occur once, including empty lines. */
 export function encodeScreeningEvidence(
@@ -75,16 +79,27 @@ export function professionEvidence(card: ListingCard): string {
     })
     .join("\n")
     .trim();
-  const locationHint = card.locationHint?.trim();
-  if (
-    locationHint &&
-    !base.toLowerCase().includes(locationHint.toLowerCase())
-  ) {
-    return base
-      ? `${base}\nLocation: ${locationHint}`
-      : `Location: ${locationHint}`;
+  const extras: string[] = [];
+  const lowerBase = base.toLowerCase();
+  const atsProvider =
+    card.providerFacts?.facts?.atsProvider ?? atsProviderForUrl(card.url);
+  if (atsProvider && !lowerBase.includes(`employer ats: ${atsProvider.toLowerCase()}`)) {
+    extras.push(`Employer ATS: ${atsProvider}`);
   }
-  return base;
+  const locationHint = card.locationHint?.trim();
+  if (locationHint && !lowerBase.includes(locationHint.toLowerCase())) {
+    extras.push(`Location: ${locationHint}`);
+  }
+  const atsLocation = atsProvider ? card.providerFacts?.location?.trim() : "";
+  if (
+    atsLocation &&
+    !lowerBase.includes(atsLocation.toLowerCase()) &&
+    (!locationHint || locationHint.toLowerCase() !== atsLocation.toLowerCase())
+  ) {
+    extras.push(`Employer ATS location: ${atsLocation}`);
+  }
+  if (!extras.length) return base;
+  return base ? `${base}\n${extras.join("\n")}` : extras.join("\n");
 }
 
 /**
@@ -108,6 +123,7 @@ export function buildRoleScreenWorkPlaces(input: {
     authorizedWorkCountries: [...eligibility.authorizedWorkCountries],
     requiresVisaSponsorship: eligibility.requiresVisaSponsorship,
     willingToRelocate: eligibility.willingToRelocate,
+    willingToTravel: eligibility.willingToTravel,
     preferredRelocationRegions: [...eligibility.preferredRelocationRegions],
     remoteEligible: eligibility.remoteEligible,
     ...("workAuthorizationInOwnWords" in eligibility &&
@@ -134,6 +150,8 @@ export function buildRoleScreenWorkPlaces(input: {
     ...(profile.currentCountry
       ? { currentCountry: profile.currentCountry }
       : {}),
+    ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
+    ...candidateZoneOffsets(profile.timeZone),
     ...(profile.citizenshipCountries.length
       ? { citizenshipCountries: [...profile.citizenshipCountries] }
       : {}),
@@ -179,6 +197,6 @@ export function screeningInstructions(hasWorkPlaces: boolean): string {
   return [
     'Classify each card against the requested work and goals.workPlaces. Return {"keep":[{"index":0,"verdict":1},{"index":1,"verdict":0}]} with one row per input title. Copy each title index exactly. Use verdict 1 for requested work, substantially overlapping duties or genuinely ambiguous professions that are not explicitly excluded by goals.workPlaces, and 0 for clearly different functions OR cards whose own text explicitly restricts hiring to an unreachable country, region, physical-presence requirement, excluded location, or work-authorization requirement.',
     buildSharedEligibilityGuidance(),
-    "Explicit place screening on cards: return 0 ONLY when the card itself clearly names an incompatible location or eligibility restriction — for example, a single-country onsite, hybrid, or country-limited remote role in a country that is neither where the person currently lives/can work from nor in preferredRelocationRegions (when willingToRelocate is true), an explicit excludedLocations match, or a country-limited remote card in a country where the person holds no work authorization and the card states no relocation or sponsorship offer. Keep cards whose location is unstated, generic ('Remote', 'Europe', 'EMEA', 'Worldwide', '2 Locations', '4 Locations'), multi-region, or in an eligible/relocation country where sponsorship is not ruled out on the card. Read the request as additional goals and constraints. Shared industry, technology or a broad word is not shared professional duties. Never discard for pay, hours, contract, seniority or low expected fit. Judge languages naturally. No explanations.",
+    "Explicit place screening on cards: return 0 for a confirmed unreachable requirement or an explicit excludedLocations match. When cardEvidence identifies an employer ATS (e.g. 'Employer ATS: ...') or an employer-titled regional requisition, its location header is employer-published scope (not a third-party board label). An employer-published in-office, onsite or hybrid location requires presence there: return 0 when every listed place lies outside home and outside every accepted move (only preferredRelocationRegions when that list is non-empty; none when willingToRelocate is false), even when authorizedWorkCountries includes that country, because work authorization never makes a place reachable. Keep ambiguous, board-only, or unknown-provenance scope for the full read, including generic remote, broad regions, or an accepted destination where permission or sponsorship is unclear. Read the request as additional goals and constraints. Shared industry, technology or a broad word is not shared professional duties. Never discard for pay, hours, contract, seniority or low expected fit. Judge languages naturally. No explanations.",
   ].join(" ");
 }

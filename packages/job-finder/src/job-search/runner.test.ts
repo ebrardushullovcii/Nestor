@@ -1,6 +1,9 @@
 import {
   CandidateProfileSchema,
+  DiscoveryRunResultSchema,
+  JobPostingSchema,
   JobSearchSettingsSchema,
+  SourceDebugPhaseEvidenceSchema,
   jobSiteTarget,
   JobDiscoveryTargetSchema,
   JobSearchPreferencesSchema,
@@ -38,6 +41,7 @@ import {
   LISTING_FIT_SCORER_VERSION,
 } from "./fit-input";
 import { screenCards as screenListingCards } from "@nestor/browser-agent";
+import type { AgentDiscoveryOptions } from "@nestor/browser-runtime";
 import {
   createDeterministicJobFinderAiClient,
   createOpenAiCompatibleJobFinderAiClient,
@@ -45,7 +49,7 @@ import {
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import type { JobSearchContext, JobSearchRunner } from "./types";
+import type { JobSearchContext, JobSearchRunner, JobSearchRunnerDeps } from "./types";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -255,14 +259,18 @@ function setup(
     ),
   );
   const engine = { collectSource, screenCards, readListings, fitJobs };
+  const onSourceAccessRequested = vi.fn();
+  const onSourceCheck = vi.fn<NonNullable<JobSearchRunnerDeps["onSourceCheck"]>>();
   const runner = createJobSearchRunner({
     store,
     engine,
+    onSourceAccessRequested,
+    onSourceCheck,
     readContext: () => Promise.resolve(context),
     ...(readRemoteCountsAsAnyLocation ? { readRemoteCountsAsAnyLocation } : {}),
   });
   runners.push(runner);
-  return { store, context, runner, engine };
+  return { store, context, runner, engine, onSourceAccessRequested, onSourceCheck };
 }
 function finished(runner: JobSearchRunner): Promise<JobSearchStatus> {
   if (runner.status().search?.state !== "running")
@@ -276,6 +284,537 @@ function finished(runner: JobSearchRunner): Promise<JobSearchStatus> {
     });
   });
 }
+
+test.each([
+  ["keepReading", false],
+  ["retrySource", false],
+  ["keepReading", true],
+] as const)(
+  "%s while Fit is pending recovers a failed browser read on the same board (restart: %s)",
+  async (command, restart) => {
+    const { runner, store, context, engine } = setup();
+    const sites = createJobSitesStore(store);
+    sites.add({ text: "https://board.example/jobs" });
+    context.sources = sites.enabled().map(jobSiteTarget);
+    const id = context.sources[0]!.id;
+    const first = card(id);
+    const second = {
+      ...card(id, "Platform Engineer"),
+      url: "https://board.example/jobs/two",
+    };
+    const rows = createSearchSourcesStore(store);
+    const release = deferred<void>();
+    let retry = false;
+    const reads: string[] = [];
+    engine.collectSource.mockImplementation(
+      async ({ target, pageLog, onCards }) => {
+        const url = target.startingUrl;
+        const resumed = Boolean(pageLog?.links(url));
+        const cards = resumed ? [] : [first, second];
+        await onCards?.(cards);
+        pageLog?.record(url, url, []);
+        return {
+          cards,
+          complete: true,
+          resumed,
+          pagesRead: resumed ? 0 : 1,
+          notes: [],
+        };
+      },
+    );
+    engine.readListings.mockImplementation(({ cards, lane }) => {
+      reads.push(...cards.map((row) => `${lane} ${row.url}`));
+      return Promise.resolve({
+        jobs: cards
+          .filter((row) => row.url === first.url || retry)
+          .map((row) => ({
+            ...found(row),
+            sourceJobId: row.url,
+            facts: { fullListingRead: true },
+          })),
+        failures: retry
+          ? []
+          : cards
+              .filter((row) => row.url === second.url)
+              .map((row) => ({
+                url: row.url,
+                reason: "Temporary read failure",
+                requiresBrowser: lane === "http",
+              })),
+      });
+    });
+    engine.fitJobs.mockImplementation(async ({ jobs }) => {
+      await release.promise;
+      return jobs.map(({ id }) => ({
+        id,
+        score: 82,
+        summary: "Fit",
+        reasons: [],
+        gaps: [],
+      }));
+    });
+    const started = await runner.start({
+      depth: "thorough",
+      postedWithin: "any",
+    });
+    let active = runner;
+    try {
+      await vi.waitFor(
+        () => {
+          expect(rows.get(started.id, id)).toMatchObject({
+            state: "partial",
+            fullReads: 1,
+            failedReads: 1,
+          });
+          expect(rows.get(started.id, id)?.message).toContain(
+            "1 listing could not be read.",
+          );
+          expect(engine.fitJobs).toHaveBeenCalledOnce();
+        },
+        { timeout: 5000 },
+      );
+      if (restart) {
+        runner.suspend();
+        await yieldTurn();
+        active = createJobSearchRunner({
+          store,
+          engine,
+          readContext: () => Promise.resolve(context),
+        });
+        runners.push(active);
+        await vi.waitFor(() => expect(engine.fitJobs).toHaveBeenCalledTimes(2));
+      }
+      retry = true;
+      expect((await active[command](Number(id))).id).toBe(started.id);
+      await vi.waitFor(() =>
+        expect(engine.collectSource).toHaveBeenCalledTimes(2),
+      );
+    } finally {
+      release.resolve();
+    }
+    const result = await finished(active);
+    expect(reads).toEqual([
+      `http ${first.url}`,
+      `http ${second.url}`,
+      `browser ${second.url}`,
+      `browser ${second.url}`,
+    ]);
+    expect(result.search).toMatchObject({
+      state: "done",
+      sourcesTotal: 1,
+      sourcesDone: 1,
+      found: 2,
+      added: 2,
+      scored: 2,
+      merged: 0,
+    });
+    expect(rows.get(started.id, id)).toMatchObject({
+      state: "done",
+      cards: 2,
+      fullReads: 2,
+      related: 2,
+      failedReads: 0,
+      found: 2,
+      added: 2,
+    });
+    expect(rows.pending(started.id)).toEqual([]);
+    expect(store.unscoredJobIds(10)).toEqual([]);
+  },
+);
+
+test("crashes mid-page and during Fit recover only outstanding work and count a shared saved posting once", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "nestor-crash-"));
+  const { store, context, runner, engine } = setup(
+    undefined,
+    path.join(dir, "initial.sqlite"),
+  );
+  const known = card("one");
+  const roles = [1, 2, 3, 4].map((n) => ({
+    ...card("one", `Engineer ${n}`),
+    url: `https://one.example/jobs/engineer-${n}`,
+  }));
+  const reads: string[] = [];
+  const scored: number[] = [];
+  const settings = { depth: "thorough", postedWithin: "any" } as const;
+  let current = store;
+  let live = runner;
+  let processNumber = 0;
+  const restart = async () => {
+    // Capture only committed state, before suspend can flush any dirty rows.
+    const snapshot = path.join(dir, `crash-${++processNumber}.sqlite`);
+    current.sql("VACUUM INTO ?").run(snapshot);
+    live.suspend();
+    await yieldTurn();
+    current.close();
+    current = openJobStore(snapshot);
+    live = createJobSearchRunner({
+      store: current,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+  };
+  const interrupted = (signal: AbortSignal) =>
+    new Promise<never>((_resolve, reject) => {
+      signal.throwIfAborted();
+      signal.addEventListener("abort", () => reject(Error("Interrupted")), {
+        once: true,
+      });
+    });
+  try {
+    await runner.start(settings);
+    await finished(runner);
+    expect(store.stageCounts().found).toBe(1);
+    engine.collectSource.mockImplementation(
+      async ({ target, pageLog, onCards, signal }) => {
+        if (target.id === "two" && processNumber === 0)
+          return interrupted(signal);
+        const url = target.startingUrl;
+        if (pageLog?.links(url))
+          return {
+            cards: [],
+            resumed: true,
+            complete: true,
+            notes: [],
+            pagesRead: 0,
+          };
+        const cards = target.id === "one" ? [known, ...roles] : [card("two")];
+        await onCards?.(cards);
+        pageLog?.record(url, url, []);
+        return { cards, complete: true, notes: [], pagesRead: 1 };
+      },
+    );
+    engine.readListings.mockImplementation(
+      async ({ cards, onRead, signal }) => {
+        const jobs: FoundJob[] = [];
+        for (const row of cards) {
+          if (processNumber === 0 && reads.length === 2)
+            return interrupted(signal);
+          reads.push(row.url);
+          const job = {
+            ...found(row),
+            sourceJobId: row.url,
+            facts: { fullListingRead: true },
+          };
+          jobs.push(job);
+          await onRead?.([row], { jobs: [job], failures: [] });
+        }
+        return { jobs, failures: [] };
+      },
+    );
+    engine.fitJobs.mockImplementation(async ({ jobs, onBatch, signal }) => {
+      const updates = jobs.map(({ id }) => ({
+        id,
+        score: 82,
+        summary: "Fit",
+        reasons: [],
+        gaps: [],
+      }));
+      if (processNumber === 1 && !scored.length) {
+        scored.push(updates[0]!.id);
+        await onBatch?.([updates[0]!]);
+      }
+      if (processNumber < 2) return interrupted(signal);
+      scored.push(...jobs.map(({ id }) => id));
+      return updates;
+    });
+    const { id } = await runner.start(settings);
+    await vi.waitFor(
+      () =>
+        expect(current.searches.get(id)).toMatchObject({
+          state: "running",
+          found: 2,
+          added: 2,
+          alreadySaved: 1,
+          sourcesDone: 0,
+        }),
+      { timeout: 5000 },
+    );
+    await restart();
+    await vi.waitFor(
+      () =>
+        expect(current.searches.get(id)).toMatchObject({
+          state: "running",
+          found: 4,
+          added: 4,
+          scored: 1,
+          sourcesDone: 2,
+        }),
+      { timeout: 5000 },
+    );
+    expect(current.unscoredJobIds(10)).toHaveLength(3);
+    engine.collectSource.mockClear();
+    await restart();
+    await finished(live);
+    expect(engine.collectSource).not.toHaveBeenCalled();
+    expect(reads).toEqual(roles.map((row) => row.url));
+    expect(new Set(scored).size).toBe(4);
+    expect(scored).toHaveLength(4);
+    expect(current.unscoredJobIds(10)).toEqual([]);
+    expect(current.stageCounts().found).toBe(5);
+    expect(createSearchSourcesStore(current).get(id, "one")).toMatchObject({
+      state: "done",
+      cards: 5,
+      fullReads: 4,
+      found: 4,
+      added: 4,
+      seen: 1,
+      failedReads: 0,
+    });
+    expect(current.searches.get(id)).toMatchObject({
+      state: "done",
+      found: 4,
+      added: 4,
+      scored: 4,
+      alreadySaved: 1,
+      merged: 0,
+      sourcesDone: 2,
+      sourcesTotal: 2,
+    });
+  } finally {
+    live.suspend();
+    await yieldTurn();
+    current.close();
+    stores.splice(stores.indexOf(store), 1);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a screening outage with another wave queued releases the runner and Continue reads every eligible role", async () => {
+  const { runner, store, context, engine } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://board.example/jobs" });
+  context.sources = sites.enabled().map(jobSiteTarget);
+  const id = context.sources[0]!.id;
+  const cards = Array.from({ length: 401 }, (_, n) => ({
+    ...card(id, n % 400 === 0 ? `Engineer ${n}` : "Nurse"),
+    url: `https://board.example/jobs/${n}`,
+    cardFingerprint: String(n),
+  }));
+  engine.collectSource.mockImplementation(
+    async ({ pageLog, target, onCards }) => {
+      const url = target.startingUrl;
+      if (pageLog?.links(url))
+        return {
+          cards: [],
+          pagesRead: 0,
+          complete: true,
+          resumed: true,
+          notes: [],
+        };
+      await onCards?.(cards);
+      pageLog?.record(url, url, []);
+      return { cards, complete: true, pagesRead: 1, notes: [] };
+    },
+  );
+  engine.screenCards.mockRejectedValueOnce(Error("Temporary screening outage"));
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((row) => ({
+        ...found(row),
+        sourceJobId: row.url,
+        facts: { fullListingRead: true },
+      })),
+      failures: [],
+    }),
+  );
+  const started = await runner.start({
+    depth: "thorough",
+    postedWithin: "any",
+  });
+  const result = await finished(runner);
+  expect(result.search).toMatchObject({
+    state: "failed",
+    error: "Temporary screening outage",
+    sourcesDone: 0,
+  });
+  const rows = createSearchSourcesStore(store);
+  expect(rows.cardUrls(started.id, id)).toHaveLength(401);
+  const continued = await runner.keepReading();
+  const done = await finished(runner);
+  expect(done.search).toMatchObject({
+    state: "done",
+    sourcesDone: 1,
+    found: 2,
+    added: 2,
+    scored: 2,
+  });
+  expect(rows.get(continued.id, id)).toMatchObject({
+    state: "done",
+    cards: 401,
+    related: 2,
+    unrelated: 399,
+    fullReads: 2,
+    failedReads: 0,
+  });
+  expect(
+    engine.readListings.mock.calls.flatMap(([input]) =>
+      input.cards.map((row) => row.url),
+    ),
+  ).toEqual([cards[0]!.url, cards[400]!.url]);
+});
+
+test("Stop between durable planning and the first collection keeps all planned sites available to Continue", async () => {
+  const { runner, store, context, engine } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: "https://first.example/jobs\nhttps://second.example/jobs",
+  });
+  context.sources = sites.enabled().map(jobSiteTarget);
+  const started = await runner.start({
+    depth: "thorough",
+    postedWithin: "any",
+  });
+  runner.stop();
+  expect(engine.collectSource).not.toHaveBeenCalled();
+  const results = createSearchSourcesStore(store);
+  expect(results.unfinishedIds(started.id)).toEqual(
+    context.sources.map((target) => target.id),
+  );
+  expect(store.searches.get(started.id)).toMatchObject({
+    state: "stopped",
+    sourcesTotal: 2,
+    sourcesDone: 0,
+  });
+  await runner.keepReading();
+  expect((await finished(runner)).search).toMatchObject({
+    state: "done",
+    sourcesTotal: 2,
+    sourcesDone: 2,
+  });
+  expect(engine.collectSource).toHaveBeenCalledTimes(2);
+});
+
+test("Keep reading compares a partial feed's saved evidence even after another site finishes", async () => {
+  const { runner, store, context, engine } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: "https://board.example/jobs\nhttps://done.example/jobs\nhttps://slow.example/jobs",
+  });
+  context.sources = sites.enabled().map(jobSiteTarget);
+  const [board, done, slow] = context.sources;
+  const held = deferred<void>();
+  const initial = "Build APIs from Paris. " + "Published details. ".repeat(250);
+  const revised = initial.replace("Paris", "Milan");
+  let attempts = 0;
+  engine.collectSource.mockImplementation(async ({ target, onCards }) => {
+    const empty = { pagesRead: 1, complete: true, notes: [], cards: [] };
+    if (target.id === slow!.id) {
+      await held.promise;
+      return empty;
+    }
+    if (target.id === done!.id)
+      return { ...empty, cards: [card(target.id, "Nurse")] };
+    const first = ++attempts === 1;
+    const listing = {
+      ...card(target.id),
+      locationHint: "EU",
+      listingText: first ? initial : revised,
+    };
+    await onCards?.([listing]);
+    return {
+      ...empty,
+      cards: [{ ...listing }],
+      complete: !first,
+      provider: "Example feed",
+      lane: "browser",
+    };
+  });
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((listing) => ({
+        ...found(listing),
+        description: listing.listingText!,
+        facts: { fullListingRead: true, listingLocation: "EU" },
+      })),
+      failures: [],
+    }),
+  );
+  const search = await runner.start({ depth: "thorough", postedWithin: "any" });
+  const rows = createSearchSourcesStore(store);
+  try {
+    await vi.waitFor(() => {
+      expect(rows.get(search.id, board!.id)?.state).toBe("partial");
+      expect(rows.get(search.id, done!.id)?.state).toBe("done");
+      expect(runner.status().search?.sourcesDone).toBe(2);
+    });
+    await runner.keepReading(Number(board!.id));
+  } finally {
+    held.resolve();
+  }
+  const result = await finished(runner);
+  expect(result.search).toMatchObject({
+    sourcesDone: 3,
+    found: 2,
+    added: 1,
+    merged: 1,
+  });
+  expect(engine.screenCards).toHaveBeenCalledTimes(2);
+  expect(engine.readListings).toHaveBeenCalledOnce();
+  expect(sites.get(Number(board!.id))).toMatchObject({
+    provider: "Example feed",
+    lane: "browser",
+  });
+  const [saved] = store.listJobs({ stage: "found" }).rows;
+  expect(store.getJob(saved!.id)).toMatchObject({
+    description: revised,
+    facts: { fullListingRead: true, listingLocation: "EU" },
+  });
+});
+
+test("Keep reading retries a directory that failed earlier in the running search", async () => {
+  const { runner, store, context, engine } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://board.example/jobs\nhttps://slow.example/jobs" });
+  context.sources = sites.enabled().map(jobSiteTarget);
+  const [board, slow] = context.sources;
+  const index = card(board!.id);
+  const role = { ...card(board!.id, "API Engineer"), url: index.url + "/role" };
+  const held = deferred<void>();
+  let attempts = 0;
+  engine.collectSource.mockImplementation(async ({ target }) => {
+    const empty = { pagesRead: 1, complete: true, notes: [], cards: [] };
+    if (target.id === slow!.id) {
+      await held.promise;
+      return empty;
+    }
+    if (target.startingUrl === index.url) {
+      if (++attempts === 1)
+        return { ...empty, complete: false, notes: ["Directory unavailable"] };
+      return { ...empty, cards: [role] };
+    }
+    return { ...empty, cards: [index] };
+  });
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.filter((row) => row.url === role.url).map(found),
+      indexes: cards
+        .filter((row) => row.url === index.url)
+        .map((row) => ({ requestedUrl: row.url, indexUrl: row.url })),
+      failures: [],
+    }),
+  );
+  const started = await runner.start({ depth: "thorough", postedWithin: "any" });
+  const rows = createSearchSourcesStore(store);
+  try {
+    await vi.waitFor(() =>
+      expect(rows.get(started.id, board!.id)?.state).toBe("partial"),
+    );
+    await runner.keepReading(Number(board!.id));
+  } finally {
+    held.resolve();
+  }
+  const result = await finished(runner);
+  expect(attempts).toBe(2);
+  expect(result.search).toMatchObject({
+    state: "done",
+    sourcesTotal: 2,
+    sourcesDone: 2,
+    added: 1,
+    scored: 1,
+  });
+  const [saved] = store.listJobs({ stage: "found" }).rows;
+  expect(store.getJob(saved!.id)?.url).toBe(role.url);
+});
 
 test("quit/reopen resumes only the durable unfinished source once, without re-adding its saved jobs", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "nestor-search-resume-"));
@@ -506,69 +1045,176 @@ test("a restart keeps every browser listing read that finished before it and rea
   }
 });
 
-test("a saved partial posting remains unfinished and Keep reading retries its browser detail", async () => {
-  const { store, runner, engine, context } = setup();
+test.each(["keepReading", "retrySource"] as const)(
+  "a saved partial posting remains unfinished and %s retries its browser detail",
+  async (command) => {
+    const { store, runner, engine, context } = setup();
+    const sites = createJobSitesStore(store);
+    sites.add({ text: "https://board.example/jobs" });
+    context.sources = sites.enabled().map(jobSiteTarget);
+    const sourceId = context.sources[0]!.id;
+    const listing = card(sourceId);
+    engine.collectSource.mockResolvedValue({
+      cards: [listing],
+      pagesRead: 1,
+      complete: true,
+      notes: ["The board inventory was collected."],
+    });
+    let full = false;
+    engine.readListings.mockImplementation(({ cards, lane }) =>
+      Promise.resolve(
+        lane === "http"
+          ? {
+              jobs: [],
+              failures: [
+                {
+                  url: listing.url,
+                  reason: "Only a preview",
+                  requiresBrowser: true,
+                },
+              ],
+            }
+          : {
+              jobs: cards.map((card) => ({
+                ...found(card),
+                description: full
+                  ? "Complete vacancy duties and requirements."
+                  : "Visible preview",
+                facts: { fullListingRead: full },
+              })),
+              failures: [],
+            },
+      ),
+    );
+    const search = await runner.start({
+      depth: "thorough",
+      postedWithin: "any",
+    });
+    await finished(runner);
+    const results = createSearchSourcesStore(store);
+    expect(results.get(search.id, sourceId)).toMatchObject({
+      state: "partial",
+      fullReads: 0,
+      partialReads: 1,
+      failedReads: 0,
+    });
+    expect(results.get(search.id, sourceId)?.message).toContain(
+      "1 listing was read in part.",
+    );
+    const jobId = store.listJobs({ stage: "found" }).rows[0]!.id;
+    expect(store.getJob(jobId)?.facts.fullListingRead).toBe(false);
+    full = true;
+    engine.readListings.mockClear();
+    const resumed = await runner[command](Number(sourceId));
+    await finished(runner);
+    expect(engine.readListings.mock.calls.map(([input]) => input.lane)).toEqual(
+      ["browser"],
+    );
+    expect(results.get(resumed.id, sourceId)).toMatchObject({
+      state: "done",
+      fullReads: 1,
+      partialReads: 0,
+    });
+    expect(store.getJob(jobId)?.facts.fullListingRead).toBe(true);
+  },
+);
+
+test("a sibling returned after a browser navigation error leaves the requested vacancy queued for Keep reading", async () => {
+  const { runner, engine, store, context } = setup();
   const sites = createJobSitesStore(store);
   sites.add({ text: "https://board.example/jobs" });
   context.sources = sites.enabled().map(jobSiteTarget);
-  const sourceId = context.sources[0]!.id;
-  const listing = card(sourceId);
+  const id = context.sources[0]!.id;
+  const listing = { ...card(id), url: "https://board.example/jobs/requested" };
+  const sibling = "https://board.example/jobs/other";
   engine.collectSource.mockResolvedValue({
     cards: [listing],
     pagesRead: 1,
     complete: true,
-    notes: ["The board inventory was collected."],
+    notes: [],
   });
-  let full = false;
-  engine.readListings.mockImplementation(({ cards, lane }) =>
-    Promise.resolve(
-      lane === "http"
-        ? {
-            jobs: [],
-            failures: [
+  const attempts: string[] = [];
+  const browser = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: vi.fn(),
+    },
+    browserRuntime: {
+      readRenderedPage: () =>
+        Promise.reject(new Error("Navigation interrupted")),
+      runAgentDiscovery: (_, options) => {
+        attempts.push(options.requestedListing!.url);
+        const same = attempts.length > 1;
+        return Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: now,
+            completedAt: now,
+            querySummary: "Read the visible posting",
+            warning: same ? null : "The requested posting did not load.",
+            jobs: [
               {
-                url: listing.url,
-                reason: "Only a preview",
-                requiresBrowser: true,
+                source: "target_site",
+                canonicalUrl: same ? listing.url : sibling,
+                sourceJobId: same ? "requested" : "other",
+                title: same ? listing.title : "Database Engineer",
+                company: same ? "Real Employer" : "Another Employer",
+                location: "Remote",
+                description: "Maintain database infrastructure.",
+                workMode: [],
+                applyPath: "unknown",
+                easyApplyEligible: false,
+                discoveredAt: now,
+                salaryText: null,
+                requestedListingMatch: {
+                  same,
+                  reason: "Observed posting identity",
+                },
+                listingDetailFetch: {
+                  attemptedAt: now,
+                  outcome: "enriched",
+                  method: "page_text",
+                  detail: "Read the visible vacancy.",
+                },
               },
             ],
-          }
-        : {
-            jobs: cards.map((card) => ({
-              ...found(card),
-              description: full
-                ? "Complete vacancy duties and requirements."
-                : "Visible preview",
-              facts: { fullListingRead: full },
-            })),
-            failures: [],
-          },
-    ),
+          }),
+        );
+      },
+    },
+  });
+  engine.readListings.mockImplementation((input) =>
+    input.lane === "browser"
+      ? browser.readListings(input)
+      : Promise.resolve({
+          jobs: [],
+          failures: [
+            { url: listing.url, reason: "Script shell", requiresBrowser: true },
+          ],
+        }),
   );
-  const search = await runner.start({ depth: "thorough", postedWithin: "any" });
+  const rows = createSearchSourcesStore(store);
+  const first = await runner.start({ depth: "quick", postedWithin: "any" });
   await finished(runner);
-  const results = createSearchSourcesStore(store);
-  expect(results.get(search.id, sourceId)).toMatchObject({
+  expect(rows.get(first.id, id)).toMatchObject({
     state: "partial",
+    failedReads: 1,
     fullReads: 0,
-    partialReads: 1,
-    failedReads: 0,
   });
-  const jobId = store.listJobs({ stage: "found" }).rows[0]!.id;
-  expect(store.getJob(jobId)?.facts.fullListingRead).toBe(false);
-  full = true;
-  engine.readListings.mockClear();
-  const resumed = await runner.keepReading(Number(sourceId));
+  expect(rows.get(first.id, id)?.message).toContain(
+    "The requested posting did not load.",
+  );
+  expect(rows.deferredBrowserUrls(first.id, id)).toEqual([listing.url]);
+  expect(store.findKnownUrls([sibling, listing.url])).toEqual([sibling]);
+  const next = await runner.keepReading(Number(id));
   await finished(runner);
-  expect(engine.readListings.mock.calls.map(([input]) => input.lane)).toEqual([
-    "browser",
-  ]);
-  expect(results.get(resumed.id, sourceId)).toMatchObject({
+  expect(attempts).toEqual([listing.url, listing.url]);
+  expect(rows.get(next.id, id)).toMatchObject({
     state: "done",
+    failedReads: 0,
     fullReads: 1,
-    partialReads: 0,
   });
-  expect(store.getJob(jobId)?.facts.fullListingRead).toBe(true);
+  expect(store.findKnownUrls([listing.url])).toEqual([listing.url]);
 });
 
 test("Keep reading an edited site leaves the previous address's work out of its coverage", async () => {
@@ -616,6 +1262,362 @@ test("Keep reading an edited site leaves the previous address's work out of its 
     cards: 1,
   });
   expect(store.listJobs({ stage: "found" }).rows).toHaveLength(2);
+});
+
+test("a Quick page boundary and failed detail keep the next search on HTTP", async () => {
+  const { runner, engine, context, store } = setup();
+  const sites = createJobSitesStore(store);
+  const id = sites.add({ text: "https://http.example/jobs" }).firstAddedId!;
+  const target = jobSiteTarget(sites.get(id)!);
+  context.sources = [target];
+  const listing = card(target.id);
+  engine.collectSource.mockImplementation(({ pageLog }) => {
+    const entry = target.startingUrl;
+    pageLog?.record(entry, entry, [entry + "?next"]);
+    return Promise.resolve({
+      cards: [listing],
+      pagesRead: 1,
+      complete: true,
+      stoppedAtBoundary: true,
+      notes: [],
+    });
+  });
+  engine.readListings.mockResolvedValueOnce({
+    jobs: [],
+    failures: [{ url: listing.url, reason: "HTTP 503" }],
+  });
+  const settings = { depth: "quick", postedWithin: "week" } as const;
+  await runner.start(settings);
+  await finished(runner);
+  await runner.start(settings);
+  await finished(runner);
+  expect(engine.collectSource.mock.calls.map(([i]) => i.lane)).toEqual([
+    "http",
+    "http",
+  ]);
+  expect(sites.get(id)?.lane).toBe("http");
+  expect(engine.readListings).toHaveBeenCalledTimes(2);
+});
+
+test.each(["quick", "thorough"] as const)(
+  "a fresh %s browser inventory with prior coverage reconciles pending cards only after collection",
+  async (depth) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { runner, engine, context, store } = setup();
+      const target = context.sources[0]!;
+      context.sources = [target];
+      const entry = target.startingUrl;
+      const pending = card(target.id);
+      const rows = createSearchSourcesStore(store);
+      const first = store.searches.start(JobSearchSettingsSchema.parse({}), 1);
+      rows.plan(first.id, target, false);
+      rows.cardQueue(first.id).push([pending]);
+      rows.saveNavigation(first.id, target.id, entry, {
+        currentUrl: entry + "?next",
+        visitedUrls: [entry],
+        savedAt: now,
+        collected: 1,
+        stepCount: 2,
+      });
+      store.searches.finish(first.id, "stopped");
+      const known = vi.fn();
+      const browser = createListingSearchEngine({
+        aiClient: {
+          ...createDeterministicJobFinderAiClient(),
+          chatWithTools: vi.fn(),
+        },
+        browserRuntime: {
+          runAgentDiscovery: async (_, options) => {
+            known(await options.lookupKnownUrls?.([pending.url]));
+            await vi.advanceTimersByTimeAsync(1_000);
+            return DiscoveryRunResultSchema.parse({
+              source: "target_site",
+              startedAt: now,
+              completedAt: now,
+              querySummary: "All in-scope listings covered.",
+              warning: null,
+              agentMetadata: {
+                phaseCompletionMode: "structured_finish",
+                incomplete: false,
+                pagesCovered: 1,
+              },
+              jobs: [],
+            });
+          },
+        },
+      });
+      engine.collectSource.mockImplementation((input) =>
+        browser.collectSource(input),
+      );
+      const next = await runner.start({ depth, postedWithin: "any" });
+      await finished(runner);
+      expect(known).toHaveBeenCalledWith([]);
+      expect(rows.get(next.id, target.id)).toMatchObject({
+        state: "done",
+        cards: depth === "quick" ? 1 : 0,
+      });
+      expect(engine.readListings).toHaveBeenCalledTimes(
+        depth === "quick" ? 1 : 0,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("ordinary Quick search after another site and a DB reopen reads fresh and previously deferred roles once", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "nestor-cumulative-"));
+  const file = path.join(dir, "jobs.sqlite");
+  const { store, runner, engine, context } = setup(undefined, file);
+  const [a, b] = context.sources;
+  const entry = a!.startingUrl;
+  const nextPage = entry + "?view=next";
+  const unread = {
+    title: "Platform Engineer",
+    company: "Northwind",
+    filters: ["Remote"],
+    control: "Open Platform Engineer",
+    cursor: "AbC+/==:001",
+    nextStep: "Open the card and read its link.",
+  };
+  let reopened: JobStore | undefined;
+  try {
+    context.sources = [a!];
+    engine.collectSource.mockImplementationOnce(({ navigation, pageLog }) => {
+      expect(navigation?.read(entry)).toBeNull();
+      pageLog?.record(entry, entry, [nextPage]);
+      navigation?.save(entry, {
+        currentUrl: nextPage,
+        visitedUrls: [entry, nextPage],
+        savedAt: now,
+        collected: 1,
+        stepCount: 9,
+        deferredWork: [unread],
+        unreadPages: [{ url: nextPage, parts: 2 }],
+        outcome: {
+          complete: false,
+          pagesRead: 2,
+          notes: ["The role drawer stalled."],
+        },
+      });
+      return Promise.resolve({
+        cards: [card("one")],
+        complete: false,
+        pagesRead: 2,
+        notes: ["The role drawer stalled."],
+      });
+    });
+    engine.readListings.mockImplementation(({ cards }) =>
+      Promise.resolve({
+        jobs: cards.map((item) => ({
+          ...found(item),
+          sourceJobId: item.url,
+          company: item.title,
+          postedAt: new Date().toISOString(),
+          facts: { fullListingRead: true },
+        })),
+        failures: [],
+      }),
+    );
+    const first = await runner.start({
+      depth: "quick",
+      postedWithin: "week",
+      note: "Platform roles",
+    });
+    await finished(runner);
+    const rows = createSearchSourcesStore(store);
+    expect(rows.get(first.id, "one")).toMatchObject({
+      state: "partial",
+      added: 1,
+    });
+    expect(rows.cardOutcomes(first.id, "one")).toHaveLength(1);
+    context.sources = [b!];
+    await runner.start({ depth: "quick", postedWithin: "any" });
+    await finished(runner);
+    expect(rows.navigation(first.id, "one", entry)?.deferredWork).toEqual([
+      unread,
+    ]);
+    runner.suspend();
+    await yieldTurn();
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+    reopened = openJobStore(file);
+    context.sources = [a!];
+    const restarted = createJobSearchRunner({
+      store: reopened,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(restarted);
+    const filtered = entry + "?role=platform&location=remote";
+    const observed = vi.fn<
+      (
+        urls: string[],
+        checkpoint: AgentDiscoveryOptions["resumeCheckpoint"],
+        request: AgentDiscoveryOptions["searchRequest"],
+      ) => void
+    >();
+    const browser = createListingSearchEngine({
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        chatWithTools: vi.fn(),
+      },
+      browserRuntime: {
+        runAgentDiscovery: async (_source, options) => {
+          observed(
+            options.startingUrls,
+            options.resumeCheckpoint,
+            options.searchRequest,
+          );
+          await options.onCheckpoint?.({
+            ...options.resumeCheckpoint!,
+            currentUrl: filtered,
+            lastStableUrl: filtered,
+            visitedUrls: [entry, filtered],
+            remainingWork: [],
+            deferredWork: [],
+            unreadPages: [],
+            stepCount: 3,
+          });
+          const job = (id: string, title: string) =>
+            JobPostingSchema.parse({
+              source: "target_site",
+              canonicalUrl: entry + "jobs/" + id,
+              sourceJobId: id,
+              title,
+              company: title,
+              location: "Remote",
+              description: title + " duties",
+              workMode: [],
+              applyPath: "unknown",
+              easyApplyEligible: false,
+              discoveredAt: now,
+              salaryText: null,
+            });
+          const fresh = job("fresh", "Infrastructure Engineer");
+          const drawer = options.resumeCheckpoint?.deferredWork?.[0]?.title;
+          return Promise.resolve(
+            DiscoveryRunResultSchema.parse({
+              source: "target_site",
+              startedAt: now,
+              completedAt: now,
+              inventoryCompleteness: "complete",
+              querySummary: "Read both batches",
+              warning: null,
+              jobs: drawer ? [fresh, job("drawer", drawer), fresh] : [],
+            }),
+          );
+        },
+      },
+    });
+    engine.collectSource.mockImplementationOnce((input) =>
+      browser.collectSource(input),
+    );
+    engine.readListings.mockClear();
+    const second = await restarted.start({
+      depth: "quick",
+      postedWithin: "any",
+      note: "Include infrastructure",
+    });
+    await finished(restarted);
+    expect(observed).toHaveBeenCalledExactlyOnceWith(
+      [entry],
+      expect.objectContaining({
+        currentUrl: entry,
+        visitedUrls: [],
+        stepCount: 0,
+        collectedEarlier: 0,
+        deferredWork: [unread],
+        priorCoverage: {
+          currentUrl: nextPage,
+          visitedUrls: [entry, nextPage],
+          savedAt: now,
+          collected: 1,
+          indexPages: [{ url: entry, links: [nextPage] }],
+          pagesRead: 2,
+          notes: ["The role drawer stalled."],
+          unreadPages: [{ url: nextPage, parts: 2 }],
+        },
+      }),
+      expect.objectContaining({
+        intent: "Include infrastructure",
+        depth: "quick",
+        postedWithin: "any",
+        sourceIds: ["one"],
+      }),
+    );
+    expect(
+      engine.readListings.mock.calls
+        .flatMap(([input]) => input.cards.map((c) => c.url))
+        .sort(),
+    ).toEqual([entry + "jobs/drawer", entry + "jobs/fresh"]);
+    const results = createSearchSourcesStore(reopened);
+    expect(results.get(second.id, "one")).toMatchObject({
+      state: "done",
+      cards: 2,
+      added: 2,
+      seen: 0,
+    });
+    expect(results.navigation(first.id, "one", entry)).toBeNull();
+    expect(results.navigation(second.id, "one", entry)).toBeNull();
+    for (const id of [first.id, second.id]) {
+      expect(results.cardUrls(id, "one")).toEqual([]);
+      expect(results.pageLog(id, "one").restored).toBe(0);
+    }
+    restarted.suspend();
+    await yieldTurn();
+    reopened.close();
+    reopened = openJobStore(file);
+    const again = createJobSearchRunner({
+      store: reopened,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(again);
+    observed.mockClear();
+    engine.collectSource.mockImplementationOnce((input) =>
+      browser.collectSource(input),
+    );
+    await again.start({
+      depth: "thorough",
+      postedWithin: "month",
+      note: "Data roles",
+    });
+    await finished(again);
+    expect(observed).toHaveBeenCalledTimes(1);
+    const [urls, checkpoint, request] = observed.mock.calls[0]!;
+    expect(urls).toEqual([entry]);
+    expect(request).toMatchObject({
+      intent: "Data roles",
+      depth: "thorough",
+      postedWithin: "month",
+    });
+    expect(checkpoint).toMatchObject({
+      currentUrl: entry,
+      visitedUrls: [],
+      stepCount: 0,
+      collectedEarlier: 0,
+      priorCoverage: {
+        visitedUrls: [entry, nextPage, filtered],
+        notes: [],
+        unreadPages: [],
+        indexPages: [],
+      },
+    });
+    expect(checkpoint?.deferredWork).toBeUndefined();
+    expect(checkpoint?.remainingWork).toBeUndefined();
+    expect(checkpoint?.unreadPages).toBeUndefined();
+    again.suspend();
+  } finally {
+    runner.suspend();
+    reopened?.close();
+    if (stores.includes(store)) {
+      store.close();
+      stores.splice(stores.indexOf(store), 1);
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("collection pages and browser progress survive a restart and reach the engine again", async () => {
@@ -833,6 +1835,50 @@ test("a crash recovers accepted card facts when the source's fresh inventory is 
     state: "done",
     sourcesDone: 1,
   });
+});
+
+test("a crash after directory collection keeps its leased detail even on an older queue without origins", async () => {
+  const { store, engine, context, runner } = setup();
+  runner.suspend();
+  const target = context.sources[0]!;
+  context.sources = [target];
+  const search = store.searches.start(
+    JobSearchSettingsSchema.parse({ depth: "thorough", postedWithin: "any" }),
+    1,
+  );
+  const rows = createSearchSourcesStore(store);
+  rows.plan(search.id, target, false);
+  const index = target.startingUrl + "departments";
+  const role = { ...card(target.id), url: index + "/staff" };
+  const queue = rows.cardQueue(search.id);
+  queue.push([role]);
+  queue.take(target.id, 1);
+  rows.saveNavigation(search.id, target.id, index, {
+    currentUrl: index,
+    visitedUrls: [index],
+    collected: 1,
+    stepCount: 2,
+    savedAt: now,
+    outcome: { complete: true, pagesRead: 1, notes: [] },
+  });
+  engine.collectSource.mockResolvedValue({
+    cards: [],
+    pagesRead: 1,
+    complete: true,
+    notes: [],
+  });
+  const restarted = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(restarted);
+  await vi.waitFor(() =>
+    expect(rows.get(search.id, target.id)?.state).toBe("done"),
+  );
+  expect(engine.collectSource).toHaveBeenCalledOnce();
+  expect(engine.readListings.mock.calls[0]?.[0].cards[0]?.url).toBe(role.url);
+  expect(rows.cardUrls(search.id, target.id)).toEqual([]);
 });
 
 test("a resumed source's complete fresh inventory drops queued cards the site no longer lists", async () => {
@@ -1092,6 +2138,125 @@ test.each([false, true])(
 afterEach(() => {
   for (const runner of runners.splice(0)) runner.stop();
   for (const store of stores.splice(0)) store.close();
+});
+
+test("an accessible entry page cannot finish a partial filtered search or discard its next step", async () => {
+  const { runner, engine, context, store } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://board.example/jobs" });
+  const [site] = sites.enabled();
+  const target = jobSiteTarget(site!);
+  context.sources = [target];
+  sites.record(site!.id, { lane: "browser" }, false);
+  const entry = target.startingUrl;
+  const pages = Array.from(
+    { length: 6 },
+    (_, i) => entry + "?role=platform&order=relevance&page=" + (i + 1),
+  );
+  const next = {
+    url: entry + "?role=platform&order=relevance&page=7",
+    filters: ["Platform", "Relevance"],
+    covered: "Pages 1–6",
+    nextStep: "Read pages 7–22 via Next.",
+  };
+  const report = "Read pages 1–6 by relevance. Pages 7–22 remain unread.";
+  const calls: AgentDiscoveryOptions[] = [];
+  const rendered = vi
+    .fn()
+    .mockResolvedValueOnce({
+      finalUrl: entry,
+      html: "<title>Just a moment...</title>",
+    })
+    .mockResolvedValue({
+      finalUrl: entry,
+      html: '<main><h1>Open jobs</h1><article><h2><a href="/jobs/entry">Platform engineer</a></h2><p>Example Company</p><p>Berlin</p></article></main>',
+    });
+  const browser = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: vi.fn(),
+    },
+    browserRuntime: {
+      readRenderedPage: rendered,
+      runAgentDiscovery: async (_, options) => {
+        calls.push(options);
+        const resumed = calls.length > 1;
+        const currentUrl = resumed ? next.url : pages.at(-1)!;
+        const job = JobPostingSchema.parse({
+          source: "target_site",
+          canonicalUrl: entry + (resumed ? "/later" : "/first"),
+          sourceJobId: resumed ? "later" : "first",
+          title: "Platform engineer",
+          company: "Example",
+          location: "Remote",
+          description: "Build and maintain systems.",
+          workMode: [],
+          applyPath: "unknown",
+          easyApplyEligible: false,
+          salaryText: null,
+          discoveredAt: now,
+        });
+        await options.onCheckpoint?.({
+          revision: 1,
+          currentUrl,
+          lastStableUrl: currentUrl,
+          savedAt: now,
+          visitedUrls: [entry, ...pages, ...(resumed ? [next.url] : [])],
+          collectedJobs: [job],
+          stepCount: 12,
+          phaseEvidence: SourceDebugPhaseEvidenceSchema.parse({}),
+          remainingWork: [],
+          deferredWork: resumed ? [] : [next],
+          unreadPages: [],
+        });
+        return DiscoveryRunResultSchema.parse({
+          source: "target_site",
+          startedAt: now,
+          completedAt: now,
+          querySummary: "Platform",
+          warning: null,
+          jobs: [job],
+          agentMetadata: {
+            incomplete: !resumed,
+            pagesCovered: resumed ? 16 : 6,
+            phaseCompletionMode: "structured_finish",
+            phaseCompletionReason: resumed ? "Read the rest." : report,
+          },
+        });
+      },
+    },
+  });
+  engine.collectSource.mockImplementation((input) =>
+    browser.collectSource(input),
+  );
+  const rows = createSearchSourcesStore(store);
+  const first = await runner.start({ depth: "quick", postedWithin: "month" });
+  const status = await finished(runner);
+  const row = rows.get(first.id, target.id);
+  expect(row?.message).toContain(report);
+  expect(row?.message).not.toContain("all observed pages covered");
+  expect(row).toMatchObject({ state: "partial", failedReads: 0 });
+  expect(status.progress).toMatchObject({ partial: 1, failed: 0 });
+  expect(rows.failure(first.id, target.id)).toBeNull();
+  expect(rows.navigation(first.id, target.id, entry)).toMatchObject({
+    currentUrl: pages.at(-1),
+    visitedUrls: [entry, ...pages],
+    deferredWork: [next],
+    outcome: { complete: false, pagesRead: 6, notes: [report] },
+  });
+  const second = await runner.keepReading(site!.id);
+  await finished(runner);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]?.searchRequest).toMatchObject({
+    depth: "thorough",
+    postedWithin: "month",
+  });
+  expect(calls[1]?.resumeCheckpoint).toMatchObject({
+    currentUrl: pages.at(-1),
+    visitedUrls: [entry, ...pages],
+    deferredWork: [next],
+  });
+  expect(rows.get(second.id, target.id)).toMatchObject({ state: "done" });
 });
 
 test("a source stays partial with the model's unfinished-work report after its saved jobs are read", async () => {
@@ -1406,7 +2571,49 @@ test("HTTP jobs stream while a browser site is waiting; retry rechecks only its 
   });
 });
 
-test("900 sites have compact progress and paged results; a repeat does not reread or refit saved jobs", async () => {
+test("an explicit Assistant batch visits only its three sites and never falls back to all after Undo", async () => {
+  const { runner, store, engine, context } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://unrelated.example.test/jobs" });
+  const batch = sites.batchManage({
+    action: "add",
+    sources: ["alpha", "beta", "gamma", "unrelated"].map((name) => ({
+      url: `https://${name}.example.test/jobs`,
+    })),
+  });
+  const undo = sites.takeUndo();
+  const ids = batch.added.map((site) => site.id);
+  expect(ids).toHaveLength(3);
+  context.sources = sites.enabled().map(jobSiteTarget);
+  await runner.start({ sites: { ids }, postedWithin: "any" });
+  const result = await finished(runner);
+  expect(result.search).toMatchObject({ sourcesDone: 3, sourcesTotal: 3 });
+  expect(
+    engine.collectSource.mock.calls.map(([{ target }]) => target.id).sort(),
+  ).toEqual(ids.map(String).sort());
+  expect(sites.enabled()).toHaveLength(4);
+  const filter = {
+    stage: "found" as const,
+    review: "all" as const,
+    sourceIds: ids.map(String),
+  };
+  const saved = store.countJobs(filter);
+  expect(saved).toBeGreaterThan(0);
+  expect(sites.undo(undo.undoId!).changed).toBe(3);
+  expect(store.countJobs(filter)).toBe(saved);
+  context.sources = sites.enabled().map(jobSiteTarget);
+  expect(context.sources).toHaveLength(1);
+  engine.collectSource.mockClear();
+  for (const selection of [ids, []]) {
+    await runner.start({ sites: { ids: selection }, postedWithin: "any" });
+    await finished(runner);
+    expect(engine.collectSource).not.toHaveBeenCalled();
+  }
+});
+
+// This exercises two full SQLite searches under the same worker load as the
+// rest of the suite. The assertions are about bounded progress and reuse.
+test("900 sites have compact progress and paged results; a repeat does not reread or refit saved jobs", { timeout: 30_000 }, async () => {
   const { runner, store, engine, context } = setup();
   const sites = createJobSitesStore(store);
   sites.add({
@@ -2860,7 +4067,10 @@ test("saving a Needs you answer waits for a job view and sends the full answer b
       savedAnswers: SavedFitAnswer[];
     };
     expect(input.listings.map(({ id }) => id)).toEqual([opened]);
-    expect(input.savedAnswers).toEqual([
+    expect(input.savedAnswers).toEqual(context.savedAnswers);
+    for (const answer of input.savedAnswers)
+      expect(answer.savedAt).toBeTypeOf("number");
+    expect(input.savedAnswers).toMatchObject([
       priorAnswer,
       { question: "What is your notice period?", answer: "Two weeks" },
     ]);
@@ -4116,6 +5326,109 @@ test("an expired posting redirecting back to the board index with ?from=missing-
   ]);
 });
 
+test.each([true, false])(
+  "an unfinished nested directory carries its own browser work into the next ordinary search (listed again: %s)",
+  async (listedAgain) => {
+    const { runner, engine, store, context } = setup();
+    const target = context.sources[0]!;
+    context.sources = [target];
+    const index = target.startingUrl + "departments";
+    const directory = {
+      ...card(target.id),
+      url: listedAgain ? index : target.startingUrl + "redirect",
+      title: "Engineering roles",
+      postedAt: "2020-01-01T00:00:00Z",
+    };
+    const role = { ...card(target.id), url: index + "/infra" };
+    const fresh = {
+      ...card(target.id, "Data Engineer"),
+      url: target.startingUrl + "data",
+    };
+    const calls: string[] = [];
+    const captured: unknown[] = [];
+    let resumed = false;
+    engine.collectSource.mockImplementation((input) => {
+      if (input.target.startingUrl === target.startingUrl) {
+        return Promise.resolve({
+          cards: resumed
+            ? listedAgain
+              ? [directory, fresh]
+              : [fresh]
+            : [directory],
+          complete: true,
+          pagesRead: 1,
+          notes: [],
+        });
+      }
+      calls.push(input.lane);
+      if (input.lane === "http")
+        return Promise.resolve({
+          cards: [],
+          complete: false,
+          requiresBrowser: true,
+          pagesRead: 0,
+          notes: [],
+        });
+      if (resumed) {
+        captured.push(input.navigation?.read(index));
+        return Promise.resolve({
+          cards: [role],
+          complete: true,
+          pagesRead: 1,
+          notes: [],
+        });
+      }
+      input.navigation?.save(index, {
+        currentUrl: index,
+        visitedUrls: [index],
+        savedAt: now,
+        collected: 0,
+        stepCount: 2,
+        deferredWork: [
+          { control: "Infrastructure", nextStep: "Open the team." },
+        ],
+      });
+      return Promise.resolve({
+        cards: [],
+        complete: false,
+        pagesRead: 1,
+        notes: ["Team still unread."],
+      });
+    });
+    engine.readListings.mockImplementation(({ cards }) =>
+      Promise.resolve({
+        jobs: cards
+          .filter((item) => item.url !== directory.url)
+          .map((item) => ({
+            ...found(item),
+            sourceJobId: item.url,
+          })),
+        failures: [],
+        indexes: cards
+          .filter((item) => item.url === directory.url)
+          .map(() => ({ requestedUrl: directory.url, indexUrl: index })),
+      }),
+    );
+    const first = await runner.start({ depth: "quick", postedWithin: "any" });
+    await finished(runner);
+    const rows = createSearchSourcesStore(store);
+    expect(rows.get(first.id, target.id)?.state).toBe("partial");
+    resumed = true;
+    const second = await runner.start({ depth: "quick", postedWithin: "week" });
+    await finished(runner);
+    expect(calls).toEqual(["http", "browser", "browser"]);
+    expect(captured).toMatchObject([
+      { deferredWork: [{ control: "Infrastructure" }] },
+    ]);
+    expect(rows.get(second.id, target.id)).toMatchObject({
+      state: "done",
+      added: 2,
+    });
+    expect(rows.navigation(first.id, target.id, index)).toBeNull();
+    expect(rows.navigation(second.id, target.id, index)).toBeNull();
+  },
+);
+
 test("an index the listing reader finds is collected once across fragments, in the browser when HTTP cannot", async () => {
   const { runner, engine, store, context } = setup();
   context.sources = [context.sources[0]!];
@@ -4647,6 +5960,125 @@ test("prioritizeFit promotes and scores only requested viewport IDs without waki
   expect(store.unscoredJobIds(100)).toEqual([]);
 });
 
+test("a 429 retry keeps pending jobs from a completed directory and drops vanished root cards", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const { runner, engine, context, store } = setup();
+    const target = context.sources[0]!;
+    context.sources = [target];
+    const index = target.startingUrl + "departments";
+    const redirect = card(target.id);
+    const stale = { ...redirect, url: target.startingUrl + "old" };
+    const role = { ...redirect, url: index + "/staff" };
+    let retry = false;
+    engine.collectSource.mockImplementation(({ target, navigation, lane }) => {
+      const result = { pagesRead: 1, complete: true, notes: [] };
+      if (target.startingUrl !== index)
+        return Promise.resolve({
+          ...result,
+          cards: retry ? [redirect] : [redirect, stale],
+        });
+      if (lane === "http")
+        return Promise.resolve({
+          ...result,
+          cards: [],
+          complete: false,
+          requiresBrowser: true,
+        });
+      navigation?.save(index, {
+        currentUrl: index,
+        visitedUrls: [index],
+        collected: 1,
+        stepCount: 1,
+        savedAt: now,
+        outcome: result,
+      });
+      return Promise.resolve({ ...result, cards: [role] });
+    });
+    engine.readListings.mockImplementation(({ cards }) =>
+      Promise.resolve({
+        jobs: retry ? cards.map(found) : [],
+        indexes: cards
+          .filter((c) => c.url === redirect.url)
+          .map((c) => ({ requestedUrl: c.url, indexUrl: index })),
+        failures: retry
+          ? []
+          : cards
+              .filter((c) => c.url !== redirect.url)
+              .map(({ url }) => ({
+                url,
+                reason: "HTTP 429",
+                rateLimited: true,
+                retryAfterMs: 15_000,
+              })),
+      }),
+    );
+    const first = await runner.start({ postedWithin: "any" });
+    await finished(runner);
+    const rows = createSearchSourcesStore(store);
+    expect(rows.navigation(first.id, target.id, index)?.outcome?.complete).toBe(
+      true,
+    );
+    expect(rows.pendingRateLimitContinuations()[0]?.urls).toEqual(
+      expect.arrayContaining([role.url, stale.url]),
+    );
+    retry = true;
+    engine.readListings.mockClear();
+    await vi.advanceTimersByTimeAsync(16_000);
+    await vi.waitFor(() => expect(store.stageCounts().found).toBe(1));
+    expect(
+      engine.readListings.mock.calls.flatMap(([i]) =>
+        i.cards.map((c) => c.url),
+      ),
+    ).toEqual([role.url]);
+    expect(rows.pendingRateLimitContinuations()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("429 timers retire edited, disabled and removed sites without starting a search", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const { runner, engine, context, store } = setup();
+    const sites = createJobSitesStore(store);
+    const ids = ["edited", "disabled", "removed"].map(
+      (name) =>
+        sites.add({ text: `https://${name}.example/jobs` }).firstAddedId!,
+    );
+    context.sources = sites.enabled().map(jobSiteTarget);
+    engine.readListings.mockImplementation(({ cards }) =>
+      Promise.resolve({
+        jobs: [],
+        failures: cards.map(({ url }) => ({
+          url,
+          reason: "HTTP 429",
+          rateLimited: true,
+          retryAfterMs: 10_000,
+        })),
+      }),
+    );
+    const first = await runner.start({ postedWithin: "any" });
+    await finished(runner);
+    const rows = createSearchSourcesStore(store);
+    expect(rows.pendingRateLimitContinuations()).toHaveLength(3);
+    sites.update({ id: ids[0]!, url: "https://replacement.example/jobs" });
+    sites.update({ id: ids[1]!, enabled: false });
+    sites.remove(ids[2]!);
+    context.sources = sites.enabled().map(jobSiteTarget);
+    engine.collectSource.mockClear();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(rows.pendingRateLimitContinuations()).toEqual([]);
+    expect(runner.status().search?.id).toBe(first.id);
+    expect(engine.collectSource).not.toHaveBeenCalled();
+    expect(rows.cardQueue(first.id).take(String(ids[0]), 2)).toEqual([
+      expect.objectContaining({ url: card(String(ids[0])).url }),
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, survive unrelated searches, and recover across runner restarts", async () => {
   const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-429-trace-"));
   const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
@@ -5115,7 +6547,7 @@ test("source summary accounts for outside_window cards and reconciles persisted 
 });
 
 test("non-auth partial stop never creates a sign_in needs_you card, and open sign_in cards auto-resolve when a later search succeeds", async () => {
-  const { runner, engine, store, context } = setup();
+  const { runner, engine, store, context, onSourceAccessRequested, onSourceCheck } = setup();
   const sites = createJobSitesStore(store);
   const access = createSourceAccessStore(store);
   const siteId = sites.add({
@@ -5138,8 +6570,11 @@ test("non-auth partial stop never creates a sign_in needs_you card, and open sig
   ).toBe("partial");
   expect(access.pending(siteId)).toBe(false);
   expect(sites.get(siteId)?.health).not.toBe("needs_sign_in");
+  expect(onSourceAccessRequested).not.toHaveBeenCalled();
 
   // 2) An explicit auth_required / blockedBy='sign_in' creates a sign_in card.
+  const needsSignIn = vi.fn();
+  onSourceCheck.mockReturnValueOnce(needsSignIn);
   engine.collectSource.mockResolvedValueOnce({
     cards: [],
     pagesRead: 0,
@@ -5152,8 +6587,23 @@ test("non-auth partial stop never creates a sign_in needs_you card, and open sig
   await finished(runner);
   expect(access.pending(siteId)).toBe(true);
   expect(sites.get(siteId)?.health).toBe("needs_sign_in");
+  const signal = engine.collectSource.mock.calls[1]![0].signal;
+  const [ticket] = createApplicationStore(store).needsYou.list({
+    group: "sites",
+  }).rows;
+  expect(onSourceAccessRequested).toHaveBeenCalledExactlyOnceWith(
+    siteId,
+    ticket!.id,
+    signal,
+    context.sources[0]!.startingUrl,
+  );
+  expect(onSourceCheck).toHaveBeenLastCalledWith(siteId, context.sources[0]!.startingUrl, signal);
+  expect(needsSignIn).toHaveBeenCalledExactlyOnceWith("sign_in");
+  expect(signal.aborted).toBe(true);
 
   // 3) A subsequent successful search auto-resolves the open sign_in card.
+  const resolved = vi.fn(() => access.pending(siteId));
+  onSourceCheck.mockReturnValueOnce(resolved);
   engine.collectSource.mockResolvedValueOnce({
     cards: [
       {
@@ -5169,6 +6619,9 @@ test("non-auth partial stop never creates a sign_in needs_you card, and open sig
   await finished(runner);
   expect(access.pending(siteId)).toBe(false);
   expect(sites.get(siteId)?.health).toBe("healthy");
+  expect(onSourceAccessRequested).toHaveBeenCalledOnce();
+  expect(resolved).toHaveBeenCalledExactlyOnceWith("resolved");
+  expect(resolved).toHaveReturnedWith(false);
 });
 
 test("Profile/Search Goals edits defer previously viewed found jobs (fit_stale=4) without rescoring them while Find Jobs is hidden until a fresh prioritizeFit arrives", async () => {
@@ -5396,6 +6849,81 @@ test("streamed readInBrowser detail reads run while the same host holds its brow
   holdCollection.resolve();
   await finished(runner);
   expect(store.listJobs({ stage: "found" }).rows[0]?.fitScore).toBe(82);
+});
+
+test("selected Fit coalesces requests without sweeping unrelated ready jobs, even with a matching fingerprint", async () => {
+  const { engine, store, context } = setup();
+  const [a, b, c] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2, 3].map((n) => ({
+      ...found({
+        ...card("site-a", "Selected role " + n),
+        url: "https://site-a.example/jobs/selected-" + n,
+      }),
+      sourceJobId: "selected-" + n,
+    })),
+  }).added as [number, number, number];
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(runner);
+  await runner.scoreUnscored(true);
+  engine.fitJobs.mockClear();
+  store.queueSelectedFits([c]);
+  await runner.scoreUnscored(true, []);
+  expect(engine.fitJobs).not.toHaveBeenCalled();
+  const first = runner.scoreUnscored(true, store.queueSelectedFits([a]));
+  const second = runner.scoreUnscored(true, store.queueSelectedFits([b]));
+  await Promise.all([first, second]);
+  expect(
+    engine.fitJobs.mock.calls
+      .flatMap(([batch]) => batch.jobs.map((job) => job.id))
+      .sort(),
+  ).toEqual([a, b].sort());
+  expect(store.unscoredJobIds(10)).toEqual([c]);
+  expect(store.getJobForFit(c)?.fitForceRescore).toBe(true);
+});
+
+test("selected Fit keeps its IDs across an Apply pause and an unanswered batch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { engine, store, context } = setup();
+    const [a, b] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2].map((n) => ({
+        ...found({
+          ...card("site-a", "Paused role " + n),
+          url: "https://site-a.example/jobs/paused-" + n,
+        }),
+        sourceJobId: "paused-" + n,
+      })),
+    }).added as [number, number];
+    let busy = true;
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+      isApplyActive: () => busy,
+    });
+    runners.push(runner);
+    engine.fitJobs.mockResolvedValueOnce([]);
+    expect(await runner.scoreUnscored(true, store.queueSelectedFits([a]))).toBe(
+      0,
+    );
+    expect(engine.fitJobs).not.toHaveBeenCalled();
+    busy = false;
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(
+      engine.fitJobs.mock.calls.map(([batch]) =>
+        batch.jobs.map((job) => job.id),
+      ),
+    ).toEqual([[a], [a]]);
+    expect(store.unscoredJobIds(10)).toEqual([b]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("explicit rescore_saved_jobs invokes fitJobs even when inputFingerprint matches and clears fitForceRescore", async () => {
@@ -6115,4 +7643,105 @@ test("suspend unsubscribes store and aiAccess listeners so subsequent events nev
   await new Promise((resolve) => setTimeout(resolve, 25));
 
   expect(engine.fitJobs).not.toHaveBeenCalled();
+});
+
+test("an undated card with a saved detail date counts as already seen on a repeat search", async () => {
+  const { runner, engine, store, context } = setup();
+  context.sources = context.sources.slice(0, 1);
+  const listing = card("one");
+  engine.collectSource.mockResolvedValue({
+    cards: [listing], pagesRead: 1, complete: true, notes: [],
+  });
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((entry) => ({
+        ...found(entry), postedAt: new Date(Date.now() - 60 * 86_400_000).toISOString(),
+      })),
+      failures: [],
+    }),
+  );
+  await runner.start({ postedWithin: "month" });
+  await finished(runner);
+  const first = store.listJobs({ stage: "found" }).rows[0]!;
+  expect(store.getJob(first.id)?.postedAt).toBeTruthy();
+  engine.readListings.mockClear();
+  const repeat = await runner.start({ postedWithin: "month" });
+  await finished(runner);
+  const row = createSearchSourcesStore(store).get(repeat.id, "one");
+  expect(row?.message).toContain("1 already seen");
+  expect(row?.message).not.toContain("older than");
+  expect(runner.status().search?.alreadySaved).toBe(1);
+  expect(engine.readListings.mock.calls.flatMap(([input]) => input.cards)).toEqual([]);
+});
+
+test("raising browserPages mid-search starts queued browser sites immediately without pausing fit on non-fit settings changes", async () => {
+  const { store, engine, context } = setup(() => true);
+  const sources = [
+    context.sources[0]!,
+    context.sources[1]!,
+    {
+      ...context.sources[0]!,
+      id: "site-three",
+      label: "Site Three",
+      startingUrl: "https://site-three.example/jobs",
+    },
+  ];
+  const gates = new Map(sources.map((source) => [source.id, deferred<void>()]));
+  const startedBrowser: string[] = [];
+  engine.collectSource.mockImplementation(async ({ target, lane }) => {
+    if (lane === "http") {
+      return {
+        cards: [],
+        pagesRead: 1,
+        complete: false,
+        requiresBrowser: true,
+        notes: ["Needs browser"],
+      };
+    }
+    startedBrowser.push(target.id);
+    await gates.get(target.id)!.promise;
+    return { cards: [], pagesRead: 1, complete: true, notes: [] };
+  });
+  const wakeBrowserQueue = vi.fn();
+  const engineWithWake = { ...engine, wakeBrowserQueue };
+
+  let browserPages = 1;
+  let readContextCalls = 0;
+  const runner = createJobSearchRunner({
+    store,
+    engine: engineWithWake,
+    readRemoteCountsAsAnyLocation: () => true,
+    browserPages: () => browserPages,
+    readContext: () => {
+      readContextCalls += 1;
+      return Promise.resolve({
+        ...context,
+        sources,
+        remoteCountsAsAnyLocation: true,
+      });
+    },
+  });
+  runners.push(runner);
+
+  await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(() => expect(startedBrowser).toHaveLength(1));
+  const readsBeforeSettings = readContextCalls;
+
+  // Raising searchPages mid-search and emitting a settings notification
+  // immediately wakes the remaining queued browser sites without scheduling a
+  // profile/fit rescan when remoteCountsAsAnyLocation is unchanged.
+  browserPages = 3;
+  store.notify({
+    cause: "settings",
+    stages: [],
+    ids: [],
+    searchId: null,
+  });
+
+  await vi.waitFor(() => expect(startedBrowser).toHaveLength(3));
+  expect(wakeBrowserQueue).toHaveBeenCalledTimes(1);
+  expect(readContextCalls).toBe(readsBeforeSettings);
+
+  for (const gate of gates.values()) gate.resolve();
+  await finished(runner);
 });

@@ -45,7 +45,7 @@ import {
 } from "@nestor/contracts";
 import { readSavedApplicationAnswers } from "@nestor/db/applications";
 import { readProfileWithRevision, type SendGuards } from "@nestor/db/job-store";
-import { applicationIdentity } from "@nestor/job-finder/applications";
+import { applicationIdentity } from "@nestor/job-finder/application-identity";
 import { getJobStore } from "../job-store";
 import { getSendGuards } from "../send-guards";
 import { getApplicationStore } from "./application-store";
@@ -798,7 +798,10 @@ export function createJobFinderApplicationAuthorityService(
             idempotency,
           });
         }
-        if (idempotency === null) {
+        if (
+          idempotency === null &&
+          typeof repository.reviseKeylessSubmissionOutcome !== "function"
+        ) {
           return ResolveSubmissionOutcomeResultSchema.parse({
             status: "missing",
             outcome: null,
@@ -806,7 +809,20 @@ export function createJobFinderApplicationAuthorityService(
           });
         }
 
-        const verifiedAt = parseClockValue(now());
+        const verifiedFloorMs = [
+          Date.parse(parseClockValue(now())),
+          Date.parse(uncertainOutcome.attemptedAt),
+          ...uncertainOutcome.evidence.map((entry) =>
+            Date.parse(entry.observedAt),
+          ),
+        ].reduce(
+          (max, candidate) =>
+            Number.isFinite(candidate) && candidate > max ? candidate : max,
+          0,
+        );
+        const verifiedAt = new Date(verifiedFloorMs).toISOString();
+        const { personSendReportSummary } =
+          await import("@nestor/job-finder/applications");
         const outcome = SubmissionOutcomeRecordSchema.parse({
           ...uncertainOutcome,
           id: `outcome_${idFactory()}`,
@@ -819,10 +835,11 @@ export function createJobFinderApplicationAuthorityService(
               observedAt: verifiedAt,
               destination,
               artifactRefId: null,
-              summary:
-                parsedInput.resolution === "submitted"
-                  ? "User verified on the employer site that this application was submitted."
-                  : "User verified on the employer site that this application was not submitted.",
+              // Only what the person chose. Where they checked (site,
+              // email, anything else) is not asked, so it is not claimed.
+              summary: personSendReportSummary(
+                parsedInput.resolution === "submitted",
+              ),
             },
           ],
           retry: {
@@ -848,6 +865,29 @@ export function createJobFinderApplicationAuthorityService(
             outcome: uncertainOutcome,
             idempotency,
           });
+        if (idempotency === null) {
+          const resolution =
+            await repository.reviseKeylessSubmissionOutcome!({
+              previousOutcome: uncertainOutcome,
+              revisedAt: verifiedAt,
+              outcome,
+            });
+          if (resolution.status === "recorded") {
+            options.applicationSends?.resolve(
+              uncertainOutcome.applicationRecordId,
+              resolution.outcome,
+            );
+            options.releaseApplicationPage?.(uncertainOutcome.resultId);
+          }
+          return ResolveSubmissionOutcomeResultSchema.parse({
+            status:
+              resolution.status === "has_ledger_key"
+                ? "stale"
+                : resolution.status,
+            outcome: resolution.outcome,
+            idempotency: null,
+          });
+        }
         const resolution = await repository.resolveSubmissionOutcome({
           expectedOutcomeId: uncertainOutcome.id,
           expectedIdempotencyRevision: idempotency.revision,

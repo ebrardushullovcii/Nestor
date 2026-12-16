@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import {
   CandidateProfileSchema,
@@ -10,6 +11,7 @@ import {
   fitContextFingerprints,
   fitContextInput,
   fitInputFingerprint,
+  LISTING_FIT_SCORER_VERSION,
 } from "./fit-input";
 import { JobDetailSchema } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
@@ -55,8 +57,22 @@ const context: JobSearchContext = {
   sourceInstructionArtifacts: [],
 };
 
-test("eligibility, calibrated rubric anchors, and company history judgments use scorer version 22", () => {
-  expect(fitContextInput(context).scorerVersion).toBe(22);
+test("location reasoning changes only the scoring suffix, even with dated answers", () => {
+  const { person, goals } = fitContextInput(context);
+  const prefix = createHash("sha256")
+    .update(JSON.stringify({ person, goals }))
+    .digest("hex");
+  const dated = fitContextFingerprints({
+    ...context,
+    savedAnswers: [{ question: "US permit?", answer: "Yes", savedAt: 1234 }],
+  });
+  expect(LISTING_FIT_SCORER_VERSION).toBe(28);
+  expect(fitContextFingerprint({
+    ...context,
+    eligibilityConflictBehavior: "always_apply",
+  })).toBe(fitContextFingerprint(context));
+  expect(dated.scoringFingerprint).toBe(`${prefix}:${LISTING_FIT_SCORER_VERSION}`);
+  expect(dated.fingerprint).not.toBe(fitContextFingerprint(context));
 });
 
 test("profile timeZone invalidates fit context when added or changed, and stays absent when null", () => {
@@ -79,16 +95,32 @@ test("profile timeZone invalidates fit context when added or changed, and stays 
   ).not.toBe(fitContextFingerprint(withTimeZone));
 });
 
-test("upgrading a stored v21 profile with a saved timeZone to v22 takes the scorer-bump path and leaves cached found/hidden rows untouched", () => {
+test.each([21, 23, 24, 25, 26, 27])("v%i keeps cached fits on upgrade", (version) => {
   const withTimeZone: JobSearchContext = {
     ...context,
     profile: { ...profile, timeZone: "CET (UTC+1)" },
   };
-  const v22 = fitContextFingerprints(withTimeZone);
-  const v21WithoutTz = v22.legacyContext.find((entry) =>
-    entry.scoringFingerprint.endsWith(":21"),
-  );
-  expect(v21WithoutTz).toBeDefined();
+  const current = fitContextFingerprints(withTimeZone);
+  const previous =
+    version === 21
+      ? current.legacyContext.find((entry) =>
+          entry.scoringFingerprint.endsWith(":21"),
+        )
+      : {
+          fingerprint: createHash("sha256")
+            .update(
+              JSON.stringify({
+                ...fitContextInput(withTimeZone),
+                scorerVersion: version,
+              }),
+            )
+            .digest("hex"),
+          scoringFingerprint: current.scoringFingerprint.replace(
+            /:\d+$/u,
+            `:${version}`,
+          ),
+        };
+  expect(previous).toBeDefined();
 
   const store = openJobStore(":memory:");
   try {
@@ -120,10 +152,7 @@ test("upgrading a stored v21 profile with a saved timeZone to v22 takes the scor
       number,
       number,
     ];
-    store.syncFitContext(
-      v21WithoutTz!.fingerprint,
-      v21WithoutTz!.scoringFingerprint,
-    );
+    store.syncFitContext(previous!.fingerprint, previous!.scoringFingerprint);
     store.setFit([
       {
         id: foundId,
@@ -150,12 +179,12 @@ test("upgrading a stored v21 profile with a saved timeZone to v22 takes the scor
     store.setStage([shortlistedId], "shortlisted");
     store.moveJobs({ selection: { ids: [hiddenId] }, to: "hidden" });
 
-    // Upgrade v21 -> v22: must take the scorer-bump path (shortlisted locked at 0, found/hidden stay 0).
+    // Upgrade to current: must take the scorer-bump path (shortlisted locked at 0, found/hidden stay 0).
     expect(
       store.syncFitContext(
-        v22.fingerprint,
-        v22.scoringFingerprint,
-        v22.legacyContext,
+        current.fingerprint,
+        current.scoringFingerprint,
+        current.legacyContext,
       ),
     ).toBe(true);
     const staleOf = (id: number) =>
@@ -168,7 +197,7 @@ test("upgrading a stored v21 profile with a saved timeZone to v22 takes the scor
     expect(staleOf(foundId)).toBe(0);
     expect(staleOf(hiddenId)).toBe(0);
 
-    // A real subsequent timeZone edit on v22 must still take the profile-edit path (found/hidden -> 4).
+    // A real subsequent timeZone edit must still take the profile-edit path (found/hidden -> 4).
     const editedTz = fitContextFingerprints({
       ...withTimeZone,
       profile: { ...withTimeZone.profile, timeZone: "UTC+0" },
@@ -286,8 +315,7 @@ test("saved eligibility answers are fit facts: changing one judges saved jobs ag
   );
 });
 
-test("fitInputFingerprint changes when recordedOutcomes or recordedUrls are added to employer history", () => {
-  const contextKey = fitContextFingerprint(context);
+function sampleListing() {
   const job = JobDetailSchema.parse({
     id: 1,
     stage: "found",
@@ -317,6 +345,30 @@ test("fitInputFingerprint changes when recordedOutcomes or recordedUrls are adde
     sightings: [],
     summary: null,
   });
+  return job;
+}
+
+test("Fit sees newly published date labels without invalidating scores for a new observation time", () => {
+  const job = sampleListing();
+  const key = fitContextFingerprint(context);
+  const fingerprint = (text: string, observedAt: string) =>
+    fitInputFingerprint(key, {
+      ...job,
+      facts: {
+        ...job.facts,
+        postingDateEvidence: { card: { text, observedAt } },
+      },
+    });
+  const seen = "2026-12-05T15:00:00.000Z";
+  const first = fingerprint("One month ago", seen);
+  expect(first).not.toBe(fitInputFingerprint(key, job));
+  expect(fingerprint("One month ago", "2026-12-05T16:00:00.000Z")).toBe(first);
+  expect(fingerprint("Reposted today", seen)).not.toBe(first);
+});
+
+test("fitInputFingerprint changes when recordedOutcomes or recordedUrls are added to employer history", () => {
+  const contextKey = fitContextFingerprint(context);
+  const job = sampleListing();
   const base = fitInputFingerprint(contextKey, job, {
     priorSends: [],
     priorStops: [],

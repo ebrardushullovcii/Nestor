@@ -1,70 +1,199 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type {
   NeedsYouAnswerGroup,
   NeedsYouAnswerScope,
+  NeedsYouPageGroup,
   NeedsYouTriage,
   NeedsYouTriageItem,
+  NeedsYouTriageCommandOutput,
   ProfileAnswerTarget,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { AskAssistantButton } from "@renderer/features/job-finder/assistant/ask-assistant-button";
+import {
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
+  isEligibilityConflictConfirmKey,
+  isStepHandoverPrompt,
+  isUploadRepairPrompt,
+} from "@nestor/contracts";
 import {
   FILTER_CHIP_ACTIVE_CLASS,
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
 import { Disclosure } from "@renderer/components/ui/disclosure";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 import { cn } from "@renderer/lib/cn";
-import { runTriage, useUndoableAction } from "./use-triage";
+import { runTriage, useRunUndo, useUndoableAction } from "./use-triage";
 import { AnswerCard, Bucket, WriteCard } from "./triage-cards";
-import { PageGroup } from "./page-steps";
+import { plainText } from "./handoff-text";
 import {
-  DAY_MS,
-  STALE_DAYS,
+  OlderWaiting,
+  type OlderAction,
+  type OlderResult,
+} from "./older-waiting";
+import { SettledCard, useSettledCards } from "./settled-cards";
+import { AnswerProgress, type AnswerFollowUp } from "./answer-progress";
+import { AnswerTogether } from "./answer-together";
+import { PageGroup, useOpenPageTasks } from "./page-steps";
+import {
+  EMPLOYER_ANSWER_SCOPE,
   STEP_TITLE,
   companiesLine,
+  eligibilityAlwaysToast,
+  isOlderItem,
   plural,
+  shortItem,
 } from "./triage-format";
 
-function stale(openedAt: string, now: number): boolean {
-  return now - Date.parse(openedAt) > STALE_DAYS * DAY_MS;
+// An Undo can resurface after several later saves. Only report what this
+// edit did. The cards and AnswerProgress show what still needs attention.
+/** What "Re-check with current profile" did, in one line. */
+function recheckLine(
+  r: NeedsYouTriageCommandOutput<"recheck_needs_you">,
+): string {
+  if (!r.resolved && !r.rechecking)
+    return "Nothing new to check: no saved answer covers these yet.";
+  return [
+    r.resolved
+      ? `${plural(r.resolved, "question", "questions")} answered from your saved answers.`
+      : "",
+    r.rechecking
+      ? `${plural(r.rechecking, "application", "applications")} will read your Profile again.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
+/** What "Stop older applications" did, in one line. Nothing is ever sent. */
+function stopLine(r: NeedsYouTriageCommandOutput<"skip_needs_you">): string {
+  if (r.skipped)
+    return `Stopped ${plural(r.skipped, "older application", "older applications")}. Nothing was sent.`;
+  if (r.closedItems)
+    return `Closed ${plural(r.closedItems, "older item", "older items")}.`;
+  return "Nothing stopped: these applications are running or waiting for a sent form’s proof.";
+}
+
+function answerReceipt(
+  result: NeedsYouTriageCommandOutput<"answer_needs_you_group">,
+  task: NeedsYouTriageItem["task"],
+  roles: NeedsYouTriageItem["applications"],
+) {
+  const destination = roles.length === 1
+    ? [roles[0]!.company, roles[0]!.title].filter(Boolean).join(" · ")
+    : roles[0]?.company;
+  return {
+    title: [
+      !result.resolved && result.leftOpen.length
+        ? "Saved for recheck. No question was answered."
+        : result.savedToProfile ? "Saved to Profile." : "Saved.",
+      result.queued
+        ? `${plural(result.queued, "application queued", "applications queued")}.`
+        : "",
+      result.rechecking
+        ? `Nestor scheduled ${plural(result.rechecking, "application", "applications")} for another check.`
+        : result.leftOpen.length
+          ? `This answer didn’t cover ${plural(result.leftOpen.length, "item", "items")}.`
+          : "",
+    ].filter(Boolean).join(" "),
+    description: [shortItem(task), destination].filter(Boolean).join(" · "),
+  };
+}
+
+/** A shared card is older backlog only once its newest member is old. */
+const olderGroup = (group: NeedsYouAnswerGroup, now: number) =>
+  isOlderItem(group.newestOpenedAt ?? group.oldestOpenedAt, now);
+const olderItem = (item: NeedsYouTriageItem, now: number) =>
+  isOlderItem(item.task.openedAt, now);
+
 /** Every unit on the workbench, as the bulk bar and quick chips see them. */
-function units(triage: NeedsYouTriage) {
-  const now = Date.now();
+function units(triage: NeedsYouTriage, now: number) {
   const answer = triage.answerOnce.map((group) => ({
     ids: group.taskIds,
+    roles: group.applications.map((role) => role.id),
+    waiting: group.waiting,
     closed: group.closed,
     antiBot: false,
     roleSpecific: group.suggestedScope === "employer",
-    stale: stale(group.oldestOpenedAt, now),
+    question: true,
+    older: olderGroup(group, now),
   }));
   const items = [
     ...triage.onPage.flatMap((group) => group.items),
     ...triage.writeUpload,
   ].map((item) => ({
     ids: [item.task.id],
+    roles: item.applications.map((role) => role.id),
+    waiting: item.waiting,
     closed: item.closed,
     antiBot: item.antiBot,
-    roleSpecific: item.bucket === "write_upload",
-    stale: stale(item.task.openedAt, now),
+    // An eligibility decision is a choice about applying, not an answer.
+    roleSpecific:
+      item.bucket === "write_upload" && !isEligibilityChoice(item),
+    question: item.task.kind === "question",
+    older: olderItem(item, now),
   }));
   return [...answer, ...items];
 }
 
+/**
+ * An employer's own question with a short set of choices. It is answered,
+ * not written or uploaded, so it gets its own bucket beside the reusable
+ * ones. Its scope and records stay as the asking model left them.
+ */
+export function isEmployerChoice(item: NeedsYouTriageItem): boolean {
+  const { task } = item;
+  return (
+    task.kind === "question" &&
+    (task.input === "boolean" ||
+      task.input === "choice" ||
+      task.input === "multi_choice") &&
+    !isStepHandoverPrompt(task.prompt) &&
+    !isUploadRepairPrompt(task.prompt) &&
+    !isEligibilityConflictConfirmKey(task.key)
+  );
+}
+
+const writeKey = (item: NeedsYouTriageItem) => `write:${item.task.id}`;
+
+const isEligibilityChoice = (item: NeedsYouTriageItem) =>
+  isEligibilityConflictConfirmKey(item.task.key);
+const isWritingOrUpload = (item: NeedsYouTriageItem) =>
+  !isEligibilityChoice(item) && !isEmployerChoice(item);
+
+function cardOrder(triage: NeedsYouTriage): string[] {
+  return [
+    ...triage.answerOnce.map((group) => group.key),
+    ...triage.writeUpload.filter(isEmployerChoice).map(writeKey),
+    ...triage.writeUpload.filter(isEligibilityChoice).map(writeKey),
+    ...triage.writeUpload.filter(isWritingOrUpload).map(writeKey),
+  ];
+}
+
+/** A double click can land on a different employer after the first answer saves. */
+export const CARD_SETTLE_MS = 500;
+
 const QUICK = [
-  { key: "antiBot", label: "Anti-bot" },
+  { key: "antiBot", label: "Site checks" },
   { key: "closed", label: "Closed" },
-  { key: "roleSpecific", label: "Role-specific" },
-  { key: "stale", label: `Stale >${STALE_DAYS}d` },
+  { key: "roleSpecific", label: "For one employer" },
 ] as const;
 
 /**
- * Needs you as three calm buckets, most leverage first: questions answered
- * once for every application that asks them, steps done on a page, and
- * employer-specific writing or uploads. Every action is one click and comes
- * with ten seconds of Undo.
+ * Show shared questions first, followed by employer-specific decisions,
+ * browser steps and any writing or files the person still needs to supply.
  */
 export function TriageWorkbench(props: {
+  followUp: AnswerFollowUp;
   triage: NeedsYouTriage;
   setTriage: (update: (value: NeedsYouTriage) => NeedsYouTriage) => void;
   refresh: () => Promise<void>;
@@ -72,12 +201,76 @@ export function TriageWorkbench(props: {
   notices?: ReactNode;
 }) {
   const { triage, setTriage, refresh } = props;
-  const undoable = useUndoableAction(refresh);
+  const openPages = useOpenPageTasks(triage.onPage.length > 0);
+  const undoable = useUndoableAction(refresh, props.followUp.onUndo);
+  const runUndo = useRunUndo(refresh, props.followUp.onUndo);
+  const settled = useSettledCards();
+  const { recipients, setRecipients } = props.followUp;
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [together, setTogether] = useState<{ taskIds: number[]; formText?: string }>();
   const [busy, setBusy] = useState(false);
   const inputs = useRef(new Map<string, HTMLElement>());
-  const [focusNext, setFocusNext] = useState<string | null>(null);
-  const all = useMemo(() => units(triage), [triage]);
+  const [olderResult, setOlderResult] = useState<OlderResult | null>(null);
+  // Where focus goes once the answered card (`from`) has left the screen.
+  const [focusNext, setFocusNext] = useState<{
+    from: string;
+    to: string | null;
+  } | null>(null);
+  // Read once per inbox: a card never jumps between sections while open.
+  const now = useMemo(() => Date.now(), [triage]);
+  const all = useMemo(() => units(triage, now), [triage, now]);
+  const recentGroups = triage.answerOnce.filter((g) => !olderGroup(g, now));
+  const olderGroups = triage.answerOnce.filter((g) => olderGroup(g, now));
+  const recentWrites = triage.writeUpload.filter((i) => !olderItem(i, now));
+  const olderWrites = triage.writeUpload.filter((i) => olderItem(i, now));
+  const recentPages = triage.onPage.filter(
+    (group) => !group.items.every((item) => olderItem(item, now)),
+  );
+  const olderPages = triage.onPage.filter((group) =>
+    group.items.every((item) => olderItem(item, now)),
+  );
+  const employerChoices = recentWrites.filter(isEmployerChoice);
+  const eligibilityChoices = recentWrites.filter(isEligibilityChoice);
+  const writeItems = recentWrites.filter(isWritingOrUpload);
+  // Cards in the order they are shown, for moving focus to the next one.
+  const order = cardOrder(triage);
+  const nextAfter = (key: string) => {
+    const index = order.indexOf(key);
+    return order[index + 1] ?? order[index - 1] ?? null;
+  };
+  // Only ignore a second press where the first one landed. A different
+  // choice, an unrelated refresh and keyboard input are immediately usable.
+  const lastPress = useRef<{
+    card: Element;
+    button: DOMRect;
+    at: number;
+  } | null>(null);
+  const settling = useCallback((event: MouseEvent) => {
+    const button = (event.target as Element).closest("button");
+    if (!button || !event.detail) {
+      lastPress.current = null;
+      return false;
+    }
+    const previous = lastPress.current;
+    const now = performance.now();
+    // The second press of a double press, where the first one was, while
+    // the cards settle: either a replacement card moved under the pointer,
+    // or the same card now answers for another role (a shared question
+    // whose one remaining employer is picked by itself once the first
+    // answer saves). Either way it was meant for the first press's answer.
+    if (
+      previous &&
+      now - previous.at < CARD_SETTLE_MS &&
+      (!previous.card.isConnected ||
+        (event.detail > 1 && button.getAttribute("role") !== "checkbox"))
+    ) {
+      const { left, right, top, bottom } = previous.button;
+      if (event.clientX >= left && event.clientX <= right &&
+          event.clientY >= top && event.clientY <= bottom) return true;
+    }
+    lastPress.current = { card: event.currentTarget, button: button.getBoundingClientRect(), at: now };
+    return false;
+  }, []);
   // Items that closed since they were picked are no longer selected.
   const open = useMemo(() => new Set(all.flatMap((unit) => unit.ids)), [all]);
   const chosen = useMemo(
@@ -86,13 +279,15 @@ export function TriageWorkbench(props: {
   );
   useEffect(() => {
     if (!focusNext) return;
+    setFocusNext(null);
+    // A card still waiting on other roles keeps the person where they are.
+    if (cardOrder(triage).includes(focusNext.from)) return;
     // The next card, or the first one left when it closed too (a linked
     // question answered along with this one).
-    const first = triage.answerOnce[0]?.key;
+    const first = cardOrder(triage).find((key) => inputs.current.has(key));
     const target =
-      inputs.current.get(focusNext) ??
+      (focusNext.to ? inputs.current.get(focusNext.to) : undefined) ??
       (first ? inputs.current.get(first) : undefined);
-    setFocusNext(null);
     target?.focus();
   }, [focusNext, triage]);
 
@@ -120,7 +315,7 @@ export function TriageWorkbench(props: {
       setBusy(false);
     }
   };
-  const skip = (ids: readonly number[]) =>
+  const skip = (ids: readonly number[], card?: string) =>
     act(async () => {
       const result = await undoable(
         () => runTriage("skip_needs_you", { taskIds: [...ids] }),
@@ -135,15 +330,82 @@ export function TriageWorkbench(props: {
           return {
             title: kept
               ? `Nothing skipped.${kept}`
-              : "Nothing skipped: a job site sign-in stays until you sign in.",
+              : "Nothing skipped: a job site step stays until the site can be read.",
             tone: "warning",
           };
         },
       );
-      // Cards leave only when something closed; the next read shows the rest.
-      if (result && (result.skipped || result.closedItems)) drop(ids);
+      // A partial skip can leave a shared question, a site sign-in or a
+      // running application behind. Only the refreshed store knows which.
+      if (result && (result.skipped || result.closedItems)) {
+        toggle(ids, false);
+        if (card)
+          settled.settle(card, {
+            label: result.skipped
+              ? `Skipped ${plural(result.skipped, "job", "jobs")}`
+              : "Closed",
+            undoId: result.undoId,
+          });
+      }
       return result !== null;
     });
+  const decline = (ids: readonly number[], card: string) =>
+    act(async () => {
+      const done = await undoable(
+        () => runTriage("decline_needs_you", { taskIds: [...ids] }),
+        (result) => ({
+          title: [
+            "Won’t ask again.",
+            result.queued
+              ? `${plural(result.queued, "application continues", "applications continue")} without it.`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+          description:
+            "Kept in your Profile’s standing facts, where you can change it.",
+        }),
+      );
+      if (done) {
+        toggle(ids, false);
+        settled.settle(card, {
+          label: "Won’t be asked again",
+          undoId: done.undoId,
+        });
+        drop(ids);
+      }
+      return done !== null;
+    });
+  // Older backlog, in bulk: check it again with what is saved now, or stop
+  // the applications waiting on it. Both keep their Undo in place.
+  const olderBulk = async (action: OlderAction, ids: readonly number[]) => {
+    setBusy(true);
+    try {
+      if (action === "recheck") {
+        const result = await undoable(
+          () => runTriage("recheck_needs_you", { taskIds: [...ids] }),
+          (r) =>
+            r.resolved || r.rechecking
+              ? `Re-checked. ${recheckLine(r)}`
+              : { title: recheckLine(r), tone: "warning" },
+        );
+        return result
+          ? { label: recheckLine(result), undoId: result.undoId }
+          : null;
+      }
+      const result = await undoable(
+        () => runTriage("skip_needs_you", { taskIds: [...ids] }),
+        (r) =>
+          r.skipped || r.closedItems
+            ? stopLine(r)
+            : { title: stopLine(r), tone: "warning" },
+      );
+      if (result && (result.skipped || result.closedItems)) toggle(ids, false);
+      return result ? { label: stopLine(result), undoId: result.undoId } : null;
+    } finally {
+      setBusy(false);
+    }
+  };
   const park = (ids: readonly number[], parked: boolean) =>
     act(async () => {
       const done = await undoable(
@@ -153,7 +415,7 @@ export function TriageWorkbench(props: {
             ? `Parked ${plural(result.changed, "item", "items")}. Other jobs at these employers continue.`
             : `Brought back ${plural(result.changed, "item", "items")}.`,
       );
-      if (done && parked) drop(ids);
+      if (done && parked) toggle(ids, false);
       return done !== null;
     });
   const archive = (ids: readonly number[]) =>
@@ -170,58 +432,95 @@ export function TriageWorkbench(props: {
     answer: string,
     scope: NeedsYouAnswerScope,
     target: ProfileAnswerTarget | null,
+    applicationIds: number[],
+    draftRevision: number,
   ) =>
     act(async () => {
-      const index = triage.answerOnce.findIndex(
-        (entry) => entry.key === group.key,
+      const next = nextAfter(group.key);
+      const chosenRoles = new Set(applicationIds);
+      const roles = group.applications.filter(
+        (role) => scope === "global" || chosenRoles.has(role.id),
       );
-      const next =
-        triage.answerOnce[index + 1]?.key ??
-        triage.answerOnce[index - 1]?.key ??
-        null;
       const done = await undoable(
         () =>
           runTriage("answer_needs_you_group", {
             taskIds: group.taskIds,
+            draftRevision,
             answer,
             answerScope: scope,
             // null keeps it to saved answers; no Profile field is written.
-            ...(scope === "global" ? { profileTarget: target } : {}),
+            ...(scope === "global"
+              ? { profileTarget: target }
+              : { applicationIds }),
           }),
         (result) =>
-          [
-            result.savedToProfile ? "Saved to Profile." : "Saved.",
-            result.queued
-              ? `${plural(result.queued, "application continues", "applications continue")}.`
-              : "",
-            result.leftOpen.length
-              ? `${plural(result.leftOpen.length, "item needs", "items need")} a different answer.`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" "),
+          answerReceipt(result, group.lead, scope === "global" ? [] : roles),
       );
-      if (done) {
+      if (done)
+        setRecipients(done.recipients ?? roles, done.undoId, {
+          question: shortItem(group.lead),
+          value: answer,
+        });
+      if (done && scope === "global" && !done.leftOpen.length) {
+        settled.settle(group.key, {
+          label: done.queued
+            ? `Saved · ${plural(done.queued, "application continues", "applications continue")}`
+            : "Saved",
+          undoId: done.undoId,
+        });
         drop(group.taskIds);
-        setFocusNext(next);
+        setFocusNext({ from: group.key, to: next });
+      } else if (done) {
+        toggle(group.taskIds, false);
+        await refresh();
+        setFocusNext({ from: group.key, to: next });
       }
       return done !== null;
     });
-  const answerItem = (item: NeedsYouTriageItem, answer: string) =>
+  const answerItem = (
+    item: NeedsYouTriageItem,
+    answer: string,
+    applicationIds: number[],
+    draftRevision?: number,
+  ) =>
     act(async () => {
+      const always = answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+        ? item.task.eligibilityContinuation
+        : undefined;
+      const recipients = always?.applicationIds ?? applicationIds;
+      const selectedRoles = new Set(recipients);
+      const affected = always
+        ? triage.writeUpload.flatMap((row) => row.applications)
+        : item.applications;
+      const roles = affected.filter((role) => selectedRoles.delete(role.id));
+      const next = nextAfter(writeKey(item));
       const done = await undoable(
         () =>
           runTriage("answer_needs_you_group", {
             taskIds: [item.task.id],
+            ...(draftRevision === undefined ? {} : { draftRevision }),
             answer,
             answerScope: "employer",
+            applicationIds: recipients,
           }),
         (result) =>
-          result.queued
-            ? `Saved. ${plural(result.queued, "application continues", "applications continue")}.`
-            : "Saved.",
+          isEligibilityConflictConfirmKey(item.task.key)
+            ? answer === ELIGIBILITY_CONFLICT_SKIP_ANSWER
+              ? "Skipped this job."
+              : answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+                ? eligibilityAlwaysToast(result.resolved)
+                : "Confirmed for this job."
+            : answerReceipt(result, item.task, roles),
       );
-      if (done) drop([item.task.id]);
+      if (done) {
+        setRecipients(done.recipients ?? roles, done.undoId, {
+          question: shortItem(item.task),
+          value: answer,
+        });
+        toggle([item.task.id], false);
+        await refresh();
+        setFocusNext({ from: writeKey(item), to: next });
+      }
       return done !== null;
     });
 
@@ -244,172 +543,343 @@ export function TriageWorkbench(props: {
     ...all.filter((unit) => unit.closed).flatMap((u) => u.ids),
     ...triage.parked.filter((item) => item.closed).map((item) => item.task.id),
   ];
+  const olderUnits = all.filter((unit) => unit.older);
+  const olderIds = olderUnits.flatMap((unit) => unit.ids);
+  const olderQuestionIds = olderUnits
+    .filter((unit) => unit.question)
+    .flatMap((unit) => unit.ids);
+  const olderRoles = new Set(olderUnits.flatMap((unit) => unit.roles)).size;
+  const quickGroups = QUICK.map(({ key, label }) => ({
+    key,
+    label,
+    ids: all.filter((unit) => unit[key]).flatMap((unit) => unit.ids),
+  })).filter(({ ids }) => ids.length > 0);
+  const archivable = chosen.length ? closedChosen : closedAll;
+  const questions = [
+    ...triage.answerOnce.flatMap((group) =>
+      group.closed || group.draft?.answer.trim() ? [] : group.taskIds,
+    ),
+    ...triage.writeUpload
+      .filter(
+        ({ task, closed, draft }) =>
+          task.kind === "question" &&
+          !closed &&
+          !draft?.answer.trim() &&
+          task.input !== "file" &&
+          !isStepHandoverPrompt(task.prompt) &&
+          !isUploadRepairPrompt(task.prompt) &&
+          !isEligibilityConflictConfirmKey(task.key),
+      )
+      .map((item) => item.task.id),
+  ].filter((id) => !chosen.length || selected.has(id));
+  // One question can cover several forms, each with a different reply.
+  const [firstQuestion] = questions;
+  const canAnswerTogether =
+    questions.length > 1 ||
+    (firstQuestion !== undefined &&
+      all.some((item) => item.waiting > 1 && item.ids.includes(firstQuestion)));
+  const relatedReview = (id: number) => {
+    if (chosen.length) return null;
+    const match = triage.relatedChoices?.find((group) => group.taskIds.includes(id));
+    if (!match || !questions.includes(id)) return null;
+    const taskIds = match.taskIds.filter((taskId) => questions.includes(taskId));
+    if (taskIds.length < 2) return null;
+    return (
+      <button
+        type="button"
+        className="w-fit text-left text-sm font-medium text-primary underline underline-offset-4"
+        disabled={busy}
+        onClick={() => setTogether({ taskIds, formText: match.formText })}
+      >
+        Review {taskIds.length} questions together
+      </button>
+    );
+  };
+  const writeCard = (item: NeedsYouTriageItem) => (
+    <WriteCard
+      busy={busy}
+      inputRef={(element) => {
+        if (element) inputs.current.set(writeKey(item), element);
+        else inputs.current.delete(writeKey(item));
+      }}
+      item={item}
+      key={item.task.id}
+      relatedReview={relatedReview(item.task.id)}
+      onAnswer={(answer, applicationIds, revision) =>
+        answerItem(item, answer, applicationIds, revision)
+      }
+      onDecline={() => void decline([item.task.id], writeKey(item))}
+      onSelect={(on) => toggle([item.task.id], on)}
+      onSkip={() => void skip([item.task.id], writeKey(item))}
+      selected={isOn([item.task.id])}
+      settling={settling}
+    />
+  );
+  const answerCard = (group: NeedsYouAnswerGroup) => (
+    <AnswerCard
+      busy={busy}
+      group={group}
+      relatedReview={relatedReview(group.lead.id)}
+      inputRef={(element) => {
+        if (element) inputs.current.set(group.key, element);
+        else inputs.current.delete(group.key);
+      }}
+      key={group.key}
+      onDecline={() => void decline(group.taskIds, group.key)}
+      onSave={(answer, scope, target, applicationIds, revision) =>
+        answerGroup(group, answer, scope, target, applicationIds, revision)
+      }
+      onSelect={(on) => toggle(group.taskIds, on)}
+      onSkip={() => void skip(group.taskIds, group.key)}
+      selected={isOn(group.taskIds)}
+      settling={settling}
+    />
+  );
+  /** Cards in place, with a settled card where one just left. */
+  const withSettled = <T,>(
+    bucket: string,
+    rows: readonly T[],
+    keyOf: (row: T) => string,
+    render: (row: T) => ReactNode,
+  ) =>
+    settled.arrange(bucket, rows.map(keyOf)).map((entry, index) => {
+      if (entry.kind === "settled")
+        return (
+          <SettledCard
+            key={`settled:${entry.key}`}
+            onUndo={(undoId) => {
+              settled.forget(entry.key);
+              void runUndo(undoId);
+            }}
+            settled={entry.settled}
+          />
+        );
+      return render(rows[entry.index] ?? rows[index]!);
+    });
+  const pageGroup = (group: NeedsYouPageGroup) => (
+    <PageGroup
+      openPages={openPages}
+      busy={busy}
+      group={group}
+      isOn={isOn}
+      key={group.key}
+      onPark={(ids) => void park(ids, true)}
+      onResolved={(id) => drop([id])}
+      onSelect={toggle}
+      onSkip={(ids) => void skip(ids)}
+    />
+  );
   const empty =
     triage.answerOnce.length === 0 &&
     triage.onPage.length === 0 &&
     triage.writeUpload.length === 0;
+  const recentEmpty =
+    !recentGroups.length && !recentWrites.length && !recentPages.length;
 
   return (
-    <div className="grid gap-10 pb-16" data-needs-workbench>
+    <div className="grid gap-6 pb-16" data-needs-workbench>
+      {together && (
+        <AnswerTogether
+          taskIds={together.taskIds}
+          formText={together.formText}
+          refresh={refresh}
+          onClose={() => setTogether(undefined)}
+          onUndo={props.followUp.onUndo}
+          onSaved={(roles, undoId) => {
+            setRecipients(roles, undoId);
+            toggle(together.taskIds, false);
+          }}
+        />
+      )}
+      <AnswerProgress
+        recipients={recipients}
+        compact={!empty}
+        onDismiss={() => props.followUp.dismiss(recipients)}
+        retained={props.followUp.retained}
+      />
       {props.notices}
-      {empty ? (
+      {empty && !props.notices && !recipients.length ? (
         <p className="py-10 text-center text-foreground-soft" role="status">
           {triage.parked.length
             ? "Nothing else needs you. Parked items wait below."
             : "Nothing needs you."}
         </p>
-      ) : (
+      ) : null}
+      {quickGroups.length ||
+      chosen.length ||
+      archivable.length ||
+      questions.length ? (
         <div
           aria-label="Bulk actions"
           className="sticky top-0 z-10 -mx-1 grid gap-3 border-b border-(--surface-panel-border) bg-background px-1 py-3"
           role="toolbar"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-(length:--text-small) text-foreground-muted">
-              Select
-            </span>
-            {QUICK.map((quick) => {
-              const ids = all
-                .filter((unit) => unit[quick.key])
-                .flatMap((unit) => unit.ids);
-              const on = isOn(ids);
-              return (
-                <button
-                  aria-pressed={on}
-                  className={cn(
-                    FILTER_CHIP_CLASS,
-                    on && FILTER_CHIP_ACTIVE_CLASS,
+          {quickGroups.length || questions.length ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {quickGroups.length ? (
+                <span className="text-(length:--text-small) text-foreground-muted">
+                  Select
+                </span>
+              ) : null}
+              {quickGroups.map(({ key, label, ids }) => {
+                const on = isOn(ids);
+                return (
+                  <button
+                    aria-pressed={on}
+                    className={cn(
+                      FILTER_CHIP_CLASS,
+                      on && FILTER_CHIP_ACTIVE_CLASS,
+                    )}
+                    key={key}
+                    onClick={() => toggle(ids, !on)}
+                    type="button"
+                  >
+                    {label} {ids.length.toLocaleString()}
+                  </button>
+                );
+              })}
+              {questions.length ? (
+                <AskAssistantButton
+                  className="ml-auto"
+                  label={
+                    chosen.length
+                      ? "Suggest answers for selection"
+                      : "Suggest answers"
+                  }
+                  prompt={`Suggest answers for ${chosen.length ? "my selected Needs you questions (" + questions.map((id) => "#" + id).join(", ") + ")" : "my waiting Needs you questions"}. Check my profile, résumé, saved answers and the role. Let me review supported answers together and tell me what only I can answer. Keep my drafts and wait for my approval.`}
+                />
+              ) : null}
+            </div>
+          ) : null}
+          {chosen.length || archivable.length ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {chosen.length ? (
+                <>
+                  <span
+                    aria-live="polite"
+                    className="min-w-24 text-(length:--text-small) text-foreground-soft"
+                  >
+                    {plural(chosen.length, "item", "items")} selected
+                  </span>
+                  {canAnswerTogether && (
+                    <Button
+                      disabled={busy}
+                      size="sm"
+                      onClick={() => setTogether({ taskIds: questions })}
+                    >
+                      Answer together
+                    </Button>
                   )}
-                  disabled={ids.length === 0}
-                  key={quick.key}
-                  onClick={() => toggle(ids, !on)}
-                  type="button"
+                  <Button
+                    disabled={busy}
+                    onClick={() => void skip(chosen)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Skip selected
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => void park(chosen, true)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Park
+                  </Button>
+                </>
+              ) : null}
+              {archivable.length ? (
+                <Button
+                  disabled={busy}
+                  onClick={() => void archive(archivable)}
+                  size="sm"
+                  variant="outline"
                 >
-                  {quick.label} {ids.length.toLocaleString()}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              aria-live="polite"
-              className="min-w-24 text-(length:--text-small) text-foreground-soft"
-            >
-              {chosen.length
-                ? `${plural(chosen.length, "item", "items")} selected`
-                : "Nothing selected"}
-            </span>
-            <Button
-              disabled={busy || chosen.length === 0}
-              onClick={() => void skip(chosen)}
-              size="sm"
-              variant="outline"
-            >
-              Skip selected
-            </Button>
-            <Button
-              disabled={busy || chosen.length === 0}
-              onClick={() => void park(chosen, true)}
-              size="sm"
-              variant="outline"
-            >
-              Park
-            </Button>
-            <Button
-              disabled={
-                busy ||
-                (chosen.length ? closedChosen.length : closedAll.length) === 0
-              }
-              onClick={() =>
-                void archive(chosen.length ? closedChosen : closedAll)
-              }
-              size="sm"
-              variant="outline"
-            >
-              Archive closed{" "}
-              {(chosen.length
-                ? closedChosen.length
-                : closedAll.length
-              ).toLocaleString()}
-            </Button>
-            {chosen.length ? (
-              <Button
-                onClick={() => setSelected(new Set())}
-                size="sm"
-                variant="ghost"
-              >
-                Clear
-              </Button>
-            ) : null}
-          </div>
+                  Archive closed {archivable.length.toLocaleString()}
+                </Button>
+              ) : null}
+              {chosen.length ? (
+                <Button
+                  onClick={() => setSelected(new Set())}
+                  size="sm"
+                  variant="ghost"
+                >
+                  Clear
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-      )}
+      ) : null}
 
-      {triage.answerOnce.length ? (
+      {recentGroups.length ? (
         <Bucket
-          count={triage.answerOnce.length}
-          description="One answer continues every application that asks it."
+          count={recentGroups.length}
+          description="Save a reusable answer or choose which company or role gets it."
           title="Answer once"
         >
-          {triage.answerOnce.map((group) => (
-            <AnswerCard
-              busy={busy}
-              group={group}
-              inputRef={(element) => {
-                if (element) inputs.current.set(group.key, element);
-                else inputs.current.delete(group.key);
-              }}
-              key={group.key}
-              onSave={(answer, scope, target) =>
-                answerGroup(group, answer, scope, target)
-              }
-              onSelect={(on) => toggle(group.taskIds, on)}
-              onSkip={() => void skip(group.taskIds)}
-              selected={isOn(group.taskIds)}
-            />
-          ))}
+          {withSettled("answer", recentGroups, (g) => g.key, answerCard)}
         </Bucket>
       ) : null}
 
-      {triage.onPage.length ? (
+      {employerChoices.length ? (
         <Bucket
-          count={triage.onPage.reduce((sum, g) => sum + g.items.length, 0)}
-          description="Open the page, do the step yourself, then tell Nestor to check."
-          title="Do on a page"
+          count={employerChoices.length}
+          description={EMPLOYER_ANSWER_SCOPE}
+          title="Answer for one employer"
         >
-          {triage.onPage.map((group) => (
-            <PageGroup
-              busy={busy}
-              group={group}
-              isOn={isOn}
-              key={group.key}
-              onPark={(ids) => void park(ids, true)}
-              onResolved={(id) => drop([id])}
-              onSelect={toggle}
-              onSkip={(ids) => void skip(ids)}
-            />
-          ))}
+          {withSettled("employer", employerChoices, writeKey, writeCard)}
         </Bucket>
       ) : null}
 
-      {triage.writeUpload.length ? (
+      {eligibilityChoices.length ? (
         <Bucket
-          count={triage.writeUpload.length}
+          count={eligibilityChoices.length}
+          description="Choose whether to apply. Nestor will still answer each employer accurately."
+          title="Eligibility decisions"
+        >
+          {eligibilityChoices.map(writeCard)}
+        </Bucket>
+      ) : null}
+
+      {recentPages.length ? (
+        <Bucket
+          count={recentPages.reduce((sum, g) => sum + g.items.length, 0)}
+          description={`After finishing the step in Nestor, select “${CONFIRM_STEP_DONE_ACTION}”. If you finish in your own browser, check the employer’s confirmation and record the result here.`}
+          title="Browser steps"
+        >
+          {recentPages.map(pageGroup)}
+        </Bucket>
+      ) : null}
+
+      {writeItems.length ? (
+        <Bucket
+          count={writeItems.length}
           description="Answers and files for one employer."
           title="Write or upload"
         >
-          {triage.writeUpload.map((item) => (
-            <WriteCard
-              busy={busy}
-              item={item}
-              key={item.task.id}
-              onAnswer={(answer) => answerItem(item, answer)}
-              onSelect={(on) => toggle([item.task.id], on)}
-              onSkip={() => void skip([item.task.id])}
-              selected={isOn([item.task.id])}
-            />
-          ))}
+          {withSettled("write", writeItems, writeKey, writeCard)}
         </Bucket>
+      ) : null}
+
+      {olderIds.length || olderResult ? (
+        <OlderWaiting
+          busy={busy}
+          count={olderUnits.length}
+          onlyOlder={recentEmpty}
+          questionCards={olderUnits.filter((unit) => unit.question).length}
+          questionIds={olderQuestionIds}
+          result={olderResult}
+          roles={olderRoles}
+          setResult={setOlderResult}
+          taskIds={olderIds}
+          onAction={olderBulk}
+          onUndo={(undoId) => runUndo(undoId)}
+        >
+          {withSettled("older-answer", olderGroups, (g) => g.key, answerCard)}
+          {withSettled("older-write", olderWrites, writeKey, writeCard)}
+          {olderPages.map(pageGroup)}
+        </OlderWaiting>
       ) : null}
 
       {triage.parked.length ? (
@@ -424,7 +894,7 @@ export function TriageWorkbench(props: {
             >
               <div className="grid min-w-0 gap-0.5">
                 <span className="break-words text-sm">
-                  {item.task.prompt.trim() || STEP_TITLE[item.task.kind]}
+                  {plainText(item.task.prompt).trim() || STEP_TITLE[item.task.kind]}
                 </span>
                 {item.companies.length ? (
                   <span className="text-(length:--text-small) text-foreground-muted">

@@ -854,7 +854,7 @@ describe("buildResumeRenderDocument", () => {
     expect(bullets).not.toContain(experience.achievements[0]);
   });
 
-  test("buildResumeDraftFromTailoredDraft drops source bullets a combined line already covers", () => {
+  test("keeps separately submitted lines editable when they share sources with a combined line", () => {
     const seed = createSeed();
     const experience = seed.profile.experiences[0]!;
     const firstClaim =
@@ -908,14 +908,15 @@ describe("buildResumeRenderDocument", () => {
       },
     });
 
-    const bullets =
-      draft.sections
-        .find((section) => section.kind === "experience")
-        ?.entries[0]?.bullets.map((bullet) => bullet.text) ?? [];
-
-    expect(bullets).toContain(combined);
-    expect(bullets).not.toContain(firstClaim);
-    expect(bullets).not.toContain(secondClaim);
+    const bullets = draft.sections.find((s) => s.kind === "experience")!
+      .entries[0]!.bullets;
+    expect(bullets.map((bullet) => bullet.text)).toEqual([
+      combined,
+      firstClaim,
+      secondClaim,
+    ]);
+    expect(new Set(bullets.map((bullet) => bullet.id)).size).toBe(3);
+    expect(bullets.every((bullet) => bullet.included)).toBe(true);
   });
 
   test("buildResumeDraftFromTailoredDraft keeps every canonical job available in the editor", () => {
@@ -1232,16 +1233,14 @@ describe("buildResumeRenderDocument", () => {
     expect(entry?.startDate).toBe("01/07/2023");
     expect(entry?.endDate).toBeNull();
     expect(entry?.isCurrent).toBe(true);
-    expect(entry?.summary).toBe(
-      "Led hands-on product engineering across order, kitchen, and billing workflows.",
-    );
+    expect(entry?.summary).toBe("NORTHLANE Remote Kosovo Present");
     expect(entry?.bullets.map((bullet) => bullet.text)).toEqual([
       "React and WebSockets",
       ...profile.experiences[0]!.achievements,
     ]);
   });
 
-  test("buildResumeDraftFromTailoredDraft drops career-change meta from experience summaries", () => {
+  test("keeps a writer's short role summary even when it matches a location", () => {
     const seed = createSeed();
     const profile = {
       ...seed.profile,
@@ -1292,7 +1291,7 @@ describe("buildResumeRenderDocument", () => {
       (section) => section.kind === "experience",
     )?.entries[0];
 
-    expect(entry?.summary).toBeNull();
+    expect(entry?.summary).toBe("Remote, Kosovo");
     expect(entry?.bullets.length).toBeGreaterThan(0);
   });
 
@@ -1815,7 +1814,7 @@ test("a degree that already names its field does not repeat it", () => {
 });
 
 test.each([false, true])(
-  "German restatements cover each source once even with overlapping combined lines (%s)",
+  "keeps German restatements with overlapping sources and retains uncovered originals hidden (%s)",
   async (overlap) => {
     const { completeTailoredResumeDraft } =
       await import("@nestor/ai-providers");
@@ -1905,10 +1904,18 @@ test.each([false, true])(
     const role = draft.sections
       .find((section) => section.kind === "experience")!
       .entries.find((entry) => entry.profileRecordId === experience.id)!;
+    const secondLine = overlap
+      ? "Kommissionierfehler um 38 % reduziert und 12 Kollegen geschult."
+      : "Trained 12 colleagues.";
     expect(role.bullets.map((bullet) => bullet.text)).toEqual([
       "Kommissionierfehler um 38 % reduziert.",
-      "Trained 12 colleagues.",
+      secondLine,
     ]);
+    expect(role.bullets.map((bullet) => bullet.included)).toEqual([
+      true,
+      overlap,
+    ]);
+    expect(role.bullets[0]!.id).not.toBe(role.bullets[1]!.id);
     expect(
       role.bullets.flatMap((bullet) =>
         bullet.sourceRefs.map((ref) => ref.sourceId),
@@ -1921,22 +1928,18 @@ test.each([false, true])(
     );
     const fields = collectResumeLanguageFields(draft);
     expect(fields.map((field) => field.text)).toEqual(
-      expect.arrayContaining([
-        "German — C1",
-        "English — B1",
-        "Trained 12 colleagues.",
-      ]),
+      expect.arrayContaining(["German — C1", "English — B1", secondLine]),
     );
     expect(fields.some((field) => field.id.startsWith("certification_"))).toBe(
       true,
     );
-    const retained = fields.find(
-      (field) => field.text === "Trained 12 colleagues.",
-    )!;
+    const retained = fields.find((field) => field.text === secondLine)!;
     const translated = applyResumeLanguage(draft, {
       language: "German",
       translations: [
-        { id: retained.id, text: "12 Kollegen geschult." },
+        ...(overlap
+          ? []
+          : [{ id: retained.id, text: "12 Kollegen geschult." }]),
         { id: "section_languages:label", text: "Sprachen" },
         {
           id: draft.sections.find(
@@ -1976,7 +1979,7 @@ test.each([false, true])(
         .bullets.map((bullet) => bullet.text),
     ).toEqual([
       "Kommissionierfehler um 38 % reduziert.",
-      "12 Kollegen geschult.",
+      overlap ? secondLine : "12 Kollegen geschult.",
     ]);
   },
 );
