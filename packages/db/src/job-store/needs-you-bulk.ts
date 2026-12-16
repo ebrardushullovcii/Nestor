@@ -2491,6 +2491,10 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       // fabricate separate `form_answers` rows under other tasks' prompts/keys.
       // A job condition or an unresolved jurisdiction cannot be represented by
       // country alone; those answers stay dated on the application links below.
+      // The person's answer is a new fact for every waiting form when it writes
+      // a reusable answer or Profile fact. Capture before either write so Undo
+      // records only actual shared-fact advances, never local-only replies.
+      entry.capture("application_facts_revision", { id: 1 });
       let answerId: number | undefined;
       const leadKeys: Array<{ answer_key: string; country: string }> = [];
       if (fitted.has(lead.id) && lead.input !== "file") {
@@ -2516,10 +2520,6 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           leadKeys.push({ answer_key: lead.answer_key, country: leadCountry });
         }
       }
-      // The person's answer is a new fact for every waiting form, including
-      // ones that ask it in other words or with other choices. Each form's
-      // model reads it again and decides; Undo withdraws it the same way.
-      entry.capture("application_facts_revision", { id: 1 });
       // null: saved answers only. Unset: the field the model named (when its
       // value type fits this card's input and answer), else a standing fact.
       // Duplicating a dated permit answer into standing facts would leave
@@ -2565,13 +2565,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         resolved++;
         resolvedTaskIds.push(task.id);
       }
-      advanceApplicationFacts(store);
       // Forms directly linked to this fact read it now. Every other waiting
       // form, including a member of this card whose own choices lack the
       // answer or a differently scoped chain, is reviewed by the model once
       // the edits settle.
       rechecking = recheckLinked(entry, leadKeys, resolvedTaskIds);
-      deps.savedAnswersChanged();
       deps.changed();
       return { ...result(), recipients, undoId: entry.finish("answer") };
 
@@ -3200,8 +3198,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         const fitted = deps.validateAnswer(task, value.answer);
         answer = fitted === task.answer ? null : fitted;
       }
+      const original = task.question_employer_key ? "employer" : "role";
       if (value.use !== undefined) {
-        const original = task.question_employer_key ? "employer" : "role";
         if (value.use === "employer" && original === "role") {
           // Reuse at an employer needs that employer's name on its roles.
           const companies = new Set(
@@ -3218,6 +3216,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       }
       if (answer === (current?.answer ?? null) && scope === (current?.scope ?? null))
         return { changed: false, undoId: null };
+      const beforeUse = current?.scope ?? original;
+      const afterUse = scope ?? original;
+      const affectsEmployerFacts =
+        beforeUse === "employer" || afterUse === "employer";
+      if (affectsEmployerFacts) ensureFactsSnapshot(store);
       const entry = journal.begin();
       entry.capture("employer_answer_edits", { task_id: task.id }, !current);
       const at = Date.now();
@@ -3240,14 +3243,16 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           task.id,
           at,
           answer ?? task.answer,
-          scope ?? (task.question_employer_key ? "employer" : "role"),
+          afterUse,
         ).lastInsertRowid,
       );
       entry.capture("employer_answer_history", { id: logged }, true);
-      // What later forms at this employer are told changed: the waiting
-      // ones read it once the edit settles, if their model says it helps.
-      entry.capture("application_facts_revision", { id: 1 });
-      advanceApplicationFacts(store);
+      if (affectsEmployerFacts) {
+        // What later forms at this employer are told changed: the waiting
+        // ones read it once the edit settles, if their model says it helps.
+        entry.capture("application_facts_revision", { id: 1 });
+        advanceApplicationFacts(store);
+      }
       deps.changed();
       return { changed: true, undoId: entry.finish("employer_answer") };
     });

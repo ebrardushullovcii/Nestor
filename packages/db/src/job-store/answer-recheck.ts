@@ -290,6 +290,43 @@ export type FactsRecheckReview = {
   currentFacts?: Facts;
 };
 
+type FactsSnapshotRow = {
+  profile_json: string;
+  answers_json: string;
+  permissions_json: string | null;
+};
+
+function readFactsSnapshot(
+  store: JobStore,
+  revision: number,
+): FactsSnapshotRow | undefined {
+  return store
+    .sql(
+      "SELECT profile_json, answers_json, permissions_json FROM application_facts_snapshot WHERE revision=?",
+    )
+    .get(revision) as FactsSnapshotRow | undefined;
+}
+
+function diffSnapshot(snapshot: FactsSnapshotRow, now: Facts): FactChange[] {
+  return [
+    ...diffFacts(JSON.parse(snapshot.profile_json), now.profile).map(
+      (change) => ({ ...change, fact: `profile.${change.fact}` }),
+    ),
+    ...diffFacts(
+      JSON.parse(snapshot.answers_json),
+      now.savedAnswers,
+      "savedAnswers",
+    ),
+    ...(snapshot.permissions_json !== null
+      ? diffFacts(
+          JSON.parse(snapshot.permissions_json),
+          now.permissions,
+          "permissions",
+        )
+      : [{ fact: "permissions", after: now.permissions }]),
+  ];
+}
+
 /**
  * Waiting forms whose facts changed since they last read or were reviewed,
  * once the person's edits have settled. Null when there is nothing to review.
@@ -302,7 +339,7 @@ export function factsRecheckReview(
   if (changed_at > settledBy) return null;
   const forms = store
     .sql(
-      `SELECT a.id, a.facts_revision, j.company, j.title, j.location
+      `SELECT a.id, a.facts_revision, a.facts_triaged, j.company, j.title, j.location
        FROM applications a JOIN jobs j ON j.id=a.job_id
        WHERE ${WAITING_ON_A_FACT}
          AND a.answer_recheck_at IS NULL
@@ -314,6 +351,7 @@ export function factsRecheckReview(
     .all(revision) as Array<{
     id: number;
     facts_revision: number;
+    facts_triaged: number;
     company: string;
     title: string;
     location: string | null;
@@ -323,36 +361,21 @@ export function factsRecheckReview(
   const now = readFacts(store);
   const changes: Record<string, FactChange[] | null> = {};
   for (const read of new Set(forms.map((form) => form.facts_revision))) {
-    const snapshot = store
-      .sql(
-        "SELECT profile_json, answers_json, permissions_json FROM application_facts_snapshot WHERE revision=?",
-      )
-      .get(read) as
-      | {
-          profile_json: string;
-          answers_json: string;
-          permissions_json: string | null;
-        }
-      | undefined;
-    changes[`since_${read}`] = snapshot
-      ? [
-          ...diffFacts(JSON.parse(snapshot.profile_json), now.profile).map(
-            (change) => ({ ...change, fact: `profile.${change.fact}` }),
-          ),
-          ...diffFacts(
-            JSON.parse(snapshot.answers_json),
-            now.savedAnswers,
-            "savedAnswers",
-          ),
-          ...(snapshot.permissions_json !== null
-            ? diffFacts(
-                JSON.parse(snapshot.permissions_json),
-                now.permissions,
-                "permissions",
-              )
-            : [{ fact: "permissions", after: now.permissions }]),
-        ]
-      : null;
+    const snapshot = readFactsSnapshot(store, read);
+    changes[`since_${read}`] = snapshot ? diffSnapshot(snapshot, now) : null;
+  }
+  const unchangedSinceTriaged = new Map<number, boolean>();
+  for (const form of forms) {
+    if (
+      form.facts_triaged <= form.facts_revision ||
+      unchangedSinceTriaged.has(form.facts_triaged)
+    )
+      continue;
+    const snapshot = readFactsSnapshot(store, form.facts_triaged);
+    unchangedSinceTriaged.set(
+      form.facts_triaged,
+      snapshot !== undefined && diffSnapshot(snapshot, now).length === 0,
+    );
   }
   const questions = store
     .sql(
@@ -378,7 +401,14 @@ export function factsRecheckReview(
     site: string;
   }>;
   const applications = forms
-    .filter((form) => changes[`since_${form.facts_revision}`]?.length !== 0)
+    .filter(
+      (form) =>
+        changes[`since_${form.facts_revision}`]?.length !== 0 &&
+        !(
+          form.facts_triaged > form.facts_revision &&
+          unchangedSinceTriaged.get(form.facts_triaged)
+        ),
+    )
     .map(
       (form): FactsRecheckApplication => ({
         applicationId: form.id,
@@ -449,13 +479,19 @@ export function recordFactsRecheck(
          WHERE id IN (SELECT value FROM json_each(?)) AND facts_triaged < ?`,
       )
       .run(revision, JSON.stringify(considered), revision);
-    // Keep only the facts some unfinished form read, and the current ones.
+    // Keep only the facts some unfinished form read or was last reviewed on, and the current ones.
     store
       .sql(
         `DELETE FROM application_facts_snapshot
          WHERE revision < (SELECT revision FROM application_facts_revision WHERE id=1)
-           AND revision NOT IN (SELECT facts_revision FROM applications
-             WHERE state IN ('queued','running','needs_you','ready','submitting'))`,
+           AND revision NOT IN (
+             SELECT facts_revision FROM applications
+             WHERE state IN ('queued','running','needs_you','ready','submitting')
+             UNION
+             SELECT facts_triaged FROM applications
+             WHERE state IN ('queued','running','needs_you','ready','submitting')
+               AND facts_triaged > 0
+           )`,
       )
       .run();
     if (reopened.length)
