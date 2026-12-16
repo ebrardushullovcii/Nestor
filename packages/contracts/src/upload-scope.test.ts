@@ -11,6 +11,7 @@ describe("upload-scope", () => {
       "profile",
       "experience",
       "questions",
+      "screening",
       "preview",
       "summary",
       "review",

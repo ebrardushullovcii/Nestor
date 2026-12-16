@@ -1653,11 +1653,16 @@ export function collectApplyDocumentSnapshot(
               .join(" ")
               .trim()
           : referencedText(element)) ||
+        // A custom radio can expose the question through ARIA while its own
+        // option lives on the host or in its shadow tree. A clone loses that
+        // tree, leaving the checked option with an empty label.
         (triggerText === undefined &&
           kind === "radio" &&
-          (element.matches("[role='radio']")
-            ? labelText(element, radioShortcut(element, element))
-            : "")) ||
+          element.matches("[role='radio']") &&
+          (labelText(element, radioShortcut(element, element)) ||
+            cleanLabel(element.getAttribute("label") ?? "") ||
+            (element.shadowRoot &&
+              cleanLabel(renderedText(element.shadowRoot))))) ||
         (triggerText === undefined && aria) ||
         nativeLabel(false);
       if (text) return text;
