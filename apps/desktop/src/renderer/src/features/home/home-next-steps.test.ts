@@ -429,13 +429,24 @@ describe("Home's follow-up steps", () => {
     );
   };
 
-  it("opens Applications filtered to exactly the due rows it counts", () => {
+  it("opens Applications filtered to exactly the due rows it counts and agrees in number at volume", () => {
+    const one = summary(0);
+    one.followUpsDue = 1;
+    expect(nextSteps(one)[0]).toMatchObject({
+      id: "follow-ups",
+      text: "Follow up on 1 application",
+      detail:
+        "A reminder or interview you set has come due. Log what happened, tick it done, or move its date.",
+    });
+
     const due = summary(0);
-    due.followUpsDue = 3;
+    due.followUpsDue = 45;
     const [step] = nextSteps(due);
     expect(step).toMatchObject({
       id: "follow-ups",
-      text: "Follow up on 3 applications",
+      text: "Follow up on 45 applications",
+      detail:
+        "Reminders or interviews you set have come due. Log what happened, tick them done, or move their dates.",
     });
     expect(view(step!.to)).toMatchObject({
       due: true,

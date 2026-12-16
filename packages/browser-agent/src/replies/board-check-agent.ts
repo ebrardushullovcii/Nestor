@@ -18,6 +18,7 @@ import {
 import { z } from "zod";
 import {
   withConversationKey,
+  withPromptCache,
   withReasoningTask,
   type LLMClient,
 } from "../agent/contracts";
@@ -1056,22 +1057,27 @@ export async function runBoardCheckAgent(
   };
 
   const conversationBoardKey = scope?.exactHost ?? "board";
+  const systemContent = [BOARD_CHECK_SYSTEM_PROMPT, KEYBOARD_INSTRUCTIONS].join(
+    "\n",
+  );
+  const factsJson = JSON.stringify(facts);
 
   try {
     const loop = await runAgentLoop({
-      model: withConversationKey(
-        withReasoningTask(input.llmClient, "apply"),
-        `board-check:${conversationBoardKey}:${input.nowIso.slice(0, 10)}`,
+      model: withPromptCache(
+        withConversationKey(
+          withReasoningTask(input.llmClient, "apply"),
+          `board-check:${conversationBoardKey}:${input.nowIso.slice(0, 10)}`,
+        ),
+        { stableSystem: systemContent, stableLead: factsJson },
       ),
       subjectLabel: "Checking board application statuses",
       messages: [
         {
           role: "system",
-          content: [BOARD_CHECK_SYSTEM_PROMPT, KEYBOARD_INSTRUCTIONS].join(
-            "\n",
-          ),
+          content: systemContent,
         },
-        { role: "user", content: JSON.stringify(facts) },
+        { role: "user", content: factsJson },
         { role: "user", content: describeBoardPage(openingObs) },
       ],
       tools: [

@@ -1,3 +1,4 @@
+import { closeCompanionRelayIfLoaded } from "../services/browser/companion/load-companion-relay";
 import { runShutdownWithTimeout } from "./shutdown-with-timeout";
 
 export interface QuitLifecycleMainWindow {
@@ -147,7 +148,13 @@ export function createQuitLifecycleController(
       shutdownInFlight = true;
       event.preventDefault();
       void runShutdownWithTimeout(
-        deps.runAsyncShutdown,
+        async () => {
+          try {
+            await deps.runAsyncShutdown();
+          } finally {
+            await closeCompanionRelayIfLoaded();
+          }
+        },
         deps.shutdownTimeoutMs,
         () => {
           deps.onShutdownTimeout?.();

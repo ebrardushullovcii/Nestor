@@ -29,6 +29,12 @@ export async function searchSelectedSites(
     !ids.every((id) => selection.ids.includes(id))
   )
     return "Another search started first. Check Find jobs.";
+  const browser =
+    typeof window !== "undefined" ? window.nestor?.browser : undefined;
+  const sheet = await browser?.getState().catch(() => null);
+  if (sheet && sheet.phase !== "closed" && sheet.presentation !== "minimized") {
+    await browser?.command({ type: "minimize" }).catch(() => undefined);
+  }
   actions.onOpenRoute(sourceReviewHref(sites));
   return null;
 }

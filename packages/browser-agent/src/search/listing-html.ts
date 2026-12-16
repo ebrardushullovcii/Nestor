@@ -3,6 +3,7 @@ import type { ListingCard } from "@nestor/contracts";
 import { fingerprint } from "./fingerprint";
 import {
   htmlToPlainText,
+  listingPageEvidence,
   publishedWorkFacts,
   scriptType,
   takeScripts,
@@ -11,6 +12,7 @@ import { publicationDate } from "./posting-date";
 import { parseRelativePostingDate } from "./pagination-exhaustion";
 import {
   classifyVacancyHref,
+  sameCanonicalPortalUrl,
   deduplicatePortalUrls,
   extractHeadinglessVacancyCard,
 } from "./listing-html-cards";
@@ -95,9 +97,9 @@ const clean = (value: string): string =>
     .replace(/\n{3,}/gu, "\n\n")
     .trim();
 const text = (node: Node): string => clean(textOf(node));
-function ignoredElement(node: Element, excludeForms = true): boolean {
+function ignoredElement(node: Element, excludeForms = true, includeHeader = false): boolean {
   return (
-    (ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms)) ||
+    (ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms) && !(includeHeader && node.tagName === "header")) ||
     ["navigation", "banner", "contentinfo", "complementary", "dialog"].includes(
       attr(node, "role"),
     ) ||
@@ -109,14 +111,14 @@ function ignoredElement(node: Element, excludeForms = true): boolean {
   );
 }
 
-function excluded(node: Element, excludeForms = true): boolean {
+function excluded(node: Element, excludeForms = true, includeHeader = false): boolean {
   for (
     let parent: Node | undefined = node;
     parent;
     parent =
       "parentNode" in parent ? (parent.parentNode ?? undefined) : undefined
   ) {
-    if (element(parent) && ignoredElement(parent, excludeForms)) return true;
+    if (element(parent) && ignoredElement(parent, excludeForms, includeHeader)) return true;
   }
   return false;
 }
@@ -1282,12 +1284,71 @@ function isInsideSkippedSubtree(
   return false;
 }
 
+// Some detail pages also render the full catalogue as pairs of summary and
+// description rows. Bind the published URL to its row group before reading
+// prose, links, images or tooltips. A repeated job title is not an identifier.
+function publishedRowGroup(nodes: Element[], pageUrl: string): Element | undefined {
+  const matches: Element[] = [];
+  for (const node of nodes) {
+    if (node.tagName !== "tr" || !attr(node, "data-id")) continue;
+    if (descendants(node).some((a) => {
+      if (a.tagName !== "a" || !attr(a, "href") || attr(a, "itemprop") !== "url") return false;
+      const target = link(a, pageUrl);
+      return target && sameCanonicalPortalUrl(target, pageUrl);
+    })) matches.push(node);
+  }
+  const selected = matches.at(0);
+  if (!selected || matches.length !== 1) return;
+  const parent = selected.parentNode;
+  if (!parent || !element(parent)) return;
+  const rows = parent.childNodes.filter(element).filter((row) => row.tagName === "tr" && attr(row, "data-id"));
+  const own = rows.filter((row) => attr(row, "data-id") === attr(selected, "data-id"));
+  // The catalogue can load after the selected pair. The same job must
+  // read identically before and after adjacent vacancies arrive.
+  if (!own.some((row) => (own.length !== rows.length || row !== selected) && descendants(row).some(
+    (node) => attr(node, "itemprop") === "description" && text(node),
+  ))) return;
+  return { ...parent, childNodes: own };
+}
+
+// A row can contain an employer navigation panel inside the published
+// description, before its heading. Keep the row's action links as evidence,
+// but don't mix a menu of sibling listings into this role's prose.
+function skipRowNavigation(rows: Element, skipped: Set<Element>) {
+  for (const row of rows.childNodes.filter(element)) {
+    const id = attr(row, "data-id");
+    for (const description of descendants(row)) {
+      if (attr(description, "itemprop") !== "description") continue;
+      const parts = description.childNodes.filter(element);
+      const heading = parts.findIndex((part) =>
+        part.tagName === "h1" || descendants(part).some((node) => node.tagName === "h1"),
+      );
+      if (heading < 1) continue;
+      for (const panel of parts.slice(0, heading)) {
+        const children = panel.childNodes.filter(element);
+        if (!children.some((node) => node.tagName === "a" && attr(node, "data-job-id") === id)) continue;
+        if (!children.some((node) => node.tagName === "a" && descendants(node).some((child) => child.tagName === "h2"))) continue;
+        for (const [index, node] of children.entries()) {
+          const entries = node.childNodes.filter(element);
+          if (entries.length < 2 || !entries.every((item) => item.tagName === "a")) continue;
+          if (clean(textOfSkipping(node, new Set(entries)))) continue;
+          skipped.add(node);
+          const caption = children[index - 1];
+          if (caption?.tagName === "p" && text(caption).endsWith(":")) skipped.add(caption);
+        }
+      }
+    }
+  }
+}
+
 /** Preserve the whole semantic listing, including requirements outside JSON-LD. */
 export function readListingHtml(
   html: string,
   expectedTitle: string,
   visibleText?: string,
+  pageUrl?: string,
 ): {
+  scopedLinks?: { label: string; url: string }[];
   text: string;
   hasInteractiveContent: boolean;
   detailHeading: boolean;
@@ -1334,7 +1395,8 @@ export function readListingHtml(
     )
     .replace(/<(?:link|meta)(?=[\s/>])[^>]*\/?>/giu, " ");
   const doc = parse(visibleHtml),
-    nodes = descendants(doc).filter((node) => !excluded(node));
+    allNodes = descendants(doc),
+    nodes = allNodes.filter((node) => !excluded(node));
   const articles = nodes.filter((node) => node.tagName === "article");
   const normalizedExpectedTitle = expectedTitle.trim().toLowerCase();
   const article = articles.find((node) =>
@@ -1344,7 +1406,9 @@ export function readListingHtml(
         text(child).toLowerCase() === normalizedExpectedTitle,
     ),
   );
+  const rows = pageUrl ? publishedRowGroup(nodes, pageUrl) : undefined;
   const semanticRoot =
+    rows ??
     article ??
     nodes.find(
       (node) => node.tagName === "main" || attr(node, "role") === "main",
@@ -1380,6 +1444,7 @@ export function readListingHtml(
       protectedAncestors.add(current);
     }
     skippedChrome = collectNonSemanticChrome(chromeScope, protectedAncestors);
+    if (rows) skipRowNavigation(rows, skippedChrome);
     if (!semanticRoot) {
       root = findHeadingFallbackRoot(chromeScope, anchorHeading, skippedChrome);
     }
@@ -1387,9 +1452,12 @@ export function readListingHtml(
   const rootNodes = descendants(root).filter(
     (node) => !excluded(node) && !isInsideSkippedSubtree(node, skippedChrome),
   );
-  const detailHeading = rootNodes.some(
+  // A site can mount the job title above its main description. A matching
+  // heading still signals that the page has rendered, even outside <main>.
+  const detailHeading = !!rows || allNodes.some(
     (node) =>
       node.tagName === "h1" &&
+      !excluded(node, true, true) &&
       text(node).toLowerCase() === normalizedExpectedTitle,
   );
   const bodyText =
@@ -1400,6 +1468,7 @@ export function readListingHtml(
   // Rendered text can supply missing prose from frames. Choose the body
   // before adding tooltip labels, which don't count as rendered prose.
   if (
+    !rows &&
     visibleText &&
     description.replace(expectedTitle, "").trim().length < 120
   ) {
@@ -1420,6 +1489,7 @@ export function readListingHtml(
       height: attr(node, "height"),
     }));
   return {
+    ...(rows && pageUrl ? { scopedLinks: listingPageEvidence(rows, pageUrl).links } : {}),
     ...(inlineImages.length ? { inlineImages } : {}),
     text: [description, ...tooltips].filter(Boolean).join("\n\n"),
     hasInteractiveContent: rootNodes.some((node) =>

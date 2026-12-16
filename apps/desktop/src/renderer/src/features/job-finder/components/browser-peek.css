@@ -139,6 +139,10 @@
 .browser-peek-backdrop {
   position: fixed;
   inset: 0;
+  /* Leave the left-rail navigation uncovered while in peek mode so clicks on
+     Applications, Needs you, etc. land directly on the rail instead of being
+     swallowed by the scrim. Expanded mode reclaims left: 0 below. */
+  left: var(--job-finder-side-width, 0px);
   /* The assistant sidebar docks beside the browser; the native page never
      paints under it (ADR 0038). */
   right: var(--assistant-sidebar-reserved, 0px);
@@ -179,6 +183,7 @@
     var(--elevation-overlay);
 }
 .browser-peek-backdrop:has(.is-expanded) {
+  left: 0;
   padding: 0;
 }
 /* The backdrop blurs the header only as far as the sidebar, so a sidebar

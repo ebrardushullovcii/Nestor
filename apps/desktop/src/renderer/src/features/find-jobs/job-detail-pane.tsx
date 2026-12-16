@@ -307,7 +307,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
             </h3>
             <ul className="grid gap-1 text-(length:--text-small)">
               {job.sightings.map((sighting) => (
-                <li key={`${sighting.sourceId}\0${sighting.url}`}>
+                <li className="min-w-0 break-words" key={`${sighting.sourceId}\0${sighting.url}`}>
                   <button
                     title={sighting.url}
                     className="text-left text-(--link) underline-offset-4 hover:underline"
@@ -335,7 +335,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
             </h3>
             <div className="flex max-w-prose flex-col gap-2.5 text-(length:--text-description) leading-6 text-foreground-soft">
               {description.map((paragraph, index) => (
-                <p className="whitespace-pre-line" key={index}>
+                <p className="whitespace-pre-line break-words" key={index}>
                   {paragraph}
                 </p>
               ))}

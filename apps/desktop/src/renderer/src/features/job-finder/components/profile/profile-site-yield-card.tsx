@@ -34,13 +34,15 @@ export function formatSiteYieldRowLine(
   if (metrics.spendUsd > 0 || metrics.aiCalls > 0) {
     parts.push(formatSpend(metrics.spendUsd));
   }
-  const costPerFit =
-    metrics.costPerFit65Usd !== null
-      ? ` (${formatSpend(metrics.costPerFit65Usd)}/fit)`
-      : metrics.spendUsd > 0
-        ? " (∞/fit)"
-        : "";
-  parts.push(`${metrics.fit65Found} fit ≥ 65${costPerFit}`);
+  if (metrics.costPerFit65Usd !== null) {
+    parts.push(
+      `${metrics.fit65Found} fit ≥ 65 (${formatSpend(metrics.costPerFit65Usd)}/fit)`,
+    );
+  } else if (metrics.spendUsd > 0) {
+    parts.push("No matches ≥ 65 yet");
+  } else {
+    parts.push(`${metrics.fit65Found} fit ≥ 65`);
+  }
   if (metrics.applicationsStarted > 0) {
     parts.push(
       `${metrics.applicationsSubmitted}/${metrics.applicationsStarted} sent (${formatSubmitRate(metrics.submitRate)})`,
@@ -60,7 +62,7 @@ export function ProfileSiteYieldCard(props: {
     metrics.costPerFit65Usd !== null
       ? formatSpend(metrics.costPerFit65Usd)
       : metrics.spendUsd > 0
-        ? "∞ (0 fit ≥ 65)"
+        ? "No matches ≥ 65 yet"
         : "—";
 
   const applyLabel =

@@ -1023,14 +1023,20 @@ export function createJobSearchRunner(
       source: SourceWork,
       message: string,
       blockedBy?: SourceInventory["blockedBy"],
+      parkedHandoff = false,
     ) => {
       if (!current(source)) return;
       const signInRequired = blockedBy === "sign_in";
       const securityCheck = blockedBy === "security_check";
+      const verificationHandoff = securityCheck && parkedHandoff;
       const id = Number(source.target.id);
-      if (signInRequired) {
+      if (signInRequired || verificationHandoff) {
         source.row.state = "needs_you";
-        const taskId = access.request(id, message);
+        const taskId = access.request(
+          id,
+          message,
+          verificationHandoff ? "captcha" : "sign_in",
+        );
         deps.onSourceAccessRequested?.(
           id,
           taskId,
@@ -1223,19 +1229,24 @@ export function createJobSearchRunner(
           source.row.state === "failed"
         )
           return;
-        const pendingAccess = access.pending(siteId);
+        const pendingKind = access.pendingKind(siteId);
+        const pendingAccess = pendingKind !== null;
         const signedIn =
-          pendingAccess ||
+          pendingKind === "sign_in" ||
           (lane === "browser" &&
             siteRows.get(siteId)?.signInState === "signed_in");
         source.completeAccess ??= () => {
-          const stillPending = access.pending(siteId);
+          const stillPendingKind = access.pendingKind(siteId);
+          const stillPending = stillPendingKind !== null;
           const resolved = stillPending && access.complete(siteId);
-          recordHealthy(signedIn || stillPending, stillPending);
+          recordHealthy(
+            signedIn || stillPendingKind === "sign_in",
+            stillPending,
+          );
           return resolved;
         };
-        // Keep an open sign-in ticket pending (and avoid marking health healthy)
-        // until detail reads finish verifying access.
+        // Keep an open source access ticket pending (and avoid marking health
+        // healthy) until detail reads finish verifying access.
         if (pendingAccess) return;
         recordHealthy(signedIn);
       };
@@ -1344,6 +1355,7 @@ export function createJobSearchRunner(
           source,
           `${source.target.label}: ${inventory.notes.join(" ") || (inventory.blockedBy === "security_check" ? "A browser security check blocked the search." : "The site's sign-in or verification attempt still needs you on the open page.")}`,
           inventory.blockedBy,
+          inventory.needsYou === true,
         );
       else if (!inventory.complete) {
         // Cards collected before a restart or by an earlier attempt count:
@@ -1362,9 +1374,10 @@ export function createJobSearchRunner(
         // in this callback, so it doesn't pin the collector's entire inventory.
         const { lane: collectedLane, provider } = inventory;
         source.completeAccess = () => {
-          const pendingAccess = access.pending(siteId);
+          const pendingKind = access.pendingKind(siteId);
+          const pendingAccess = pendingKind !== null;
           const signedIn =
-            pendingAccess ||
+            pendingKind === "sign_in" ||
             (lane === "browser" &&
               (recordedHealth !== null
                 ? recordedHealth.signInState === "signed_in"
@@ -1569,12 +1582,33 @@ export function createJobSearchRunner(
         run.record!.sourcesTotal > 0 &&
         unreadable === run.record!.sourcesTotal &&
         run.record!.found === 0;
+      const needsYouKinds = new Set<string>();
+      if (needsYou > 0) {
+        for (const source of states.values()) {
+          if (source.row.state !== "needs_you") continue;
+          const pendingKind = access.pendingKind(Number(source.target.id));
+          if (pendingKind) needsYouKinds.add(pendingKind);
+        }
+      }
+      const onlySignIn =
+        needsYouKinds.size === 0 ||
+        (needsYouKinds.size === 1 && needsYouKinds.has("sign_in"));
+      const onlyCaptcha =
+        needsYouKinds.size === 1 && needsYouKinds.has("captcha");
       const blockedSummary = needsYou
-        ? `${needsYou} site${needsYou === 1 ? " needs" : "s need"} sign-in in Needs you. `
+        ? onlySignIn
+          ? `${needsYou} site${needsYou === 1 ? " needs" : "s need"} sign-in in Needs you. `
+          : onlyCaptcha
+            ? `${needsYou} site${needsYou === 1 ? " needs" : "s need"} verification in Needs you. `
+            : `${needsYou} site${needsYou === 1 ? " needs" : "s need"} sign-in or verification in Needs you. `
         : "";
       const recovery = failed
         ? "Check each site's results, fix the URL or try the board's main jobs URL, then search again."
-        : "Open Needs you to sign in, then retry.";
+        : onlySignIn
+          ? "Open Needs you to sign in, then retry."
+          : onlyCaptcha
+            ? "Open Needs you to finish the security check, then retry."
+            : "Open Needs you to finish each site step, then retry.";
       const providerError =
         providerAccessError ??
         (fitError && isAiProviderAccessMessage(fitError) ? fitError : null);

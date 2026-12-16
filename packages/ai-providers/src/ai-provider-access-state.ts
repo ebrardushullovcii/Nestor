@@ -237,6 +237,13 @@ export function describeAiAccessFailure(
     status,
     effectiveRetryAfterMs,
   );
+  // OpenCode Go returns HTTP 400 for an unavailable model. Ordinary
+  // malformed requests must still fail locally without pausing other work.
+  const unavailableRoute = status === 404 || (status === 400 && (
+    errorCode === "model_not_found" ||
+    providerMessage.trim().endsWith("Upstream request failed: Model is unavailable.") ||
+    providerMessage.trim() === "Model is unavailable."
+  ));
   const reason: AiAccessReason | null =
     status === 402 ||
     ((status === 401 || status === 403 || status === 429) &&
@@ -246,7 +253,7 @@ export function describeAiAccessFailure(
         ? "authentication"
         : status === 403
           ? "permission"
-          : status === 404
+          : unavailableRoute
             ? "route"
             : null;
   if (!reason) return null;

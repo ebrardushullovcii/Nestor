@@ -1,9 +1,12 @@
 import type { AssistantHandleStore, AssistantTurnSession } from "../tool-kit";
 import {
+  atsProviderForUrl,
+  collectPublicFeed,
   hasStructuredAtsPostingAdapter,
   listsOnlyActiveOpeningsForUrl,
+  probeStructuredAtsPosting,
+  publicBoardFeedUrl,
   readPublicBoardEmployerName,
-  readStructuredAtsPosting,
 } from "@nestor/browser-agent/public-board-feed";
 import {
   extractListingDetailFromHtml,
@@ -215,7 +218,7 @@ export function detectProviderKeyForUrl(canonicalUrl: string): string | null {
     target: buildProbeTarget(canonicalUrl),
     currentArtifact: null,
   });
-  return intelligence.provider?.key ?? null;
+  return intelligence.provider?.key ?? atsProviderForUrl(canonicalUrl);
 }
 
 /** Only collapse provider host aliases for the same feed and same page.
@@ -630,6 +633,53 @@ interface ProbeInput {
   selection?: Map<string, JobPosting | null>;
 }
 
+function createFetchFeedReader(
+  timeoutMs: number,
+  signal?: AbortSignal,
+): ListingSearchReader {
+  return {
+    ...(signal ? { signal } : {}),
+    readPage: async (url, options) => {
+      const timeout = createConnectionIdleTimeout(
+        options?.idleTimeoutMs ?? timeoutMs,
+      );
+      const composed = composeAbortSignals(
+        timeout.signal,
+        options?.signal ?? signal,
+      );
+      try {
+        const jsonBody = options?.jsonQuery;
+        const hasBody = Boolean(jsonBody);
+        const response = await fetch(url, {
+          method: hasBody ? "POST" : "GET",
+          redirect: "follow",
+          signal: composed.signal,
+          headers: {
+            Accept:
+              "application/json, text/html, application/xhtml+xml;q=0.9, */*;q=0.8",
+            "User-Agent": PROBE_USER_AGENT,
+            ...(hasBody ? { "Content-Type": "application/json" } : {}),
+          },
+          ...(jsonBody ? { body: JSON.stringify(jsonBody) } : {}),
+        });
+        timeout.progress();
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new DiscoveryPageReadError(
+            response.status,
+            response.url || url,
+          );
+        }
+        const html = await readPageText(response, timeout.progress);
+        return { html, finalUrl: response.url || url };
+      } finally {
+        composed.cleanup();
+        timeout.cleanup();
+      }
+    },
+  };
+}
+
 async function probePublicAtsFeed(
   input: ProbeInput & { canonicalUrl: string },
 ): Promise<ProbeEvidence | null> {
@@ -640,7 +690,133 @@ async function probePublicAtsFeed(
   });
   const provider = intelligence.provider;
   if (!provider || provider.apiAvailability !== "available") {
-    return null;
+    if (!listsOnlyActiveOpeningsForUrl(input.canonicalUrl)) {
+      return null;
+    }
+    const endpoint = publicBoardFeedUrl(input.canonicalUrl) ?? input.canonicalUrl;
+    const collectAdapterFeed = async (): Promise<ProbeEvidence> => {
+      try {
+        const inventory = await collectPublicFeed({
+          ...createFetchFeedReader(input.timeoutMs, input.signal),
+          source: {
+            id: "probe",
+            label: input.boardLabel?.trim() || jobSiteLabel(input.canonicalUrl),
+            url: input.canonicalUrl,
+          },
+        });
+        if (!inventory) {
+          return {
+            url: input.rawUrl,
+            canonicalUrl: input.canonicalUrl,
+            evidence: "feed",
+            activeFeedVerified: false,
+            feed: { url: null, statusCode: null, warning: "No public feed matched." },
+            reachable: false,
+            statusCode: null,
+            detectedProvider: atsProviderForUrl(input.canonicalUrl),
+            ...jobSamples([], null),
+            antiBotDetected: false,
+            antiBotReason: null,
+            error: "No public feed matched.",
+          };
+        }
+        const jobs: SourceJob[] = [];
+        for (const card of inventory.cards) {
+          const company =
+            card.providerFacts?.company ?? card.companyHint ?? null;
+          const location =
+            card.providerFacts?.location || card.locationHint || null;
+          const cardUrl =
+            JobSiteSchema.shape.url.safeParse(card.url).data ?? null;
+          if (input.selection && cardUrl && input.selection.get(cardUrl) === null) {
+            const parsed = JobPostingSchema.safeParse({
+              source: "target_site",
+              sourceJobId: card.sourceJobId ?? cardUrl,
+              canonicalUrl: cardUrl,
+              applicationUrl: card.providerFacts?.applyUrl ?? cardUrl,
+              title: card.title,
+              company: company || input.boardLabel?.trim() || "Unknown employer",
+              location: location || "Unknown",
+              workMode: card.providerFacts?.workModes ?? [],
+              applyPath: "unknown",
+              easyApplyEligible: false,
+              postedAt: card.providerFacts?.postedAt ?? card.postedAt ?? null,
+              discoveredAt: new Date().toISOString(),
+              salaryText: card.providerFacts?.salaryText ?? null,
+              description: card.listingText ?? "",
+              employmentType: card.providerFacts?.employmentType ?? null,
+              atsProvider: inventory.provider ?? null,
+            });
+            if (parsed.success) input.selection.set(cardUrl, parsed.data);
+            continue;
+          }
+          jobs.push({
+            title: card.title,
+            ...(card.listingText && card.listingText !== card.title
+              ? { description: card.listingText }
+              : {}),
+            location,
+            company,
+            postedAt: card.providerFacts?.postedAt ?? card.postedAt ?? null,
+            employmentType: card.providerFacts?.employmentType ?? null,
+            url: cardUrl,
+            ...(card.sourceJobId ? { sourceJobId: card.sourceJobId } : {}),
+          });
+        }
+        const complete = inventory.complete && !inventory.cutShort;
+        return {
+          url: input.rawUrl,
+          canonicalUrl: input.canonicalUrl,
+          evidence: "feed",
+          activeFeedVerified: Boolean(
+            complete && inventory.listsOnlyActiveOpenings,
+          ),
+          feed: {
+            url: endpoint,
+            statusCode: 200,
+            warning: complete
+              ? null
+              : inventory.notes.join(" ") ||
+                "The provider returned an incomplete list.",
+          },
+          reachable: true,
+          statusCode: 200,
+          detectedProvider:
+            inventory.provider ?? atsProviderForUrl(input.canonicalUrl),
+          ...jobSamples(jobs, inventory.cards.length),
+          antiBotDetected: false,
+          antiBotReason: null,
+          error: null,
+        };
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        const message =
+          error instanceof Error ? error.message : "Public feed probe failed.";
+        const statusCode =
+          error instanceof DiscoveryPageReadError ? error.status : null;
+        return {
+          url: input.rawUrl,
+          canonicalUrl: input.canonicalUrl,
+          evidence: "feed",
+          activeFeedVerified: false,
+          feed: { url: endpoint, statusCode, warning: message },
+          reachable: false,
+          statusCode,
+          detectedProvider: atsProviderForUrl(input.canonicalUrl),
+          ...jobSamples([], null),
+          antiBotDetected: false,
+          antiBotReason: null,
+          error: message,
+        };
+      }
+    };
+    if (!input.read) return collectAdapterFeed();
+    const result = await input.read(
+      "feed",
+      endpoint,
+      collectAdapterFeed,
+    );
+    return { ...result, url: input.rawUrl, canonicalUrl: input.canonicalUrl };
   }
   const collectFeed = async (): Promise<ProbeEvidence> => {
     const collected = await collectPublicProviderJobs({
@@ -790,7 +966,10 @@ async function probePage(
         target: redirectedTarget,
         currentArtifact: null,
       });
-      if (redirectedIntelligence.provider?.apiAvailability === "available") {
+      if (
+        redirectedIntelligence.provider?.apiAvailability === "available" ||
+        listsOnlyActiveOpeningsForUrl(finalCanonical)
+      ) {
         const redirectedAts = await probePublicAtsFeed({
           ...input,
           canonicalUrl: finalCanonical,
@@ -926,9 +1105,11 @@ async function readOpeningDetail(
   linkOnly: boolean,
 ): Promise<JobPosting | null> {
   const url = job.canonicalUrl;
-  const ats = await readStructuredAtsPosting(reader, url);
-  if (ats?.providerClosed) return null;
-  if (ats) {
+  const probe = await probeStructuredAtsPosting(reader, url);
+  if (probe.status === "unavailable") return null;
+  if (probe.status === "found") {
+    const ats = probe.posting;
+    if (ats.providerClosed) return null;
     evidence.push(
       `Provider locations: ${JSON.stringify(ats.locationDetails)}`,
       `Provider metadata: ${JSON.stringify(ats.metadata)}`,
@@ -1093,7 +1274,7 @@ export async function readSourceOpenings(input: {
       if (probe.antiBotDetected || probe.feed?.warning)
         failures.set(
           url,
-          "The site returned an incomplete list. Try checking again.",
+          probe.feed?.warning || "The site returned an incomplete list. Try checking again.",
         );
       continue;
     }

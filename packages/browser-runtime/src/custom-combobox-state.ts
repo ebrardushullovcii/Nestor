@@ -19,16 +19,35 @@ export function collectCustomComboboxStates(
     /^(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an? (?:option|answer|value|item)))?)?[\s.…]*$/iu.test(
       text,
     );
-  const drawn = (node: Element) =>
-    !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
-    node.getClientRects().length > 0 &&
-    getComputedStyle(node).visibility !== "hidden" &&
-    getComputedStyle(node).opacity !== "0";
+  const styleCache = new Map<Element, CSSStyleDeclaration>();
+  const computedStyle = (node: Element): CSSStyleDeclaration => {
+    let style = styleCache.get(node);
+    if (!style) {
+      style = getComputedStyle(node);
+      styleCache.set(node, style);
+    }
+    return style;
+  };
+  const drawnCache = new Map<Element, boolean>();
+  const drawn = (node: Element): boolean => {
+    const cached = drawnCache.get(node);
+    if (cached !== undefined) return cached;
+    let ok = false;
+    if (
+      !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
+      node.getClientRects().length > 0
+    ) {
+      const style = computedStyle(node);
+      ok = style.visibility !== "hidden" && style.opacity !== "0";
+    }
+    drawnCache.set(node, ok);
+    return ok;
+  };
   const visuallyRendered = (node: Element): boolean => {
     if (node.getClientRects().length === 0) return false;
     if (node.closest("[hidden], [inert]")) return false;
     for (let cur: Element | null = node; cur; cur = cur.parentElement) {
-      const style = getComputedStyle(cur);
+      const style = computedStyle(cur);
       if (
         style.visibility === "hidden" ||
         style.display === "none" ||
@@ -213,6 +232,19 @@ export function collectCustomComboboxStates(
     const root = findPickerRoot(element);
     const singleFieldBox = isPickerControl ? findSingleFieldBox(element) : null;
     const scope = root ?? singleFieldBox;
+    if (!scope && !isListboxTrigger && !isNonInputCombobox) {
+      return [
+        index,
+        {
+          selectedOptionLabel: "",
+          selectedItems: [],
+          hasSeparateSelection: false,
+          compositeVisible: false,
+          unreadable: false,
+          opaqueBackingValue: "",
+        },
+      ] as const;
+    }
     const describedIds = new Set(
       [
         ...(element.getAttribute("aria-describedby") ?? "").split(/\s+/u),
@@ -325,7 +357,7 @@ export function collectCustomComboboxStates(
       const seenItems = new Set<string>();
       const explicitChips = [
         ...scope.querySelectorAll<HTMLElement>(
-          "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [data-automation-id*='selectedItem' i], [data-automation-id*='multiSelectSelected' i], [class*='chip' i], [class*='pill' i], [class*='token' i]",
+          "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [data-automation-id*='selectedItem' i], [data-automation-id*='multiSelectSelected' i], [data-chips] > :not(button):not([role='button']):not(input):not(svg):not([class*='single-value']):not([class*='-singleValue']), [data-chips] [role='listitem'], [class*='chip' i], [class*='pill' i], [class*='token' i]",
         ),
       ];
       const listChips = selectionLists.flatMap((list) => [

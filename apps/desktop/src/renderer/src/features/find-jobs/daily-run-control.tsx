@@ -449,6 +449,7 @@ export function DailyRunControl() {
         onClick={togglePopover}
         ref={triggerRef}
         size="sm"
+        title={inlineSummary ? `Daily run · ${inlineSummary}` : "Daily run"}
         type="button"
         variant="outline"
       >
@@ -472,7 +473,7 @@ export function DailyRunControl() {
         )}
         <span>Daily run</span>
         {inlineSummary ? (
-          <span className="max-w-44 truncate font-normal text-foreground-soft">
+          <span className="hidden max-w-44 truncate font-normal text-foreground-soft xl:inline">
             · {inlineSummary}
           </span>
         ) : null}

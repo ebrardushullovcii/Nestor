@@ -10,7 +10,16 @@ import {
   type SavedJobReview,
   type TriageStage,
 } from "@nestor/contracts";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { readListView, useListContinuity } from "../job-lists/use-list-continuity";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
@@ -159,6 +168,36 @@ function readReview(stage: TriageStage) {
     return undefined;
   }
 }
+
+/**
+ * One part of the list summary ("5 of 11 jobs", "Show all", "New in latest
+ * search"). The parts wrap as whole items, and each one after the first
+ * carries its " · " in the column gap before it. The summary line clips
+ * everything left of its own edge, so a part that starts a wrapped line
+ * never shows a dot in front of it, and no line ends in one. The text stays
+ * in the DOM, so the summary still reads "5 jobs · Show all".
+ */
+function SummaryPart(props: { children: ReactNode; first?: boolean }) {
+  return (
+    <span className="relative max-w-full">
+      {props.first ? null : (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 right-full w-3.5 text-center select-none"
+        >
+          {" · "}
+        </span>
+      )}
+      {props.children}
+    </span>
+  );
+}
+
+// The gap is the separator's room (w-3.5). The 4px pad keeps a left-edge
+// link's focus outline inside the clip, while a leading dot (centred 7px out)
+// falls outside it.
+const SUMMARY_LINE_CLASS =
+  "-ml-1 flex flex-wrap gap-x-3.5 pl-1 [clip-path:inset(-8px_-8px_-8px_0)]";
 
 function readFloor(): FloorChoice {
   try {
@@ -320,15 +359,16 @@ export function FindJobsScreen() {
     screenObserver.current?.disconnect();
     screenObserver.current = null;
     if (!node) return;
-    setStatusBesideTabs(node.clientWidth >= 768);
+    setStatusBesideTabs(node.clientWidth >= 960);
     if (typeof ResizeObserver === "undefined") return;
     screenObserver.current = new ResizeObserver(([entry]) => {
       const width = entry?.contentRect.width ?? 0;
-      if (width > 0) setStatusBesideTabs(width >= 768);
+      if (width > 0) setStatusBesideTabs(width >= 960);
     });
     screenObserver.current.observe(node);
   }, []);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const clearSearchError = useCallback(() => setSearchError(null), []);
   const undoStack = rememberedMoves;
 
   const sort = sortByStage[stage];
@@ -1001,7 +1041,7 @@ export function FindJobsScreen() {
                   : (status.progress?.needsYou ?? 0) > 0
                     ? [
                         "Some sites need you",
-                        "Open Needs you to sign in, then retry those sites.",
+                        "Open Needs you to sign in or finish verification, then retry those sites.",
                       ]
                     : sortedJobs > 0
                       ? [
@@ -1223,38 +1263,63 @@ export function FindJobsScreen() {
     const scopeText = floorScope?.ofAll
       ? `${matchingText} of ${scope.found.toLocaleString()} jobs`
       : `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
-    const belowText =
+    const belowPart =
       floorScope && floorScope.below > 0 && floor !== null
-        ? ` · ${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}`
-        : "";
+        ? `${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}`
+        : null;
     const eligibilityReview =
       review === "new_good" && !list.loading && !list.error
         ? list.rows.filter((row) => row.eligibilityUnconfirmed)
         : [];
+    const scopeParts = (parts: (string | null)[]) =>
+      parts
+        .filter((part): part is string => part !== null)
+        .map((part, index) => (
+          <SummaryPart first={index === 0} key={index}>
+            {part}
+          </SummaryPart>
+        ));
+    const fitStatus =
+      status.fitRunning === false && checkingFit + recheckingFit > 0
+        ? status.fitWaitingOnApply
+          ? `${plural(checkingFit + recheckingFit, "job")} waiting for fit (Apply active)`
+          : `${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`
+        : checkingFit > 0 && recheckingFit > 0
+          ? `Checking fit for ${checkingFit.toLocaleString()} new and ${recheckingFit.toLocaleString()} earlier…`
+          : recheckingFit > 0
+            ? `Re-checking fit for ${plural(recheckingFit, "job")}`
+            : checkingFit > 0
+              ? `Checking fit for ${checkingFit.toLocaleString()} more…`
+              : null;
     return (
-      <>
-        <span className="tabular-nums" data-list-scope>
+      <span className={SUMMARY_LINE_CLASS}>
+        <span className="contents tabular-nums" data-list-scope>
           {floorScope && floorScope.unscored > 0 ? (
             <>
-              <span className="hidden @lg/listbar:inline">
-                {`${scopeText}${belowText} · ${floorScope.unscored.toLocaleString()} not scored yet`}
+              <span className="hidden @lg/listbar:contents">
+                {scopeParts([
+                  scopeText,
+                  belowPart,
+                  `${floorScope.unscored.toLocaleString()} not scored yet`,
+                ])}
               </span>
               {/* A narrow list says every part in short, so the parts still add
                 up to the total ("14 of 27 · 9 below · 4 unscored"). */}
-              <span className="@lg/listbar:hidden">
-                {`${floorScope.ofAll ? `${matchingText} of ${scope.found.toLocaleString()}` : scopeText}${
-                  floorScope.below > 0 && floor !== null
-                    ? ` · ${floorScope.belowText} below`
-                    : ""
-                } · ${floorScope.unscored.toLocaleString()} unscored`}
+              <span className="contents @lg/listbar:hidden">
+                {scopeParts([
+                  floorScope.ofAll
+                    ? `${matchingText} of ${scope.found.toLocaleString()}`
+                    : scopeText,
+                  belowPart === null ? null : `${floorScope.belowText} below`,
+                  `${floorScope.unscored.toLocaleString()} unscored`,
+                ])}
               </span>
             </>
           ) : (
-            `${scopeText}${belowText}`
+            scopeParts([scopeText, belowPart])
           )}
           {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
-            <>
-              {" · "}
+            <SummaryPart>
               <button
                 // A link in a 20px line: its own box is 24px tall (2px above
                 // and below the text), and the negative margin keeps the line
@@ -1265,45 +1330,20 @@ export function FindJobsScreen() {
               >
                 Show all
               </button>
-            </>
+            </SummaryPart>
           ) : null}
-          {status.fitRunning === false && checkingFit + recheckingFit > 0 ? (
-            <>
-              {" · "}
+          {fitStatus === null ? null : (
+            <SummaryPart>
               <span className="inline-block" role="status">
-                {status.fitWaitingOnApply
-                  ? `${plural(checkingFit + recheckingFit, "job")} waiting for fit (Apply active)`
-                  : `${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`}
+                {fitStatus}
               </span>
-            </>
-          ) : checkingFit > 0 && recheckingFit > 0 ? (
-            <>
-              {" · "}
-              <span className="inline-block" role="status">
-                {`Checking fit for ${checkingFit.toLocaleString()} new and ${recheckingFit.toLocaleString()} earlier…`}
-              </span>
-            </>
-          ) : recheckingFit > 0 ? (
-            <>
-              {" · "}
-              <span className="inline-block" role="status">
-                {`Re-checking fit for ${plural(recheckingFit, "job")}`}
-              </span>
-            </>
-          ) : checkingFit > 0 ? (
-            <>
-              {" · "}
-              <span className="inline-block" role="status">
-                {`Checking fit for ${checkingFit.toLocaleString()} more…`}
-              </span>
-            </>
-          ) : null}
+            </SummaryPart>
+          )}
         </span>
         {showDates && status.search && counts.found > 0 ? (
-          <>
-            {" · "}
+          <SummaryPart>
             <button
-              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
               data-find-jobs-latest
               onClick={() => setLatestOnly((value) => !value)}
               aria-pressed={latestOnly}
@@ -1312,23 +1352,23 @@ export function FindJobsScreen() {
             >
               {latestOnly ? "Latest search only · Clear" : "New in latest search"}
             </button>
-          </>
+          </SummaryPart>
         ) : null}
         {review ? (
-          <span>
-            {" "}
-            ·{" "}
-            {review === "new_good"
-              ? `Rose to ${JOB_FIT_BANDS.good}+`
-              : review === "changes"
-                ? "Score or reasons changed"
-                : review === "unconfirmed"
-                  ? "Eligibility unclear at any score"
-                  : "All scores"}{" "}
-            · Browsing uses no AI
+          <>
+            <SummaryPart>
+              {review === "new_good"
+                ? `Rose to ${JOB_FIT_BANDS.good}+`
+                : review === "changes"
+                  ? "Score or reasons changed"
+                  : review === "unconfirmed"
+                    ? "Eligibility unclear at any score"
+                    : "All scores"}
+            </SummaryPart>
+            <SummaryPart>Browsing uses no AI</SummaryPart>
             {eligibilityReview.length > 0 ? (
               <span
-                className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1"
+                className="mt-1 flex basis-full flex-wrap items-center gap-x-2 gap-y-1"
                 data-review-eligibility
               >
                 <span>
@@ -1356,12 +1396,11 @@ export function FindJobsScreen() {
                 />
               </span>
             ) : null}
-          </span>
+          </>
         ) : stage === "found" && counts.found > 0 ? (
-          <>
-            {" · "}
+          <SummaryPart>
             <button
-              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
               onClick={() => {
                 setReviewText(normalText);
                 setReview("all");
@@ -1371,9 +1410,9 @@ export function FindJobsScreen() {
             >
               Review saved jobs
             </button>
-          </>
+          </SummaryPart>
         ) : null}
-      </>
+      </span>
     );
   }, [
     chooseFloor,
@@ -1523,6 +1562,7 @@ export function FindJobsScreen() {
     () => (
       <SearchPanel
         error={searchError}
+        onDismissError={clearSearchError}
         onRescoreMissingStale={openMissingStaleRescore}
         onRetry={pausedRetry ? handleRetrySearch : undefined}
         onStart={submitSearch}
@@ -1535,6 +1575,7 @@ export function FindJobsScreen() {
       />
     ),
     [
+      clearSearchError,
       handleRetrySearch,
       openMissingStaleRescore,
       pausedRetry,
@@ -1572,7 +1613,7 @@ export function FindJobsScreen() {
       },
     );
     return (
-      <div className="flex min-w-0 items-end gap-4">
+      <div className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-2">
         <SegmentedControl
           className="shrink-0"
           label="Which jobs"
@@ -1586,6 +1627,7 @@ export function FindJobsScreen() {
             className="mb-0.5 flex-1"
             error={searchError}
             noSites={siteTotal === 0}
+            onDismissError={clearSearchError}
             onRescoreMissingStale={openMissingStaleRescore}
             status={status}
           />
@@ -1593,6 +1635,7 @@ export function FindJobsScreen() {
       </div>
     );
   }, [
+    clearSearchError,
     counts.found,
     counts.shortlisted,
     counts.hidden,

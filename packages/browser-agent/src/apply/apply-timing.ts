@@ -14,6 +14,50 @@ import type {
   ApplyProposal,
 } from "./types";
 
+const messageJsonCharsCache = new WeakMap<
+  object,
+  {
+    content: unknown;
+    toolCalls: unknown;
+    continuation: unknown;
+    images: unknown;
+    chars: number;
+  }
+>();
+
+function serializedMessagesChars(messages: readonly unknown[]): number {
+  if (messages.length === 0) return 2;
+  let total = 2 + (messages.length - 1);
+  for (const message of messages) {
+    if (message && typeof message === "object") {
+      const record = message as Record<string, unknown>;
+      const cached = messageJsonCharsCache.get(message);
+      if (
+        cached &&
+        cached.content === record.content &&
+        cached.toolCalls === record.toolCalls &&
+        cached.continuation === record.continuation &&
+        cached.images === record.images
+      ) {
+        total += cached.chars;
+        continue;
+      }
+      const chars = JSON.stringify(message).length;
+      messageJsonCharsCache.set(message, {
+        content: record.content,
+        toolCalls: record.toolCalls,
+        continuation: record.continuation,
+        images: record.images,
+        chars,
+      });
+      total += chars;
+    } else {
+      total += JSON.stringify(message).length;
+    }
+  }
+  return total;
+}
+
 const isFieldWrite = (proposal: ApplyProposal) =>
   proposal.tool === "type" ||
   proposal.tool === "select" ||
@@ -350,7 +394,7 @@ export function createApplyTiming(now: () => Date) {
           answerSources.push({ storedFactFills: 0, answersWaited: 0 });
           timing.requests.push({
             turn: timing.modelTurns,
-            historyChars: JSON.stringify(messages).length,
+            historyChars: serializedMessagesChars(messages),
             observationChars,
             fieldsAttempted: 0,
             fieldsFilled: 0,

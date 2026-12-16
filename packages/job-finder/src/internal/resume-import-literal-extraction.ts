@@ -5,7 +5,10 @@ import type {
 } from "@nestor/contracts";
 
 import { toCandidate } from "./resume-import-candidate-utils";
-import { isClearlyResumeDateRange } from "./resume-import-common";
+import {
+  isClearlyResumeDateRange,
+  normalizeImportCurrency,
+} from "./resume-import-common";
 
 function normalizeEmail(value: string): string | null {
   const trimmed = value.trim();
@@ -32,7 +35,7 @@ const literalSectionHeadingPattern =
   /^(?:summary|profile|about(?:\s+me)?|(?:technical|core|key|additional)?\s*skills?|work\s+experience|professional\s+experience|experience|internships?|internship\s+experience|education|projects?|certifications?|languages?|work\s+preferences|employment\s+preferences)\s*[:–—-]?$/i;
 
 function isLikelyNameToken(value: string): boolean {
-  return /^[A-Z][A-Za-z.'-]*$/.test(value) || /^[A-Z]{2,}$/.test(value);
+  return /^\p{Lu}[\p{L}\p{M}.'’ʼ-]*$/u.test(value);
 }
 
 const nonNamePhrasePattern =
@@ -152,7 +155,7 @@ function extractLocationFromHeaderLine(
     return null;
   }
   const match = candidate.match(
-    /([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|[A-Za-z][A-Za-z\s.'-]+(?:,\s*[A-Za-z][A-Za-z\s.'-]+)?))$/,
+    /(\p{Lu}[\p{L}\p{M}.'’ʼ-]+(?:\s+\p{Lu}[\p{L}\p{M}.'’ʼ-]+)*,\s*(?:[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?|\p{L}[\p{L}\p{M}\s.'’ʼ-]+(?:,\s*\p{L}[\p{L}\p{M}\s.'’ʼ-]+)?))$/u,
   );
 
   return cleanLocationCandidate(match?.[1] ?? candidate);
@@ -183,10 +186,7 @@ function isLikelyPersonName(value: string): boolean {
 
   const parts = trimmed.split(/\s+/).filter(Boolean);
   return (
-    parts.length >= 2 &&
-    parts.length <= 4 &&
-    /^[A-Za-z][A-Za-z\s.'-]+$/.test(trimmed) &&
-    parts.every(isLikelyNameToken)
+    parts.length >= 2 && parts.length <= 4 && parts.every(isLikelyNameToken)
   );
 }
 
@@ -214,14 +214,10 @@ function isLikelyLocationValue(value: string): boolean {
   }
 
   return (
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+$/.test(
+    /^\p{L}[\p{L}\p{M}\s'’ʼ-]+(?:,\s*\p{L}[\p{L}\p{M}\s'’ʼ-]+){1,2}$/u.test(
       cleaned,
     ) ||
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+$/.test(cleaned) ||
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?$/.test(
-      cleaned,
-    ) ||
-    /^[A-Za-z][A-Za-z\s.'-]+\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?$/.test(cleaned)
+    /^\p{L}[\p{L}\p{M}\s'’ʼ-]+,?\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?$/u.test(cleaned)
   );
 }
 
@@ -725,11 +721,6 @@ export function extractLiteralCandidates(
   );
   const emailMatches =
     text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
-  const phoneMatches =
-    text.match(
-      /(\(?\+?\d[\d\s().-]{5,}\d\)?(?:\s*(?:ext\.?|x)\s*\d{1,6})?)/gi,
-    ) ?? [];
-  const urlMatches = text.match(/https?:\/\/[^\s)]+/gi) ?? [];
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -742,9 +733,7 @@ export function extractLiteralCandidates(
     firstSectionIndex >= 0 ? lines.slice(0, firstSectionIndex) : lines;
   const literalName =
     nameBlock?.text ??
-    headerLines
-      .map((line) => extractNameFromHeaderLine(line))
-      .find(Boolean) ??
+    headerLines.map((line) => extractNameFromHeaderLine(line)).find(Boolean) ??
     headerLines
       .map((line) => stripHeaderDecorations(line))
       .find((line) => isLikelyPersonName(line)) ??
@@ -803,9 +792,15 @@ export function extractLiteralCandidates(
     });
   }
 
-  const phone = phoneMatches
-    .find((value) => !isClearlyResumeDateRange(value))
-    ?.trim();
+  // Separators inside a phone number must not absorb the next line.
+  const phone = lines
+    .flatMap(
+      (line) =>
+        line.match(
+          /\(?\+?\d[\d\s().-]{5,}\d\)?(?:\s*(?:ext\.?|x)\s*\d{1,6})?/gi,
+        ) ?? [],
+    )
+    .find((value) => !isClearlyResumeDateRange(value));
   if (phone) {
     drafts.push({
       target: { section: "contact", key: "phone", recordId: null },
@@ -956,14 +951,7 @@ export function extractLiteralCandidates(
         (inPreferences || inHeader || /annual|salary|pay|per year/i.test(line))
       ) {
         const rawCurrencyToken = (salary[1] ?? salary[4] ?? "").trim();
-        const resolvedCurrency =
-          rawCurrencyToken === "$"
-            ? null
-            : rawCurrencyToken === "€"
-              ? "EUR"
-              : rawCurrencyToken === "£"
-                ? "GBP"
-                : rawCurrencyToken.toUpperCase();
+        const resolvedCurrency = normalizeImportCurrency(rawCurrencyToken);
         const value = {
           minimum: Number((salary[2] ?? salary[3] ?? "").replace(/,/g, "")),
           maximum: null,
@@ -1047,6 +1035,62 @@ export function extractLiteralCandidates(
     });
   }
 
+  // Keep the source spelling for evidence. A bare domain is a fallback
+  // only when it occupies a contact field in the resume header.
+  type ContactLink = { raw: string; url: string; portfolio: boolean };
+  const labeled: ContactLink[] = [];
+  const bare: ContactLink[] = [];
+  const contactLine = (line: string) =>
+    /https?:\/\/|(?:web(?:site)?|portfolio)\s*:|\b(?:linkedin|github)\.com\/|\S+@\S+\.\S+|\+?\d[\d\s().-]{6,}\d/iu.test(
+      line,
+    );
+  for (const [index, line] of headerLines.entries()) {
+    const fields = line.split(/[|·•●;]/u);
+    for (const field of fields) {
+      const match =
+        /^(?:(web(?:site)?|portfolio|linkedin|github)\s*:\s*)?((?:https?:\/\/)?(?:[\p{L}\d-]+\.)+\p{L}{2,}(?:[/?#]\S*)?)$/iu.exec(
+          field.trim(),
+        );
+      const raw = match?.[2];
+      if (!raw) continue;
+      const qualified = /^https?:\/\//iu.test(raw);
+      const url = qualified ? raw : "https://" + raw;
+      // .js is a file extension, including in standalone framework names.
+      const parsed = URL.parse(url);
+      if (!parsed || (!qualified && parsed.hostname.endsWith(".js"))) continue;
+      const label = match[1]?.toLowerCase();
+      if (label) {
+        if (label === "linkedin" && !isLinkedInUrl(url)) continue;
+        if (label === "github" && !isGithubUrl(url)) continue;
+        labeled.push({ raw, url, portfolio: label === "portfolio" });
+        continue;
+      }
+      if (qualified) continue;
+      if (
+        contactLine(line) ||
+        parsed.hostname.startsWith("www.") ||
+        (fields.length === 1 &&
+          (contactLine(headerLines[index - 1] ?? "") ||
+            contactLine(headerLines[index + 1] ?? "") ||
+            headerBlocks.some(
+              (block) => block.kind === "contact" && block.text.trim() === line,
+            )))
+      )
+        bare.push({ raw, url, portfolio: false });
+    }
+  }
+  const qualifiedLinks = (lines: string[]): ContactLink[] =>
+    (lines.join("\n").match(/https?:\/\/[^\s)|·•●;]+/gi) ?? []).map((url) => ({
+      raw: url,
+      url,
+      portfolio: false,
+    }));
+  const urlMatches = [
+    ...labeled,
+    ...qualifiedLinks(headerLines),
+    ...bare,
+    ...qualifiedLinks(lines.slice(headerLines.length)),
+  ];
   const urlTargets: Array<{
     key: ResumeImportFieldCandidateDraft["target"]["key"];
     label: string;
@@ -1064,13 +1108,15 @@ export function extractLiteralCandidates(
   const usedUrls = new Set<string>();
 
   for (const target of urlTargets) {
-    const url = urlMatches.find(
-      (entry) => !usedUrls.has(entry) && target.matches(entry),
+    const match = urlMatches.find(
+      (entry) =>
+        !usedUrls.has(entry.url) &&
+        (target.matches(entry.url) ||
+          (target.key === "portfolioUrl" && entry.portfolio)),
     );
-    if (!url) {
-      continue;
-    }
+    if (!match) continue;
 
+    const { url, raw } = match;
     usedUrls.add(url);
 
     drafts.push({
@@ -1079,9 +1125,9 @@ export function extractLiteralCandidates(
       value: url,
       normalizedValue: url,
       valuePreview: url,
-      evidenceText: url,
+      evidenceText: raw,
       sourceBlockIds: documentBundle.blocks
-        .filter((block) => block.text.includes(url))
+        .filter((block) => block.text.includes(raw))
         .map((block) => block.id),
       confidence: 0.95,
       notes: [],

@@ -70,6 +70,8 @@ export type ApplicationFinalActionBlockReason =
   | "observation_failed"
   | "origin_drift"
   | "stale_control"
+  /** The observed control matched, but the browser could not reach a press point. */
+  | "control_unreachable"
   | "stale_observation"
   | "vetoed"
   /**

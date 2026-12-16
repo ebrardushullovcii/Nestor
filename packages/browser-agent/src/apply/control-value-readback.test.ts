@@ -76,6 +76,7 @@ function makeConfig(
   readPage: () => RawApplyPage,
   overrides: {
     chooseOption?: (ref: string, option: string) => Promise<ApplyWriteResult>;
+    setToggle?: (ref: string, checked: boolean) => Promise<ApplyWriteResult>;
     fillText?: (ref: string, text: string) => Promise<ApplyWriteResult>;
   } = {},
 ): ApplyAgentConfig {
@@ -99,7 +100,9 @@ function makeConfig(
       chooseOption:
         overrides.chooseOption ??
         (() => Promise.resolve({ ok: true, observedValue: "" })),
-      setToggle: () => Promise.resolve({ ok: true, observedValue: "checked" }),
+      setToggle:
+        overrides.setToggle ??
+        (() => Promise.resolve({ ok: true, observedValue: "checked" })),
       uploadFile: () => Promise.resolve({ ok: true, observedValue: "cv.pdf" }),
       scroll: () => Promise.resolve({ ok: true, observedValue: "scrolled" }),
       wait: () => Promise.resolve(),
@@ -990,5 +993,192 @@ describe("apply value readback and opaque/unreadable control facts", () => {
       "HQ",
       "London",
     ]);
+  });
+
+  test("ref-keyed multi-choice checkboxes share one reviewFieldKey and evict stale same-screen duplicate keys after rerender", async () => {
+    let rerendered = false;
+    let choice: "Yes" | "No" = "Yes";
+    const prompt = "Do you require reasonable accommodations?";
+    const readPage = () => {
+      const groupKey = rerendered ? "ref:c10" : "ref:c0";
+      const prefix = rerendered
+        ? [
+            makeControl({
+              index: 0,
+              tagName: "input",
+              inputType: "text",
+              role: "",
+              id: "extra-note",
+              name: "extraNote",
+              label: "Extra note",
+              value: "",
+            }),
+          ]
+        : [];
+      const baseIndex = prefix.length;
+      return makeRawPage([
+        ...prefix,
+        makeControl({
+          index: baseIndex,
+          tagName: "input",
+          inputType: "checkbox",
+          role: "",
+          id: rerendered ? "acc-yes-2" : "acc-yes-1",
+          name: "",
+          groupLabel: prompt,
+          label: "Yes",
+          choiceGroupKey: groupKey,
+          checked: choice === "Yes",
+          value: "Yes",
+        }),
+        makeControl({
+          index: baseIndex + 1,
+          tagName: "input",
+          inputType: "checkbox",
+          role: "",
+          id: rerendered ? "acc-no-2" : "acc-no-1",
+          name: "",
+          groupLabel: prompt,
+          label: "No",
+          choiceGroupKey: groupKey,
+          checked: choice === "No",
+          value: "No",
+        }),
+        makeControl({
+          index: baseIndex + 2,
+          tagName: "input",
+          inputType: "checkbox",
+          role: "",
+          id: rerendered ? "acc-prefer-2" : "acc-prefer-1",
+          name: "",
+          groupLabel: prompt,
+          label: "Prefer not to say",
+          choiceGroupKey: groupKey,
+          checked: false,
+          value: "Prefer not to say",
+        }),
+      ]);
+    };
+
+    const config = makeConfig(readPage, {
+      setToggle: () => {
+        choice = "No";
+        rerendered = true;
+        return Promise.resolve({ ok: true, observedValue: "No" });
+      },
+    });
+    const calls = [
+      { name: "set_checkbox", args: { ref: "c1", checked: true } },
+      { name: "finish", args: { reason: "Done checking accommodations." } },
+    ];
+    const llm: LLMClient = {
+      chatWithTools: () => {
+        const next = calls.shift();
+        if (!next) throw new Error("Unexpected turn");
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `${next.name}-${calls.length}`,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    };
+
+    const result = await runApplyAgent(config, llm);
+    const accRows = (result.reviewFilled ?? []).filter(
+      (entry) => entry.label === prompt,
+    );
+    expect(accRows).toHaveLength(1);
+    expect(accRows[0]?.answer.value).toBe('["No"]');
+  });
+
+  test("preserves valid choice answers like SQL SELECT in answered state and reviewFilled while keeping hidden blank mobile selects unanswered", async () => {
+    const sqlSelect = makeControl({
+      index: 0,
+      tagName: "select",
+      inputType: "select",
+      role: "",
+      id: "sql_statement",
+      name: "sql_statement",
+      label: "Which SQL keyword retrieves rows from a table?",
+      visible: true,
+      required: true,
+      invalid: false,
+      value: "sql_select",
+      selectedOptionLabel: "SELECT",
+      options: ["SELECT", "INSERT", "UPDATE", "DELETE"],
+    });
+    const hiddenMobileFallback = makeControl({
+      index: 1,
+      tagName: "select",
+      inputType: "select",
+      role: "",
+      id: "years_mobile",
+      name: "years_mobile",
+      label: "Years of experience",
+      visible: false,
+      required: false,
+      invalid: false,
+      value: "blank",
+      selectedOptionLabel: "Select...",
+      options: ["Select...", "3–5", "6+"],
+    });
+    const emptySelect = makeControl({
+      index: 2,
+      tagName: "select",
+      inputType: "select",
+      role: "",
+      id: "country",
+      name: "country",
+      label: "Country",
+      visible: true,
+      required: true,
+      invalid: false,
+      value: "",
+      selectedOptionLabel: "Select...",
+      options: ["Select...", "United Kingdom", "Germany"],
+    });
+
+    const obs = buildApplyFormObservation(
+      makeRawPage([sqlSelect, hiddenMobileFallback, emptySelect]),
+      "2026-12-16T00:00:00.000Z",
+    );
+    expect(obs.controls[0]?.answered).toBe(true);
+    expect(obs.controls[1]?.answered).toBe(false);
+    expect(obs.controls[2]?.answered).toBe(false);
+
+    const config = makeConfig(() =>
+      makeRawPage([sqlSelect, hiddenMobileFallback, emptySelect]),
+    );
+    const llm: LLMClient = {
+      chatWithTools: () =>
+        Promise.resolve({
+          toolCalls: [
+            {
+              id: "finish",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Checked SQL choice and hidden fallback.",
+                }),
+              },
+            },
+          ],
+        }),
+    };
+
+    const result = await runApplyAgent(config, llm);
+    expect(result.reviewFilled).toHaveLength(1);
+    expect(result.reviewFilled?.[0]).toMatchObject({
+      label: "Which SQL keyword retrieves rows from a table?",
+      answer: { value: "SELECT" },
+    });
   });
 });

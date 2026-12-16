@@ -429,6 +429,49 @@ test("finish accepts { ref, question } in forPerson and publishes matching JSON 
   );
 });
 
+test("finish distinguishes a six-part Rails textarea from Talk360 years and separate fields", () => {
+  const finish = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const { description } = finish?.function.parameters.properties.forPerson as {
+    description: string;
+  };
+  expect(description).toContain("a separate concise question per missing fact");
+  expect(description).toContain("multi-part essay in one textarea");
+  expect(description).toContain("answerScope: 'employer'");
+  expect(description).toContain("Do not link it to a portable fact");
+  const forPerson = [
+    {
+      ref: "c1",
+      question:
+        "Describe your Rails years, versions, largest project, role, scaling challenges and results.",
+      answerScope: "employer",
+    },
+    {
+      ref: "c2",
+      question: "How many years of Rails experience do you have?",
+      answerScope: "global",
+      factKey: "rails_years",
+    },
+    {
+      ref: "c3",
+      question: "Which Rails versions have you used?",
+      answerScope: "global",
+      factKey: "rails_versions",
+    },
+  ];
+  expect(
+    parseApplyProposal(
+      "finish",
+      JSON.stringify({
+        reason: "The essay and two separate fields still need answers.",
+        needsPerson: true,
+        forPerson,
+      }),
+    ),
+  ).toMatchObject({ ok: true, proposal: { forPerson } });
+});
+
 test("finish rejects needsPerson: true with empty or omitted forPerson so the model supplies a handoff item", () => {
   const expectedError =
     "needsPerson: true requires at least one forPerson item describing the question or on-page step (e.g. onPage: 'captcha' | 'sign_in' | 'mfa' | 'own_browser' | 'other').";

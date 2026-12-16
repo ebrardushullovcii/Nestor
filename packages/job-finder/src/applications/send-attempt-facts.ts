@@ -28,6 +28,8 @@ const SEND_REASON_EXPLANATIONS: Readonly<Record<string, string>> = {
     "Nestor could not read the page just before the press, so nothing was pressed and nothing reached the employer. This was Nestor's failure, not the employer refusing; the send control may still be on the page.",
   origin_drift:
     "The page had moved to a different site before the press, so nothing was pressed.",
+  control_unreachable:
+    "Nestor found the same send control but could not reach it for a click. Nothing was pressed. Inspect the frame, overlays, validation and the control's enabled state. This result contains no evidence of an employer rejection or browser block.",
   stale_control:
     "The send control named for this press had changed or was gone from the page, so nothing was pressed and nothing reached the employer. Observe the page again for its current controls.",
   stale_observation:

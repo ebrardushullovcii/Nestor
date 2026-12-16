@@ -80,17 +80,11 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     label: "OpenCode Go",
     defaultBaseUrl: "https://opencode.ai/zen/go/v1",
     defaultApiMode: "responses",
-    defaultModel: "muse-ember-1.1-free",
+    defaultModel: "muse-ember-1.1",
     billingUrl: "https://opencode.ai/console",
     pricingNote:
       "Subscription allowance (DeepSeek V4.1 Flash $0.15/$0.60 per 1M list; Muse Ember 1.1 $0.07/$0.35).",
     suggestedModels: [
-      {
-        id: "muse-ember-1.1-free",
-        label: "Muse Ember 1.1 Free",
-        apiMode: "responses",
-        pricingSummary: "Free promo (ends Dec 15, 2026 11:59 PM PT)",
-      },
       {
         id: "muse-ember-1.1",
         label: "Muse Ember 1.1",
@@ -409,7 +403,7 @@ export const AiProviderSettingsSchema = z
     providerId: AiProviderPresetIdSchema.default("opencode_go"),
     baseUrl: SafeBaseUrlSchema.nullable().default(null),
     apiMode: AiApiModeSchema.default("responses"),
-    model: z.string().trim().max(200).default("muse-ember-1.1-free"),
+    model: z.string().trim().max(200).default("muse-ember-1.1"),
     reasoningEffort: AiReasoningEffortSchema.default("high"),
     stageOverrides: AiStageOverridesSchema.default({}),
     updatedAt: z.string().nullable().default(null),

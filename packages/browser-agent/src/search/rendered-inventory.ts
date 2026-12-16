@@ -17,11 +17,14 @@ export const moreListingsLabel = (label: string): boolean =>
     label.replace(/\s+/gu, " ").trim(),
   );
 
+export type ReadRenderedDocument = () => Promise<{ url: string; html: string }>;
+
 /** Collect semantic cards as each rendered batch arrives, before model work.
  * Ambiguous pages still go to the browser agent; no board routes are guessed.
  */
 export async function collectRenderedInventory(input: {
-  page: Pick<Page, "content" | "url">;
+  page?: Pick<Page, "content" | "url">;
+  readDocument?: ReadRenderedDocument;
   hands: ApplyPageHands;
   source: { id: string; label: string };
   signal?: AbortSignal;
@@ -49,6 +52,15 @@ export async function collectRenderedInventory(input: {
     },
   ): Promise<void>;
 }): Promise<SourceInventory | null> {
+  const readDocument: ReadRenderedDocument | null =
+    input.readDocument ??
+    (input.page
+      ? async () => ({
+          url: input.page!.url(),
+          html: await input.page!.content(),
+        })
+      : null);
+  if (!readDocument) return null;
   const cards = new Map<string, ListingCard>();
   const observedCardDates = new Map<string, string>();
   const visited = new Set<string>();
@@ -82,7 +94,7 @@ export async function collectRenderedInventory(input: {
       total += tracker.outsideWindowCount;
     return total;
   };
-  let currentStream = input.page.url();
+  let currentStream: string | null = input.page ? input.page.url() : null;
   let appendedBatch = false;
   let pagesRead = 0;
   let stoppedAtBoundary = false;
@@ -109,10 +121,10 @@ export async function collectRenderedInventory(input: {
   while (true) {
     input.signal?.throwIfAborted();
     const observation = await input.hands.observe();
-    const url = input.page.url();
+    const { url, html } = await readDocument();
+    currentStream ??= url;
     visited.add(url);
     pending.delete(url);
-    const html = await input.page.content();
     const inventory = readInventoryHtml(html, url, input.source);
     if (observation.blocker || observation.loading)
       return cards.size ? partial("The next batch is not readable yet.") : null;
@@ -289,9 +301,10 @@ export async function collectRenderedInventory(input: {
       let changed = false;
       while (true) {
         input.signal?.throwIfAborted();
+        const nextDocument = await readDocument();
         const next = readInventoryHtml(
-          await input.page.content(),
-          input.page.url(),
+          nextDocument.html,
+          nextDocument.url,
           input.source,
         );
         const view = await input.hands.observe();

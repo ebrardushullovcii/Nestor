@@ -1581,6 +1581,26 @@ describe("Messages tool input schemas", () => {
     }>)
       expect(acceptable(tool.input_schema)).toBe(true);
   });
+
+  test("caches transformed tool input schemas across turns by object identity", () => {
+    const schema = {
+      type: "object",
+      anyOf: [
+        {
+          properties: { a: { type: "string" } },
+          required: ["a"],
+        },
+        {
+          properties: { b: { type: "number" } },
+          required: ["b"],
+        },
+      ],
+    };
+    const first = messagesToolInputSchema(schema);
+    const second = messagesToolInputSchema(schema);
+    expect(second).toBe(first);
+    expect(acceptable(first as unknown as Record<string, unknown>)).toBe(true);
+  });
 });
 
 describe("Messages history", () => {

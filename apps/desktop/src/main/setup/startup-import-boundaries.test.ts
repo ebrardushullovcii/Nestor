@@ -102,6 +102,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
   it("keeps heavy AI SDK, browser agent/runtime, apply, resume, and runtime modules off main startup", () => {
     const graph = traceStaticGraph(
       "apps/desktop/src/main/bootstrap.ts",
+      "apps/desktop/src/main/routes/browser.ts",
       "apps/desktop/src/main/index.ts",
     );
 
@@ -117,6 +118,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
       "packages/job-finder/src/resumes/resume-service.ts",
       "apps/desktop/src/main/services/job-finder/runtime.ts",
       "apps/desktop/src/main/services/browser/embedded-browser.ts",
+      "apps/desktop/src/main/services/browser/companion/companion-relay.ts",
       "apps/desktop/src/main/services/assistant/assistant-service.ts",
       "apps/desktop/src/main/services/ai-provider-control.ts",
       "apps/desktop/src/shared/job-finder-resume-renderer.ts",
@@ -128,6 +130,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
     }
 
     for (const external of [
+      "ws",
       "@anthropic-ai/sdk",
       "graphql",
       "jszip",
@@ -351,7 +354,7 @@ describe("Job Finder subpath exports", () => {
     expect(JSON.stringify(summary)).not.toContain("test-key");
     expect(summary.available).toBe(true);
     if (summary.available) {
-      expect(summary.route.model).toBe("muse-ember-1.1-free");
+      expect(summary.route.model).toBe("muse-ember-1.1");
       expect(summary.fallback?.apiMode).toBe("chat_completions");
     }
   });

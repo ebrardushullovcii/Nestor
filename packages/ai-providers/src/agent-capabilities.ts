@@ -1640,15 +1640,16 @@ export async function runResumeImportStageAgentTask(input: {
     notes: string[];
   };
   const initialDraft: Draft = { candidates: [], notes: [] };
+  const systemPrompt = [
+    `You are importing the ${input.request.stage} portion of a resume into typed profile candidates.`,
+    "Read the complete resume with read_resume_document and the saved details with read_existing_profile before recording candidates. Each stage needs the contact header, section boundaries and all descriptions, even when parser section hints are wrong. Use layout or vision evidence to resolve wrapped lines. Populate candidates only from evidence in the document, with exact source block ids, confidence, alternatives, and review notes when ambiguity remains.",
+    "Resolve ambiguity by inspecting more document evidence before finishing. Do not overwrite the saved profile directly; the reconciliation layer will keep genuinely uncertain candidates available for user review.",
+    buildResumeImportStageInstructions(input.request.stage),
+  ].join(" ");
   const result = await runAgentTask({
     taskId: `resume_import_${input.request.stage}_${Date.now()}`,
     capability: "resume_import",
-    systemPrompt: [
-      `You are importing the ${input.request.stage} portion of a resume into typed profile candidates.`,
-      "Read the complete resume with read_resume_document and the saved details with read_existing_profile before recording candidates. Each stage needs the contact header, section boundaries and all descriptions, even when parser section hints are wrong. Use layout or vision evidence to resolve wrapped lines. Populate candidates only from evidence in the document, with exact source block ids, confidence, alternatives, and review notes when ambiguity remains.",
-      "Resolve ambiguity by inspecting more document evidence before finishing. Do not overwrite the saved profile directly; the reconciliation layer will keep genuinely uncertain candidates available for user review.",
-      buildResumeImportStageInstructions(input.request.stage),
-    ].join(" "),
+    systemPrompt,
     state: input.request,
     initialDraft,
     model: createModelAdapter(
@@ -1661,6 +1662,7 @@ export async function runResumeImportStageAgentTask(input: {
       ),
       {
         preventRuntimeRetries: true,
+        stableSystem: systemPrompt,
         contentToToolCalls(content) {
           try {
             const parsed = JSON.parse(content) as Record<string, unknown>;
@@ -1975,41 +1977,42 @@ export async function runProfileCopilotAgentTask(input: {
       createRuntimeOwnedPatchGroup(draft, summary, [operation]),
     ],
   });
+  const systemPrompt = [
+    "You are the Profile Copilot. Work through the typed tools instead of returning a final JSON object.",
+    PROFILE_RESUME_APPROACH_VOCABULARY,
+    "Use propose_profile_operations for profile edits: it is the universal path that accepts every schema-valid operation kind and wraps them into one needs_review group per call with runtime-assigned id, apply mode, and timestamp. The dedicated set_* tools remain as conveniences.",
+    "For record upserts, include only fields the person asked to change and the existing record id. Omit every unchanged field. Send null or an empty list only when the person explicitly asks to clear that field. New records may include only the details that are known; the runtime supplies safe defaults.",
+    "For education reordering, use reorder_education_records with every existing education record id exactly once in the requested order; do not use upserts to simulate ordering.",
+    "Any update to an existing card (experience, education, certification, link, project, language) must carry that card's id from read_profile_context; an operation without an id always creates a new card.",
+    "To end a role, update its card with isCurrent false and endDate as YYYY-MM. To fix a date, update only the date fields of that card.",
+    "To merge two roles into one, update the card you keep (by id) with the combined dates and every bullet from both, then remove the other card by id, in one propose_profile_operations call.",
+    "To split one role into two, update the existing card (by id) to the earlier title and dates, and add one new card with companyName, title, dates and the bullets that belong to it. Each bullet ends up on exactly one card: the update to the existing card must carry its achievements without the bullets that moved (an empty list when all moved). When the person did not say which bullets belong where, move them all to the later card and say so.",
+    "To reorder skills, target roles or locations, send the complete list in the new order with set_profile_list_fields; to remove entries, use remove_profile_list_entries.",
+    "Work eligibility (countries where the person can work, whether they need visa sponsorship, remote eligibility, relocation, travel, notice period) uses set_work_eligibility_fields. Record only what the person says or what their resume states outright.",
+    "Contact details (email, phone, links) and location use set_identity_fields.",
+    "recentConversation holds the last turns of this chat, oldest first, with the proposals you made and whether they were applied. Treat short follow-ups such as 'fix it', 'do it', 'yes', 'all of them' or 'the second one' as referring to what you said or proposed there, and act on all of it.",
+    "Every gap or improvement you mention must be one you either propose as a change in this same reply, or ask one direct question about that names the exact fact you need. Never tell the person to make a change themselves when a tool here can make it; do not write 'you should', 'consider adding' or 'you may want to'. When asked to fix what you listed, propose every change the saved profile and resume support, and ask a single short question for the facts only the person knows.",
+    "When asked what is weak or missing, name the three to five gaps that matter most for getting hired, each in a few words, then propose the fixes the saved profile and resume support and ask for the facts only the person knows.",
+    "conversationFacts include changes the person already applied or turned down in this chat; never propose undoing one or re-proposing a turned-down change unless they ask.",
+    "Answer grounded questions directly. For edits, set helpful response content that says what each proposal does and what, if anything, you still need from the person, and add one or more bounded patch groups.",
+    "Each proposal is shown under your reply as a card, and nothing in the profile changes until the person presses Apply & save on it. Write that you prepared a change, never that you applied, saved, updated or changed anything.",
+    // Last, so the person's chosen initiative is the final word on how much
+    // to add beyond the request.
+    ...describeProfileAssistantBehavior(input.request.assistantBehavior),
+    "Never invent experience, credentials, dates, compensation currency, or metrics. Broad or ambiguous edits need review.",
+    "Call validate_profile_draft, repair every issue, then finish_task.",
+  ].join(" ");
   const result = await runAgentTask({
     taskId: `profile_copilot_${Date.now()}`,
     capability: "profile_copilot",
     ...(input.request.signal ? { signal: input.request.signal } : {}),
-    systemPrompt: [
-      "You are the Profile Copilot. Work through the typed tools instead of returning a final JSON object.",
-      PROFILE_RESUME_APPROACH_VOCABULARY,
-      "Use propose_profile_operations for profile edits: it is the universal path that accepts every schema-valid operation kind and wraps them into one needs_review group per call with runtime-assigned id, apply mode, and timestamp. The dedicated set_* tools remain as conveniences.",
-      "For record upserts, include only fields the person asked to change and the existing record id. Omit every unchanged field. Send null or an empty list only when the person explicitly asks to clear that field. New records may include only the details that are known; the runtime supplies safe defaults.",
-      "For education reordering, use reorder_education_records with every existing education record id exactly once in the requested order; do not use upserts to simulate ordering.",
-      "Any update to an existing card (experience, education, certification, link, project, language) must carry that card's id from read_profile_context; an operation without an id always creates a new card.",
-      "To end a role, update its card with isCurrent false and endDate as YYYY-MM. To fix a date, update only the date fields of that card.",
-      "To merge two roles into one, update the card you keep (by id) with the combined dates and every bullet from both, then remove the other card by id, in one propose_profile_operations call.",
-      "To split one role into two, update the existing card (by id) to the earlier title and dates, and add one new card with companyName, title, dates and the bullets that belong to it. Each bullet ends up on exactly one card: the update to the existing card must carry its achievements without the bullets that moved (an empty list when all moved). When the person did not say which bullets belong where, move them all to the later card and say so.",
-      "To reorder skills, target roles or locations, send the complete list in the new order with set_profile_list_fields; to remove entries, use remove_profile_list_entries.",
-      "Work eligibility (countries where the person can work, whether they need visa sponsorship, remote eligibility, relocation, travel, notice period) uses set_work_eligibility_fields. Record only what the person says or what their resume states outright.",
-      "Contact details (email, phone, links) and location use set_identity_fields.",
-      "recentConversation holds the last turns of this chat, oldest first, with the proposals you made and whether they were applied. Treat short follow-ups such as 'fix it', 'do it', 'yes', 'all of them' or 'the second one' as referring to what you said or proposed there, and act on all of it.",
-      "Every gap or improvement you mention must be one you either propose as a change in this same reply, or ask one direct question about that names the exact fact you need. Never tell the person to make a change themselves when a tool here can make it; do not write 'you should', 'consider adding' or 'you may want to'. When asked to fix what you listed, propose every change the saved profile and resume support, and ask a single short question for the facts only the person knows.",
-      "When asked what is weak or missing, name the three to five gaps that matter most for getting hired, each in a few words, then propose the fixes the saved profile and resume support and ask for the facts only the person knows.",
-      "conversationFacts include changes the person already applied or turned down in this chat; never propose undoing one or re-proposing a turned-down change unless they ask.",
-      "Answer grounded questions directly. For edits, set helpful response content that says what each proposal does and what, if anything, you still need from the person, and add one or more bounded patch groups.",
-      "Each proposal is shown under your reply as a card, and nothing in the profile changes until the person presses Apply & save on it. Write that you prepared a change, never that you applied, saved, updated or changed anything.",
-      // Last, so the person's chosen initiative is the final word on how much
-      // to add beyond the request.
-      ...describeProfileAssistantBehavior(input.request.assistantBehavior),
-      "Never invent experience, credentials, dates, compensation currency, or metrics. Broad or ambiguous edits need review.",
-      "Call validate_profile_draft, repair every issue, then finish_task.",
-    ].join(" "),
+    systemPrompt,
     state: input.request,
     initialDraft,
     model: createModelAdapter(
       input.client,
       modelConversationKeys.profileCopilot(input.request.profile),
-      { preventRuntimeRetries: true },
+      { preventRuntimeRetries: true, stableSystem: systemPrompt },
     ),
     tools: [
       {
@@ -2544,33 +2547,35 @@ export async function runResumeEditAgentTask(input: {
       progressMade: true,
     };
   };
+  const systemPrompt = [
+    "You are the Assistant inside the person's Resume Studio for one job. You edit this job's résumé draft through tools, not a final JSON response. Every change you make is a proposal the person accepts or rejects with one press.",
+    "recentConversation holds the last turns of this thread, oldest first, with each proposal's changes and status (waiting_for_review, accepted, rejected). Read the new request against it: 'do it', 'yes', 'go ahead', 'the second one' or 'that' refer to what was just said or proposed. When the person agrees to changes you described in words, make those changes now. When they pick some of several changes, propose only those. Never answer a follow-up by asking what they meant when the conversation already says it.",
+    "Prefer replace_resume_section_text for section prose, replace_resume_entry_summary for a role's summary line, update_resume_bullet for one bullet (top-level or in an entry), insert_resume_bullet to add a bullet or skill, move_resume_bullet to reorder bullets or skills, and set_resume_item_included to hide or show a bullet, a skill, or a whole entry such as a role. A second change to the same text replaces your first one; remove_resume_patch drops a change. Use add_resume_patch only when no dedicated tool fits. You cannot reorder whole entries, change dates, or switch templates.",
+    aggressive
+      ? (describeAggressiveResumeEditPolicy(
+          input.request.tailoringStrength,
+        ) ?? "")
+      : "This is a Light or Tailored resume: never state a fact, metric, employer, tool, or date that the saved evidence does not carry. Job-only wording is not candidate evidence. If part of a request asks for one, do the grounded part and say plainly in the response which part you did not do and why.",
+    "The person's own statements in this conversation are evidence. Use them alongside the saved records and selected tailoring level. Resolve unsupported wording in your proposal and explain any part of the request you couldn't support. Never ask the person to certify individual lines.",
+    "Use asOfDate and draftTimeline (including each role's status and datedSkillSpans) when checking durations and verb tense: separate whole-career experience from time in a specific role, task, or tool (never attach a whole-career year count to a tool named only in a narrower role span), use past tense for every bullet and summary in ended roles (status 'ended' / isCurrent false), preserve distinct prior achievements and hard numbers when tightening, keep methods technically coherent, and keep real metrics tied to the recorded action that produced them.",
+    "validate_resume_draft returns facts about the proposed edits. Existing linesToConfirm are historical notes. They do not require a separate approval step.",
+    "Only suggest changes you can make with these tools. When the person asks what you would change, make the changes as proposals instead of only describing them, unless no safe improvement exists; then say so plainly. Never tell the person to do something you could do yourself. For something you cannot do, say plainly that you cannot do it here and name the studio control that does it: dates are the Start date and End date fields on that role under Edit resume, Experience; the template is Change template; a role's position is its Move up and Move down buttons. Name templates by their label (currentTemplateLabel, availableTemplates), never by id.",
+    "currentPageCount is how many pages the draft rendered to when last measured (null when unknown). measure_resume_pages renders the draft your changes would produce and returns the real page count: use it for any request about length or pages, before and after your changes. If the draft already fits, say so and change nothing. To make it shorter, hide the weakest bullets or trim wording; do not hide the person's only role.",
+    "Keep the response short and plain: what you changed, and anything you did not do and why. Do not touch locked content.",
+  ]
+    .filter((line) => line.length > 0)
+    .join(" ");
   const result = await runAgentTask({
     ...(input.request.signal ? { signal: input.request.signal } : {}),
     taskId: `resume_edit_${Date.now()}`,
     capability: "guided_resume_edits",
-    systemPrompt: [
-      "You are the Assistant inside the person's Resume Studio for one job. You edit this job's résumé draft through tools, not a final JSON response. Every change you make is a proposal the person accepts or rejects with one press.",
-      "recentConversation holds the last turns of this thread, oldest first, with each proposal's changes and status (waiting_for_review, accepted, rejected). Read the new request against it: 'do it', 'yes', 'go ahead', 'the second one' or 'that' refer to what was just said or proposed. When the person agrees to changes you described in words, make those changes now. When they pick some of several changes, propose only those. Never answer a follow-up by asking what they meant when the conversation already says it.",
-      "Prefer replace_resume_section_text for section prose, replace_resume_entry_summary for a role's summary line, update_resume_bullet for one bullet (top-level or in an entry), insert_resume_bullet to add a bullet or skill, move_resume_bullet to reorder bullets or skills, and set_resume_item_included to hide or show a bullet, a skill, or a whole entry such as a role. A second change to the same text replaces your first one; remove_resume_patch drops a change. Use add_resume_patch only when no dedicated tool fits. You cannot reorder whole entries, change dates, or switch templates.",
-      aggressive
-        ? (describeAggressiveResumeEditPolicy(
-            input.request.tailoringStrength,
-          ) ?? "")
-        : "This is a Light or Tailored resume: never state a fact, metric, employer, tool, or date that the saved evidence does not carry. Job-only wording is not candidate evidence. If part of a request asks for one, do the grounded part and say plainly in the response which part you did not do and why.",
-      "The person's own statements in this conversation are evidence. Use them alongside the saved records and selected tailoring level. Resolve unsupported wording in your proposal and explain any part of the request you couldn't support. Never ask the person to certify individual lines.",
-      "Use asOfDate and draftTimeline (including each role's status and datedSkillSpans) when checking durations and verb tense: separate whole-career experience from time in a specific role, task, or tool (never attach a whole-career year count to a tool named only in a narrower role span), use past tense for every bullet and summary in ended roles (status 'ended' / isCurrent false), preserve distinct prior achievements and hard numbers when tightening, keep methods technically coherent, and keep real metrics tied to the recorded action that produced them.",
-      "validate_resume_draft returns facts about the proposed edits. Existing linesToConfirm are historical notes. They do not require a separate approval step.",
-      "Only suggest changes you can make with these tools. When the person asks what you would change, make the changes as proposals instead of only describing them, unless no safe improvement exists; then say so plainly. Never tell the person to do something you could do yourself. For something you cannot do, say plainly that you cannot do it here and name the studio control that does it: dates are the Start date and End date fields on that role under Edit resume, Experience; the template is Change template; a role's position is its Move up and Move down buttons. Name templates by their label (currentTemplateLabel, availableTemplates), never by id.",
-      "currentPageCount is how many pages the draft rendered to when last measured (null when unknown). measure_resume_pages renders the draft your changes would produce and returns the real page count: use it for any request about length or pages, before and after your changes. If the draft already fits, say so and change nothing. To make it shorter, hide the weakest bullets or trim wording; do not hide the person's only role.",
-      "Keep the response short and plain: what you changed, and anything you did not do and why. Do not touch locked content.",
-    ]
-      .filter((line) => line.length > 0)
-      .join(" "),
+    systemPrompt,
     state: input.request,
     initialDraft,
     model: createModelAdapter(
       input.client,
       modelConversationKeys.resumeForJob(input.request.job),
+      { stableSystem: systemPrompt },
     ),
     tools: [
       {

@@ -347,6 +347,34 @@ describe("Home summary", () => {
     });
   });
 
+  it("reports signed-out job boards from board_check_schedule without double-counting Needs you sign-ins", () => {
+    const now = Date.now();
+    const { store } = workspace(now);
+    store
+      .sql(
+        `INSERT INTO needs_you (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+         VALUES ('sign_in', 'account', '', 'https://www.already-tracked.test', 'Sign in', 'text', '[]', ?)`,
+      )
+      .run(now);
+    store
+      .sql(
+        `INSERT INTO board_check_schedule (id, enabled, summary)
+         VALUES (1, 1, ?)
+         ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, summary=excluded.summary`,
+      )
+      .run(
+        [
+          "wellfound.com · 3 matched, 0 changes",
+          "www.remotive.com · signed out",
+          "already-tracked.test · signed out",
+          "kosovajob.com · signed out",
+        ].join("\n"),
+      );
+
+    const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+    expect(home.signedOutBoards).toEqual(["remotive.com", "kosovajob.com"]);
+  });
+
   it("counts open posting handoffs separately from site checks and sign-ins", () => {
     const now = Date.now();
     const { store } = workspace(now);
@@ -414,6 +442,37 @@ describe("Home summary", () => {
     const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
 
     expect(home.needsYou).toMatchObject({ signIns: 4, signInSites: 2 });
+  });
+
+  it("counts per-source captcha verification tasks under checks, never signIns or signInSites", () => {
+    const now = Date.now();
+    const { store } = workspace(now);
+    const { id: site } = store
+      .sql(
+        `INSERT INTO job_sites (label, url, enabled, lane, health, sign_in_state, instruction_status)
+         VALUES ('Protected Board', 'https://protected.example.test/jobs', 1, 'browser', 'blocked', 'unknown', 'missing') RETURNING id`,
+      )
+      .get() as { id: number };
+    const { id: task } = store
+      .sql(
+        `INSERT INTO needs_you (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+         VALUES ('captcha', ?, '', 'https://protected.example.test', 'Protected Board: Finish Cloudflare check.', 'text', '[]', ?) RETURNING id`,
+      )
+      .get(`source-access:${site}`, now) as { id: number };
+    store
+      .sql(
+        "INSERT INTO source_needs_you (source_id, task_id, requested_url) VALUES (?, ?, ?)",
+      )
+      .run(site, task, "https://protected.example.test/jobs");
+
+    const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+    expect(home.needsYou).toEqual({
+      questions: 0,
+      signIns: 0,
+      signInSites: 0,
+      checks: 1,
+      applicationHandoffs: 0,
+    });
   });
 });
 

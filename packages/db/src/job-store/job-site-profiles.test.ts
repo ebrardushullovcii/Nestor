@@ -261,6 +261,40 @@ test("a page on a host with a reported account finds that one saved site, never 
   }
 });
 
+test("recordSiteProfile updates signInState to signed_in when an account is created or signed in", () => {
+  const db = openJobStore(":memory:");
+  try {
+    const sites = createJobSitesStore(db);
+    const id = sites.add({ text: "https://landing.test/jobs" }).firstAddedId!;
+    const url = sites.get(id)!.url;
+    db.sql("UPDATE job_sites SET sign_in_state = 'not_required' WHERE id = ?").run(id);
+    expect(sites.get(id)?.signInState).toBe("not_required");
+    sites.setSiteProfile(id, url, {
+      status: "running",
+      startedAt: "2026-12-16T00:00:00.000Z",
+      reportedAt: null,
+      reviewedAt: null,
+      creationReportedAt: null,
+      originalFileName: null,
+      report: null,
+      error: null,
+    });
+    const saved = sites.recordSiteProfile(id, url, {
+      during: "setup",
+      startedAt: "2026-12-16T00:00:00.000Z",
+      originalFileName: "resume.pdf",
+      report: {
+        ...profile.report!,
+        account: "created",
+      },
+    });
+    expect(saved?.report?.account).toBe("created");
+    expect(sites.get(id)?.signInState).toBe("signed_in");
+  } finally {
+    db.close();
+  }
+});
+
 test("Needs attention lists the same site setups the rows warn about, beside search problems", () => {
   const db = openJobStore(":memory:");
   try {

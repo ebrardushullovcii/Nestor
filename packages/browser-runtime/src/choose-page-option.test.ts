@@ -5,6 +5,7 @@ import {
   inspectPagePicker,
   readWholeList,
 } from "./choose-page-option";
+import { readRawApplyPage } from "./apply-page-mechanics";
 
 let browser: Browser;
 beforeAll(async () => {
@@ -23,6 +24,31 @@ async function withPage(html: string, check: (page: Page) => Promise<void>) {
     await page.close();
   }
 }
+
+test("picker names keep accessibility-only distinctions and visible state words", async () => {
+  await withPage(
+    `<style>.announcement { position: absolute; clip-path: inset(50%); }</style>
+     <div id="menu" role="listbox">
+       <div role="option" aria-selected="false">Springfield<span class="announcement">Ohio</span></div>
+       <div role="option" aria-selected="false">Springfield<span class="announcement">Oregon</span></div>
+       <div role="option" aria-selected="false"><span class="announcement">Accessible only</span></div>
+       <div role="option" aria-selected="false">Background checked<span class="announcement">unselected</span></div>
+       <div role="option" aria-selected="false" aria-label="Explicit name">Compact</div>
+       <div role="option" aria-selected="false">Not checked</div>
+     </div>`,
+    async (page) => {
+      const read = await readWholeList(page.locator("#menu"), null);
+      expect(read.options).toEqual([
+        "Springfield Ohio",
+        "Springfield Oregon",
+        "Accessible only",
+        "Background checked",
+        "Explicit name",
+        "Not checked",
+      ]);
+    },
+  );
+});
 
 const twoPickers = (secondOpens: boolean) => `
   <button id="first" aria-haspopup="listbox" aria-controls="firstList"
@@ -890,7 +916,10 @@ test("AbortSignal cleanly aborts an in-flight readWholeList and leaves the page 
     `,
     async (page) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(new Error("cancelled")), 250);
+      const timer = setTimeout(
+        () => controller.abort(new Error("cancelled")),
+        250,
+      );
       const started = Date.now();
       try {
         await expect(
@@ -911,7 +940,11 @@ test("AbortSignal cleanly aborts an in-flight readWholeList and leaves the page 
         ),
       );
       expect(leakedKeys).toEqual([]);
-      expect(await page.evaluate(() => document.querySelectorAll("#infiniteList li").length)).toBeGreaterThan(20);
+      expect(
+        await page.evaluate(
+          () => document.querySelectorAll("#infiniteList li").length,
+        ),
+      ).toBeGreaterThan(20);
     },
   );
 }, 30_000);
@@ -1052,9 +1085,13 @@ test("pre-populated editable and inline-input comboboxes preserve committed valu
     `,
     async (page) => {
       // 1. Direct editable combobox with committed "France" / "FR".
-      const single = await inspectPagePicker(page, page.locator("#singleCombo"), {
-        query: "Germany",
-      });
+      const single = await inspectPagePicker(
+        page,
+        page.locator("#singleCombo"),
+        {
+          query: "Germany",
+        },
+      );
       expect(single.searchable).toBe(true);
       expect(single.totalCount).toBeNull();
       expect(single.options).toContain("Germany");
@@ -1071,7 +1108,9 @@ test("pre-populated editable and inline-input comboboxes preserve committed valu
       expect(inlineSingle.searchable).toBe(true);
       expect(inlineSingle.totalCount).toBeNull();
       expect(inlineSingle.options).toContain("Germany");
-      expect(await page.locator("#inlineSingleInput").inputValue()).toBe("France");
+      expect(await page.locator("#inlineSingleInput").inputValue()).toBe(
+        "France",
+      );
       expect(await page.locator("#inlineSingleCode").inputValue()).toBe("FR");
       expect(await page.locator("#inlineSingleList").isHidden()).toBe(true);
 
@@ -1273,36 +1312,50 @@ test("Escape only fires while list is confirmed open so enclosing modals stay op
         options: ["Alpha", "Beta"],
         searchable: true,
       });
-      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(
+        true,
+      );
       expect(await page.evaluate("window.modalEscapes")).toBe(0);
 
       expect(await choosePageOption(page, blurPicker, "Beta")).toMatchObject({
         ok: true,
         observedValue: "Beta",
       });
-      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(
+        true,
+      );
       expect(await page.evaluate("window.modalEscapes")).toBe(0);
 
-      expect(await inspectPagePicker(page, escPicker, { query: "Del" })).toEqual({
+      expect(
+        await inspectPagePicker(page, escPicker, { query: "Del" }),
+      ).toEqual({
         options: ["Delta"],
         searchable: true,
         totalCount: null,
       });
-      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(
+        true,
+      );
       expect(await page.evaluate("window.modalEscapes")).toBe(0);
 
       expect(await choosePageOption(page, escPicker, "Gamma")).toMatchObject({
         ok: true,
         observedValue: "Gamma",
       });
-      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(
+        true,
+      );
       expect(await page.evaluate("window.modalEscapes")).toBe(0);
 
       // Even a failing choosePageOption (missing option) must leave the modal open.
-      expect(await choosePageOption(page, blurPicker, "Missing")).toMatchObject({
-        ok: false,
-      });
-      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await choosePageOption(page, blurPicker, "Missing")).toMatchObject(
+        {
+          ok: false,
+        },
+      );
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(
+        true,
+      );
       expect(await page.evaluate("window.modalEscapes")).toBe(0);
     },
   );
@@ -1392,18 +1445,26 @@ test("readWholeList recovers 100% of rows with honest complete:true on local dyn
     </script>
     `,
     async (page) => {
-      const virtualRead = await readWholeList(page.locator("#dynVirtual"), null, {
-        allowRemotePagination: false,
-      });
+      const virtualRead = await readWholeList(
+        page.locator("#dynVirtual"),
+        null,
+        {
+          allowRemotePagination: false,
+        },
+      );
       expect(virtualRead.complete).toBe(true);
       expect(virtualRead.options).toHaveLength(90);
       expect(virtualRead.options[0]).toBe("Dynamic Item 001");
       expect(virtualRead.options[44]).toBe("Dynamic Item 045");
       expect(virtualRead.options[89]).toBe("Dynamic Item 090");
 
-      const localRead = await readWholeList(page.locator("#dynLocalList"), null, {
-        allowRemotePagination: false,
-      });
+      const localRead = await readWholeList(
+        page.locator("#dynLocalList"),
+        null,
+        {
+          allowRemotePagination: false,
+        },
+      );
       expect(localRead.complete).toBe(true);
       expect(localRead.options).toHaveLength(60);
       expect(localRead.options[0]).toBe("Expandable Row 001");
@@ -1458,7 +1519,9 @@ test("readWholeList recovers 100% of rows with honest complete:true on a 150ms d
       expect(read.complete).toBe(true);
       expect(read.options).toHaveLength(60);
       for (let i = 1; i <= 60; i++) {
-        expect(read.options).toContain(`Debounced ${String(i).padStart(3, "0")}`);
+        expect(read.options).toContain(
+          `Debounced ${String(i).padStart(3, "0")}`,
+        );
       }
     },
   );
@@ -1571,7 +1634,9 @@ test("delayed no-match + post-clear select fallback on a remote paginated catalo
       );
       expect(result.ok).toBe(false);
       expect(result.optionList?.complete).toBe(false);
-      expect(await page.evaluate("window.paginationAppends")).toBeLessThanOrEqual(1);
+      expect(
+        await page.evaluate("window.paginationAppends"),
+      ).toBeLessThanOrEqual(1);
       expect(await page.locator(".catalog-sheet").count()).toBe(0);
     },
   );
@@ -2630,9 +2695,7 @@ test("choosePageOption searches dialing-code tokens on a nonempty-default popup,
         "Kosovo (+383)",
       );
       expect(first).toMatchObject({ ok: true, observedValue: "Kosovo (+383)" });
-      expect(
-        await page.locator("#dialPills [role='option']").count(),
-      ).toBe(1);
+      expect(await page.locator("#dialPills [role='option']").count()).toBe(1);
 
       // Re-selecting the already-committed single chip keeps it selected instead of toggling it off.
       const second = await choosePageOption(
@@ -2644,9 +2707,7 @@ test("choosePageOption searches dialing-code tokens on a nonempty-default popup,
         ok: true,
         observedValue: "Kosovo (+383)",
       });
-      expect(
-        await page.locator("#dialPills [role='option']").count(),
-      ).toBe(1);
+      expect(await page.locator("#dialPills [role='option']").count()).toBe(1);
 
       // An inline non-floating listbox offering one unselected row with no selection
       // evidence must NOT be mistaken for an already-committed chip.
@@ -2656,6 +2717,433 @@ test("choosePageOption searches dialing-code tokens on a nonempty-default popup,
         "Kosovo (+383)",
       );
       expect(unselectedOffer.ok).toBe(false);
+    },
+  );
+}, 30_000);
+
+test("react-select placeholder-covered searchable input and 0-opacity dummyInput both observe visible, open via control box, commit choices, and leave hidden mobile placeholder selects unanswered", async () => {
+  await withPage(
+    `
+    <style>
+      .react-select__control {
+        display: flex;
+        align-items: center;
+        width: 320px;
+        height: 44px;
+        border: 1px solid #888;
+        padding: 0 8px;
+        position: relative;
+        box-sizing: border-box;
+      }
+      .react-select__value-container {
+        display: grid;
+        flex: 1;
+        align-items: center;
+      }
+      .react-select__placeholder,
+      .react-select__single-value {
+        grid-area: 1 / 1 / 2 / 3;
+        z-index: 2;
+      }
+      .react-select__input-container {
+        grid-area: 1 / 2;
+        z-index: 1;
+      }
+      .react-select__input {
+        width: 4px;
+        height: 24px;
+        border: 0;
+        padding: 0;
+      }
+      .css-1hac4vs-dummyInput {
+        width: 1px;
+        opacity: 0;
+        position: relative;
+        left: -100px;
+        transform: scale(0.01);
+      }
+      .hide-at-sm-block {
+        display: none;
+      }
+      .modal-cover {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.4);
+        z-index: 999;
+      }
+    </style>
+    <form>
+      <label for="expInput">Years of professional software engineering experience:</label>
+      <div class="react-select css-b62m3t-container">
+        <div class="react-select__control css-1s2u09g-control" id="expCtrl">
+          <div class="react-select__value-container">
+            <div class="react-select__placeholder" id="expPlaceholder">Select...</div>
+            <div class="react-select__input-container">
+              <input id="expInput" class="react-select__input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="expList" value="" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <select class="hide-at-sm-block" id="expMobile">
+        <option value="blank">Select...</option>
+        <option value="5-8 years">5-8 years</option>
+        <option value="8-12 years">8-12 years</option>
+      </select>
+
+      <label for="genderDummy">Gender Identity</label>
+      <div class="react-select css-b62m3t-container">
+        <div class="react-select__control css-1s2u09g-control" id="genderCtrl">
+          <div class="react-select__value-container">
+            <div class="react-select__placeholder" id="genderPlaceholder">Select...</div>
+            <input id="genderDummy" class="css-1hac4vs-dummyInput" inputmode="none" role="combobox" aria-autocomplete="list" aria-readonly="true" aria-expanded="false" aria-controls="genderList" value="" />
+          </div>
+        </div>
+      </div>
+      <select class="hide-at-sm-block" id="genderMobile" required>
+        <option value="blank">Select...</option>
+        <option value="746938">Man</option>
+        <option value="746943">Prefer Not To Say</option>
+      </select>
+    </form>
+
+    <div id="expList" class="react-select__menu" hidden>
+      <div class="react-select__menu-list">
+        <div class="react-select__option css-yt9ioa-option" id="react-select-1-option-0" tabindex="-1">5-8 years</div>
+        <div class="react-select__option css-yt9ioa-option" id="react-select-1-option-1" tabindex="-1">8-12 years</div>
+      </div>
+    </div>
+    <div id="genderList" class="react-select__menu" hidden>
+      <div class="react-select__menu-list">
+        <div class="react-select__option css-yt9ioa-option" id="react-select-2-option-0" tabindex="-1">Man</div>
+        <div class="react-select__option css-yt9ioa-option" id="react-select-2-option-1" tabindex="-1">Prefer Not To Say</div>
+      </div>
+    </div>
+    <div id="blockerModal" class="modal-cover" role="dialog" aria-modal="true" hidden>Cookie settings</div>
+
+    <script>
+      function wire(ctrlId, inputId, listId, placeholderId) {
+        const ctrl = document.getElementById(ctrlId);
+        const input = document.getElementById(inputId);
+        const list = document.getElementById(listId);
+        const holder = document.getElementById(placeholderId);
+        ctrl.addEventListener("click", () => {
+          list.hidden = false;
+          input.setAttribute("aria-expanded", "true");
+        });
+        list.addEventListener("click", (event) => {
+          const opt = event.target.closest(".react-select__option");
+          if (!opt) return;
+          holder.className = "react-select__single-value";
+          holder.textContent = opt.textContent.trim();
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Escape") {
+            list.hidden = true;
+            input.setAttribute("aria-expanded", "false");
+          }
+        });
+      }
+      wire("expCtrl", "expInput", "expList", "expPlaceholder");
+      wire("genderCtrl", "genderDummy", "genderList", "genderPlaceholder");
+    </script>
+    `,
+    async (page) => {
+      const initial = await readRawApplyPage(page);
+      const expCombo = initial.controls.find((c) => c.id === "expInput");
+      const genderCombo = initial.controls.find((c) => c.id === "genderDummy");
+      const expMobile = initial.controls.find((c) => c.id === "expMobile");
+      const genderMobile = initial.controls.find(
+        (c) => c.id === "genderMobile",
+      );
+
+      expect(expCombo?.visible).toBe(true);
+      expect(genderCombo?.visible).toBe(true);
+      // Hidden mobile <select><option value="blank">Select...</option></select> must read empty, never "Select...".
+      expect(expMobile?.selectedOptionLabel).toBe("");
+      expect(expMobile?.value).toBe("");
+      expect(genderMobile?.selectedOptionLabel).toBe("");
+      expect(genderMobile?.value).toBe("");
+
+      const expChosen = await choosePageOption(
+        page,
+        page.locator("#expInput"),
+        "8-12 years",
+      );
+      expect(expChosen).toMatchObject({
+        ok: true,
+        observedValue: "8-12 years",
+      });
+
+      const genderChosen = await choosePageOption(
+        page,
+        page.locator("#genderDummy"),
+        "Prefer Not To Say",
+      );
+      expect(genderChosen).toMatchObject({
+        ok: true,
+        observedValue: "Prefer Not To Say",
+      });
+
+      // A genuine modal overlay covering .react-select__control is still rejected as covered.
+      await page.evaluate(() => {
+        const modal = document.getElementById("blockerModal");
+        if (modal) modal.hidden = false;
+      });
+      const blocked = await choosePageOption(
+        page,
+        page.locator("#genderDummy"),
+        "Man",
+      );
+      expect(blocked.ok).toBe(false);
+    },
+  );
+}, 30_000);
+
+test("inspectPagePicker re-reads a static list that redraws its rows shortly after opening, with no network", async () => {
+  await withPage(
+    `
+    <label for="redrawInput">Office</label>
+    <input id="redrawInput" role="combobox" aria-expanded="false" aria-controls="redrawList" />
+    <ul id="redrawList" role="listbox" hidden></ul>
+    <script>
+      const input = document.getElementById("redrawInput");
+      const list = document.getElementById("redrawList");
+      input.addEventListener("click", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        list.innerHTML = '<li role="option">Cached A</li><li role="option">Cached B</li>';
+        setTimeout(() => {
+          list.innerHTML = '<li role="option">Berlin</li><li role="option">Lisbon</li><li role="option">Prishtina</li>';
+        }, 70);
+      });
+      input.addEventListener("blur", () => {
+        setTimeout(() => {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }, 0);
+      });
+    </script>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(
+        page,
+        page.locator("#redrawInput"),
+      );
+      expect(inspected.options).toEqual(["Berlin", "Lisbon", "Prishtina"]);
+      expect(inspected.totalCount).toBe(3);
+      expect(
+        await page.locator("#redrawInput").getAttribute("aria-expanded"),
+      ).toBe("false");
+    },
+  );
+}, 30_000);
+
+test("inspectPagePicker waits for a lookup that starts after a static list is already drawn", async () => {
+  await withPage(
+    `
+    <label for="lateInput">School</label>
+    <input id="lateInput" role="combobox" aria-expanded="false" aria-controls="lateList" />
+    <ul id="lateList" role="listbox" hidden></ul>
+    <script>
+      const input = document.getElementById("lateInput");
+      const list = document.getElementById("lateList");
+      input.addEventListener("click", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        list.innerHTML = '<li role="option">Recent 1</li><li role="option">Recent 2</li>';
+        setTimeout(async () => {
+          const response = await fetch("https://picker.test/schools");
+          const names = await response.json();
+          list.innerHTML = names.map((name) => '<li role="option">' + name + '</li>').join("");
+        }, 60);
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      await page.route("https://picker.test/schools", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          headers: { "access-control-allow-origin": "*" },
+          body: JSON.stringify(["MIT", "Stanford", "ETH Zurich"]),
+        });
+      });
+      const inspected = await inspectPagePicker(
+        page,
+        page.locator("#lateInput"),
+      );
+      // Not the rows drawn before the lookup answered.
+      expect(inspected.options).toEqual(["MIT", "Stanford", "ETH Zurich"]);
+    },
+  );
+}, 30_000);
+
+test("inspectPagePicker reads a static custom list in few page round trips and leaves it closed", async () => {
+  await withPage(
+    `
+    <label for="fastInput">Country</label>
+    <input id="fastInput" role="combobox" aria-expanded="false" aria-autocomplete="list" />
+    <script>
+      const input = document.getElementById("fastInput");
+      let menu = null;
+      input.addEventListener("click", () => {
+        if (menu) return;
+        menu = document.createElement("div");
+        menu.id = "fastMenu";
+        menu.setAttribute("role", "listbox");
+        menu.style.position = "absolute";
+        menu.innerHTML = ["Germany", "Kosovo", "Norway"].map((name) => '<div role="option">' + name + '</div>').join("");
+        document.body.appendChild(menu);
+        input.setAttribute("aria-expanded", "true");
+        input.setAttribute("aria-controls", "fastMenu");
+      });
+      input.addEventListener("blur", () => {
+        setTimeout(() => {
+          menu?.remove();
+          menu = null;
+          input.setAttribute("aria-expanded", "false");
+          input.removeAttribute("aria-controls");
+        }, 0);
+      });
+    </script>
+    `,
+    async (page) => {
+      const locator = page.locator("#fastInput");
+      const proto = Object.getPrototypeOf(locator) as {
+        evaluateAll: (...args: unknown[]) => Promise<unknown>;
+      };
+      const original = proto.evaluateAll;
+      let evaluations = 0;
+      proto.evaluateAll = function (this: unknown, ...args: unknown[]) {
+        evaluations += 1;
+        return original.apply(this, args);
+      };
+      let inspected;
+      try {
+        inspected = await inspectPagePicker(page, locator);
+      } finally {
+        proto.evaluateAll = original;
+      }
+      expect(inspected.options).toEqual(["Germany", "Kosovo", "Norway"]);
+      expect(inspected.totalCount).toBe(3);
+      expect(await page.locator("[role='listbox']").count()).toBe(0);
+      // Intro, open check, one in-page stability wait, the whole-list read,
+      // and dismissal: no per-25ms polling round trips.
+      expect(evaluations).toBeLessThanOrEqual(8);
+    },
+  );
+}, 30_000);
+
+test("inspectPagePicker preserves enabled native select option labeled SELECT", async () => {
+  await withPage(
+    `
+    <label for="sqlSel">SQL clause</label>
+    <select id="sqlSel">
+      <option value="">Choose a clause</option>
+      <option value="sql_select">SELECT</option>
+      <option value="sql_insert">INSERT</option>
+    </select>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(page, page.locator("#sqlSel"));
+      expect(inspected.options).toEqual(["SELECT", "INSERT"]);
+      expect(inspected.totalCount).toBe(2);
+    },
+  );
+}, 30_000);
+
+test("choosePageOption still presses Enter when typing clears a non-empty list on an Enter-to-search picker", async () => {
+  await withPage(
+    `
+    <label for="enterCombo">Skill</label>
+    <input id="enterCombo" role="combobox" aria-expanded="false" aria-controls="enterList" />
+    <ul id="enterList" role="listbox" hidden>
+      <li role="option">East</li>
+    </ul>
+    <script>
+      const input = document.getElementById("enterCombo");
+      const list = document.getElementById("enterList");
+      input.addEventListener("click", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        list.innerHTML = '<li role="option">East</li>';
+      });
+      input.addEventListener("input", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        list.innerHTML = "";
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && input.value.trim() === "SQL") {
+          event.preventDefault();
+          list.innerHTML = '<li role="option">SQL</li>';
+          list.querySelector("li").addEventListener("click", () => {
+            input.value = "SQL";
+            list.hidden = true;
+            input.setAttribute("aria-expanded", "false");
+          });
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const chosen = await choosePageOption(
+        page,
+        page.locator("#enterCombo"),
+        "SQL",
+      );
+      expect(chosen).toMatchObject({ ok: true, observedValue: "SQL" });
+    },
+  );
+}, 30_000);
+
+test("choosePageOption waits for a requested option added 350ms after opening a non-empty list", async () => {
+  await withPage(
+    `
+    <label for="lateOptBtn">Region</label>
+    <button id="lateOptBtn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="lateOptList">Select region</button>
+    <ul id="lateOptList" role="listbox" hidden></ul>
+    <script>
+      const btn = document.getElementById("lateOptBtn");
+      const list = document.getElementById("lateOptList");
+      const bindOption = (li) => {
+        li.addEventListener("click", () => {
+          btn.textContent = li.textContent.trim();
+          list.hidden = true;
+          btn.setAttribute("aria-expanded", "false");
+        });
+      };
+      btn.addEventListener("click", () => {
+        list.hidden = false;
+        btn.setAttribute("aria-expanded", "true");
+        list.innerHTML = '<li role="option">East</li>';
+        bindOption(list.querySelector("li"));
+        setTimeout(() => {
+          const west = document.createElement("li");
+          west.setAttribute("role", "option");
+          west.textContent = "West";
+          bindOption(west);
+          list.appendChild(west);
+        }, 350);
+      });
+    </script>
+    `,
+    async (page) => {
+      const chosen = await choosePageOption(
+        page,
+        page.locator("#lateOptBtn"),
+        "West",
+      );
+      expect(chosen).toMatchObject({ ok: true, observedValue: "West" });
     },
   );
 }, 30_000);

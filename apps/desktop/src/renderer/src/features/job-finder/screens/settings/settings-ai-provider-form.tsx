@@ -49,6 +49,7 @@ function keyStatusLabel(
     if (
       providerId === "opencode_go" &&
       state.effective.source === "default" &&
+      state.effective.hasApiKey &&
       model.trim().endsWith("-free")
     ) {
       return {
@@ -134,7 +135,7 @@ export function SettingsAiProviderForm({
     testResult &&
       !testResult.ok &&
       (testResult.httpStatus === 404 ||
-        /\b404\b|not found|no longer serves|retired/iu.test(testResult.message)),
+        /\b404\b|not found|no longer serves|retired|model is unavailable|test another available model/iu.test(testResult.message)),
   );
   const showPaidSwitchCard = Boolean(
     onQuickSwitchPaid && (isRetiredRouteError || isFreePromoModel),
@@ -181,13 +182,13 @@ export function SettingsAiProviderForm({
               }
             >
               {isRetiredRouteError
-                ? "Model or route unavailable (HTTP 404) — switch to a paid model"
-                : "One-click switch to paid Muse Ember 1.1 or DeepSeek V4.1 Flash"}
+                ? `Model or route unavailable${testResult?.httpStatus ? ` (HTTP ${testResult.httpStatus})` : ""}`
+                : "Other models and providers"}
             </strong>
             <p className="text-xs leading-5 text-foreground-soft">
               {isRetiredRouteError
-                ? "This model or free promo route is no longer served. Pick a paid destination below — your saved keychain keys, reasoning effort, and per-stage overrides stay intact."
-                : "Free promo routes (like muse-ember-1.1-free) return HTTP 404 once the promo ends. Switch in one click anytime without losing saved keys or stage routing."}
+                ? "Test another model with your provider or choose a different provider below. Switching keeps your saved keys, reasoning effort and per-stage settings."
+                : "Free offers can end. Each option uses the account and pricing of the provider shown. Switching keeps your saved keys and per-stage settings."}
             </p>
           </div>
           <div className="flex min-w-0 flex-wrap gap-2">

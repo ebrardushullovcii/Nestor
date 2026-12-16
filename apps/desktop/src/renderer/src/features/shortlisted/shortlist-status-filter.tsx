@@ -51,7 +51,7 @@ export function ShortlistStatusFilter({
   return (
     <select
       aria-label="Filter by status"
-      className="h-8 max-w-full rounded-(--radius-button) border border-(--field-border) bg-transparent px-2 text-xs text-foreground"
+      className="h-8 min-w-0 max-w-full rounded-(--radius-button) border border-(--field-border) bg-transparent px-2 text-xs text-foreground"
       data-shortlist-status
       onChange={(event) => onChange(statuses.find((key) => key === event.target.value))}
       value={value ?? ""}

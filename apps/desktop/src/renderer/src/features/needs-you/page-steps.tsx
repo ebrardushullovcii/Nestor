@@ -199,6 +199,7 @@ function PageStep(props: {
         workThrough.check({
           id: task.id,
           kind: "site",
+          siteKind: task.kind === "captcha" ? "captcha" : "sign_in",
           label: task.source.label,
           taskIds: [task.id],
           sources: [{ id: task.source.id, url: task.source.url }],
@@ -273,7 +274,9 @@ function PageStep(props: {
   const title = onlyFailures
     ? "Page check failed"
     : task.source
-      ? `Sign in to ${task.source.label}`
+      ? task.kind === "captcha"
+        ? `Verify ${task.source.label}`
+        : `Sign in to ${task.source.label}`
       : task.blockedUrl
         ? "Finish it in your own browser"
         : STEP_TITLE[task.kind];
@@ -445,11 +448,15 @@ function PageStep(props: {
           {checkStatus ??
             status ??
             (sourceCheck === "still"
-              ? "Still can't read it. Open it, finish signing in, then check again."
+              ? task.kind === "captcha"
+                ? "Still can't read it. Open it, finish the security check, then check again."
+                : "Still can't read it. Open it, finish signing in, then check again."
               : task.blockedUrl
                 ? "Use Nestor to review the page. Finish in your browser, then record the result here."
                 : props.openInNestor === false
-                  ? "This step is no longer open in Nestor. Any sign-in you finished stays kept on this device — you can reopen this page here."
+                  ? task.kind === "captcha"
+                    ? "This step is no longer open in Nestor. Reopen the page here to finish the security check."
+                    : "This step is no longer open in Nestor. Any sign-in you finished stays kept on this device — you can reopen this page here."
                   : `Opened in Nestor’s browser. Use Hide to keep the form open. Return with the Browser button at the top, then press “${CONFIRM_STEP_DONE_ACTION}”.`)}
         </p>
       ) : null}

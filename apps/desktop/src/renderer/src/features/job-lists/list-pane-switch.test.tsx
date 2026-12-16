@@ -3,6 +3,10 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import {
+  createKeptRouteVisibility,
+  KeptRouteVisibilityContext,
+} from "../job-finder/lib/kept-route-visibility";
 import { EmptyPane, ListPane, ListRowFrame, NO_SELECTION } from "./index";
 import { rowName } from "./list-pane";
 
@@ -244,4 +248,35 @@ it("uses estimatedRowHeight for initial windowed sizing and re-measures when it 
 
   rerender(renderWindowed(65));
   expect(list.style.height).toBe(`${20 * 65}px`);
+});
+
+it("returns sidebar focus to the current row only when navigation left a row", () => {
+  const visibility = createKeptRouteVisibility(false);
+  const page = (activeId: number) => (
+    <>
+      <aside data-job-finder-sidebar>
+        <button>Shortlisted</button>
+      </aside>
+      <input aria-label="Search" />
+      <KeptRouteVisibilityContext.Provider value={visibility}>
+        <List label="Jobs" rows={ROWS} activeId={activeId} />
+      </KeptRouteVisibilityContext.Provider>
+    </>
+  );
+  const { rerender } = render(page(1));
+  const sidebar = screen.getByText("Shortlisted");
+  screen.getByRole("button", { name: /^Designer 1/ }).focus();
+  sidebar.focus();
+  act(() => visibility.setHidden(true));
+  rerender(page(2));
+  expect(document.activeElement).toBe(sidebar);
+  act(() => visibility.setHidden(false));
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: /^Designer 2/ }),
+  );
+  screen.getByLabelText("Search").focus();
+  sidebar.focus();
+  act(() => visibility.setHidden(true));
+  act(() => visibility.setHidden(false));
+  expect(document.activeElement).toBe(sidebar);
 });

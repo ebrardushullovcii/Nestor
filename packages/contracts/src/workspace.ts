@@ -5,6 +5,10 @@ import {
   SpeedLevelSchema,
 } from "./speed-schema";
 import { BrowserAgentPermissionsSchema } from "./browser-permissions";
+import {
+  ExternalBrowserPreferencePatchSchema,
+  ExternalBrowserPreferenceSchema,
+} from "./external-browser";
 
 import {
   AiProviderKindSchema,
@@ -456,6 +460,8 @@ export const JobFinderSettingsSchema = z.object({
   coverLetter: CoverLetterPreferenceSchema.default({}).optional(),
   // Same reason: absent on older workspaces, defaulted on every read.
   aiBehavior: AiBehaviorPreferenceSchema.default({}).optional(),
+  /** Optional external browser companion preference (mode & pinned profile). */
+  externalBrowser: ExternalBrowserPreferenceSchema.optional(),
 });
 export type JobFinderSettings = z.infer<typeof JobFinderSettingsSchema>;
 
@@ -507,6 +513,8 @@ export const UpdateWorkspaceBehaviorInputSchema = z.object({
   speedLevel: SpeedLevelSchema.optional(),
   /** Optional exact concurrency overrides; null resets all custom counts to the preset. */
   speedLimits: SpeedCustomLimitsPatchSchema.nullable().optional(),
+  /** Optional external browser mode and pinned profile settings. */
+  externalBrowser: ExternalBrowserPreferencePatchSchema.optional(),
 });
 export type UpdateWorkspaceBehaviorInput = z.infer<
   typeof UpdateWorkspaceBehaviorInputSchema

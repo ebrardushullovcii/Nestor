@@ -639,3 +639,33 @@ test("readInventoryHtml gives explicit current page precedence, ignores self-lin
     parsedCards.cardDirectories.has("https://board.example.test/jobs/shared"),
   ).toBe(false);
 });
+
+test("a headingless article with a full-card link, title, employer and category keeps one posting", () => {
+  const inventory = readInventoryHtml(
+    `<article><a href="/companies/acme/jobs/cloud"><span>View job</span></a>
+      <a href="/companies/acme/jobs/cloud">Platform Engineer</a>
+      <a href="/companies/acme">Acme</a><a href="/jobs/cloud">Cloud</a>
+      <span>Berlin · €80k</span><time datetime="2026-12-10">6 days ago</time></article>`,
+    url,
+    source,
+  );
+  expect(inventory.cards).toHaveLength(1);
+  expect(inventory.cards[0]).toMatchObject({
+    url: "https://board.example.test/companies/acme/jobs/cloud",
+    title: "Platform Engineer",
+    postedAtText: "6 days ago",
+  });
+  expect(inventory.cards[0]?.text).toContain("Berlin · €80k");
+});
+
+test("multiple distinct posting pairs do not turn a directory into one headingless job", () => {
+  const inventory = readInventoryHtml(
+    `<article><time>Today</time>
+    <a href="/jobs/remote-a">View job</a><a href="/jobs/remote-a">Platform Engineer</a>
+    <a href="/jobs/remote-b">View job</a><a href="/jobs/remote-b">Systems Engineer</a>
+    </article>`,
+    url,
+    source,
+  );
+  expect(inventory.cards).toEqual([]);
+});

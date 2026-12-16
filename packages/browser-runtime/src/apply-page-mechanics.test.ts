@@ -2068,4 +2068,75 @@ describe("reading the choices of lists the page draws itself", () => {
       await page.close();
     }
   });
+
+  test("preserves valid native select option labeled SELECT while leaving empty and hidden blank placeholders unanswered", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <form>
+          <label for="sqlClause">Which SQL clause reads rows? *</label>
+          <select id="sqlClause" name="sqlClause" required>
+            <option value="">Choose a clause</option>
+            <option value="sql_select" selected>SELECT</option>
+            <option value="sql_update">UPDATE</option>
+          </select>
+          <label for="emptySelect">Empty select *</label>
+          <select id="emptySelect" name="emptySelect" required>
+            <option value="" selected>Select...</option>
+            <option value="a">Alpha</option>
+          </select>
+          <select id="hiddenBlank" hidden aria-hidden="true" tabindex="-1">
+            <option value="blank" selected>Select...</option>
+            <option value="sql_select">SELECT</option>
+          </select>
+        </form>
+      `);
+      const raw = await readRawApplyPage(page);
+      const sql = raw.controls.find((control) => control.id === "sqlClause");
+      const empty = raw.controls.find((control) => control.id === "emptySelect");
+      const hiddenBlank = raw.controls.find(
+        (control) => control.id === "hiddenBlank",
+      );
+      expect(sql?.value).toBe("sql_select");
+      expect(sql?.selectedOptionLabel).toBe("SELECT");
+      expect(empty?.value).toBe("");
+      expect(empty?.selectedOptionLabel).toBe("");
+      expect(hiddenBlank?.value).toBe("");
+      expect(hiddenBlank?.selectedOptionLabel).toBe("");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("retains selectedItems pills on a single-field multi-select input that shares its wrapper with a hidden backing select", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <form>
+          <div class="skill-picker">
+            <label for="skillInput">Skills</label>
+            <ul role="listbox" aria-label="Selected skills">
+              <li role="option" aria-selected="true">SQL</li>
+            </ul>
+            <input id="skillInput" type="text" />
+            <select id="skillBacking" multiple hidden aria-hidden="true" tabindex="-1">
+              <option value="sql" selected>SQL</option>
+              <option value="java">Java</option>
+            </select>
+          </div>
+          <label for="other">Other</label>
+          <input id="other" type="text" />
+        </form>
+      `);
+      const mechanics = createPlaywrightApplyPageMechanics(page);
+      const raw = await mechanics.readPage();
+      const skillRef = raw.controls.find((c) => c.id === "skillInput")?.ref;
+      expect(skillRef).toBeTruthy();
+      const written = await mechanics.fillText(skillRef!, "Java");
+      expect(written.ok).toBe(true);
+      expect(written.controlState?.selectedItems).toEqual(["SQL"]);
+    } finally {
+      await page.close();
+    }
+  });
 });

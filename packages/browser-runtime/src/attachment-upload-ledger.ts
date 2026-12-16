@@ -849,7 +849,7 @@ export async function waitForPendingUploadSettle(
   const maxWaitMs =
     typeof options === "number" ? options : (options?.maxWaitMs ?? 1_500);
   const initialStartWaitMs =
-    typeof options === "number" ? 50 : (options?.startWaitMs ?? 50);
+    typeof options === "number" ? 15 : (options?.startWaitMs ?? 15);
   const entries = refs
     .map((ref) => given.get(page)?.get(ref))
     .filter((entry): entry is FileIdentity => Boolean(entry));
@@ -917,7 +917,7 @@ export async function waitForPendingUploadSettle(
   }
   if (!page.isClosed() && !isPending() && hasAnyOutcome()) {
     // Allow React/ATS dropzone state to commit the completed chip/status text.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 25));
     return true;
   }
   return false;

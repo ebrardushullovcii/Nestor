@@ -260,6 +260,24 @@ async function setupUnmockedEnv(options: {
     controls: [control],
   };
 
+  const executeExactlyOneFinalAction = vi.fn(() =>
+    Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      reason: "action_issued" as const,
+      observation,
+      control,
+      facts: {
+        actionAttempted: true,
+        actionIssued: true,
+        actionCompleted: true,
+        pageBefore: observation.page,
+        pageAfter: observation.page,
+        urlChanged: false,
+        requestsObservedDuringAction: 0,
+        requestsAfterClick: [],
+      },
+    }),
+  );
   const browser: BrowserSessionRuntime = {
     executeApplicationFlow: vi.fn<
       NonNullable<BrowserSessionRuntime["executeApplicationFlow"]>
@@ -273,24 +291,7 @@ async function setupUnmockedEnv(options: {
       });
     }),
     observeApplicationForm: vi.fn(() => Promise.resolve(observation)),
-    executeExactlyOneFinalAction: vi.fn(() =>
-      Promise.resolve({
-        outcome: "outcome_uncertain" as const,
-        reason: "action_issued" as const,
-        observation,
-        control,
-        facts: {
-          actionAttempted: true,
-          actionIssued: true,
-          actionCompleted: true,
-          pageBefore: observation.page,
-          pageAfter: observation.page,
-          urlChanged: false,
-          requestsObservedDuringAction: 0,
-          requestsAfterClick: [],
-        },
-      }),
-    ),
+    executeExactlyOneFinalAction,
     openSession: vi.fn(() => Promise.resolve({ opened: true })),
     hasApplicationPageBinding: vi.fn(() => Promise.resolve(false)),
     readApplicationPageBinding: vi.fn(() => Promise.resolve(null)),
@@ -366,7 +367,7 @@ async function setupUnmockedEnv(options: {
     },
   );
 
-  const service = createApplicationService({
+  const deps: Parameters<typeof createApplicationService>[0] = {
     jobs,
     applications,
     browser,
@@ -390,7 +391,8 @@ async function setupUnmockedEnv(options: {
         settings: seed.settings,
         searchPreferences: seed.searchPreferences,
       }),
-  });
+  };
+  const service = createApplicationService(deps);
 
   cleanups.push(async () => {
     service.stop();
@@ -401,12 +403,15 @@ async function setupUnmockedEnv(options: {
 
   return {
     jobs,
+    dbPath: path.join(dir, "jobs.sqlite"),
+    deps,
     applications,
     guards,
     service,
     browser,
     ids,
     clickElement,
+    executeExactlyOneFinalAction,
     authorizeSending,
   };
 }
@@ -715,28 +720,7 @@ it("P1 end-to-end scripted flow: uncertain press -> record_send_investigation ->
   );
 });
 
-it("P0/P1 settlement safety: preserves waiting OTP keys and per-key destinations, projects already-submitted sibling, preserves posting_closed, settles legacy failed rows, requires exact multi-key attribution, and preserves legacy pointerless outcomes", async () => {
-  const aiClient = scriptedAiClient([
-    // With 2 unsettled keys, unknown sendCallId MUST be refused (no silent substitution).
-    {
-      name: "record_send_outcome",
-      args: {
-        sendCallId: "unknown_guessed_key",
-        outcome: "failed",
-        evidence: "Checking ambiguous attribution refusal.",
-      },
-    },
-    {
-      name: "finish",
-      args: { reason: "Could not attribute ambiguous sendCallId." },
-    },
-  ]);
-  const env = await setupUnmockedEnv({
-    rawPage: makeRawPage(),
-    aiClient,
-    jobCount: 4,
-  });
-
+function ledgerFixture(env: Awaited<ReturnType<typeof setupUnmockedEnv>>) {
   const insertKeyAndOutcome = (
     rowId: number,
     jobId: number,
@@ -829,6 +813,293 @@ it("P0/P1 settlement safety: preserves waiting OTP keys and per-key destinations
     return rec;
   };
 
+  return insertKeyAndOutcome;
+}
+
+it.each([true, false])(
+  "settles siblings only after the selected confirmation is durable (dangling pointer %s)",
+  async (danglingPointer) => {
+    const env = await setupUnmockedEnv({
+      rawPage: makeRawPage(),
+      aiClient: scriptedAiClient([]),
+    });
+    env.applications.applyJobs({ selection: { ids: env.ids } });
+    const row = env.applications.claimNext()!;
+    const insert = ledgerFixture(env);
+    const destination = {
+      origin: "https://replica.test",
+      safePath: "/jobs/0/apply",
+    };
+    const primary = insert(row.id, row.jobId, row.attempt, {
+      key: "selected_send",
+      outcome: "outcome_uncertain",
+      at: "2026-12-01T10:00:00.000Z",
+      ...destination,
+      danglingPointer,
+    });
+    const sibling = insert(row.id, row.jobId, row.attempt, {
+      key: "later_send",
+      outcome: "outcome_uncertain",
+      at: "2026-12-01T10:01:00.000Z",
+      ...destination,
+    });
+    const result = await settleAllUnsettledApplicationSends({
+      repository: env.guards,
+      jobId: primary.jobId,
+      applicationRecordId: primary.applicationRecordId,
+      resolution: "submitted",
+      primarySendCallId: primary.idempotencyKey,
+      evidenceKind: "operator_confirmation",
+      summary: "The employer confirmed the selected send.",
+      destination,
+    });
+    if (!danglingPointer) {
+      expect(result.allSettled).toBe(true);
+      expect(
+        result.outcomes.map((entry) => [entry.idempotencyKey, entry.outcome]),
+      ).toEqual([
+        [primary.idempotencyKey, "submitted"],
+        [sibling.idempotencyKey, "not_submitted"],
+      ]);
+      expect(result.effectiveAfter.unsettled).toEqual([]);
+      return;
+    }
+    expect(result.allSettled).toBe(false);
+    expect(result.primaryOutcome).toBeNull();
+    expect(result.effectiveAfter.unsettled.map((entry) => entry.id)).toEqual([
+      sibling.id,
+      primary.id,
+    ]);
+    expect(result.effectiveAfter.notSubmitted).toEqual([]);
+  },
+);
+
+function seedUncertainSend(
+  env: Awaited<ReturnType<typeof setupUnmockedEnv>>,
+  sendCallId: string,
+) {
+  env.applications.applyJobs({ selection: { ids: env.ids } });
+  const row = env.applications.claimNext()!;
+  const send = ledgerFixture(env)(row.id, row.jobId, row.attempt, {
+    key: sendCallId,
+    outcome: "outcome_uncertain",
+    at: new Date().toISOString(),
+    origin: "https://replica.test",
+    safePath: "/jobs/0/apply",
+  });
+  env.applications.beginSubmission(row.id, row.attempt);
+  env.applications.recordSubmission(row.id, row.attempt, send);
+  return { row, send };
+}
+
+it("does not infer a failed send from portal and mailbox absence without a delivery verdict", async () => {
+  const aiClient = scriptedAiClient([
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "no_receipt_observed" },
+    },
+    {
+      name: "record_send_investigation",
+      args: { channel: "mailbox", result: "no_receipt_observed" },
+    },
+    {
+      name: "finish",
+      args: { reason: "No receipt yet. Delivery is unclear." },
+    },
+  ]);
+  const env = await setupUnmockedEnv({ rawPage: makeRawPage(), aiClient });
+  const { row, send } = seedUncertainSend(env, "awaiting_receipt");
+  const result = await env.service.checkUncertainSend(row.id);
+  expect(result).toMatchObject({
+    state: "uncertain",
+    outcome: "outcome_uncertain",
+  });
+  expect(env.applications.getSubmissionReceipt(row.id)?.id).toBe(send.id);
+  expect(
+    await env.guards.getSubmissionIdempotencyRecord(send.idempotencyKey),
+  ).toMatchObject({
+    outcomeId: send.id,
+    outcome: "outcome_uncertain",
+    revision: 1,
+  });
+  expect(env.executeExactlyOneFinalAction).not.toHaveBeenCalled();
+  expect(env.clickElement).not.toHaveBeenCalled();
+});
+
+it("runs an accepted follow-up that becomes due before the verification turn finishes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  cleanups.push(() => {
+    vi.useRealTimers();
+  });
+  const sendCallId = "due_during_check";
+  const checkAt = new Date(Date.now() + 60_000).toISOString();
+  let scheduled = false;
+  const aiClient = scriptedAiClient([
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "inconclusive" },
+    },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId,
+        outcome: "uncertain",
+        evidence: "Processing.",
+        receiptCheck: { checkAt },
+      },
+    },
+    {
+      name: "finish",
+      args: (messages) => {
+        scheduled = messages.some((m) =>
+          String(m.content).includes("Scheduled another automatic"),
+        );
+        vi.setSystemTime(new Date(Date.parse(checkAt) + 1));
+        return { reason: "Waiting." };
+      },
+    },
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "receipt_observed" },
+    },
+    {
+      name: "record_send_outcome",
+      args: { sendCallId, outcome: "confirmed", evidence: "Received." },
+    },
+    { name: "finish", args: { reason: "Received." } },
+  ]);
+  const env = await setupUnmockedEnv({ rawPage: makeRawPage(), aiClient });
+  const { row } = seedUncertainSend(env, sendCallId);
+  env.applications.scheduleReceiptCheck(row.id, row.attempt);
+  await env.service.start();
+  await vi.waitFor(() => expect(scheduled).toBe(true));
+  await vi.waitFor(() =>
+    expect(env.applications.getApplication(row.id)?.state).toBe("submitted"),
+  );
+  expect(env.executeExactlyOneFinalAction).not.toHaveBeenCalled();
+});
+
+it("retains an inconclusive portal and mailbox check across restart and checks again without replaying Send", async () => {
+  const sendCallId = "delayed_receipt";
+  const checkAt = new Date(Date.now() + 60_000).toISOString();
+  const investigations = [
+    { channel: "employer_site", result: "no_receipt_observed" },
+    { channel: "mailbox", result: "no_receipt_observed" },
+  ];
+  const aiClient = scriptedAiClient([
+    ...investigations.map((args) => ({
+      name: "record_send_investigation",
+      args,
+    })),
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId,
+        outcome: "uncertain",
+        evidence: "No entry in the portal or receipt in the mailbox yet.",
+        receiptCheck: { checkAt, reason: "Acknowledgement still pending." },
+      },
+    },
+    { name: "finish", args: { reason: "Delivery remains uncertain." } },
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "receipt_observed" },
+    },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId,
+        outcome: "confirmed",
+        evidence: "The portal now confirms this posting.",
+      },
+    },
+    { name: "finish", args: { reason: "Receipt confirmed." } },
+  ]);
+  const env = await setupUnmockedEnv({ rawPage: makeRawPage(), aiClient });
+  const { row, send } = seedUncertainSend(env, sendCallId);
+  env.applications.scheduleReceiptCheck(row.id, row.attempt);
+  await env.service.start();
+  const pending = {
+    state: "uncertain",
+    attempt: row.attempt,
+    receiptCheckPending: true,
+    receiptCheckAt: checkAt,
+  };
+  await vi.waitFor(() => {
+    expect(env.applications.getApplication(row.id)).toMatchObject(pending);
+    expect(env.service.isActive()).toBe(false);
+  });
+  env.service.stop();
+  env.jobs.close();
+
+  const jobs = openJobStore(env.dbPath);
+  const applications = createApplicationStore(jobs);
+  const guards = createSendGuards(jobs);
+  const service = createApplicationService({
+    ...env.deps,
+    jobs,
+    applications,
+    authorityRepository: guards,
+  });
+  cleanups.push(() => {
+    service.stop();
+    jobs.close();
+  });
+  expect(applications.getApplication(row.id)).toMatchObject(pending);
+  expect(applications.getSubmissionReceipt(row.id)).toMatchObject({
+    idempotencyKey: sendCallId,
+    outcome: "outcome_uncertain",
+    retry: { eligible: false },
+    evidence: [{ receiptCheck: { automatic: true, investigations } }],
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  cleanups.push(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date(checkAt));
+  await service.start();
+  await vi.waitFor(() =>
+    expect(applications.getApplication(row.id)?.state).toBe("submitted"),
+  );
+  expect(
+    applications.getApplication(row.id)?.receiptCheckPending,
+  ).toBeUndefined();
+  expect(applications.getApplication(row.id)?.attempt).toBe(row.attempt);
+  const effective = await currentSendOutcomes(
+    guards,
+    await guards.listSubmissionOutcomeRecords({ jobId: send.jobId }),
+  );
+  expect(effective).toMatchObject([
+    { idempotencyKey: sendCallId, outcome: "submitted" },
+  ]);
+  expect(env.executeExactlyOneFinalAction).not.toHaveBeenCalled();
+  expect(env.clickElement).not.toHaveBeenCalled();
+  expect(env.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("P0/P1 settlement safety: preserves waiting OTP keys and per-key destinations, projects already-submitted sibling, preserves posting_closed, settles legacy failed rows, requires exact multi-key attribution, and preserves legacy pointerless outcomes", async () => {
+  const aiClient = scriptedAiClient([
+    // With 2 unsettled keys, unknown sendCallId MUST be refused (no silent substitution).
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "unknown_guessed_key",
+        outcome: "failed",
+        evidence: "Checking ambiguous attribution refusal.",
+      },
+    },
+    {
+      name: "finish",
+      args: { reason: "Could not attribute ambiguous sendCallId." },
+    },
+  ]);
+  const env = await setupUnmockedEnv({
+    rawPage: makeRawPage(),
+    aiClient,
+    jobCount: 4,
+  });
+
+  const insertKeyAndOutcome = ledgerFixture(env);
   env.applications.applyJobs({ selection: { ids: env.ids } });
   const r0 = env.applications.claimNext()!;
   const r1 = env.applications.claimNext()!;

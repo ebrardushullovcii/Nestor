@@ -101,6 +101,7 @@ export interface JobFinderDocumentManager {
     settings: JobFinderSettings;
     /** A type the form insisted on. Null means the renderer may choose. */
     fileType: "pdf" | "docx" | "txt" | null;
+    purpose?: "cover_letter" | "motivation_letter" | "supporting_statement";
   }): Promise<RenderedLetterArtifact>;
 }
 

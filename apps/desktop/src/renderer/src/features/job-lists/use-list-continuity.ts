@@ -19,38 +19,84 @@ export function takeLaunchList() {
   }
 }
 
-export function readListView(name: ListName) {
+type ListView = {
+  view: Record<string, unknown>;
+  id: number;
+  top: number;
+  loaded: number;
+  sheet: boolean;
+};
+
+function slot(name: ListName, view: ListView["view"]) {
+  if (name === "reviewQueue")
+    return view.tab === "resume" ? "resume" : "shortlisted";
+  return view.stage === "hidden" || view.stage === "shortlisted"
+    ? view.stage
+    : "found";
+}
+
+function validView(saved: ListView | undefined): saved is ListView {
+  return Boolean(
+    saved &&
+    saved.view &&
+    typeof saved.view === "object" &&
+    !Array.isArray(saved.view) &&
+    Number.isSafeInteger(saved.id) &&
+    saved.id >= 0 &&
+    Number.isSafeInteger(saved.loaded) &&
+    saved.loaded >= 0 &&
+    Number.isFinite(saved.top) &&
+    saved.top >= 0 &&
+    typeof saved.sheet === "boolean",
+  );
+}
+
+// Keep the current view at the original key for upgrades. Retain at most one
+// position for each other tab, never a growing history of filters or actions.
+function positions(name: ListName) {
+  const tabs = new Map<string, ListView>();
   try {
-    const saved = JSON.parse(localStorage.getItem(key(name)) ?? "null") as {
-      view: Record<string, unknown>;
-      id: number;
-      top: number;
-      loaded: number;
-      sheet: boolean;
-    } | null;
-    if (
-      saved &&
-      saved.view &&
-      typeof saved.view === "object" &&
-      Number.isSafeInteger(saved.id) &&
-      saved.id >= 0 &&
-      Number.isSafeInteger(saved.loaded) &&
-      saved.loaded >= 0 &&
-      Number.isFinite(saved.top) &&
-      saved.top >= 0 &&
-      typeof saved.sheet === "boolean"
-    )
-      return saved;
+    const data = JSON.parse(localStorage.getItem(key(name)) ?? "null") as
+      | (ListView & { others?: ListView[] })
+      | null;
+    if (data) {
+      const { others, ...current } = data;
+      if (validView(current)) tabs.set(slot(name, current.view), current);
+      if (Array.isArray(others)) {
+        for (const saved of others) {
+          if (!validView(saved)) continue;
+          const tab = slot(name, saved.view);
+          if (!tabs.has(tab)) tabs.set(tab, saved);
+        }
+      }
+    }
   } catch {
     // The default list is always usable when storage is unavailable.
   }
-  return null;
+  return tabs;
+}
+
+export function readListView(name: ListName): ListView | null {
+  return positions(name).values().next().value ?? null;
+}
+
+function writeListView(name: ListName, current: ListView) {
+  const others = positions(name);
+  others.delete(slot(name, current.view));
+  try {
+    localStorage.setItem(
+      key(name),
+      JSON.stringify({ ...current, others: [...others.values()] }),
+    );
+  } catch {
+    // Persistence is optional.
+  }
 }
 
 export function useListContinuity(options: {
   name: ListName;
   initial: ReturnType<typeof readListView>;
-  view: object;
+  view: ListView["view"];
   sheet: boolean;
   disabled?: boolean;
   getScroller: () => HTMLElement | null | undefined;
@@ -69,6 +115,8 @@ export function useListContinuity(options: {
     options;
   const view = JSON.stringify(options.view);
   const pending = useRef(initial);
+  const tab = slot(name, options.view);
+  const previousTab = useRef(tab);
   const initialView = useRef(view);
   const actions = useRef(options);
   actions.current = options;
@@ -95,6 +143,17 @@ export function useListContinuity(options: {
   // Wait for real rows from this filtered list before opening any details.
   // Replay the previously loaded prefix through the normal paging machinery.
   useEffect(() => {
+    if (tab !== previousTab.current) {
+      previousTab.current = tab;
+      firstRow.current = null;
+      initialView.current = view;
+      const position = positions(name).get(tab);
+      // Switching tabs never opens a sheet or replays an old filter.
+      pending.current =
+        position && JSON.stringify(position.view) === view
+          ? { ...position, sheet: false }
+          : null;
+    }
     const saved = pending.current;
     if (!saved) return;
     if (disabled || initialView.current !== view) {
@@ -133,6 +192,8 @@ export function useListContinuity(options: {
     list.error,
     list.nextCursor,
     list.loadMore,
+    name,
+    tab,
     view,
   ]);
 
@@ -142,20 +203,13 @@ export function useListContinuity(options: {
     // must not restore the previous query or carry its row into the new list.
     if (list.loading) {
       if (JSON.stringify(readListView(name)?.view) === view) return;
-      try {
-        localStorage.setItem(
-          key(name),
-          JSON.stringify({
-            view: options.view,
-            id: 0,
-            sheet: false,
-            loaded: 0,
-            top: 0,
-          }),
-        );
-      } catch {
-        /* Storage can be disabled. */
-      }
+      writeListView(name, {
+        view: options.view,
+        id: 0,
+        sheet: false,
+        loaded: 0,
+        top: 0,
+      });
       return;
     }
     const node = getScroller();
@@ -163,20 +217,13 @@ export function useListContinuity(options: {
     const save = () => {
       clearTimeout(timer);
       timer = undefined;
-      try {
-        localStorage.setItem(
-          key(name),
-          JSON.stringify({
-            view: options.view,
-            id: activeId ?? 0,
-            sheet,
-            loaded: list.rows.length,
-            top: offset.current,
-          }),
-        );
-      } catch {
-        /* Persistence is optional. */
-      }
+      writeListView(name, {
+        view: options.view,
+        id: activeId ?? 0,
+        sheet,
+        loaded: list.rows.length,
+        top: offset.current,
+      });
     };
     const onScroll = () => {
       offset.current = node?.scrollTop ?? 0;
@@ -185,11 +232,16 @@ export function useListContinuity(options: {
     offset.current = node?.scrollTop ?? 0;
     save();
     node?.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("pagehide", save);
+    const onPageHide = () => {
+      // The final native scroll event may still be queued on shutdown.
+      offset.current = node?.scrollTop ?? offset.current;
+      save();
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       if (timer) save();
       node?.removeEventListener("scroll", onScroll);
-      window.removeEventListener("pagehide", save);
+      window.removeEventListener("pagehide", onPageHide);
     };
   }, [
     disabled,

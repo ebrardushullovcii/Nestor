@@ -1,5 +1,6 @@
 import {
   JOB_TOTAL_CAP,
+  normalizeEmployerKey,
   JobListingFactsSchema,
   type JobDetail,
   type JobFilter,
@@ -18,6 +19,7 @@ import type { SQLInputValue } from "node:sqlite";
 
 import type { Statements } from "./statements";
 import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
+import { readEmployerPacingUsageMap } from "./pacing-and-quota";
 import { PREVIOUS_FIT_SCORE } from "./fit-history";
 import { rolePrefix, roleRangeEnd } from "./found-jobs";
 import { postingNumberLinks } from "./posting-numbers";
@@ -288,11 +290,29 @@ const SORT_COLUMNS: Record<JobSort, readonly string[]> = {
   recent: ["stage_at", "id"],
 };
 
+// Shortlisted labels scores superseded by a posting result "Earlier score".
+// Keep those after current scores, in fit order across page boundaries.
+const CURRENT_SCORE = `NOT EXISTS (
+  SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'failed'
+  AND CASE WHEN r.posting_result_json IS NULL THEN _legacy_resume_category(r.error)
+    WHEN json_valid(r.posting_result_json) THEN json_extract(r.posting_result_json, '$.category')
+  END IS NOT NULL
+)`;
+
+function pageColumns(query: JobListQuery, additionalStages: readonly JobStage[]) {
+  const columns = SORT_COLUMNS[query.sort];
+  return query.stage === "shortlisted" && query.sort === "best_fit" &&
+    !additionalStages.length && !query.review
+    ? ["current_score", ...columns]
+    : columns;
+}
+
 const ROW_COLUMNS = `j.id, j.stage, j.stage_at, j.stage_note, j.hide_owner, j.title, j.company, j.location,
   j.work_modes, j.salary_text, j.fit_score, j.fit_summary, j.fit_short, j.fit_stale, j.posted_at,
   j.found_at, j.found_by, j.source_label, j.source_count`;
 
 type RowRecord = {
+  current_score?: number;
   id: number;
   stage: JobStage;
   stage_at: number;
@@ -421,7 +441,9 @@ export function jobPageSql(
   matches: number,
   additionalStages: readonly JobStage[] = [],
 ): Sql {
-  const columns = SORT_COLUMNS[query.sort];
+  const columns = pageColumns(query, additionalStages);
+  const score = columns.includes("current_score") ? `, ${CURRENT_SCORE} AS current_score` : "";
+  const cursorColumns = columns.map((c) => c === "current_score" ? `(${CURRENT_SCORE})` : `j.${c}`);
   const after = readCursor(query.cursor, columns.length);
   const floorApart = query.minFit !== null && query.sort !== "best_fit";
   const sortMatches = floorApart && matches <= JOB_TOTAL_CAP;
@@ -430,9 +452,9 @@ export function jobPageSql(
     : "";
   const excludeFirst = query.firstJobId ? " AND j.id <> ?" : "";
   const arms = toFilterRanges(query, additionalStages).map((range) => ({
-    sql: `SELECT ${ROW_COLUMNS}${history} FROM jobs j WHERE ${range.where}${excludeFirst}${
+    sql: `SELECT ${ROW_COLUMNS}${history}${score} FROM jobs j WHERE ${range.where}${excludeFirst}${
       after
-        ? ` AND (${columns.map((c) => `j.${c}`).join(", ")}) < (${columns.map(() => "?").join(", ")})`
+        ? ` AND (${cursorColumns.join(", ")}) < (${columns.map(() => "?").join(", ")})`
         : ""
     }`,
     params: [...range.params, ...(query.firstJobId ? [query.firstJobId] : []), ...(after ?? [])],
@@ -509,7 +531,7 @@ export function listJobs(
   additionalStages: readonly JobStage[] = [],
 ): JobListPage {
   const query = prepareReview(sql, input);
-  const columns = SORT_COLUMNS[query.sort];
+  const columns = pageColumns(query, additionalStages);
   const counts = readStageCounts(sql);
   const { stageOnly } = toFilterSql(query);
   const countSql = jobCountSql(query, Boolean(query.review), additionalStages);
@@ -543,6 +565,19 @@ export function listJobs(
   const page = hasMore ? records.slice(0, query.limit) : records;
   const last = page.at(-1);
   const rows = page.map((record) => toRow(record, !query.review));
+  if (rows.length && ["found", "shortlisted", "resume"].includes(query.stage)) {
+    const settings = sql(
+      "SELECT ai_behavior_applying_max_applications_per_employer_per_week AS slots FROM profile_settings WHERE id = 1",
+    ).get() as { slots: number | null } | undefined;
+    const limit = settings?.slots;
+    if (limit) {
+      const usage = readEmployerPacingUsageMap(sql);
+      for (const row of rows) {
+        const employer = normalizeEmployerKey(row.company);
+        if (employer) row.employerPacing = { used: usage.get(employer) ?? 0, limit };
+      }
+    }
+  }
   if (query.stage === "found" && rows.length) {
     // Read just this page's model flags. Keep descriptions and full fit
     // evidence out of the list payload and out of the sort.

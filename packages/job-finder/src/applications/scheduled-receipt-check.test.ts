@@ -553,6 +553,107 @@ describe("model-scheduled automatic receipt checks", () => {
     expect(h.execute).toHaveBeenCalledTimes(2);
   });
 
+  it("persists a follow-up before the check finishes and resumes it after a mid-check shutdown", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+    const checkAt = new Date(Date.now() + 60_000).toISOString();
+    const pageUrl = "https://replica-1.example.test/jobs/1";
+    let sendCallId = "";
+    let checkCount = 0;
+    let accepted = false;
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = await createHarness({
+      onDisk: true,
+      handler: async (_, prep) => {
+        if (!prep.receiptOnly) {
+          const sent = await prep.submitApplication?.({
+            actionRef: "a0",
+            actionLabel: "Send application",
+          });
+          sendCallId = sent!.sendCallId!;
+          await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "uncertain",
+            evidence: "Delivery pending.",
+            pageUrl,
+            receiptCheck: { checkAt: new Date().toISOString() },
+          });
+        } else if (++checkCount === 1) {
+          const result = await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "uncertain",
+            evidence: "Still processing.",
+            pageUrl,
+            receiptCheck: { checkAt },
+          });
+          // A later observation revises the receipt without changing checkAt.
+          const updated = await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "uncertain",
+            evidence: "Processing, no acknowledgement in the portal yet.",
+            pageUrl,
+          });
+          accepted = result?.recorded === true && updated?.recorded === true;
+          // Simulate quitting after the tool result but before finish.
+          await paused;
+        } else {
+          await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "confirmed",
+            evidence: "The employer confirmed receipt.",
+            pageUrl,
+          });
+        }
+        return readyResult(pageUrl);
+      },
+    });
+    await h.service.start();
+    h.applications.applyJobs(
+      { selection: { ids: h.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(accepted).toBe(true));
+    const row = h.applications.forJobs(h.ids)[0]!;
+    // Join the active check so shutdown completes before closing SQLite.
+    const operation = h.service.checkUncertainSend(row.id);
+    h.service.stop();
+    release();
+    await operation;
+    h.jobs.close();
+
+    const jobs = openJobStore(h.dbPath);
+    const apps = createApplicationStore(jobs);
+    const service = createApplicationService(
+      h.makeDeps(jobs, apps, createSendGuards(jobs)),
+    );
+    cleanups.push(() => {
+      service.stop();
+      jobs.close();
+    });
+    expect(apps.getApplication(row.id)).toMatchObject({
+      state: "uncertain",
+      attempt: row.attempt,
+      receiptCheckPending: true,
+      receiptCheckAt: checkAt,
+    });
+    expect(apps.getSubmissionReceipt(row.id)?.idempotencyKey).toBe(sendCallId);
+    await service.start();
+    expect(apps.hasDueReceiptCheck()).toBe(false);
+    vi.setSystemTime(new Date(checkAt));
+    service.wake();
+    await vi.waitFor(() =>
+      expect(apps.getApplication(row.id)?.state).toBe("submitted"),
+    );
+    expect(checkCount).toBe(2);
+    expect(h.executeExactlyOneFinalAction).toHaveBeenCalledTimes(1);
+    expect(apps.hasPendingReceiptCheck()).toBe(false);
+  });
+
   it("survives restart during the waiting period and automatically confirms once checkAt arrives", async () => {
     let sendCallId = "";
     let checkAtMs = 0;

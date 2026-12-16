@@ -382,6 +382,29 @@ describe("Apply representation and eligibility-conflict preferences", () => {
       "a low fitScore is never itself an eligibility conflict",
     );
 
+    // Verify structured fitEligibility (e.g. compatible relocation+sponsorship) reaches Apply.
+    const compatText = jobFitFactsInstruction({
+      ...store.getJob(job1)!,
+      fit: {
+        score: 78,
+        summary: "Strong fit with visa sponsorship.",
+        reasons: [],
+        gaps: [],
+        scoredAt: "2026-12-16T00:00:00.000Z",
+        eligibility: {
+          assessment: "compatible",
+          kind: "hybrid",
+          countries: ["NL"],
+          quote: "Visa sponsorship and relocation compensation to expats",
+          explanation: "Relocation and visa sponsorship offered for NL.",
+        },
+      },
+    });
+    expect(compatText).toContain("fitEligibility=");
+    expect(compatText).toContain(
+      "Visa sponsorship and relocation compensation to expats",
+    );
+
     // Queue job1..job4 explicitly; queue job5 as Daily-run-owned.
     applications.applyJobs({ selection: { ids: [job1, job2, job3, job4] } });
     store

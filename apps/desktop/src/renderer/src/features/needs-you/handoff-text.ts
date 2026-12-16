@@ -126,7 +126,12 @@ export function formatReviewGrounding(
   answerSource: string | null | undefined,
   record: ApplicationDetails | null | undefined,
 ): string[] {
-  return sanitizeReviewGroundingEntries(entries, {
+  // Older runs packed the fact key and its source into a single entry.
+  // Split those labels before humanizing, so equivalent names deduplicate.
+  const notes = entries?.flatMap((entry) =>
+    entry.split(/\bstored_fact\b/u).map((part) => part.trim()).filter(Boolean),
+  );
+  return sanitizeReviewGroundingEntries(notes, {
     answerSource,
     resolveDocumentName: (id) => documentName(id, record),
     humanizeFactKeys: true,

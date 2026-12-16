@@ -353,6 +353,20 @@ describe("testAiProviderConnection", () => {
     expect(retired404.message).toContain("muse-ember-1.1");
     expect(retired404.message).toContain("deepseek-v4.1-flash");
 
+    for (const message of ["Upstream request failed: Model is unavailable.", "Invalid response format."]) {
+      const result = await testAiProviderConnection({
+        apiKey: secret,
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1",
+        fetchImpl: () => Promise.resolve(new Response(JSON.stringify({ error: { message } }), {
+          status: 400, headers: { "content-type": "application/json" },
+        })),
+      });
+      expect(result).toMatchObject({ ok: false, kind: "invalid_request", httpStatus: 400 });
+      expect(result.message.includes("deepseek-v4.1-flash")).toBe(message.includes("unavailable"));
+    }
+
     // Provider-reported allowance (OpenCode) and rate-limit headers (Meta Model API) surface cleanly.
     const withOpenCodeQuota = await testAiProviderConnection({
       apiKey: secret,

@@ -283,8 +283,18 @@ it("previews evidence, adds just the chosen site and keeps disabled sites untouc
     requestSummary: summary,
   });
   expect(run.mock.calls.some(([name]) => name === "start_search")).toBe(false);
+  const browserCommand = vi.fn().mockResolvedValue({});
+  (window as unknown as { nestor: Record<string, unknown> }).nestor.browser = {
+    getState: vi.fn().mockResolvedValue({
+      phase: "ready",
+      presentation: "peek",
+      tabs: [],
+    }),
+    command: browserCommand,
+  };
   fireEvent.click(search);
   await waitFor(() => expect(actions.onOpenRoute).toHaveBeenCalledTimes(1));
+  expect(browserCommand).toHaveBeenCalledWith({ type: "minimize" });
   expect(run).toHaveBeenCalledWith("start_search", {
     note: "",
     sites: { ids: [41] },
@@ -452,7 +462,7 @@ it("flags stale example postings older than 30 days on the recommendation card",
               title: "Staff Engineer",
               url: "https://boards.greenhouse.io/staleco/jobs/1",
               location: "Remote",
-              posted: "7 months ago",
+              posted: "2021-11-26T23:47:03.695-06:00",
             },
           },
           {
@@ -497,6 +507,8 @@ it("flags stale example postings older than 30 days on the recommendation card",
     />,
   );
   await screen.findByText("Add 2 sites");
+  expect(screen.getByText(/posted Nov 26, 2021/u)).toBeTruthy();
+  expect(screen.getByText(/posted 2 days ago/u)).toBeTruthy();
   const badges = document.querySelectorAll("[data-example-stale]");
   expect(badges).toHaveLength(1);
   expect(badges[0]?.textContent).toBe("Older than 30d");

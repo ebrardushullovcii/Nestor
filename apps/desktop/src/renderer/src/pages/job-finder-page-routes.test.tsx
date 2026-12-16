@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   LaunchContext,
 } from "@nestor/contracts";
+import { resetGuidedSetupAutoOpenForTests } from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
+import { JobFinderKeptRoutesOutlet } from "./job-finder-kept-routes";
 import {
   JobFinderHomeRoute,
 } from "./job-finder-page-routes";
@@ -48,6 +50,53 @@ describe("JobFinderHomeRoute", () => {
   it("opens guided setup on a first launch", () => {
     renderHome({ workspace: "none", settings: null, profileSetupState: null });
     expect(screen.getByText("Setup")).toBeTruthy();
+  });
+
+  it("renders Home (not a blank kept frame) when returning from guided setup after the first-launch redirect", async () => {
+    resetGuidedSetupAutoOpenForTests();
+    launch.context = {
+      workspace: "none",
+      settings: null,
+      profileSetupState: null,
+    };
+    const originalResizeObserver = globalThis.ResizeObserver;
+    class NoopResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver =
+      NoopResizeObserver as unknown as typeof ResizeObserver;
+    try {
+      render(
+        <MemoryRouter initialEntries={["/job-finder/home"]}>
+          <Link to="/job-finder/home">Go Home</Link>
+          <Routes>
+            <Route
+              path="/job-finder"
+              element={
+                <JobFinderKeptRoutesOutlet
+                  context={{}}
+                  fallback={<p>Loading</p>}
+                  readyMarker={null}
+                />
+              }
+            >
+              <Route path="home" element={<JobFinderHomeRoute />} />
+              <Route path="profile/setup" element={<p>Setup</p>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText("Setup")).toBeTruthy();
+      expect(screen.queryByText("Home")).toBeNull();
+
+      fireEvent.click(screen.getByText("Go Home"));
+      expect(await screen.findByText("Home")).toBeTruthy();
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
   });
 });
 

@@ -5,7 +5,11 @@ import type {
 import { describe, expect, it } from "vitest";
 
 import { listLocalResumeTemplates } from "./job-finder-resume-catalog";
-import { renderResumeTemplateHtml } from "./job-finder-resume-renderer";
+import {
+  renderCoverLetterHtml,
+  renderResumeTemplateHtml,
+  sanitizeSegment,
+} from "./job-finder-resume-renderer";
 
 const settings = {
   fontPreset: "inter_requisite",
@@ -393,5 +397,38 @@ describe("@media print pagination and entry headers", () => {
     expect(bodyHtml.match(/AutomatedPros/gu)).toHaveLength(1);
     expect(bodyHtml.match(/Jan 2023 – Present/gu)).toHaveLength(1);
     expect(bodyHtml.match(/<h4\b/gu)).toHaveLength(1);
+  });
+});
+
+describe("cover letter rendering", () => {
+  it("prints the letter text as escaped paragraphs with its line breaks", () => {
+    const html = renderCoverLetterHtml(
+      "Dear <Hiring> Team,\n\nI build & ship.\n\n\nKind regards,\nAvery Quinn",
+      "Avery Quinn",
+    );
+
+    expect(html).toContain("<title>Avery Quinn — cover letter</title>");
+    expect(html).toContain("<p>Dear &lt;Hiring&gt; Team,</p>");
+    expect(html).toContain("<p>I build &amp; ship.</p>");
+    expect(html).toContain("<p>Kind regards,<br />Avery Quinn</p>");
+    expect(html.match(/<p>/gu)).toHaveLength(3);
+  });
+
+  it("wraps long addresses and keeps the sign-off with the paragraph before it", () => {
+    const html = renderCoverLetterHtml("Hello", "Avery Quinn");
+
+    expect(html).toMatch(/body \{[^}]*overflow-wrap: anywhere;/u);
+    expect(html).toMatch(/p:last-child \{[^}]*break-before: avoid;/u);
+    expect(html).toMatch(/p:last-child \{[^}]*break-inside: avoid;/u);
+  });
+
+  it("folds accented and European Latin letters cleanly when building employer-facing filenames", () => {
+    expect(sanitizeSegment("José Núñez")).toBe("jose-nunez");
+    expect(sanitizeSegment("Zoë Müller-Lüdenscheidt")).toBe(
+      "zoe-muller-ludenscheidt",
+    );
+    expect(sanitizeSegment("Štefan Černý")).toBe("stefan-cerny");
+    expect(sanitizeSegment("Łukasz Sørensen")).toBe("lukasz-sorensen");
+    expect(sanitizeSegment("Großstraße")).toBe("grossstrasse");
   });
 });

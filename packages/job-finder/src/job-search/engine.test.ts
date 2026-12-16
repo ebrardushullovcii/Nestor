@@ -77,10 +77,16 @@ test("rejected fallback cards are recorded without entering the related detail-r
               {
                 ...seed.savedJobs[0],
                 canonicalUrl: rejected,
+                applicationUrl: null,
                 title: "Sales Representative",
                 searchRejection: decision,
               },
-              { ...seed.savedJobs[0], canonicalUrl: kept, title: "Engineer" },
+              {
+                ...seed.savedJobs[0],
+                canonicalUrl: kept,
+                applicationUrl: null,
+                title: "Engineer",
+              },
             ],
           }),
         ),
@@ -137,6 +143,7 @@ test("browser checkpoints let a later detail recover a provisionally rejected po
   const provisional = {
     ...seed.savedJobs[0]!,
     canonicalUrl: url,
+    applicationUrl: null,
     searchRejection: rejection,
   };
   const stillRejected = {
@@ -449,6 +456,7 @@ test.each([
                 {
                   ...seed.savedJobs[0],
                   canonicalUrl: card.url,
+                  applicationUrl: card.url,
                   listingDetailFetch: {
                     attemptedAt: new Date().toISOString(),
                     outcome: "enriched",
@@ -963,6 +971,7 @@ test.each([999, 403, 503])(
     const job = {
       ...seed.savedJobs[0]!,
       canonicalUrl: "https://board.example/vacancy/one",
+      applicationUrl: null,
       source: "target_site",
       description: fullText,
     };
@@ -1176,6 +1185,7 @@ test("a browser listing read marks only postings it read in full", async () => {
   const read = {
     ...seed.savedJobs[0]!,
     canonicalUrl: "https://board.example/jobs/read",
+    applicationUrl: null,
     description: "Complete duties and requirements of the requested vacancy.",
     salaryText: "€27,000–€28,000 gross annually",
     responsibilities: ["Maintain the reporting service."],
@@ -1189,6 +1199,7 @@ test("a browser listing read marks only postings it read in full", async () => {
   const card = {
     ...seed.savedJobs[0]!,
     canonicalUrl: "https://board.example/jobs/card",
+    applicationUrl: null,
     sourceJobId: "card",
     title: "DevOps Lead",
     description: "DevOps Lead",
@@ -1256,6 +1267,7 @@ test("a card saved from page data is read from its own URL before it counts as a
   const posting = (url: string, description: string, read: boolean) => ({
     ...seed.savedJobs[0]!,
     canonicalUrl: url,
+    applicationUrl: null,
     sourceJobId: url,
     source: "target_site",
     description,
@@ -1376,6 +1388,9 @@ test("a browser listing read that already read the requested vacancy in full doe
   const enriched = {
     ...seed.savedJobs[0]!,
     canonicalUrl: cardUrl,
+    // The fake posting has no separate destination. Don't follow an unrelated
+    // live Apply link inherited from the seed vacancy.
+    applicationUrl: cardUrl,
     title: "Full-Stack Engineer",
     description: "Complete vacancy description and requirements.",
     listingDetailFetch: {
@@ -1548,6 +1563,7 @@ test("a browser listing read carries the requested card URL as alternateUrls whe
               {
                 ...seed.savedJobs[0]!,
                 canonicalUrl: newUrl,
+                applicationUrl: null,
                 postedAt: null,
                 postedAtText: null,
                 title: "Full-Stack Engineer",
@@ -1566,6 +1582,7 @@ test("a browser listing read carries the requested card URL as alternateUrls whe
               {
                 ...seed.savedJobs[0]!,
                 canonicalUrl: siblingUrl,
+                applicationUrl: null,
                 sourceJobId: "99999",
                 postedAt: null,
                 postedAtText: null,
@@ -2103,4 +2120,120 @@ test("browser navigateFallback always supplies DB-backed lookupKnownUrls and att
     complete: false,
   });
   expect(details.has(2)).toBe(false);
+});
+
+test("collectSource marks security_check needsYou=true only when interactive site_protection parked a tab", async () => {
+  const seed = createSeed();
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "site-protected",
+    label: "Protected Board",
+    startingUrl: "https://protected.example.test/jobs",
+  });
+  const at = "2026-12-16T10:00:00.000Z";
+  const cases = [
+    {
+      name: "parked interactive site_protection",
+      agentMetadata: {
+        incomplete: true,
+        accessBlockerReason: "site_protection" as const,
+        phaseCompletionMode: "blocked_site_protection" as const,
+        phaseCompletionReason: "Cloudflare verification remained after attempt.",
+        parkedTab: {
+          tabId: "tab-parked-1",
+          url: target.startingUrl,
+          title: "Just a moment...",
+        },
+      },
+      expectedNeedsYou: true,
+      expectedBlockedBy: "security_check" as const,
+    },
+    {
+      name: "unparked site_protection (missing parkedTab)",
+      agentMetadata: {
+        incomplete: true,
+        accessBlockerReason: "site_protection" as const,
+        phaseCompletionMode: "blocked_site_protection" as const,
+        phaseCompletionReason: "Cloudflare verification remained after attempt.",
+      },
+      expectedNeedsYou: false,
+      expectedBlockedBy: "security_check" as const,
+    },
+    {
+      name: "unparked site_protection (null tabId)",
+      agentMetadata: {
+        incomplete: true,
+        accessBlockerReason: "site_protection" as const,
+        phaseCompletionMode: "blocked_site_protection" as const,
+        phaseCompletionReason: "Cloudflare verification remained after attempt.",
+        parkedTab: {
+          tabId: null,
+          url: target.startingUrl,
+          title: "Just a moment...",
+        },
+      },
+      expectedNeedsYou: false,
+      expectedBlockedBy: "security_check" as const,
+    },
+    {
+      name: "runtime_failed with parkedTab must not create a ticket",
+      agentMetadata: {
+        incomplete: true,
+        accessBlockerReason: "site_protection" as const,
+        phaseCompletionMode: "runtime_failed" as const,
+        phaseCompletionReason: "Browser disconnected during check.",
+        parkedTab: {
+          tabId: "tab-parked-2",
+          url: target.startingUrl,
+          title: "Just a moment...",
+        },
+      },
+      expectedNeedsYou: false,
+      expectedBlockedBy: "security_check" as const,
+    },
+  ];
+
+  for (const scenario of cases) {
+    const engine = createListingSearchEngine({
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        chatWithTools: vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(),
+      },
+      browserRuntime: {
+        readRenderedPage: () =>
+          Promise.reject(new Error("HTTP 403 challenge page")),
+        runAgentDiscovery: () =>
+          Promise.resolve(
+            DiscoveryRunResultSchema.parse({
+              source: "target_site",
+              startedAt: at,
+              completedAt: at,
+              querySummary: scenario.name,
+              warning: null,
+              jobs: [],
+              agentMetadata: scenario.agentMetadata,
+            }),
+          ),
+      },
+    });
+    const inventory = await engine.collectSource({
+      target,
+      lane: "browser",
+      context: {
+        profile: seed.profile,
+        searchPreferences: seed.searchPreferences,
+        sources: [target],
+        sourceInstructionArtifacts: [],
+      },
+      settings: JobSearchSettingsSchema.parse({
+        depth: "thorough",
+        postedWithin: "any",
+      }),
+      signal: new AbortController().signal,
+      message: () => {},
+      knownUrls: () => [],
+    });
+    expect(inventory.blockedBy, scenario.name).toBe(scenario.expectedBlockedBy);
+    expect(inventory.needsYou, scenario.name).toBe(scenario.expectedNeedsYou);
+    expect(inventory.complete, scenario.name).toBe(false);
+  }
 });

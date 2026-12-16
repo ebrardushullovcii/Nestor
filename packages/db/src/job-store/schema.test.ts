@@ -43,6 +43,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
   employer_answer_edits: "task_id answer scope updated_at",
   employer_answer_history: "id task_id at answer use",
+  forgotten_form_answer_sources: "task_id answer_id withdrawn_at",
   form_answer_undo: "id at items_json",
   form_answers:
     "id answer_key country site_origin prompt prompt_key answer kind label role_families_json proof_entry_ids_json needs_confirmation input options_json updated_at",
@@ -1244,6 +1245,54 @@ describe("legacy state startup reconciliation", () => {
           "Sign in to continue your application.",
         ) as { id: number }
       ).id;
+
+      // A genuine per-source captcha verification card on a blocked site must survive reopen,
+      // while one on an already-healthy site resolves.
+      const blockedCaptchaSite = (
+        insertSite.get(
+          "BlockedCaptchaBoard",
+          "https://captcha-blocked.example.test/jobs",
+          "blocked",
+          "unknown",
+        ) as { id: number }
+      ).id;
+      const healthyCaptchaSite = (
+        insertSite.get(
+          "HealthyCaptchaBoard",
+          "https://captcha-healthy.example.test/jobs",
+          "healthy",
+          "not_required",
+        ) as { id: number }
+      ).id;
+      const insertCaptchaTask = store.sql(
+        `INSERT INTO needs_you
+           (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+         VALUES ('captcha', ?, '', ?, ?, 'text', '[]', 100) RETURNING id`,
+      );
+      const blockedCaptchaTask = (
+        insertCaptchaTask.get(
+          `source-access:${blockedCaptchaSite}`,
+          "https://captcha-blocked.example.test",
+          "BlockedCaptchaBoard: Cloudflare check still needs you on the open page.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        blockedCaptchaSite,
+        blockedCaptchaTask,
+        "https://captcha-blocked.example.test/jobs",
+      );
+      const healthyCaptchaTask = (
+        insertCaptchaTask.get(
+          `source-access:${healthyCaptchaSite}`,
+          "https://captcha-healthy.example.test",
+          "HealthyCaptchaBoard: Cloudflare check still needs you on the open page.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        healthyCaptchaSite,
+        healthyCaptchaTask,
+        "https://captcha-healthy.example.test/jobs",
+      );
       store.close();
 
       const reopened = openJobStore(file);
@@ -1264,6 +1313,8 @@ describe("legacy state startup reconciliation", () => {
       expect(taskResolvedAt(truncatedTask)).not.toBeNull();
       expect(taskResolvedAt(genuineTask)).toBeNull();
       expect(taskResolvedAt(appSignInTask)).toBeNull();
+      expect(taskResolvedAt(blockedCaptchaTask)).toBeNull();
+      expect(taskResolvedAt(healthyCaptchaTask)).not.toBeNull();
 
       expect(siteState(healthySite)).toEqual({
         health: "healthy",
@@ -1285,6 +1336,10 @@ describe("legacy state startup reconciliation", () => {
         health: "needs_sign_in",
         sign_in_state: "required",
       });
+      expect(siteState(blockedCaptchaSite)).toEqual({
+        health: "blocked",
+        sign_in_state: "unknown",
+      });
       expect(
         (
           reopened
@@ -1292,6 +1347,13 @@ describe("legacy state startup reconciliation", () => {
             .get() as { n: number }
         ).n,
       ).toBe(2);
+      expect(
+        (
+          reopened
+            .sql("SELECT n FROM needs_you_counts WHERE kind = 'captcha'")
+            .get() as { n: number }
+        ).n,
+      ).toBe(1);
       const cfResolvedAt = taskResolvedAt(cloudflareTask);
       reopened.close();
 
@@ -2687,6 +2749,48 @@ describe("legacy state startup reconciliation", () => {
           searchPages: null,
           applyAtOnce: null,
           waitingPages: null,
+        });
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
+  it("persists externalBrowser mode with optimistic-concurrency expected check on fresh and NULL-column rows", () => {
+    withFile((file) => {
+      const first = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(first);
+        // Simulate an upgraded workspace whose newly added column starts NULL.
+        first
+          .sql("UPDATE profile_settings SET external_browser_mode = NULL WHERE id = 1")
+          .run();
+        expect(prefs.settings.read().externalBrowser?.mode).toBe("built_in_only");
+        prefs.settings.patch({
+          fields: {
+            "externalBrowser.mode": "auto_switch_on_issue",
+            "externalBrowser.pinnedBrowserId": "chrome-personal",
+          },
+          expected: {
+            "externalBrowser.mode": "built_in_only",
+            "externalBrowser.pinnedBrowserId": null,
+          },
+          lists: {},
+        });
+        expect(prefs.settings.read().externalBrowser).toMatchObject({
+          mode: "auto_switch_on_issue",
+          pinnedBrowserId: "chrome-personal",
+        });
+      } finally {
+        first.close();
+      }
+
+      const reopened = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(reopened);
+        expect(prefs.settings.read().externalBrowser).toMatchObject({
+          mode: "auto_switch_on_issue",
+          pinnedBrowserId: "chrome-personal",
         });
       } finally {
         reopened.close();

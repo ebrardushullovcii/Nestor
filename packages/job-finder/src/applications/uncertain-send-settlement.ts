@@ -279,7 +279,17 @@ export async function settleAllUnsettledApplicationSends(
   const settledOutcomes: SubmissionOutcomeRecord[] = [];
   let failedCount = 0;
 
-  for (const entry of unsettled) {
+  // A sibling's non-submission depends on the primary confirmation. Write
+  // that first even when the selected call is older. If its ledger revision
+  // changed or the write failed, leave the other calls uncertain for retry.
+  const targets = primary
+    ? [primary, ...unsettled.filter((entry) => entry !== primary)]
+    : unsettled;
+  for (const entry of targets) {
+    if (primary && entry !== primary && !settledOutcomes.length) {
+      failedCount += 1;
+      continue;
+    }
     const ledger = await input.repository.getSubmissionIdempotencyRecord(
       entry.idempotencyKey,
     );

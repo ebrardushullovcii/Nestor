@@ -315,17 +315,19 @@ test("a request the service never finished answering counts as busy, not failed"
   );
 });
 
-test("a retired-model 404 parks work once with a Settings > AI message, never loops and never becomes a Needs you step", async () => {
+test.each([
+  [404, "Model muse-ember-1.1-free not found"],
+  [400, "Upstream request failed: Model is unavailable."],
+] as const)("an unavailable route (HTTP %i) parks work once with a Settings > AI message, never loops and never becomes a Needs you step", async (status, message) => {
   const fetchMock = vi.fn(() =>
     Promise.resolve(
       new Response(
         JSON.stringify({
           error: {
-            type: "not_found_error",
-            message: "Model muse-ember-1.1-free not found",
+            message,
           },
         }),
-        { status: 404, headers: { "content-type": "application/json" } },
+        { status, headers: { "content-type": "application/json" } },
       ),
     ),
   );
@@ -345,14 +347,14 @@ test("a retired-model 404 parks work once with a Settings > AI message, never lo
         reasoningTask: "apply",
       });
     const error: unknown = await turn().catch((caught: unknown) => caught);
-    // One request: a 404 is not retried.
+    // One request: an unavailable route is not retried.
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const failure = getAiProviderAccessFailure(error);
     expect(failure).toMatchObject({ reason: "route", owner: "person" });
     expect(failure?.message).toBe(AI_ACCESS_MESSAGES.route);
     expect(failure?.message).toContain("Settings > AI");
     expect(failure?.message).not.toContain("Needs you");
-    expect(failure?.providerMessage).toContain("not found");
+    expect(failure?.providerMessage).toContain(message);
     // Queued work waits on the refusal: Daily run pauses, applications park.
     expect(aiAccessStatus()).toBe("blocked");
     expect(refused).toEqual(["route"]);

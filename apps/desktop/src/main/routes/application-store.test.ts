@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   needDetails: vi.fn(),
   answeredFields: vi.fn().mockReturnValue([]),
   openExternal: vi.fn(),
+  openPersonalHandoff: vi.fn().mockResolvedValue(false),
   getJob: vi.fn(),
   getSubmissionOutcomeRecord: vi.fn(),
   listSubmissionOutcomeRecords: vi.fn(),
@@ -46,6 +47,9 @@ const mocks = vi.hoisted(() => ({
     vi.fn<(input: SubmissionOutcomeResolutionInput) => Promise<unknown>>(),
   reviseKeylessSubmissionOutcome: vi.fn(),
   releaseOwnedTabs: vi.fn(),
+}));
+vi.mock("../services/browser/companion/load-companion-relay", () => ({
+  openPersonalHandoff: mocks.openPersonalHandoff,
 }));
 vi.mock("electron", () => ({
   shell: {
@@ -170,6 +174,17 @@ it("routes a blocked posting to the system browser or to its retained applicatio
   ).resolves.toBe(true);
   expect(mocks.openApplication).toHaveBeenCalledExactlyOnceWith(9);
   expect(mocks.openExternal).toHaveBeenCalledOnce();
+});
+
+it("opens a personal handoff in the selected profile and never falls through to another profile on error", async () => {
+  const blockedUrl = "https://apply.example.test/job";
+  mocks.needDetails.mockReturnValue({ task: { blockedUrl }, applications: [] });
+  mocks.openPersonalHandoff.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("Offline"));
+  await expect(runNeedsYouCommand("open_need", { id: 7 })).resolves.toBe(true);
+  expect(mocks.openPersonalHandoff).toHaveBeenCalledWith(7, blockedUrl);
+  await expect(runNeedsYouCommand("open_need", { id: 7 })).rejects.toThrow("Offline");
+  expect(mocks.openExternal).not.toHaveBeenCalled();
+  expect(mocks.openApplication).not.toHaveBeenCalled();
 });
 
 // The preload passes these calls through, so main is where they are checked.

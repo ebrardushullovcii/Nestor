@@ -372,6 +372,7 @@ export function createListingSearchEngine(deps: {
       // The browser collector merges the fallback's cards and coverage. Keep
       // the model's access reason alongside that merged result.
       let blockedBy: SourceInventory["blockedBy"];
+      let parkedSecurityCheck = false;
       const navigateFallback = async (
         portalUrl?: string,
       ): Promise<SourceInventory> => {
@@ -466,6 +467,7 @@ export function createListingSearchEngine(deps: {
               ? { countryOptionFallbacks: context.countryOptionFallbacks }
               : {}),
             inventoryOnly: true,
+            ...(portalUrl ? { afterRenderedRead: true } : {}),
             ...(lookupKnownUrls ? { lookupKnownUrls } : {}),
             ...(earlier
               ? {
@@ -565,13 +567,22 @@ export function createListingSearchEngine(deps: {
             result.agentMetadata.incomplete === false
           : result.inventoryCompleteness === "complete";
         const accessReason = result.agentMetadata?.accessBlockerReason;
+        const phaseMode = result.agentMetadata?.phaseCompletionMode;
+        const hasParkedTab = Boolean(
+          result.agentMetadata?.parkedTab?.tabId?.trim(),
+        );
         blockedBy =
           accessReason === "auth_required"
             ? "sign_in"
             : accessReason === "site_protection"
               ? "security_check"
               : undefined;
-        const needsYou = blockedBy !== undefined;
+        parkedSecurityCheck =
+          blockedBy === "security_check" &&
+          !complete &&
+          hasParkedTab &&
+          (phaseMode == null || phaseMode === "blocked_site_protection");
+        const needsYou = blockedBy === "sign_in" || parkedSecurityCheck;
         // A collection the model finished, without leaving the
         // person a step, is not repeated after a restart. One an
         // outage or error cut short continues from where it was,
@@ -581,6 +592,7 @@ export function createListingSearchEngine(deps: {
           pagesRead: result.agentMetadata?.pagesCovered ?? 0,
           complete,
           needsYou,
+          ...(blockedBy ? { blockedBy } : {}),
           notes: [
             ...(result.agentMetadata?.phaseCompletionReason
               ? [result.agentMetadata.phaseCompletionReason]
@@ -595,7 +607,7 @@ export function createListingSearchEngine(deps: {
             ? { stoppedAtBoundary: true }
             : {}),
           ...(activeOpeningsFallback ? { listsOnlyActiveOpenings: true } : {}),
-          ...(!complete && !needsYou ? { cutShort: true } : {}),
+          ...(!complete && !needsYou && !blockedBy ? { cutShort: true } : {}),
         };
         if (input.navigation) {
           signal.throwIfAborted();
@@ -766,19 +778,19 @@ export function createListingSearchEngine(deps: {
             : collectSource(collectInput),
       );
       if (!blockedBy) return inventory;
-      // The source Needs you flow asks the person to sign in. A security
-      // check belongs in the search result, including on a linked index.
-      return blockedBy === "security_check"
-        ? {
-            ...inventory,
-            blockedBy,
-            needsYou: false,
-            notes: [
-              "A browser security check blocked the search.",
-              ...inventory.notes,
-            ],
-          }
-        : { ...inventory, blockedBy };
+      // Only a parked interactive site-protection handoff opens a personal
+      // verification ticket; unparked security checks stay in the search result.
+      if (blockedBy === "security_check") {
+        return {
+          ...inventory,
+          blockedBy,
+          needsYou: parkedSecurityCheck,
+          notes: inventory.notes.length
+            ? inventory.notes
+            : ["A browser security check blocked the search."],
+        };
+      }
+      return { ...inventory, blockedBy };
     },
     screenCards: (input) => {
       const goals = roleScreenGoalsFor(input.context, input.settings);
@@ -978,6 +990,7 @@ export function createListingSearchEngine(deps: {
                     },
                     sourceId: card.sourceId,
                     sourceLabel: card.sourceLabel,
+                    ...(passive ? { afterRenderedRead: true } : {}),
                     context,
                     signal: input.signal,
                   },

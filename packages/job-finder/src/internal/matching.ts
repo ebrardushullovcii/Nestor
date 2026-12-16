@@ -86,6 +86,7 @@ type AtsProviderHostRule = {
   provider: string;
   exact?: readonly string[];
   suffixes?: readonly string[];
+  tenantDomain?: string;
 };
 
 // Metadata taxonomy only: these hosts label saved jobs with the ATS provider
@@ -97,6 +98,15 @@ const ATS_PROVIDER_HOST_RULES: readonly AtsProviderHostRule[] = [
   { provider: "Workday", suffixes: ["myworkdayjobs.com"] },
   { provider: "Ashby", suffixes: ["ashbyhq.com"] },
   { provider: "iCIMS", suffixes: ["icims.com", "icims.eu"] },
+  { provider: "Workable", suffixes: ["workable.com"] },
+  { provider: "SmartRecruiters", suffixes: ["smartrecruiters.com"] },
+  { provider: "Pinpoint", suffixes: ["pinpointhq.com"] },
+  { provider: "Recruitee", suffixes: ["recruitee.com"] },
+  { provider: "Breezy", suffixes: ["breezy.hr"] },
+  { provider: "Rippling", exact: ["ats.rippling.com"] },
+  { provider: "Personio", suffixes: ["jobs.personio.de", "jobs.personio.com"] },
+  { provider: "Teamtailor", suffixes: ["teamtailor.com"] },
+  { provider: "BambooHR", tenantDomain: "bamboohr.com" },
 ];
 
 function parseHttpUrlHostname(value: string | null): string | null {
@@ -125,6 +135,15 @@ function matchesAtsProviderHostRule(
   hostname: string,
   rule: AtsProviderHostRule,
 ): boolean {
+  if (rule.tenantDomain) {
+    const [tenant, ...domain] = hostname.split(".");
+    return (
+      !!tenant &&
+      tenant !== "www" &&
+      /^[a-z0-9-]+$/u.test(tenant) &&
+      domain.join(".") === rule.tenantDomain
+    );
+  }
   if (rule.exact?.includes(hostname)) {
     return true;
   }

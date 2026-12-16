@@ -33,7 +33,7 @@ export const { compactResponseText } = createResponseTextCompactor({
     defaultTreeAdapter.isTextNode(node as DefaultTreeAdapterTypes.Node),
 });
 
-const SEND_NETWORK_QUIET_MS = 1_000;
+const SEND_NETWORK_QUIET_MS = 500;
 // The live press owns its responses until finish. The form watcher can still
 // report an answer arriving afterwards, even for a request the press started.
 const activeSendRequests = new WeakSet<Request>();

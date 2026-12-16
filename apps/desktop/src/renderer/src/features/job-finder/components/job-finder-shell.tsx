@@ -626,10 +626,10 @@ export function JobFinderShell({
         id: "applications",
         label: "Applications",
         // The recorded job stage includes historical and self-reported
-        // outcomes. It cannot establish delivery to the employer.
+        // outcomes across every status (awaiting reply, interview, offer, closed).
         count: toDestinationBadgeCount(stageCounts?.applied ?? 0),
         countKind: "inventory",
-        countNoun: "applied",
+        countNoun: "total",
         carriesCount: true,
         countScoped: true,
         icon: FileText,
@@ -820,6 +820,26 @@ export function JobFinderShell({
   }
 
   function handleScreenChange(nextScreen: string) {
+    // Clicking any left-rail destination yields an open Browser Peek sheet and
+    // reveals the destination page in narrow Assistant mode.
+    assistant?.setNarrowView("page");
+    const browser = window.nestor?.browser;
+    if (browser) {
+      void browser
+        .getState()
+        .then((sheet) => {
+          if (
+            sheet &&
+            sheet.phase !== "closed" &&
+            sheet.presentation !== "minimized"
+          ) {
+            return browser.command({ type: "minimize" });
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
+
     const nextPath =
       nextScreen === "profile"
         ? profileSetupState
@@ -1012,6 +1032,21 @@ export function JobFinderShell({
   );
 
   const sideWidth = isRail ? SIDEBAR_RAIL_WIDTH : SIDEBAR_EXPANDED_WIDTH;
+  useLayoutEffect(() => {
+    const updateSideWidth = () => {
+      const hidden = window.matchMedia?.("(max-width: 639px)").matches ?? false;
+      document.documentElement.style.setProperty(
+        "--job-finder-side-width",
+        hidden ? "0px" : sideWidth,
+      );
+    };
+    updateSideWidth();
+    window.addEventListener("resize", updateSideWidth);
+    return () => {
+      window.removeEventListener("resize", updateSideWidth);
+      document.documentElement.style.removeProperty("--job-finder-side-width");
+    };
+  }, [sideWidth]);
   const needsYouBadge = actionScreen?.count ?? 0;
   const needsYouActive = activeScreen === "actions";
 
@@ -1141,6 +1176,7 @@ export function JobFinderShell({
             />
             <AssistantToggle platform={platform} />
             <BrowserPeek
+              routeKey={`${location.pathname}${location.search}`}
               onOpenNeed={(taskId, applicationId) =>
                 void navigate(itemDetailsRoute(taskId, applicationId))
               }

@@ -253,6 +253,7 @@ export interface ClaimableApplication {
   queuedInBulk: number;
   personSend: number;
   company: string;
+  title: string;
   url: string;
   applyUrl: string | null;
 }
@@ -2546,7 +2547,7 @@ export function createApplicationStore(store: JobStore) {
     ): Iterable<ClaimableApplication> {
       yield* sql(`SELECT a.id, a.attempt, a.mode, a.state, a.queued_at AS queuedAt,
           a.queued_in_bulk AS queuedInBulk, a.person_send AS personSend,
-          j.company, j.url, j.apply_url AS applyUrl
+          j.company, j.title, j.url, j.apply_url AS applyUrl
         FROM applications a JOIN jobs j ON j.id=a.job_id
         WHERE ${CLAIMABLE_APPLICATION} ORDER BY a.queued_at, a.id`).iterate(
         ...claimParameters(rejectedIds, factsRecheck, deferredIds),

@@ -11,7 +11,9 @@
     "assistant-lane": "node scripts/run-assistant-lane.mjs",
     "assistant-outcomes": "node scripts/run-assistant-outcomes.mjs",
     "search-relevance": "node scripts/run-search-relevance.mjs",
-    "resume-lane": "node scripts/run-resume-lane.mjs"
+    "resume-lane": "node scripts/run-resume-lane.mjs",
+    "multi-ats-eval": "node scripts/eval-multi-ats.mjs",
+    "regression-suite": "node scripts/run-regression-suite.mjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "0.1.97",

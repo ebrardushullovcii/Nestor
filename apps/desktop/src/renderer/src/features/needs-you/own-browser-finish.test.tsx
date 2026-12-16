@@ -759,7 +759,7 @@ it("filters non-application job-board search noise and never surfaces internal a
           answer: "Sam Sample",
           source: "chosen for this application",
           written: false,
-          groundedIn: ["profile.fullName"],
+          groundedIn: ["profile.fullName stored_fact name.full", "stored_fact"],
         },
         {
           fieldKey:

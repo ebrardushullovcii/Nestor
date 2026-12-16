@@ -19,6 +19,9 @@ function promptConfig(
   mode: ApplyAgentConfig["authority"]["mode"] = "autonomous_submit",
 ): ApplyAgentConfig {
   return {
+    // The task includes UTC milliseconds. A wall clock ending in :01.350Z
+    // would otherwise look like a hard-coded pay multiplier in the prompt.
+    now: () => new Date("2026-11-09T08:30:00.000Z"),
     hands: {} as ApplyAgentConfig["hands"],
     authority: {
       mode,
@@ -360,6 +363,11 @@ describe("createApplySystemPrompt", () => {
       );
       expect(prompt).toContain("Hispanic/Latino before Race");
       expect(prompt).toContain("inspect_pickers");
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "batch one select per missing option on the same ref",
+      );
+      expect(task).toContain("verify selectedItems");
       expect(prompt).toContain("type_keys/press_key");
       expect(prompt).toContain(
         "Use thenContinue for Next/Continue when required fields are answered",
@@ -456,6 +464,15 @@ describe("createApplySystemPrompt", () => {
       );
     });
 
+    it("distinguishes interviews from employment dates and covers requested prior roles", () => {
+      const config = taskConfig(mode);
+      const task = createApplyUserPrompt(config);
+      expect(task).toContain("availableStartDate is when employment can begin");
+      expect(task).toContain("An interview date or a time to take a call needs its own evidence");
+      expect(task).toContain("each requested role in the supplied history");
+      expect(task).toContain("Keep current roles open-ended");
+    });
+
     it("keeps legal declarations within their proven time and legal scope", () => {
       const prompt = createApplyUserPrompt(taskConfig(mode));
       expect(prompt).toContain("time window and legal scope cover the question");
@@ -488,6 +505,12 @@ describe("createApplySystemPrompt", () => {
       expect(task).toContain(
         "privacy and terms settings never cover the recording",
       );
+    });
+
+    it("distinguishes batching questions from grouping controls for one answer", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain("one forPerson item per independent answer");
+      expect(task).toContain("Use refs together only for one answer");
     });
 
     it("states one language rule in the task and the system prompt", () => {
@@ -1621,5 +1644,28 @@ describe("createApplySystemPrompt", () => {
     expect(policy).toContain("make one genuine attempt at a visual challenge");
     expect(policy).toContain("spawns a second repeating image grid");
     expect(policy).toContain("stop immediately and hand off cleanly");
+  });
+
+  it("blocks cross-currency EUR-to-INR pay reuse, prevents relocation+sponsorship and covered-remote eligibility false positives, and routes stuck UI controls to onPage: other", () => {
+    const task = createApplyUserPrompt(taskConfig("autonomous_submit"));
+    expect(task).toContain("INR or Lacs per annum");
+    expect(task).toContain("never type a foreign-currency string like 'EUR 45,000'");
+    expect(task).toContain(
+      "where the posting explicitly offers visa sponsorship and/or relocation support",
+    );
+    expect(task).toContain(
+      "the country where they perform the role is their home country",
+    );
+    expect(task).toContain("use onPage: other on the open tab");
+    expect(task).toContain(
+      "reserve onPage: own_browser strictly for server-side anti-bot/WAF rejections",
+    );
+    expect(task).toContain("call fill_fields and inspect_pickers in the same turn");
+    expect(task).toContain(
+      "finish in that SAME turn by passing sendOutcome directly inside finish",
+    );
+    expect(task).toContain(
+      "For searchable school, university, degree, discipline, or employer pickers, try at most 1–2 real searches",
+    );
   });
 });

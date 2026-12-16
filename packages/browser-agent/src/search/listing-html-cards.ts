@@ -293,6 +293,7 @@ export function extractHeadinglessVacancyCard(
   helpers: HeadinglessCardHelpers,
 ): HeadinglessVacancyCard | null {
   let anchor: Element | undefined;
+  let repeatedTitle: string | undefined;
   if (node.tagName === "a") {
     anchor = node;
   } else {
@@ -302,8 +303,31 @@ export function extractHeadinglessVacancyCard(
         !helpers.excluded(child) &&
         Boolean(helpers.link(child, pageUrl)),
     );
-    if (anchors.length !== 1) return null;
-    anchor = anchors[0]!;
+    if (anchors.length === 1) {
+      anchor = anchors[0]!;
+    } else {
+      // A full-card link and the visible title often point to the same
+      // posting. Employer, benefits and category links have other targets.
+      // Keep the wrapper's date, pay, location and other evidence together.
+      const byUrl = new Map<string, Element[]>();
+      for (const a of anchors) {
+        const href = helpers.link(a, pageUrl);
+        if (!helpers.attr(a, "href") || !href || href === pageUrl || !classifyVacancyHref(href, pageUrl)) continue;
+        const group = byUrl.get(href) ?? [];
+        group.push(a);
+        byUrl.set(href, group);
+      }
+      const repeated = [...byUrl.values()].filter((group) => group.length > 1);
+      const primary = repeated.at(0);
+      if (!primary || repeated.length !== 1) return null;
+      const labels = new Map<string, Element>();
+      for (const a of primary) {
+        const label = helpers.text(a).replace(/\s+/gu, " ").trim();
+        if (isCleanTitleText(label)) labels.set(label, a);
+      }
+      if (labels.size !== 1) return null;
+      [repeatedTitle, anchor] = [...labels.entries()][0]!;
+    }
     // When the anchor already carries the full card text, let the anchor node
     // itself emit the card to avoid duplicate wrapper processing.
     if (helpers.text(node) === helpers.text(anchor)) return null;
@@ -326,6 +350,7 @@ export function extractHeadinglessVacancyCard(
     .join(" ");
 
   const hasCardSemantics =
+    (repeatedTitle && children.some((child) => child.tagName === "time")) ||
     hrefKind === "strong_id" ||
     CARD_SEMANTIC_ATTR.test(nodeMarkers) ||
     children.some((child) =>
@@ -335,9 +360,9 @@ export function extractHeadinglessVacancyCard(
   if (!hasCardSemantics) return null;
 
   // 1. Prefer explicitly marked title/role elements (e.g. position-title, jobRole).
-  let titleNode: Element | undefined;
-  let title = "";
-  for (const child of children) {
+  let titleNode: Element | undefined = repeatedTitle ? anchor : undefined;
+  let title = repeatedTitle ?? "";
+  for (const child of repeatedTitle ? [] : children) {
     if (helpers.excluded(child)) continue;
     const marker = elementMarker(child, helpers.attr);
     if (!marker || !TITLE_SEMANTIC_ATTR.test(marker)) continue;

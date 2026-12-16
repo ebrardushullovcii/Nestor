@@ -1659,4 +1659,80 @@ describe("BrowserPeek Windows unavailable browser session import guidance", () =
       vi.unstubAllGlobals();
     }
   });
+
+  it("auto-resumes a bound application handoff when minimized after navigating away from the gate URL, without firing on a pure peek", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const previous = window.nestor;
+    const bound = {
+      ...openPage,
+      phase: "needs_you",
+      attention: {
+        kind: "challenge",
+        title: "Engineer · Lantern",
+        detail: "Complete sign-in",
+        handoff: { id: 88, source: false },
+      },
+      tabs: openPage.tabs.map((tab) => ({
+        ...tab,
+        url: "https://identity.example.test/login",
+      })),
+    } satisfies DesktopBrowserState;
+    const peek = peekBridge(bound);
+    const run = vi.fn().mockResolvedValue(true);
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { browser: peek.browser, needsYou: { run } },
+    });
+    try {
+      render(<BrowserPeek />);
+      const hide = await screen.findByRole("button", { name: "Hide browser" });
+
+      // Pure peek (URL unchanged) -> minimizing must NOT fire check_need.
+      fireEvent.click(hide);
+      await waitFor(() =>
+        expect(peek.command).toHaveBeenCalledWith({ type: "minimize" }),
+      );
+      expect(run).not.toHaveBeenCalled();
+
+      // Re-open, navigate away from /login to /application, then minimize -> auto-triggers check_need.
+      act(() =>
+        peek.emit({
+          ...bound,
+          revision: bound.revision + 1,
+          presentation: "peek",
+        }),
+      );
+      const hideAgain = await screen.findByRole("button", {
+        name: "Hide browser",
+      });
+      act(() =>
+        peek.emit({
+          ...bound,
+          revision: bound.revision + 2,
+          presentation: "peek",
+          tabs: bound.tabs.map((tab) => ({
+            ...tab,
+            url: "https://jobs.example.test/apply/confirmed",
+          })),
+        }),
+      );
+      fireEvent.click(hideAgain);
+      await waitFor(() =>
+        expect(run).toHaveBeenCalledExactlyOnceWith("check_need", { id: 88 }),
+      );
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "nestor", {
+        configurable: true,
+        value: previous,
+      });
+      vi.unstubAllGlobals();
+    }
+  });
 });

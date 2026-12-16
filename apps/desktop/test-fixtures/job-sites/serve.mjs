@@ -1,3 +1,4 @@
+import { createMultiAts } from "./multi-ats.mjs";
 import { createScaleRouter } from "./scale/router.mjs";
 import { handlePermitFit } from "./sites/permit-fit.mjs";
 import http from "node:http";
@@ -6,7 +7,7 @@ import console from "node:console";
 import process from "node:process";
 import { URL } from "node:url";
 import { appendFileSync, readFileSync } from "node:fs";
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { handleMoreSites, moreSites } from "./sites/router.mjs";
 import { handleRealUploadShapes } from "./real-upload-shapes.mjs";
 import { handleFillChores } from "./fill-chores.mjs";
@@ -114,7 +115,7 @@ const jobs = roles.map(([title, company, region, age], index) => ({
 const accounts = new Map();
 const sessions = new Map();
 const assets = new Map(
-  ["styles.css", "client.js"].map((name) => [
+  ["styles.css", "client.js", "multi-ats.js"].map((name) => [
     name,
     readFileSync(new URL(name, import.meta.url)),
   ]),
@@ -413,7 +414,7 @@ function workday(job, stage, session, error = "") {
 }
 
 // Node's built-in FormData parser handles multipart uploads without dependencies.
-async function readPost(req) {
+async function readPost(req, { hashFiles = false } = {}) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -435,7 +436,18 @@ async function readPost(req) {
     const entry =
       typeof value === "string"
         ? value
-        : { filename: value.name, size: value.size, type: value.type };
+        : {
+            filename: value.name,
+            size: value.size,
+            type: value.type,
+            ...(hashFiles
+              ? {
+                  sha256: createHash("sha256")
+                    .update(new Uint8Array(await value.arrayBuffer()))
+                    .digest("hex"),
+                }
+              : {}),
+          };
     if (Object.hasOwn(fields, key))
       fields[key] = Array.isArray(fields[key])
         ? [...fields[key], entry]
@@ -471,6 +483,146 @@ function hasResume(fields) {
   return fields.resume && fields.resume.filename && fields.resume.size > 0;
 }
 
+const multiAts = createMultiAts({ readPost, logPost, escape, input, yesNo });
+
+// SQL async-submit replica (synthetic). It exercises three apply invariants:
+// a native <select> whose valid answer is { value: "sql_select", label:
+// "SELECT" } beside a hidden mobile fallback holding "blank"; a 150ms async
+// step transition after Continue; and a script submit that first POSTs a
+// same-origin draft save (204 after 5ms) and only sends the real multipart
+// submit 320ms after the press. The audit records every request per run.
+const SQL_CHOICES = [
+  ["sql_select", "SELECT"],
+  ["sql_update", "UPDATE"],
+  ["sql_delete", "DELETE"],
+];
+const sqlRuns = new Map();
+const sqlRun = (run) => {
+  if (!sqlRuns.has(run)) sqlRuns.set(run, { attempts: [], requests: [] });
+  return sqlRuns.get(run);
+};
+let sqlAttemptId = 0;
+function sqlAsyncPage(run) {
+  const suffix = "?run=" + encodeURIComponent(run);
+  const options = SQL_CHOICES.map(
+    ([value, label]) => `<option value="${value}">${label}</option>`,
+  ).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Data Engineer</title><link href="/assets/styles.css" rel="stylesheet"></head>
+    <body><main><p class="fixture">Local replica · Synthetic applications only</p><h1>Data Engineer</h1>
+    <h2>Quartz Ledger</h2><p>Remote worldwide. Write and tune SQL for our reporting warehouse.</p>
+    <form id="application" method="post" enctype="multipart/form-data" action="/multi-ats/sql-async/submit${suffix}">
+      <section data-step="1"><h2>Step 1 of 2: Screening</h2>
+        ${input("name", "Full name")}${input("email", "Email", "email")}
+        <label class="field" for="sqlClause">Which SQL clause reads rows from a table? *<select id="sqlClause" name="sqlClause" required><option value="">Choose a clause</option>${options}</select></label>
+        <select hidden aria-hidden="true" tabindex="-1" class="mobile-select"><option value="blank" selected>Select...</option>${options}</select>
+        <button type="button" data-continue>Continue</button>
+      </section>
+      <section data-step="2" hidden><h2>Step 2 of 2: Documents</h2>
+        ${input("resume", "Resume / CV", "file")}
+        <button type="submit">Submit application</button>
+      </section>
+      <p role="status" id="sql-status"></p><p class="error" role="alert"></p>
+    </form></main>
+    <script>
+    (() => {
+      const form = document.getElementById("application");
+      const [first, second] = form.querySelectorAll("[data-step]");
+      const status = document.getElementById("sql-status");
+      const alert = form.querySelector('[role="alert"]');
+      form.querySelector("[data-continue]").addEventListener("click", () => {
+        const controls = [...first.querySelectorAll("input, select[name]")];
+        if (!controls.every((control) => control.reportValidity())) return;
+        status.textContent = "Saving your answers…";
+        setTimeout(() => {
+          first.hidden = true;
+          second.hidden = false;
+          status.textContent = "Step 2 of 2";
+        }, 150);
+      });
+      let busy = false;
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        busy = true;
+        const data = new FormData(form);
+        const started = performance.now();
+        await fetch("/multi-ats/sql-async/save${suffix}", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ draft: true, step: 2 }),
+        });
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, 320 - (performance.now() - started))));
+        const response = await fetch("/multi-ats/sql-async/submit${suffix}", {
+          method: "POST",
+          headers: { Accept: "application/json" },
+          body: data,
+        });
+        const entry = await response.json();
+        if (entry.accepted) {
+          document.querySelector("main").innerHTML =
+            "<h1>Thank you! Your application has been received.</h1><p>Confirmation #" + entry.id + "</p>";
+          return;
+        }
+        alert.textContent = "Please review: " + entry.invalid.join(", ");
+        busy = false;
+      });
+    })();
+    </script></body></html>`;
+}
+async function handleSqlAsync(req, url, { send, json }) {
+  const path = url.pathname;
+  const run = url.searchParams.get("run") || "default";
+  if (req.method === "GET" && path === "/multi-ats/apply/sql-async") {
+    send(200, sqlAsyncPage(run));
+    return true;
+  }
+  if (req.method === "GET" && path === "/multi-ats/sql-async/audit") {
+    const { attempts, requests } = sqlRun(run);
+    json(200, { run, attempts, requests });
+    return true;
+  }
+  if (req.method !== "POST") return false;
+  const receivedAt = Date.now();
+  if (path === "/multi-ats/sql-async/save") {
+    for await (const chunk of req) void chunk;
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 5));
+    sqlRun(run).requests.push({ path, receivedAt, status: 204 });
+    send(204, "");
+    return true;
+  }
+  if (path !== "/multi-ats/sql-async/submit") return false;
+  if (!req.headers["content-type"]?.startsWith("multipart/form-data")) {
+    send(415, "Use multipart form data");
+    return true;
+  }
+  const fields = await readPost(req, { hashFiles: true });
+  const invalid = ["name", "email"].filter(
+    (key) => typeof fields[key] !== "string" || !fields[key].trim(),
+  );
+  if (!SQL_CHOICES.some(([value]) => value === fields.sqlClause))
+    invalid.push("sqlClause");
+  if (!fields.resume?.filename || !fields.resume.size || !fields.resume.sha256)
+    invalid.push("resume");
+  const entry = {
+    id: ++sqlAttemptId,
+    run,
+    site: "sql-async",
+    fields,
+    invalid,
+    accepted: !invalid.length,
+  };
+  const state = sqlRun(run);
+  state.attempts.push(entry);
+  state.requests.push({
+    path,
+    receivedAt,
+    status: entry.accepted ? 200 : 422,
+  });
+  logPost(path + "?run=" + encodeURIComponent(run), fields);
+  json(entry.accepted ? 200 : 422, entry);
+  return true;
+}
 const scale = createScaleRouter({
   dispatch: (req, res) => server.emit("request", req, res),
   port: () => server.address().port,
@@ -495,6 +647,14 @@ const server = http.createServer(async (req, res) => {
     req.headers.cookie || "",
   );
   try {
+    if (
+      (path === "/multi-ats/apply/sql-async" ||
+        path.startsWith("/multi-ats/sql-async/")) &&
+      (await handleSqlAsync(req, url, { send, json }))
+    )
+      return;
+    if (path.startsWith("/multi-ats/"))
+      return await multiAts(req, url, { send, json });
     if (req.method === "GET" && path === "/lever-questions/apply/1")
       return send(200, leverChoiceQuestions());
     if (
@@ -810,7 +970,7 @@ const server = http.createServer(async (req, res) => {
         page(
           "",
           "Local replica job sites",
-          `<h1>Local replica job sites</h1><p>Choose a listing URL as a Job Finder source.</p><ul>${Object.entries(
+          `<h1>Local replica job sites</h1><p>Choose a listing URL as a Job Finder source.</p><ul><li><a href="/multi-ats/">Multi-ATS replica suite</a></li>${Object.entries(
             sites,
           )
             .map(

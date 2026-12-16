@@ -7,7 +7,10 @@ import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
 import { listLocalResumeTemplates } from "./job-finder-resume-catalog";
-import { renderResumeTemplateHtml } from "./job-finder-resume-renderer";
+import {
+  renderCoverLetterHtml,
+  renderResumeTemplateHtml,
+} from "./job-finder-resume-renderer";
 
 // R12: Senior Brief exported its wrapped contact line as
 // "| github.com/... | linkedin.com/..." because every item after the first
@@ -760,4 +763,355 @@ test("the Senior Brief contact line wraps onto a second line for this header", a
   expect(contact?.lines.length).toBeGreaterThan(1);
   const skills = lists.find((list) => list.className === "skill-pill-list");
   if (skills) expect(skills.lines.length).toBeGreaterThan(0);
+});
+
+type RenderEntry = ResumeRenderDocument["sections"][number]["entries"][number];
+
+function renderEntry(
+  id: string,
+  fields: Partial<RenderEntry> & { bulletTexts?: string[] },
+): RenderEntry {
+  const { bulletTexts = [], ...rest } = fields;
+  return {
+    id,
+    title: null,
+    subtitle: null,
+    location: null,
+    dateRange: null,
+    startDate: null,
+    endDate: null,
+    isCurrent: false,
+    heading: null,
+    summary: null,
+    ...rest,
+    bullets: bulletTexts.map((text, index) => ({ id: `${id}_${index}`, text })),
+  };
+}
+
+/** Every section a template places, so every rule a template draws appears. */
+const fullResume: ResumeRenderDocument = {
+  ...resume,
+  sections: [
+    {
+      id: "section_summary",
+      kind: "summary",
+      label: "Summary",
+      text: "Platform engineer who keeps payment systems reliable while teams ship weekly.",
+      bullets: [],
+      entries: [],
+    },
+    ...resume.sections,
+    {
+      id: "section_additional_skills",
+      kind: "skills",
+      label: "Additional Skills",
+      text: null,
+      bullets: [{ id: "sql", text: "SQL" }],
+      entries: [],
+    },
+    {
+      id: "section_experience",
+      kind: "experience",
+      label: "Experience",
+      text: null,
+      bullets: [],
+      entries: [
+        renderEntry("role_1", {
+          title: "Senior Platform Engineer",
+          subtitle: "Northwind Labs",
+          dateRange: "2021 – Present",
+          summary: "Own the payments platform and its on-call rotation.",
+          bulletTexts: ["Cut p95 latency by 60%.", "Led the Kafka migration."],
+        }),
+        renderEntry("role_2", {
+          title: "Platform Engineer",
+          subtitle: "Contoso",
+          dateRange: "2017 – 2021",
+          bulletTexts: ["Built the deploy pipeline.", "Ran incident reviews."],
+        }),
+      ],
+    },
+    {
+      id: "section_projects",
+      kind: "projects",
+      label: "Projects",
+      text: null,
+      bullets: [],
+      entries: [
+        renderEntry("project_1", {
+          title: "typed-outbox",
+          bulletTexts: ["Transactional outbox library."],
+        }),
+        renderEntry("project_2", {
+          title: "Status board",
+          bulletTexts: ["Incident status page."],
+        }),
+      ],
+    },
+    {
+      id: "section_education",
+      kind: "education",
+      label: "Education",
+      text: null,
+      bullets: [],
+      entries: [
+        renderEntry("degree_1", { title: "B.S. Computer Science", dateRange: "2013" }),
+        renderEntry("degree_2", { title: "Exchange semester", dateRange: "2012" }),
+      ],
+    },
+    {
+      id: "section_certifications",
+      kind: "certifications",
+      label: "Certifications",
+      text: null,
+      bullets: [],
+      entries: [
+        renderEntry("cert_1", { title: "CKAD", dateRange: "2022" }),
+        renderEntry("cert_2", { title: "AWS Solutions Architect", dateRange: "2021" }),
+      ],
+    },
+    {
+      id: "section_languages",
+      kind: "skills",
+      label: "Languages",
+      text: null,
+      bullets: [
+        { id: "en", text: "English" },
+        { id: "pt", text: "Portuguese" },
+      ],
+      entries: [],
+    },
+  ],
+};
+
+/**
+ * Horizontal rules drawn less than 0.2in apart with no text between them,
+ * which print as a doubled line.
+ */
+function findStackedRules() {
+  const rules: Array<{ y: number; left: number; right: number; name: string }> = [];
+  const drawn = (style: CSSStyleDeclaration, side: "Top" | "Bottom") =>
+    parseFloat(style.getPropertyValue(`border-${side.toLowerCase()}-width`)) > 0 &&
+    !["none", "hidden"].includes(
+      style.getPropertyValue(`border-${side.toLowerCase()}-style`),
+    );
+  for (const element of document.querySelectorAll<HTMLElement>(".page *")) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width < 40) continue;
+    const style = getComputedStyle(element);
+    const name = `${element.tagName.toLowerCase()}.${[...element.classList].join(".")}`;
+    if (drawn(style, "Top")) rules.push({ y: rect.top, left: rect.left, right: rect.right, name: `${name}:top` });
+    if (drawn(style, "Bottom")) rules.push({ y: rect.bottom, left: rect.left, right: rect.right, name: `${name}:bottom` });
+  }
+  const textRects: DOMRect[] = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  while (walker.nextNode()) {
+    if (!walker.currentNode.textContent?.trim()) continue;
+    range.selectNodeContents(walker.currentNode);
+    textRects.push(...range.getClientRects());
+  }
+  rules.sort((a, b) => a.y - b.y);
+  const stacked: string[] = [];
+  rules.forEach((upper, index) => {
+    for (const lower of rules.slice(index + 1)) {
+      const gap = lower.y - upper.y;
+      if (gap > 0.2 * 96) break;
+      if (gap < 1.5) continue;
+      const left = Math.max(upper.left, lower.left);
+      const right = Math.min(upper.right, lower.right);
+      const shorter = Math.min(upper.right - upper.left, lower.right - lower.left);
+      if (right - left < shorter * 0.6) continue;
+      const textBetween = textRects.some(
+        (rect) =>
+          rect.bottom > upper.y + 1 &&
+          rect.top < lower.y - 1 &&
+          rect.right > left &&
+          rect.left < right,
+      );
+      if (!textBetween) stacked.push(`${upper.name} / ${lower.name}`);
+    }
+  });
+  return stacked;
+}
+
+// Wave G PDF QA: the header, clusters, sections, headings and entries each
+// drew their own rule, so Longform printed four hairlines under its header
+// and most templates showed doubled lines between sections.
+test("draws one rule at each section boundary in every template", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.emulateMedia({ media: "print" });
+    for (const { id: templateId } of listLocalResumeTemplates()) {
+      await page.setContent(
+        renderResumeTemplateHtml({ renderDocument: fullResume, settings, templateId }),
+      );
+      expect({ templateId, stacked: await page.evaluate(findStackedRules) }).toEqual({
+        templateId,
+        stacked: [],
+      });
+    }
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+// Wave G PDF QA: Chromium prints a grid as one box. With the skills and
+// inline lines still grids in print, a Proof Portfolio skills section printed
+// its heading alone at the bottom of page one and its skills on page two.
+test("lays out skills and inline lines as breakable blocks in print", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.emulateMedia({ media: "print" });
+    for (const { id: templateId } of listLocalResumeTemplates()) {
+      await page.setContent(
+        renderResumeTemplateHtml({ renderDocument: fullResume, settings, templateId }),
+      );
+      const displays = await page.evaluate(() =>
+        [...document.querySelectorAll(".skill-groups, .skill-group, .inline-lines")].map(
+          (element) => getComputedStyle(element).display,
+        ),
+      );
+      expect(displays.length).toBeGreaterThan(0);
+      expect({ templateId, displays: [...new Set(displays)] }).toEqual({
+        templateId,
+        displays: ["block"],
+      });
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+// Wave G PDF QA: a box split across pages fills the rest of page one, so the
+// timeline and project rules drawn on the entry ran on into the margin below
+// the last line of a role that continued on page two.
+test.each(["modern_split", "career_pivot", "project_showcase"] as const)(
+  "%s draws entry rules beside the lines so they end with the text",
+  async (templateId) => {
+    const page = await browser.newPage();
+    try {
+      await page.emulateMedia({ media: "print" });
+      await page.setContent(
+        renderResumeTemplateHtml({ renderDocument: fullResume, settings, templateId }),
+      );
+      const entries = await page.evaluate(() =>
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            ":is(.section-timeline, .section-project-accent) .entry-block",
+          ),
+        ].map((entry) => {
+          const lines = [
+            ...entry.querySelectorAll<HTMLElement>(
+              ":scope > :not(ul), :scope > .resume-bullet-list > li",
+            ),
+          ];
+          return {
+            entryRule: getComputedStyle(entry).borderLeftWidth,
+            lineRules: lines.map((line) => getComputedStyle(line).borderLeftWidth),
+            ruleLefts: [
+              ...new Set(lines.map((line) => Math.round(line.getBoundingClientRect().left))),
+            ],
+            gaps: lines
+              .slice(1)
+              .map((line, index) =>
+                Math.round(
+                  line.getBoundingClientRect().top -
+                    lines[index]!.getBoundingClientRect().bottom,
+                ),
+              ),
+          };
+        }),
+      );
+      expect(entries.length).toBeGreaterThan(1);
+      for (const entry of entries) {
+        expect(entry.entryRule).toBe("0px");
+        expect(entry.lineRules.every((width) => width !== "0px")).toBe(true);
+        // One straight, unbroken rule down the entry.
+        expect(entry.ruleLefts).toHaveLength(1);
+        expect(entry.gaps.every((gap) => gap === 0)).toBe(true);
+      }
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+async function readLetterPdf(html: string, style?: string) {
+  const page = await browser.newPage({ offline: true });
+  try {
+    await page.setContent(html);
+    if (style) await page.addStyleTag({ content: style });
+    const pdf = await getDocument({
+      data: new Uint8Array(await page.pdf({ preferCSSPageSize: true })),
+      useWorkerFetch: false,
+      isEvalSupported: false,
+    }).promise;
+    try {
+      const pages = [];
+      for (let number = 1; number <= pdf.numPages; number += 1) {
+        const current = await pdf.getPage(number);
+        const { width } = current.getViewport({ scale: 1 });
+        const items = (await current.getTextContent()).items.flatMap((item) =>
+          "str" in item && item.str.trim() ? [item] : [],
+        );
+        pages.push({
+          width,
+          text: items.map((item) => item.str + (item.hasEOL ? "\n" : "")).join(""),
+          rightEdge: Math.max(
+            ...items.map((item) => Number(item.transform[4]) + item.width),
+          ),
+          fontSizes: [
+            ...new Set(
+              items.map(
+                (item) => Math.round(Math.abs(Number(item.transform[0])) * 10) / 10,
+              ),
+            ),
+          ],
+        });
+      }
+      return pages;
+    } finally {
+      await pdf.destroy();
+    }
+  } finally {
+    await page.close();
+  }
+}
+
+// Wave G PDF QA: a web address longer than the line ran past the margin and
+// Chromium shrank the whole letter to fit it, cutting off that line.
+test("a letter wraps a long web address inside its margins at full size", async () => {
+  const url =
+    "https://portfolio.example.test/Infrastrukturautomatisierungsarchitekturentscheidungsdokumentationsverzeichnis2024AbschlussberichtVersionFinal";
+  const pages = await readLetterPdf(
+    renderCoverLetterHtml(
+      `Dear Hiring Team,\n\nThe full report is at ${url} for review.\n\nKind regards,\nAvery Quinn`,
+      "Avery Quinn",
+    ),
+  );
+  expect(pages).toHaveLength(1);
+  const [letter] = pages;
+  const rightMargin = (20 / 25.4) * 72;
+  expect(letter!.rightEdge).toBeLessThanOrEqual(letter!.width - rightMargin + 1);
+  expect(letter!.fontSizes).toEqual([11.5]);
+  expect(letter!.text.replace(/\s+/gu, "")).toContain(url);
+});
+
+// Wave G PDF QA: a letter a few lines over one page printed its sign-off alone
+// on page two.
+test("a letter never prints its sign-off alone on the last page", async () => {
+  const body = Array.from({ length: 6 }, (_, index) => `Paragraph ${index + 1}.`);
+  const pages = await readLetterPdf(
+    renderCoverLetterHtml(
+      ["Dear Hiring Team,", ...body, "Kind regards,\nAvery Quinn"].join("\n\n"),
+      "Avery Quinn",
+    ),
+    // Fixed, unsplittable paragraphs leave room for everything but the
+    // sign-off on page one, whatever the installed fonts.
+    `p:not(:last-child) { height: 1.12in; break-inside: avoid; }`,
+  );
+  expect(pages).toHaveLength(2);
+  expect(pages[1]!.text).toContain("Paragraph 6.");
+  expect(pages[1]!.text).toContain("Kind regards,");
 });

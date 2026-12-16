@@ -534,7 +534,7 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
       snapshot
         .locator(APPLY_CLICKABLE_SELECTOR, "e")
         .evaluateAll(
-          (elements, [prefix, owned]): RawApplyClickable[] => {
+          (elements, [prefix, owned, controlSelector]): RawApplyClickable[] => {
             return elements.flatMap((element, index) => {
               // A button already has its own ref, with its form's action:
               // neither it nor anything inside it (a label span, an icon),
@@ -551,6 +551,43 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
                 if (node.matches(owned)) return [];
               const html = element as HTMLElement;
               const style = window.getComputedStyle(html);
+              // A plain <label for="..."> pointing to an already-visible
+              // non-toggle, non-file control only focuses that control, which
+              // already has its own cN handle. Keep labels for checkboxes,
+              // radios, file inputs, hidden controls, and interactive labels.
+              if (
+                element instanceof HTMLLabelElement &&
+                !element.hasAttribute("onclick") &&
+                !element.hasAttribute("role") &&
+                !element.hasAttribute("tabindex") &&
+                !element.hasAttribute("data-testid") &&
+                !element.matches(
+                  "[data-dropzone], [data-drop], [aria-dropeffect], [ondrop], [class*='dropzone' i], [class*='card'], [class*='tile']",
+                )
+              ) {
+                const control = element.control;
+                if (
+                  control instanceof HTMLElement &&
+                  !(
+                    control instanceof HTMLInputElement &&
+                    (control.type === "checkbox" ||
+                      control.type === "radio" ||
+                      control.type === "file" ||
+                      control.type === "hidden")
+                  ) &&
+                  control.matches(controlSelector)
+                ) {
+                  const controlStyle = window.getComputedStyle(control);
+                  if (
+                    controlStyle.display !== "none" &&
+                    controlStyle.visibility !== "hidden" &&
+                    controlStyle.opacity !== "0" &&
+                    control.getClientRects().length > 0
+                  ) {
+                    return [];
+                  }
+                }
+              }
               const label =
                 element.getAttribute("aria-label")?.trim() ||
                 (html.innerText ?? html.textContent ?? "").trim() ||
@@ -581,6 +618,7 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
           [
             `f${frameIndex}`,
             `${APPLY_ACTION_SELECTOR}, ${APPLY_LISTBOX_TRIGGER_SELECTOR}`,
+            APPLY_CONTROL_SELECTOR,
           ] as const,
         )
         .catch(() => [] as RawApplyClickable[]),
@@ -787,6 +825,22 @@ export const APPLY_PAGE_SELECTORS = {
  * `collectApplyDocumentSnapshot` keeps the same reading for the top page.
  */
 export function readApplyPlacements(elements: Element[]): RawApplyPlacement[] {
+  const hasFieldsCache = new Map<Element | ShadowRoot, boolean>();
+  const hasFields = (root: Element | ShadowRoot): boolean => {
+    const cached = hasFieldsCache.get(root);
+    if (cached !== undefined) return cached;
+    const found =
+      Boolean(
+        root.querySelector(
+          "input:not([type='hidden']):not([type='button']):not([type='submit']), select, textarea",
+        ),
+      ) ||
+      Array.from(root.querySelectorAll("*")).some(
+        (node) => node.shadowRoot && hasFields(node.shadowRoot),
+      );
+    hasFieldsCache.set(root, found);
+    return found;
+  };
   return elements.map((element) => {
     const words = (node: Element | null | undefined): string =>
       (node?.textContent ?? "").replace(/\s+/gu, " ").trim();
@@ -857,15 +911,6 @@ export function readApplyPlacements(elements: Element[]): RawApplyPlacement[] {
       (node.getRootNode() instanceof ShadowRoot
         ? (node.getRootNode() as ShadowRoot).host
         : null);
-    const hasFields = (root: Element | ShadowRoot): boolean =>
-      Boolean(
-        root.querySelector(
-          "input:not([type='hidden']):not([type='button']):not([type='submit']), select, textarea",
-        ),
-      ) ||
-      Array.from(root.querySelectorAll("*")).some(
-        (node) => node.shadowRoot && hasFields(node.shadowRoot),
-      );
     let inForm = Boolean(
       element.closest("form, fieldset, [role='form'], [role='group']"),
     );
@@ -915,8 +960,41 @@ export function collectApplyDocumentSnapshot(
   selectors: typeof APPLY_PAGE_SELECTORS & { controlRefPrefix?: string },
   redactCredentials = false,
 ) {
-  const matching = (selector: string) =>
-    elements.filter((element) => element.matches(selector));
+  const matchingCache = new Map<string, Element[]>();
+  const matching = (selector: string) => {
+    let list = matchingCache.get(selector);
+    if (!list) {
+      list = elements.filter((element) => element.matches(selector));
+      matchingCache.set(selector, list);
+    }
+    return list;
+  };
+  const styleCache = new Map<Element, CSSStyleDeclaration>();
+  const computedStyle = (element: Element): CSSStyleDeclaration => {
+    let style = styleCache.get(element);
+    if (!style) {
+      style = getComputedStyle(element);
+      styleCache.set(element, style);
+    }
+    return style;
+  };
+  const rectCache = new Map<Element, DOMRect>();
+  const boundingRect = (element: Element): DOMRect => {
+    let rect = rectCache.get(element);
+    if (!rect) {
+      rect = element.getBoundingClientRect();
+      rectCache.set(element, rect);
+    }
+    return rect;
+  };
+  const docScrollWidth = Math.max(
+    innerWidth,
+    document.documentElement.scrollWidth,
+  );
+  const docScrollHeight = Math.max(
+    innerHeight,
+    document.documentElement.scrollHeight,
+  );
   const parentOf = (node: Element): Element | null => {
     const root = node.getRootNode();
     return (
@@ -934,7 +1012,7 @@ export function collectApplyDocumentSnapshot(
     if (existing) return existing;
     const parent = parentOf(element);
     const ancestor = parent && inheritedVisibility(parent);
-    const style = getComputedStyle(element);
+    const style = computedStyle(element);
     const visibility = {
       ariaHidden:
         ancestor?.ariaHidden === true ||
@@ -952,12 +1030,12 @@ export function collectApplyDocumentSnapshot(
     return visibility;
   };
   const fieldVisibility = (element: Element) => {
-    const rect = element.getBoundingClientRect();
+    const rect = boundingRect(element);
     return {
-      x: rect.x,
-      y: rect.y,
-      width: rect.width,
-      height: rect.height,
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
       viewportWidth: innerWidth,
       viewportHeight: innerHeight,
       inViewport:
@@ -970,18 +1048,22 @@ export function collectApplyDocumentSnapshot(
       offCanvas:
         rect.right <= 0 ||
         rect.bottom <= 0 ||
-        rect.left + scrollX >=
-          Math.max(innerWidth, document.documentElement.scrollWidth) ||
-        rect.top + scrollY >=
-          Math.max(innerHeight, document.documentElement.scrollHeight),
+        rect.left + scrollX >= docScrollWidth ||
+        rect.top + scrollY >= docScrollHeight,
       zeroSize: rect.width === 0 || rect.height === 0,
       ...inheritedVisibility(element),
     };
   };
+  const visibleCache = new Map<Element, boolean>();
   const painted = (facts: ReturnType<typeof fieldVisibility>) =>
     !facts.ariaHidden && !facts.cssHidden && !facts.zeroSize;
-  const isElementVisible = (element: Element): boolean =>
-    painted(fieldVisibility(element));
+  const isElementVisible = (element: Element): boolean => {
+    const cached = visibleCache.get(element);
+    if (cached !== undefined) return cached;
+    const result = painted(fieldVisibility(element));
+    visibleCache.set(element, result);
+    return result;
+  };
   const chromeLandmark = (element: Element) =>
     element.matches(
       "footer, nav, search, [role='contentinfo'], [role='navigation'], [role='search'], [role='banner']",
@@ -1009,11 +1091,16 @@ export function collectApplyDocumentSnapshot(
     }
     return true;
   };
-  const inPageChrome = (element: Element) => {
+  const chromeCache = new Map<Element, boolean>();
+  const inPageChrome = (element: Element): boolean => {
     if (isStandaloneSearchControl(element)) return true;
-    for (let node: Element | null = element; node; node = parentOf(node))
-      if (chromeLandmark(node)) return true;
-    return false;
+    const cached = chromeCache.get(element);
+    if (cached !== undefined) return cached;
+    const parent = parentOf(element);
+    const result =
+      chromeLandmark(element) || (parent !== null && inPageChrome(parent));
+    chromeCache.set(element, result);
+    return result;
   };
   const fieldDescriptions = matching(selectors.controls).flatMap((control) => {
     const root = control.getRootNode();
@@ -1039,7 +1126,20 @@ export function collectApplyDocumentSnapshot(
       }),
     ];
   });
+  const liveRegionRootCache = new Map<Node, boolean>();
+  const rootHasLiveRegion = (node: Node): boolean => {
+    const root = node.getRootNode();
+    let has = liveRegionRootCache.get(root);
+    if (has === undefined) {
+      has =
+        (root instanceof Document || root instanceof ShadowRoot) &&
+        root.querySelector('[role="status"], [aria-live="polite"]') !== null;
+      liveRegionRootCache.set(root, has);
+    }
+    return has;
+  };
   const hiddenPickerAnnouncement = (node: HTMLElement): boolean => {
+    if (!rootHasLiveRegion(node)) return false;
     const region = node.closest('[role="status"], [aria-live="polite"]');
     if (
       !region ||
@@ -1165,15 +1265,22 @@ export function collectApplyDocumentSnapshot(
   const renderedText = (
     root: ParentNode,
     skipLargeListboxes = false,
+    knownRootStyle?: CSSStyleDeclaration | null,
   ): string => {
     const parts: string[] = [];
-    const rootStyle = root instanceof Element ? getComputedStyle(root) : null;
+    const rootStyle =
+      knownRootStyle !== undefined
+        ? knownRootStyle
+        : root instanceof Element
+          ? computedStyle(root)
+          : null;
     if (
       rootStyle &&
       (rootStyle.display === "none" ||
         rootStyle.contentVisibility === "hidden" ||
         (root instanceof Element &&
-          root.matches("[hidden], [aria-hidden='true']")) ||
+          (root.hasAttribute("hidden") ||
+            root.getAttribute("aria-hidden") === "true")) ||
         Number(rootStyle.opacity || "1") === 0)
     )
       return "";
@@ -1195,7 +1302,7 @@ export function collectApplyDocumentSnapshot(
         ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"].includes(node.tagName)
       )
         continue;
-      const style = getComputedStyle(node);
+      const style = computedStyle(node);
       if (style.display !== "contents" && !isElementVisible(node)) continue;
       if (hiddenPickerAnnouncement(node)) continue;
       if (skipLargeListboxes && isLargeOpenListbox(node)) continue;
@@ -1203,7 +1310,13 @@ export function collectApplyDocumentSnapshot(
         style.display,
       );
       if (block) parts.push("\n");
-      parts.push(renderedText(node.shadowRoot ?? node, skipLargeListboxes));
+      parts.push(
+        renderedText(
+          node.shadowRoot ?? node,
+          skipLargeListboxes,
+          node.shadowRoot ? null : style,
+        ),
+      );
       if (block) parts.push("\n");
     }
     return parts.join(" ");
@@ -1244,6 +1357,24 @@ export function collectApplyDocumentSnapshot(
   };
   // The same reading as `readApplyPlacements`; this function is serialized
   // on its own and cannot call it.
+  const nearbyBoxTextCache = new Map<Element, string>();
+  const hasFieldsCache = new Map<Element | ShadowRoot, boolean>();
+  const hasFields = (root: Element | ShadowRoot): boolean => {
+    const cached = hasFieldsCache.get(root);
+    if (cached !== undefined) return cached;
+    const found =
+      Boolean(
+        root.querySelector(
+          "input:not([type='hidden']):not([type='button']):not([type='submit']), select, textarea",
+        ),
+      ) ||
+      Array.from(root.querySelectorAll("*")).some(
+        (node) => node.shadowRoot && hasFields(node.shadowRoot),
+      );
+    hasFieldsCache.set(root, found);
+    return found;
+  };
+  const documentForms = Array.from(document.forms);
   const placement = (element: Element): RawApplyPlacement => {
     const words = (node: Element | null | undefined): string =>
       (node?.textContent ?? "").replace(/\s+/gu, " ").trim();
@@ -1288,13 +1419,17 @@ export function collectApplyDocumentSnapshot(
     ) {
       // Beyond a named section, look only as far as small boxes reach.
       if (section && box.getElementsByTagName("*").length > 400) break;
-      const clone = box.cloneNode(true) as Element;
-      clone
-        .querySelectorAll(
-          "button, a, input, select, textarea, svg, [role='button']",
-        )
-        .forEach((node) => node.remove());
-      const text = words(clone);
+      let text = nearbyBoxTextCache.get(box);
+      if (text === undefined) {
+        const clone = box.cloneNode(true) as Element;
+        clone
+          .querySelectorAll(
+            "button, a, input, select, textarea, svg, [role='button']",
+          )
+          .forEach((node) => node.remove());
+        text = words(clone);
+        nearbyBoxTextCache.set(box, text);
+      }
       if (text.length > 300) break;
       if (text) {
         nearby = text;
@@ -1311,15 +1446,6 @@ export function collectApplyDocumentSnapshot(
       (node.getRootNode() instanceof ShadowRoot
         ? (node.getRootNode() as ShadowRoot).host
         : null);
-    const hasFields = (root: Element | ShadowRoot): boolean =>
-      Boolean(
-        root.querySelector(
-          "input:not([type='hidden']):not([type='button']):not([type='submit']), select, textarea",
-        ),
-      ) ||
-      Array.from(root.querySelectorAll("*")).some(
-        (node) => node.shadowRoot && hasFields(node.shadowRoot),
-      );
     let inForm = Boolean(
       element.closest("form, fieldset, [role='form'], [role='group']"),
     );
@@ -1354,7 +1480,7 @@ export function collectApplyDocumentSnapshot(
   const completedVerificationCodes = new Set<string>();
   const controls = ((elements: Element[]): RawApplyControl[] => {
     const isListboxPlaceholder = (text: string) =>
-      /^(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an? (?:option|answer|value|item)))?)?[\s.…]*$/iu.test(
+      /^[-–—\s.…]*(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an? (?:option|answer|value|item)))?)?[-–—\s.…]*$/iu.test(
         text,
       );
     const stripPickerPlaceholder = (text: string): string => {
@@ -1384,7 +1510,7 @@ export function collectApplyDocumentSnapshot(
         const child = originals[index]!;
         if (omit?.(child) || child.matches(labelNoise)) copies[index]?.remove();
         else {
-          const { display, visibility } = getComputedStyle(child);
+          const { display, visibility } = computedStyle(child);
           if (display === "none" || visibility === "hidden")
             copies[index]?.remove();
         }
@@ -1428,6 +1554,15 @@ export function collectApplyDocumentSnapshot(
     ): string => {
       if (!element || (!allowReferencedContent && element.matches(labelNoise)))
         return "";
+      if (element.childElementCount === 0) {
+        const raw = element.textContent ?? "";
+        return cleanLabel(
+          raw.trimStart().startsWith("Question Body") &&
+            raw.trim() !== "Question Body"
+            ? raw.replace(/^\s*Question Body/u, "")
+            : raw,
+        );
+      }
       const clone = cloneLabel(element, (child) => child === omit);
       clone
         .querySelectorAll(
@@ -1638,6 +1773,35 @@ export function collectApplyDocumentSnapshot(
       "a[href], button, input, select, textarea, [role='button'], [role='link'], [role='status'], [role='alert'], [aria-live], [aria-busy='true']";
     const plainSectionTitle = (element: Element) =>
       !element.matches(sectionAction) && !element.querySelector(sectionAction);
+    const sectionNameCache = new Map<Element, string>();
+    const sectionNameOf = (parent: Element): string => {
+      let cached = sectionNameCache.get(parent);
+      if (cached !== undefined) return cached;
+      cached = parent.matches("fieldset")
+        ? labelText(parent.querySelector(":scope > legend"))
+        : parent.matches(
+              "section, form, [role='group'], [role='radiogroup'], [role='region']",
+            )
+          ? parent.getAttribute("aria-label")?.trim() ||
+            referencedLabels(parent)
+              .filter(plainSectionTitle)
+              .map((label) => labelText(label))
+              .join(" ")
+              .trim() ||
+            labelText(
+              Array.from(
+                parent.querySelectorAll(
+                  ":scope > h1, :scope > h2, :scope > h3",
+                ),
+              ).find(
+                (heading) =>
+                  isElementVisible(heading) && plainSectionTitle(heading),
+              ) ?? null,
+            )
+          : "";
+      sectionNameCache.set(parent, cached);
+      return cached;
+    };
     const sectionPath = (element: Element): string[] => {
       const names: string[] = [];
       for (
@@ -1652,28 +1816,7 @@ export function collectApplyDocumentSnapshot(
           ? parent.getAttribute("role") || parent.tagName.toLowerCase()
           : null;
         if (landmark && !names.includes(landmark)) names.unshift(landmark);
-        const name = parent.matches("fieldset")
-          ? labelText(parent.querySelector(":scope > legend"))
-          : parent.matches(
-                "section, form, [role='group'], [role='radiogroup'], [role='region']",
-              )
-            ? parent.getAttribute("aria-label")?.trim() ||
-              referencedLabels(parent)
-                .filter(plainSectionTitle)
-                .map((label) => labelText(label))
-                .join(" ")
-                .trim() ||
-              labelText(
-                Array.from(
-                  parent.querySelectorAll(
-                    ":scope > h1, :scope > h2, :scope > h3",
-                  ),
-                ).find(
-                  (heading) =>
-                    isElementVisible(heading) && plainSectionTitle(heading),
-                ) ?? null,
-              )
-            : "";
+        const name = sectionNameOf(parent);
         if (name && !names.includes(name)) names.unshift(name);
       }
       return names;
@@ -1699,6 +1842,8 @@ export function collectApplyDocumentSnapshot(
     const roots = [
       ...new Set(elements.map((element) => element.getRootNode())),
     ];
+    const formsByRoot = new Map<Node, Element[]>();
+    const groupsByRoot = new Map<Node, Element[]>();
     const scopeKeyFor = (element: Element): string => {
       const root = element.getRootNode();
       const rootIndex = roots.indexOf(root);
@@ -1708,10 +1853,14 @@ export function collectApplyDocumentSnapshot(
         element instanceof HTMLSelectElement
           ? element.form
           : element.closest("form");
-      const forms =
-        root instanceof Document || root instanceof ShadowRoot
-          ? Array.from(root.querySelectorAll("form"))
-          : [];
+      let forms = formsByRoot.get(root);
+      if (!forms) {
+        forms =
+          root instanceof Document || root instanceof ShadowRoot
+            ? Array.from(root.querySelectorAll("form"))
+            : [];
+        formsByRoot.set(root, forms);
+      }
       return `${selectors.controlRefPrefix ?? ""}r${rootIndex}${form ? `form${forms.indexOf(form)}` : "root"}`;
     };
     const rowScopeKeyFor = (element: Element): string | undefined => {
@@ -1719,7 +1868,14 @@ export function collectApplyDocumentSnapshot(
       const row = element.closest("fieldset, [role='group'], section");
       if (!row || !(root instanceof Document || root instanceof ShadowRoot))
         return undefined;
-      return `${scopeKeyFor(element)}:group:${Array.from(root.querySelectorAll("fieldset, [role='group'], section")).indexOf(row)}`;
+      let groups = groupsByRoot.get(root);
+      if (!groups) {
+        groups = Array.from(
+          root.querySelectorAll("fieldset, [role='group'], section"),
+        );
+        groupsByRoot.set(root, groups);
+      }
+      return `${scopeKeyFor(element)}:group:${groups.indexOf(row)}`;
     };
     const choiceKind = (element: Element): string =>
       element.getAttribute("role") ||
@@ -2277,13 +2433,19 @@ export function collectApplyDocumentSnapshot(
           : {}),
       };
     };
-    const generatedRequiredMark = (element: Element) =>
-      ["::before", "::after"].some((pseudo) =>
+    const requiredMarkCache = new Map<Element, boolean>();
+    const generatedRequiredMark = (element: Element): boolean => {
+      let cached = requiredMarkCache.get(element);
+      if (cached !== undefined) return cached;
+      cached = ["::before", "::after"].some((pseudo) =>
         getComputedStyle(element, pseudo)
           .content.trim()
           .replace(/^["']|["']$/gu, "")
           .includes("*"),
       );
+      requiredMarkCache.set(element, cached);
+      return cached;
+    };
     const isRequiredAsterisk = (element: Element | null) =>
       !!element &&
       element.textContent?.trim() === "*" &&
@@ -2435,6 +2597,19 @@ export function collectApplyDocumentSnapshot(
           "cf-turnstile-response",
         ].includes(textarea.name);
       const select = element instanceof HTMLSelectElement ? element : null;
+      const selectedNativeLabels = select
+        ? Array.from(select.selectedOptions)
+            .map((option) =>
+              (option.label.trim() || option.text.trim())
+                .replace(/\s+/gu, " ")
+                .trim(),
+            )
+            .filter(Boolean)
+        : [];
+      const selectedNativeOption =
+        select && !select.multiple && select.selectedOptions.length === 1
+          ? select.selectedOptions[0]!
+          : null;
       const listboxTrigger = element.matches(selectors.listboxTriggers);
       const button = element instanceof HTMLButtonElement ? element : null;
       const owner =
@@ -2502,6 +2677,15 @@ export function collectApplyDocumentSnapshot(
               .find(painted)
           : undefined;
       const visibility = labelVisibility ?? nativeVisibility;
+      const nativeSelectPlaceholder = Boolean(
+        select &&
+          !select.multiple &&
+          selectedNativeOption &&
+          (selectedNativeOption.value === "" ||
+            selectedNativeOption.disabled ||
+            (!painted(visibility) &&
+              selectedNativeOption.value.trim().toLowerCase() === "blank")),
+      );
       return {
         index,
         ...(selectors.controlRefPrefix
@@ -2525,7 +2709,7 @@ export function collectApplyDocumentSnapshot(
           input?.name ?? textarea?.name ?? select?.name ?? button?.name ?? "",
         scopeKey: scopeKeyFor(element),
         ...(owner
-          ? { formIndex: Array.from(document.forms).indexOf(owner) }
+          ? { formIndex: documentForms.indexOf(owner) }
           : {}),
         ...(phoneCallingCode ? { phoneCallingCode } : {}),
         ...(nativePhoneCountry ? { nativePhoneCountry } : {}),
@@ -2596,7 +2780,7 @@ export function collectApplyDocumentSnapshot(
               ? (input.files?.[0]?.name ?? "")
               : input?.value) ??
           textarea?.value ??
-          select?.value ??
+          (select ? (nativeSelectPlaceholder ? "" : select.value) : undefined) ??
           // A custom checkbox or radio answers with its state; its text is
           // its option at most, never an icon's fallback.
           // A rich-text editor answers with its lines, breaks kept, so the
@@ -2629,16 +2813,11 @@ export function collectApplyDocumentSnapshot(
         ...(() => {
           if (verificationCodeBox) return { selectedOptionLabel: "" };
           if (select) {
-            const selectedLabels = Array.from(select.selectedOptions)
-              .map((option) =>
-                (option.label.trim() || option.text.trim())
-                  .replace(/\s+/gu, " ")
-                  .trim(),
-              )
-              .filter(Boolean);
             return {
-              selectedOptionLabel: selectedLabels.join(", "),
-              ...(select.multiple ? { selectedItems: selectedLabels } : {}),
+              selectedOptionLabel: nativeSelectPlaceholder
+                ? ""
+                : selectedNativeLabels.join(", "),
+              ...(select.multiple ? { selectedItems: selectedNativeLabels } : {}),
             };
           }
           return {
@@ -2676,7 +2855,7 @@ export function collectApplyDocumentSnapshot(
           element.getAttribute("aria-disabled") === "true",
         ...(form
           ? {
-              formIndex: Array.from(document.forms).indexOf(form),
+              formIndex: documentForms.indexOf(form),
               formAction: (() => {
                 const declared = actionElement?.hasAttribute("formaction")
                   ? actionElement.formAction
@@ -2782,6 +2961,36 @@ export function collectApplyDocumentSnapshot(
             )
               return [];
             if (isLargeOpenListbox(node)) return [];
+          }
+          // A plain <label for="..."> pointing to an already-visible
+          // non-toggle, non-file control only focuses that control, which
+          // already has its own cN handle. Keep labels for checkboxes,
+          // radios, file inputs, hidden controls, and interactive labels.
+          if (
+            element instanceof HTMLLabelElement &&
+            !element.hasAttribute("onclick") &&
+            !element.hasAttribute("role") &&
+            !element.hasAttribute("tabindex") &&
+            !element.hasAttribute("data-testid") &&
+            !element.matches(
+              "[data-dropzone], [data-drop], [aria-dropeffect], [ondrop], [class*='dropzone' i], [class*='card'], [class*='tile']",
+            )
+          ) {
+            const control = element.control;
+            if (
+              control &&
+              !(
+                control instanceof HTMLInputElement &&
+                (control.type === "checkbox" ||
+                  control.type === "radio" ||
+                  control.type === "file" ||
+                  control.type === "hidden")
+              ) &&
+              control.matches(selectors.controls) &&
+              isElementVisible(control)
+            ) {
+              return [];
+            }
           }
           const html = element as HTMLElement;
           const rect = html.getBoundingClientRect();
@@ -3051,7 +3260,7 @@ async function enrichObservedControls(
   return applyObservedControlEnrichment(controls, customStates, held);
 }
 
-function applyObservedControlEnrichment(
+export function applyObservedControlEnrichment(
   controls: readonly RawApplyControl[],
   customStates: ReadonlyMap<number, CustomComboboxState>,
   held: ReadonlyMap<number, string[]>,
@@ -3109,7 +3318,8 @@ function applyObservedControlEnrichment(
         rawControl.visible ||
         Boolean(
           custom?.compositeVisible &&
-          (hasReadableLabel ||
+          ((rawControl.role === "combobox" && !rawControl.disabled) ||
+            hasReadableLabel ||
             hasReadableItems ||
             custom.unreadable ||
             Boolean(custom.opaqueBackingValue)),
@@ -3447,15 +3657,8 @@ async function clickAndSettle(
     await withNavigationLiveness(
       page,
       async (signal) => {
-        const interaction = await evaluatePresent(
-          locator,
-          readPressability,
-          undefined,
-        );
-        if (interaction.disabled) throw new Error("The control is disabled.");
-        if (interaction.inert) throw new Error("The control is inert.");
         signal.throwIfAborted();
-        await clickPresent(locator, signal);
+        await clickPresent(locator, signal, { checkPressability: true });
         // Playwright waits for a click-initiated navigation to commit. Only
         // that document needs settling; the old page may still be loading.
         if (navigating) {
@@ -3757,20 +3960,10 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       const locator = controlLocator(page, ref);
       if (!locator)
         throw new Error(`Stale or missing control ${ref}; observe again.`);
-      const isPicker = await evaluatePresent(
-        locator,
-        (element) =>
-          !element.matches(
-            "input[type='checkbox'], input[type='radio'], input[type='file'], [role='checkbox'], [role='radio'], [role='switch']",
-          ) &&
-          element.matches(
-            "select, [role='combobox'], [aria-haspopup='listbox' i], [aria-autocomplete='list' i], [aria-autocomplete='both' i], [aria-controls], [aria-owns]",
-          ),
-        undefined,
-      );
-      if (!isPicker)
-        throw new Error("This control does not identify a picker.");
-      return inspectPagePicker(page, locator, options);
+      return inspectPagePicker(page, locator, {
+        ...options,
+        verifyPicker: true,
+      });
     },
     setToggle: async (ref, checked): Promise<ApplyWriteResult> => {
       if (/^s\d+$/u.test(ref)) return setClosedShadowToggle(page, ref, checked);
@@ -3791,8 +3984,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
       try {
-        await setPresentToggle(locator, checked);
-        const controlState = await controlResultState(locator);
+        const controlState = await setPresentToggle(locator, checked);
         return {
           ok: true,
           observedValue:

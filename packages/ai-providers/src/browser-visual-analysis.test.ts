@@ -7,6 +7,10 @@ import {
   createDeterministicBrowserVisualAnalysisProvider,
   createOpenAiCompatibleBrowserVisualAnalysisProvider,
 } from "./browser-visual-analysis";
+import {
+  createDynamicStageRoutedJobFinderAiClient,
+  type StageRoutedClientResolution,
+} from "./stage-routed-client";
 
 function createInput(
   overrides: Partial<BrowserVisualAnalysisInput> = {},
@@ -318,5 +322,177 @@ describe("browser visual analysis providers", () => {
     expect(Array.isArray(result.fieldControls)).toBe(true);
     // Result still satisfies the schema
     expect(() => BrowserVisualObservationSetSchema.parse(result)).not.toThrow();
+  });
+
+  test("dynamic stage-routed browser visual analysis rotates keys, preserves explicit visual overrides, and never leaks keys across origins", async () => {
+    const calls: Array<{
+      url: string;
+      authorization: string | null;
+      model: string | null;
+    }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(
+        typeof init?.body === "string" ? init.body : "{}",
+      ) as { model?: string };
+      calls.push({
+        url,
+        authorization: headers.get("Authorization"),
+        model: body.model ?? null,
+      });
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            url.endsWith("/responses")
+              ? {
+                  output: [
+                    {
+                      type: "message",
+                      content: [
+                        {
+                          type: "output_text",
+                          text: JSON.stringify({
+                            summary: "Search controls visible.",
+                            visibleControls: ["Search input"],
+                            observations: [],
+                          }),
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : {
+                  choices: [
+                    {
+                      message: {
+                        content: JSON.stringify({
+                          summary: "Search controls visible.",
+                          visibleControls: ["Search input"],
+                          observations: [],
+                        }),
+                      },
+                    },
+                  ],
+                },
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    let resolution: StageRoutedClientResolution = {
+      fingerprint: "bv-fresh-v1",
+      useLegacyEnvClient: true,
+      baseEnv: { NESTOR_AI_STREAMING: "0" },
+      primary: {
+        apiKey: null,
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    const client = createDynamicStageRoutedJobFinderAiClient(() => resolution);
+
+    // 1. Fresh setup without key stays deterministic.
+    const fresh = await client.analyzeBrowserVisualSnapshot!(
+      createSourceDebugInput(),
+    );
+    expect(fresh.providerKind).toBe("deterministic");
+    expect(calls).toHaveLength(0);
+
+    // 2. Settings > AI route activates browser vision and rotates key live.
+    resolution = {
+      ...resolution,
+      fingerprint: "bv-meta-v2",
+      useLegacyEnvClient: false,
+      primary: {
+        apiKey: "meta-key-1",
+        baseUrl: "https://api.meta.ai/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1",
+        reasoningEffort: "high",
+      },
+    };
+    const meta1 = await client.analyzeBrowserVisualSnapshot!(
+      createSourceDebugInput(),
+    );
+    expect(meta1.providerKind).toBe("openai_compatible_vision");
+    expect(calls.at(-1)).toEqual({
+      url: "https://api.meta.ai/v1/responses",
+      authorization: "Bearer meta-key-1",
+      model: "muse-ember-1.1",
+    });
+
+    resolution = {
+      ...resolution,
+      fingerprint: "bv-meta-v3",
+      primary: { ...resolution.primary, apiKey: "meta-key-2" },
+    };
+    await client.analyzeBrowserVisualSnapshot!(createSourceDebugInput());
+    expect(calls.at(-1)).toEqual({
+      url: "https://api.meta.ai/v1/responses",
+      authorization: "Bearer meta-key-2",
+      model: "muse-ember-1.1",
+    });
+
+    // 3. Explicit NESTOR_BROWSER_VISION_* route with its own key is preserved across Settings > AI changes.
+    resolution = {
+      fingerprint: "bv-explicit-override-v4",
+      useLegacyEnvClient: false,
+      baseEnv: {
+        NESTOR_AI_STREAMING: "0",
+        NESTOR_BROWSER_VISION_API_KEY: "browser-vision-key",
+        NESTOR_BROWSER_VISION_BASE_URL: "https://browser-vision.example.test/v1",
+        NESTOR_BROWSER_VISION_MODEL: "gpt-5.6-luna",
+        NESTOR_BROWSER_VISION_API_MODE: "responses",
+      },
+      primary: {
+        apiKey: "settings-deepseek-key",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiMode: "chat_completions",
+        model: "deepseek-chat",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    await client.analyzeBrowserVisualSnapshot!(createSourceDebugInput());
+    expect(calls.at(-1)).toEqual({
+      url: "https://browser-vision.example.test/v1/responses",
+      authorization: "Bearer browser-vision-key",
+      model: "gpt-5.6-luna",
+    });
+
+    // 4. Explicit NESTOR_BROWSER_VISION_BASE_URL on a different origin without a key must NEVER leak Settings > AI key.
+    const callsBeforeCrossOrigin = calls.length;
+    resolution = {
+      fingerprint: "bv-cross-origin-no-key-v5",
+      useLegacyEnvClient: false,
+      baseEnv: {
+        NESTOR_AI_STREAMING: "0",
+        NESTOR_BROWSER_VISION_BASE_URL: "https://untrusted-vision.example.test/v1",
+        NESTOR_BROWSER_VISION_MODEL: "gpt-5.6-luna",
+      },
+      primary: {
+        apiKey: "sk-openai-never-leak",
+        baseUrl: "https://api.openai.com/v1",
+        apiMode: "responses",
+        model: "gpt-6.2-sol",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    const blocked = await client.analyzeBrowserVisualSnapshot!(
+      createSourceDebugInput(),
+    );
+    expect(blocked.providerKind).toBe("deterministic");
+    expect(calls).toHaveLength(callsBeforeCrossOrigin);
   });
 });

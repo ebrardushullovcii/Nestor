@@ -165,6 +165,19 @@ function AttachmentEvidence({ file }: { file: ApplicationReviewAttachment }) {
   );
 }
 
+/**
+ * The board sent the résumé saved on the person's profile there, and the form
+ * had no file upload control of its own (Wellfound, Work at a Startup).
+ * Nothing was missing: there was nothing to upload.
+ */
+function isSharedProfileResume(
+  receipt: ApplicationAttachmentReceipt | undefined,
+): boolean {
+  return (
+    receipt?.mode === "stored_profile" && receipt.fileInputObserved === false
+  );
+}
+
 function AttachmentNote({
   receipt,
 }: {
@@ -174,9 +187,13 @@ function AttachmentNote({
   let note: string;
   switch (receipt.mode) {
     case "stored_profile":
-      note = receipt.selectedResumeLabel
-        ? `Saved resume selected on the site · ${receipt.selectedResumeLabel}`
-        : "A saved profile resume was selected on the site.";
+      note = isSharedProfileResume(receipt)
+        ? receipt.selectedResumeLabel
+          ? `Résumé on your site profile · ${receipt.selectedResumeLabel}`
+          : "The résumé saved on your profile on that site."
+        : receipt.selectedResumeLabel
+          ? `Saved resume selected on the site · ${receipt.selectedResumeLabel}`
+          : "A saved profile resume was selected on the site.";
       break;
     case "no_file_input":
       note = "Nestor saw no file upload field and recorded no PDF upload.";
@@ -204,6 +221,10 @@ function ResumeFile(props: {
   earlierPdfUpload: ApplicationDetails["earlierPdfUpload"];
   id: number;
   attachment: ApplicationReviewAttachment | undefined;
+  /** Whether the record is of a send; a form still open reads "Uses". */
+  sent?: boolean;
+  /** Host of the page the form was recorded on, to name the board. */
+  host?: string | null;
 }) {
   const { resume, attachmentReceipt, id } = props;
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -224,6 +245,13 @@ function ResumeFile(props: {
     displayProvenance === "verified_sent_docx";
   const preparedCopy = props.reportedWithoutSnapshot && available && !isVerified;
   const siteCopy = attachmentReceipt?.mode === "stored_profile" && !isVerified;
+  const sharedProfile = siteCopy && isSharedProfileResume(attachmentReceipt);
+  // Beside a site's own résumé, Nestor's copy is only a reference. With no
+  // copy to show, the site's résumé is the whole record.
+  const showPreparedCopy =
+    !siteCopy ||
+    available ||
+    Boolean(resume?.fileName || props.earlierPdfUpload);
   async function act(action: "open" | "reveal") {
     setBusy(action);
     try {
@@ -256,15 +284,31 @@ function ResumeFile(props: {
       className="grid min-w-0 gap-2"
       data-record-section="resume"
       data-resume-provenance={displayProvenance}
+      data-resume-source={
+        sharedProfile ? "shared_profile" : siteCopy ? "site_saved" : undefined
+      }
     >
       <Subheading>Resume</Subheading>
-      {siteCopy ? (
+      {sharedProfile ? (
+        <div className="grid min-w-0 gap-1" data-shared-profile-resume>
+          <p className="min-w-0 break-words font-medium">
+            {props.sent === false ? "Uses" : "Sent via"} your shared{" "}
+            {props.host ? `${props.host} ` : "site "}profile résumé
+          </p>
+          <AttachmentNote receipt={attachmentReceipt} />
+          <p className="break-words text-xs text-foreground-soft">
+            This form had no file upload control of its own. The site attaches
+            the résumé saved on your profile there.
+          </p>
+        </div>
+      ) : siteCopy ? (
         <div className="grid gap-1">
           <p className="font-medium">Saved résumé used on the site</p>
           <AttachmentNote receipt={attachmentReceipt} />
         </div>
       ) : null}
       {/* A quiet well, not a third box: the panel is the only frame. */}
+      {showPreparedCopy ? (
       <div className="grid min-w-0 gap-3 rounded-(--radius-field) bg-(--surface-well) p-3">
         <div className="flex min-w-0 items-start gap-3">
           <span
@@ -298,7 +342,9 @@ function ResumeFile(props: {
             >
               {preparedCopy || (siteCopy && available)
                 ? "Copy prepared by Nestor"
-                : resumeProvenanceLabel(displayProvenance, isWordFile)}
+                : siteCopy
+                  ? "Nestor’s prepared copy unavailable"
+                  : resumeProvenanceLabel(displayProvenance, isWordFile)}
             </StatusBadge>
             {props.attachment ? (
               <AttachmentEvidence file={props.attachment} />
@@ -310,7 +356,9 @@ function ResumeFile(props: {
               </p>
             ) : siteCopy && available ? (
               <p className="text-xs text-foreground-soft">
-                The site used its saved résumé. The two files may differ.
+                {sharedProfile
+                  ? "For reference only, not uploaded. The site sent your profile résumé; the two files may differ."
+                  : "The site used its saved résumé. The two files may differ."}
               </p>
             ) : resume &&
             "matchesPreflightHash" in resume &&
@@ -321,7 +369,7 @@ function ResumeFile(props: {
                   : "This PDF matches the resume selected before submission."}
               </p>
             ) : null}
-            {!available ? (
+            {!available && !siteCopy ? (
               <p role="status" className="text-xs text-foreground-soft">
                 {isWordFile
                   ? "The archived Word file is unavailable on this computer."
@@ -366,6 +414,7 @@ function ResumeFile(props: {
           </div>
         ) : null}
       </div>
+      ) : null}
       {canPreviewPdf ? (
         <Disclosure
           summary="Preview PDF"
@@ -1104,7 +1153,10 @@ function attachmentLabel(details: ApplicationDetails) {
       .filter(Boolean)
       .join(" ");
   }
-  if (mode === "stored_profile") return "Board profile CV";
+  if (mode === "stored_profile")
+    return isSharedProfileResume(details.reviewCard?.attachmentReceipt)
+      ? "Shared site profile résumé"
+      : "Saved résumé on the site";
   if (mode === "no_file_input") return "No upload field observed";
   if (mode === "file_uploaded") return "Upload recorded · file unverified";
   return "Upload not observed";
@@ -1186,6 +1238,8 @@ export function EvidenceReview({
                 }
                 attachmentReceipt={card?.attachmentReceipt}
                 earlierPdfUpload={details.earlierPdfUpload}
+                host={card ? pageHost(card.pageUrl) : null}
+                sent={!!record?.sent}
               />
             )}
           </div>
@@ -1485,6 +1539,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
         id={props.details.application.id}
         resume={resume}
         earlierPdfUpload={props.details.earlierPdfUpload}
+        host={recordedHost}
       />
       {otherFilesList ? (
         <div className="grid min-w-0 gap-1.5">

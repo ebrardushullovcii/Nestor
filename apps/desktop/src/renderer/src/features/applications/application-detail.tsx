@@ -1,6 +1,7 @@
 import {
   applicationPageUrl,
   CLOSED_TRACKER_STATUSES,
+  type ApplicationDetails,
   TRACKER_STATUS_LABEL,
   type TrackedApplication,
   type TrackerEvent,
@@ -69,8 +70,14 @@ import {
   StopApply,
   useApplicationWork,
 } from "./application-work";
-import { applyFailureLine, describeStructuredFailure } from "./apply-failure";
+import {
+  applyFailureLine,
+  describeApplyReason,
+  describeStructuredFailure,
+  plainApplyReason,
+} from "./apply-failure";
 import { isRecordedEmployerForm, JobPosting } from "./job-posting";
+import { evidenceSource, isReopenedForCheck } from "./receipt-basis";
 import { describeRecord, EvidenceReview } from "./sent-review";
 import { describeError, useApplication } from "./use-application";
 
@@ -362,6 +369,70 @@ function ApplicationTitle({
   );
 }
 
+/**
+ * Why a send is unconfirmed, from the record: a send cut off mid-way, a
+ * page waiting on email verification, a reopened send, or the last note
+ * recorded from the employer's page (shown as recorded, never read for a
+ * verdict).
+ */
+export function unconfirmedSendReason(details: ApplicationDetails): string {
+  const { receipt, application } = details;
+  if (!receipt) {
+    const first = application.error?.trim().split(/(?<=[.!?])\s+|\n/u, 1)[0];
+    return first || "Apply couldn’t tell whether the employer received it.";
+  }
+  if (isReopenedForCheck(receipt))
+    return "You reopened this send for checking.";
+  if (receipt.browserAction?.reason === "awaiting_email_verification")
+    return "The site asked to verify your email before it confirms the application.";
+  const entry = receipt.evidence.find(
+    (item) => item.kind !== "operator_confirmation" && !item.receiptCheck,
+  );
+  const requested = Boolean(
+    receipt.browserAction?.requestsAfterClick?.some((r) => r.finalSubmit),
+  );
+  const lead = requested
+    ? "The browser recorded a submission request, but no receipt from the employer."
+    : "No receipt from the employer was recorded after Send.";
+  return entry?.summary.trim()
+    ? `${lead} ${evidenceSource(entry, receipt)}: “${entry.summary.trim()}”`
+    : lead;
+}
+
+/**
+ * An unconfirmed send, in three parts: why it is unconfirmed, when the
+ * automatic receipt check runs (if one is scheduled), and not to apply
+ * again before checking.
+ */
+function UnconfirmedSendNote(props: {
+  details: ApplicationDetails;
+  offline: boolean;
+}) {
+  const { application } = props.details;
+  return (
+    <div className="grid min-w-0 gap-1.5" data-unconfirmed-send>
+      <p className="min-w-0 break-words text-sm text-foreground" data-unconfirmed-why>
+        <span className="font-medium">Why unconfirmed: </span>
+        {unconfirmedSendReason(props.details)}
+      </p>
+      {application.receiptCheckPending ? (
+        <PendingReceiptCheck
+          checkAt={application.receiptCheckAt}
+          offline={props.offline}
+        />
+      ) : application.receiptCheckInterruption ? null : (
+        <p className="min-w-0 break-words text-sm text-foreground-soft" data-receipt-check-none>
+          No automatic receipt check is scheduled.
+        </p>
+      )}
+      <p className="min-w-0 break-words text-xs text-foreground-soft" data-no-blind-resend>
+        Don’t apply again until you’ve checked the employer’s site or your
+        email: it may already have your application.
+      </p>
+    </div>
+  );
+}
+
 function PendingReceiptCheck({
   offline,
   checkAt,
@@ -623,6 +694,12 @@ export function ApplicationDetail(props: {
       "Stopped before submitting (reason not recorded in earlier build)."
       ? null
       : rawStopReason;
+  // A stop's own reason leads under the badge, in plain words with its
+  // next step; a machine code never reaches the screen.
+  const stopCopy =
+    effectiveWork === "stopped" && !structuredOutcome && !unfilledDeclined
+      ? describeApplyReason(stopReason, "stopped")
+      : null;
   const applyOwned = row.status === "applying" || row.status === "not_sent";
   // The tracker follows live progress. The full form and receipt are only
   // read again when saved application details change.
@@ -804,7 +881,9 @@ export function ApplicationDetail(props: {
                 <StopApply details={work} />
               </div>
             </div>
-            {effectiveWork === "uncertain" && (work?.application.receiptCheckPending ?? row.receiptCheckPending) ? (
+            {effectiveWork === "uncertain" && work ? (
+              <UnconfirmedSendNote details={work} offline={offline} />
+            ) : effectiveWork === "uncertain" && row.receiptCheckPending ? (
               <PendingReceiptCheck
                 offline={offline}
                 checkAt={work?.application.receiptCheckAt ?? row.receiptCheckAt}
@@ -855,8 +934,16 @@ export function ApplicationDetail(props: {
               </div>
             ) : (
               <div className="grid gap-0.5">
-                <p className="min-w-0 break-words text-sm text-foreground-soft">
-                  {unfilledDeclined
+                <p
+                  className={cn(
+                    "min-w-0 whitespace-pre-line break-words text-sm",
+                    stopCopy ? "text-foreground" : "text-foreground-soft",
+                  )}
+                  data-stop-reason={stopCopy ? true : undefined}
+                >
+                  {stopCopy
+                    ? stopCopy.cause
+                    : unfilledDeclined
                     ? "Apply stopped without filling the form."
                     : effectiveWork === "queued" && row.resumeApprovalRequired
                       ? "Your application will continue after you approve the resume."
@@ -868,9 +955,13 @@ export function ApplicationDetail(props: {
                             ? MODEL_WAIT_WORDS[modelWait].hint
                             : WORK_HINT[effectiveWork ?? "queued"]}
                 </p>
-                {effectiveWork === "stopped" &&
-                canRetryOutcome &&
-                !unfilledDeclined ? (
+                {stopCopy?.recovery ? (
+                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                    {stopCopy.recovery}
+                  </p>
+                ) : effectiveWork === "stopped" &&
+                  canRetryOutcome &&
+                  !unfilledDeclined ? (
                   <p className="min-w-0 break-words text-xs text-foreground-soft">
                     Use Apply again to start a new attempt, or Apply by hand.
                   </p>
@@ -888,7 +979,9 @@ export function ApplicationDetail(props: {
                   aria-hidden="true"
                   className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-(--warning-text)"
                 />
-                <span className="min-w-0 break-words">{row.workError}</span>
+                <span className="min-w-0 break-words">
+                  {plainApplyReason(row.workError)}
+                </span>
               </p>
             ) : null}
           </div>
@@ -917,11 +1010,14 @@ export function ApplicationDetail(props: {
           />
         )}
 
+        {/* Off Apply's status line (a stage set by hand), the reason stands
+            on its own here. */}
         {stopReason &&
+        !(applyOwned && stopCopy) &&
         structuredOutcome?.kind !== "person_not_sent" &&
         stopReason !== structuredOutcome?.cause ? (
           <p className="min-w-0 whitespace-pre-line break-words text-sm text-foreground">
-            {stopReason}
+            {stopCopy?.cause ?? plainApplyReason(stopReason)}
           </p>
         ) : null}
         {row.nextAt ? (
@@ -997,10 +1093,10 @@ export function ApplicationDetail(props: {
               </button>
             </span>
           ))}
-          <form onSubmit={(event) => void addTag(event)}>
+          <form className="min-w-0 max-w-full" onSubmit={(event) => void addTag(event)}>
             <Input
               aria-label="Add a tag"
-              className="h-8 w-48 text-xs"
+              className="h-8 w-48 max-w-full text-xs"
               onChange={(event) => editDraft({ tag: event.target.value })}
               placeholder="Add a tag"
               value={tag}
@@ -1055,7 +1151,7 @@ export function ApplicationDetail(props: {
                 <div className="flex flex-wrap gap-2">
                   <Input
                     aria-label="When"
-                    className="w-56"
+                    className="w-56 max-w-full"
                     onChange={(event) => editDraft({ due: event.target.value })}
                     type="datetime-local"
                     value={due}
@@ -1157,7 +1253,7 @@ function StageStatus(props: {
         <select
           // A form field in the detail: the field height and type, with the
           // shared inset chevron every select draws (globals.css).
-          className="h-10 w-48 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-field) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
+          className="h-10 w-48 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-field) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
           disabled={props.archived}
           id={id}
           onChange={(event) =>
@@ -1402,7 +1498,7 @@ function TimelineItem(props: {
             <div className="flex flex-wrap gap-2">
               <Input
                 aria-label="When"
-                className="w-56"
+                className="w-56 max-w-full"
                 onChange={(e) =>
                   setDraft({ ...editing, due: e.target.value })
                 }

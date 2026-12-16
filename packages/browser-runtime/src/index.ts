@@ -88,3 +88,33 @@ export {
 export { createHttpPageReader } from "./http-page-reader";
 
 export { createHostQueue } from "./host-queue";
+
+export type {
+  CompanionTransport,
+  CompanionCdpEvent,
+  CompanionDetachReason,
+  CompanionPinnedState,
+  CompanionTabDetachedEvent,
+  CompanionTabPageStatus,
+  CompanionTempUploadFile,
+} from "./companion/companion-transport";
+export {
+  createCompanionCdpPage,
+  type CompanionCdpPage,
+  type CompanionCdpPageOptions,
+} from "./companion/companion-cdp-page";
+export {
+  observeCompanionApplicationForm,
+  executeCompanionExactlyOneFinalAction,
+} from "./companion/companion-submission-hands";
+export {
+  createCompanionBrowserRuntime,
+  type CompanionBrowserRuntime,
+  type CompanionBrowserRuntimeOptions,
+} from "./companion/companion-browser-runtime";
+export {
+  createDualHostBrowserRuntime,
+  type DualHostBrowserRuntime,
+  type DualHostBrowserRuntimeOptions,
+  type AutoSwitchEvent,
+} from "./companion/dual-host-browser-runtime";

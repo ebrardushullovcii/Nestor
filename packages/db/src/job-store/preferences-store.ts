@@ -15,6 +15,7 @@ import {
   CoverLetterPreferenceSchema,
   ApplicationCrmSettingsSchema,
   ApplicationCrmStageDefinitionSchema,
+  ExternalBrowserPreferenceSchema,
   SpeedCustomLimitsSchema,
   defaultPreApprovedDeclarations,
   type ApplicationAttestationKind,
@@ -132,6 +133,7 @@ const defaultSettings = () =>
     collapseSideMenuWithAssistant: true,
     writeResumesOnShortlist: true,
     speedLimits: SpeedCustomLimitsSchema.parse({}),
+    externalBrowser: ExternalBrowserPreferenceSchema.parse({}),
     aiBehavior: AiBehaviorPreferenceSchema.parse({}),
     coverLetter: CoverLetterPreferenceSchema.parse({}),
     applicationCrm: ApplicationCrmSettingsSchema.parse({}),
@@ -364,6 +366,9 @@ export function createPreferencesStore(store: JobStore) {
           ),
           aiBehavior: AiBehaviorPreferenceSchema.parse(input.aiBehavior ?? {}),
           speedLimits: SpeedCustomLimitsSchema.parse(input.speedLimits ?? {}),
+          externalBrowser: ExternalBrowserPreferenceSchema.parse(
+            input.externalBrowser ?? {},
+          ),
           coverLetter: CoverLetterPreferenceSchema.parse(
             input.coverLetter ?? {},
           ),

@@ -198,7 +198,7 @@ export function createHomeStore(store: JobStore) {
       // sign-in is named by its job site's address, an application's by the
       // page's origin, and one host (without "www.") is one site however
       // many saved sites or pages wait on it.
-      const signInSites = () => {
+      const signInHostSet = (() => {
         const hosts = new Set<string>();
         for (const { url } of sql(
           `SELECT DISTINCT COALESCE(s.url, t.site_origin) AS url
@@ -208,8 +208,22 @@ export function createHomeStore(store: JobStore) {
              AND t.blocked_url IS NULL`,
         ).all() as { url: string }[])
           hosts.add(siteHost(url));
-        return hosts.size;
-      };
+        return hosts;
+      })();
+      const signedOutBoards = (() => {
+        const row = sql(
+          `SELECT summary FROM board_check_schedule WHERE id = 1 AND enabled = 1`,
+        ).get() as { summary: string | null } | undefined;
+        if (!row?.summary) return [];
+        const hosts = new Set<string>();
+        for (const line of row.summary.split(/\r?\n/u)) {
+          const match = /^([^\s·]+)\s*·\s*signed out\s*$/iu.exec(line.trim());
+          if (!match) continue;
+          const host = match[1]!.replace(/^www\./iu, "").toLowerCase();
+          if (host && !signInHostSet.has(host)) hosts.add(host);
+        }
+        return [...hosts];
+      })();
 
       // Every open interview and reminder, not just each application's next
       // one: an overdue reminder must not hide an interview on the same job.
@@ -276,13 +290,14 @@ export function createHomeStore(store: JobStore) {
           questions: readNeedsYouWorkload(store).questionCards,
           ...(siteProfiles ? { siteProfiles } : {}),
           signIns: withoutHandoffs("sign_in"),
-          signInSites: signInSites(),
+          signInSites: signInHostSet.size,
           checks: withoutHandoffs("captcha") + withoutHandoffs("mfa"),
           applicationHandoffs: open.reduce(
             (total, row) => total + row.handoffs,
             0,
           ),
         },
+        ...(signedOutBoards.length > 0 ? { signedOutBoards } : {}),
         interviewsThisWeek: count(
           `SELECT COUNT(*) AS n FROM tracker_events e
            JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL

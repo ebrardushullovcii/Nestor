@@ -215,7 +215,7 @@ function ReviewSourceGroups({
         {orderedEvidenceRefs.length > 0 ? (
           orderedEvidenceRefs.map((id) => renderSourceItem(id, "profile"))
         ) : (
-          <p className="text-foreground-muted">No candidate source cited.</p>
+          <p className="text-foreground-muted">No Profile source cited.</p>
         )}
       </div>
       {jobRefs.length > 0 ? (
@@ -799,7 +799,7 @@ export function ResumeDiffPanel(props: {
         }
       }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--surface-panel-border) px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--surface-panel-border) px-2.5 py-1.5">
         <div className="min-w-0">
           <h3 className="text-xs font-semibold tracking-tight text-foreground">
             Changed from your base
@@ -835,12 +835,12 @@ export function ResumeDiffPanel(props: {
 
       <div
         ref={scrollContainerRef}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs [overflow-wrap:anywhere]"
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 py-2 text-xs [overflow-wrap:anywhere]"
         data-review-changes
       >
         {showAssumptionsSummary ? (
           <section
-            className="grid gap-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-2 text-(--warning-text)"
+            className="grid gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-(--warning-text)"
             data-aggressive-assumptions-summary
           >
             {!hasTrackedReview && level === "aggressive" ? (

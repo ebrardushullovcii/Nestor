@@ -428,7 +428,7 @@ function safeConnectionFailureMessage(
     retryAfterMs,
     code,
   );
-  // A 404 is reported below as a rejected/retired model or endpoint.
+  // Report model availability separately from account access below.
   if (accessFailure && accessFailure.reason !== "route") {
     const safeMsg =
       accessFailure.reason === "authentication" ||
@@ -453,13 +453,13 @@ function safeConnectionFailureMessage(
       actionUrl: null,
     };
   }
-  if (status === 404) {
+  if (accessFailure?.reason === "route") {
     const detail = sanitizedProviderMsg
       ? `${sanitizedProviderMsg} — `
-      : `Model "${model}" was not found on this endpoint (HTTP 404) — `;
+      : `Model "${model}" is unavailable on this endpoint (HTTP ${status}) — `;
     return {
       kind: "invalid_request",
-      message: `${detail}this model or promo route may have ended. Use the quick-switch buttons below to move to paid muse-ember-1.1 (Meta Model API) or deepseek-v4.1-flash (OpenCode Zen, OpenCode Go, or OpenRouter).`,
+      message: `${detail}test another available model, such as deepseek-v4.1-flash on OpenCode Go or muse-ember-1.1 on the Meta Model API.`,
       actionUrl: null,
     };
   }

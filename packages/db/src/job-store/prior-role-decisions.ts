@@ -80,6 +80,7 @@ export function createPriorRoleDecisions(store: JobStore) {
        JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
        ${EMPLOYER_ANSWER_EDIT_JOIN}
        WHERE t.kind = 'question' AND t.input <> 'file'
+         AND NOT EXISTS (SELECT 1 FROM forgotten_form_answer_sources w WHERE w.task_id=t.id)
          AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
          AND t.answer NOT IN (?, ?)
          AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}

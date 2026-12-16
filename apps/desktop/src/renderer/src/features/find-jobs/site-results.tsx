@@ -65,8 +65,10 @@ export function useKeepReading() {
       .catch((reason: unknown) => setError(cleanKeepReadingError(reason)))
       .finally(() => setPendingTarget(null));
   }, []);
+  const clearError = useCallback(() => setError(null), []);
   return {
     keepReading,
+    clearError,
     pending: pendingTarget !== null,
     pendingTarget,
     error,

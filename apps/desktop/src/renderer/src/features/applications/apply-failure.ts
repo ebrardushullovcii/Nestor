@@ -161,6 +161,8 @@ export function describeStructuredFailure(
 export function applyFailureCause(reason: string | null | undefined): string {
   const text = reason?.trim() ?? "";
   if (!text) return GENERIC;
+  const coded = machineReason(text, "failed");
+  if (coded) return coded.cause;
   // A domain or URL in a recorded stop is part of the sentence.
   const first = text.split(/(?<=[.!?])\s+|\n/u, 1)[0]!.trim();
   if (PAGE_NOT_OPENED.test(first)) return "Apply couldn’t open this job’s page.";
@@ -177,6 +179,129 @@ export function applyFailureLine(reason: string | null | undefined): string {
 }
 
 const GENERIC = "Apply couldn’t finish this application.";
+
+export interface ApplyReasonCopy {
+  cause: string;
+  /** What the person can do next, in the words of the buttons beside it. */
+  recovery: string | null;
+}
+
+/**
+ * Stops and failures recorded as a machine code (`missing_candidate_answer`,
+ * `browser_blocked`, a check name) or as the store's placeholder for a
+ * missing reason, in plain words with a next step. A code is never shown
+ * to the person; a sentence the run recorded is.
+ */
+const CODE_COPY: Record<string, ApplyReasonCopy> = {
+  missing_candidate_answer: {
+    cause: "Apply stopped while it waited for an answer only you can give.",
+    recovery:
+      "Use Apply again and answer the question in Needs you, or Apply by hand.",
+  },
+  eligibility_conflict_confirmation: {
+    cause:
+      "Apply stopped to ask whether you meet a location or language requirement in this posting.",
+    recovery:
+      "Use Apply again and answer it in Needs you, or Apply by hand if you meet it.",
+  },
+  requires_manual_review: {
+    cause: "The site needed a step Apply can’t do on its own.",
+    recovery: "Apply by hand, or use Apply again.",
+  },
+  unsupported_apply_path: {
+    cause: "Apply couldn’t fill in this kind of application form.",
+    recovery: "Apply by hand on the employer’s site.",
+  },
+  missing_consent: {
+    cause: "The site asked for your consent before Apply could continue.",
+    recovery: "Use Apply again and answer it in Needs you, or Apply by hand.",
+  },
+  external_redirect: {
+    cause: "The application continued on another website.",
+    recovery: "Apply by hand there, or use Apply again.",
+  },
+  site_login_required: {
+    cause: "The site asked you to sign in.",
+    recovery: "Sign in to the site in Browser, then use Apply again.",
+  },
+  browser_blocked: {
+    cause: "The employer’s site blocked Nestor’s browser.",
+    recovery: "Apply by hand in your own browser.",
+  },
+  application_closed: {
+    cause: "The employer closed this posting.",
+    recovery: null,
+  },
+  application_page_unreachable: {
+    cause: "Apply couldn’t open this job’s page.",
+    recovery: "Use Apply again, or open the listing to apply by hand.",
+  },
+  missing_resume: {
+    cause: "Apply couldn’t find the resume file.",
+    recovery: "Check the resume in Shortlisted, then use Apply again.",
+  },
+  site_saves_as_you_go: {
+    cause:
+      "This form saves each answer to the site as it’s typed, so Apply paused before typing.",
+    recovery: "Use Apply again and allow it in Needs you, or Apply by hand.",
+  },
+};
+
+const MACHINE_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+\.?$/u;
+
+/** The store's placeholder when a run ended without saving its reason. */
+const UNRECORDED_FAILURE =
+  "Application stopped with an unrecorded error before completion.";
+
+function machineReason(
+  text: string,
+  state: "failed" | "stopped",
+): ApplyReasonCopy | null {
+  if (text === UNRECORDED_FAILURE)
+    return {
+      cause:
+        state === "stopped"
+          ? "Apply stopped, and no reason was recorded."
+          : "Apply couldn’t finish, and no reason was recorded.",
+      recovery: "Use Apply again, or Apply by hand.",
+    };
+  if (!MACHINE_CODE.test(text)) return null;
+  const code = text.replace(/\.$/u, "");
+  return (
+    CODE_COPY[code] ?? {
+      cause:
+        state === "stopped"
+          ? "Apply stopped, and no readable reason was recorded."
+          : "Apply couldn’t finish, and no readable reason was recorded.",
+      recovery: "Use Apply again, or Apply by hand.",
+    }
+  );
+}
+
+/**
+ * Why a stopped (or failed) run ended, for the detail: a recorded sentence
+ * stays whole, and a machine code becomes a plain sentence with its next
+ * step. `recovery` is null when the run's own sentence is shown, so the
+ * caller keeps its usual next step.
+ */
+export function describeApplyReason(
+  reason: string | null | undefined,
+  state: "failed" | "stopped",
+): ApplyReasonCopy | null {
+  const text = reason?.trim() ?? "";
+  if (!text) return null;
+  return machineReason(text, state) ?? { cause: text, recovery: null };
+}
+
+/** A recorded reason in any state, with a machine code in plain words. */
+export function plainApplyReason(reason: string): string {
+  const text = reason.trim();
+  if (!MACHINE_CODE.test(text)) return text;
+  return (
+    CODE_COPY[text.replace(/\.$/u, "")]?.cause ??
+    "Nestor recorded no readable reason."
+  );
+}
 
 const PAGE_NOT_OPENED =
   /could not (?:load|open) (?:this|the) (?:employer|application) page|could not open the application page|ApplicationNavigationError/iu;

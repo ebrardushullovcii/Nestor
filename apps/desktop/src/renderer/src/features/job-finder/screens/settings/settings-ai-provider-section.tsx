@@ -10,6 +10,7 @@ import {
 } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBadge } from "../../components/status-badge";
+import { useEffectWhileKeptRouteShown } from "../../lib/kept-route-visibility";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import {
   SettingsAiProviderForm,
@@ -162,8 +163,12 @@ export function SettingsAiProviderSection() {
   useEffect(() => {
     if (!aiBridge) return;
     void loadState();
+  }, [aiBridge, loadState]);
+
+  useEffectWhileKeptRouteShown(() => {
+    if (!aiBridge) return;
     void loadUsage();
-  }, [aiBridge, loadState, loadUsage]);
+  }, [aiBridge, loadUsage]);
 
   const seededDraft = useMemo(
     () => (state ? seedDraftFromState(state) : null),

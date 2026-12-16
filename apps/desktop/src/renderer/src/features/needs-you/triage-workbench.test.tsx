@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -191,4 +192,99 @@ it("keeps a named Undo for each save in a burst, including the oldest", async ()
       within(visibleToast()).getByRole("button", { name: "Dismiss" }),
     );
   }
+});
+
+it("renders a per-source captcha verification step honestly in the Workbench and opens/rechecks via existing source flow", async () => {
+  const needsRun = vi.fn(() => Promise.resolve(true));
+  const jobsRun = vi.fn((name: string) =>
+    Promise.resolve(
+      name === "retry_source"
+        ? { search: { id: "search_9", state: "running" }, sources: [] }
+        : { rows: [], nextCursor: null, total: 0 },
+    ),
+  );
+  vi.stubGlobal("nestor", {
+    needsYou: { run: needsRun, triage: vi.fn() },
+    jobs: {
+      run: jobsRun,
+      onChange: () => () => undefined,
+      onSearchStatus: () => () => undefined,
+    },
+    browser: {
+      getState: () => Promise.resolve({ revision: 1, tabs: [] }),
+      onStateChanged: () => () => undefined,
+    },
+  });
+
+  const captchaTask: NeedsYouTask = {
+    id: 501,
+    key: "source-access:42",
+    kind: "captcha",
+    scope: { siteOrigin: "https://protected.example.test", country: "" },
+    prompt: "Protected Board: Finish the Cloudflare security check.",
+    input: "text",
+    options: [],
+    openedAt: "2026-12-16T10:00:00.000Z",
+    blockedUrl: null,
+    source: {
+      id: 42,
+      label: "Protected Board",
+      url: "https://protected.example.test/jobs",
+    },
+  };
+  const triage: NeedsYouTriage = {
+    answerOnce: [],
+    writeUpload: [],
+    parked: [],
+    onPage: [
+      {
+        key: "site:protected.example.test",
+        label: "protected.example.test",
+        waiting: 0,
+        items: [
+          {
+            task: captchaTask,
+            bucket: "on_page",
+            waiting: 0,
+            companies: [],
+            applications: [],
+            closed: false,
+            antiBot: true,
+          },
+        ],
+      },
+    ],
+    total: 1,
+  };
+
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <TriageWorkbench
+          triage={triage}
+          setTriage={vi.fn()}
+          refresh={() => Promise.resolve()}
+          followUp={{
+            recipients: [],
+            setRecipients: vi.fn(),
+            dismiss: vi.fn(),
+          }}
+        />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  const card = screen.getByRole("article", { name: "Verify Protected Board" });
+  expect(within(card).queryByText(/sign in/i)).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Site checks 1" }),
+  ).toBeTruthy();
+
+  fireEvent.click(within(card).getByRole("button", { name: "Open page" }));
+  expect(needsRun).toHaveBeenCalledWith("open_need", { id: 501 });
+
+  const retry = within(card).getByRole("button", { name: "Check again" });
+  await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(retry);
+  expect(jobsRun).toHaveBeenCalledWith("retry_source", { id: 42 });
 });

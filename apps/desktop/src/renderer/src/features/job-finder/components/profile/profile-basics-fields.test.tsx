@@ -87,6 +87,84 @@ function readLabelOrder(container: HTMLElement): string[] {
 describe("shared profile Basics field list", () => {
   afterEach(cleanup);
 
+  it.each([
+    [null, "https://alexrivera.dev"],
+    ["https://portfolio.example.test", null],
+    ["https://portfolio.example.test", "https://alexrivera.dev"],
+  ] as const)(
+    "shows the primary website and preserves both links (%s, %s)",
+    (portfolioUrl, personalWebsiteUrl) => {
+      const saved = { ...profile, portfolioUrl, personalWebsiteUrl };
+      let form: ReturnType<typeof useForm<ProfileEditorValues>>;
+      function Harness() {
+        form = useForm<ProfileEditorValues>({
+          defaultValues: createProfileEditorValues(saved),
+        });
+        return <ProfileCoreTab profileForm={form} />;
+      }
+      render(<Harness />);
+      const primary = screen.getByLabelText<HTMLInputElement>("Website");
+      expect(primary.value).toBe(portfolioUrl ?? personalWebsiteUrl);
+      fireEvent.click(screen.getByText("More personal details"));
+      const extra = screen.getByLabelText<HTMLInputElement>("Extra website");
+      expect(extra.value).toBe((portfolioUrl && personalWebsiteUrl) || "");
+      expect(
+        buildProfilePayload(saved, form!.getValues()).payload,
+      ).toMatchObject({
+        portfolioUrl,
+        personalWebsiteUrl,
+      });
+      fireEvent.change(primary, { target: { value: "" } });
+      fireEvent.change(primary, {
+        target: { value: "https://edited.example.test/" },
+      });
+      expect(
+        buildProfilePayload(saved, form!.getValues()).payload,
+      ).toMatchObject({
+        portfolioUrl: portfolioUrl ? "https://edited.example.test/" : null,
+        personalWebsiteUrl: portfolioUrl
+          ? personalWebsiteUrl
+          : "https://edited.example.test/",
+      });
+    },
+  );
+
+  it("shows an imported Web link after guided setup resets an already open form", () => {
+    function Harness() {
+      const profileForm = useForm<ProfileEditorValues>({
+        defaultValues: createProfileEditorValues(profile),
+      });
+      return (
+        <>
+          <button
+            onClick={() =>
+              profileForm.reset(
+                createProfileEditorValues({
+                  ...profile,
+                  personalWebsiteUrl: "https://alexrivera.dev",
+                }),
+              )
+            }
+          >
+            Import resume
+          </button>
+          <ProfileSetupEssentialsStep
+            nextStep="background"
+            onSaveAndGoToStep={vi.fn()}
+            profileForm={profileForm}
+            renderFooter={() => null}
+          />
+        </>
+      );
+    }
+    render(<Harness />);
+    expect(screen.getByLabelText<HTMLInputElement>("Website").value).toBe("");
+    fireEvent.click(screen.getByText("Import resume"));
+    expect(screen.getByLabelText<HTMLInputElement>("Website").value).toBe(
+      "https://alexrivera.dev",
+    );
+  });
+
   it("renders identical labels in identical order in setup and Profile", () => {
     const setup = render(<SetupBasicsHarness />);
     const setupLabels = readLabelOrder(setup.container);

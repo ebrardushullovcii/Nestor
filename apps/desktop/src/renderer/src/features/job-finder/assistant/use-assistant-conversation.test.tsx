@@ -207,3 +207,52 @@ it("acknowledges an open-route event only after the renderer confirms its displa
     navigationRequestId: "display_request",
   });
 });
+
+it("ignores stale non-watch turn activity arriving after the turn settles", async () => {
+  const ctx = setup(vi.fn());
+  await waitFor(() => expect(ctx.result.current.state.loading).toBe(false));
+
+  act(() => {
+    ctx.emit({
+      conversationId: "first",
+      sequence: 1,
+      turnId: "turn_1",
+      at: "2026-10-04T12:00:01.000Z",
+      payload: {
+        type: "turn_updated",
+        turn: {
+          id: "turn_1",
+          conversationId: "first",
+          status: "completed",
+          trigger: "message",
+          model: null,
+          generation: 1,
+          sourceMessageId: null,
+          startedAt: "2026-10-04T12:00:00.000Z",
+          endedAt: "2026-10-04T12:00:01.000Z",
+          error: null,
+          planId: null,
+          usage: null,
+        },
+      },
+    });
+    // Late non-watch activity from the finished turn must not resurrect the footer spinner.
+    ctx.emit({
+      conversationId: "first",
+      sequence: 0,
+      turnId: "turn_1",
+      at: "2026-10-04T12:00:02.000Z",
+      payload: {
+        type: "activity",
+        activity: {
+          label: "Generating resumes",
+          toolName: "generate_resumes",
+          startedAt: "2026-10-04T12:00:00.000Z",
+        },
+      },
+    });
+  });
+
+  expect(ctx.result.current.state.activeTurn).toBeNull();
+  expect(ctx.result.current.state.activity).toBeNull();
+});

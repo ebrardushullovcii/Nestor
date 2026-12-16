@@ -648,3 +648,60 @@ test.each([
     ).toEqual([`${submitUrl.host}${submitUrl.pathname}`]);
   },
 );
+
+test("preserves the full opening observation window after an early 204 save so a delayed cross-site submit is captured", async () => {
+  vi.useFakeTimers();
+  const page = Object.assign(new EventEmitter(), {
+    url: () => "https://replica.test/apply",
+    isClosed: () => false,
+  });
+  const press = watchPagePress(page as unknown as Page, {
+    applicationSend: true,
+  });
+  const preliminarySave = {
+    url: () => "https://replica.test/apply/save",
+    method: () => "POST",
+    resourceType: () => "fetch",
+  };
+  const crossSiteSubmit = {
+    url: () => "https://ats.other.test/applications/submit",
+    method: () => "POST",
+    resourceType: () => "fetch",
+  };
+
+  page.emit("request", preliminarySave);
+  const factsPromise = press.finish();
+
+  await vi.advanceTimersByTimeAsync(5);
+  page.emit("response", answer(preliminarySave, 204, "text/plain"));
+  page.emit("requestfinished", preliminarySave);
+
+  await vi.advanceTimersByTimeAsync(315);
+  page.emit("request", crossSiteSubmit);
+  await vi.advanceTimersByTimeAsync(40);
+  page.emit("response", answer(crossSiteSubmit, 200));
+  page.emit("requestfinished", crossSiteSubmit);
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  const { requestsAfterClick } = await factsPromise;
+  expect(requestsAfterClick).toEqual([
+    {
+      method: "POST",
+      host: "replica.test",
+      path: "/apply/save",
+      status: 204,
+      failure: null,
+      finalSubmit: true,
+    },
+    {
+      method: "POST",
+      host: "ats.other.test",
+      path: "/applications/submit",
+      status: 200,
+      failure: null,
+      finalSubmit: false,
+    },
+  ]);
+  expect(page.eventNames()).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
+});

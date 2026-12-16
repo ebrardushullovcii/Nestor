@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS ai_provider_settings (
   provider_id TEXT NOT NULL DEFAULT 'opencode_go',
   base_url TEXT,
   api_mode TEXT NOT NULL DEFAULT 'responses',
-  model TEXT NOT NULL DEFAULT 'muse-ember-1.1-free',
+  model TEXT NOT NULL DEFAULT 'muse-ember-1.1',
   reasoning_effort TEXT NOT NULL DEFAULT 'high',
   stage_overrides_json TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT
@@ -23,16 +23,22 @@ CREATE TABLE IF NOT EXISTS ai_provider_settings (
 INSERT OR IGNORE INTO ai_provider_settings (id) VALUES (1);
 `;
 
-// Before #700 the untouched row defaulted to DeepSeek V4.1 Flash on Chat
-// Completions. CREATE TABLE IF NOT EXISTS keeps that row on upgraded
-// databases, so an unconfigured row still holding exactly those defaults is
-// aligned with the current code defaults. Rows the person configured in the
-// app are never touched.
-const LEGACY_DEFAULT_ROUTE = {
-  providerId: "opencode_go",
-  model: "deepseek-v4.1-flash",
-  apiMode: "chat_completions",
-} as const;
+// Untouched rows on upgraded databases can still hold an earlier default
+// route (DeepSeek V4.1 Flash before #700, or the retired muse-ember-1.1-free
+// promo route). Align unconfigured rows holding those exact defaults with the
+// current code defaults; rows the person configured in the app are never touched.
+const LEGACY_DEFAULT_ROUTES = [
+  {
+    providerId: "opencode_go",
+    model: "deepseek-v4.1-flash",
+    apiMode: "chat_completions",
+  },
+  {
+    providerId: "opencode_go",
+    model: "muse-ember-1.1-free",
+    apiMode: "responses",
+  },
+] as const;
 const CURRENT_DEFAULTS = AiProviderSettingsSchema.parse({});
 
 function holdsLegacyDefaultRoute(settings: {
@@ -40,10 +46,11 @@ function holdsLegacyDefaultRoute(settings: {
   model: string;
   apiMode: string;
 }): boolean {
-  return (
-    settings.providerId === LEGACY_DEFAULT_ROUTE.providerId &&
-    settings.model === LEGACY_DEFAULT_ROUTE.model &&
-    settings.apiMode === LEGACY_DEFAULT_ROUTE.apiMode
+  return LEGACY_DEFAULT_ROUTES.some(
+    (legacy) =>
+      settings.providerId === legacy.providerId &&
+      settings.model === legacy.model &&
+      settings.apiMode === legacy.apiMode,
   );
 }
 
@@ -88,23 +95,25 @@ export function createAiProviderSettingsStore(store: JobStore) {
 
   const ensureRow = () => {
     sql("INSERT OR IGNORE INTO ai_provider_settings (id) VALUES (1)").run();
-    sql(
-      `UPDATE ai_provider_settings
-       SET api_mode = ?, model = ?, reasoning_effort = ?
-       WHERE id = 1
-         AND configured_in_app = 0
-         AND updated_at IS NULL
-         AND provider_id = ?
-         AND model = ?
-         AND api_mode = ?`,
-    ).run(
-      CURRENT_DEFAULTS.apiMode,
-      CURRENT_DEFAULTS.model,
-      CURRENT_DEFAULTS.reasoningEffort,
-      LEGACY_DEFAULT_ROUTE.providerId,
-      LEGACY_DEFAULT_ROUTE.model,
-      LEGACY_DEFAULT_ROUTE.apiMode,
-    );
+    for (const legacy of LEGACY_DEFAULT_ROUTES) {
+      sql(
+        `UPDATE ai_provider_settings
+         SET api_mode = ?, model = ?, reasoning_effort = ?
+         WHERE id = 1
+           AND configured_in_app = 0
+           AND updated_at IS NULL
+           AND provider_id = ?
+           AND model = ?
+           AND api_mode = ?`,
+      ).run(
+        CURRENT_DEFAULTS.apiMode,
+        CURRENT_DEFAULTS.model,
+        CURRENT_DEFAULTS.reasoningEffort,
+        legacy.providerId,
+        legacy.model,
+        legacy.apiMode,
+      );
+    }
   };
 
   const read = (): AiProviderSettings => {

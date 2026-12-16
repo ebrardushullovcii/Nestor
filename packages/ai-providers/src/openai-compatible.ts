@@ -303,6 +303,26 @@ export function createOpenAiCompatibleJobFinderAiClient(
       : "The configured AI provider settings are invalid. Check the model and base URL before enabling model-backed resume extraction.",
   });
 
+  // Precompute constant route metadata once per client instance instead of
+  // hashing and building the model URL on every turn.
+  const configuredApiMode: ModelApiMode =
+    validatedOptions?.apiMode ?? "chat_completions";
+  const configuredModelUrl = validatedOptions
+    ? buildModelUrl(validatedOptions.baseUrl, configuredApiMode)
+    : null;
+  const configuredContinuationRoute =
+    validatedOptions && configuredModelUrl
+      ? createHash("sha256")
+          .update(
+            JSON.stringify([
+              configuredModelUrl,
+              validatedOptions.model,
+              configuredApiMode,
+            ]),
+          )
+          .digest("hex")
+      : "";
+
   // Requests that belong to no product conversation share one id per client
   // instance, so even background work is attributable and cacheable.
   const instanceConversationKey = createInstanceConversationKey();
@@ -646,24 +666,28 @@ export function createOpenAiCompatibleJobFinderAiClient(
     },
     async reviseResumeDraft(input) {
       const asOfDate = new Date().toISOString().slice(0, 10);
+      const systemPrompt = [
+        "You are a resume editing assistant.",
+        "Return JSON only with content and typed patches.",
+        "Patches must make bounded edits to the supplied draft rather than rewriting the whole resume.",
+        "These patches are proposals only. Never claim they were applied; the user must explicitly approve them.",
+        describeAggressiveResumeEditPolicy(input.tailoringStrength) ??
+          "Do not invent candidate facts.",
+        "Use asOfDate and draftTimeline when checking current-role durations: separate whole-career experience from time in a specific role, task, or tool, keep methods technically coherent, keep real metrics and scale figures tied strictly to the recorded action and stack that produced them, and pair each spoken language unambiguously with its own proficiency level.",
+        "Avoid touching locked content by leaving it unchanged.",
+      ].join(" ");
       const payload = await fetchModelJson(
         "reviseResumeDraft",
-        [
-          "You are a resume editing assistant.",
-          "Return JSON only with content and typed patches.",
-          "Patches must make bounded edits to the supplied draft rather than rewriting the whole resume.",
-          "These patches are proposals only. Never claim they were applied; the user must explicitly approve them.",
-          describeAggressiveResumeEditPolicy(input.tailoringStrength) ??
-            "Do not invent candidate facts.",
-          "Use asOfDate and draftTimeline when checking current-role durations: separate whole-career experience from time in a specific role, task, or tool, keep methods technically coherent, keep real metrics and scale figures tied strictly to the recorded action and stack that produced them, and pair each spoken language unambiguously with its own proficiency level.",
-          "Avoid touching locked content by leaving it unchanged.",
-        ].join(" "),
+        systemPrompt,
         {
           ...input,
           asOfDate,
           draftTimeline: buildDraftTimelineFacts(input.draft.sections, asOfDate),
         },
-        { conversationKey: modelConversationKeys.resumeForJob(input.job) },
+        {
+          conversationKey: modelConversationKeys.resumeForJob(input.job),
+          promptCache: { stableSystem: systemPrompt },
+        },
       );
       const normalizedPayload =
         payload && typeof payload === "object" && !Array.isArray(payload)
@@ -687,25 +711,26 @@ export function createOpenAiCompatibleJobFinderAiClient(
       });
     },
     async reviseCandidateProfile(input) {
+      const systemPrompt = [
+        "You are a profile editing assistant.",
+        ...describeProfileAssistantBehavior(input.assistantBehavior),
+        PROFILE_RESUME_APPROACH_VOCABULARY,
+        "Return JSON only with content and typed patchGroups.",
+        "Patch groups must use the provided bounded profile copilot operations only.",
+        "Answer grounded factual questions directly when the request is asking what is already in the profile, even if no edit is needed.",
+        "If no safe edit is needed, return patchGroups as an empty array and keep the content helpful, specific, and grounded in the provided profile facts.",
+        "Do not invent candidate experience, credentials, dates, or metrics.",
+        "Prefer no-op guidance over unsafe edits.",
+        "If a change is broad, destructive, or ambiguous, mark the patch group applyMode as needs_review.",
+        "Interpret natural preference language semantically instead of copying surrounding prose into a field. Salary currency must be a three-letter ISO code such as EUR, never a sentence fragment.",
+        "A single request may update multiple bounded scalar fields. For salary requests, distinguish the lowest acceptable amount from the actual target amount and preserve both when explicitly stated.",
+        "Represent compensation ranges with replace_compensation_preferences_fields using minimum, maximum, interval (hour, day, week, month, or year), currency, and currencyStatus.",
+        "Set currencyStatus to explicit only when the user provides a currency code or unambiguous currency symbol, inherited only when reusing a previously explicit saved currency, and needs_clarification with currency null when the currency is genuinely ambiguous. Never silently assume USD from a location or from a bare dollar sign.",
+        "Natural requests such as 'look for jobs around 3-4k a month around New York' may produce both a preferred-location operation and a compensation operation. Preserve 3000-4000 as monthly values rather than converting the user-facing range to annual text.",
+      ].join(" ");
       const payload = await fetchModelJson(
         "reviseCandidateProfile",
-        [
-          "You are a profile editing assistant.",
-          ...describeProfileAssistantBehavior(input.assistantBehavior),
-          PROFILE_RESUME_APPROACH_VOCABULARY,
-          "Return JSON only with content and typed patchGroups.",
-          "Patch groups must use the provided bounded profile copilot operations only.",
-          "Answer grounded factual questions directly when the request is asking what is already in the profile, even if no edit is needed.",
-          "If no safe edit is needed, return patchGroups as an empty array and keep the content helpful, specific, and grounded in the provided profile facts.",
-          "Do not invent candidate experience, credentials, dates, or metrics.",
-          "Prefer no-op guidance over unsafe edits.",
-          "If a change is broad, destructive, or ambiguous, mark the patch group applyMode as needs_review.",
-          "Interpret natural preference language semantically instead of copying surrounding prose into a field. Salary currency must be a three-letter ISO code such as EUR, never a sentence fragment.",
-          "A single request may update multiple bounded scalar fields. For salary requests, distinguish the lowest acceptable amount from the actual target amount and preserve both when explicitly stated.",
-          "Represent compensation ranges with replace_compensation_preferences_fields using minimum, maximum, interval (hour, day, week, month, or year), currency, and currencyStatus.",
-          "Set currencyStatus to explicit only when the user provides a currency code or unambiguous currency symbol, inherited only when reusing a previously explicit saved currency, and needs_clarification with currency null when the currency is genuinely ambiguous. Never silently assume USD from a location or from a bare dollar sign.",
-          "Natural requests such as 'look for jobs around 3-4k a month around New York' may produce both a preferred-location operation and a compensation operation. Preserve 3000-4000 as monthly values rather than converting the user-facing range to annual text.",
-        ].join(" "),
+        systemPrompt,
         {
           ...input,
           profile: {
@@ -715,6 +740,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
         },
         {
           conversationKey: modelConversationKeys.profileCopilot(input.profile),
+          promptCache: { stableSystem: systemPrompt },
         },
       );
       const normalizedPayload =
@@ -822,9 +848,13 @@ export function createOpenAiCompatibleJobFinderAiClient(
           apiMode: validatedOptions.apiMode ?? "chat_completions",
         });
       const request = buildJobFitJudgingRequest({ ...rest, jobs });
-      const { person, goals } = request;
+      const { person, goals, savedAnswers } = request;
       const systemPrompt = buildJobFitJudgingPrompt(structured);
-      const stableLead = JSON.stringify({ person, goals }).slice(0, -1);
+      const stableLead = JSON.stringify({
+        person,
+        goals,
+        ...(savedAnswers ? { savedAnswers } : {}),
+      }).slice(0, -1);
       const conversationKey = modelConversationKeys.fitJudging(input.profile);
       const payload = await withWarmExtractionCache(
         JSON.stringify([conversationKey, systemPrompt, stableLead]),
@@ -875,15 +905,17 @@ export function createOpenAiCompatibleJobFinderAiClient(
       };
       const claimPayload = buildResumeClaimCheckPayload(modelInput);
       const { evidence, importedResume } = claimPayload;
+      const systemPrompt = buildResumeClaimCheckPrompt();
       const payload = await fetchModelJson(
         "checkResumeClaims",
-        buildResumeClaimCheckPrompt(),
+        systemPrompt,
         claimPayload,
         {
           conversationKey: modelConversationKeys.resumeClaimChecking(
             rest.evidence,
           ),
           promptCache: {
+            stableSystem: systemPrompt,
             stableLead: JSON.stringify({
               evidence,
               ...(importedResume ? { importedResume } : {}),
@@ -1056,8 +1088,8 @@ export function createOpenAiCompatibleJobFinderAiClient(
       }
 
       try {
-        const apiMode = validatedOptions.apiMode ?? "chat_completions";
-        const url = buildModelUrl(validatedOptions.baseUrl, apiMode);
+        const apiMode = configuredApiMode;
+        const url = configuredModelUrl!;
         const streamingEnabled = resilience.streaming !== false;
         const conversationKey =
           options?.conversationKey ?? instanceConversationKey;
@@ -1067,9 +1099,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
           options?.stableLeadBreakpoints?.length
             ? openAiPromptCacheKey(url, apiMode, conversationKey)
             : undefined;
-        const continuationRoute = createHash("sha256")
-          .update(JSON.stringify([url, validatedOptions.model, apiMode]))
-          .digest("hex");
+        const continuationRoute = configuredContinuationRoute;
         const payload = await performModelRequest({
           purpose: [
             options?.reasoningTask ?? "chat",
@@ -1118,8 +1148,8 @@ export function createOpenAiCompatibleJobFinderAiClient(
                   msg.continuation.route === continuationRoute &&
                   apiMode === "messages"
                     ? {
-                        anthropic_content: parseMessageContinuation(
-                          msg.continuation.text,
+                        anthropic_content: parseCachedMessageContinuation(
+                          msg.continuation,
                         ),
                       }
                     : {}),
@@ -1272,6 +1302,21 @@ export function createOpenAiCompatibleJobFinderAiClient(
       }
     },
   };
+}
+
+const parsedContinuationCache = new WeakMap<
+  object,
+  { text: string; value: unknown[] | undefined }
+>();
+
+function parseCachedMessageContinuation(continuation: {
+  text: string;
+}): unknown[] | undefined {
+  const cached = parsedContinuationCache.get(continuation);
+  if (cached && cached.text === continuation.text) return cached.value;
+  const value = parseMessageContinuation(continuation.text);
+  parsedContinuationCache.set(continuation, { text: continuation.text, value });
+  return value;
 }
 
 function parseMessageContinuation(text: string): unknown[] | undefined {

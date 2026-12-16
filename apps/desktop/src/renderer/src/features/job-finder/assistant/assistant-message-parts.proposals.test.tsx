@@ -5,6 +5,33 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AssistantMessageParts } from "./assistant-message-parts";
 
 afterEach(cleanup);
+
+it("answers a free-text question from its own card and keeps the draft on failure", async () => {
+  const message = AssistantMessageSchema.parse({
+    id: "message_1", conversationId: "conversation_1", role: "assistant", origin: "sidebar",
+    createdAt: "2026-10-02T10:00:00.000Z",
+    parts: [{ type: "question", prompt: "What are your preferred hours?", questionId: "q1" }],
+  });
+  const onAnswer = vi.fn().mockRejectedValueOnce(new Error("offline"));
+  render(
+    <AssistantMessageParts
+      message={message}
+      actions={{
+        onResolveProposal: vi.fn(), onUndo: vi.fn(), onAnswer, onOpenRoute: vi.fn(),
+      }}
+    />,
+  );
+  const input = screen.getByRole("textbox", { name: "What are your preferred hours?" });
+  const send = screen.getByRole("button", { name: "Send answer" });
+  expect(send).toHaveProperty("disabled", true);
+  fireEvent.change(input, { target: { value: "09:00 to 12:00" } });
+  fireEvent.click(send);
+  expect(onAnswer).toHaveBeenCalledWith("q1", "09:00 to 12:00");
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(input).toHaveProperty("value", "09:00 to 12:00");
+  expect(send).toHaveProperty("disabled", false);
+});
+
 it("shows every proposal's full wording before Apply, including the ninth item", () => {
   const replacement =
     "The exact proposed synthetic wording with a 23% result. ".repeat(50);

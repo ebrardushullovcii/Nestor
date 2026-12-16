@@ -82,8 +82,9 @@ import {
 import {
   applyObservationView,
   applyStepShape,
+  createApplySharedGuidance,
   createApplySystemPrompt,
-  createApplyUserPrompt,
+  createApplyTaskPrompt,
   describeObservation,
   formatApplyObservationView,
   type ApplyObservationView,
@@ -1612,6 +1613,7 @@ async function runApplyAgentPrivate(
     });
   };
   let formObservationSeq = 0;
+  let pageObservationFresh = false;
   const observe = (next: ApplyFormObservation, afterSend?: string) => {
     const activeAuxiliary = auxiliaryTab(next);
     verificationLookup.observe(activeAuxiliary);
@@ -1679,6 +1681,7 @@ async function runApplyAgentPrivate(
     const codeControl = verificationControl(next);
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
+    pageObservationFresh = true;
     if (isTrackedFormPage(next)) {
       challengeAttempts.recordObservation(tabScreenKey(next), next);
       interactionLoops.recordObservation(tabScreenKey(next), next);
@@ -3111,6 +3114,7 @@ async function runApplyAgentPrivate(
               ? primaryObservation
               : null;
           page = primaryFallback;
+          pageObservationFresh = false;
           before = primaryFallback;
           traceEvent("apply_finish_read_failed", {
             stage: "after_close_auxiliary_tabs",
@@ -3191,7 +3195,9 @@ async function runApplyAgentPrivate(
         content: "finish did not return a terminal outcome.",
       };
     }
+    const pageWasMissing = page === null;
     const before = page ?? (await readPage());
+    const canReuseObservation = reuseSeenObservation || pageWasMissing;
     const usedClick =
       proposal.tool === "click" ? sendToolCalls.get(callId) : undefined;
     if (usedClick)
@@ -3244,6 +3250,7 @@ async function runApplyAgentPrivate(
     // Single tool calls and fill_fields entries both run here, so the
     // per-request counters are kept in this one place.
     timingRecord.onProposalStart(proposal);
+    pageObservationFresh = false;
     const outcome = await executeApplyProposal(proposal, before.signature, {
       config:
         proposalSignal === runConfig.signal
@@ -3253,7 +3260,7 @@ async function runApplyAgentPrivate(
       guardState,
       storeContextPart,
       seenObservation: before,
-      ...(reuseSeenObservation ? { reuseSeenObservation: true } : {}),
+      ...(canReuseObservation ? { reuseSeenObservation: true } : {}),
       ...(onDeferredFill ? { deferObserve: true } : {}),
       ...(toolContext?.onProgress
         ? { onProgress: toolContext.onProgress }
@@ -3343,13 +3350,15 @@ async function runApplyAgentPrivate(
       fieldOwners.clear();
       siteRejectedFilled.clear();
     }
-    if (outcome.kind !== "filled" && outcome.kind !== "attached")
+    if (outcome.kind !== "filled" && outcome.kind !== "attached") {
       observe(
         outcome.observation,
         "openSendPress" in outcome
           ? outcome.openSendPress?.sendCallId
           : undefined,
       );
+      if (proposal.tool === "read_text") pageObservationFresh = false;
+    }
     if ("openSendPress" in outcome && outcome.openSendPress) {
       const { sendCallId, requests } = outcome.openSendPress;
       saveAfterPress(sendCallId, "click", requests, outcome.observation);
@@ -3675,6 +3684,7 @@ async function runApplyAgentPrivate(
         );
         if (continuingSend) {
           sendToolCalls.set(callId, continuingSend);
+          pageObservationFresh = false;
           const result = await config.hands.clickElement(
             outcome.finalActionRef,
             {
@@ -4127,6 +4137,7 @@ async function runApplyAgentPrivate(
                 }))
               : undefined;
         let receipt: Awaited<ReturnType<typeof submitApplication>>;
+        pageObservationFresh = false;
         try {
           receipt = await submitApplication(decision, prePressSnapshot, () => {
             browserActionStarted = true;
@@ -4707,6 +4718,9 @@ async function runApplyAgentPrivate(
             if (pointer || definition.function.name === "press_key") {
               capturePreActionSnapshot(beforeTool);
             }
+            if (definition.function.name !== "screenshot") {
+              pageObservationFresh = false;
+            }
             const toolResult = await visual.execute(raw, context);
             if (
               (definition.function.name === "type_keys" ||
@@ -4733,6 +4747,7 @@ async function runApplyAgentPrivate(
             true,
             undefined,
             context,
+            pageObservationFresh,
           );
         }),
     }),
@@ -4873,7 +4888,7 @@ async function runApplyAgentPrivate(
           timingRecord.onEntriesNotAttempted(skipped.length);
           return skipped;
         };
-        let pageFresh = false;
+        let pageFresh = pageObservationFresh;
         type PendingDeferredEntry = DeferredFillRecord & {
           entryNumber: number;
           lineIndex: number;
@@ -4947,6 +4962,9 @@ async function runApplyAgentPrivate(
                 ? afterControl.value
                 : item.proposal.tool === "select"
                   ? afterControl.selectedOptionLabel.trim() ||
+                    (afterControl.selectedItems?.length
+                      ? afterControl.selectedItems.join(", ").trim()
+                      : "") ||
                     afterControl.value
                   : undefined;
             const valueChanged =
@@ -4995,10 +5013,22 @@ async function runApplyAgentPrivate(
           let step = entry;
           context.signal?.throwIfAborted();
           const stepRef = "ref" in step ? step.ref : undefined;
+          const priorDeferredOnSameRef =
+            stepRef !== undefined && deferredRefs.has(stepRef)
+              ? deferredFills.filter((item) => item.ref === stepRef)
+              : [];
+          const sameRefMultiSelect =
+            priorDeferredOnSameRef.length > 0 &&
+            step.tool === "select" &&
+            priorDeferredOnSameRef.every(
+              (item) =>
+                item.proposal.tool === "select" &&
+                (item.control?.answerControlType === "multi_choice" ||
+                  item.control?.selectedItems !== undefined),
+            );
           const needsFreshBeforeStep =
-            step.tool === "upload" ||
             step.tool === "click" ||
-            (stepRef !== undefined && deferredRefs.has(stepRef));
+            (priorDeferredOnSameRef.length > 0 && !sameRefMultiSelect);
           if (needsFreshBeforeStep && deferredFills.length > 0) {
             await flushDeferredFills();
           }
@@ -5068,6 +5098,7 @@ async function runApplyAgentPrivate(
                 }
               : undefined;
             const isContinue = Boolean(parsed.thenContinue && index === steps.length - 1);
+            const pageBeforeStep = page;
             let result = await runProposal(
               step,
               `${batchCallId}:${index}`,
@@ -5078,9 +5109,13 @@ async function runApplyAgentPrivate(
               captureDeferred,
               isContinue,
             );
+            const observedFreshAfterStep =
+              page !== null && page !== pageBeforeStep;
             pageFresh = Boolean(page);
             if (!deferredRecord && deferredFills.length > 0) {
-              await flushDeferredFills(page);
+              await flushDeferredFills(
+                observedFreshAfterStep ? page : undefined,
+              );
             }
             let uploadSiteRejected =
               step.tool === "upload" &&
@@ -5101,6 +5136,7 @@ async function runApplyAgentPrivate(
               step = { ...step, ref: after } as ApplyProposal;
               stepUploadAttempt = null;
               deferredRecord = null;
+              const pageBeforeRetry = page;
               result = await runProposal(
                 step,
                 `${batchCallId}:${index}`,
@@ -5111,9 +5147,13 @@ async function runApplyAgentPrivate(
                 captureDeferred,
                 isContinue,
               );
+              const observedFreshAfterRetry =
+                page !== null && page !== pageBeforeRetry;
               pageFresh = Boolean(page);
               if (!deferredRecord && deferredFills.length > 0) {
-                await flushDeferredFills(page);
+                await flushDeferredFills(
+                  observedFreshAfterRetry ? page : undefined,
+                );
               }
               uploadSiteRejected =
                 step.tool === "upload" &&
@@ -5786,6 +5826,7 @@ async function runApplyAgentPrivate(
     priorOriginFailedSends = countPriorOriginFailedSends(
       snapshot?.priorSiteSendOutcomes ?? openingSends,
     );
+    const sharedGuidance = createApplySharedGuidance(runConfig);
     const applicationFactsForTurn = (
       currentSnapshot = snapshot,
       currentFormUrl = formUrl,
@@ -5825,12 +5866,19 @@ async function runApplyAgentPrivate(
           facts.owner,
           ...(completeHistoryEnd ? [completeHistoryEnd] : []),
           ...(facts.savedAnswers ? [facts.savedAnswers] : []),
+          ...(facts.openQuestions ? [facts.openQuestions] : []),
         ],
         messages: [
           facts.owner,
           ...facts.completeHistory,
           ...(facts.savedAnswers ? [facts.savedAnswers] : []),
+          // Place job-independent rules and browser sign-in facts ahead of
+          // volatile partialHistory/openQuestions/per-job blocks so prefix KV
+          // caches stay warm across consecutive batch jobs and mid-run updates.
+          ...(sharedGuidance ? [sharedGuidance] : []),
+          signInSessions,
           ...(facts.partialHistory ? [facts.partialHistory] : []),
+          ...(facts.openQuestions ? [facts.openQuestions] : []),
           facts.job,
           ...priorSiteSends,
         ].map((content) => ({ role: "user" as const, content })),
@@ -5858,6 +5906,7 @@ async function runApplyAgentPrivate(
     const model: AgentLoopModel = {
       chatWithTools: async (messages, tools, options) =>
         modelActivity.runModel(options, async () => {
+          pageObservationFresh = false;
           if (historyLength) await refreshAnswers();
           if (messages.length < historyLength) {
             // Compaction moved the update positions. Compare against the opening again.
@@ -5903,6 +5952,9 @@ async function runApplyAgentPrivate(
               stableLeadBreakpoints: turnFacts.stableLeadBreakpoints,
             },
           );
+          // A model round-trip can span seconds while the page changes on its
+          // own. Reuse stays strictly inside one uninterrupted tool turn.
+          pageObservationFresh = false;
           appendOnlyHistory ||= reply.appendOnlyHistory === true;
           for (const call of reply.toolCalls ?? []) {
             const key = `${call.function.name}|${call.function.arguments}`;
@@ -5957,9 +6009,8 @@ async function runApplyAgentPrivate(
       messages: [
         { role: "system", content: createApplySystemPrompt(runConfig) },
         ...openingFacts.messages,
-        { role: "user", content: signInSessions },
         ...(drafts ? [{ role: "user" as const, content: drafts }] : []),
-        { role: "user", content: createApplyUserPrompt(runConfig) },
+        { role: "user", content: createApplyTaskPrompt(runConfig) },
         {
           role: "user",
           content: applicationResumeFactsMessage(

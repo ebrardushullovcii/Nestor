@@ -18,13 +18,29 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** A bare dollar sign does not identify which dollar the person means. */
+export function normalizeImportCurrency(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const token = value.trim().toUpperCase();
+  if (token === "€") return "EUR";
+  if (token === "£") return "GBP";
+  return token && token !== "$" ? token : null;
+}
+
 export function isClearlyResumeDateRange(value: unknown): boolean {
   if (typeof value !== "string") {
     return false;
   }
 
   const trimmed = value.trim();
-  return /^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/u.test(trimmed);
+  // The offline phone matcher may see the whole range or just one
+  // dotted date when an en dash separates the dates.
+  return (
+    /^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/u.test(trimmed) ||
+    /^(?:\d{1,2}\.)?\d{1,2}\.(?:19|20)\d{2}(?:\s*[-–—]\s*(?:\d{1,2}\.)?\d{1,2}\.(?:19|20)\d{2})?$/u.test(
+      trimmed,
+    )
+  );
 }
 
 /** The identity read from the document, independently of later profile edits. */

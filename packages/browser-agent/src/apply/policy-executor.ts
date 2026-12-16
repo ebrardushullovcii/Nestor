@@ -586,6 +586,7 @@ export async function executeApplyProposal(
     deps.reuseSeenObservation &&
     deps.seenObservation &&
     proposal.tool !== "observe" &&
+    proposal.tool !== "read_text" &&
     proposal.tool !== "submit_application"
       ? deps.seenObservation
       : await config.hands.observe();
@@ -619,6 +620,7 @@ export async function executeApplyProposal(
       observation.controls.map((control) => [control.ref, control]),
     );
     const proposalQuery = proposal.query?.trim() || undefined;
+    let inspectedAny = false;
     for (const ref of new Set(proposal.refs)) {
       config.signal?.throwIfAborted();
       const control = controls.get(ref);
@@ -630,6 +632,7 @@ export async function executeApplyProposal(
         deps.onProgress?.();
         continue;
       }
+      inspectedAny = true;
       const label = questionPrompt(control);
       try {
         const inspectOptions =
@@ -669,7 +672,7 @@ export async function executeApplyProposal(
     return {
       kind: "read",
       text: JSON.stringify({ pickers }),
-      observation: await config.hands.observe(),
+      observation: inspectedAny ? await config.hands.observe() : observation,
     };
   }
   if (proposal.tool === "read_text")

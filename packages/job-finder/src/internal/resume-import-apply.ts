@@ -28,6 +28,8 @@ import { partitionStrengthsAndSkills } from "./profile-setup-strengths-partition
 import {
   buildEffectiveExperiencesForProofReconciliation,
   deriveBaseResumeSourceIdentity,
+  isObject,
+  normalizeImportCurrency,
   proofHasExplicitProvenance,
   sameProofPoint,
   sameProofProvenance,
@@ -500,7 +502,22 @@ function buildResolvedSelection(
           typeof value === "string" ? value : null;
         break;
       case "search_preferences.compensation": {
-        const parsed = CompensationPreferenceSchema.safeParse(value);
+        // A model can supply the currency inside the pay record or as
+        // salaryCurrency beside it. Only complete omitted fields, preserving
+        // an explicit unknown currency and any stated clarification.
+        if (!isObject(value)) break;
+        const currency = normalizeImportCurrency(
+          value.currency === undefined && value.currencyStatus === undefined
+            ? scalarCandidates.get("search_preferences.salaryCurrency")?.value
+            : value.currency,
+        );
+        const parsed = CompensationPreferenceSchema.safeParse({
+          ...value,
+          currency,
+          currencyStatus:
+            value.currencyStatus ??
+            (currency ? "explicit" : "needs_clarification"),
+        });
         if (parsed.success)
           selection.scalarFields.compensation = {
             value: parsed.data,
@@ -510,8 +527,7 @@ function buildResolvedSelection(
       }
       case "search_preferences.salaryCurrency":
         selection.scalarFields.salaryCurrency = {
-          value:
-            typeof value === "string" ? value.trim().toUpperCase() || null : null,
+          value: normalizeImportCurrency(value),
           explicit: candidate.id === confirmedCandidateId,
         };
         break;
@@ -792,7 +808,9 @@ function mergeResolvedSelectionIntoWorkspace(
   const name = deriveResumeNameParts(fullName, selection.scalarFields);
   // An unrelated later stage must not parse the old display line again.
   // A blank region can be the correct value, as in "Rotterdam, NL".
-  const locationParts = parseLocationParts(selection.scalarFields.currentLocation);
+  const locationParts = parseLocationParts(
+    selection.scalarFields.currentLocation,
+  );
   // Named technologies belong in Skills, not Strengths — the profile tells the
   // user exactly that, so an applied import must not contradict it.
   const partitionedSkills = partitionStrengthsAndSkills({
@@ -803,7 +821,11 @@ function mergeResolvedSelectionIntoWorkspace(
       ...(selection.scalarFields.skillGroups?.highlightedSkills ?? []),
       ...profile.skills,
     ],
-    skills: selection.scalarFields.skills ?? [],
+    // Some readings supply only categories. When the model also gave
+    // a flat skills list, keep that selection intact.
+    skills:
+      selection.scalarFields.skills ??
+      Object.values(selection.scalarFields.skillGroups ?? {}).flat(),
     strengths: selection.scalarFields.skillGroups?.highlightedSkills ?? [],
   });
   const namedLinks = [
@@ -883,8 +905,17 @@ function mergeResolvedSelectionIntoWorkspace(
     return input.existingPreferred ?? input.existingPrimary;
   };
 
+  // The shared merge retains saved dates for omitted fields. A role
+  // explicitly marked current has an open end, not a missing date.
+  const openRoles = new Set(
+    selection.experiences
+      .filter((entry) => entry.isCurrent)
+      .map((entry) => entry.id),
+  );
   const mergedExperiences = mergeExperienceRecords(
-    profile.experiences,
+    profile.experiences.map((entry) =>
+      openRoles.has(entry.id) ? { ...entry, endDate: null } : entry,
+    ),
     selection.experiences,
     {
       replaceAchievementsForRecordIds: candidates

@@ -5391,3 +5391,113 @@ test("a provider feed the site rate limits is reported and tried again, not read
     `The provider's public job feed for ${url} could not be read (HTTP 429: the site asked us to slow down and wait 30 s); the board page was read instead.`,
   );
 });
+
+test.each(["browser", "http"] as const)(
+  "%s detail reads include only the requested row group, including its apply link",
+  async (lane) => {
+    const client = metadataClient();
+    const selected = card("Engineer", "jobs/b");
+    const rows = (id: string, message: string) => `
+      <tr data-id="${id}"><td><a itemprop="url" href="/jobs/${id}">Engineer</a></td></tr>
+      <tr data-id="${id}"><td><div itemprop="description">${message}</div>
+      <a href="/apply/${id}">Apply</a></td></tr>`;
+    const html = `<main><table>${rows("a", "Wrong employer")}${rows("b", "Build robots")}
+      <tr data-id="b"><td>On site in Porto</td></tr>${rows("c", "Other employer")}</table></main>`;
+    const result = await readListings({
+      client,
+      lane,
+      cards: [selected],
+      readPage: () => Promise.resolve({
+        html,
+        visibleText: "Wrong employer ".repeat(200) + "Build robots. Other employer",
+        finalUrl: selected.url,
+      }),
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.jobs[0]?.description).toContain("Build robots");
+    expect(result.jobs[0]?.description).toContain("On site in Porto");
+    expect(result.jobs[0]?.description).not.toContain("Wrong employer");
+    const sent = JSON.stringify(client.chatWithTools.mock.calls.map(([messages]) => messages));
+    expect(sent).toContain("Build robots");
+    expect(sent).toContain("https://board.example/apply/b");
+    expect(sent).not.toMatch(/Wrong employer|Other employer|apply\/[ac]/u);
+  },
+);
+
+test.each([true, false])("employer menus keep the real action and role facts separate from sibling titles (catalogue loaded: %s)", async (loaded) => {
+  const selected = card("Engineer", "jobs/b");
+  const html = `<table>
+    ${loaded ? '<tr data-id="a"><td>Other vacancy</td></tr>' : ""}
+    <tr data-id="b"><td><a itemprop="url" href="/jobs/b">Engineer</a></td></tr>
+    <tr data-id="b"><td><div itemprop="description">
+      <div><a href="/org"><h2>Robot Labs</h2></a>
+        <a data-job-id="b" href="/apply/b">Apply</a>
+        <p><strong>Residence:</strong><br>Must live in <a href="/city">Porto</a></p>
+        <p>Openings:</p><div><a href="/jobs/c">Artist</a><a href="/jobs/d">Other developer</a></div>
+      </div>
+      <div><h1>Engineer</h1></div>
+      <p>Build robots.</p><div><a href="/one">First requirement</a><a href="/two">Second requirement</a></div>
+    </div></td></tr></table><p>All region filters</p>`;
+  const result = await readListings({
+    cards: [selected],
+    client: metadataClient(),
+    readPage: (url) => Promise.resolve({ html, finalUrl: url }),
+  });
+  const description = result.jobs[0]?.description;
+  expect(description).not.toMatch(/Artist|Other developer|Openings:|All region filters/u);
+  expect(description).toContain("Must live in Porto");
+  expect(description).toContain("Build robots");
+  expect(description).toContain("Second requirement");
+  expect(result.jobs[0]?.applyUrl).toBe("https://board.example/apply/b");
+});
+
+test.each(["…", "...", " in Milan"])("published snippets preserve different claims but omit repeated prefixes (%s)", async (suffix) => {
+  const title = "Engineer";
+  const description = "Build robots with our automation team";
+  const html = `<script type="application/ld+json">${JSON.stringify({ "@type": "JobPosting", title, description: description+suffix })}</script>
+    <main><h1>Engineer</h1><p>${description} in Porto.</p></main>`;
+  const result = await readListings({
+    cards: [card(title)],
+    client: metadataClient(),
+    readPage: (url) => Promise.resolve({ html, finalUrl: url }),
+  });
+  const prose = result.jobs[0]?.description;
+  expect(prose).toContain("in Porto.");
+  expect(prose?.split(description)).toHaveLength(suffix.includes("Milan") ? 3 : 2);
+  if (suffix.includes("Milan")) expect(prose).toContain("in Milan");
+});
+
+test("the first browser read can observe a late header outside main without copying navigation", async () => {
+  const selected = card("Engineer");
+  const html = '<header>Site chrome<h1>Engineer</h1></header><main>Build robots in Porto</main>';
+  const result = await readListings({
+    cards: [selected],
+    lane: "browser",
+    continueInBrowser: true,
+    client: metadataClient(),
+    readPage: (url, opts) => {
+      expect(opts?.ready?.("<main></main><script src='/load.js'></script>")).toBe(false);
+      expect(opts?.ready?.("<header hidden><h1>Engineer</h1></header><main>Loading</main>")).toBe(false);
+      expect(opts?.ready?.(html)).toBe(true);
+      return Promise.resolve({ html, finalUrl: url });
+    },
+  });
+  expect(result.failures).toEqual([]);
+  expect(result.jobs[0]?.description).toContain("Build robots");
+  expect(result.jobs[0]?.description).not.toContain("Site chrome");
+});
+
+test.each(["Build robots.\n• Use tools.", "Build robots.\nUse too\nOnly Porto residents."])(
+  "publish new information once when the source repeats formatted or partial lines (%s)",
+  async (description) => {
+    const content = JSON.stringify({ "@type": "JobPosting", title: "Engineer", description });
+    const html = '<script type="application/ld+json">' + content + '</script><main><h1>Engineer</h1><p>Build robots.</p><ul><li>Use tools.</li></ul></main>';
+    const result = await readListings({
+      cards: [card("Engineer")],
+      client: metadataClient(),
+      readPage: (url) => Promise.resolve({ html, finalUrl: url }),
+    });
+    expect(result.jobs[0]?.description?.split("Build robots.")).toHaveLength(2);
+    if (description.includes("Porto")) expect(result.jobs[0]?.description).toContain("Only Porto residents.");
+  },
+);

@@ -1260,7 +1260,7 @@ it("keeps Show all and Re-checking fit legible without single-line truncation in
   );
   expect(summaryContainer).toBeTruthy();
   expect(summaryContainer!.closest("[data-list-status]")?.classList).toContain(
-    "min-h-13",
+    "min-h-15",
   );
   expect(summaryContainer!.classList).toContain("self-start");
   expect(summaryContainer!.className).not.toContain("truncate");

@@ -321,12 +321,33 @@ function mergeSupersededRewrites(
  */
 const SEARCH_CONTEXT_PART_CHARS = 112_000;
 
+export interface PageApiReadResult {
+  body: string;
+  ok: boolean;
+  metadata: {
+    url: string;
+    status: number;
+    statusText: string;
+    contentType: string | null;
+    redirectLocation: string | null;
+  };
+}
+
 export interface JobSearchAgentInput {
   modelContextWindowTokens?: number | undefined;
   resultCache?: SearchResultCache;
   hands: ApplyPageHands;
   /** The live page, for posting links handed to the extractor. Optional in tests. */
   page?: Page;
+  /** Non-Playwright rendered HTML reader for compact-first inventory collection. */
+  readRenderedDocument?: () => Promise<{ url: string; html: string }>;
+  /** Non-Playwright GET-only page API reader sharing the browser session. */
+  readPageApi?: (
+    url: string,
+    signal?: AbortSignal,
+  ) => Promise<PageApiReadResult>;
+  /** Non-Playwright challenge-element probe for bot-check interstitial detection. */
+  hasChallengeElement?: () => Promise<boolean>;
   config: AgentConfig;
   llmClient: LLMClient;
   jobExtractor: JobExtractor;
@@ -870,7 +891,7 @@ async function runJobSearchAgentPrivate(
   let remainingWork = config.resumeCheckpoint?.remainingWork ?? [];
   if (
     config.inventoryOnly &&
-    input.page &&
+    (input.page || input.readRenderedDocument) &&
     !isSourceCheck &&
     !config.resumeCheckpoint?.priorCoverage &&
     !config.resumeCheckpoint?.deferredWork?.length &&
@@ -907,7 +928,10 @@ async function runJobSearchAgentPrivate(
               ...(input.signal ? { signal: input.signal } : {}),
               source: {
                 label: siteLabel,
-                url: config.startingUrls[0] ?? input.page!.url(),
+                url:
+                  config.startingUrls[0] ??
+                  input.page?.url() ??
+                  step.currentUrl,
               },
               depth: searchDepth ?? "quick",
               postedWithinDays: windowDays,
@@ -938,12 +962,22 @@ async function runJobSearchAgentPrivate(
               ...step,
             })
         : undefined;
+    let latestRenderedUrl = input.page?.url() ?? "";
+    const readRenderedDocument = input.readRenderedDocument
+      ? async () => {
+          const doc = await input.readRenderedDocument!();
+          latestRenderedUrl = doc.url;
+          return doc;
+        }
+      : undefined;
     const listsOnlyActiveOpenings =
       (config.startingUrls[0]
         ? listsOnlyActiveOpeningsForUrl(config.startingUrls[0])
-        : false) || listsOnlyActiveOpeningsForUrl(input.page.url());
+        : false) ||
+      (input.page ? listsOnlyActiveOpeningsForUrl(input.page.url()) : false);
     const inventory = await collectRenderedInventory({
-      page: input.page,
+      ...(input.page ? { page: input.page } : {}),
+      ...(readRenderedDocument ? { readDocument: readRenderedDocument } : {}),
       hands,
       source: { id: config.source, label: siteLabel },
       ...(input.signal ? { signal: input.signal } : {}),
@@ -994,7 +1028,9 @@ async function runJobSearchAgentPrivate(
         // any of their addresses can enter the detail-read queue.
         if (!finished) return;
         pendingMechanical.clear();
-        const address = input.page!.url();
+        const address = input.page
+          ? input.page.url()
+          : latestRenderedUrl || (renderedPages.at(-1) ?? "");
         const currentUrl = safeAddress(address)
           ? address
           : (renderedPages.at(-1) ?? "");
@@ -1143,7 +1179,9 @@ async function runJobSearchAgentPrivate(
   const views = createSearchViewDescriber({
     keepImageEvidence: Boolean(config.requestedListing),
     storeHiddenControls: storePageRead,
-    ...(isSourceCheck ? { storeOversizedView: storePageRead } : {}),
+    // Every search can retrieve the exact view by id. Keep a large
+    // landing page out of subsequent turns, just as for scroll results.
+    storeOversizedView: storePageRead,
     knownCoverageOf: (page) => knownViewAnnotations.get(page),
   });
   const sampleCount = () =>
@@ -1227,6 +1265,7 @@ async function runJobSearchAgentPrivate(
     const isBotCheck = await inspectBotCheckInterstitial(
       observation,
       input.page,
+      input.hasChallengeElement,
     );
     botCheckObservation = isBotCheck ? observation : null;
     const repeated = trackBotCheck(observation.url, isBotCheck);
@@ -2243,7 +2282,13 @@ async function runJobSearchAgentPrivate(
         ? `The endpoint did not return a complete response within ${PAGE_API_RESPONSE_TIMEOUT_MS / 1000} seconds.`
         : "The page API request failed.",
     execute: async (raw, { signal }) => {
-      if (!input.page) {
+      const fetchPageApi =
+        input.readPageApi ??
+        (input.page
+          ? (url: string, requestSignal?: AbortSignal) =>
+              readPageApi(input.page!.context().request, url, requestSignal)
+          : null);
+      if (!fetchPageApi) {
         return {
           kind: "ok",
           content: "Page API reading is not available in this run.",
@@ -2251,7 +2296,11 @@ async function runJobSearchAgentPrivate(
       }
       const args = parseToolArguments(raw);
       const requested = typeof args.url === "string" ? args.url.trim() : "";
-      const currentUrl = pageTools.state.observation?.url ?? input.page.url();
+      const currentUrl =
+        pageTools.state.observation?.url ??
+        input.page?.url() ??
+        config.startingUrls[0] ??
+        "";
       let target: URL;
       try {
         target = new URL(requested, currentUrl);
@@ -2262,11 +2311,7 @@ async function runJobSearchAgentPrivate(
         return { kind: "ok", content: "Only HTTP GET endpoints can be read." };
       }
       const requestedUrl = target.href;
-      const { body, ok, metadata } = await readPageApi(
-        input.page.context().request,
-        requestedUrl,
-        signal,
-      );
+      const { body, ok, metadata } = await fetchPageApi(requestedUrl, signal);
       signal?.throwIfAborted();
       if (ok) recordListingRead(requestedUrl, body);
       const totalBytes = Buffer.byteLength(body);
@@ -2986,8 +3031,7 @@ async function runJobSearchAgentPrivate(
             String(args.pageType) === "other"
           )
             nonListingUrls.add(observation.url);
-          return isSourceCheck &&
-            tool.definition.function.name === "read_text" &&
+          return tool.definition.function.name === "read_text" &&
             outcome.kind === "ok"
             ? {
                 ...outcome,

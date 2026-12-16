@@ -220,7 +220,16 @@ export function createJobSitesStore(store: JobStore) {
           report,
           error: null,
         };
-        return setSiteProfile(id, expectedUrl, state) ? state : null;
+        const saved = setSiteProfile(id, expectedUrl, state);
+        if (
+          saved &&
+          (report.account === "created" || report.account === "signed_in")
+        ) {
+          sql(
+            "UPDATE job_sites SET sign_in_state = 'signed_in' WHERE id = ? AND url = ? AND sign_in_state <> 'signed_in'",
+          ).run(id, expectedUrl);
+        }
+        return saved ? state : null;
       });
     },
     reviewSiteProfile(id: number, reportedAt: string) {

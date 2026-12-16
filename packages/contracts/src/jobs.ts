@@ -160,6 +160,12 @@ export const JobRowSchema = z.object({
   fitShort: z.string().nullable().optional(),
   /** The latest model assessment explicitly leaves eligibility unresolved. */
   eligibilityUnconfirmed: z.boolean().optional(),
+  /** Weekly employer slots used, including applications in flight.
+   * Applies to bulk applications and Daily, never individual Apply. */
+  employerPacing: z.object({
+    used: z.number().int().nonnegative(),
+    limit: z.number().int().positive(),
+  }).optional(),
   /** The stored score predates the current listing or fit context. */
   fitStale: z.boolean().optional(),
   /** Previous distinct score, only in saved-job review. */

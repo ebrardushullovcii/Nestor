@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { win32 } from "node:path";
 import {
   ApplicationResumeArtifactSchema,
   ApplicationResumeDocxArtifactSchema,
@@ -15,6 +16,21 @@ import type {
   RenderedLetterArtifact,
 } from "../internal/workspace-service-contracts";
 import { buildResumeRenderDocument } from "../internal/resume-workspace-structure";
+
+/** Imports use <milliseconds>_<original name> on disk. A reimport of a
+ * working copy can put those storage prefixes in the profile name too. */
+export function originalResumeFileName(
+  resume: CandidateProfile["baseResume"],
+): string {
+  const stored = win32.basename(resume.storagePath ?? "");
+  const original = win32.basename(resume.fileName.trim());
+  // Keep the actual file type for a legacy or incomplete profile.
+  const name =
+    stored && win32.extname(stored).toLowerCase() !== win32.extname(original).toLowerCase()
+      ? stored
+      : original || stored;
+  return name.replace(/^(?:\d{13}_)+(?=[^.])/u, "");
+}
 
 /** The same identity and byte check for Apply, recovery and diagnostics. */
 export async function loadOriginalResumeBytes(
@@ -495,7 +511,7 @@ export async function renderApplicationResume(input: {
     ) {
       try {
         docx = await retainOriginalDocxFile({
-          fileName: input.profile.baseResume.fileName,
+          fileName: originalResumeFileName(input.profile.baseResume),
           filePath: input.profile.baseResume.storagePath,
           expectedSha256: input.profile.baseResume.sha256,
           documentManager: input.documentManager,

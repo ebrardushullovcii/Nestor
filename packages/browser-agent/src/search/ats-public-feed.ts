@@ -5,9 +5,10 @@ import {
   type SourceInventory,
   type WorkMode,
 } from "@nestor/contracts";
+import { ErrorCodes, Tokenizer } from "parse5";
 import { publicationDate } from "./posting-date";
 import { fingerprint } from "./fingerprint";
-import { htmlToPlainText } from "./listing-detail-extraction";
+import { decodeHtmlEntities, htmlToPlainText } from "./listing-detail-extraction";
 import {
   createPaginationWindowTracker,
   type PaginationProgressFact,
@@ -42,6 +43,105 @@ type Detail = {
   applicationUrl?: string;
   metadata?: Record<string, unknown>;
 };
+
+/** Direct children only, so a section's name can never become the job title. */
+export class FeedElement {
+  readonly children: FeedElement[] = [];
+  text = "";
+
+  constructor(readonly name: string) {}
+
+  all(name: string) {
+    return this.children.filter((child) => child.name === name);
+  }
+
+  child(name: string) {
+    return this.children.find((child) => child.name === name);
+  }
+
+  value(name: string) {
+    return decodeHtmlEntities(this.child(name)?.text.trim() ?? "");
+  }
+
+  metadata(...names: string[]) {
+    return names.flatMap((name) => {
+      const value = this.value(name);
+      return value ? [{ name, value }] : [];
+    });
+  }
+}
+
+/**
+ * Tokenize XML as foreign content for CDATA and entity support. HTML tree
+ * construction would treat RSS <link> as void and implicitly close elements.
+ * Never interpret an incomplete response as evidence a posting disappeared.
+ */
+export function parseFeedXml(xml: string): FeedElement {
+  const document = new FeedElement("");
+  const stack: FeedElement[] = [];
+  let current = document;
+  const invalid = (): never => {
+    throw new Error("Malformed public provider XML feed.");
+  };
+  const append = ({ chars }: { chars: string }) => {
+    current.text += chars;
+  };
+  const tokenizer = new Tokenizer(
+    { sourceCodeLocationInfo: true },
+    {
+      onParseError(error) {
+        // XML declarations look like bogus comments to the HTML tokenizer.
+        if (
+          error.code === ErrorCodes.unexpectedQuestionMarkInsteadOfTagName &&
+          xml.startsWith("<?xml ", error.startOffset - 1)
+        )
+          return;
+        invalid();
+      },
+      // parse5 folds tag names to lowercase. XML names are case sensitive.
+      onStartTag({ tagName, location, selfClosing, attrs }) {
+        if (
+          !location ||
+          tagName === "error" ||
+          tagName === "errors" ||
+          tagName.endsWith(":error")
+        )
+          return invalid();
+        if (attrs.some(({ name, value }) => name === "rel" && value === "next"))
+          throw new Error("The public XML catalog has another page.");
+        const start = location.startOffset + 1;
+        const child = new FeedElement(xml.slice(start, start + tagName.length));
+        current.children.push(child);
+        if (!selfClosing) {
+          stack.push(current);
+          current = child;
+        }
+      },
+      onEndTag({ tagName, location }) {
+        if (!location) return invalid();
+        const start = location.startOffset + 2;
+        if (current.name !== xml.slice(start, start + tagName.length))
+          invalid();
+        current = stack.pop() ?? invalid();
+      },
+      onCharacter: append,
+      onWhitespaceCharacter: append,
+      onNullCharacter: invalid,
+      onDoctype: invalid,
+      onComment() {},
+      onEof() {},
+    },
+  );
+  tokenizer.inForeignNode = true;
+  tokenizer.write(xml, true);
+  if (
+    current !== document ||
+    document.children.length !== 1 ||
+    document.text.trim()
+  )
+    invalid();
+  return document.children[0] ?? invalid();
+}
 
 export const PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS = 30_000;
 
@@ -84,7 +184,7 @@ export interface StructuredAtsPosting {
   company: string | null;
   /** Primary + all secondary/office/country locations surfaced verbatim. */
   location: string;
-  /** Structured location/office/country breakdown verbatim from the ATS JSON. */
+  /** Structured location/office/country breakdown verbatim from the ATS feed. */
   locationDetails: string[];
   /** The job's location fields, without office or address enrichment. */
   jobLocations?: string[];
@@ -106,18 +206,25 @@ interface Adapter {
   /** True when the feed lists only currently open active requisitions. */
   listsOnlyActiveOpenings: boolean;
   match(url: URL): Address | null;
-  rows: string;
+  rows: string | null;
   /**
    * The listing total this page reports: null when the provider never
    * reports one, undefined when this page does not restate it.
    */
-  total(data: Data, offset: number): number | null | undefined;
+  total(
+    data: Data,
+    offset: number,
+    rows?: readonly unknown[],
+  ): number | null | undefined;
   /**
    * The JSON body for the page at `offset`, given the previous page. Null
    * means the provider offers no further page.
    */
-  query?(offset: number, previous: Data | null): Record<string, unknown> | null;
-  listUrl(address: Address): string;
+  query?(
+    offset: number,
+    previous: Data | null,
+  ): Record<string, unknown> | null | undefined;
+  listUrl(address: Address, offset?: number): string;
   /** A public account record that names the employer, when the list does not. */
   employer?: { url(address: Address): string; name(data: Data): string };
   /** The provider's older list, read when this one cannot be read at all. */
@@ -126,8 +233,10 @@ interface Adapter {
     data: Data,
     row: Data,
     address: Address,
+    sourceLabel: string,
   ): {
     url: string;
+    title?: string;
     location: string;
     company?: string;
     id?: string;
@@ -137,14 +246,85 @@ interface Adapter {
   detailUrl(address: Address): string;
   detail(
     data: Data,
-    card?: Pick<ListingCard, "companyHint" | "url">,
-    detailId?: string | null,
-  ): Detail;
+    card: Pick<ListingCard, "companyHint" | "url">,
+    detailId: string,
+  ): Detail | { unlisted: string } | null;
+  /** The exact tenant and endpoint identify the posting, even if its title changed. */
+  identifiesByEndpoint?: boolean;
+  /** A missing detail record alone cannot establish that the job was removed. */
+  catalog?(data: Data): { ids: Set<string>; total: number };
 }
 const object = (value: unknown): Data =>
   value && typeof value === "object" ? (value as Data) : {};
 const string = (value: unknown): string =>
   typeof value === "string" ? value : "";
+/** These catalogs are read in one request. An advertised continuation
+ * or a missing row means the response cannot establish absence. */
+export function catalogMetadataIssue(
+  data: Data,
+  count: number,
+): string | undefined {
+  const meta = object(data.meta);
+  for (const part of [
+    data,
+    data.meta,
+    data.pagination,
+    meta.pagination,
+    data.links,
+    meta.links,
+    object(data.pagination).links,
+    object(meta.pagination).links,
+  ]) {
+    if (part == null) continue;
+    if (typeof part !== "object" || Array.isArray(part))
+      return "The provider returned malformed catalog metadata.";
+    const page = object(part);
+    if (
+      page.error ||
+      (Array.isArray(page.errors) ? page.errors.length : page.errors) ||
+      page.success === false
+    )
+      return "The provider returned an error in its catalog.";
+    if (
+      page.next ||
+      page.nextCursor ||
+      page.next_cursor ||
+      page.nextPageToken ||
+      page.next_page_token ||
+      page.next_page ||
+      page.nextPage ||
+      page.next_page_url ||
+      page.nextPageUrl ||
+      page.has_more ||
+      page.hasMore ||
+      page.hasNextPage ||
+      page.has_next_page ||
+      page.prev ||
+      page.previous ||
+      page.prev_page_url ||
+      page.previousPage ||
+      page.offset ||
+      [page.current_page, page.currentPage, page.page].some(
+        (n) => n !== undefined && n !== 1,
+      ) ||
+      [
+        page.total_pages,
+        page.totalPages,
+        page.last_page,
+        page.lastPage,
+        page.pageCount,
+        page.pages,
+        page.page_count,
+      ].some((n) => n !== undefined && n !== 1 && !(n === 0 && !count)) ||
+      [page.total, page.total_count, page.totalCount, page.total_entries].some(
+        (n) => n !== undefined && n !== count,
+      )
+    )
+      return "The provider returned only part of its catalog.";
+  }
+  return undefined;
+}
+
 const uniqueNonEmpty = (values: readonly string[]): string[] => [
   ...new Set(values.map((value) => value.trim()).filter(Boolean)),
 ];
@@ -443,6 +623,389 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       fallback: { ...shared, ...workableWidget },
     } satisfies Adapter;
   })(),
+  {
+    provider: "smartrecruiters",
+    listsOnlyActiveOpenings: true,
+    match(url) {
+      const host = url.hostname.toLowerCase();
+      if (
+        host !== "jobs.smartrecruiters.com" &&
+        host !== "careers.smartrecruiters.com"
+      )
+        return null;
+      const parts = url.pathname.split("/").filter(Boolean);
+      const company = parts[0] ?? "";
+      if (!company || parts.length > 2) return null;
+      const rawPosting = parts[1] ?? "";
+      const postingId = rawPosting ? (rawPosting.split("-")[0] ?? "") : "";
+      if (rawPosting && !postingId) return null;
+      return {
+        board: new URL(`/${encodeURIComponent(company)}`, url).href,
+        endpoint: `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(company)}/postings`,
+        detail: postingId || null,
+      };
+    },
+    rows: "content",
+    total: (data) =>
+      typeof data.totalFound === "number" &&
+      Number.isSafeInteger(data.totalFound) &&
+      data.totalFound >= 0
+        ? data.totalFound
+        : null,
+    listUrl: (address, offset = 0) =>
+      `${address.endpoint}?limit=100&offset=${offset}`,
+    card: (_data, row, address) => {
+      const loc = object(row.location);
+      const locText =
+        string(loc.fullLocation) ||
+        uniqueNonEmpty([
+          string(loc.city),
+          string(loc.region),
+          string(loc.country).toUpperCase(),
+        ]).join(", ");
+      const id = string(row.id);
+      return {
+        url: `${address.board}/${encodeURIComponent(id)}`,
+        location: locText,
+        company: string(object(row.company).name),
+        id,
+        extra: uniqueNonEmpty([
+          loc.remote === true ? "Remote" : "",
+          loc.hybrid === true ? "Hybrid" : "",
+          string(object(row.department).label),
+          string(object(row.typeOfEmployment).label),
+        ]).join("\n"),
+        postedAtText: string(row.releasedDate),
+      };
+    },
+    detailUrl: (address) =>
+      `${address.endpoint}/${encodeURIComponent(address.detail!)}`,
+    detail(data, card, detailId) {
+      const loc = object(data.location);
+      const locText =
+        string(loc.fullLocation) ||
+        uniqueNonEmpty([
+          string(loc.city),
+          string(loc.region),
+          string(loc.country).toUpperCase(),
+        ]).join(", ");
+      const locationDetails = uniqueNonEmpty([locText]);
+      const sections = object(object(data.jobAd).sections);
+      const description = bodyText(
+        object(sections.companyDescription).text,
+        object(sections.jobDescription).text,
+        object(sections.qualifications).text,
+        object(sections.additionalInformation).text,
+      );
+      const canonicalUrl = httpUrlOrUndefined(string(data.postingUrl));
+      const applicationUrl =
+        httpUrlOrUndefined(string(data.applyUrl)) ?? canonicalUrl;
+      return {
+        title: string(data.name) || string(data.title),
+        company: string(object(data.company).name) || card?.companyHint || "",
+        location: locText,
+        locationDetails,
+        jobLocations: locationDetails,
+        description,
+        employmentType: string(object(data.typeOfEmployment).label) || null,
+        department: string(object(data.department).label) || null,
+        team: string(object(data.function).label) || null,
+        salaryText: null,
+        postedAt: string(data.releasedDate) || null,
+        closed: data.active === false,
+        remote: loc.remote === true,
+        hybrid: loc.hybrid === true,
+        onsite: loc.remote === false && loc.hybrid === false,
+        sourceJobId: string(data.id) || detailId || "",
+        ...(canonicalUrl ? { canonicalUrl } : {}),
+        ...(applicationUrl ? { applicationUrl } : {}),
+        metadata: {
+          ...(typeof data.active === "boolean" ? { active: data.active } : {}),
+          ...(string(data.refNumber)
+            ? { refNumber: string(data.refNumber) }
+            : {}),
+          ...(string(object(data.experienceLevel).label)
+            ? { experienceLevel: string(object(data.experienceLevel).label) }
+            : {}),
+        },
+      };
+    },
+  },
+  (() => {
+    function postingId(value: unknown): string {
+      const id =
+        typeof value === "number" && Number.isFinite(value)
+          ? String(value)
+          : string(value).trim();
+      if (!id || ["list", ".", ".."].includes(id) || id.includes("/"))
+        throw new Error("Invalid BambooHR posting ID.");
+      return id;
+    }
+
+    function catalog(data: Data) {
+      const total = object(data.meta).totalCount;
+      if (
+        typeof total !== "number" ||
+        !Number.isSafeInteger(total) ||
+        !Array.isArray(data.result) ||
+        total < data.result.length ||
+        data.message ||
+        object(data.meta).message
+      )
+        throw new Error("Invalid BambooHR catalog or listing count.");
+      const issue = catalogMetadataIssue(data, total);
+      if (issue) throw new Error(issue);
+      const ids = new Set<string>();
+      for (const value of data.result) {
+        const row = object(value);
+        if (!string(row.jobOpeningName).trim())
+          throw new Error("Missing BambooHR posting title.");
+        const id = postingId(row.id);
+        if (ids.has(id)) throw new Error("Duplicate BambooHR posting ID.");
+        ids.add(id);
+      }
+      return { ids, total };
+    }
+
+    function postingLocations(job: Data) {
+      return uniqueNonEmpty(
+        [job.atsLocation, job.location].map((value) => {
+          const place = object(value);
+          return uniqueNonEmpty([
+            string(place.city),
+            string(place.state),
+            string(place.province),
+            string(place.postalCode),
+            string(place.country),
+            string(place.addressCountry),
+          ]).join(", ");
+        }),
+      );
+    }
+
+    return {
+      provider: "bamboohr",
+      listsOnlyActiveOpenings: true,
+      match(url) {
+        if (
+          url.protocol !== "https:" ||
+          url.username ||
+          url.password ||
+          !/^(?!www\.)[a-z0-9-]+\.bamboohr\.com$/u.test(url.hostname)
+        )
+          return null;
+        const path = /^\/careers(?:\/([^/]+)(\/detail)?)?\/?$/u.exec(
+          url.pathname,
+        );
+        if (!path || (path[1] === "list" && path[2])) return null;
+        const board = url.origin + "/careers";
+        let detail = null;
+        if (path[1] && path[1] !== "list") {
+          try {
+            detail = postingId(decodeURIComponent(path[1]));
+          } catch {
+            return null;
+          }
+        }
+        return { board, endpoint: board + "/list", detail };
+      },
+      rows: "result",
+      identifiesByEndpoint: true,
+      catalog,
+      total: (data) => catalog(data).total,
+      query: (offset) => (offset ? null : undefined),
+      listUrl: (address) => address.endpoint,
+      card: (_data, row, address, sourceLabel) => {
+        const id = postingId(row.id);
+        return {
+          id,
+          title: string(row.jobOpeningName).trim(),
+          url: address.board + "/" + encodeURIComponent(id),
+          company: string(row.companyName) || sourceLabel,
+          location: postingLocations(row).join("; "),
+          extra: uniqueNonEmpty([
+            string(row.departmentLabel),
+            string(row.employmentStatusLabel),
+            row.isRemote === true ? "Remote" : "",
+          ]).join("\n"),
+        };
+      },
+      detailUrl: (address) =>
+        address.board + "/" + encodeURIComponent(address.detail!) + "/detail",
+      detail(data, card, detailId) {
+        const opening = object(data.result).jobOpening;
+        if (data.result === null || opening === null) return null;
+        const job = object(opening);
+        const canonicalUrl = new URL(
+          "/careers/" + encodeURIComponent(detailId),
+          card.url,
+        ).href;
+        if (job.id !== undefined && postingId(job.id) !== detailId)
+          throw new Error("BambooHR returned a different posting.");
+        for (const value of [job.jobOpeningShareUrl, job.shareUrl]) {
+          if (value == null) continue;
+          const shareUrl = URL.parse(string(value));
+          if (
+            !shareUrl ||
+            shareUrl.origin + shareUrl.pathname.replace(/\/$/u, "") !==
+              canonicalUrl
+          )
+            throw new Error("BambooHR returned a different posting URL.");
+        }
+        const status = string(job.jobOpeningStatus).trim().toLowerCase();
+        if (
+          ["closed", "filled", "draft", "canceled", "cancelled"].includes(
+            status,
+          )
+        )
+          return { unlisted: "BambooHR marked this posting " + status + "." };
+        if (status !== "open")
+          throw new Error("Unrecognized BambooHR posting status.");
+        const locationDetails = postingLocations(job);
+        return {
+          title: string(job.jobOpeningName),
+          company: string(job.companyName) || card?.companyHint || "",
+          sourceJobId: detailId,
+          canonicalUrl,
+          applicationUrl: canonicalUrl,
+          location: locationDetails.join("; "),
+          locationDetails,
+          jobLocations: locationDetails,
+          description: bodyText(job.description),
+          employmentType: string(job.employmentStatusLabel) || null,
+          department: string(job.departmentLabel) || null,
+          team: null,
+          salaryText: string(job.compensation) || null,
+          postedAt: string(job.datePosted) || null,
+          closed: false,
+          remote: job.isRemote === true,
+          metadata: {
+            atsLocation: job.atsLocation,
+            location: job.location,
+            locationType: job.locationType,
+            isRemote: job.isRemote,
+            jobOpeningStatus: job.jobOpeningStatus,
+            minimumExperience: job.minimumExperience,
+          },
+        };
+      },
+    } satisfies Adapter;
+  })(),
+  {
+    provider: "rippling",
+    listsOnlyActiveOpenings: true,
+    match(url) {
+      if (url.hostname.toLowerCase() !== "ats.rippling.com") return null;
+      const parts = url.pathname.split("/").filter(Boolean);
+      const locale = /^[a-z]{2}-[A-Z]{2}$/u.test(parts[0] ?? "")
+        ? parts.shift()
+        : null;
+      const board = parts[0] ?? "";
+      if (!board) return null;
+      const isBoard =
+        parts.length === 1 ||
+        (parts.length === 2 && parts[1]?.toLowerCase() === "jobs");
+      const isDetail =
+        (parts.length === 3 && parts[1]?.toLowerCase() === "jobs") ||
+        (parts.length === 4 &&
+          parts[1]?.toLowerCase() === "jobs" &&
+          parts[3]?.toLowerCase() === "apply");
+      if (!isBoard && !isDetail) return null;
+      return {
+        board: new URL(
+          `${locale ? `/${locale}` : ""}/${encodeURIComponent(board)}/jobs`,
+          url,
+        ).href,
+        endpoint: `https://api.rippling.com/platform/api/ats/v1/board/${encodeURIComponent(board)}/jobs`,
+        detail: isDetail ? (parts[2] ?? null) : null,
+      };
+    },
+    rows: null,
+    total: (_data, _offset, rows) =>
+      rows
+        ? new Set(
+            rows.map((entry) => string(object(entry).uuid)).filter(Boolean),
+          ).size
+        : null,
+    listUrl: (address) => address.endpoint,
+    card: (_data, row, address) => {
+      const uuid = string(row.uuid);
+      const rawUrl = httpUrlOrUndefined(string(row.url));
+      return {
+        url: rawUrl ?? `${address.board}/${encodeURIComponent(uuid)}`,
+        location: string(object(row.workLocation).label),
+        id: uuid,
+        extra: string(object(row.department).label),
+      };
+    },
+    detailUrl: (address) =>
+      `${address.endpoint}/${encodeURIComponent(address.detail!)}`,
+    detail(data, card, detailId) {
+      const workLocations = Array.isArray(data.workLocations)
+        ? data.workLocations.filter(
+            (place): place is string => typeof place === "string",
+          )
+        : [];
+      const descObj =
+        data.description && typeof data.description === "object"
+          ? object(data.description)
+          : null;
+      const description = descObj
+        ? bodyText(descObj.company, descObj.role)
+        : bodyText(data.description);
+      const canonicalUrl = httpUrlOrUndefined(string(data.url));
+      const payRanges = Array.isArray(data.payRangeDetails)
+        ? uniqueNonEmpty(
+            data.payRangeDetails.map((entry) => {
+              const row = object(entry);
+              const min =
+                typeof row.rangeStart === "number"
+                  ? String(row.rangeStart)
+                  : "";
+              const max =
+                typeof row.rangeEnd === "number" ? String(row.rangeEnd) : "";
+              const currency = string(row.currency);
+              const freq = string(row.frequency);
+              const bounds = min && max ? `${min}–${max}` : min || max;
+              return bounds
+                ? [currency, bounds, freq].filter(Boolean).join(" ")
+                : "";
+            }),
+          ).join("; ")
+        : "";
+      return {
+        title: string(data.name) || string(data.title),
+        company: string(data.companyName) || card?.companyHint || "",
+        location: workLocations.join("; "),
+        locationDetails: workLocations,
+        jobLocations: workLocations,
+        description,
+        employmentType:
+          string(object(data.employmentType).id) ||
+          string(object(data.employmentType).label) ||
+          null,
+        department:
+          string(object(data.department).name) ||
+          string(object(data.department).base_department) ||
+          null,
+        team: null,
+        salaryText: payRanges || null,
+        postedAt: string(data.createdOn) || null,
+        closed: data.activeJobApplication === false,
+        sourceJobId: string(data.uuid) || detailId || "",
+        ...(canonicalUrl ? { canonicalUrl } : {}),
+        ...(canonicalUrl ? { applicationUrl: canonicalUrl } : {}),
+        metadata: {
+          ...(typeof data.activeJobApplication === "boolean"
+            ? { activeJobApplication: data.activeJobApplication }
+            : {}),
+          ...(typeof data.hasAIEvaluationsEnabled === "boolean"
+            ? { hasAIEvaluationsEnabled: data.hasAIEvaluationsEnabled }
+            : {}),
+        },
+      };
+    },
+  },
 ];
 const boardOf = (url: string) => {
   const parsed = URL.parse(url);
@@ -551,17 +1114,25 @@ async function collectAtsList(
       break;
     }
     let data: Data;
+    let rows: unknown[];
     try {
-      const page = await input.readPage(adapter.listUrl(board), {
+      const endpoint = adapter.listUrl(board, offset);
+      const page = await input.readPage(endpoint, {
         signal: input.signal,
         idleTimeoutMs: PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
         ...(jsonQuery ? { jsonQuery } : {}),
       });
-      data = object(JSON.parse(page.html));
-      if (!Array.isArray(data[adapter.rows]))
+      if (adapter.identifiesByEndpoint && page.finalUrl !== endpoint)
+        throw new Error("The public catalog redirected to another page.");
+      const parsed: unknown = JSON.parse(page.html);
+      const rawRows =
+        adapter.rows === null ? parsed : object(parsed)[adapter.rows];
+      if (!Array.isArray(rawRows))
         throw new Error(
           "The public provider feed did not return its listings.",
         );
+      data = adapter.rows === null ? {} : object(parsed);
+      rows = rawRows as unknown[];
     } catch (error) {
       input.signal?.throwIfAborted();
       // A first page that fails leaves nothing to keep: the caller reads the
@@ -575,7 +1146,6 @@ async function collectAtsList(
     }
     pagesRead++;
     previous = data;
-    const rows = data[adapter.rows] as unknown[];
     if (adapter.employer && company === undefined && rows.length) {
       const employerUrl = adapter.employer.url(board);
       try {
@@ -592,7 +1162,7 @@ async function collectAtsList(
         );
       }
     }
-    const reported = adapter.total(data, offset);
+    const reported = adapter.total(data, offset, rows);
     if (reported !== undefined) {
       if (reported !== null && total !== null && reported !== total)
         issues.add(
@@ -606,11 +1176,12 @@ async function collectAtsList(
     const pageCardMap = new Map<string, ListingCard>();
     const freshUrls = new Set<string>();
     for (const value of rows) {
-      const row = object(value),
-        title = string(row.title);
+      const row = object(value);
       let facts: ReturnType<Adapter["card"]>;
+      let title: string;
       try {
-        facts = adapter.card(data, row, board);
+        facts = adapter.card(data, row, board, input.source.label);
+        title = facts.title ?? (string(row.title) || string(row.name));
         const url = new URL(facts.url);
         if (
           !title.trim() ||
@@ -626,9 +1197,10 @@ async function collectAtsList(
         location =
           previousCard?.locationHint &&
           previousCard.locationHint !== facts.location
-            ? [...new Set([previousCard.locationHint, facts.location])].join(
-                "; ",
-              )
+            ? uniqueNonEmpty([
+                ...previousCard.locationHint.split("; "),
+                ...facts.location.split("; "),
+              ]).join("; ")
             : facts.location;
       const postedAt = publicationDate(facts.postedAtText);
       const employer = facts.company || company;
@@ -730,6 +1302,7 @@ async function collectAtsList(
   const complete =
     issues.size === 0 &&
     total !== null &&
+    (!adapter.catalog || seenInRun.size === total) &&
     (stoppedAtBoundary || (seenInRun.size > 0 && seenInRun.size >= total));
   return {
     cards: [...cards.values()],
@@ -763,6 +1336,11 @@ export function atsProviderForAtsFeedUrl(url: string): string | null {
   return boardOf(url)?.adapter.provider ?? null;
 }
 
+export function atsFeedEndpoint(url: string): string | null {
+  const board = boardOf(url);
+  return board && !board.detail ? board.adapter.listUrl(board, 0) : null;
+}
+
 export function isActiveOpeningsAtsFeedUrl(url: string): boolean {
   const board = boardOf(url);
   return Boolean(
@@ -777,22 +1355,25 @@ export function isActiveOpeningsAtsPostingUrl(url: string): boolean {
 }
 
 /**
- * Probes one structured ATS posting over HTTP for Workday/Workable,
+ * Probes one structured ATS posting over HTTP,
  * distinguishing confirmed employer 404/410 unavailability from transient
  * network/server errors and unsupported URLs.
  */
 export async function probeAtsPostingDetail(
   input: ListingSearchReader,
   url: string,
-  hints?: { companyHint?: string },
+  hints?: { companyHint?: string; singlePostingOnly?: boolean },
 ): Promise<StructuredAtsPostingProbeResult> {
   const board = boardOf(url);
   if (!board?.detail) return { status: "unsupported" };
   const detailUrl = board.adapter.detailUrl(board);
+  let readingCatalog = false;
   try {
     const page = await input.readPage(detailUrl, {
       signal: input.signal,
     });
+    if (board.adapter.identifiesByEndpoint && page.finalUrl !== detailUrl)
+      throw new Error("The posting endpoint redirected to another page.");
     const parsed: unknown = JSON.parse(page.html);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return {
@@ -811,6 +1392,42 @@ export async function probeAtsPostingDetail(
       },
       board.detail,
     );
+    if (!facts || "unlisted" in facts) {
+      let observedUrl = page.finalUrl;
+      let detail: string;
+      if (facts) {
+        detail = facts.unlisted;
+      } else {
+        if (!board.adapter.catalog || hints?.singlePostingOnly)
+          throw new Error("The provider returned no posting record.");
+        readingCatalog = true;
+        const endpoint = board.adapter.listUrl(board);
+        const list = await input.readPage(endpoint, {
+          signal: input.signal,
+          idleTimeoutMs: PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
+        });
+        if (list.finalUrl !== endpoint)
+          throw new Error("The public catalog redirected to another page.");
+        const { ids, total } = board.adapter.catalog(
+          object(JSON.parse(list.html)),
+        );
+        if (ids.size !== total || ids.has(board.detail))
+          throw new Error("The active catalog did not confirm removal.");
+        observedUrl = list.finalUrl;
+        detail = "The complete active catalog no longer lists this posting.";
+      }
+      return {
+        status: "unavailable",
+        evidence: {
+          provider: board.adapter.provider,
+          requestedUrl: url,
+          observedUrl,
+          observedAt: new Date().toISOString(),
+          reason: "not_listed",
+          detail,
+        },
+      };
+    }
     if (!facts.title.trim() || (!facts.description.trim() && !facts.closed)) {
       return {
         status: "error",
@@ -854,7 +1471,11 @@ export async function probeAtsPostingDetail(
     input.signal?.throwIfAborted();
     const observedAt = new Date().toISOString();
     if (
+      !readingCatalog &&
       error instanceof DiscoveryPageReadError &&
+      (!board.adapter.identifiesByEndpoint ||
+        !error.finalUrl ||
+        error.finalUrl === detailUrl) &&
       (error.status === 404 || error.status === 410)
     ) {
       return {
@@ -884,7 +1505,7 @@ export async function probeAtsPostingDetail(
 }
 
 /**
- * Fetches one structured ATS posting over HTTP for Workday/Workable.
+ * Fetches one structured ATS posting over HTTP.
  * Returns null cleanly on unsupported URLs, HTTP 404/errors, non-JSON HTML,
  * or incomplete payloads so callers can fall back to the browser.
  */
@@ -910,7 +1531,8 @@ export async function readAtsListing(
     !detail.title ||
     !detail.company ||
     !detail.description ||
-    !compatibleTitles(detail.title, card.title)
+    (!boardOf(card.url)?.adapter.identifiesByEndpoint &&
+      !compatibleTitles(detail.title, card.title))
   )
     return null;
   const jobLocations = detail.jobLocations ?? [];

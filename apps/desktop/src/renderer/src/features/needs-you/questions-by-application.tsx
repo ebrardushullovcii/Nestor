@@ -200,9 +200,10 @@ export function QuestionsByApplication({
         recipients={followUp.recipients}
         compact={roles.length > 0}
         onDismiss={() => followUp.dismiss(followUp.recipients)}
+        retained={followUp.retained}
       />
       {error || failure ? (
-        <div role="alert" className="flex items-center gap-2">
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
           <span>Couldn't refresh application steps. {error || failure}</span>
           <Button size="sm" variant="outline" onClick={() => void refresh()}>
             Try again

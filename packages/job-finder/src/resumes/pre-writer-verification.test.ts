@@ -5,6 +5,7 @@ import {
   type AiAccessStatus,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
+import { createHttpPageReader } from "@nestor/browser-runtime";
 import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,
@@ -29,6 +30,8 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -4195,6 +4198,168 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       onDemandEnv.store.getJob(onDemandGhId)?.facts.employerPageLocation,
     ).toEqual(env.store.getJob(ghId)?.facts.employerPageLocation);
   });
+
+  it.each([
+    { removed: 404, transient: 503, provider: "smartrecruiters" },
+    { removed: 410, transient: 500, provider: "rippling" },
+  ])(
+    "writes only the open job in a mixed shortlist with $provider HTTP $removed and HTTP $transient",
+    async ({ removed, transient, provider }) => {
+      const smart = "https://jobs.smartrecruiters.com/Replica";
+      const rippling = "https://ats.rippling.com/replica/jobs";
+      const openUrl = smart + "/701-engineer";
+      const closedUrl =
+        provider === "smartrecruiters"
+          ? smart + "/702-engineer"
+          : rippling + "/r702";
+      const retryUrl =
+        provider === "smartrecruiters"
+          ? rippling + "/r703"
+          : smart + "/703-engineer";
+      const smartApi = "/api.smartrecruiters.com/v1/companies/Replica/postings";
+      const ripplingApi =
+        "/api.rippling.com/platform/api/ats/v1/board/replica/jobs";
+      const closedPath =
+        provider === "smartrecruiters"
+          ? smartApi + "/702"
+          : ripplingApi + "/r702";
+      const retryPath =
+        provider === "smartrecruiters"
+          ? ripplingApi + "/r703"
+          : smartApi + "/703";
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        const path = request.url!;
+        requests.push(path);
+        if (path === smartApi + "/701") {
+          response.writeHead(200, { "Content-Type": "application/json" });
+          response.end(
+            JSON.stringify({
+              id: "701",
+              name: "Senior TypeScript Engineer 701",
+              company: { name: "Employer 701" },
+              postingUrl: openUrl,
+              active: true,
+              location: { fullLocation: "Remote" },
+              jobAd: {
+                sections: {
+                  jobDescription: {
+                    text: "Build a live TypeScript event pipeline.",
+                  },
+                },
+              },
+            }),
+          );
+          return;
+        }
+        response.writeHead(
+          path === closedPath ? removed : path === retryPath ? transient : 501,
+        );
+        response.end();
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      cleanups.push(async () => {
+        const closed = once(server, "close");
+        server.close();
+        await closed;
+      });
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Missing port");
+      const readHttpPage = createHttpPageReader({
+        fetch: (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          return fetch(
+            `http://127.0.0.1:${address.port}/${url.host}${url.pathname}${url.search}`,
+            init,
+          );
+        },
+      });
+      const chatWithTools = vi.fn<
+        NonNullable<JobFinderAiClient["chatWithTools"]>
+      >(() =>
+        Promise.resolve({
+          content: JSON.stringify({
+            same: true,
+            sameReason: "Same active posting.",
+            needsBrowserVerification: false,
+            rejection: null,
+          }),
+        }),
+      );
+      // A missing API record is evidence for the browser agent. Only its
+      // confirmation on the employer page should close a shortlisted job.
+      const env = await setupApplyEnv({
+        writeResumesOnShortlist: true,
+        readHttpPage,
+        chatWithTools,
+        readsByUrl: {
+          [closedUrl]: {
+            fullPostingText: false,
+            searchRejection: {
+              category: "closed",
+              reason: "The employer confirms the posting has been removed.",
+            },
+          },
+          [retryUrl]: new Error(
+            `Employer page also returned HTTP ${transient}.`,
+          ),
+        },
+      });
+      const ids = env.store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          makeJob(702, { url: closedUrl, applyUrl: closedUrl }),
+          makeJob(703, { url: retryUrl, applyUrl: retryUrl }),
+          makeJob(701, { url: openUrl, applyUrl: openUrl }),
+        ],
+      }).added;
+      expect(ids).toHaveLength(3);
+      const [closedId, retryId, openId] = ids as [number, number, number];
+      env.store.moveJobs({ selection: { ids }, to: "shortlisted" });
+      env.resumeService.start();
+      await vi.waitFor(
+        () => {
+          expect(env.resumes.get(openId)?.state).toBe("ready");
+          expect(env.resumes.get(closedId)?.state).toBe("failed");
+          expect(env.resumes.get(retryId)?.state).toBe("failed");
+        },
+        { timeout: 10_000 },
+      );
+
+      expect(requests.sort()).toEqual(
+        [smartApi + "/701", closedPath, retryPath].sort(),
+      );
+      expect(chatWithTools).toHaveBeenCalledTimes(1);
+      expect(env.discoveryCalls.map((call) => call.url).sort()).toEqual(
+        [closedUrl, retryUrl].sort(),
+      );
+      const instructions = (url: string) =>
+        env.discoveryCalls
+          .find((call) => call.url === url)
+          ?.siteInstructions.join("\n");
+      expect(instructions(closedUrl)).toContain(
+        `Employer ATS (${provider}) returned HTTP ${removed}`,
+      );
+      expect(instructions(retryUrl)).not.toContain(
+        "Live structured ATS check:",
+      );
+      expect(env.resumes.get(closedId)?.postingResult?.category).toBe("closed");
+      expect(env.store.getJob(closedId)?.stage).toBe("hidden");
+      expect(env.store.getJob(closedId)?.stageNote).toContain("Closed:");
+      expect(env.resumes.get(retryId)?.recoverableRead).toBe(true);
+      expect(env.resumes.get(retryId)?.postingResult).toBeFalsy();
+      expect(env.store.getJob(retryId)?.stage).toBe("shortlisted");
+      expect(env.store.getJob(openId)?.stage).toBe("shortlisted");
+      expect(env.createResumeDraft).toHaveBeenCalledTimes(1);
+      const writtenJob = env.createResumeDraft.mock.calls[0]?.[0].job;
+      expect(writtenJob?.title).toBe("Senior TypeScript Engineer 701");
+      expect(writtenJob?.description).toContain(
+        "Build a live TypeScript event pipeline.",
+      );
+    },
+  );
 
   it("falls back cleanly to browser verification and awaits waitForBrowserReady on 404, HTML response, unsupported host, and needsBrowserVerification", async () => {
     const waitForBrowserReady = vi.fn(() => Promise.resolve());

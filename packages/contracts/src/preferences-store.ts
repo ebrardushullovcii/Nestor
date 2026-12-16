@@ -12,6 +12,7 @@ import {
 } from "./workspace";
 import { SpeedCustomLimitsSchema } from "./speed-schema";
 import { BrowserAgentPermissionsSchema } from "./browser-permissions";
+import { ExternalBrowserPreferenceSchema } from "./external-browser";
 import { prefixFieldShape } from "./profile-store";
 
 export const GoalFieldsSchema = z
@@ -84,8 +85,10 @@ export const SettingsFieldsSchema = z
       coverLetter: true,
       aiBehavior: true,
       speedLimits: true,
+      externalBrowser: true,
     }).shape,
     ...prefixFieldShape("speedLimits", SpeedCustomLimitsSchema.shape),
+    ...prefixFieldShape("externalBrowser", ExternalBrowserPreferenceSchema.shape),
     ...prefixFieldShape("coverLetter", CoverLetterPreferenceSchema.shape),
     ...prefixFieldShape(
       "aiBehavior.profileAssistant",

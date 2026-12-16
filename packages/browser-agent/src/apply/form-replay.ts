@@ -82,9 +82,21 @@ export function reviewFieldKey(
   control: ApplyFormControl,
 ): string {
   const label = questionPrompt(control);
-  const ordinal = observation.controls
-    .filter((entry) => questionPrompt(entry) === label)
-    .indexOf(control);
+  const groupedChoice =
+    Boolean(control.choiceGroupKey) &&
+    (control.kind === "radio" || control.answerControlType === "multi_choice");
+  const sameLabel = observation.controls.filter(
+    (entry) => questionPrompt(entry) === label,
+  );
+  // All members of a ref-keyed radio or multi-choice checkbox group represent
+  // one question and must share one review key (anchored to the group's first
+  // member) rather than creating duplicate entries per checkbox option.
+  const anchor = groupedChoice
+    ? (sameLabel.find(
+        (entry) => entry.choiceGroupKey === control.choiceGroupKey,
+      ) ?? control)
+    : control;
+  const ordinal = sameLabel.indexOf(anchor);
   const questionKey =
     control.choiceGroupKey && !control.choiceGroupKey.startsWith("ref:")
       ? control.choiceGroupKey

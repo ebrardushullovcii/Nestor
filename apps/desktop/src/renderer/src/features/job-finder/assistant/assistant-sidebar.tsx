@@ -192,10 +192,16 @@ function useFocusLabel(
 }
 
 function useContentWidth(): number {
-  const [width, setWidth] = useState(() =>
-    typeof window === "undefined" ? 1440 : window.innerWidth,
-  );
-  useEffect(() => {
+  const [width, setWidth] = useState(() => {
+    if (typeof window === "undefined") return 1440;
+    const nav = document.querySelector<HTMLElement>("[data-job-finder-sidebar]");
+    const navWidth =
+      nav && getComputedStyle(nav).display !== "none"
+        ? nav.getBoundingClientRect().width
+        : 0;
+    return Math.max(0, window.innerWidth - navWidth);
+  });
+  useLayoutEffect(() => {
     const measure = () => {
       const nav = document.querySelector<HTMLElement>(
         "[data-job-finder-sidebar]",
@@ -204,7 +210,7 @@ function useContentWidth(): number {
         nav && getComputedStyle(nav).display !== "none"
           ? nav.getBoundingClientRect().width
           : 0;
-      setWidth(window.innerWidth - navWidth);
+      setWidth(Math.max(0, window.innerWidth - navWidth));
     };
     measure();
     window.addEventListener("resize", measure);
@@ -1052,7 +1058,7 @@ function AssistantSidebarPanel() {
     onResolveProposal: resolveProposal,
     onAnswer: (questionId, answer) => {
       if (!assistant) return;
-      void assistant
+      return assistant
         .captureContext({ mentions: [], attachments: [] })
         .then((context) => answerQuestion({ questionId, answer, context }));
     },
@@ -1096,6 +1102,7 @@ function AssistantSidebarPanel() {
   const panelStyle: CSSProperties = {
     top: headerBottom,
     width: narrow ? contentWidth : width,
+    maxWidth: "calc(100vw - var(--job-finder-side-width, 0px))",
   };
 
   return createPortal(
@@ -1130,6 +1137,7 @@ function AssistantSidebarPanel() {
         className={cn(
           "fixed bottom-0 right-0 z-[120] flex flex-col border-l border-(--surface-panel-shell-border) bg-background text-(length:--text-body) leading-5 text-foreground",
           !showPanel && !leaving && "hidden",
+          leaving && "pointer-events-none",
         )}
         data-assistant-leaving={leaving ? "" : undefined}
         data-assistant-sidebar
@@ -1464,9 +1472,14 @@ function AssistantSidebarPanel() {
               ) : null}
             </ol>
           )}
-          {!atBottom ? (
+        </div>
+        {!atBottom ? (
+          <div
+            className="flex shrink-0 justify-center border-t border-(--surface-panel-shell-border)/60 bg-background px-3 py-1.5"
+            data-assistant-jump-slot
+          >
             <button
-              className="sticky bottom-2 left-1/2 mx-auto flex -translate-x-0 items-center gap-1 rounded-full border border-(--control-border) bg-(--surface-panel) px-3 py-1 text-xs shadow outline-none hover:bg-secondary focus-ring"
+              className="flex items-center gap-1 rounded-full border border-(--control-border) bg-(--surface-panel) px-3 py-1 text-xs shadow-sm outline-none hover:bg-secondary focus-ring"
               onClick={() => {
                 setAtBottom(true);
                 scrollToBottom("smooth");
@@ -1476,8 +1489,8 @@ function AssistantSidebarPanel() {
               <ArrowDown aria-hidden="true" className="size-3" />
               {hasUnseen ? "New messages" : "Jump to latest"}
             </button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
         {running || backgroundWatching ? (
           <div
             className="flex shrink-0 items-center gap-2 border-t border-(--surface-panel-shell-border) px-3 py-2 text-(length:--text-small) text-muted-foreground"

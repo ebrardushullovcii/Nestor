@@ -21,7 +21,7 @@ import {
   getSourceHandoffs,
 } from "../services/job-finder/application-store";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
-import { runJobCommand } from "../services/job-commands";
+import { getSearchService, runJobCommand } from "../services/job-commands";
 import { getJobStore } from "../services/job-store";
 import {
   createNeedsYouTriageRunner,
@@ -55,11 +55,19 @@ const run = createNeedsYouCommandRunner(getApplicationStore, {
       const url = new URL(task.blockedUrl);
       if (!["https:", "http:"].includes(url.protocol))
         throw new Error("This job link cannot be opened.");
-      // Open the posting's apply link, independent of the retained Nestor tab.
-      await shell.openExternal(url.href);
+      // This is the person's page. Use their chosen profile even when the
+      // operating system's default browser is a different app.
+      const { openPersonalHandoff } = await import(
+        "../services/browser/companion/load-companion-relay"
+      );
+      if (!(await openPersonalHandoff(id, url.href)))
+        await shell.openExternal(url.href);
       return true;
     }
     if (task.source) {
+      // The first action after a restart can be a saved source handoff.
+      // Initialize the same hosts and retry callback as a fresh search.
+      await getSearchService();
       return getSourceHandoffs(await loadEmbeddedBrowser()).open(task);
     }
     const service = await applicationService();

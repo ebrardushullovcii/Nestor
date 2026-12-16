@@ -60,6 +60,14 @@ export function escapeHtml(value: string): string {
 
 export function sanitizeSegment(value: string): string {
   return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/gu, "")
+    .replace(/ß/gu, "ss")
+    .replace(/[łŁ]/gu, "l")
+    .replace(/[øØ]/gu, "o")
+    .replace(/[đĐ]/gu, "d")
+    .replace(/[æÆ]/gu, "ae")
+    .replace(/[œŒ]/gu, "oe")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
@@ -1599,6 +1607,73 @@ function buildTemplateLayout(input: {
   }
 }
 
+/** Clusters that close the opening band of a template with their own rule. */
+const ruledIntroClusters = [
+  ".section-cluster-classic-intro",
+  ".section-intro-band",
+  ".section-executive-intro",
+  ".section-spec-lead",
+  ".section-portfolio-hero",
+  ".section-credential-spotlight",
+  ".section-longform-orientation",
+  ".section-pivot-bridge",
+].join(", ");
+
+/** Sections that draw a rule along their bottom edge. */
+const bottomRuledSections = [
+  ".section-summary-callout:not(.section-summary-accent, .section-pivot-summary)",
+  ".section-surface-block",
+  ".section-credential-spotlight-surface",
+  ".section-technical-matrix.section-spec-shell",
+  ".career-snapshot",
+  ".section-project-spotlight",
+  ".section-pivot-proof",
+  ".section-portfolio-narrative",
+].join(", ");
+
+/** Sections that draw a rule along their top edge. */
+const topRuledSections = [
+  ".section-summary-callout:not(.section-summary-accent, .section-pivot-summary)",
+  ".section-surface-block",
+  ".section-subtle-card",
+  ".section-credential-spotlight-surface",
+  ".section-technical-matrix.section-spec-shell",
+  ".career-snapshot",
+  ".section-project-spotlight",
+  ".section-pivot-proof",
+].join(", ");
+
+/*
+ * One rule per boundary. The header, clusters, sections, headings and entries
+ * each drew their own rule, so where two of them met the PDF showed two or
+ * three hairlines a few points apart (up to four under a Longform header),
+ * which reads as a rendering fault rather than design. The rule above a
+ * boundary wins: the header's rule closes the header, a cluster's rule
+ * replaces its last section's, a block after a ruled block opens without its
+ * own rule, a heading that already sits under a section's rule drops its own,
+ * and the first entry under a heading doesn't repeat the heading's underline.
+ * Rules between later entries, skill groups and summary lines stay.
+ */
+const singleRuleBoundaryStyles = `
+    .body-grid > :first-child,
+    .body-grid > :first-child > :first-child,
+    .body-grid > :first-child > h3:first-child,
+    .body-grid > :first-child > :first-child > h3:first-child { border-top: 0; }
+    :is(${ruledIntroClusters}) > :last-child,
+    .section-executive-rundown .inline-lines p:last-child,
+    .snapshot-list li:last-child { border-bottom: 0; }
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + *,
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + * > :first-child,
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + * > h3:first-child,
+    :is(${ruledIntroClusters}, ${bottomRuledSections}) + * > :first-child > h3:first-child { border-top: 0; }
+    :is(${topRuledSections}) > h3:first-child { border-top: 0; }
+    .section-block > h3 + .entry-block,
+    .section-block > h3 + .skill-groups > .skill-group:first-child { border-top: 0; padding-top: 0; }`;
+
+/** Entries that draw a timeline or project rule down their left edge. */
+const printEntryRule =
+  ":is(.section-timeline, .section-project-accent):not(.section-longform-chronology) .entry-block";
+
 export function renderResumeTemplateHtml(
   input: {
     renderDocument: ResumeRenderDocument;
@@ -1870,6 +1945,7 @@ export function renderResumeTemplateHtml(
     .page-longform .entry-block { gap: 0.11rem; }
     .page-pivot .name { font-size: 1.78rem; }
     .page-pivot .section-project-accent .entry-block { padding-left: 0.18rem; }
+    ${singleRuleBoundaryStyles}
     @media print {
       html, body { width: auto; min-height: 0; background: #ffffff; }
       body { margin: 0; }
@@ -1890,6 +1966,16 @@ export function renderResumeTemplateHtml(
          one holding only the header. In print the body and sections flow as
          blocks with margin gaps instead, so pages break between entries. */
       .body-grid, .section-block, .section-cluster { display: block; }
+      /* The same holds for the grids inside a section. While skills and
+         inline lines stayed grids, a section heading whose content did not
+         fit was printed alone at the bottom of page one with its skills on
+         page two, despite the heading's break-after: avoid. */
+      .skill-groups, .skill-group, .inline-lines { display: block; }
+      .skill-groups > * + * { margin-top: 0.26rem; }
+      .skill-group > * + * { margin-top: 0.12rem; }
+      .inline-lines > * + * { margin-top: 0.1rem; }
+      .section-longform-skills .inline-lines > * + * { margin-top: 0.06rem; }
+      .section-executive-rundown .inline-lines > * + * { margin-top: 0.12rem; }
       /* A role or project breaks between its lines like any document: kept
          whole, a long role moved to the next page and left a third of the
          page above it blank, which pushed two-page resumes onto a third.
@@ -1904,6 +1990,25 @@ export function renderResumeTemplateHtml(
       /* A lone final bullet on the next page loses its role context.
          Keep the pair together without moving the entire entry. */
       .entry-block .resume-bullet-list > li:nth-last-child(2) { break-after: avoid; }
+      /* A box split across pages fills the rest of the first page, so a
+         timeline or project rule drawn on the entry ran on below its last
+         line into the bottom margin. In print the rule is drawn beside each
+         line of the entry instead, with padding for the gaps so it stays
+         continuous, and ends where the text ends on either page. */
+      .section-timeline .entry-block { --entry-rule: 1px solid color-mix(in srgb, var(--accent) 32%, var(--resume-paper)); --entry-rule-pad: 0.18rem; }
+      .section-project-accent .entry-block { --entry-rule: 2px solid var(--accent); --entry-rule-pad: 0.16rem; }
+      .page-projects .section-project-accent .entry-block { --entry-rule-pad: 0.2rem; }
+      .page-pivot .section-project-accent .entry-block { --entry-rule-pad: 0.18rem; }
+      ${printEntryRule} { border-left: 0; padding-left: 0; }
+      ${printEntryRule} > :not(.resume-bullet-list),
+      ${printEntryRule} > .resume-bullet-list > li { border-left: var(--entry-rule); }
+      ${printEntryRule} > :not(.resume-bullet-list) { padding-left: var(--entry-rule-pad); }
+      ${printEntryRule} > .resume-bullet-list { padding-left: 0; }
+      ${printEntryRule} > .resume-bullet-list > li { padding-left: calc(var(--entry-rule-pad) + 0.62rem); }
+      ${printEntryRule} > * + * { margin-top: 0; padding-top: var(--print-entry-gap, 0.18rem); }
+      ${printEntryRule} > * + .resume-bullet-list { padding-top: 0; }
+      ${printEntryRule} > * + .resume-bullet-list > li:first-child { padding-top: var(--print-entry-gap, 0.18rem); }
+      ${printEntryRule} > .resume-bullet-list > li + li { margin-top: 0; padding-top: 0.1rem; }
       .page-longform .entry-block { --print-entry-gap: 0.11rem; }
       .section-proof-compact .entry-block { --print-entry-gap: 0.12rem; }
       .body-grid > * + * { margin-top: var(--print-body-gap, 0.6rem); }
@@ -2285,3 +2390,55 @@ export function renderResumeTemplateCatalogPreviewHtml(
 }
 
 export { listLocalResumeTemplates } from "./job-finder-resume-catalog";
+
+/**
+ * A letter on a page: the text, in paragraphs, with ordinary margins.
+ *
+ * Deliberately plain. A letter that looks like a letter is what an employer
+ * expects; anything more decorative reads as generated.
+ *
+ * Two print faults are handled here. A web address or email longer than the
+ * line used to run past the right margin, and Chromium then shrank the whole
+ * page to fit it, so the letter printed small with that line cut off; long
+ * words now wrap inside the margins. And a letter a few lines over one page
+ * printed its sign-off alone on page two; the closing paragraph now keeps
+ * the last lines of the paragraph before it on its page.
+ */
+export function renderCoverLetterHtml(
+  text: string,
+  authorName: string,
+): string {
+  const paragraphs = text
+    .split(/\n{2,}/u)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+    .map(
+      (paragraph) =>
+        `<p>${escapeHtml(paragraph).replace(/\n/gu, "<br />")}</p>`,
+    )
+    .join("\n");
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>${escapeHtml(authorName)} — cover letter</title>
+    <style>
+      @page { size: Letter; margin: 22mm 20mm; }
+      body {
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 11.5pt;
+        line-height: 1.55;
+        color: #111;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      p { margin: 0 0 12pt; orphans: 2; widows: 2; }
+      p:last-child { margin-bottom: 0; break-before: avoid; page-break-before: avoid; break-inside: avoid; page-break-inside: avoid; }
+    </style>
+  </head>
+  <body>
+${paragraphs}
+  </body>
+</html>`;
+}

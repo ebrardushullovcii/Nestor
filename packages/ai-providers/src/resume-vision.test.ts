@@ -9,9 +9,11 @@ import {
   mockCapturingJsonFetch,
 } from "./test-fixtures";
 import {
+  createDynamicResumeVisionProvider,
   createOpenAiCompatibleResumeVisionProvider,
   createResumeVisionProviderFromEnvironment,
 } from "./resume-vision";
+import type { StageRoutedClientResolution } from "./route-env";
 
 function createVisionArtifactFixture() {
   return {
@@ -723,6 +725,433 @@ describe("resume vision provider", () => {
       role: "vision",
       ready: true,
       model: null,
+    });
+  });
+
+  test("dynamic resume vision provider activates on Settings > AI save, rotates keys, follows writing overrides, and clears cleanly", async () => {
+    const calls: Array<{
+      url: string;
+      authorization: string | null;
+      apiKeyHeader: string | null;
+      model: string | null;
+    }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(
+        typeof init?.body === "string" ? init.body : "{}",
+      ) as { model?: string };
+      calls.push({
+        url,
+        authorization: headers.get("Authorization"),
+        apiKeyHeader: headers.get("x-api-key"),
+        model: body.model ?? null,
+      });
+      if (url.endsWith("/responses")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              output: [
+                {
+                  type: "message",
+                  content: [
+                    {
+                      type: "output_text",
+                      text: JSON.stringify({ candidates: [], notes: [] }),
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (url.endsWith("/messages")) {
+        const sse = [
+          `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], model: body.model ?? "claude-opus-5-5", stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } })}\n\n`,
+          `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: JSON.stringify({ candidates: [], notes: [] }) } })}\n\n`,
+          `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`,
+          `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 8 } })}\n\n`,
+          `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+        ].join("");
+        return Promise.resolve(
+          new Response(sse, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({ candidates: [], notes: [] }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    const bundle = createResumeImportFixtureBundle({
+      id: "dynamic_vision_scanned",
+      pageTexts: [""],
+      blocks: [],
+    });
+    const scanInput = () => ({
+      existingProfile: createProfile(),
+      existingSearchPreferences: createPreferences(),
+      documentBundle: bundle,
+      visionArtifact: createVisionArtifactFixture(),
+    });
+
+    // 1. Fresh setup (no env keys, no Settings > AI): deterministic, 0 calls.
+    let resolution: StageRoutedClientResolution = {
+      fingerprint: "fresh-v1",
+      useLegacyEnvClient: true,
+      baseEnv: { NESTOR_AI_STREAMING: "0" },
+      primary: {
+        apiKey: null,
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    const provider = createDynamicResumeVisionProvider(() => resolution);
+    expect(provider.getStatus()).toMatchObject({
+      kind: "deterministic",
+      model: null,
+      baseUrl: null,
+    });
+    const freshResult = await provider.extractResumeVision(scanInput());
+    expect(freshResult.analysisProviderKind).toBe("deterministic");
+    expect(calls).toHaveLength(0);
+
+    // 2. User saves Meta Model API route + keychain key in Settings > AI.
+    resolution = {
+      ...resolution,
+      fingerprint: "meta-v2",
+      useLegacyEnvClient: false,
+      primary: {
+        apiKey: "meta-key-v1",
+        baseUrl: "https://api.meta.ai/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1",
+        reasoningEffort: "high",
+      },
+    };
+    expect(provider.getStatus()).toMatchObject({
+      kind: "openai_compatible_vision",
+      ready: true,
+      model: "muse-ember-1.1",
+      baseUrl: "https://api.meta.ai/v1",
+    });
+    const metaResult = await provider.extractResumeVision(scanInput());
+    expect(metaResult.analysisProviderKind).toBe("openai_compatible_vision");
+    expect(calls.at(-1)).toEqual({
+      url: "https://api.meta.ai/v1/responses",
+      authorization: "Bearer meta-key-v1",
+      apiKeyHeader: null,
+      model: "muse-ember-1.1",
+    });
+
+    // 3. Key rotation on the same URL/model immediately sends the new key.
+    resolution = {
+      ...resolution,
+      fingerprint: "meta-v3-rotated",
+      primary: {
+        ...resolution.primary,
+        apiKey: "meta-key-v2",
+      },
+    };
+    await provider.extractResumeVision(scanInput());
+    expect(calls.at(-1)).toEqual({
+      url: "https://api.meta.ai/v1/responses",
+      authorization: "Bearer meta-key-v2",
+      apiKeyHeader: null,
+      model: "muse-ember-1.1",
+    });
+
+    // 4. Writing stage override routes resume vision to the writing provider (Anthropic Messages).
+    resolution = {
+      ...resolution,
+      fingerprint: "writing-anthropic-v4",
+      stages: {
+        writing: {
+          apiKey: "sk-ant-writing-key",
+          baseUrl: "https://api.anthropic.com/v1",
+          apiMode: "messages",
+          model: "claude-opus-5-5",
+          reasoningEffort: "high",
+        },
+      },
+    };
+    expect(provider.getStatus()).toMatchObject({
+      kind: "openai_compatible_vision",
+      model: "claude-opus-5-5",
+      baseUrl: "https://api.anthropic.com/v1",
+    });
+    const anthropicResult = await provider.extractResumeVision(scanInput());
+    expect(anthropicResult.analysisProviderKind).toBe("openai_compatible_vision");
+    expect(calls.at(-1)).toEqual({
+      url: "https://api.anthropic.com/v1/messages",
+      authorization: "Bearer sk-ant-writing-key",
+      apiKeyHeader: null,
+      model: "claude-opus-5-5",
+    });
+
+    // 5. Cross-provider writing override without a key must not leak primary key.
+    const callsBeforeMissingKey = calls.length;
+    resolution = {
+      ...resolution,
+      fingerprint: "writing-missing-key-v5",
+      stages: {
+        writing: {
+          apiKey: null,
+          baseUrl: "https://api.openai.com/v1",
+          apiMode: "responses",
+          model: "gpt-6.2-sol",
+          reasoningEffort: "high",
+        },
+      },
+    };
+    expect(provider.getStatus().kind).toBe("deterministic");
+    await provider.extractResumeVision(scanInput());
+    expect(calls).toHaveLength(callsBeforeMissingKey);
+
+    // 6. Clearing primary key returns cleanly to deterministic with 0 calls.
+    resolution = {
+      ...resolution,
+      fingerprint: "cleared-v6",
+      primary: { ...resolution.primary, apiKey: null },
+      stages: {},
+    };
+    expect(provider.getStatus().kind).toBe("deterministic");
+    await provider.extractResumeVision(scanInput());
+    expect(calls).toHaveLength(callsBeforeMissingKey);
+  });
+
+  test("dynamic resume vision preserves explicit visual env overrides without leaking keys across origins", async () => {
+    const calls: Array<{ url: string; authorization: string | null; model: string | null }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(
+        typeof init?.body === "string" ? init.body : "{}",
+      ) as { model?: string };
+      calls.push({
+        url,
+        authorization: headers.get("Authorization"),
+        model: body.model ?? null,
+      });
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            url.endsWith("/responses")
+              ? {
+                  output: [
+                    {
+                      type: "message",
+                      content: [
+                        {
+                          type: "output_text",
+                          text: JSON.stringify({ candidates: [], notes: [] }),
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : {
+                  choices: [
+                    {
+                      message: {
+                        content: JSON.stringify({ candidates: [], notes: [] }),
+                      },
+                    },
+                  ],
+                },
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    const scanInput = () => ({
+      existingProfile: createProfile(),
+      existingSearchPreferences: createPreferences(),
+      documentBundle: createResumeImportFixtureBundle({
+        id: "override_vision_bundle",
+        pageTexts: [""],
+        blocks: [],
+      }),
+      visionArtifact: createVisionArtifactFixture(),
+    });
+
+    // A. Explicit dedicated visual key + URL is preserved even when Settings > AI picks another provider.
+    let resolution: StageRoutedClientResolution = {
+      fingerprint: "override-dedicated-v1",
+      useLegacyEnvClient: false,
+      baseEnv: {
+        NESTOR_AI_STREAMING: "0",
+        NESTOR_RESUME_VISION_API_KEY: "dedicated-vision-key",
+        NESTOR_RESUME_VISION_BASE_URL: "https://vision.example.test/v1",
+        NESTOR_RESUME_VISION_MODEL: "gpt-5.6-luna",
+        NESTOR_RESUME_VISION_API_MODE: "responses",
+      },
+      primary: {
+        apiKey: "settings-deepseek-key",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiMode: "chat_completions",
+        model: "deepseek-chat",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    const provider = createDynamicResumeVisionProvider(() => resolution);
+    await provider.extractResumeVision(scanInput());
+    expect(calls.at(-1)).toEqual({
+      url: "https://vision.example.test/v1/responses",
+      authorization: "Bearer dedicated-vision-key",
+      model: "gpt-5.6-luna",
+    });
+
+    // B. Explicit visual BASE_URL on a different origin WITHOUT a visual key must NEVER receive Settings > AI's key.
+    const callsBeforeBlocked = calls.length;
+    resolution = {
+      fingerprint: "override-cross-origin-no-key-v2",
+      useLegacyEnvClient: false,
+      baseEnv: {
+        NESTOR_AI_STREAMING: "0",
+        NESTOR_AI_VISION_BASE_URL: "https://other-vision.example.test/v1",
+        NESTOR_AI_VISION_MODEL: "gpt-5.6-luna",
+        NESTOR_AI_VISION_API_MODE: "responses",
+      },
+      primary: {
+        apiKey: "sk-openai-secret-never-leak",
+        baseUrl: "https://api.openai.com/v1",
+        apiMode: "responses",
+        model: "gpt-6.2-sol",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    expect(provider.getStatus().kind).toBe("deterministic");
+    await provider.extractResumeVision(scanInput());
+    expect(calls).toHaveLength(callsBeforeBlocked);
+
+    // Providers can share a host and still have separate credentials.
+    resolution = {
+      ...resolution,
+      baseEnv: {
+        ...resolution.baseEnv,
+        NESTOR_AI_VISION_BASE_URL: "https://api.openai.com/other-tenant/v1",
+      },
+    };
+    expect(provider.getStatus().kind).toBe("deterministic");
+    await provider.extractResumeVision(scanInput());
+    expect(calls).toHaveLength(callsBeforeBlocked);
+
+    // C. Explicit env vision API key WITHOUT vision BASE_URL stays bound to env base URL, never Settings > AI URL.
+    resolution = {
+      fingerprint: "override-env-key-bound-v3",
+      useLegacyEnvClient: false,
+      baseEnv: {
+        NESTOR_AI_STREAMING: "0",
+        NESTOR_AI_BASE_URL: "https://opencode.ai/zen/go/v1",
+        NESTOR_AI_VISION_API_KEY: "oc-vision-only-key",
+        NESTOR_AI_VISION_MODEL: "muse-spark-1.3-contributor",
+        NESTOR_AI_VISION_API_MODE: "responses",
+      },
+      primary: {
+        apiKey: "sk-openai-secret",
+        baseUrl: "https://api.openai.com/v1",
+        apiMode: "responses",
+        model: "gpt-6.2-sol",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    await provider.extractResumeVision(scanInput());
+    expect(calls.at(-1)).toEqual({
+      url: "https://opencode.ai/zen/go/v1/responses",
+      authorization: "Bearer oc-vision-only-key",
+      model: "muse-spark-1.3-contributor",
+    });
+
+    // D. ADR 0010 mixed text+vision on the same origin keeps distinct visual model while rotating keychain key.
+    resolution = {
+      fingerprint: "override-same-origin-mixed-v4",
+      useLegacyEnvClient: false,
+      baseEnv: {
+        NESTOR_AI_STREAMING: "0",
+        NESTOR_AI_BASE_URL: "https://opencode.ai/zen/go/v1",
+        NESTOR_AI_MODEL: "deepseek-v4.1-flash",
+        NESTOR_AI_API_MODE: "chat_completions",
+        NESTOR_AI_VISION_MODEL: "muse-spark-1.3-contributor",
+        NESTOR_AI_VISION_API_MODE: "responses",
+      },
+      primary: {
+        apiKey: "oc-rotated-keychain-key",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "chat_completions",
+        model: "deepseek-v4.1-flash",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    await provider.extractResumeVision(scanInput());
+    expect(calls.at(-1)).toEqual({
+      url: "https://opencode.ai/zen/go/v1/responses",
+      authorization: "Bearer oc-rotated-keychain-key",
+      model: "muse-spark-1.3-contributor",
+    });
+
+    // E. Boilerplate .env.local NESTOR_AI_VISION_MODEL matching NESTOR_AI_MODEL follows Settings > AI model switch.
+    resolution = {
+      fingerprint: "boilerplate-switch-v5",
+      useLegacyEnvClient: false,
+      baseEnv: {
+        NESTOR_AI_STREAMING: "0",
+        NESTOR_AI_BASE_URL: "https://opencode.ai/zen/go/v1",
+        NESTOR_AI_MODEL: "muse-ember-1.1-free",
+        NESTOR_AI_API_MODE: "responses",
+        NESTOR_AI_REASONING_EFFORT: "high",
+        NESTOR_AI_VISION_MODEL: "muse-ember-1.1-free",
+        NESTOR_AI_VISION_API_MODE: "responses",
+        NESTOR_AI_VISION_REASONING_EFFORT: "high",
+      },
+      primary: {
+        apiKey: "oc-keychain-key",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "chat_completions",
+        model: "deepseek-v4.1-flash",
+        reasoningEffort: "high",
+      },
+      stages: {},
+    };
+    await provider.extractResumeVision(scanInput());
+    expect(calls.at(-1)).toEqual({
+      url: "https://opencode.ai/zen/go/v1/chat/completions",
+      authorization: "Bearer oc-keychain-key",
+      model: "deepseek-v4.1-flash",
     });
   });
 });

@@ -623,7 +623,7 @@ export function ApplicationsScreen() {
   const searchInput = (
     <Input
       aria-label="Find an application"
-      className="h-8 min-w-0 flex-1"
+      className="h-8 min-w-32 flex-1"
       id={FILTER_ID}
       onChange={(event) =>
         setFilter((f) => ({ ...f, text: event.target.value }))
@@ -824,7 +824,7 @@ export function ApplicationsScreen() {
       {tags.length > 0 ? (
         <select
           aria-label="Tag"
-          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) =>
             setFilter((f) => ({ ...f, tag: event.target.value || null }))
           }
@@ -852,7 +852,7 @@ export function ApplicationsScreen() {
       ) : views.length > 1 ? (
         <select
           aria-label="Saved views"
-          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) => {
             const view = views.find((v) => String(v.id) === event.target.value);
             if (view) applyView(view);
@@ -882,7 +882,7 @@ export function ApplicationsScreen() {
         </Button>
       ) : (
         <form
-          className="ml-auto flex shrink-0 items-center gap-1"
+          className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1"
           onSubmit={(event) => {
             event.preventDefault();
             if (naming.trim()) void saveView(naming.trim());
@@ -960,14 +960,18 @@ export function ApplicationsScreen() {
               <>
                 {dueCount > 0 && !filter.due ? (
                   <Button
+                    className="max-w-52"
                     onClick={() =>
                       setFilter({ ...NO_FILTER, due: true, sort: "next" })
                     }
                     size="toolbar"
+                    title={`Follow up on ${plural(dueCount, "application")}`}
                     // With an application open, its own action leads.
                     variant={activeId === null ? "primary" : "outline"}
                   >
-                    Follow up on {plural(dueCount, "application")}
+                    <span className="truncate">
+                      Follow up on {plural(dueCount, "application")}
+                    </span>
                   </Button>
                 ) : null}
                 <div className="inline-flex items-center">
@@ -1015,10 +1019,11 @@ export function ApplicationsScreen() {
                 <Button
                   onClick={() => void exportCsv()}
                   size="toolbar"
+                  title="Export CSV"
                   variant="outline"
                 >
                   <Download aria-hidden />
-                  Export
+                  <span className="sr-only xl:not-sr-only">Export</span>
                 </Button>
                 {prefs.layout === "board" ? (
                   // Bulk work across stages happens in the list: Select on
@@ -1033,7 +1038,7 @@ export function ApplicationsScreen() {
                     variant="ghost"
                   >
                     <ListChecks aria-hidden />
-                    Select
+                    <span className="sr-only xl:not-sr-only">Select</span>
                   </Button>
                 ) : null}
                 <SegmentedControl<Layout>
@@ -1292,12 +1297,12 @@ export function ApplicationsScreen() {
               selectedCount={selectedCount}
               selection={selection}
               toolbar={
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   {searchInput}
                   <ViewOptions prefs={prefs} setPrefs={setPrefs} />
                   <select
                     aria-label="Sort"
-                    className="h-8 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-xs"
+                    className="h-8 shrink-0 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-xs"
                     onChange={(event) =>
                       setFilter((f) => ({
                         ...f,

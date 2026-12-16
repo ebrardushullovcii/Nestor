@@ -302,6 +302,8 @@ export type AnswerReceipt = {
   roles: NeedsYouDetails["applications"];
   result: NeedsYouTriageCommandOutput<"answer_needs_you_group">;
   description: string;
+  /** The question and the value saved, named again if Undo can't reach a form. */
+  answered?: { question: string; value: string };
 };
 
 /** Each mounted editor belongs to one task. Async reads and saves cannot retarget it. */
@@ -604,6 +606,7 @@ export function TaskPane(props: {
     onResolved(id, title, {
       roles: skipped ? [] : roles,
       result,
+      answered: { question: shortItem(task), value: text },
       description:
         receipt?.description ??
         [shortItem(task), destination].filter(Boolean).join(" · "),
@@ -744,9 +747,11 @@ export function TaskPane(props: {
         <SourceNeedPane
           check={siteCheck(checks, [task.id])}
           host={siteHost(task.source.url)}
+          prompt={task.prompt}
           site={{
             id: task.id,
             kind: "site",
+            siteKind: task.kind === "captcha" ? "captcha" : "sign_in",
             label: task.source.label,
             taskIds: [task.id],
             sources: [{ id: task.source.id, url: task.source.url }],

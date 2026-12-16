@@ -1947,6 +1947,38 @@ export function ListPane<Row extends { id: number }>(props: {
       scroller.scrollTop += Math.min(at.bottom - box.bottom, at.top - box.top);
   }, [props.activeId, activePresent, virtualizer, drawWindow, visibility]);
 
+  // A sidebar click takes focus before the kept route becomes inert. Remember
+  // whether it came from a row, leaving editors, dialogs and toolbars alone.
+  const returnToRow = useRef(false);
+  useEffectWhileKeptRouteShown(() => {
+    const focused = document.activeElement;
+    if (
+      returnToRow.current &&
+      (focused === document.body ||
+        focused?.closest("[data-job-finder-sidebar]"))
+    ) {
+      listRef.current
+        ?.querySelector<HTMLElement>(
+          "[data-list-row-id]:not([data-exiting]) [aria-controls][tabindex='0']",
+        )
+        ?.focus({ preventScroll: true });
+    }
+    const trackFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        target.closest("[data-job-finder-sidebar]")
+      )
+        return;
+      returnToRow.current = Boolean(
+        listRef.current?.contains(target) &&
+        target.closest("[data-list-row-id]"),
+      );
+    };
+    document.addEventListener("focusin", trackFocus);
+    return () => document.removeEventListener("focusin", trackFocus);
+  }, []);
+
   // Keyboard focus follows the open row while it is in the list: J/K (or
   // the next row opening after the open one left) move focus with it, so X
   // ticks the row the person sees open and Tab goes on from there, not from
@@ -2179,7 +2211,10 @@ export function ListPane<Row extends { id: number }>(props: {
           className={cn(
             // Selection actions can take additional rows on a narrow list.
             "@container/listbar flex shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3",
-            props.reserveSummaryLine ? "min-h-13" : "min-h-11",
+            // A reserved bar holds two summary lines (12 + 2 × 20 + 6px and
+            // the border), so a count that wraps to a second line and back
+            // never moves the rows.
+            props.reserveSummaryLine ? "min-h-15" : "min-h-11",
             // A list that could not be read has no count to show and no
             // rows to select: no empty bar over its error.
             props.error && rows.length === 0 && !selecting && "hidden",
@@ -2313,24 +2348,24 @@ export function ListPane<Row extends { id: number }>(props: {
             </div>
           ) : (
             <>
-              {/* At least 24px tall inside the 44px bar so inline actions
-                  ("Show all") keep their full hit target; long summaries with
-                  live fit status wrap cleanly instead of clipping mid-word. */}
+              {/* The summary's first line and the Select button share one
+                  centre line, 22px down, as in a one-line 44px bar: a summary
+                  that wraps grows downward and never pulls Select below its
+                  first line. The padding also keeps inline actions' 24px hit
+                  targets ("Show all") unclipped. */}
               <div
                 aria-busy={stale || undefined}
-                className={cn(
-                  "min-w-0 flex-1 text-(length:--text-small) leading-5 text-foreground-soft",
-                  // Anchor the first line even when a live fit status wraps
-                  // beyond the two 20px lines reserved by the 52px bar.
-                  props.reserveSummaryLine ? "self-start pt-1.5 pb-1" : "py-1.5",
-                )}
+                className="min-w-0 flex-1 self-start pt-3 pb-1.5 text-(length:--text-small) leading-5 text-foreground-soft"
                 data-list-summary
                 ref={summaryRef}
               >
                 {summary}
               </div>
               <Button
-                className={cn("shrink-0", rows.length === 0 && "invisible")}
+                className={cn(
+                  "mt-1.5 shrink-0 self-start",
+                  rows.length === 0 && "invisible",
+                )}
                 disabled={rows.length === 0}
                 onClick={() => select(SELECTING)}
                 size="toolbar"

@@ -594,6 +594,43 @@ describe("embedded browser tab state", () => {
     },
   );
 
+  test("on Windows unfocused hidden tabs park in backstage instead of attaching to the main window, then return on focus", async () => {
+    stubPlatform("win32");
+    const { browser, main, views } = makeBrowserWithViews();
+    const backstage = makeViewHost();
+    let focused = false;
+    const listeners = new Map<string, Array<() => void>>();
+    const emit = (event: string) => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const hostWindow = {
+      ...main,
+      isFocused: () => focused,
+      on: (event: string, listener: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(listener);
+        listeners.set(event, list);
+      },
+    };
+    Object.assign(browser, { backstage, window: null });
+    browser.attachWindow(
+      hostWindow as unknown as Parameters<typeof browser.attachWindow>[0],
+    );
+
+    const viewport = { x: 100, y: 140, width: 960, height: 580 };
+    // Unfocused: attaching tabs never touches main.children (prevents Windows foreground WinEvent).
+    await browser.command({ type: "minimize" });
+    browser.setViewport({ ...viewport, visible: false });
+    expect(hostWindow.children.size).toBe(0);
+    expect(backstage.children.size).toBe(3);
+
+    // When the user focuses Nestor, tabs re-attach cleanly to the main window.
+    focused = true;
+    emit("focus");
+    expect([...hostWindow.children]).toEqual(views);
+    expect(backstage.children.size).toBe(0);
+  });
+
   test("opening outside exports only the displayed address and keeps the waiting tab intact", async () => {
     const { browser, state, pages } = makeBrowser();
     const page = pages.get("failed")!;
@@ -3635,4 +3672,260 @@ test("kept-open human handoff tab preserves per-tab attention across concurrent 
   expect(browser.getState().attention).toEqual(otherAttention);
   await browser.command({ type: "select_tab", tabId: "prepared" });
   expect(browser.getState().attention).toEqual(captchaAttention);
+});
+
+test("question-only forms reclaim ahead of ready forms even when working tab capacity is full", async () => {
+  const { browser, state } = makeBrowser();
+  const [ready1, ready2, questionOnly] = addWaitingForms(state, 3);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  // Fill working tabs to capacity so duplicate-tab refill verification cannot run.
+  for (let i = 0; i < 16; i += 1) {
+    const id = `busy-working-${i}`;
+    state.pageMap.set(id, { id, contents: makeContents(id) });
+  }
+  browser.setLiveWaitingPageLimit(1);
+  browser.markPreparedForm(ready1!);
+  browser.markPreparedForm(ready2!);
+  browser.markPreparedForm(questionOnly!, { questionOnly: true });
+
+  await browser.reduceWaitingFormMemory();
+  // Question-only closes directly without opening a duplicate verification tab.
+  expect(reclaimed).toEqual([questionOnly]);
+  expect(state.ownedTabs.has(questionOnly!)).toBe(false);
+  expect(state.ownedTabs.has(ready1!)).toBe(true);
+  expect(state.ownedTabs.has(ready2!)).toBe(true);
+});
+
+test("partial waiting-form OS metrics that already exceed budget still reclaim the oldest eligible form", async () => {
+  const { browser, state } = makeBrowser();
+  const [first, second, unmeasured] = addWaitingForms(state, 3);
+  vi.spyOn(state.pageMap.get(`tab-${first}`)!.contents, "getOSProcessId").mockReturnValue(201);
+  vi.spyOn(state.pageMap.get(`tab-${second}`)!.contents, "getOSProcessId").mockReturnValue(202);
+  vi.spyOn(state.pageMap.get(`tab-${unmeasured}`)!.contents, "getOSProcessId").mockReturnValue(999);
+  const metrics = vi.spyOn(app, "getAppMetrics").mockReturnValue([
+    { pid: 201, memory: { workingSetSize: 350 * 1024 } },
+    { pid: 202, memory: { workingSetSize: 350 * 1024 } },
+  ] as ReturnType<typeof app.getAppMetrics>);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    metrics.mockReturnValue([
+      { pid: 202, memory: { workingSetSize: 150 * 1024 } },
+    ] as ReturnType<typeof app.getAppMetrics>);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  browser.markPreparedForm(first!);
+  browser.markPreparedForm(second!);
+  browser.markPreparedForm(unmeasured!);
+
+  const before = browser.getWaitingFormMemory();
+  expect(before.measurementComplete).toBe(false);
+  expect(before.overBudget).toBe(true);
+
+  await browser.reduceWaitingFormMemory();
+  expect(reclaimed).toEqual([first]);
+  metrics.mockReturnValue([
+    { pid: 100, memory: { workingSetSize: 0 } },
+  ] as ReturnType<typeof app.getAppMetrics>);
+});
+
+test("already-destroyed auxiliary tab in ownedTabs does not block question-only reclamation", async () => {
+  const { browser, state } = makeBrowser();
+  const [owner] = addWaitingForms(state, 1);
+  const aux = makeContents("aux-tab");
+  state.pageMap.set("aux-tab", { id: "aux-tab", contents: aux });
+  state.ownedTabs.get(owner!)!.add("aux-tab");
+  // Simulate auxiliary tab closed by closeTaskAuxiliaryTabs before Electron's destroyed event runs.
+  aux.close();
+
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((key, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(key);
+    browser.releaseOwnedTabs(key);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  browser.markPreparedForm(owner!, { questionOnly: true });
+  await browser.reduceWaitingFormMemory();
+  expect(reclaimed).toEqual([owner]);
+  expect(state.ownedTabs.has(owner!)).toBe(false);
+});
+
+test("question-only form settling at the end of the last automation run reclaims immediately without waiting for quiet timer", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [questionOnly, liveCaptcha] = addWaitingForms(state, 2);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard() || owner === liveCaptcha) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(10);
+
+    await browser.runAutomation("Preparing final job", undefined, () => {
+      browser.markPreparedForm(liveCaptcha!);
+      browser.markPreparedForm(questionOnly!, { questionOnly: true });
+      return Promise.resolve();
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // Question-only form closed immediately before the 250ms quiet window; live onPage tab stayed open.
+    expect(reclaimed).toEqual([questionOnly]);
+    expect(state.ownedTabs.has(questionOnly!)).toBe(false);
+    expect(state.ownedTabs.has(liveCaptcha!)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a freshly deferred question-only form still retries cleanly after a slower reclaim completes inside the 5s fresh window", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [deferredApp, slowApp] = addWaitingForms(state, 2);
+    let durableCommitted = false;
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer(async (owner, canDiscard) => {
+      if (!canDiscard()) return false;
+      if (owner === deferredApp) {
+        if (!durableCommitted) return false;
+        reclaimed.push(owner);
+        browser.releaseOwnedTabs(owner);
+        return true;
+      }
+      // Slow Ready form takes 2.5s (past old 2s window, inside 5s fresh window).
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return true;
+    });
+    browser.setLiveWaitingPageLimit(0);
+    browser.markPreparedForm(deferredApp!, { questionOnly: true });
+    browser.markPreparedForm(slowApp!);
+
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(reclaimed).toEqual([slowApp]);
+    // Durable write lands after 2.6s; fresh retry still fires quickly instead of waiting 10s.
+    durableCommitted = true;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(reclaimed).toEqual([slowApp, deferredApp]);
+    expect(state.ownedTabs.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closePage, releaseOwnedTabs(finished), transferOwnedTabs, and close() leave zero leaked maps, timers, or frame subscriptions", async () => {
+  const { browser, state, pages } = makeBrowser();
+  const internal = browser as unknown as {
+    preparedFormMarkedAt: Map<string, number>;
+    discardedFormLabels: Map<string, unknown>;
+    automationIdleUntil: Map<string, number>;
+    automationCommands: Map<string, number>;
+    focusedAutomationCommands: Map<string, number>;
+    pageKnownActive: Set<string>;
+    pageLifecycleEpoch: Map<string, number>;
+    applicationHandoffs: Map<string, unknown>;
+    tabAttentions: Map<string, unknown>;
+    personSendContext: Map<string, unknown>;
+    applicationTabLabels: Map<string, unknown>;
+    finishedTabs: Set<string>;
+  };
+
+  // Setup stop + endFrameSubscription + view on "failed".
+  const stop = vi.fn();
+  const endFrameSubscription = vi.fn();
+  const detach = vi.fn();
+  const removeChildView = vi.fn();
+  const fakeView = { setVisible: vi.fn(), setBounds: vi.fn() };
+  Object.assign(pages.get("failed")!, { stop, endFrameSubscription });
+  Object.assign(pages.get("failed")!.debugger, { detach });
+  Object.assign(state.pageMap.get("failed")!, {
+    view: fakeView,
+    host: { isDestroyed: () => false, contentView: { removeChildView } },
+  });
+  internal.automationIdleUntil.set("failed", Date.now() + 10_000);
+  internal.automationCommands.set("failed", 1);
+  internal.focusedAutomationCommands.set("failed", 1);
+  internal.pageKnownActive.add("failed");
+  internal.pageLifecycleEpoch.set("failed", 2);
+  browser.requestAttention(
+    { kind: "challenge", title: "Need human", detail: "Solve captcha" },
+    "failed",
+  );
+  state.ownedTabs.set("done_app", new Set(["failed"]));
+  browser.markPreparedForm("done_app");
+  state.personSendPressedAt.set("failed", Date.now());
+  internal.personSendContext.set("failed", { confirmationBefore: [] });
+  state.lentTabs.add("failed");
+
+  // Settling done_app as finished cleans up all per-owner & per-tab references and stops page/frame capture.
+  browser.releaseOwnedTabs("done_app", { finished: true });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(endFrameSubscription).toHaveBeenCalledOnce();
+  expect(fakeView.setVisible).toHaveBeenCalledWith(false);
+  expect(removeChildView).toHaveBeenCalledWith(fakeView);
+  expect(detach).toHaveBeenCalledOnce();
+  expect(pages.get("failed")!.close).toHaveBeenCalledWith({
+    waitForBeforeUnload: false,
+  });
+  expect(internal.preparedFormMarkedAt.has("done_app")).toBe(false);
+  expect(internal.automationIdleUntil.has("failed")).toBe(false);
+  expect(internal.automationCommands.has("failed")).toBe(false);
+  expect(internal.focusedAutomationCommands.has("failed")).toBe(false);
+  expect(internal.pageKnownActive.has("failed")).toBe(false);
+  expect(internal.pageLifecycleEpoch.has("failed")).toBe(false);
+  expect(internal.tabAttentions.has("failed")).toBe(false);
+  expect(state.personSendPressedAt.has("failed")).toBe(false);
+  expect(internal.personSendContext.has("failed")).toBe(false);
+  expect(state.lentTabs.has("failed")).toBe(false);
+
+  // transferOwnedTabs moves discardedFormLabels and deletes old preparedFormMarkedAt key.
+  state.ownedTabs.set("prev_owner", new Set(["prepared"]));
+  browser.markPreparedForm("prev_owner");
+  internal.discardedFormLabels.set("prev_owner", {
+    title: "Acme · Engineer",
+    baseLabel: "Acme · Engineer",
+    url: "https://jobs.example/prepared",
+    reference: "123456",
+  });
+  browser.transferOwnedTabs("prev_owner", "next_owner");
+  expect(internal.preparedFormMarkedAt.has("prev_owner")).toBe(false);
+  expect(internal.discardedFormLabels.has("prev_owner")).toBe(false);
+  expect(internal.discardedFormLabels.has("next_owner")).toBe(true);
+
+  // Full close() leaves zero leaked per-tab or per-owner maps/sets.
+  state.personTabs.add("person");
+  state.personInputTabs.add("person");
+  state.personInputAt.set("person", Date.now());
+  state.sentTabs.add("search");
+  internal.finishedTabs.add("working");
+  browser.setApplicationTabLabel("prepared", "Engineer", "Acme");
+  await browser.close("requested");
+
+  expect(internal.preparedFormMarkedAt.size).toBe(0);
+  expect(internal.discardedFormLabels.size).toBe(0);
+  expect(internal.automationCommands.size).toBe(0);
+  expect(internal.focusedAutomationCommands.size).toBe(0);
+  expect(internal.applicationTabLabels.size).toBe(0);
+  expect(internal.finishedTabs.size).toBe(0);
+  expect(state.personTabs.size).toBe(0);
+  expect(state.personInputTabs.size).toBe(0);
+  expect(state.personInputAt.size).toBe(0);
+  expect(state.personSendPressedAt.size).toBe(0);
+  expect(internal.personSendContext.size).toBe(0);
+  expect(state.sentTabs.size).toBe(0);
+  expect(state.lentTabs.size).toBe(0);
 });

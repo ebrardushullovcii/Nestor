@@ -41,6 +41,7 @@ import {
   toCandidate,
 } from "./resume-import-candidate-utils";
 import { resolveResumeIdentity } from "./resume-identity";
+import { separateInlineSkillCategories } from "./resume-import-source-validation";
 import { extractLiteralCandidates } from "./resume-import-literal-extraction";
 import { completeResumeImport } from "./resume-import-completeness";
 import { enrichExperienceCandidatesFromNearbyMarkers } from "./resume-import-experience-markers";
@@ -820,7 +821,13 @@ async function runResumeImportStage(
       stage,
       existingProfile: input.profile,
       existingSearchPreferences: input.searchPreferences,
-      documentBundle: bundle,
+      documentBundle:
+        stage === "background" && readsWithoutModel(ctx) && bundle.fullText
+          ? {
+              ...bundle,
+              fullText: separateInlineSkillCategories(bundle.fullText),
+            }
+          : bundle,
       ...(input.signal ? { signal: input.signal } : {}),
     });
     const parsedResult =

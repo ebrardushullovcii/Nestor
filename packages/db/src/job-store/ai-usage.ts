@@ -423,7 +423,23 @@ export function createAiUsageStore(store: JobStore) {
              ) THEN j.id END) AS fit65_only_here
            FROM job_sightings js
            JOIN jobs j ON j.id = js.job_id
-           WHERE j.found_at >= ? AND j.hide_owner IS NOT 'closed_listing'
+           WHERE j.found_at >= ?
+             AND j.hide_owner IS NOT 'closed_listing'
+             AND COALESCE(j.stage_note, '') NOT LIKE 'Closed:%'
+             AND NOT EXISTS (
+               SELECT 1 FROM resumes r
+               WHERE r.job_id = j.id
+                 AND r.state = 'failed'
+                 AND json_extract(r.posting_result_json, '$.category') = 'closed'
+                 AND (j.verified_open_at IS NULL OR r.updated_at > j.verified_open_at)
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM applications a
+               WHERE a.job_id = j.id
+                 AND a.submitted_at IS NULL
+                 AND a.posting_closed = 1
+                 AND (j.verified_open_at IS NULL OR a.updated_at > j.verified_open_at)
+             )
            GROUP BY js.source_id
          ),
          apps_by_site AS (

@@ -1087,10 +1087,15 @@ test("an open shared Needs you question is shown with its bindings and can be li
   ]);
   const result = await runApplyAgent(input, client);
   const messages = vi.mocked(client.chatWithTools).mock.calls[0][0];
-  const jobFacts = messages.find(({ content }) =>
+  const openQuestionsIdx = messages.findIndex(({ content }) =>
+    String(content).startsWith("Open Needs you questions"),
+  );
+  const jobFactsIdx = messages.findIndex(({ content }) =>
     String(content).startsWith("Facts for this application"),
   );
-  expect(String(jobFacts?.content)).toContain(
+  expect(openQuestionsIdx).toBeGreaterThan(0);
+  expect(openQuestionsIdx).toBeLessThan(jobFactsIdx);
+  expect(String(messages[openQuestionsIdx]?.content)).toContain(
     JSON.stringify(input.openNeedsYouQuestions),
   );
   expect(result.pauses[0]?.question).toMatchObject({
@@ -3305,10 +3310,13 @@ test.each([
       "submit_application for any press that may send an application (including a mail client's application Send)",
     ])
       expect(system).toContain(rule);
-    // The detailed dialing-code rule travels in the task, beside contactFacts.
-    const task = String(messages.at(-2)?.content);
-    expect(task).toContain("phoneFacts.primary.callingCode");
-    expect(task).toContain("committed calling code");
+    // The detailed dialing-code rule travels in the shared guidance prefix.
+    const userPrompt = messages
+      .filter((message) => message.role === "user")
+      .map((message) => String(message.content))
+      .join("\n");
+    expect(userPrompt).toContain("phoneFacts.primary.callingCode");
+    expect(userPrompt).toContain("committed calling code");
   },
 );
 
@@ -5292,13 +5300,21 @@ test("different postings and retained attempts share a profile cache prefix", as
   expect(initialOptions?.conversationKey).toBe("apply:candidate_test");
   expect(retryOptions?.conversationKey).toBe(initialOptions?.conversationKey);
   expect(otherOptions?.conversationKey).toBe(initialOptions?.conversationKey);
-  expect(retryMessages.slice(0, 2)).toEqual(initialMessages.slice(0, 2));
+  expect(retryMessages.slice(0, 4)).toEqual(initialMessages.slice(0, 4));
   expect(otherMessages.slice(0, 2)).toEqual(initialMessages.slice(0, 2));
-  expect(JSON.stringify(retryMessages.slice(2))).toContain(
+  expect(otherMessages[2]?.content).toContain("Two weeks");
+  // Static Apply guidance and browser sign-in session facts stay ahead of
+  // per-job facts so batch applications reuse the full shared prefix cache.
+  expect(otherMessages.slice(3, 5)).toEqual(initialMessages.slice(2, 4));
+  expect(String(otherMessages[3]?.content)).toContain(
+    "The page view already lists every visible control",
+  );
+  expect(String(otherMessages[3]?.content)).not.toContain("Different role");
+  expect(String(otherMessages[3]?.content)).not.toContain("Current local time");
+  expect(JSON.stringify(retryMessages.slice(4))).toContain(
     "The exact live form is already open",
   );
-  expect(JSON.stringify(otherMessages.slice(2))).toContain("Different role");
-  expect(otherMessages[2]?.content).toContain("Two weeks");
+  expect(JSON.stringify(otherMessages.slice(5))).toContain("Different role");
   expect(otherOptions?.stableLeadBreakpoints).toEqual([
     otherMessages[1]?.content,
     otherMessages[2]?.content,
@@ -11699,6 +11715,112 @@ test("keeps a prior upload receipt intact when a replacement upload is rejected 
       reason: "rejected",
     }),
   );
+});
+
+test("review counts each wizard step once when the other panels remain mounted", async () => {
+  const inactive = (control: RawApplyControl): RawApplyControl => ({
+    ...control,
+    visible: false,
+    visibility: {
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      inViewport: false,
+      offCanvas: true,
+      zeroSize: true,
+      ariaHidden: false,
+      cssHidden: true,
+    },
+  });
+  const contact = { ...nameControl(), groupLabel: "Contact" };
+  // A different step can show a distinct question with the same label and value.
+  const sign = {
+    ...nameControl(),
+    index: 1,
+    id: "sig",
+    name: "sig",
+    groupLabel: "Signature",
+  };
+  const source = page({
+    stepLabel: "Step 1 of 2",
+    controls: [contact, inactive(sign)],
+    actions: [{ index: 0, label: "Continue", visible: true, disabled: false }],
+  });
+  const input = config(source);
+  input.hands.clickElement = () => {
+    source.stepLabel = "Step 2 of 2";
+    source.controls = [inactive({ ...contact, groupLabel: "" }), sign];
+    return Promise.resolve({ ok: true, observedValue: "Continue" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "click", args: { ref: "a0" } }, done]),
+  );
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual([
+    ["Contact — Full name", "Robin Ashford"],
+    ["Signature — Full name", "Robin Ashford"],
+  ]);
+});
+
+test("an early write follows the same mounted control into its own step with its provenance", async () => {
+  const notice = {
+    ...nameControl(),
+    id: "notice",
+    name: "notice",
+    label: "Notice period",
+    value: "",
+    scopeKey: "same-form",
+  };
+  const source = page({
+    stepLabel: "Step 1 of 2",
+    controls: [
+      {
+        ...notice,
+        visible: false,
+        visibility: {
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          inViewport: false,
+          offCanvas: true,
+          zeroSize: true,
+          ariaHidden: false,
+          cssHidden: true,
+        },
+      },
+    ],
+    actions: [{ index: 0, label: "Continue", visible: true, disabled: false }],
+  });
+  const input = config(source);
+  input.hands.clickElement = () => {
+    source.stepLabel = "Step 2 of 2";
+    source.controls = [
+      { ...notice, value: source.controls[0].value, groupLabel: "Availability" },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "Continue" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "type", args: { ref: "c0", text: "One month" } },
+      { name: "click", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(result.reviewFilled).toHaveLength(1);
+  expect(result.reviewFilled![0]).toMatchObject({
+    label: "Availability — Notice period",
+    answer: { value: "One month", sourceId: "chosen.c0" },
+  });
+  expect(result.reviewFilled![0].fieldKey).toContain("Step 2 of 2");
 });
 
 test("multi-step submit across routes retains Step 1 contact answers while excluding co-located sibling widgets on Step 2", async () => {
@@ -21027,6 +21149,333 @@ test("fill_fields reuses the fresh post-write observation between consecutive en
   // Initial page read (1) + entry 0 pre-batch observe (1) + 1 post-batch flush observe (1) = 3,
   // avoiding both pre-write and intermediate post-write full-page observes across the batch.
   expect(observe).toHaveBeenCalledTimes(3);
+});
+
+test("reuses fresh observations strictly within one uninterrupted turn while re-observing across model turn boundaries, pre-submit, and post-error", async () => {
+  const values: Record<string, string> = {};
+  let uploadedName = "";
+  let failNextClick = false;
+  const makePage = (): RawApplyPage =>
+    page({
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "first_name",
+          name: "first_name",
+          label: "First name",
+          value: values.c0 ?? "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "email",
+          name: "email",
+          label: "Email",
+          value: values.c1 ?? "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          tagName: "input",
+          inputType: "file",
+          id: "resume",
+          name: "resume",
+          label: "Resume / CV",
+          value: uploadedName,
+          ...(uploadedName
+            ? {
+                upload: {
+                  described: uploadedName,
+                  nearby: uploadedName,
+                  shown: true,
+                  inputFiles: [{ name: uploadedName, size: 12 }],
+                  fileName: uploadedName,
+                },
+              }
+            : {}),
+        },
+      ],
+      actions: [
+        { index: 0, label: "Add experience", visible: true, disabled: false },
+        {
+          index: 1,
+          label: "Submit application",
+          visible: true,
+          disabled: false,
+          submitsForm: true,
+        },
+      ],
+    });
+
+  const input = config(makePage(), {
+    authority: {
+      mode: "autonomous_submit",
+      submitAuthorized: true,
+      preApprovedAttestationKinds: [],
+      salaryDisclosure: "pause_for_user",
+      allowedOrigins: ["https://apply.example.test"],
+    },
+    submitApplication: vi.fn(() =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: "send_1",
+        content: "Submitted.",
+      }),
+    ),
+    recordSendOutcome: vi.fn(() =>
+      Promise.resolve({ recorded: true, content: "Recorded." }),
+    ),
+  });
+  input.sources.documents = [
+    {
+      id: "doc_resume",
+      label: "Resume",
+      fileName: "resume.pdf",
+      mimeType: "application/pdf",
+      kind: "resume",
+      loadBytes: () => Promise.resolve(new Uint8Array(12)),
+    },
+  ];
+  const observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(makePage(), "2026-12-16T00:00:00.000Z"),
+    ),
+  );
+  const inspectPicker = vi.fn(() =>
+    Promise.resolve({
+      searchable: false,
+      totalCount: 2,
+      options: ["Alpha", "Beta"],
+    }),
+  );
+  input.hands = {
+    ...input.hands,
+    observe,
+    inspectPicker,
+    fillText: vi.fn((ref: string, text: string) => {
+      values[ref] = text;
+      return Promise.resolve({ ok: true as const, observedValue: text });
+    }),
+    uploadFile: vi.fn((_ref: string, file: { name: string }) => {
+      uploadedName = file.name;
+      return Promise.resolve({ ok: true as const, observedValue: file.name });
+    }),
+    clickElement: vi.fn(() => {
+      if (failNextClick) {
+        failNextClick = false;
+        return Promise.reject(new Error("Transient click failure"));
+      }
+      return Promise.resolve({ ok: true as const, observedValue: "clicked" });
+    }),
+  };
+
+  let turn = 0;
+  const turns: Array<Array<{ name: string; args: Record<string, unknown> }>> = [
+    // Turn 1: parallel fill_fields (2 types + upload) + inspect_pickers
+    [
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            { tool: "type", ref: "c0", text: "Alex" },
+            { tool: "type", ref: "c1", text: "alex@example.test" },
+            { tool: "upload", ref: "c2", documentId: "doc_resume" },
+          ],
+        },
+      },
+      { name: "inspect_pickers", args: { refs: ["c0"] } },
+    ],
+    // Turn 2: two clicks in the same turn (first click observes across the model
+    // round-trip; second click reuses click 1's fresh post-click observation)
+    [
+      { name: "click", args: { ref: "a0" } },
+      { name: "click", args: { ref: "a0" } },
+    ],
+    // Turn 3: click throws -> pageObservationFresh resets to false
+    [{ name: "click", args: { ref: "a0" } }],
+    // Turn 4: click after thrown click MUST re-observe before clicking + observe after
+    [{ name: "click", args: { ref: "a0" } }],
+    // Turn 5: submit_application ALWAYS observes before AND after submitting
+    [{ name: "submit_application", args: { ref: "a1" } }],
+    // Turn 6: finish
+    [
+      {
+        name: "finish",
+        args: {
+          reason: "Submitted.",
+          sendOutcome: {
+            sendCallId: "send_1",
+            outcome: "confirmed",
+            evidence: "Submitted.",
+          },
+        },
+      },
+    ],
+  ];
+  const client: LLMClient = {
+    chatWithTools: vi.fn(() => {
+      const calls = turns[turn++];
+      if (!calls) throw new Error(`Unexpected model turn ${turn}`);
+      if (turn === 3) failNextClick = true;
+      return Promise.resolve({
+        content: "",
+        toolCalls: calls.map((call, idx) => ({
+          id: `t${turn}_c${idx}`,
+          type: "function" as const,
+          function: { name: call.name, arguments: JSON.stringify(call.args) },
+        })),
+      });
+    }),
+  };
+
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("submitted");
+  expect(values).toEqual({ c0: "Alex", c1: "alex@example.test" });
+  expect(uploadedName).toBe("resume.pdf");
+  expect(inspectPicker).toHaveBeenCalledTimes(1);
+  // Exact observe() breakdown:
+  // 1: initial readPage
+  // 2: pre-batch observe in Turn 1 fill_fields (reset across model turn boundary)
+  // 3: post-upload observe in Turn 1 fill_fields (flushes deferred c0, c1; c1+upload reused)
+  // 4: post-inspect_pickers observe in Turn 1 (reused fresh post-upload page in same turn)
+  // 5: pre-click observe for Turn 2 click 1 (reset across model turn boundary)
+  // 6: post-click observe for Turn 2 click 1
+  // 7: post-click observe for Turn 2 click 2 (reused fresh post-click page in same turn)
+  // 8: pre-click observe in Turn 3 (click throws before post-click observe)
+  // 9: pre-click observe in Turn 4
+  // 10: post-click observe in Turn 4
+  // 11: pre-submit observe in Turn 5 (always fresh for prePressSnapshot)
+  // 12: post-submit observe in Turn 5
+  expect(observe).toHaveBeenCalledTimes(12);
+});
+
+test("re-observes freshly after an asynchronous step transition during a model round-trip before read_text", async () => {
+  let step: 1 | 2 = 1;
+  const makePage = (): RawApplyPage =>
+    step === 1
+      ? page({
+          url: "https://apply.example.test/form/step-1",
+          stepLabel: "Step 1 of 2",
+          bodyText: "Step 1 instructions.",
+          controls: [
+            {
+              ...nameControl(),
+              index: 0,
+              id: "first_name",
+              name: "first_name",
+              label: "First name",
+              value: "",
+            },
+          ],
+        })
+      : page({
+          url: "https://apply.example.test/form/step-2",
+          stepLabel: "Step 2 of 2",
+          bodyText: "Step 2 screening questions.",
+          controls: [
+            {
+              ...nameControl(),
+              index: 0,
+              id: "work_auth",
+              name: "work_auth",
+              label: "Work authorization details",
+              value: "",
+            },
+          ],
+        });
+
+  const input = config(makePage());
+  const observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(makePage(), "2026-12-16T00:00:00.000Z"),
+    ),
+  );
+  const readText = vi.fn(() =>
+    Promise.resolve(
+      step === 2 ? "Step 2 full policy text." : "Step 1 full policy text.",
+    ),
+  );
+  input.hands = {
+    ...input.hands,
+    observe,
+    readText,
+  };
+
+  const toolMessages: string[] = [];
+  let turn = 0;
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>((messages) => {
+      for (const message of messages) {
+        if (message.role === "tool" && typeof message.content === "string") {
+          toolMessages.push(message.content);
+        }
+      }
+      turn += 1;
+      if (turn === 1) {
+        // Turn 1 leaves pageObservationFresh = true on Step 1 after typing.
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "t1_c0",
+              type: "function" as const,
+              function: {
+                name: "type",
+                arguments: JSON.stringify({ ref: "c0", text: "Alex" }),
+              },
+            },
+          ],
+        });
+      }
+      if (turn === 2) {
+        // Asynchronous navigation happens while the model is thinking.
+        step = 2;
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "t2_c0",
+              type: "function" as const,
+              function: {
+                name: "read_text",
+                arguments: JSON.stringify({}),
+              },
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        content: "",
+        toolCalls: [
+          {
+            id: "t3_c0",
+            type: "function" as const,
+            function: {
+              name: "finish",
+              arguments: JSON.stringify({ reason: "Verified step 2." }),
+            },
+          },
+        ],
+      });
+    }),
+  };
+
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("prepared");
+  expect(readText).toHaveBeenCalledTimes(1);
+  // 1: initial readPage, 2: pre-type observe, 3: post-type observe,
+  // 4: fresh observe on Turn 2 read_text (never reuses stale Step 1 state).
+  expect(observe).toHaveBeenCalledTimes(4);
+
+  const readTextReply = toolMessages.find((text) =>
+    text.includes("Step 2 full policy text."),
+  );
+  expect(readTextReply).toBeDefined();
+  expect(readTextReply).toContain("https://apply.example.test/form/step-2");
+  expect(readTextReply).toContain("Work authorization details");
+  expect(readTextReply).not.toContain("https://apply.example.test/form/step-1");
+  expect(readTextReply).not.toContain("First name");
 });
 
 test("beforeModelTurn preserves prefix KV cache when only unrelated-employer history changes mid-run", async () => {

@@ -31,6 +31,16 @@ const activityPattern =
 const proficiencyPattern =
   /^(?:native|mother tongue|fluent|bilingual|conversational|basic|beginner|intermediate|advanced|elementary|professional|limited|working|full professional|[ABC][12])\b/i;
 
+// The offline reader expects one category per line. Keep the original
+// block IDs and the stored document intact when a PDF put them side by side.
+export function separateInlineSkillCategories(text: string): string {
+  return text.replace(/[ \t]*\|[ \t]*/g, (separator, index: number) =>
+    inlineSkillCategoryPrefixPattern.test(text.slice(index + separator.length))
+      ? "\n"
+      : separator,
+  );
+}
+
 export function splitImportedRole(
   value: string,
   companyName: string | null = null,
@@ -574,10 +584,9 @@ export function validateResumeImportSourceCandidate(
         !headingPattern.test(line.text) &&
         !skillSubheadingPattern.test(line.text),
     )
-    .flatMap((line) =>
-      splitImportedSkills(
-        line.text.replace(inlineSkillCategoryPrefixPattern, ""),
-      ),
+    .flatMap((line) => separateInlineSkillCategories(line.text).split("\n"))
+    .flatMap((text) =>
+      splitImportedSkills(text.replace(inlineSkillCategoryPrefixPattern, "")),
     )
     .map((entry) => entry.trim().replace(/^[-*]\s*/, ""))
     .filter(Boolean);

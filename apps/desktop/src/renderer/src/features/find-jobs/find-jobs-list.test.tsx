@@ -223,6 +223,14 @@ it("keeps the open row drawn when the person scrolls far from it", () => {
   ]);
 });
 
+it("shows the employer batch limit beside unresolved eligibility", () => {
+  const job = { ...row(1), eligibilityUnconfirmed: true, employerPacing: { used: 2, limit: 2 } };
+  render(<FoundJobs rows={[job]} />);
+  const item = rowNamed("Designer 1");
+  expect(item.textContent).toContain("Weekly batch limit reached (2/2)");
+  expect(item.textContent).toContain("Eligibility unclear");
+});
+
 it("labels a retained score as earlier and clears that label with the new score", () => {
   const earlier = { ...row(1), fitScore: 39, fitStale: true };
   const { rerender } = render(<FoundJobs rows={[earlier]} />);

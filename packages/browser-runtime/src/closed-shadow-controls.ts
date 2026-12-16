@@ -8,6 +8,7 @@ import {
 import { pressableLabel } from "./pressable-label";
 import { readPressability, readFieldValidation } from "./element-state";
 interface DomNode {
+  nodeId?: number;
   nodeType: number;
   backendNodeId: number;
   shadowRootType?: string;
@@ -208,13 +209,28 @@ export async function readClosedShadowControls(
           pierce: true,
         });
         const candidates: number[] = [];
+        const candidateOrder = new Map<number, number>();
+        const nodeIdToBackend = new Map<number, number>();
         const closedRoots: number[] = [];
+        const queryRootIds: number[] = [];
         const visit = (node: DomNode, closed: boolean) => {
           if (node.shadowRootType === "user-agent") return;
           if (node.shadowRootType === "closed")
             closedRoots.push(node.backendNodeId);
           closed ||= node.shadowRootType === "closed";
-          if (closed && node.nodeType === 1) candidates.push(node.backendNodeId);
+          if (closed && typeof node.nodeId === "number") {
+            nodeIdToBackend.set(node.nodeId, node.backendNodeId);
+            if (
+              node.shadowRootType === "closed" ||
+              node.shadowRootType === "open"
+            ) {
+              queryRootIds.push(node.nodeId);
+            }
+          }
+          if (closed && node.nodeType === 1) {
+            candidateOrder.set(node.backendNodeId, candidates.length);
+            candidates.push(node.backendNodeId);
+          }
           for (const child of node.children ?? []) visit(child, closed);
           for (const shadow of node.shadowRoots ?? []) visit(shadow, closed);
           // Child document controls are read in that document, irrespective of
@@ -222,28 +238,74 @@ export async function readClosedShadowControls(
           if (node.contentDocument) visit(node.contentDocument, false);
         };
         visit(root, false);
-        for (const shadow of closedRoots) {
-          const visible = await inNode<string>(
-            session,
-            shadow,
-            `function() { return (${visiblePageText.toString()})(this); }`,
-          );
+        if (closedRoots.length === 0 && candidates.length === 0) return;
+
+        // Narrow closed-shadow candidates to elements matching `selector` via
+        // CDP DOM.querySelectorAll (one call per closed/nested shadow root
+        // instead of three CDP calls per non-matching layout element).
+        let matchedCandidates = candidates;
+        if (queryRootIds.length > 0 && candidates.length > 0) {
+          try {
+            const queried = await Promise.all(
+              queryRootIds.map((nodeId) =>
+                session.send("DOM.querySelectorAll", { nodeId, selector }),
+              ),
+            );
+            const matchedSet = new Set<number>();
+            for (const { nodeIds } of queried) {
+              for (const nodeId of nodeIds) {
+                const backendId = nodeIdToBackend.get(nodeId);
+                if (backendId !== undefined) matchedSet.add(backendId);
+              }
+            }
+            matchedCandidates = [...matchedSet].sort(
+              (a, b) =>
+                (candidateOrder.get(a) ?? 0) - (candidateOrder.get(b) ?? 0),
+            );
+          } catch {
+            matchedCandidates = candidates;
+          }
+        }
+
+        const [visibleTexts, inspectedList] = await Promise.all([
+          Promise.all(
+            closedRoots.map((shadow) =>
+              inNode<string>(
+                session,
+                shadow,
+                `function() { return (${visiblePageText.toString()})(this); }`,
+              ),
+            ),
+          ),
+          Promise.all(
+            matchedCandidates.map(async (node) => ({
+              node,
+              inspected: await inNode<{
+                control: Omit<RawApplyClickable, "index" | "ref">;
+                validation: ReturnType<typeof readFieldValidation>;
+              } | null>(session, node, DESCRIBE_CLOSED_CANDIDATE_FN, [
+                selector,
+              ]),
+            })),
+          ),
+        ]);
+        for (const visible of visibleTexts) {
           if (visible) text.push(visible);
         }
-        for (const node of candidates) {
-          const inspected = await inNode<{
-            control: Omit<RawApplyClickable, "index" | "ref">;
-            validation: ReturnType<typeof readFieldValidation>;
-          } | null>(session, node, DESCRIBE_CLOSED_CANDIDATE_FN, [selector]);
+        const previousByNode = new Map<number, string>();
+        for (const [ref, target] of previous) {
+          if (
+            target.frame === frame &&
+            target.document === root.backendNodeId &&
+            !previousByNode.has(target.node)
+          ) {
+            previousByNode.set(target.node, ref);
+          }
+        }
+        for (const { node, inspected } of inspectedList) {
           if (!inspected) continue;
           const { control, validation } = inspected;
-          const existing = [...previous].find(
-            ([, target]) =>
-              target.frame === frame &&
-              target.node === node &&
-              target.document === root.backendNodeId,
-          );
-          const ref = existing?.[0] ?? `s${nextRef++}`;
+          const ref = previousByNode.get(node) ?? `s${nextRef++}`;
           if (validation.invalid)
             validationErrors.push(
               `${ref} ${control.label}: ${validation.validationMessage || "The page marks this control invalid."}`,

@@ -42,6 +42,10 @@ import {
   performModelRequest,
   resolveModelProgressIdleTimeoutMs,
 } from "./model-request-transport";
+import {
+  resolveResumeVisionEnv,
+  type StageRoutedClientResolution,
+} from "./route-env";
 
 const DEFAULT_RESUME_VISION_MODEL = DEFAULT_VISION_MODEL;
 const DEFAULT_VISION_CONTEXT_WINDOW_TOKENS = 128_000;
@@ -868,4 +872,17 @@ export function createResumeVisionProviderFromEnvironment(
       parseConfiguredNumber(env.NESTOR_RESUME_VISION_MAX_PAGES_PER_BATCH) ??
       MAX_PAGES_PER_BATCH,
   });
+}
+
+/** Resolve on each scan and status read. A provider is just a validated
+ * options snapshot, so there is no second cache of credentials to invalidate. */
+export function createDynamicResumeVisionProvider(
+  resolve: () => StageRoutedClientResolution,
+): ResumeVisionProvider {
+  const current = () =>
+    createResumeVisionProviderFromEnvironment(resolveResumeVisionEnv(resolve()));
+  return {
+    getStatus: () => current().getStatus(),
+    extractResumeVision: (input) => current().extractResumeVision(input),
+  };
 }

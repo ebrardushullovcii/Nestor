@@ -496,6 +496,7 @@ async function runAgentLoopWithContextParts(
     tools.map((tool) => [tool.definition.function.name, tool]),
   );
   const definitions = tools.map((tool) => tool.definition);
+  const definitionsChars = JSON.stringify(definitions).length;
   const turnNotes: string[] = [];
 
   let steps = 0;
@@ -577,10 +578,7 @@ async function runAgentLoopWithContextParts(
     let providerWaiting = false;
     while (true) {
       const modelStartedAt = now().getTime();
-      const requestChars = Math.max(
-        1,
-        compactionMaxChars - JSON.stringify(definitions).length,
-      );
+      const requestChars = Math.max(1, compactionMaxChars - definitionsChars);
       const modelMessages = contextParts.prepare(messages, requestChars);
       sentMessages = messages.length;
       try {
@@ -999,9 +997,17 @@ async function runAgentLoopWithContextParts(
           toolName: toolCall.function.name,
           status: callStatus,
         });
-        const message = [...messages]
-          .reverse()
-          .find((m) => m.role === "tool" && m.toolCallId === toolCall.id);
+        let message: AgentLoopMessage | undefined;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const candidate = messages[i];
+          if (
+            candidate?.role === "tool" &&
+            candidate.toolCallId === toolCall.id
+          ) {
+            message = candidate;
+            break;
+          }
+        }
         observeTool(
           options,
           toolCall,

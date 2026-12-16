@@ -139,7 +139,7 @@ export async function executeUploadFileGesture(input: {
       }
     }
     await waitForPendingUploadSettle(page, [selectedRef], {
-      startWaitMs: expectAsyncUpload ? 400 : 50,
+      startWaitMs: expectAsyncUpload ? 400 : 15,
     });
     // A drop handler can read the file asynchronously before making its
     // first request. Keep observing it through the same settle as a chooser.

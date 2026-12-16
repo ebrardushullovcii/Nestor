@@ -116,7 +116,7 @@ function setup() {
     )
     .run(a.id, a.attempt, JSON.stringify(review));
 
-  function record(
+  function recordLedger(
     outcome: SubmissionOutcomeRecord["outcome"],
     summary: string,
     receiptCheck?: ReceiptCheck,
@@ -184,6 +184,12 @@ function setup() {
         identity.preflightId,
         JSON.stringify(pointer),
       );
+    return receipt;
+  }
+
+  function record(...args: Parameters<typeof recordLedger>) {
+    const receipt = recordLedger(...args);
+    const { outcome } = receipt;
     jobs
       .sql(
         "UPDATE applications SET state=?, submitted_at=?,submission_outcome_json=? WHERE id=?",
@@ -312,7 +318,7 @@ function setup() {
       return { text, facts };
     });
   }
-  return { jobs, apps, a, b, inspect, record };
+  return { jobs, apps, a, b, inspect, record, recordLedger };
 }
 
 test("a concurrent form sees a newly opened question and stops seeing it after the answer", async () => {
@@ -405,6 +411,56 @@ test("a new receipt does not displace an earlier saved-answer update", async () 
   expect(second!.text).toContain("NEW_FACT");
   expect(third!.text).toContain("NEW_FACT");
   expect(third!.text).toContain("NEW_SIBLING_RECEIPT");
+});
+
+test("a sibling sees the intended form, then the ledger receipt before the running row settles", async () => {
+  const { a, apps, inspect, recordLedger } = setup();
+  const step = { label: null, index: null, total: null };
+  const [, pending, confirmed] = await inspect([
+    () => {
+      apps.saveAttemptProgress(a.id, a.attempt, {
+        pageUrl: target,
+        step,
+        filledFields: [],
+        uploadedFiles: [],
+        sends: [
+          {
+            sendCallId: "press_A",
+            review: {
+              ...review,
+              pageUrl: target,
+              answers: [],
+              attachments: [],
+              letter: null,
+              waitingOnYou: [],
+            },
+            observation: {
+              pageUrl: target,
+              step,
+              headings: [],
+              answeredFields: [],
+              missingRequiredFields: [],
+              invalidFields: [],
+            },
+          },
+        ],
+      });
+    },
+    () => recordLedger("submitted", "JUST_COMMITTED"),
+  ]);
+  expect(pending!.facts.sameEmployerHistory[0]).toMatchObject({
+    state: "running",
+    sendForms: [{ sendCallId: "press_A", pageUrl: target }],
+  });
+  expect(pending!.facts.alreadySentToEmployer ?? []).toEqual([]);
+  expect(confirmed!.facts.sameEmployerHistory[0]).toMatchObject({
+    state: "running",
+    submissionOutcome: { outcome: "submitted" },
+  });
+  expect(confirmed!.facts.alreadySentToEmployer).toMatchObject([
+    { applicationId: a.id },
+  ]);
+  expect(confirmed!.text).toContain("JUST_COMMITTED");
 });
 
 test("the next decision sees a sibling send and its correction without replaying obsolete evidence", async () => {

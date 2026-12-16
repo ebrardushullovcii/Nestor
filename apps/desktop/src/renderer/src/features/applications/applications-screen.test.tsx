@@ -1942,7 +1942,7 @@ describe("Applications", () => {
       ).toBeNull(),
     );
     expect(
-      within(board).queryByRole("region", { name: /^Applied,/ }),
+      within(board).queryByRole("region", { name: /^Awaiting reply,/ }),
     ).toBeNull();
   });
 
@@ -1985,7 +1985,7 @@ describe("Applications", () => {
     expect(heardBack.querySelector("[data-stage-dot]")).not.toBeNull();
     expect(board.innerHTML).not.toContain("writing-mode");
     const applied = await within(board).findByRole("region", {
-      name: "Applied, 1",
+      name: "Awaiting reply, 1",
     });
     expect(applied.querySelector('[data-stage-dot="applied"]')).not.toBeNull();
     // No details pane beside the board until a card is clicked.
@@ -2061,7 +2061,7 @@ describe("Applications", () => {
       });
       fireEvent.click(undo);
       const applied = await within(board).findByRole("region", {
-        name: "Applied, 1",
+        name: "Awaiting reply, 1",
       });
       await within(applied).findByRole("button", { name: /^Northfield 1/ });
       expect(tracker.getRow(ids[0]!)?.status).toBe("applied");
@@ -3666,7 +3666,7 @@ describe("the ACTION NEEDED line on an application", () => {
         within(group).getByRole("button", { name: /^Not sent 1$/ }),
       ).toBeTruthy();
       expect(
-        within(group).getByRole("button", { name: /^Applied 1$/ }),
+        within(group).getByRole("button", { name: /^Awaiting reply 1$/ }),
       ).toBeTruthy();
     });
 
@@ -4114,6 +4114,91 @@ describe("the ACTION NEEDED line on an application", () => {
     expect(screen.getByText("Copy prepared by Nestor")).toBeTruthy();
     expect(screen.getByText(/the two files may differ/i)).toBeTruthy();
     expect(screen.queryByText(/no PDF upload recorded/i)).toBeNull();
+  });
+
+  it("names the shared site profile résumé when the board form had no upload control", async () => {
+    recordConfirmedReceipt(ids[0]!);
+    pageUrl = "https://wellfound.com/jobs/123/apply";
+    sentResume = {
+      fileName: "Resume - Northfield.pdf",
+      available: true,
+      level: "tailored",
+      provenance: "archived_no_pdf_upload_recorded",
+      matchesPreflightHash: false,
+      textContent: null,
+    };
+    attachmentReceipt = {
+      mode: "stored_profile",
+      selectedResumeLabel: "Profile_CV_2026.pdf",
+      fileInputObserved: false,
+      uploadsAttempted: 0,
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const resume = await screen.findByRole("region", { name: "Archived resume" });
+    expect(resume.getAttribute("data-resume-source")).toBe("shared_profile");
+    const shared = resume.querySelector("[data-shared-profile-resume]")!;
+    expect(shared.textContent).toContain(
+      "Sent via your shared wellfound.com profile résumé",
+    );
+    expect(shared.textContent).toContain(
+      "Résumé on your site profile · Profile_CV_2026.pdf",
+    );
+    expect(shared.textContent).toMatch(/no file upload control of its own/);
+    // Nestor's own copy is a reference, never presented as what was sent.
+    expect(within(resume).getByText("Copy prepared by Nestor")).toBeTruthy();
+    expect(resume.textContent).toMatch(/For reference only, not uploaded/);
+    expect(resume.textContent).not.toMatch(
+      /no PDF upload recorded|Upload not observed|unavailable/i,
+    );
+    // The evidence strip names the source plainly too.
+    const strip = document.querySelector("[data-send-evidence]")!;
+    expect(strip.textContent).toContain("Shared site profile résumé");
+    expect(strip.textContent).not.toMatch(/Board profile CV|Upload not observed/);
+    // Listing, answers and receipt strength stay alongside it.
+    const record = screen.getByRole("region", { name: "Submission record" });
+    expect(within(record).getByText("Recorded as sent")).toBeTruthy();
+    expect(
+      within(record).getByText("I build design systems for clinics."),
+    ).toBeTruthy();
+  });
+
+  it("shows only the site's résumé when Nestor's copy is not on this computer", async () => {
+    recordConfirmedReceipt(ids[0]!);
+    pageUrl = "https://www.workatastartup.com/jobs/9";
+    sentResume = null;
+    attachmentReceipt = {
+      mode: "stored_profile",
+      fileInputObserved: false,
+      uploadsAttempted: 0,
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const resume = await screen.findByRole("region", { name: "Archived resume" });
+    expect(resume.textContent).toContain(
+      "Sent via your shared workatastartup.com profile résumé",
+    );
+    expect(resume.textContent).toContain(
+      "The résumé saved on your profile on that site.",
+    );
+    // No missing-file warning: nothing was meant to be uploaded.
+    expect(resume.textContent).not.toMatch(/unavailable|no PDF upload/i);
+    expect(within(resume).queryByRole("button", { name: "Open PDF" })).toBeNull();
+  });
+
+  it("keeps the selected-on-the-site wording when the form also had an upload control", async () => {
+    recordConfirmedReceipt(ids[0]!);
+    attachmentReceipt = {
+      mode: "stored_profile",
+      selectedResumeLabel: "Saved_Profile_CV.pdf",
+      fileInputObserved: true,
+      uploadsAttempted: 0,
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const resume = await screen.findByRole("region", { name: "Archived resume" });
+    expect(resume.getAttribute("data-resume-source")).toBe("site_saved");
+    expect(resume.querySelector("[data-shared-profile-resume]")).toBeNull();
+    expect(
+      document.querySelector("[data-send-evidence]")!.textContent,
+    ).toContain("Saved résumé on the site");
   });
 });
 
@@ -5367,5 +5452,140 @@ describe("following up from Home", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(within(detail).getByText("Second note")).toBeTruthy();
+  });
+});
+
+describe("an unconfirmed send explains itself", () => {
+  it("says why, that no automatic check is scheduled, and not to apply again blindly", async () => {
+    applyWrites(
+      ids[1]!,
+      "state = 'uncertain', error = 'The app closed while this application was being sent. Check the site before taking another submission action.'",
+    );
+    renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    const why = await waitFor(() => {
+      const node = detail.querySelector("[data-unconfirmed-why]");
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    expect(why.textContent).toBe(
+      "Why unconfirmed: The app closed while this application was being sent.",
+    );
+    expect(
+      within(detail).getByText("No automatic receipt check is scheduled."),
+    ).toBeTruthy();
+    expect(
+      detail.querySelector("[data-no-blind-resend]")?.textContent,
+    ).toMatch(/^Don’t apply again until you’ve checked/u);
+  });
+
+  it("names the recorded note and when the scheduled receipt check runs", async () => {
+    const jobId = ids[1]!;
+    applyWrites(jobId, "state = 'uncertain', attempt = 1");
+    const apps = createApplicationStore(store);
+    const [row] = apps.forJobs([jobId]);
+    const checkAt = Date.now() + 3 * 3_600_000;
+    expect(apps.scheduleReceiptCheck(row!.id, 1, { checkAt })).toBe(true);
+    receipt = {
+      outcome: "outcome_uncertain",
+      attemptedAt: new Date().toISOString(),
+      verifiedAt: null,
+      evidence: [
+        {
+          id: "note",
+          kind: "employer_site_state",
+          observedAt: new Date().toISOString(),
+          destination: { origin: "https://jobs.example", safePath: "/status" },
+          artifactRefId: null,
+          summary: "The page said the application is scheduled for delivery at 9:00 AM.",
+        },
+      ],
+      browserAction: { reason: "model_observed_outcome" },
+    } as unknown as ApplicationDetails["receipt"];
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    await within(detail).findByRole("button", { name: "Stop check" });
+    expect(detail.querySelector("[data-unconfirmed-why]")?.textContent).toBe(
+      "Why unconfirmed: No receipt from the employer was recorded after Send. AI’s note: “The page said the application is scheduled for delivery at 9:00 AM.”",
+    );
+    expect(
+      within(detail).getByText(/automatically check the employer’s site for a receipt after/u)
+        .textContent,
+    ).toContain("It won’t send this application again.");
+    expect(within(detail).queryByText("No automatic receipt check is scheduled.")).toBeNull();
+    expect(detail.querySelector("[data-no-blind-resend]")).toBeTruthy();
+  });
+});
+
+describe("a stopped or failed application says why in plain words", () => {
+  it.each([
+    [
+      "stopped",
+      "missing_candidate_answer",
+      "Apply stopped while it waited for an answer only you can give.",
+      "Use Apply again and answer the question in Needs you, or Apply by hand.",
+    ],
+    [
+      "stopped",
+      "eligibility_conflict_confirmation",
+      "Apply stopped to ask whether you meet a location or language requirement in this posting.",
+      "Use Apply again and answer it in Needs you, or Apply by hand if you meet it.",
+    ],
+    [
+      "stopped",
+      "some_new_internal_code",
+      "Apply stopped, and no readable reason was recorded.",
+      "Use Apply again, or Apply by hand.",
+    ],
+    [
+      "failed",
+      "browser_blocked",
+      "The employer’s site blocked Nestor’s browser.",
+      null,
+    ],
+    [
+      "failed",
+      "Application stopped with an unrecorded error before completion.",
+      "Apply couldn’t finish, and no reason was recorded.",
+      null,
+    ],
+  ])("%s with %s", async (state, error, cause, recovery) => {
+    applyWrites(ids[1]!, `state = '${state}', error = '${error}'`);
+    renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    const header = detail.querySelector("header")!;
+    expect(await within(header).findByText(cause)).toBeTruthy();
+    if (recovery) expect(within(header).getByText(recovery)).toBeTruthy();
+    expect(header.textContent).not.toMatch(/\b[a-z]+_[a-z_]+\b/u);
+    expect(detail.textContent).not.toContain(error);
+    expect(
+      await within(detail).findByRole("button", { name: "Apply again" }),
+    ).toBeTruthy();
+  });
+
+  it("keeps a recorded decline sentence whole as the reason, with a next step", async () => {
+    const reason =
+      "Did not apply: the posting requires an active US security clearance.";
+    applyWrites(ids[1]!, `state = 'stopped', error = '${reason}'`);
+    renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    const header = detail.querySelector("header")!;
+    const line = await within(header).findByText(reason);
+    expect(line.hasAttribute("data-stop-reason")).toBe(true);
+    expect(within(header).queryByText("Apply stopped.")).toBeNull();
+    expect(within(detail).getAllByText(reason)).toHaveLength(1);
+    expect(
+      within(header).getByText(
+        "Use Apply again to start a new attempt, or Apply by hand.",
+      ),
+    ).toBeTruthy();
   });
 });

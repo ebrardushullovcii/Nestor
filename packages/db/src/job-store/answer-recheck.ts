@@ -472,7 +472,8 @@ export function recordFactsRecheck(
 /**
  * Undoing a change of facts withdraws the reopenings its review made for
  * forms that have not read it yet; they are reviewed again with the restored
- * facts, which for them usually means nothing changed.
+ * facts, which for them usually means nothing changed. The transaction
+ * recording the undo advances the revision once for all restored facts.
  */
 export function withdrawFactsRecheck(store: JobStore, fromRevision: number) {
   store
@@ -481,5 +482,4 @@ export function withdrawFactsRecheck(store: JobStore, fromRevision: number) {
        WHERE answer_recheck_revision >= ? AND state='needs_you'`,
     )
     .run(fromRevision);
-  advanceApplicationFacts(store);
 }

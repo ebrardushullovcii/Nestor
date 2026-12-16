@@ -9,6 +9,22 @@ const WAIT_FOR_PAINT =
   "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))";
 /** Coalesce hidden-view compositor frame subscriptions across sequential input steps. */
 const INPUT_PAINT_HOLD_MS = 150;
+const WAKE_PAGE_METHODS = new Set([
+  "Runtime.evaluate",
+  "Runtime.callFunctionOn",
+  "Runtime.awaitPromise",
+  "Runtime.runScript",
+  "Page.navigate",
+  "Page.reload",
+  "Page.getLayoutMetrics",
+  "Page.captureScreenshot",
+  "Page.printToPDF",
+  "Page.createIsolatedWorld",
+]);
+const IGNORED_EMULATION_METHODS = new Set([
+  "Emulation.setDeviceMetricsOverride",
+  "Emulation.clearDeviceMetricsOverride",
+]);
 
 type Params = Record<string, unknown>;
 interface Request {
@@ -67,6 +83,7 @@ interface AttachedPage {
   paintSubscriptions?: number;
   inputPaintHeld?: boolean;
   inputPaintTimer?: ReturnType<typeof setTimeout>;
+  inputPaintUntil?: number;
   dispose: () => void;
 }
 interface SessionBinding {
@@ -713,13 +730,7 @@ export class BrowserCdpBridge {
         throw error;
       }
     }
-    if (
-      [
-        "Emulation.setDeviceMetricsOverride",
-        "Emulation.clearDeviceMetricsOverride",
-      ].includes(request.method)
-    )
-      return {};
+    if (IGNORED_EMULATION_METHODS.has(request.method)) return {};
     return this.forward(binding, request.method, p);
   }
 
@@ -746,18 +757,7 @@ export class BrowserCdpBridge {
       method.startsWith("DOM.") ||
       method.startsWith("DOMSnapshot.") ||
       method.startsWith("Accessibility.") ||
-      [
-        "Runtime.evaluate",
-        "Runtime.callFunctionOn",
-        "Runtime.awaitPromise",
-        "Runtime.runScript",
-        "Page.navigate",
-        "Page.reload",
-        "Page.getLayoutMetrics",
-        "Page.captureScreenshot",
-        "Page.printToPDF",
-        "Page.createIsolatedWorld",
-      ].includes(method);
+      WAKE_PAGE_METHODS.has(method);
     const needsFocus =
       input ||
       method === "Page.captureScreenshot" ||
@@ -766,8 +766,14 @@ export class BrowserCdpBridge {
     let focusReady: Promise<void> | undefined;
     const heldInputPaint = input && this.acquireInputPaintHold(target);
     try {
-      if (wakePage)
-        await this.host.onAutomationCommand?.(pageId, true, needsFocus);
+      if (wakePage) {
+        const wakePending = this.host.onAutomationCommand?.(
+          pageId,
+          true,
+          needsFocus,
+        );
+        if (wakePending) await wakePending;
+      }
       if (mouse || (input && target.pointerFrame)) {
         // A newly loaded hidden tab can acknowledge input before it has a
         // surface that receives pointer events. Later input, including keys,
@@ -826,12 +832,23 @@ export class BrowserCdpBridge {
           try {
             await focusReady;
           } finally {
-            await this.host.onAutomationCommand?.(pageId, false, true);
+            const focusDone = this.host.onAutomationCommand?.(
+              pageId,
+              false,
+              true,
+            );
+            if (focusDone) await focusDone;
           }
         }
       } finally {
-        if (wakePage)
-          await this.host.onAutomationCommand?.(pageId, false, needsFocus);
+        if (wakePage) {
+          const wakeDone = this.host.onAutomationCommand?.(
+            pageId,
+            false,
+            needsFocus,
+          );
+          if (wakeDone) await wakeDone;
+        }
       }
     }
   }
@@ -911,10 +928,7 @@ export class BrowserCdpBridge {
    * ~1 Hz background throttling between CDP commands.
    */
   private acquireInputPaintHold(target: AttachedPage): boolean {
-    if (target.inputPaintTimer) {
-      clearTimeout(target.inputPaintTimer);
-      delete target.inputPaintTimer;
-    }
+    delete target.inputPaintUntil;
     if (target.inputPaintHeld) return true;
     if (!this.acquirePaintSubscription(target)) return false;
     target.inputPaintHeld = true;
@@ -922,6 +936,7 @@ export class BrowserCdpBridge {
   }
 
   private releaseInputPaintHold(target: AttachedPage): void {
+    delete target.inputPaintUntil;
     if (target.inputPaintTimer) {
       clearTimeout(target.inputPaintTimer);
       delete target.inputPaintTimer;
@@ -933,12 +948,24 @@ export class BrowserCdpBridge {
 
   private scheduleInputPaintRelease(target: AttachedPage): void {
     if (!target.inputPaintHeld) return;
-    if (target.inputPaintTimer) clearTimeout(target.inputPaintTimer);
-    target.inputPaintTimer = setTimeout(() => {
-      delete target.inputPaintTimer;
-      this.releaseInputPaintHold(target);
-    }, INPUT_PAINT_HOLD_MS);
-    target.inputPaintTimer.unref?.();
+    target.inputPaintUntil = Date.now() + INPUT_PAINT_HOLD_MS;
+    if (target.inputPaintTimer) return;
+    const arm = (delayMs: number) => {
+      target.inputPaintTimer = setTimeout(() => {
+        delete target.inputPaintTimer;
+        const until = target.inputPaintUntil;
+        if (until === undefined) return;
+        const remaining = until - Date.now();
+        if (remaining > 0) {
+          arm(remaining);
+          return;
+        }
+        delete target.inputPaintUntil;
+        this.releaseInputPaintHold(target);
+      }, delayMs);
+      target.inputPaintTimer.unref?.();
+    };
+    arm(INPUT_PAINT_HOLD_MS);
   }
 
   /**

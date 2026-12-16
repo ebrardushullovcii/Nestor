@@ -121,6 +121,8 @@ const ROUTE_OR_ACCOUNT_STATUSES: ReadonlySet<number> = new Set([
   401, 402, 403, 404,
 ]);
 
+const NON_WHITESPACE_RE = /\S/;
+
 const TRANSIENT_MESSAGE_PATTERN =
   /rate.?limit|overload|temporar|too many requests|try again|prefill_cap_refused|at capacity|econnreset|econnrefused|etimedout|enotfound|eai_again|epipe|socket hang up|network|fetch failed|terminated|premature|502|503|504/i;
 
@@ -634,7 +636,8 @@ function foldChatCompletionsChunk(
         }
         if (typeof fn.arguments === "string") {
           entry.arguments += fn.arguments;
-          if (fn.arguments.trim()) emit?.({ type: "tool_call_delta", index });
+          if (NON_WHITESPACE_RE.test(fn.arguments))
+            emit?.({ type: "tool_call_delta", index });
         }
       }
       state.toolCalls.set(index, entry);
@@ -828,7 +831,7 @@ async function readStreamedPayload(
     if (
       type === "response.function_call_arguments.delta" &&
       typeof parsed.delta === "string" &&
-      parsed.delta.trim()
+      NON_WHITESPACE_RE.test(parsed.delta)
     ) {
       emit?.({
         type: "tool_call_delta",
@@ -898,11 +901,29 @@ async function readStreamedPayload(
       }
       onBytes(value);
       buffered += decoder.decode(value, { stream: true });
-      let newlineIndex = buffered.indexOf("\n");
+      let lineStart = 0;
+      let newlineIndex = buffered.indexOf("\n", lineStart);
       while (newlineIndex >= 0 && !sawDone) {
-        consumeLine(buffered.slice(0, newlineIndex));
-        buffered = buffered.slice(newlineIndex + 1);
-        newlineIndex = buffered.indexOf("\n");
+        consumeLine(buffered.slice(lineStart, newlineIndex));
+        lineStart = newlineIndex + 1;
+        newlineIndex = buffered.indexOf("\n", lineStart);
+      }
+      if (lineStart > 0) {
+        buffered =
+          lineStart >= buffered.length ? "" : buffered.slice(lineStart);
+      }
+    }
+    if (sawDone && !reachedEof && !signal.aborted) {
+      // If the server already delivered EOF right after [DONE] / completion,
+      // consume it in one non-blocking microtask so undici returns the socket
+      // to its HTTP keep-alive pool instead of aborting the TCP/TLS connection.
+      const pending = Symbol("pending");
+      const probe = reader.read();
+      const settled = await Promise.race([probe, Promise.resolve(pending)]);
+      if (settled !== pending && settled.done) {
+        reachedEof = true;
+      } else {
+        void probe.catch(() => undefined);
       }
     }
     if (!sawDone) {
@@ -1146,11 +1167,7 @@ function providerRoute(
     routes = new Map();
     providerRoutes.set(fetchImpl, routes);
   }
-  const key = JSON.stringify([
-    isOpenCodeBaseUrl(input.url) ? originOf(input.url) : input.url,
-    modelCredentialId(input.url, input.headers),
-    input.body.model,
-  ]);
+  const key = `${isOpenCodeBaseUrl(input.url) ? originOf(input.url) : input.url}\0${modelCredentialId(input.url, input.headers)}\0${typeof input.body.model === "string" ? input.body.model : ""}`;
   let route = routes.get(key);
   if (!route) {
     route = {
@@ -1306,8 +1323,9 @@ async function performModelRequestAttempts(
   const baseDelayMs =
     input.retryBaseDelayMs ?? DEFAULT_MODEL_RETRY_BASE_DELAY_MS;
   const maxDelayMs = input.retryMaxDelayMs ?? DEFAULT_MODEL_RETRY_MAX_DELAY_MS;
-  // The Anthropic SDK sets its own stream flag; the body stays as built.
-  const requestBody = JSON.stringify(
+  // The Anthropic SDK serializes its own body; avoid a duplicate full-history
+  // JSON.stringify on every Messages turn when tracing is off.
+  const requestPayload =
     streaming && input.apiMode !== "messages"
       ? {
           ...input.body,
@@ -1316,8 +1334,9 @@ async function performModelRequestAttempts(
             ? { stream_options: { include_usage: true } }
             : {}),
         }
-      : input.body,
-  );
+      : input.body;
+  const requestBody =
+    input.apiMode === "messages" ? null : JSON.stringify(requestPayload);
   const headers = {
     ...input.headers,
     ...(streaming ? { Accept: "text/event-stream, application/json" } : {}),
@@ -1381,7 +1400,8 @@ async function performModelRequestAttempts(
         apiMode: input.apiMode,
         attempt,
         openCodeSessionId: input.headers[OPENCODE_SESSION_HEADER],
-        request: JSON.parse(requestBody),
+        request:
+          requestBody !== null ? JSON.parse(requestBody) : requestPayload,
       });
     let reportedSignature = "";
     const observeTraceResponse = (payload: unknown) => {
@@ -1436,42 +1456,70 @@ async function performModelRequestAttempts(
     let heartbeatCount = 0;
     let socketIdleTimer: ReturnType<typeof setTimeout> | undefined;
     let modelProgressIdleTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastSocketActivityAt = Date.now();
+    let lastModelProgressAt = Date.now();
     const clearIdleTimers = () => {
       clearTimeout(socketIdleTimer);
+      socketIdleTimer = undefined;
       clearTimeout(modelProgressIdleTimer);
+      modelProgressIdleTimer = undefined;
     };
-    const armIdle = (
-      timer: ReturnType<typeof setTimeout> | undefined,
+    const scheduleDeadlineTimer = (
       delay: number | null,
       reason: ModelIdleReason,
+      getLastAt: () => number,
+      setTimer: (t: ReturnType<typeof setTimeout> | undefined) => void,
     ) => {
-      clearTimeout(timer);
       if (
         delay === null ||
         !Number.isFinite(delay) ||
         attemptController.signal.aborted
-      )
-        return undefined;
-      return setTimeout(() => {
+      ) {
+        setTimer(undefined);
+        return;
+      }
+      const fire = () => {
+        if (attemptController.signal.aborted) {
+          setTimer(undefined);
+          return;
+        }
+        const remaining = delay - (Date.now() - getLastAt());
+        if (remaining > 0) {
+          setTimer(setTimeout(fire, remaining));
+          return;
+        }
         abortOrigin = "transport_idle";
         idleReason = reason;
         clearIdleTimers();
         attemptController.abort();
-      }, delay);
+      };
+      setTimer(setTimeout(fire, delay));
     };
     const armSocketIdle = () => {
-      socketIdleTimer = armIdle(
-        socketIdleTimer,
-        socketIdleMs,
-        "socket_silence",
-      );
+      lastSocketActivityAt = Date.now();
+      if (socketIdleTimer === undefined) {
+        scheduleDeadlineTimer(
+          socketIdleMs,
+          "socket_silence",
+          () => lastSocketActivityAt,
+          (timer) => {
+            socketIdleTimer = timer;
+          },
+        );
+      }
     };
     const armModelProgressIdle = () => {
-      modelProgressIdleTimer = armIdle(
-        modelProgressIdleTimer,
-        modelProgressIdleMs,
-        "no_model_progress",
-      );
+      lastModelProgressAt = Date.now();
+      if (modelProgressIdleTimer === undefined && modelProgressIdleMs !== null) {
+        scheduleDeadlineTimer(
+          modelProgressIdleMs,
+          "no_model_progress",
+          () => lastModelProgressAt,
+          (timer) => {
+            modelProgressIdleTimer = timer;
+          },
+        );
+      }
     };
     const onCallerAbort = () => {
       abortOrigin ??=
@@ -1604,7 +1652,7 @@ async function performModelRequestAttempts(
       const response = await fetchWithActivity(input.url, {
         method: "POST",
         headers,
-        body: requestBody,
+        body: requestBody ?? JSON.stringify(requestPayload),
         signal: attemptController.signal,
       });
       httpStatus = response.status;

@@ -108,7 +108,7 @@ export function setJobSearchServiceFactory(
   createSearchService = factory;
 }
 
-async function getSearchService(): Promise<JobSearchService> {
+export async function getSearchService(): Promise<JobSearchService> {
   if (closing) throw new Error("Job search is shutting down.");
   if (searchService) return searchService;
   if (!createSearchService) {

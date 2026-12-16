@@ -151,6 +151,13 @@ export function applyAssistantEvent(
     case "text_delta":
       return { ...state, draftText: payload.text, stall: null };
     case "activity":
+      // Ignore stale non-watch turn activity arriving after the turn settled.
+      if (
+        payload.activity !== null &&
+        payload.activity.toolName !== "watch_run" &&
+        state.activeTurn === null
+      )
+        return state;
       return { ...state, activity: payload.activity, stall: null };
     case "progress":
       return {

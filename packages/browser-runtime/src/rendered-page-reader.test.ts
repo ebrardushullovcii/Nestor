@@ -46,6 +46,14 @@ it.skipIf(!existsSync(executablePath))(
       expect(result.html).toContain('<main id="listing">');
       expect(result.html).toContain("Hours vary from 20 to 30");
       expect(context.pages()).toEqual([personPage]);
+      const late = await readRenderedPageHtml(
+        context,
+        `http://127.0.0.1:${address.port}/job`,
+        { ready: (markup) => markup.includes('<main id="listing"><h1>') },
+      );
+      expect(late.visibleText).toContain("Hours vary from 20 to 30");
+      expect(late.html).toContain('<main id="listing"><h1>Product designer');
+      expect(context.pages()).toEqual([personPage]);
       // A changing page with unrecognized inventory used to hold this slot
       // indefinitely before the browser agent received its first turn.
       const queue = createHostQueue({ limit: 1, perHost: 1 });

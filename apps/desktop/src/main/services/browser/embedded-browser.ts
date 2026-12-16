@@ -15,7 +15,7 @@ import {
   MAX_LIVE_WAITING_FORMS,
   WAITING_FORM_BUDGET_PER_PAGE,
   measureWaitingFormMemory,
-  waitingFormsHaveCapacity,
+  waitingFormsOverBudget,
 } from "./waiting-form-memory";
 import { randomUUID } from "node:crypto";
 import {
@@ -85,7 +85,7 @@ const MEMORY_CLEANUP_QUIET_MS = 250;
 /** Short burst window to coalesce focus emulation across sequential input steps. */
 const FOCUS_RELEASE_COALESCE_MS = 150;
 /** Short retry for a freshly prepared form whose SQLite commit may still be in flight. */
-const FRESH_PREPARED_WINDOW_MS = 2_000;
+const FRESH_PREPARED_WINDOW_MS = 5_000;
 const DEFERRED_FRESH_RECLAIM_MS = 300;
 /** Short-burst waiting headroom while active automation runs before reclaiming oldest forms. */
 const ACTIVE_WAITING_EXCESS_HEADROOM = 2;
@@ -463,12 +463,17 @@ export class EmbeddedBrowser {
     string,
     ReturnType<typeof setTimeout>
   >();
+  private readonly focusReleaseUntil = new Map<string, number>();
   /** Per-page in-flight focus-emulation transitions, serialized so pipelined input stays ordered. */
   private readonly focusEmulationSync = new Map<string, Promise<void>>();
   private readonly automationIdleTimers = new Map<
     string,
     ReturnType<typeof setTimeout>
   >();
+  private readonly automationIdleUntil = new Map<string, number>();
+  /** Pages already confirmed unfrozen; cleared before freezing or on destroy. */
+  private readonly pageKnownActive = new Set<string>();
+  private readonly pageLifecycleEpoch = new Map<string, number>();
   /** The agent's input, told apart from the person's by source. */
   private readonly agentPresses = createAgentInputLedger();
   private readonly operationClaims = new Map<
@@ -517,7 +522,9 @@ export class EmbeddedBrowser {
     if (!this.backstage || this.backstage.isDestroyed()) {
       this.backstage = new BaseWindow({
         show: false,
-        type: "panel",
+        ...(process.platform === "darwin"
+          ? { type: "panel" }
+          : { skipTaskbar: true }),
         focusable: false,
         width,
         height,
@@ -968,11 +975,16 @@ export class EmbeddedBrowser {
 
   private canDiscardPreparedForm(owner: string): boolean {
     const tabs = this.ownedTabs.get(owner);
+    if (!tabs?.size) return false;
+    const liveTabs = [...tabs].filter((id) => {
+      const page = this.pageMap.get(id);
+      return Boolean(page && !page.contents.isDestroyed());
+    });
     return (
       // The runtime can restore one page. Leaving a popup behind would
       // make Open mistake that popup for the discarded application.
-      tabs?.size === 1 &&
-      [...tabs].every(
+      liveTabs.length === 1 &&
+      liveTabs.every(
         (id) =>
           !this.heldTabs.has(id) &&
           !this.parkedTabs.has(id) &&
@@ -1091,7 +1103,14 @@ export class EmbeddedBrowser {
     this.ownedTabs.set(nextKey, next);
     this.ownedTabs.delete(previousKey);
     this.preparedForms.delete(previousKey);
+    this.preparedFormMarkedAt.delete(previousKey);
     this.questionOnlyForms.delete(previousKey);
+    const priorLabel = this.discardedFormLabels.get(previousKey);
+    if (priorLabel) {
+      if (!this.discardedFormLabels.has(nextKey))
+        this.discardedFormLabels.set(nextKey, priorLabel);
+      this.discardedFormLabels.delete(previousKey);
+    }
     for (const id of next) this.schedulePreparedFormSyncForTab(id);
   }
 
@@ -1104,6 +1123,7 @@ export class EmbeddedBrowser {
     const tabs = this.ownedTabs.get(owner);
     this.ownedTabs.delete(owner);
     this.preparedForms.delete(owner);
+    this.preparedFormMarkedAt.delete(owner);
     this.questionOnlyForms.delete(owner);
     this.discardedFormLabels.delete(owner);
     for (const id of tabs ?? []) {
@@ -1113,6 +1133,15 @@ export class EmbeddedBrowser {
         this.personTabs.delete(id);
         this.personInputTabs.delete(id);
         this.personInputAt.delete(id);
+        this.personSendPressedAt.delete(id);
+        this.personSendContext.delete(id);
+        this.lentTabs.delete(id);
+        this.applicationHandoffs.delete(id);
+        this.tabAttentions.delete(id);
+        if (this.attentionTabId === id) {
+          this.attention = null;
+          this.attentionTabId = null;
+        }
       }
       if (!options.finished && this.personInputTabs.has(id)) {
         this.personTabs.add(id);
@@ -1805,14 +1834,67 @@ export class EmbeddedBrowser {
 
   private isTabIdle(id: string): boolean {
     return (
-      !this.automationCommands.has(id) && !this.automationIdleTimers.has(id)
+      !this.automationCommands.has(id) && !this.automationIdleUntil.has(id)
     );
   }
 
   private clearFocusReleaseTimer(id: string): void {
+    this.focusReleaseUntil.delete(id);
     const timer = this.focusReleaseTimers.get(id);
     if (timer) clearTimeout(timer);
     this.focusReleaseTimers.delete(id);
+  }
+
+  private scheduleFocusReleaseCheck(id: string): void {
+    this.focusReleaseUntil.set(id, Date.now() + FOCUS_RELEASE_COALESCE_MS);
+    if (this.focusReleaseTimers.has(id)) return;
+    const arm = (delayMs: number) => {
+      const timer = setTimeout(() => {
+        this.focusReleaseTimers.delete(id);
+        const until = this.focusReleaseUntil.get(id);
+        if (
+          until === undefined ||
+          this.focusedAutomationCommands.has(id) ||
+          !this.focusEmulationDesired.get(id)
+        ) {
+          this.focusReleaseUntil.delete(id);
+          return;
+        }
+        const remaining = until - Date.now();
+        if (remaining > 0) {
+          arm(remaining);
+          return;
+        }
+        this.focusReleaseUntil.delete(id);
+        void this.flushFocusRelease(id).catch(() => undefined);
+      }, delayMs);
+      timer.unref();
+      this.focusReleaseTimers.set(id, timer);
+    };
+    arm(FOCUS_RELEASE_COALESCE_MS);
+  }
+
+  private scheduleAutomationIdleCheck(page: BrowserPage): void {
+    const id = page.id;
+    this.automationIdleUntil.set(id, Date.now() + 10_000);
+    if (this.automationIdleTimers.has(id)) return;
+    const arm = (delayMs: number) => {
+      const timer = setTimeout(() => {
+        this.automationIdleTimers.delete(id);
+        const until = this.automationIdleUntil.get(id);
+        if (until === undefined) return;
+        const remaining = until - Date.now();
+        if (remaining > 0) {
+          arm(remaining);
+          return;
+        }
+        this.automationIdleUntil.delete(id);
+        if (!page.contents.isDestroyed()) this.syncTabLifecycle(page);
+      }, delayMs);
+      timer.unref();
+      this.automationIdleTimers.set(id, timer);
+    };
+    arm(10_000);
   }
 
   private transitionFocusEmulation(
@@ -1881,12 +1963,27 @@ export class EmbeddedBrowser {
     emulateFocus = true,
     settle = emulateFocus,
   ): Promise<void> {
+    return (
+      this.noteAutomationCommandFast(id, active, emulateFocus, settle) ??
+      Promise.resolve()
+    );
+  }
+
+  /**
+   * Synchronous fast path for rapid sequential CDP commands: returns undefined
+   * (avoiding Promise allocation and microtask hops) when the page is already
+   * awake and no focus transition is required or in flight.
+   */
+  private noteAutomationCommandFast(
+    id: string,
+    active: boolean,
+    emulateFocus = true,
+    settle = emulateFocus,
+  ): void | Promise<void> {
     const page = this.pageMap.get(id);
-    if (!page || page.contents.isDestroyed()) return Promise.resolve();
-    if (settle) {
-      const previousTimer = this.automationIdleTimers.get(id);
-      if (previousTimer) clearTimeout(previousTimer);
-      this.automationIdleTimers.delete(id);
+    if (!page || page.contents.isDestroyed()) return;
+    if (settle && active) {
+      this.automationIdleUntil.delete(id);
     }
     if (emulateFocus) {
       const focused = Math.max(
@@ -1895,7 +1992,7 @@ export class EmbeddedBrowser {
       );
       if (focused) {
         this.focusedAutomationCommands.set(id, focused);
-        this.clearFocusReleaseTimer(id);
+        this.focusReleaseUntil.delete(id);
       } else {
         this.focusedAutomationCommands.delete(id);
       }
@@ -1910,44 +2007,46 @@ export class EmbeddedBrowser {
     if (!active && settle) {
       // Let field autosaves settle before freezing, without keeping focus or
       // painting hidden tabs. Native reads do not cancel this settling window.
-      const timer = setTimeout(() => {
-        this.automationIdleTimers.delete(id);
-        if (!page.contents.isDestroyed()) this.syncTabLifecycle(page);
-      }, 10_000);
-      timer.unref();
-      this.automationIdleTimers.set(id, timer);
+      this.scheduleAutomationIdleCheck(page);
     }
-    const syncFocus = (after?: Promise<void>): Promise<void> => {
+    const syncFocus = (after?: Promise<void>): void | Promise<void> => {
       if (enableFocusNow)
         return this.transitionFocusEmulation(page, true, after);
       const previous = this.focusEmulationSync.get(id);
       // Pipelined commands (e.g. mouseMoved -> mousePressed -> mouseReleased)
       // must await the in-flight focus transition in arrival order rather than
       // overtaking the command that started it.
-      if (emulateFocus && previous) return previous;
-      return after ?? Promise.resolve();
+      if (emulateFocus && previous) {
+        return after ? after.then(() => previous) : previous;
+      }
+      return after;
     };
     if (scheduleFocusRelease) {
-      this.clearFocusReleaseTimer(id);
-      const timer = setTimeout(() => {
-        this.focusReleaseTimers.delete(id);
-        void this.flushFocusRelease(id).catch(() => undefined);
-      }, FOCUS_RELEASE_COALESCE_MS);
-      timer.unref();
-      this.focusReleaseTimers.set(id, timer);
+      this.scheduleFocusReleaseCheck(id);
     }
     if (count > 0) {
       this.automationCommands.set(id, count);
-      return syncFocus(this.tabLifecycle.setFrozen(page.contents, false));
+      const epoch = this.pageLifecycleEpoch.get(id) ?? 0;
+      const wake = this.pageKnownActive.has(id)
+        ? undefined
+        : this.tabLifecycle.setFrozen(page.contents, false).then(() => {
+            if (
+              !page.contents.isDestroyed() &&
+              (this.pageLifecycleEpoch.get(id) ?? 0) === epoch
+            )
+              this.pageKnownActive.add(id);
+          });
+      return syncFocus(wake);
     }
     this.automationCommands.delete(id);
     const syncAfter = () => {
       if (active || !settle || hadCount === 0) this.syncTabLifecycle(page);
     };
-    if (emulateFocus && this.focusEmulationSync.has(id))
-      return syncFocus().then(syncAfter);
+    if (emulateFocus && this.focusEmulationSync.has(id)) {
+      const pending = syncFocus();
+      if (pending) return pending.then(syncAfter);
+    }
     syncAfter();
-    return Promise.resolve();
   }
 
   private syncTabLifecycle(page: BrowserPage): void {
@@ -1976,11 +2075,25 @@ export class EmbeddedBrowser {
       !page.contents.isLoading() &&
       this.isTabIdle(page.id);
     if (frozen) {
+      this.pageLifecycleEpoch.set(
+        page.id,
+        (this.pageLifecycleEpoch.get(page.id) ?? 0) + 1,
+      );
+      this.pageKnownActive.delete(page.id);
       this.clearFocusReleaseTimer(page.id);
       this.focusEmulationDesired.delete(page.id);
     }
+    const epoch = this.pageLifecycleEpoch.get(page.id) ?? 0;
     void this.tabLifecycle
       .setFrozen(page.contents, frozen)
+      .then(() => {
+        if (
+          !frozen &&
+          !page.contents.isDestroyed() &&
+          (this.pageLifecycleEpoch.get(page.id) ?? 0) === epoch
+        )
+          this.pageKnownActive.add(page.id);
+      })
       .catch(() => undefined);
   }
 
@@ -2036,6 +2149,7 @@ export class EmbeddedBrowser {
         deferExcessWhileActive,
       }).catch(() => undefined);
     }, 0);
+    this.memoryCleanupContinuationTimer.unref?.();
   }
 
   private scheduleIdleMemoryCleanup(): void {
@@ -2148,7 +2262,7 @@ export class EmbeddedBrowser {
     let memory = this.getWaitingFormMemory();
     this.lastMemorySampleAt = Date.now();
     const memoryPressure = () =>
-      (memory.measurementComplete && !waitingFormsHaveCapacity(memory)) ||
+      waitingFormsOverBudget(memory) ||
       this.openTabCount() >= MAX_TOTAL_TABS - 2;
     const needsReclaim = () => tooManyForms() || memoryPressure();
     const nextReclaimCandidate = (): string | null => {
@@ -2163,10 +2277,17 @@ export class EmbeddedBrowser {
             this.canDiscardPreparedForm(owner) &&
             !this.isReclaimDeferred(owner),
         )
-        .sort(
-          (a, b) =>
-            (this.preparedForms.get(a) ?? 0) - (this.preparedForms.get(b) ?? 0),
-        );
+        .sort((a, b) => {
+          // Question-only forms close directly without opening a duplicate
+          // verification renderer; drain them first to drop memory immediately.
+          const aQuestionOnly = this.questionOnlyForms.has(a) ? 0 : 1;
+          const bQuestionOnly = this.questionOnlyForms.has(b) ? 0 : 1;
+          if (aQuestionOnly !== bQuestionOnly)
+            return aQuestionOnly - bQuestionOnly;
+          return (
+            (this.preparedForms.get(a) ?? 0) - (this.preparedForms.get(b) ?? 0)
+          );
+        });
       return candidates[0] ?? null;
     };
     const soonestFreshDeferralDelayMs = (): number | null => {
@@ -2217,7 +2338,16 @@ export class EmbeddedBrowser {
         if (!firstPass) {
           memory = this.getWaitingFormMemory();
           this.lastMemorySampleAt = Date.now();
-          if (!shouldStartPass()) break;
+          if (!shouldStartPass()) {
+            const pendingFreshRetryMs = soonestFreshDeferralDelayMs();
+            if (pendingFreshRetryMs !== null) {
+              this.scheduleDeferredReclaimRetry(
+                pendingFreshRetryMs,
+                this.memoryCleanupDeferExcess,
+              );
+            }
+            break;
+          }
         }
         firstPass = false;
         this.memoryCleanupWaitingForCapacity = false;
@@ -2230,7 +2360,8 @@ export class EmbeddedBrowser {
           if (!owner) break;
           // Exact refill verification needs a temporary working tab. Wait
           // for one rather than treating a full browser as an unsafe form.
-          if (!this.hasTabCapacity()) {
+          // Question-only forms close directly without opening a duplicate tab.
+          if (!this.questionOnlyForms.has(owner) && !this.hasTabCapacity()) {
             this.memoryCleanupWaitingForCapacity = true;
             break;
           }
@@ -2283,6 +2414,16 @@ export class EmbeddedBrowser {
             this.scheduleMemoryCleanupContinuation(
               this.memoryCleanupDeferExcess,
             );
+          else {
+            const pendingFreshRetryMs =
+              freshDeferralRetryMs ?? soonestFreshDeferralDelayMs();
+            if (pendingFreshRetryMs !== null) {
+              this.scheduleDeferredReclaimRetry(
+                pendingFreshRetryMs,
+                this.memoryCleanupDeferExcess,
+              );
+            }
+          }
           break;
         }
         const pendingFreshRetryMs =
@@ -2325,6 +2466,7 @@ export class EmbeddedBrowser {
                   .catch(() => undefined),
                 new Promise<void>((resolve) => {
                   deadline = setTimeout(resolve, 2_000);
+                  deadline.unref?.();
                 }),
               ]).finally(() => clearTimeout(deadline));
             }
@@ -2361,7 +2503,7 @@ export class EmbeddedBrowser {
       } else {
         const memory = this.getWaitingFormMemory();
         this.lastMemorySampleAt = Date.now();
-        if (memory.measurementComplete && !waitingFormsHaveCapacity(memory))
+        if (waitingFormsOverBudget(memory))
           void this.runReduceWaitingFormMemory(false, {
             deferExcessWhileActive: true,
           }).catch(() => undefined);
@@ -2703,24 +2845,35 @@ export class EmbeddedBrowser {
       };
     });
     page.contents.once("destroyed", () => {
+      boundSendFrames.clear();
       this.passwordManager?.forget(page.id);
       const idleTimer = this.automationIdleTimers.get(page.id);
       if (idleTimer) clearTimeout(idleTimer);
       this.automationIdleTimers.delete(page.id);
+      this.automationIdleUntil.delete(page.id);
       this.clearFocusReleaseTimer(page.id);
       this.focusEmulationDesired.delete(page.id);
       this.automationCommands.delete(page.id);
       this.focusedAutomationCommands.delete(page.id);
       this.focusEmulationSync.delete(page.id);
+      this.pageKnownActive.delete(page.id);
+      this.pageLifecycleEpoch.delete(page.id);
       this.tabLifecycle.forget(page.contents.id);
       this.applicationTabLabels.delete(page.id);
       this.applicationHandoffs.delete(page.id);
       this.tabAttentions.delete(page.id);
+      if (this.attentionTabId === page.id) {
+        this.attention = null;
+        this.attentionTabId = null;
+      }
+      if (this.unboundSendNotice?.tabId === page.id)
+        this.unboundSendNotice = null;
       this.removePage(page.id);
       this.finishedTabs.delete(page.id);
       this.releasedOwnedTabs.delete(page.id);
+      let preparedFormBecameSingleTab = false;
       for (const [owner, tabs] of this.ownedTabs) {
-        tabs.delete(page.id);
+        const deleted = tabs.delete(page.id);
         if (tabs.size === 0) {
           this.clearPreparedFormSyncTimer(owner);
           this.ownedTabs.delete(owner);
@@ -2728,6 +2881,12 @@ export class EmbeddedBrowser {
           this.preparedFormMarkedAt.delete(owner);
           this.questionOnlyForms.delete(owner);
           this.applicationTabsClosed?.(owner);
+        } else if (
+          deleted &&
+          tabs.size === 1 &&
+          this.preparedForms.has(owner)
+        ) {
+          preparedFormBecameSingleTab = true;
         }
       }
       this.agentPresses.forget(page.id);
@@ -2753,8 +2912,13 @@ export class EmbeddedBrowser {
         page.host.contentView.removeChildView(view);
       if (
         !this.closing &&
-        this.memoryCleanupWaitingForCapacity &&
-        this.hasTabCapacity()
+        ((this.memoryCleanupWaitingForCapacity && this.hasTabCapacity()) ||
+          (preparedFormBecameSingleTab &&
+            this.waitingFormsBeyond(
+              this.operations.size === 0
+                ? this.liveWaitingLimit
+                : this.liveWaitingLimit + this.activeWaitingHeadroom(),
+            ).size > 0))
       ) {
         this.memoryCleanupWaitingForCapacity = false;
         void this.runReduceWaitingFormMemory(false, {
@@ -2840,11 +3004,36 @@ export class EmbeddedBrowser {
       clearTimeout(idleTimer);
       this.automationIdleTimers.delete(id);
     }
+    this.automationIdleUntil.delete(id);
     this.clearFocusReleaseTimer(id);
     this.focusEmulationDesired.delete(id);
+    this.automationCommands.delete(id);
+    this.focusedAutomationCommands.delete(id);
+    this.pageKnownActive.delete(id);
+    this.pageLifecycleEpoch.delete(id);
+    this.tabLifecycle.forget(page.contents.id);
+    this.applicationHandoffs.delete(id);
+    this.tabAttentions.delete(id);
+    if (this.attentionTabId === id) {
+      this.attention = null;
+      this.attentionTabId = null;
+    }
+    if (this.unboundSendNotice?.tabId === id) this.unboundSendNotice = null;
     if (page.host && !page.host.isDestroyed()) {
+      page.view?.setVisible?.(false);
+      page.lastVisible = false;
       page.host.contentView.removeChildView(page.view);
       page.host = null;
+    }
+    try {
+      page.contents.stop?.();
+    } catch {
+      /* Best-effort stop before close. */
+    }
+    try {
+      page.contents.endFrameSubscription?.();
+    } catch {
+      /* Best-effort frame subscription teardown before close. */
     }
     if (page.contents.debugger?.isAttached?.()) {
       try {
@@ -2973,11 +3162,17 @@ export class EmbeddedBrowser {
         })
       : null;
     if (bounds && isUsableViewRect(bounds)) this.lastUsableViewport = bounds;
-    const useBackstage = process.platform === "darwin";
+    const isMac = process.platform === "darwin";
+    const isWinUnfocused = process.platform === "win32" && !window.isFocused();
+    const useBackstage = isMac || isWinUnfocused;
     // On macOS, keep embedded pages in the hidden non-activating backstage
     // panel whenever the app window is unfocused (active run or idle open
     // drawer) so page focus or navigation cannot pull macOS out of another
-    // app or fullscreen space. `window.on("focus")` re-runs layout() to restore.
+    // app or fullscreen space. On Windows, park background tabs in a hidden
+    // non-focusable backstage window while the main window is unfocused so
+    // attaching the first WebContentsView never triggers an
+    // EVENT_SYSTEM_FOREGROUND WinEvent on the main HWND. `window.on("focus")`
+    // re-runs layout() to restore.
     this.backstageUntilFocus = useBackstage && !window.isFocused();
     const visibleBounds =
       !this.closed &&
@@ -3431,7 +3626,7 @@ export class EmbeddedBrowser {
           if (input?.keyDown) this.agentPresses.noteKey(pageId, input.keyDown);
         },
         onAutomationCommand: (pageId, active, needsFocus) =>
-          this.noteAutomationCommand(pageId, active, needsFocus, true),
+          this.noteAutomationCommandFast(pageId, active, needsFocus, true),
       });
       this.bridge = bridge;
       const transport = await bridge.start();
@@ -3588,7 +3783,15 @@ export class EmbeddedBrowser {
             deferExcessWhileActive: true,
           }).catch(() => undefined);
       } else {
-        if (this.openTabCount() >= MAX_TOTAL_TABS - 2)
+        const hasDiscardableQuestionOnly = [...this.questionOnlyForms].some(
+          (owner) =>
+            this.canDiscardPreparedForm(owner) &&
+            !this.isReclaimDeferred(owner),
+        );
+        if (
+          this.openTabCount() >= MAX_TOTAL_TABS - 2 ||
+          hasDiscardableQuestionOnly
+        )
           void this.runReduceWaitingFormMemory(false, {
             deferExcessWhileActive: true,
           }).catch(() => undefined);
@@ -3920,9 +4123,13 @@ export class EmbeddedBrowser {
     else if (reason === "idle") this.disconnectAutomation();
     for (const timer of this.automationIdleTimers.values()) clearTimeout(timer);
     this.automationIdleTimers.clear();
+    this.automationIdleUntil.clear();
     for (const timer of this.focusReleaseTimers.values()) clearTimeout(timer);
     this.focusReleaseTimers.clear();
+    this.focusReleaseUntil.clear();
     this.focusEmulationDesired.clear();
+    this.pageKnownActive.clear();
+    this.pageLifecycleEpoch.clear();
     this.setPresentation("minimized");
     this.layout();
     this.emit();
@@ -3936,8 +4143,12 @@ export class EmbeddedBrowser {
         this.backstage.destroy();
       this.backstage = null;
       this.backstageUntilFocus = false;
-      for (const id of [...this.pageMap.keys()]) this.closePage(id);
+      for (const id of [...this.pageMap.keys()]) {
+        this.agentPresses.forget(id);
+        this.closePage(id);
+      }
       this.pageMap.clear();
+      this.tabLifecycle.clear();
       this.activeTabId = null;
       this.automationPlaceholderTabId = null;
       if (this.browserSession) {
@@ -3953,12 +4164,26 @@ export class EmbeddedBrowser {
       this.closing = false;
       this.attention = null;
       this.attentionTabId = null;
+      this.unboundSendNotice = null;
+      this.lastMemorySampleAt = 0;
+      this.automationCommands.clear();
+      this.focusedAutomationCommands.clear();
+      this.applicationTabLabels.clear();
       this.applicationHandoffs.clear();
       this.tabAttentions.clear();
+      this.finishedTabs.clear();
       this.parkedTabs.clear();
       this.heldTabs.clear();
+      this.personTabs.clear();
+      this.personInputTabs.clear();
+      this.personInputAt.clear();
+      this.personSendPressedAt.clear();
+      this.personSendContext.clear();
+      this.sentTabs.clear();
+      this.lentTabs.clear();
       this.ownedTabs.clear();
       this.preparedForms.clear();
+      this.preparedFormMarkedAt.clear();
       this.questionOnlyForms.clear();
       for (const timer of this.preparedFormSyncTimers.values())
         clearTimeout(timer);
@@ -3967,6 +4192,7 @@ export class EmbeddedBrowser {
       this.discardedFormLabels.clear();
       this.releasedOwnedTabs.clear();
       this.focusEmulationSync.clear();
+      this.tabLifecycle.clear();
       this.closePromise = null;
       this.emit();
     });

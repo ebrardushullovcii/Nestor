@@ -439,8 +439,8 @@ export function StoredProfileScreen() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="min-w-0 flex-1 text-foreground">
             {enabledSites.unguided.length > 0
-              ? `${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site has" : "sites have"} no verified search guidance`
-              : `Search guidance verified for ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"}`}
+              ? `Nestor hasn’t verified how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"} yet.`
+              : `Nestor has verified how to search ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"}`}
             {enabledSites.blocked.length > 0 ? (
               <span className="text-foreground-soft">
                 {` · ${enabledSites.blocked.length} ${enabledSites.blocked.length === 1 ? "site needs" : "sites need"} attention (${blockedNames}${blockedMore})`}

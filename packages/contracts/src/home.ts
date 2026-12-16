@@ -96,6 +96,11 @@ export interface HomeSummary {
     checks: number;
     applicationHandoffs: number;
   };
+  /**
+   * Signed-in job boards that the latest automatic board check found signed out
+   * (distinct hosts, excluding hosts already tracked in `needsYou.signInSites`).
+   */
+  signedOutBoards?: string[];
   /** Open interviews from the start of today through the next 7 days. */
   interviewsThisWeek: number;
   /**

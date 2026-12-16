@@ -2153,6 +2153,303 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
     expect(ASSISTANT_SYSTEM_PROMPT).toContain("readFreshUnsaved");
   });
 
+  const smartBoard = "https://jobs.smartrecruiters.com/Example";
+  const smartApi =
+    "https://api.smartrecruiters.com/v1/companies/Example/postings";
+  const smartSummary = {
+    id: "1",
+    name: "Engineer",
+    company: { name: "Example" },
+    location: { fullLocation: "Berlin" },
+  };
+
+  it("fetches posting details before saving a summary-only card", async () => {
+    const opening = smartBoard + "/1";
+    const requested: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      requested.push(url);
+      if (url === smartApi + "/1")
+        return Promise.resolve(
+          jsonResponse(
+            {
+              ...smartSummary,
+              jobAd: {
+                sections: { jobDescription: { text: "<p>Build APIs.</p>" } },
+              },
+            },
+            200,
+            url,
+          ),
+        );
+      return Promise.resolve(
+        jsonResponse({ totalFound: 1, content: [smartSummary] }, 200, url),
+      );
+    });
+    const { selection, failures } = await readSourceOpenings({
+      url: smartBoard,
+      openingUrls: [opening],
+    });
+    expect(requested).toContain(smartApi + "/1");
+    expect(failures.size).toBe(0);
+    expect(selection.get(opening)?.description).toBe("Build APIs.");
+  });
+
+  it("keeps partial listings and reports a failed next page for unresolved selections", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return Promise.resolve(
+        url.endsWith("offset=0")
+          ? jsonResponse({ totalFound: 2, content: [smartSummary] }, 200, url)
+          : jsonResponse({}, 503, url),
+      );
+    });
+    const [probe] = await probeJobSources({
+      urls: [smartBoard],
+      existingSiteUrls: [],
+    });
+    expect(probe).toMatchObject({
+      reachable: true,
+      sampleJobCount: 1,
+      activeFeedVerified: false,
+    });
+    expect(probe?.feed?.warning).toContain("503");
+    const missing = smartBoard + "/2";
+    const { failures } = await readSourceOpenings({
+      url: smartBoard,
+      openingUrls: [missing],
+    });
+    expect(failures.get(missing)).toContain("503");
+  });
+
+  it("probes SmartRecruiters, Pinpoint, and Recruitee boards directly through their structured active-openings JSON feeds without HTML anti-bot scraping", async () => {
+    const fetched: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      fetched.push(url);
+      if (url.startsWith("https://api.smartrecruiters.com/v1/companies/Mirantis/postings")) {
+        return Promise.resolve(
+          jsonResponse({
+            totalFound: 1,
+            content: [
+              {
+                id: "744000167282079",
+                name: "Staff Full Stack Engineer",
+                company: { name: "Mirantis" },
+                releasedDate: "2026-12-15T18:15:52.656Z",
+                location: { fullLocation: "Remote, Europe", remote: true },
+              },
+            ],
+          }),
+        );
+      }
+      if (url === "https://intandem.pinpointhq.com/postings.json") {
+        return Promise.resolve(
+          jsonResponse({
+            data: [
+              {
+                id: "p1",
+                title: "Senior Staff Software Engineer",
+                url: "https://intandem.pinpointhq.com/postings/p1",
+                description: "<p>Build distributed services.</p>",
+                workplace_type: "remote",
+                location: { name: "Remote" },
+              },
+            ],
+          }),
+        );
+      }
+      if (url === "https://intandem.pinpointhq.com/") {
+        return Promise.resolve(
+          htmlResponse("<html><head><title>Jobs at In Tandem | In Tandem Careers</title></head></html>"),
+        );
+      }
+      if (url === "https://bunq.recruitee.com/api/offers/") {
+        return Promise.resolve(
+          jsonResponse({
+            offers: [
+              {
+                id: 42,
+                slug: "backend-engineer",
+                title: "Backend Engineer",
+                status: "published",
+                company_name: "bunq",
+                location: "Amsterdam, Netherlands",
+                careers_url: "https://bunq.recruitee.com/o/backend-engineer",
+                description: "<p>Own banking APIs.</p>",
+              },
+            ],
+          }),
+        );
+      }
+      if (url === "https://bunq.recruitee.com/") {
+        return Promise.resolve(
+          htmlResponse("<html><head><title>bunq Careers</title></head></html>"),
+        );
+      }
+      return Promise.resolve(new Response("Blocked", { status: 403 }));
+    });
+
+    const results = await probeJobSources({
+      urls: [
+        "https://jobs.smartrecruiters.com/Mirantis",
+        "https://intandem.pinpointhq.com/",
+        "https://bunq.recruitee.com/",
+      ],
+      existingSiteUrls: [],
+    });
+
+    expect(results).toHaveLength(3);
+    expect(results[0]).toMatchObject({
+      reachable: true,
+      evidence: "feed",
+      activeFeedVerified: true,
+      detectedProvider: "smartrecruiters",
+      sampleJobCount: 1,
+      antiBotDetected: false,
+    });
+    expect(results[1]).toMatchObject({
+      reachable: true,
+      evidence: "feed",
+      activeFeedVerified: true,
+      detectedProvider: "pinpoint",
+      sampleJobCount: 1,
+    });
+    expect(results[2]).toMatchObject({
+      reachable: true,
+      evidence: "feed",
+      activeFeedVerified: true,
+      detectedProvider: "recruitee",
+      sampleJobCount: 1,
+    });
+    expect(fetched).not.toContain("https://jobs.smartrecruiters.com/Mirantis");
+  });
+
+  it("probes BambooHR summaries and fetches only a selected posting's full detail", async () => {
+    const board = "https://sample.bamboohr.com/careers";
+    const opening = board + "/74";
+    const row = {
+      id: "74",
+      jobOpeningName: "Platform Engineer",
+      atsLocation: { city: "Berlin", country: "Germany" },
+      isRemote: true,
+    };
+    const fetched: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      fetched.push(url);
+      if (url === board + "/list")
+        return Promise.resolve(
+          jsonResponse(
+            {
+              meta: { totalCount: 2 },
+              result: [row, { ...row, id: "75" }],
+            },
+            200,
+            url,
+          ),
+        );
+      if (url === opening + "/detail")
+        return Promise.resolve(
+          jsonResponse(
+            {
+              result: {
+                jobOpening: {
+                  ...row,
+                  jobOpeningStatus: "Open",
+                  description: "<p>Build &amp; test APIs.</p>",
+                },
+              },
+            },
+            200,
+            url,
+          ),
+        );
+      return Promise.reject(new Error("Unexpected request " + url));
+    });
+    const { probe } = researchContext();
+    expect(await probe([board])).toMatchObject({
+      results: [{ feed: { url: board + "/list" } }],
+      boards: [
+        {
+          detectedProvider: "bamboohr",
+          evidence: "feed",
+          activeFeedVerified: true,
+          sampleJobCount: 2,
+        },
+      ],
+    });
+    expect(fetched).toEqual([board + "/list"]);
+    const { selection, failures } = await readSourceOpenings({
+      url: board,
+      boardLabel: "Sample",
+      openingUrls: [opening],
+    });
+    expect(failures.size).toBe(0);
+    expect(selection.get(opening)).toMatchObject({
+      title: row.jobOpeningName,
+      company: "Sample",
+      location: "Berlin, Germany",
+      atsProvider: "bamboohr",
+      workMode: ["remote"],
+      description: "Build & test APIs.",
+    });
+    expect(fetched).toEqual([
+      board + "/list",
+      board + "/list",
+      opening + "/detail",
+    ]);
+  });
+
+  it("verifies Personio and Teamtailor active openings via probe_job_sources using only XML", async () => {
+    const personio = "https://sample.jobs.personio.com/";
+    const teamtailor = "https://sample.teamtailor.com/";
+    const feeds = new Map([
+      [
+        personio + "xml",
+        `<workzag-jobs><position>
+        <id>101</id><name>Developer</name><subcompany>Sample Labs</subcompany><office>Berlin</office>
+        <jobDescriptions><jobDescription><value>Build tools.</value></jobDescription></jobDescriptions>
+      </position></workzag-jobs>`,
+      ],
+      [
+        teamtailor + "jobs.rss",
+        `<rss><channel><title>Sample Labs</title><item>
+        <title>Analyst</title><link>${teamtailor}jobs/102-analyst</link>
+        <description>Build reports.</description>
+      </item></channel></rss>`,
+      ],
+    ]);
+    const fetched: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      fetched.push(url);
+      const xml = feeds.get(url);
+      return Promise.resolve(
+        new Response(xml, {
+          status: xml ? 200 : 403,
+          headers: { "Content-Type": "application/xml" },
+        }),
+      );
+    });
+    const { probe } = researchContext();
+    expect(await probe([personio, teamtailor])).toMatchObject({
+      results: [{ reachable: true }, { reachable: true }],
+      boards: ["personio", "teamtailor"].map((detectedProvider) => ({
+        detectedProvider,
+        evidence: "feed",
+        activeFeedVerified: true,
+        sampleJobCount: 1,
+      })),
+    });
+    expect(fetched.sort()).toEqual([...feeds.keys()].sort());
+  });
+
   it("distinguishes fresh open unsaved listings from stale and expired postings in probe_job_sources", async () => {
     const now = "2026-12-15T12:00:00.000Z";
     const { context } = researchContext();

@@ -1052,8 +1052,30 @@ describe("model-facts proof-bank employer provenance", () => {
     expect(messages.savedAnswers).toContain('context.scope "global"');
     expect(messages.savedAnswers).toContain('"scope":"global"');
     expect(messages.savedAnswers).toContain('"country":"DE"');
-    expect(messages.job).toContain(JSON.stringify(openNeedsYouQuestions));
-    expect(messages.job).toContain("sameAsTaskId");
+    expect(messages.openQuestions).toContain(
+      JSON.stringify(openNeedsYouQuestions),
+    );
+    expect(messages.job).not.toContain(JSON.stringify(openNeedsYouQuestions));
+
+    // Across two different employers, owner + completeHistory + savedAnswers +
+    // openQuestions stay byte-identical ahead of per-job facts for KV caching.
+    const secondEmployer = applicationModelFactsMessages(
+      {
+        ...sources,
+        posting: {
+          ...sources.posting,
+          company: "OtherCorp",
+          title: "Principal Engineer",
+        },
+      },
+      true,
+      "application_2",
+      openNeedsYouQuestions,
+    );
+    expect(secondEmployer.owner).toBe(messages.owner);
+    expect(secondEmployer.savedAnswers).toBe(messages.savedAnswers);
+    expect(secondEmployer.openQuestions).toBe(messages.openQuestions);
+    expect(messages.openQuestions).toContain("sameAsTaskId");
 
     // Long standingFacts and workAuthorizationInOwnWords dereference via JSON Pointer `at`.
     const longStanding =
@@ -1277,7 +1299,7 @@ it("lets a confirmed personal fact saved on one site hold on every site, while e
   ];
   const { savedAnswers } = applicationModelFactsMessages(sources, false);
   expect(savedAnswers).toContain(
-    "A confirmed site answer that states a general fact about the person (pronouns, spoken languages, current salary, background, criminal or bankruptcy declarations, skills or experience) holds on every site and employer despite its earlier siteOrigin.",
+    "A confirmed personal fact such as pronouns or spoken languages travels across sites.",
   );
   expect(savedAnswers).toContain(
     "An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site.",
@@ -1285,6 +1307,8 @@ it("lets a confirmed personal fact saved on one site hold on every site, while e
   expect(savedAnswers).toContain(
     "An interview or personal connection with one employer says nothing about a different employer on the same platform.",
   );
+  expect(savedAnswers).toContain("compare jurisdiction, time window, events covered and exceptions");
+  expect(savedAnswers).toContain("preserve currency, period and tax basis");
   expect(savedAnswers).not.toContain("Site answers retain their recorded siteOrigin.");
   expect(savedAnswers).toContain('"siteOrigin":"https://jobs.board-one.example.test"');
 });

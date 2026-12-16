@@ -826,52 +826,71 @@ function ApplyActions(props: {
             I sent it myself
           </Button>
         ) : null}
-        {unconfirmed ? (
-          <>
-            {canCheck ? (
-              <Button
-                disabled={busy !== null}
-                onClick={() => void checkWithAi()}
-                pending={busy === "check_ai"}
-                size="toolbar"
-                variant={waiting ? "outline" : "primary"}
-              >
-                <Sparkles aria-hidden />
-                Check with AI
-              </Button>
-            ) : null}
+        {unconfirmed ? (() => {
+          const aiAlreadyChecked = Boolean(
+            application.receiptCheck && !application.receiptCheckInterruption,
+          );
+          const checkAiButton = canCheck ? (
+            <Button
+              data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
+              disabled={busy !== null}
+              onClick={() => void checkWithAi()}
+              pending={busy === "check_ai"}
+              size="toolbar"
+              variant={
+                aiAlreadyChecked ? "ghost" : waiting ? "outline" : "primary"
+              }
+            >
+              <Sparkles aria-hidden />
+              Check with AI
+            </Button>
+          ) : null;
+          const checkSiteButton = (
             <Button
               disabled={busy !== null}
               onClick={() => void act("open")}
               pending={busy === "open"}
               size="toolbar"
-              variant={canCheck || waiting ? "outline" : "primary"}
+              variant={
+                waiting
+                  ? "outline"
+                  : !canCheck || aiAlreadyChecked
+                    ? "primary"
+                    : "outline"
+              }
             >
               <ExternalLink aria-hidden />
               Check site
             </Button>
-            <Button
-              disabled={busy !== null}
-              onClick={() => void settle(true)}
-              pending={busy === "sent"}
-              size="toolbar"
-              variant="outline"
-            >
-              <Check aria-hidden />
-              It went through
-            </Button>
-            <Button
-              disabled={busy !== null}
-              onClick={() => void settle(false)}
-              pending={busy === "not_sent"}
-              size="toolbar"
-              variant="outline"
-            >
-              <X aria-hidden />
-              It didn’t go through
-            </Button>
-          </>
-        ) : null}
+          );
+          return (
+            <>
+              {aiAlreadyChecked ? null : checkAiButton}
+              {checkSiteButton}
+              <Button
+                disabled={busy !== null}
+                onClick={() => void settle(true)}
+                pending={busy === "sent"}
+                size="toolbar"
+                variant="outline"
+              >
+                <Check aria-hidden />
+                It went through
+              </Button>
+              <Button
+                disabled={busy !== null}
+                onClick={() => void settle(false)}
+                pending={busy === "not_sent"}
+                size="toolbar"
+                variant="outline"
+              >
+                <X aria-hidden />
+                It didn’t go through
+              </Button>
+              {aiAlreadyChecked ? checkAiButton : null}
+            </>
+          );
+        })() : null}
         {waiting && waitingOn ? (
           <Button
             onClick={() => void navigate(waitingOn.route)}

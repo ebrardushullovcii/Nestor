@@ -1,4 +1,9 @@
-import type { HomeActivityDay, TrackerStatus } from "@nestor/contracts";
+import {
+  HOME_ACTIVITY_DAYS,
+  HOME_RECENT_DAYS,
+  type HomeActivityDay,
+  type TrackerStatus,
+} from "@nestor/contracts";
 import { useState } from "react";
 
 import { cn } from "@renderer/lib/cn";
@@ -24,11 +29,19 @@ export function niceMax(value: number): number {
 }
 
 /**
- * Sent per day over the last four weeks, with replies under it on the same
+ * Sent per day over the last 28 days, with replies under it on the same
  * days: two single-series column charts sharing one time axis, never two
  * scales on one chart. Hovering or focusing a day shows both numbers.
+ *
+ * The response rate and pipeline beside it count 30 days. Both windows are
+ * named by their length in days, and when the 30-day count is higher the
+ * caption says why, so the two numbers never read as a contradiction.
  */
-export function ActivityChart(props: { days: readonly HomeActivityDay[] }) {
+export function ActivityChart(props: {
+  days: readonly HomeActivityDay[];
+  /** Applications counted by the 30-day response rate and pipeline. */
+  sentInRecentWindow?: number;
+}) {
   const { days } = props;
   const [hovered, setHovered] = useState<number | null>(null);
   const sentMax = niceMax(Math.max(...days.map((day) => day.sent)));
@@ -36,6 +49,8 @@ export function ActivityChart(props: { days: readonly HomeActivityDay[] }) {
   const totalSent = days.reduce((sum, day) => sum + day.sent, 0);
   const totalReplies = days.reduce((sum, day) => sum + day.replies, 0);
   const active = hovered === null ? days.at(-1) : days[hovered];
+  const windowDays = days.length || HOME_ACTIVITY_DAYS;
+  const outsideChart = Math.max(0, (props.sentInRecentWindow ?? 0) - totalSent);
 
   const step = (by: number) =>
     setHovered((index) =>
@@ -63,10 +78,21 @@ export function ActivityChart(props: { days: readonly HomeActivityDay[] }) {
           className="text-xs text-foreground-soft"
           title="Each reply counts on the day it arrived, whenever its application was sent. One application can get more than one."
         >
-          Last 4 weeks · {totalSent.toLocaleString()} sent ·{" "}
+          Last {windowDays} days · {totalSent.toLocaleString()} sent ·{" "}
           {totalReplies.toLocaleString()}{" "}
           {totalReplies === 1 ? "reply" : "replies"} received
         </span>
+        {outsideChart > 0 && windowDays < HOME_RECENT_DAYS ? (
+          <span
+            className="w-full text-xs text-foreground-muted"
+            data-window-note
+          >
+            {outsideChart.toLocaleString()} more{" "}
+            {outsideChart === 1 ? "was" : "were"} sent{" "}
+            {windowDays + 1}–{HOME_RECENT_DAYS} days ago: counted in the{" "}
+            {HOME_RECENT_DAYS}-day response rate, before this chart starts.
+          </span>
+        ) : null}
       </figcaption>
 
       <div

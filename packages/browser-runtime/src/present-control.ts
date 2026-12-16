@@ -1,13 +1,26 @@
+import type { ApplyWriteResult } from "@nestor/contracts";
 import type { ElementHandle, Locator } from "playwright";
+import {
+  COMBINED_CONTROL_RESULT_STATE_ARG,
+  finalizeControlResultState,
+  readBaseControlResultState,
+  type CombinedControlResultBundle,
+} from "./control-result-state";
+import { readPressability } from "./element-state";
 
-/** Resolve once, without Playwright waiting for a vanished observed node to reappear. */
-export async function presentControl(locator: Locator) {
+/** Resolve a single ElementHandle without auto-waiting or an extra isConnected round-trip. */
+async function resolveSingleControl(locator: Locator) {
   const elements = await locator.elementHandles();
   if (elements.length !== 1) {
     await Promise.all(elements.map((element) => element.dispose()));
     throw new Error("Stale or missing control; observe again.");
   }
-  const element = elements[0]!;
+  return elements[0]!;
+}
+
+/** Resolve once, without Playwright waiting for a vanished observed node to reappear. */
+export async function presentControl(locator: Locator) {
+  const element = await resolveSingleControl(locator);
   if (!(await element.evaluate((node) => node.isConnected))) {
     await element.dispose();
     throw new Error("Stale or missing control; observe again.");
@@ -746,10 +759,41 @@ function readClickTarget(target: Node, offset?: Point): ClickTarget {
   };
 }
 
-async function inspectClickTarget(
+// Fixed in-package browser reader combining pressability check and click target
+// inspection into one CDP evaluation.
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const readClickTargetWithPressability = (new Function(
+  `return (target, offset) => {
+    const node = target;
+    if (!node.isConnected) return { error: "Stale or missing control; observe again." };
+    const interaction = (${readPressability.toString()})(node);
+    if (interaction.disabled) return { error: "The control is disabled.", pressabilityError: true };
+    if (interaction.inert) return { error: "The control is inert.", pressabilityError: true };
+    return (${readClickTarget.toString()})(node, offset);
+  }`,
+) as () => (
+  target: Node,
+  offset?: Point,
+) => ClickTarget & { pressabilityError?: true }) ();
+
+// Fixed in-package browser helper combining instant scrollIntoView,
+// synchronous layout flush (avoiding rAF stalls on hidden Electron tabs),
+// and click-target inspection in one CDP evaluation.
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const scrollAndReadClickTarget = (new Function(
+  `return (target, block) => {
+    const node = target;
+    if (!node.isConnected) return { error: "Stale or missing control; observe again." };
+    node.scrollIntoView({ block, inline: block, behavior: "instant" });
+    node.getBoundingClientRect();
+    return (${readClickTarget.toString()})(node, undefined);
+  }`,
+) as () => (target: Node, block: ScrollLogicalPosition) => ClickTarget)();
+
+async function verifyFramedClickTarget(
   element: ElementHandle,
-): Promise<ClickTarget> {
-  const target = await element.evaluate(readClickTarget, undefined);
+  target: ClickTarget & { pressabilityError?: true },
+): Promise<ClickTarget & { pressabilityError?: true }> {
   if ("error" in target || !target.framed) return target;
   const box = await element.boundingBox();
   if (!box)
@@ -791,6 +835,24 @@ async function inspectClickTarget(
   return target;
 }
 
+async function inspectClickTarget(
+  element: ElementHandle,
+  checkPressability = false,
+): Promise<ClickTarget & { pressabilityError?: true }> {
+  const target = checkPressability
+    ? await element.evaluate(readClickTargetWithPressability, undefined)
+    : await element.evaluate(readClickTarget, undefined);
+  return verifyFramedClickTarget(element, target);
+}
+
+async function scrollAndInspectClickTarget(
+  element: ElementHandle,
+  block: ScrollLogicalPosition,
+): Promise<ClickTarget & { pressabilityError?: true }> {
+  const target = await element.evaluate(scrollAndReadClickTarget, block);
+  return verifyFramedClickTarget(element, target);
+}
+
 /**
  * Inspect whether an observed control is currently reachable without pressing
  * it, centering it first as a person scrolling to check it would.
@@ -811,7 +873,22 @@ export async function inspectPresentClickTarget(
     });
     await element.dispose();
     element = await presentControl(locator);
-    const target = await inspectClickTarget(element);
+    let target = await inspectClickTarget(element);
+    if ("error" in target && (target.noPoint || target.covered)) {
+      const trigger = await comboboxTriggerForFailure(element, Boolean(target.noPoint));
+      if (trigger) {
+        await element.dispose();
+        element = trigger;
+        await element.evaluate((node) => {
+          (node as Element).scrollIntoView({
+            block: "center",
+            inline: "center",
+            behavior: "instant",
+          });
+        });
+        target = await inspectClickTarget(element);
+      }
+    }
     if (!("error" in target)) return { reachable: true };
     return {
       reachable: false,
@@ -865,7 +942,7 @@ async function blurAndEscapeActive(element: ElementHandle): Promise<void> {
         }),
       );
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
 
@@ -965,7 +1042,6 @@ async function clickNeutralBackground(
   const page = frame?.page();
   if (!framed && page && typeof page.mouse?.click === "function") {
     await page.mouse.click(point.x, point.y);
-    await new Promise((resolve) => setTimeout(resolve, 120));
     return;
   }
   await element.evaluate(async (_node, pt: Point) => {
@@ -993,25 +1069,51 @@ async function clickNeutralBackground(
     bg.dispatchEvent(new PointerEvent("pointerup", pointer));
     bg.dispatchEvent(new MouseEvent("mouseup", mouse));
     bg.dispatchEvent(new MouseEvent("click", { ...mouse, detail: 1 }));
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }, point);
 }
 
-async function comboboxTrigger(element: ElementHandle) {
-  const handle = await element.evaluateHandle((node) => {
+async function comboboxTriggerForFailure(
+  element: ElementHandle,
+  noPoint: boolean,
+) {
+  const handle = await element.evaluateHandle((node, hadNoPoint: boolean) => {
     if (
-      node instanceof HTMLInputElement &&
-      node.matches(
+      !(node instanceof HTMLInputElement) ||
+      !node.matches(
         "[role='combobox'], [aria-autocomplete='list'], [aria-autocomplete='both']",
       )
-    )
-      return (
-        node.parentElement?.closest(
-          "[role='combobox'], [aria-haspopup='listbox'], button, [role='button'], [class*='__control'], [class*='-control'], .select-shell",
-        ) ?? null
-      );
+    ) {
+      return null;
+    }
+    const trigger =
+      node.parentElement?.closest(
+        "[role='combobox'], [aria-haspopup='listbox'], button, [role='button'], [class*='__control'], [class*='-control'], .select-shell",
+      ) ?? null;
+    if (!trigger) return null;
+    if (hadNoPoint) return trigger;
+    // A composite combobox (e.g. react-select) can place an invisible/subpixel
+    // dummy input off to the side or layer its own placeholder/value display
+    // directly over a narrow search input inside the same control box.
+    const style = getComputedStyle(node);
+    const box = node.getBoundingClientRect();
+    if (style.opacity === "0" || box.width < 2 || box.height < 2) {
+      return trigger;
+    }
+    const rect = Array.from(node.getClientRects()).find(
+      (r) =>
+        Math.max(r.left, 0) < Math.min(r.right, innerWidth) &&
+        Math.max(r.top, 0) < Math.min(r.bottom, innerHeight),
+    );
+    if (!rect) return trigger;
+    const cx = (Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2;
+    const cy = (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2;
+    const hit = document.elementFromPoint(cx, cy);
+    if (hit && (hit === trigger || trigger.contains(hit))) {
+      return trigger;
+    }
     return null;
-  });
+  }, noPoint);
   const trigger = handle.asElement();
   if (!trigger) await handle.dispose();
   return trigger;
@@ -1025,27 +1127,76 @@ async function comboboxTrigger(element: ElementHandle) {
 export async function clickPresent(
   locator: Locator,
   signal?: AbortSignal,
+  options?: { checkPressability?: boolean },
 ): Promise<void> {
-  let element = await presentControl(locator);
+  let element = await resolveSingleControl(locator);
   try {
-    let target = await inspectClickTarget(element);
+    let target = await inspectClickTarget(
+      element,
+      Boolean(options?.checkPressability),
+    );
+    if ("error" in target && target.pressabilityError) {
+      throw new Error(target.error);
+    }
+    let switchedToComboboxTrigger = false;
     for (const block of ["nearest", "center"] as const) {
       if (!("error" in target)) break;
       if (block !== ("covered" in target ? "center" : "nearest")) continue;
-      // Scrolling to the nearest edge can bring an off-screen control under
-      // a sticky menu. Check it again and centre it if the menu covers it.
-      // Give lists that redraw on scroll a moment to draw the control again.
-      await element.evaluate(async (node, block: ScrollLogicalPosition) => {
-        (node as Element).scrollIntoView({
-          block,
-          inline: block,
-          behavior: "instant",
-        });
-        await new Promise((resolve) => setTimeout(resolve, 120));
-      }, block);
-      await element.dispose();
-      element = await presentControl(locator);
-      target = await inspectClickTarget(element);
+      // Scrolling with behavior: "instant" settles normal layout synchronously
+      // via getBoundingClientRect() without waiting on requestAnimationFrame
+      // (which stalls ~32ms on hidden Electron tabs); only sleep 100ms if the
+      // target is still unreachable (e.g. a virtualized list redrawing on scroll).
+      target = await scrollAndInspectClickTarget(element, block);
+      if (
+        "error" in target &&
+        target.error === "Stale or missing control; observe again."
+      ) {
+        await element.dispose();
+        element = await resolveSingleControl(locator);
+        target = await inspectClickTarget(element);
+      }
+      if (
+        "error" in target &&
+        (target.noPoint || target.covered) &&
+        !target.dismissiblePopup
+      ) {
+        // Composite comboboxes (e.g. react-select) place an invisible/subpixel
+        // dummy input off-screen or layer their own placeholder over the narrow
+        // input inside the control box. Resolve the outer trigger immediately
+        // instead of sleeping 100ms on an input scrolling can never uncover.
+        const trigger = await comboboxTriggerForFailure(
+          element,
+          Boolean(target.noPoint),
+        );
+        if (trigger) {
+          const triggerTarget = await inspectClickTarget(trigger);
+          if (!("error" in triggerTarget)) {
+            await element.dispose();
+            element = trigger;
+            target = triggerTarget;
+            switchedToComboboxTrigger = true;
+            break;
+          }
+          const scrolledTriggerTarget = await scrollAndInspectClickTarget(
+            trigger,
+            "center",
+          );
+          if (!("error" in scrolledTriggerTarget)) {
+            await element.dispose();
+            element = trigger;
+            target = scrolledTriggerTarget;
+            switchedToComboboxTrigger = true;
+            break;
+          }
+          await trigger.dispose();
+        }
+      }
+      if ("error" in target) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await element.dispose();
+        element = await resolveSingleControl(locator);
+        target = await inspectClickTarget(element);
+      }
     }
     if ("error" in target && target.covered && target.dismissiblePopup) {
       // An unrelated open popup/listbox (such as a sibling field's "No Items."
@@ -1057,6 +1208,12 @@ export async function clickPresent(
       await element.dispose();
       element = await presentControl(locator);
       target = await inspectClickTarget(element);
+      if ("error" in target && target.covered && target.dismissiblePopup) {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        await element.dispose();
+        element = await presentControl(locator);
+        target = await inspectClickTarget(element);
+      }
       if ("error" in target && target.covered && target.dismissiblePopup) {
         const neutral = await findNeutralBackgroundPoint(element).catch(
           () => null,
@@ -1071,16 +1228,37 @@ export async function clickPresent(
           await element.dispose();
           element = await presentControl(locator);
           target = await inspectClickTarget(element);
+          if ("error" in target && target.covered) {
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            await element.dispose();
+            element = await presentControl(locator);
+            target = await inspectClickTarget(element);
+          }
         }
       }
     }
-    if ("error" in target && target.noPoint) {
-      // A combobox can draw a visible trigger around a zero-area input.
-      const trigger = await comboboxTrigger(element);
+    if (
+      !switchedToComboboxTrigger &&
+      "error" in target &&
+      (target.noPoint || target.covered)
+    ) {
+      // A combobox can draw a visible trigger around a zero/subpixel input or
+      // render its own placeholder over a narrow search input inside the box.
+      const trigger = await comboboxTriggerForFailure(
+        element,
+        Boolean(target.noPoint),
+      );
       if (trigger) {
         await element.dispose();
         element = trigger;
         target = await inspectClickTarget(element);
+        if ("error" in target) {
+          target = await scrollAndInspectClickTarget(element, "center");
+          if ("error" in target) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            target = await inspectClickTarget(element);
+          }
+        }
       }
     }
     if ("error" in target) throw new Error(target.error);
@@ -1186,6 +1364,105 @@ function readToggle(node: Element): ToggleFacts {
   };
 }
 
+// Lightweight combined browser evaluators (~4KB instead of ~65KB) for
+// setPresentToggle: avoids embedding 60KB of readClickTarget/combobox readers.
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const readToggleAndTarget = (new Function(
+  `return (node, arg) => {
+    if (!node.isConnected) return { stale: true };
+    const toggle = (${readToggle.toString()})(node);
+    let fastPosition = null;
+    if (toggle.checked !== arg.wanted && !toggle.disabled && toggle.reachable && window === window.top) {
+      const box = node.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) {
+        fastPosition = { x: box.width / 2, y: box.height / 2 };
+      }
+    }
+    const base = toggle.checked === arg.wanted
+      ? (${readBaseControlResultState.toString()})(node, arg.stateArg.listboxTriggerSelector)
+      : null;
+    return {
+      stale: false,
+      toggle,
+      fastPosition,
+      bundle: base ? { base, custom: null, ownListboxItems: null } : null,
+    };
+  }`,
+) as () => (
+  node: Element,
+  arg: { wanted: boolean; stateArg: typeof COMBINED_CONTROL_RESULT_STATE_ARG },
+) =>
+  | { stale: true }
+  | {
+      stale: false;
+      toggle: ToggleFacts;
+      fastPosition: Point | null;
+      bundle: CombinedControlResultBundle | null;
+    })();
+
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const scrollAndReadToggleAndTarget = (new Function(
+  `return (node) => {
+    if (!node.isConnected) return { stale: true };
+    node.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const toggle = (${readToggle.toString()})(node);
+    let fastPosition = null;
+    if (toggle.reachable && window === window.top) {
+      const box = node.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) {
+        fastPosition = { x: box.width / 2, y: box.height / 2 };
+      }
+    }
+    return { stale: false, toggle, fastPosition };
+  }`,
+) as () => (
+  node: Element,
+) =>
+  | { stale: true }
+  | { stale: false; toggle: ToggleFacts; fastPosition: Point | null })();
+
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const readToggleAndControlState = (new Function(
+  `return (node, arg) => {
+    if (!node.isConnected) return { stale: true };
+    const toggle = (${readToggle.toString()})(node);
+    const base = (${readBaseControlResultState.toString()})(node, arg.stateArg.listboxTriggerSelector);
+    return { stale: false, toggle, bundle: { base, custom: null, ownListboxItems: null } };
+  }`,
+) as () => (
+  node: Element,
+  arg: { stateArg: typeof COMBINED_CONTROL_RESULT_STATE_ARG },
+) =>
+  | { stale: true }
+  | {
+      stale: false;
+      toggle: ToggleFacts;
+      bundle: CombinedControlResultBundle;
+    })();
+
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const activateAndReadToggleState = (new Function(
+  `return async (node, arg) => {
+    if (!node.isConnected) return { stale: true };
+    node.click();
+    await Promise.resolve();
+    if (!node.isConnected) return { stale: true };
+    const toggle = (${readToggle.toString()})(node);
+    const base = (${readBaseControlResultState.toString()})(node, arg.stateArg.listboxTriggerSelector);
+    return { stale: false, toggle, bundle: { base, custom: null, ownListboxItems: null } };
+  }`,
+) as () => (
+  node: Element,
+  arg: { stateArg: typeof COMBINED_CONTROL_RESULT_STATE_ARG },
+) => Promise<
+  | { stale: true }
+  | {
+      stale: false;
+      toggle: ToggleFacts;
+      bundle: CombinedControlResultBundle;
+    }
+>)();
+
 /**
  * Sets a checkbox, radio or switch once and reports what it became. One a
  * person can reach gets a click; a hidden or covered one is activated the way
@@ -1196,50 +1473,96 @@ function readToggle(node: Element): ToggleFacts {
 export async function setPresentToggle(
   locator: Locator,
   checked: boolean,
-): Promise<void> {
-  const read = () => evaluatePresent(locator, readToggle, undefined);
-  let before = await read();
-  if (before.checked === checked) return;
-  if (before.disabled) throw new Error("The control is disabled.");
-  if (!before.reachable) {
-    // Off screen or under a sticky bar: bring it, and what sits beside it,
-    // to the middle of the view, as a person scrolling to it would.
-    await evaluatePresent(
-      locator,
-      (node) =>
-        node.scrollIntoView({
-          block: "center",
-          inline: "center",
-          behavior: "instant",
-        }),
-      undefined,
-    );
-    before = await read();
-  }
-  const activate = () =>
-    evaluatePresent(
-      locator,
-      (node) => {
-        (node as HTMLElement).click();
-      },
-      undefined,
-    );
-  if (before.reachable) await clickPresent(locator);
-  else await activate();
-  let after = await read();
-  // A click the site did not take on its drawn box: the element's own
-  // activation is what its label does.
-  if (after.checked !== checked && before.reachable) {
-    await activate();
-    after = await read();
-  }
-  // Custom-styled radio/checkbox pills (e.g. Workable YES/NO cards) often hide
-  // the native input or wrap a descendant label inside [role='radio'] and bind
-  // React handlers on that visible label.
-  if (after.checked !== checked) {
-    const element = await presentControl(locator);
-    let labelHandle: ElementHandle | null = null;
-    try {
+): Promise<NonNullable<ApplyWriteResult["controlState"]>> {
+  const readState = async (handle?: ElementHandle) => {
+    if (handle) {
+      const res = await handle
+        .evaluate(readToggleAndControlState, {
+          stateArg: COMBINED_CONTROL_RESULT_STATE_ARG,
+        })
+        .catch(() => ({ stale: true as const }));
+      if (!res.stale) return res;
+    }
+    const res = await evaluatePresent(locator, readToggleAndControlState, {
+      stateArg: COMBINED_CONTROL_RESULT_STATE_ARG,
+    });
+    if (res.stale) throw new Error("Stale or missing control; observe again.");
+    return res;
+  };
+  let element = await resolveSingleControl(locator);
+  try {
+    const initial = await element.evaluate(readToggleAndTarget, {
+      wanted: checked,
+      stateArg: COMBINED_CONTROL_RESULT_STATE_ARG,
+    });
+    if (initial.stale) {
+      throw new Error("Stale or missing control; observe again.");
+    }
+    let before = initial.toggle;
+    let fastPosition = initial.fastPosition;
+    if (before.checked === checked) {
+      return finalizeControlResultState(initial.bundle);
+    }
+    if (before.disabled) throw new Error("The control is disabled.");
+    if (!before.reachable) {
+      // Off screen or under a sticky bar: bring it, and what sits beside it,
+      // to the middle of the view, as a person scrolling to it would.
+      const scrolled = await element.evaluate(scrollAndReadToggleAndTarget);
+      if (scrolled.stale) {
+        await element.dispose();
+        element = await resolveSingleControl(locator);
+        const reread = await element.evaluate(readToggleAndTarget, {
+          wanted: checked,
+          stateArg: COMBINED_CONTROL_RESULT_STATE_ARG,
+        });
+        if (reread.stale)
+          throw new Error("Stale or missing control; observe again.");
+        before = reread.toggle;
+        fastPosition = reread.fastPosition;
+      } else {
+        before = scrolled.toggle;
+        fastPosition = scrolled.fastPosition;
+      }
+    }
+    let afterRes: {
+      toggle: ToggleFacts;
+      bundle: CombinedControlResultBundle;
+    };
+    if (before.reachable) {
+      if (fastPosition) {
+        await element.click({
+          timeout: 0,
+          force: true,
+          scroll: "none",
+          position: fastPosition,
+        });
+      } else {
+        await clickPresent(locator);
+      }
+      afterRes = await readState(element);
+    } else {
+      const activated = await element
+        .evaluate(activateAndReadToggleState, {
+          stateArg: COMBINED_CONTROL_RESULT_STATE_ARG,
+        })
+        .catch(() => ({ stale: true as const }));
+      afterRes = activated.stale ? await readState() : activated;
+    }
+    // A click the site did not take on its drawn box: the element's own
+    // activation is what its label does.
+    if (afterRes.toggle.checked !== checked && before.reachable) {
+      const activated = await element
+        .evaluate(activateAndReadToggleState, {
+          stateArg: COMBINED_CONTROL_RESULT_STATE_ARG,
+        })
+        .catch(() => ({ stale: true as const }));
+      afterRes = activated.stale ? await readState() : activated;
+    }
+    // Custom-styled radio/checkbox pills (e.g. Workable YES/NO cards) often hide
+    // the native input or wrap a descendant label inside [role='radio'] and bind
+    // React handlers on that visible label.
+    if (afterRes.toggle.checked !== checked) {
+      let labelHandle: ElementHandle | null = null;
       const handle = await element.evaluateHandle((node) => {
         const input =
           node instanceof HTMLInputElement &&
@@ -1275,36 +1598,37 @@ export async function setPresentToggle(
       });
       labelHandle = handle.asElement();
       if (!labelHandle) await handle.dispose();
-    } finally {
-      await element.dispose();
-    }
-    if (labelHandle) {
-      try {
-        await labelHandle.evaluate((node) =>
-          (node as Element).scrollIntoView({
-            block: "center",
-            inline: "center",
-            behavior: "instant",
-          }),
-        );
-        const labelTarget = await inspectClickTarget(labelHandle);
-        if (!("error" in labelTarget)) {
-          await labelHandle.click({
-            timeout: 0,
-            force: true,
-            scroll: "none",
-            position: labelTarget.position,
-          });
-          after = await read();
+      if (labelHandle) {
+        try {
+          await labelHandle.evaluate((node) =>
+            (node as Element).scrollIntoView({
+              block: "center",
+              inline: "center",
+              behavior: "instant",
+            }),
+          );
+          const labelTarget = await inspectClickTarget(labelHandle);
+          if (!("error" in labelTarget)) {
+            await labelHandle.click({
+              timeout: 0,
+              force: true,
+              scroll: "none",
+              position: labelTarget.position,
+            });
+            afterRes = await readState(element);
+          }
+        } finally {
+          await labelHandle.dispose();
         }
-      } finally {
-        await labelHandle.dispose();
       }
     }
+    if (afterRes.toggle.checked === checked || afterRes.toggle.checked === null)
+      return finalizeControlResultState(afterRes.bundle);
+    const name = before.label ? ` "${before.label}"` : "";
+    throw new Error(
+      `The box${name} stayed ${afterRes.toggle.checked ? "checked" : "unchecked"} after it was pressed${before.reachable ? "" : "; the box itself is hidden or covered on the page"}.`,
+    );
+  } finally {
+    await element.dispose();
   }
-  if (after.checked === checked || after.checked === null) return;
-  const name = before.label ? ` "${before.label}"` : "";
-  throw new Error(
-    `The box${name} stayed ${after.checked ? "checked" : "unchecked"} after it was pressed${before.reachable ? "" : "; the box itself is hidden or covered on the page"}.`,
-  );
 }

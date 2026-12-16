@@ -6,6 +6,7 @@ import {
   applicationResumeText,
   renderApplicationResume,
   renderReadyJobResume,
+  originalResumeFileName,
 } from "./resume-artifacts";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,6 +18,17 @@ import {
   type StoredResume,
 } from "@nestor/contracts";
 import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
+
+test.each([
+  ["Jane CV.pdf", "1797364790176_private.pdf", "Jane CV.pdf"],
+  ["folder\\1793953887560_Jane.pdf", "1797364790176_1793953887560_Jane.pdf", "Jane.pdf"],
+  ["", "1797364790176_1793953887560_Jane.docx", "Jane.docx"],
+  ["2026_12_Jane.pdf", "1797364790176_2026_12_Jane.pdf", "2026_12_Jane.pdf"],
+  ["old.pdf", "1797364790176_original.txt", "original.txt"],
+])("uses the original name for %s in %s", (fileName, storagePath, expected) => {
+  const base = { ...createSeed().profile.baseResume, fileName, storagePath };
+  expect(originalResumeFileName(base)).toBe(expected);
+});
 
 function fixture(fileName = "original.txt") {
   const seed = createSeed();

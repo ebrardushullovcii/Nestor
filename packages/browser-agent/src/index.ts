@@ -111,7 +111,9 @@ export {
 export {
   runJobSearchAgent,
   type JobSearchAgentInput,
+  type PageApiReadResult,
 } from "./search/job-search-agent";
+export { BOT_CHECK_CHALLENGE_SELECTOR } from "./search/bot-check";
 export { createJobSearchPrompts } from "./search/job-search-prompts";
 
 export {

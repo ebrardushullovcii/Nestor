@@ -4,6 +4,7 @@ import {
   CandidateProfileSchema,
   CoverLetterPreferenceSchema,
   EMPTY_SPEED_CUSTOM_LIMITS,
+  ExternalBrowserPreferenceSchema,
   JobFinderActivityControlSchema,
   JobFinderSettingsSchema,
   JobSearchPreferencesSchema,
@@ -776,6 +777,15 @@ export function createProfileService(options: ProfileServiceOptions) {
           next.speedLimits = SpeedCustomLimitsSchema.parse({
             ...existing,
             ...parsed.speedLimits,
+          });
+        }
+        if (parsed.externalBrowser !== undefined) {
+          const existing = ExternalBrowserPreferenceSchema.parse(
+            current.externalBrowser ?? {},
+          );
+          next.externalBrowser = ExternalBrowserPreferenceSchema.parse({
+            ...existing,
+            ...parsed.externalBrowser,
           });
         }
         return JobFinderSettingsSchema.parse(next);

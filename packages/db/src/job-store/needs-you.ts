@@ -446,8 +446,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
   const asCorrected = (task: Task | undefined): Task | undefined => {
     if (!task || task.answer === null) return task;
     const edit = sql(
-      "SELECT answer, scope FROM employer_answer_edits WHERE task_id = ?",
-    ).get(task.id) as { answer: string | null; scope: string | null } | undefined;
+      `SELECT answer, scope FROM employer_answer_edits WHERE task_id = ?
+       UNION ALL SELECT NULL, 'withdrawn' FROM forgotten_form_answer_sources WHERE task_id = ?`,
+    ).get(task.id, task.id) as { answer: string | null; scope: string | null } | undefined;
     if (!edit) return task;
     if (edit.scope === "withdrawn") return undefined;
     return edit.answer === null ? task : { ...task, answer: edit.answer };
@@ -665,6 +666,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     task: Task,
     answer: string | null,
     origin: "reply" | "reuse" = "reply",
+    answerId?: number,
   ): number => {
     const now = Date.now();
     sql("UPDATE needs_you SET resolved_at = ?, answer = ? WHERE id = ?").run(
@@ -672,6 +674,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       answer,
       task.id,
     );
+    if (answerId !== undefined)
+      // Each field retains its original question and the exact saved row
+      // that resolved it, even when the lead and sibling keys differ.
+      sql(`UPDATE application_needs_you SET question_context_json =
+        json_set(COALESCE(question_context_json, '{}'), '$.resolvedByAnswerId', ?)
+        WHERE task_id = ?`).run(answerId, task.id);
     const queued = sql(
       `UPDATE applications SET state = 'queued', queued_at = ?, updated_at = ?, answer_recheck_at = NULL
        WHERE id IN (
@@ -809,14 +817,16 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
   }
 
   /** Removes the copies of an answer kept to one site, recorded for the answer-change undo. */
-  function forgetSiteAnswers(key: string, country: string): void {
+  function forgetSiteAnswers(key: string, country: string): number[] {
     const where = "answer_key = ? AND country = ? AND site_origin <> ''";
-    for (const row of sql(`SELECT id FROM form_answers WHERE ${where}`).all(
+    const rows = sql(`SELECT id FROM form_answers WHERE ${where}`).all(
       key,
       country,
-    ) as { id: number }[])
+    ) as { id: number }[];
+    for (const row of rows)
       answerChange?.capture({ table: "form_answers", id: row.id });
     sql(`DELETE FROM form_answers WHERE ${where}`).run(key, country);
+    return rows.map((row) => row.id);
   }
 
   function writeAnswer(input: RememberFormAnswerInput): number {
@@ -909,6 +919,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     country: string,
     origin: string,
     answer: string,
+    answerId: number | undefined,
     exactKeyOnly = false,
     sourceEmployer?: {
       strictKey: string;
@@ -957,7 +968,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       } catch {
         return queued;
       }
-      return queued + resolveMatch(task, fitted, "reuse");
+      return queued + resolveMatch(task, fitted, "reuse", answerId);
     }, 0);
   }
   interface ApplicationEmployerIdentity {
@@ -1068,6 +1079,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
          AND resolved_at IS NULL AND COALESCE(answer_scope, '') <> 'employer' AND country = ?`,
     ).all(task.id, task.country) as Task[];
     return waiting.reduce((queued, candidate) => {
+      if (
+        inputOf(candidate) !== inputOf(task) &&
+        !compatibleYesNoFormat(candidate, {
+          input: inputOf(task) as NeedsYouTask["input"],
+          options: JSON.parse(task.options_json) as string[],
+        })
+      )
+        return queued;
       if (normalizeFormQuestionPrompt(candidate.prompt) !== targetPrompt)
         return queued;
       const candidateEligibilityCountry =
@@ -1111,6 +1130,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         task.country,
         task.site_origin,
         answer,
+        undefined,
         true,
         employer,
         resolveMatch,
@@ -1320,6 +1340,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             value.scope.country,
             value.scope.siteOrigin,
             value.answer,
+            id,
           );
           bulk.recheckLinked(
             null,
@@ -1551,6 +1572,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           previous.country,
           previous.site_origin,
           answer,
+          value.id,
         );
         bulk.recheckLinked(null, [previous], [], previous.site_origin);
         changed();
@@ -1571,23 +1593,39 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           JSON.stringify("ids" in selection ? selection.ids : selection.except),
           ...(match ? [match] : []),
         ];
-        for (const row of sql(`SELECT id FROM form_answers WHERE ${where}`).all(
+        const selected = sql(`SELECT id FROM form_answers WHERE ${where}`).all(
           ...params,
-        ) as { id: number }[])
+        ) as { id: number }[];
+        if (!selected.length) return 0;
+        for (const row of selected)
           answerChange?.capture({ table: "form_answers", id: row.id });
-        const result =
-          "ids" in selection
-            ? sql(
-                "DELETE FROM form_answers WHERE id IN (SELECT value FROM json_each(?))",
-              ).run(JSON.stringify(selection.ids))
-            : selection.filter.text && !match
-              ? { changes: 0 }
-              : sql(
-                  `DELETE FROM form_answers WHERE id NOT IN (SELECT value FROM json_each(?))${match ? " AND id IN (SELECT rowid FROM form_answers_text WHERE form_answers_text MATCH ?)" : ""}`,
-                ).run(
-                  JSON.stringify(selection.except),
-                  ...(match ? [match] : []),
-                );
+        const ids = JSON.stringify(selected.map((row) => row.id));
+        const now = Date.now();
+        sql(`INSERT OR IGNORE INTO forgotten_form_answer_sources(task_id, answer_id, withdrawn_at)
+          SELECT task_id, json_extract(question_context_json, '$.resolvedByAnswerId'), ?
+          FROM application_needs_you
+          WHERE json_extract(question_context_json, '$.resolvedByAnswerId')
+            IN (SELECT value FROM json_each(?))`).run(now, ids);
+        // Older bulk saves copied one reply under several keys. Preserve
+        // the withdrawal on the original local copy as well, even if a job
+        // is waiting for a different answer. Never follow same_as links,
+        // change answers kept to one role/employer, or infer from wording.
+        sql(`INSERT OR IGNORE INTO forgotten_form_answer_sources(task_id, answer_id, withdrawn_at)
+          SELECT t.id, f.id, ? FROM form_answers f JOIN needs_you t
+            ON t.answer_key=f.answer_key AND t.country=f.country AND t.answer=f.answer
+           AND (f.site_origin=t.site_origin OR f.site_origin='')
+          WHERE f.id IN (SELECT value FROM json_each(?)) AND f.needs_confirmation=0
+            AND t.kind='question' AND t.resolved_at IS NOT NULL AND t.input<>'file'
+            AND (t.answer_scope='global' OR (COALESCE(t.answer_scope,'')=''
+              AND f.site_origin=t.site_origin AND f.prompt=t.prompt))
+            AND NOT EXISTS (SELECT 1 FROM application_needs_you n WHERE n.task_id=t.id
+              AND json_extract(n.question_context_json, '$.resolvedByAnswerId') IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM form_answers other WHERE other.answer_key=t.answer_key
+              AND other.country=t.country AND other.site_origin=t.site_origin
+              AND other.id NOT IN (SELECT value FROM json_each(?)))`).run(now, ids, ids);
+        const result = sql(
+          "DELETE FROM form_answers WHERE id IN (SELECT value FROM json_each(?))",
+        ).run(ids);
         if (result.changes) {
           savedAnswersChanged();
           changed();
@@ -1613,12 +1651,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       ) as SavedLookup[];
       const localRows = sql(
         `SELECT DISTINCT t.id,
-          CASE WHEN e.scope = 'withdrawn' THEN NULL ELSE ${EFFECTIVE_ANSWER} END AS answer, t.country,
+          CASE WHEN e.scope = 'withdrawn' OR w.task_id IS NOT NULL
+            THEN NULL ELSE ${EFFECTIVE_ANSWER} END AS answer, t.country,
           COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
           COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS answer_key,
           COALESCE(json_extract(n.question_context_json, '$.reusePrompt'), t.reuse_prompt) AS reuse_prompt
           FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
           ${EMPLOYER_ANSWER_EDIT_JOIN}
+          LEFT JOIN forgotten_form_answer_sources w ON w.task_id=t.id
           WHERE n.application_id=? AND t.kind='question' ORDER BY t.id DESC`,
       ).all(applicationId) as Array<{
         id: number;
@@ -1818,7 +1858,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           } catch {
             continue;
           }
-          queued += resolve(task, answer, "reuse");
+          queued += resolve(task, answer, "reuse", saved.id);
         }
         return queued;
       });
@@ -1863,7 +1903,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           } catch {
             continue;
           }
-          queued += resolve(task, answer, "reuse");
+          queued += resolve(task, answer, "reuse", exactKeySaved.id);
         }
         return queued;
       });
@@ -2601,8 +2641,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     answeredFields(applicationId: number) {
       const rows =
         sql(`SELECT n.field_key, ${EFFECTIVE_ANSWER} AS answer, t.answer AS given,
-          t.answer_scope, t.resolved_at, e.updated_at AS edited_at,
-          CASE WHEN t.answer_scope = 'employer' THEN ${EFFECTIVE_EMPLOYER_SCOPE} END AS kept,
+          t.answer_scope, t.resolved_at, COALESCE(w.withdrawn_at, e.updated_at) AS edited_at,
+          CASE WHEN w.task_id IS NOT NULL THEN 'withdrawn'
+            WHEN t.answer_scope = 'employer' THEN ${EFFECTIVE_EMPLOYER_SCOPE} END AS kept,
           COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
           COALESCE(json_extract(n.question_context_json, '$.country'), t.country) AS country,
           COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json,
@@ -2611,6 +2652,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt
         FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
         ${EMPLOYER_ANSWER_EDIT_JOIN}
+        LEFT JOIN forgotten_form_answer_sources w ON w.task_id=t.id
         WHERE n.application_id = ? AND t.kind = 'question' AND t.input <> 'file'
           AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
         ORDER BY t.id`).all(applicationId) as Array<{

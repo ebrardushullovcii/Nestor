@@ -656,4 +656,73 @@ describe("BrowserPeek hide, return, and close-after-sign-in clarity", () => {
       });
     }
   });
+
+  it("keeps the left-rail sidebar interactive in peek mode and minimizes on route change", async () => {
+    stubResizeObserver();
+    const previous = window.nestor;
+    const peekState: DesktopBrowserState = {
+      ...openFormState,
+      revision: 10,
+      presentation: "peek",
+    };
+    const bridge = createSyntheticBridge(peekState);
+    bridge.command.mockImplementation((cmd: { type: string }) => {
+      if (cmd.type === "minimize") {
+        return Promise.resolve({
+          ...peekState,
+          revision: 11,
+          presentation: "minimized",
+        });
+      }
+      return Promise.resolve(peekState);
+    });
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { browser: bridge.browser },
+    });
+
+    try {
+      const view = render(
+        <ToastProvider>
+          <aside data-job-finder-sidebar>
+            <button type="button">Applications</button>
+          </aside>
+          <header data-job-finder-shell-header />
+          <div data-job-finder-shell-content />
+          <BrowserPeek routeKey="/job-finder/discovery" />
+        </ToastProvider>,
+      );
+
+      await screen.findByRole("dialog");
+      const sidebar = document.querySelector<HTMLElement>(
+        "[data-job-finder-sidebar]",
+      )!;
+      const content = document.querySelector<HTMLElement>(
+        "[data-job-finder-shell-content]",
+      )!;
+      expect(Boolean(sidebar.inert)).toBe(false);
+      expect(content.inert).toBe(true);
+
+      // Navigating to another screen automatically yields the open Browser Peek sheet.
+      view.rerender(
+        <ToastProvider>
+          <aside data-job-finder-sidebar>
+            <button type="button">Applications</button>
+          </aside>
+          <header data-job-finder-shell-header />
+          <div data-job-finder-shell-content />
+          <BrowserPeek routeKey="/job-finder/applications" />
+        </ToastProvider>,
+      );
+
+      await waitFor(() =>
+        expect(bridge.command).toHaveBeenCalledWith({ type: "minimize" }),
+      );
+    } finally {
+      Object.defineProperty(window, "nestor", {
+        configurable: true,
+        value: previous,
+      });
+    }
+  });
 });

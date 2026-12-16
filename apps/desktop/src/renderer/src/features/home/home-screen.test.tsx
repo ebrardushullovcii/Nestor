@@ -160,6 +160,11 @@ describe("Home", () => {
     expect(
       updates.getByRole("button", { name: /Undo update for Northfield 2/ }),
     ).toBeTruthy();
+    expect(updates.getByText(/Undid the update for Northfield 1/)).toBeTruthy();
+    fireEvent.click(
+      updates.getByRole("button", { name: "Dismiss update notice" }),
+    );
+    expect(updates.queryByText(/Undid the update for Northfield 1/)).toBeNull();
   });
 
 
@@ -184,7 +189,7 @@ describe("Home", () => {
       // Any answer, rejections included: named apart from the pipeline's
       // Heard back row, which is only open replies.
       expect(stats.textContent).toContain(
-        `response rate · ${heard} of the ${(waiting + heard).toLocaleString()} ${waiting + heard === 1 ? "application" : "applications"} sent in 30 days got an answer, rejections included`,
+        `response rate · ${heard} of the ${(waiting + heard).toLocaleString()} ${waiting + heard === 1 ? "application" : "applications"} sent in the last 30 days got an answer, rejections included`,
       );
       expect(stats.textContent).not.toMatch(/heard back/iu);
       expect(
@@ -330,13 +335,27 @@ describe("Home", () => {
     ).toBeTruthy();
   });
 
+  it("prompts to sign back in when board checks found job boards signed out", async () => {
+    store
+      .sql(
+        `INSERT INTO board_check_schedule (id, enabled, summary)
+         VALUES (1, 1, ?)
+         ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, summary=excluded.summary`,
+      )
+      .run("remotive.com · signed out\nkosovajob.com · signed out");
+    renderHome();
+    expect(await screen.findByText("Sign back in to 2 job boards")).toBeTruthy();
+    expect(screen.getByText(/remotive\.com, kosovajob\.com/)).toBeTruthy();
+  });
+
   it("keeps uncertain sends actionable without claiming that nothing was sent", async () => {
     store
       .sql("UPDATE applications SET state = 'uncertain', submitted_at = NULL")
       .run();
     renderHome();
     expect(await screen.findByText("Check 2 unconfirmed sends")).toBeTruthy();
-    expect(screen.getByText(/No applications recorded as sent in 30 days/)).toBeTruthy();
+    expect(screen.getByText("Review the receipt before retrying.")).toBeTruthy();
+    expect(screen.getByText(/No applications recorded as sent in the last 30 days/)).toBeTruthy();
     expect(screen.queryByText(/Nothing sent|pressed Send/)).toBeNull();
     expect(screen.queryByRole("figure", { name: /Sent per day/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
@@ -379,6 +398,40 @@ describe("Home", () => {
       "Apply fills in the form, and sends it only if you let it in Settings.",
     );
     expect(path.textContent).not.toContain("you send it");
+  });
+
+  it("names the chart's 28 days and the response rate's 30 days apart, and explains a send on day 29", async () => {
+    // One of the two sends is 29 days old: inside the 30-day rate, before
+    // the 28-day chart starts.
+    store
+      .sql(
+        `UPDATE tracker SET applied_at = ? WHERE rowid = (SELECT MIN(rowid) FROM tracker)`,
+      )
+      .run(Date.now() - 29 * DAY);
+    renderHome();
+    const chart = await screen.findByRole("figure", { name: /Sent per day/ });
+    const caption = chart.querySelector("figcaption")!;
+    expect(caption.textContent).toContain("Last 28 days · 1 sent");
+    expect(caption.textContent).not.toMatch(/4 weeks/u);
+    expect(
+      caption.querySelector("[data-window-note]")?.textContent,
+    ).toBe(
+      "1 more was sent 29–30 days ago: counted in the 30-day response rate, before this chart starts.",
+    );
+    const stats = screen.getByRole("group", { name: "This week" });
+    expect(stats.textContent).toContain(
+      "of the 2 applications sent in the last 30 days",
+    );
+    expect(
+      screen.getByRole("region", { name: "Where they stand" }).textContent,
+    ).toContain("2 sent in the last 30 days");
+  });
+
+  it("adds no window note when every 30-day send is on the chart", async () => {
+    renderHome();
+    const chart = await screen.findByRole("figure", { name: /Sent per day/ });
+    expect(chart.textContent).toContain("Last 28 days · 2 sent");
+    expect(chart.querySelector("[data-window-note]")).toBeNull();
   });
 
   it("offers Try again when the numbers cannot be read", async () => {
@@ -767,6 +820,11 @@ describe("Home's follow-ups", () => {
     renderWithProbe();
 
     expect(await screen.findByText("Follow up on 2 applications")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Reminders or interviews you set have come due. Log what happened, tick them done, or move their dates.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByText("2 sent in all")).toBeTruthy();
     const more = screen.getByRole("button", { name: /2 more coming up/ });
     expect(more).toBeTruthy();
@@ -950,5 +1008,60 @@ describe("Home's structured Shortlisted routing", () => {
     expect(
       await screen.findByText("Shortlisted opened at ?status=needs_approval"),
     ).toBeTruthy();
+  });
+
+  it("moves keyboard focus off the dismissed Recent updates notice instead of dropping focus to document.body", async () => {
+    const tracker = createTrackerStore(store);
+    Object.assign(window.nestor, {
+      tracker: { run: createTrackerCommandRunner(store) },
+    });
+    const affected = ids.slice(0, 2);
+    const undo = tracker.setStatus(affected, "rejected").undoId!;
+    for (const id of affected) {
+      store
+        .sql(
+          `INSERT INTO tracker_reply_changes
+        (undo_id, job_id, status_before, status_after, outcome, automatic, source)
+        VALUES (?, ?, 'applied', 'rejected', 'rejected', 1, 'board')`,
+        )
+        .run(undo, id);
+    }
+    renderHome();
+    const region = await screen.findByRole("region", { name: "Recent updates" });
+    const updates = within(region);
+
+    // 1. Undo one of two items -> section stays mounted; dismissing notice focuses the section heading.
+    fireEvent.click(
+      updates.getByRole("button", { name: /Undo update for Northfield 1/ }),
+    );
+    const firstDismiss = await updates.findByRole("button", {
+      name: "Dismiss update notice",
+    });
+    firstDismiss.focus();
+    expect(document.activeElement).toBe(firstDismiss);
+    fireEvent.click(firstDismiss);
+    expect(updates.queryByRole("button", { name: "Dismiss update notice" })).toBeNull();
+    expect(document.activeElement).toBe(
+      updates.getByRole("heading", { name: "Recent updates" }),
+    );
+    expect(document.activeElement).not.toBe(document.body);
+
+    // 2. Undo the last item -> dismissing notice unmounts the entire section; focus moves to persistent UI, never BODY.
+    fireEvent.click(
+      updates.getByRole("button", { name: /Undo update for Northfield 2/ }),
+    );
+    const lastDismiss = await updates.findByRole("button", {
+      name: "Dismiss update notice",
+    });
+    await waitFor(() =>
+      expect(
+        updates.queryByRole("button", { name: /Undo update for Northfield 2/ }),
+      ).toBeNull(),
+    );
+    lastDismiss.focus();
+    fireEvent.click(lastDismiss);
+    expect(screen.queryByRole("region", { name: "Recent updates" })).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBeNull();
   });
 });

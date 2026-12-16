@@ -5588,7 +5588,7 @@ test.each(["search", "site check"] as const)(
   },
 );
 
-test("site checks page oversized reads losslessly and reuse the unchanged landing view", async () => {
+test.each(["search", "site check"])("%s pages oversized reads losslessly and reuses the unchanged landing view", async (run) => {
   const listings = Array.from({ length: 320 }, (_, index) => ({
     index,
     label: `Opening listings: Vacancy ${index + 1}`,
@@ -5654,7 +5654,7 @@ test("site checks page oversized reads losslessly and reuse the unchanged landin
   let landingId = "";
   const result = await runJobSearchAgent({
     hands: browser,
-    config: config({ promptContext: siteCheckContext("replay_verification") }),
+    config: config(run === "site check" ? { promptContext: siteCheckContext("replay_verification") } : {}),
     modelContextWindowTokens: 196_000,
     jobExtractor: { extractJobsFromPage },
     llmClient: {

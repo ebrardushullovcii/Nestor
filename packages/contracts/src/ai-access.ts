@@ -19,7 +19,7 @@ export const AI_ACCESS_STEPS: Readonly<Record<AiAccessReason, string>> = {
   permission:
     "The AI service refused this API key access to the model, so the AI could not do this and nothing was changed. Give the key access from Needs you.",
   route:
-    "The AI service no longer serves the selected model or route (HTTP 404), so the AI could not do this and nothing was changed. Open Settings > AI to switch in one click to paid muse-ember-1.1 (Meta Model API) or deepseek-v4.1-flash (OpenCode Zen, OpenCode Go, or OpenRouter).",
+    "The selected AI model or endpoint is unavailable. Open Settings > AI to test a different model, such as deepseek-v4.1-flash on OpenCode Go or muse-ember-1.1 on the Meta Model API.",
 };
 
 /** The sentence failed work records for each reason. */
@@ -45,6 +45,7 @@ export const NO_AI_PROVIDER_REASON = "No AI model is available right now.";
  * is still waiting on the account and is picked up the same way.
  */
 const EARLIER_ROUTE_ACCESS_MESSAGES = [
+  "The AI service no longer serves the selected model or route (HTTP 404), so the AI could not do this and nothing was changed. Open Settings > AI to switch in one click to paid muse-ember-1.1 (Meta Model API) or deepseek-v4.1-flash (OpenCode Zen, OpenCode Go, or OpenRouter). Nestor picks this up again by itself once the AI answers.",
   "The AI service no longer serves the selected model or route (HTTP 404), so the AI could not do this and nothing was changed. Choose an available model in Settings > AI, such as muse-ember-1.1 or deepseek-v4.1-flash. Nestor picks this up again by itself once the AI answers.",
 ];
 

@@ -10,6 +10,12 @@ import { onApplicationChanges } from "./application-changes";
 import { describeError } from "./task-pane";
 import { plural } from "./triage-format";
 
+/** Told of an Undo that changed something, or that running forms kept. */
+export type UndoListener = (
+  undoId: number,
+  outcome?: NeedsYouTriageCommandOutput<"undo_needs_you_bulk">,
+) => void;
+
 /** How long an Undo stays offered after a workbench action. */
 export const UNDO_MS = 10_000;
 
@@ -128,7 +134,7 @@ function undoMessage({
  */
 export function useRunUndo(
   refresh: () => Promise<void>,
-  onUndo?: (undoId: number) => void,
+  onUndo?: UndoListener,
   announce?: ReturnType<typeof useToast>["showToast"],
 ) {
   const { showToast } = useToast();
@@ -139,10 +145,10 @@ export function useRunUndo(
         .then((result) => {
           const { changed, skipped, applyStartError } = result;
           const refreshed = refresh();
-          if (changed) {
-            onUndo?.(undoId);
-            onUndone?.(refreshed);
-          }
+          if (changed) onUndone?.(refreshed);
+          // Forms that already started keep the answer even when nothing
+          // else changed; the listener shows them beside their progress.
+          if (changed || result.alreadyResumed) onUndo?.(undoId, result);
           report({
             ...(!skipped && !applyStartError
               ? { id: "needs-you-undo-success" }
@@ -167,7 +173,7 @@ export function useRunUndo(
  */
 export function useUndoableAction(
   refresh: () => Promise<void>,
-  onUndo?: (undoId: number) => void,
+  onUndo?: UndoListener,
   announce?: ReturnType<typeof useToast>["showToast"],
 ) {
   const { showToast, dismissToast } = useToast();

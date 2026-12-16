@@ -532,6 +532,20 @@ export function nextSteps(
       action: "Sign in",
       to: `${NEEDS_YOU_PATH}?kind=sign_in`,
     });
+  const signedOutBoards = summary.signedOutBoards ?? [];
+  if (signedOutBoards.length > 0) {
+    const listed =
+      signedOutBoards.length <= 3
+        ? signedOutBoards.join(", ")
+        : `${signedOutBoards.slice(0, 3).join(", ")} and ${signedOutBoards.length - 3} more`;
+    steps.push({
+      id: "signed-out-boards",
+      text: `Sign back in to ${plural(signedOutBoards.length, "job board")}`,
+      detail: `Reply checks found ${listed} signed out. Sign in under Job sites so Nestor can keep tracking your application history there.`,
+      action: "Open Job sites",
+      to: "/job-finder/profile?tab=sites",
+    });
+  }
   if (summary.needsYou.siteProfiles)
     steps.push({
       id: "needs-you-site-profiles",
@@ -561,7 +575,9 @@ export function nextSteps(
       id: "follow-ups",
       text: `Follow up on ${plural(summary.followUpsDue, "application")}`,
       detail:
-        "A reminder or interview you set has come due. Log what happened, tick it done, or move its date.",
+        summary.followUpsDue === 1
+          ? "A reminder or interview you set has come due. Log what happened, tick it done, or move its date."
+          : "Reminders or interviews you set have come due. Log what happened, tick them done, or move their dates.",
       action: "Follow up",
       to: applicationsViewHref({ due: true, sort: "next" }),
     });
@@ -850,6 +866,7 @@ function HomeDashboard(props: {
     "setup",
     "needs-you-questions",
     "needs-you-sign-ins",
+    "signed-out-boards",
     "needs-you-site-profiles",
     "needs-you-checks",
     "needs-you-application-handoffs",
@@ -900,15 +917,18 @@ function HomeDashboard(props: {
                     response rate · {heardBack.toLocaleString()} of the{" "}
                     {sentRecently.toLocaleString()}{" "}
                     {sentRecently === 1 ? "application" : "applications"} sent
-                    in 30 days got an answer, rejections included
+                    in the last 30 days got an answer, rejections included
                   </>
                 ) : (
-                  "No applications recorded as sent in 30 days"
+                  "No applications recorded as sent in the last 30 days"
                 )}
               </span>
             </div>
             {summary.days.some((day) => day.sent || day.replies) ? (
-              <ActivityChart days={summary.days} />
+              <ActivityChart
+                days={summary.days}
+                sentInRecentWindow={sentRecently}
+              />
             ) : null}
           </div>
           {sentRecently ? (
@@ -922,7 +942,7 @@ function HomeDashboard(props: {
         </div>
       </div>
       <div className="@container/queues">
-        <div className="grid min-w-0 items-start gap-4 @2xl/queues:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 items-start gap-4 @3xl/queues:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
           <section aria-labelledby="home-next" className={PANEL}>
             <h2
               className="mb-2 text-sm font-semibold text-(--text-headline)"
@@ -938,27 +958,25 @@ function HomeDashboard(props: {
                   : ""}
               </p>
             ) : (
-              <ul className="grid">
+              <ul className="grid min-w-0">
                 {queue.map((step, index) => (
                   <li
                     className="flex min-w-0 items-center justify-between gap-3 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
                     key={step.id}
                   >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-(--text-headline)">
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-sm font-medium text-(--text-headline)">
                         {step.text}
                         {step.id === "follow-ups" ? (
-                          <span className="ml-2 text-xs text-(--warning-text)">
+                          <span className="ml-2 inline-block whitespace-nowrap text-xs font-semibold text-(--warning-text)">
                             Due now
                           </span>
                         ) : null}
                       </p>
                       {step.detail &&
                       !step.id.startsWith("needs-you-") &&
-                      step.id !== "shortlisted-needs-approval" &&
-                      step.id !== "follow-ups" &&
-                      step.id !== "unconfirmed" ? (
-                        <p className="text-xs text-foreground-soft">
+                      step.id !== "shortlisted-needs-approval" ? (
+                        <p className="mt-0.5 break-words text-xs text-foreground-soft">
                           {step.detail}
                         </p>
                       ) : null}
@@ -1005,12 +1023,12 @@ function HomeDashboard(props: {
               }
             >
               <h2
-                className="mb-2 text-sm font-semibold text-(--text-headline)"
+                className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm font-semibold text-(--text-headline)"
                 id="home-upcoming"
               >
-                Coming up
+                <span>Coming up</span>
                 {summary.interviewsThisWeek > 0 ? (
-                  <span className="ml-2 text-xs font-normal text-foreground-soft">
+                  <span className="text-xs font-normal text-foreground-soft">
                     {plural(summary.interviewsThisWeek, "interview")} in the
                     next 7 days
                   </span>
@@ -1021,7 +1039,7 @@ function HomeDashboard(props: {
                   No interviews or reminders in the next 7 days.
                 </p>
               ) : (
-                <ul className="grid">
+                <ul className="grid min-w-0">
                   {summary.upcoming.map((item) => (
                     <UpcomingItem
                       item={item}
@@ -1468,9 +1486,9 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
   const overdue = at.getTime() < Date.now();
   const Icon = item.kind === "interview" ? MessagesSquare : CalendarClock;
   return (
-    <li className="border-t border-(--surface-panel-border) first:border-t-0">
+    <li className="min-w-0 border-t border-(--surface-panel-border) first:border-t-0">
       <button
-        className="flex w-full min-w-0 items-start gap-3 rounded-(--radius-small) py-2 text-left outline-none hover:bg-secondary/40 focus-ring"
+        className="flex w-full min-w-0 items-start gap-3 rounded-(--radius-small) px-1 py-2 text-left outline-none hover:bg-secondary/40 focus-ring"
         onClick={props.onOpen}
         type="button"
       >
@@ -1479,10 +1497,16 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
           className="mt-0.5 size-4 shrink-0 text-foreground-soft"
         />
         <span className="grid min-w-0 flex-1">
-          <span className="truncate text-sm font-medium text-(--text-headline)">
+          <span
+            className="truncate text-sm font-medium text-(--text-headline)"
+            title={item.what}
+          >
             {item.what}
           </span>
-          <span className="truncate text-xs text-foreground-soft">
+          <span
+            className="truncate text-xs text-foreground-soft"
+            title={`${item.company} · ${item.title}`}
+          >
             {item.company} · {item.title}
           </span>
         </span>

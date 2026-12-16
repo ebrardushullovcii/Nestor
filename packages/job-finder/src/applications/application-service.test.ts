@@ -14098,6 +14098,175 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
   }
 });
 
+it("opens a cross-board repost with the first run's confirmed receipt in its history", async () => {
+  const f = await setup(2, 2);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  f.jobs
+    .sql("UPDATE jobs SET title=?, company=?, url=? WHERE id=?")
+    .run("ENGINEER 0", "Replica LLC", "https://second.test/jobs/51", f.ids[1]!);
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const [first, second] = f.applications.forJobs(f.ids);
+  expect(second).toMatchObject({ state: "queued", attempt: 0 });
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "first-receipt",
+      outcome: "confirmed",
+      evidence: "Received the first application",
+      pageUrl: "https://replica.test/jobs/0",
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const snapshot = await preparation.histories.at(-1)!("https://second.test");
+  expect(snapshot.priorSiteSendOutcomes).toMatchObject([
+    {
+      applicationId: first!.id,
+      outcome: "submitted",
+      evidence: ["Received the first application"],
+    },
+  ]);
+  expect(
+    snapshot.history.applications.find((a) => a.id === first!.id),
+  ).toMatchObject({
+    state: "submitted",
+    submissionOutcome: { outcome: "submitted" },
+  });
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(second!.id)?.state).toBe("ready"),
+  );
+  expect(
+    await f.deps.authorityRepository.listSubmissionOutcomeRecords(),
+  ).toHaveLength(1);
+});
+
+it.each([
+  { target: "same form", pageId: 17, actionId: 18, waits: true },
+  { target: "same action", pageId: 18, actionId: 17, waits: true },
+  { target: "different opening", pageId: 18, actionId: 18, waits: false },
+])(
+  "live presses on the $target wait for the first SQLite commit only on overlap",
+  async ({ pageId, actionId, waits }) => {
+    const f = await setup(2, 2);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    preparation.notReadyToSend = true;
+    const form = (id: number, action: number) => {
+      const page = { origin: "https://shared.test", safePath: `/forms/${id}` };
+      const control = {
+        identity: { ref: "submit", signature: "c".repeat(64) },
+        ordinal: 0,
+        kind: "button" as const,
+        label: "Submit",
+        formIndex: 0,
+        action: { origin: page.origin, safePath: `/submit/${action}` },
+      };
+      return {
+        identity: { id: `form_${id}`, revision: 1, digest: "a".repeat(64) },
+        page,
+        complete: true,
+        controls: [control],
+      };
+    };
+    const forms = [form(17, 17), form(pageId, actionId)];
+    const observe = vi
+      .fn()
+      .mockResolvedValueOnce(forms[0])
+      .mockResolvedValueOnce(forms[1]);
+    const receiptsAtPress: number[] = [];
+    const action = vi.fn<
+      NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>
+    >(async () => {
+      const observation = forms[receiptsAtPress.length]!;
+      const { page } = observation;
+      const control = observation.controls[0]!;
+      receiptsAtPress.push(
+        (await guards.listSubmissionOutcomeRecords()).length,
+      );
+      return {
+        outcome: "submitted",
+        reason: "employer_confirmation",
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: page,
+          pageAfter: page,
+          urlChanged: false,
+          requestsObservedDuringAction: 1,
+          requestsAfterClick: [],
+        },
+        confirmation: {
+          observedAt: new Date().toISOString(),
+          destination: page,
+          summary: "Received",
+        },
+      };
+    });
+    Object.assign(f.browser, {
+      observeApplicationForm: observe,
+      executeExactlyOneFinalAction: action,
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const commit = guards.commitSubmissionOutcome.bind(guards);
+    const commits = vi
+      .spyOn(guards, "commitSubmissionOutcome")
+      .mockImplementationOnce(async (input) => {
+        await hold;
+        return commit(input);
+      });
+    await f.service.start();
+    const open = async (index: number) => {
+      f.applications.applyJobs(
+        { selection: { ids: [f.ids[index]!] } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() =>
+        expect(f.execute).toHaveBeenCalledTimes(index + 1),
+      );
+      return preparation.submitApplication!;
+    };
+    const first = await open(0);
+    const second = await open(1);
+    const decision = {
+      actionRef: "submit",
+      actionLabel: "Submit",
+      callId: "send",
+    };
+    const a = first(decision);
+    await vi.waitFor(() => expect(commits).toHaveBeenCalledOnce());
+    const b = second(decision);
+    try {
+      await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() =>
+        expect(action).toHaveBeenCalledTimes(waits ? 1 : 2),
+      );
+    } finally {
+      release();
+    }
+    expect((await Promise.all([a, b])).map((r) => r.outcome)).toEqual([
+      "submitted",
+      "submitted",
+    ]);
+    expect(receiptsAtPress).toEqual([0, waits ? 1 : 0]);
+    for (const resolve of f.releases) resolve();
+    await vi.waitFor(() =>
+      expect(f.applications.forJobs(f.ids).map((r) => r.state)).toEqual([
+        "submitted",
+        "submitted",
+      ]),
+    );
+  },
+);
+
 it("enforces user-editable per-employer 7-day pacing in live autonomous bulk waves, defers concurrent slots, and surfaces employerPacing facts", async () => {
   const f = await setup(4, 4);
   const guards = createSendGuards(f.jobs);

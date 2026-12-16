@@ -496,6 +496,32 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "assigned",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // External browser companion mode & pinned profile preference; NULL in older files defaults to built_in_only.
+  {
+    table: "profile_settings",
+    column: "external_browser_mode",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_pinned_browser_id",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_preferred_family",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_preferred_profile_directory",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_settings",
+    column: "external_browser_preferred_profile_label",
+    definition: "TEXT",
+  },
 ];
 
 const JOBS_TABLE = `
@@ -1031,25 +1057,44 @@ WHERE health = 'needs_sign_in'
   );
 
 -- 3b. Resolve stale source-access sign_in cards whose site is already healthy/signed_in
--- or whose prompt describes a search truncation or Cloudflare check rather than sign-in.
+-- or whose prompt describes a search truncation or Cloudflare check rather than sign-in,
+-- and resolve stale source-access captcha cards whose site is already healthy.
 UPDATE needs_you
 SET resolved_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
 WHERE resolved_at IS NULL
-  AND kind = 'sign_in'
   AND answer_key LIKE 'source-access:%'
   AND (
-    prompt LIKE '%Stopped early after reading%'
-    OR prompt LIKE '%Cloudflare%'
-    OR EXISTS (
-      SELECT 1 FROM job_sites s
-      WHERE (
-        needs_you.answer_key = 'source-access:' || s.id
+    (
+      kind = 'sign_in'
+      AND (
+        prompt LIKE '%Stopped early after reading%'
+        OR prompt LIKE '%Cloudflare%'
         OR EXISTS (
-          SELECT 1 FROM source_needs_you sn
-          WHERE sn.task_id = needs_you.id AND sn.source_id = s.id
+          SELECT 1 FROM job_sites s
+          WHERE (
+            needs_you.answer_key = 'source-access:' || s.id
+            OR EXISTS (
+              SELECT 1 FROM source_needs_you sn
+              WHERE sn.task_id = needs_you.id AND sn.source_id = s.id
+            )
+          )
+            AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
         )
       )
-        AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
+    )
+    OR (
+      kind = 'captcha'
+      AND EXISTS (
+        SELECT 1 FROM job_sites s
+        WHERE (
+          needs_you.answer_key = 'source-access:' || s.id
+          OR EXISTS (
+            SELECT 1 FROM source_needs_you sn
+            WHERE sn.task_id = needs_you.id AND sn.source_id = s.id
+          )
+        )
+          AND s.health = 'healthy'
+      )
     )
   );
 `;

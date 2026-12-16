@@ -9,8 +9,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
-import { AnswerProgress, type AnswerRecipient } from "./answer-progress";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AnswerProgress,
+  answerValueText,
+  type AnswerRecipient,
+  type RetainedAnswer,
+} from "./answer-progress";
 import { itemDetailsRoute } from "./triage-format";
 
 afterEach(() => {
@@ -30,7 +35,12 @@ function Destination() {
     </output>
   );
 }
-function mount(roles: AnswerRecipient[], read: ReturnType<typeof vi.fn>, compact = false) {
+function mount(
+  roles: AnswerRecipient[],
+  read: ReturnType<typeof vi.fn>,
+  compact = false,
+  retained: RetainedAnswer | null = null,
+) {
   let listen: ((change: JobChange) => void) | undefined;
   const stop = vi.fn();
   const run = vi.fn();
@@ -51,7 +61,12 @@ function mount(roles: AnswerRecipient[], read: ReturnType<typeof vi.fn>, compact
   const view = render(
     <MemoryRouter>
       <Destination />
-      <AnswerProgress recipients={roles} onLeave={leave} compact={compact} />
+      <AnswerProgress
+        recipients={roles}
+        onLeave={leave}
+        compact={compact}
+        retained={retained}
+      />
     </MemoryRouter>,
   );
   const change = (ids: number[] | null, cause: JobChange["cause"] = "application") =>
@@ -203,12 +218,13 @@ it("leaves room for outstanding questions and still exposes every update", async
     ...role, attempt: 1, state: "submitted", submittedAt: new Date().toISOString(),
   })));
   mount(roles, read, true);
-  const list = await screen.findByRole("list");
-  expect(list.querySelectorAll("li")).toHaveLength(1);
+  await screen.findByText("2 applications");
+  expect(screen.queryByRole("list")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Show all 2" }));
+  const list = await screen.findByRole("list");
   expect(list.querySelectorAll("li")).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-  expect(list.querySelectorAll("li")).toHaveLength(1);
+  expect(screen.queryByRole("list")).toBeNull();
 });
 
 it("shows every progress row in the page flow, never cut off in a small scroll box", async () => {
@@ -252,4 +268,98 @@ it("says when a running application waits on or reconnects to the AI provider", 
   act(() => change([first.jobId, other.jobId], "application_progress"));
   expect(await screen.findByText("Filling in application…")).toBeTruthy();
   expect(screen.queryByText(/AI provider/)).toBeNull();
+});
+
+describe("after a partial Undo", () => {
+  const retained: RetainedAnswer = {
+    undoId: 7,
+    question: "“Are you authorized to work in the US?”",
+    value: "Yes",
+    applicationIds: new Set([first.id, other.id]),
+  };
+
+  it("names the kept answer on the one form that had already started and opens it in one press from the compact bar", async () => {
+    // The other role was undone: it is back to waiting, not started.
+    const read = vi.fn().mockResolvedValue([
+      { ...first, attempt: 2, state: "running" },
+    ]);
+    const { leave, view } = mount(
+      [{ ...first, startedAttempt: 2 }],
+      read,
+      true,
+      retained,
+    );
+    const bar = await waitFor(() => {
+      const node = view.container.querySelector(
+        "[data-answer-progress-compact]",
+      );
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    // Still one compact bar: no list opens, and the kept value is on it.
+    expect(screen.queryByRole("list")).toBeNull();
+    // One application: the kept value sits on its status line, so the bar
+    // stays two lines tall.
+    const summary = bar.querySelector("[data-answer-retained-summary]")!;
+    expect(summary.textContent).toBe("Kept “Yes”");
+    expect(summary.className).toMatch(/truncate/u);
+    expect(summary.closest("[data-answer-progress-summary]")?.textContent).toBe(
+      "Acme · Designer·Filling in application…·Kept “Yes”",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Review kept answer" }));
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("destination").textContent).toBe(
+      "/job-finder/applications?jobId=9",
+    );
+  });
+
+  it("explains the kept answer on its row when expanded, and only on forms that started", async () => {
+    const read = vi.fn().mockResolvedValue([
+      { ...first, attempt: 2, state: "running" },
+      { ...other, attempt: 1, state: "queued" },
+    ]);
+    mount([{ ...first, startedAttempt: 2 }, other], read, false, retained);
+    const note = await screen.findByText(/Undo didn’t reach this form/u);
+    expect(note.textContent).toBe(
+      "Undo didn’t reach this form: it had already started with your earlier answer to “Are you authorized to work in the US?”: “Yes”",
+    );
+    expect(note.closest("li")?.getAttribute("data-answer-application")).toBe(
+      String(first.id),
+    );
+    expect(document.querySelectorAll("[data-answer-retained]")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Review kept answer" }).closest("li"),
+    ).toBe(note.closest("li"));
+  });
+
+  it("offers to expand when several running forms kept the answer", async () => {
+    const read = vi.fn().mockResolvedValue([
+      { ...first, attempt: 2, state: "running" },
+      { ...other, attempt: 1, state: "running" },
+    ]);
+    mount(
+      [
+        { ...first, startedAttempt: 2 },
+        { ...other, startedAttempt: 1 },
+      ],
+      read,
+      true,
+      retained,
+    );
+    const open = await screen.findByRole("button", {
+      name: "Review 2 kept answers",
+    });
+    expect(
+      document.querySelector("[data-answer-retained-summary]")?.textContent,
+    ).toBe("Kept “Yes” on 2 running forms");
+    fireEvent.click(open);
+    expect(screen.getAllByText(/Undo didn’t reach this form/u)).toHaveLength(2);
+  });
+
+  it("shows a multi-select answer as its options", () => {
+    expect(answerValueText('["Writing, editing","Mentoring"]')).toBe(
+      "Writing, editing, Mentoring",
+    );
+    expect(answerValueText("  New\n York ")).toBe("New York");
+  });
 });

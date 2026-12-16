@@ -277,10 +277,14 @@ export const AddBrowserJobResultSchema = z
   .strict();
 export type AddBrowserJobResult = z.infer<typeof AddBrowserJobResultSchema>;
 
+import type { BrowserCompanionBridge } from "./external-browser";
+
 export interface DesktopBrowserBridge {
   passwords: BrowserPasswordsBridge;
   /** Job sites' own icons, from the local cache the browser fills. */
   siteIcons: SiteIconsBridge;
+  /** Optional external browser companion extension bridge (Nestor Companion). */
+  companion?: BrowserCompanionBridge;
   addCurrentJob(input: AddBrowserJobInput): Promise<AddBrowserJobResult>;
   getState(): Promise<DesktopBrowserState>;
   command(command: DesktopBrowserCommand): Promise<DesktopBrowserState>;

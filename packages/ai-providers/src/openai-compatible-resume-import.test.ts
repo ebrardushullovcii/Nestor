@@ -419,6 +419,7 @@ describe("round-three resume context and extraction instructions", () => {
     "MSc Business",
     "BA Visual",
     "Work preferences",
+    "Compensation target: 115,000 EUR/year",
     "Hamburg area warehouse work or remote dispatching",
     "Projects",
     "Pantry app — training project",
@@ -503,6 +504,7 @@ describe("round-three resume context and extraction instructions", () => {
         expect(prompt).toContain("location.currentCity");
         expect(prompt).toContain("search_preferences.targetRoles");
         expect(prompt).toContain("search_preferences.locations");
+        expect(prompt).toContain("A compensation target or desired amount alone sets no minimum or maximum");
         expect(prompt).toContain("both onsite and remote");
         expect(prompt).toContain("headline roles");
         expect(prompt).toContain("only when the person presents them as roles they seek");
@@ -536,6 +538,7 @@ describe("round-three resume context and extraction instructions", () => {
           "Leave degrees and certifications to the background stage",
         );
         expect(prompt).toContain("short achievement title");
+        expect(prompt).toContain("An explicit pay target is an expected-pay answer");
         expect(prompt).toContain(
           "Keep attribution, numbers and units as written",
         );

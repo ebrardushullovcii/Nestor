@@ -440,4 +440,155 @@ describe("Find jobs search recovery, partial coverage, and stale/missing fit act
       await screen.findByText("Checking fit for 2 saved jobs…"),
     ).toBeTruthy();
   });
+
+  it("lets the person dismiss a transient search error in SearchStatus", () => {
+    installBridge();
+    const onDismissError = vi.fn();
+    const view = render(
+      <MemoryRouter>
+        <SearchStatus
+          error="Could not start search right now."
+          noSites={false}
+          onDismissError={onDismissError}
+          status={searchStatus}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not start search right now.",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss search error" }),
+    );
+    expect(onDismissError).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <MemoryRouter>
+        <SearchStatus
+          error={null}
+          noSites={false}
+          onDismissError={onDismissError}
+          status={searchStatus}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByText("No search yet. Choose your sites and press Search."),
+    ).toBeTruthy();
+  });
+
+  it("dismisses only the currently displayed error source and preserves unseen independent fit errors", async () => {
+    installBridge((name) => {
+      if (name === "retry_fit") {
+        return Promise.reject(new Error("Fit scoring service unavailable."));
+      }
+      return undefined;
+    });
+    const statusWithPendingFit: JobSearchStatus = {
+      ...searchStatus,
+      fitChecking: 3,
+      fitRunning: false,
+      fitError: null,
+    };
+    const onDismissError = vi.fn();
+    const view = render(
+      <MemoryRouter>
+        <SearchStatus
+          error="Could not start search right now."
+          noSites={false}
+          onDismissError={onDismissError}
+          status={statusWithPendingFit}
+        />
+      </MemoryRouter>,
+    );
+
+    // Search error is currently displayed.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not start search right now.",
+    );
+
+    // Trigger an independent Judge fit failure while the search error is still shown.
+    fireEvent.click(screen.getByRole("button", { name: "Judge fit (3)" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Judge fit (3)" }).hasAttribute(
+          "disabled",
+        ),
+      ).toBe(false),
+    );
+
+    // Dismissing the search error only invokes onDismissError and does not wipe fitError.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss search error" }),
+    );
+    expect(onDismissError).toHaveBeenCalledTimes(1);
+
+    // Parent clears the search error -> the unseen independent fit error now surfaces!
+    view.rerender(
+      <MemoryRouter>
+        <SearchStatus
+          error={null}
+          noSites={false}
+          onDismissError={onDismissError}
+          status={statusWithPendingFit}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Fit scoring service unavailable.",
+    );
+
+    // Dismissing the fit error now clears it cleanly and moves focus to the adjacent persistent button.
+    const dismissButton = screen.getByRole("button", {
+      name: "Dismiss search error",
+    });
+    dismissButton.focus();
+    fireEvent.click(dismissButton);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Judge fit (3)" }),
+    );
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("moves focus to the status container instead of document.body when dismissing the sole error without adjacent buttons", () => {
+    installBridge();
+    const onDismissError = vi.fn();
+    const view = render(
+      <MemoryRouter>
+        <SearchStatus
+          error="Could not start search right now."
+          noSites={false}
+          onDismissError={onDismissError}
+          status={searchStatus}
+        />
+      </MemoryRouter>,
+    );
+
+    const dismissButton = screen.getByRole("button", {
+      name: "Dismiss search error",
+    });
+    dismissButton.focus();
+    expect(document.activeElement).toBe(dismissButton);
+
+    fireEvent.click(dismissButton);
+    view.rerender(
+      <MemoryRouter>
+        <SearchStatus
+          error={null}
+          noSites={false}
+          onDismissError={onDismissError}
+          status={searchStatus}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(
+      document.querySelector("[data-search-status]"),
+    );
+  });
 });

@@ -99,6 +99,53 @@ it("opens a site through its Needs you item and checks it again without dismissi
   ).toBeTruthy();
 });
 
+it("renders honest verification labels for a captcha source task and opens/rechecks through the existing source flow", async () => {
+  const open = vi.fn(() => Promise.resolve(true));
+  const run = vi.fn((name: string) =>
+    Promise.resolve(
+      name === "retry_source"
+        ? { search: { id: "search_2", state: "running" }, sources: [] }
+        : { rows: [], nextCursor: null, total: 0 },
+    ),
+  );
+  Object.assign(window.nestor, {
+    needsYou: { run: open },
+    jobs: {
+      run,
+      onChange: (listener: Parameters<JobStore["onChange"]>[0]) =>
+        jobs.onChange(listener),
+      onSearchStatus: () => () => undefined,
+    },
+  });
+  render(
+    <SourceNeedPane
+      check={undefined}
+      host="protected.example.test"
+      prompt="Protected board: Cloudflare check remained open."
+      site={{
+        id: 8,
+        kind: "site",
+        siteKind: "captcha",
+        label: "Protected board",
+        taskIds: [8],
+        sources: [{ id: 901, url: "https://protected.example.test/jobs" }],
+      }}
+    />,
+  );
+  expect(
+    screen.getByRole("heading", { name: "Verify Protected board" }),
+  ).toBeTruthy();
+  expect(screen.queryByText(/sign in/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open to verify" }));
+  expect(open).toHaveBeenCalledWith("open_need", { id: 8 });
+  fireEvent.click(
+    screen.getByRole("button", { name: "I've finished the check, retry" }),
+  );
+  await waitFor(() =>
+    expect(run).toHaveBeenCalledWith("retry_source", { id: 901 }),
+  );
+});
+
 let jobs: JobStore;
 let applications: ApplicationStore;
 let claimed: NonNullable<ReturnType<ApplicationStore["claimNext"]>>[];
@@ -1249,6 +1296,18 @@ it("keeps the current question when Undo skips a run that already started", asyn
   expect(screen.getByRole("button", { name: "All items 1" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: next.prompt })).toBeTruthy();
   expect(screen.queryByText("Queued for Apply")).toBeNull();
+  // The running form keeps the answer: it is named there, one press from
+  // the application, on the same compact bar.
+  const bar = document.querySelector("[data-answer-progress-compact]")!;
+  expect(
+    bar.querySelector("[data-answer-retained-summary]")?.textContent,
+  ).toBe("Kept “Four weeks”");
+  fireEvent.click(
+    within(bar as HTMLElement).getByRole("button", { name: "Show" }),
+  );
+  expect(
+    (await screen.findByText(/Undo didn’t reach this form/u)).textContent,
+  ).toMatch(/earlier answer to “What is your notice period.*”: “Four weeks”$/u);
 });
 
 it("doesn’t move a new edit when the previous Save finishes late", async () => {
@@ -1372,7 +1431,7 @@ it("undoes every item of a shared Workbench draft saved from All items even if A
   );
   fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
   await screen.findByText(/Apply couldn’t start. Runner unavailable/);
-  expect(memory.counts().saved).toBe(2);
+  expect(memory.counts().saved).toBe(1);
   expect(memory.answerProgress()).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   await screen.findByText("Undone.");
@@ -4072,7 +4131,7 @@ it("saves an inline answer on Enter for every application, then focuses the next
   fireEvent.keyDown(input, { key: "Enter" });
   await screen.findByText(/2 applications queued/u);
   expect(applications.needsYou.findAnswer("notice-a")).toBe("One month");
-  expect(applications.needsYou.findAnswer("notice-b")).toBe("One month");
+  expect(applications.needsYou.findAnswer("notice-b")).toBeNull();
   expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
   expect(applications.getApplication(claimed[1]!.id)?.state).toBe("queued");
   expect(startApplying).toHaveBeenCalled();
@@ -5646,4 +5705,124 @@ it("keeps each employer's wording visible on a shared text question", async () =
   fireEvent.click(summary);
   const second = card.getByText("What did you personally build for that project?");
   expect(second.closest("li")?.textContent).toContain("Employer 1");
+});
+
+it("keeps Workbench uncertain sends collapsed while open questions wait and demotes Check with AI after an unclear check", async () => {
+  useWorkbench();
+  request(0, { key: "notice", factKey: "notice" });
+  const checkedRow = {
+    ...claimed[1]!,
+    state: "uncertain" as const,
+    uncertainSendCount: 1,
+    receiptCheck: {
+      checkedAt: "2026-12-15T10:00:00.000Z",
+      outcome: "outcome_uncertain" as const,
+      automatic: true,
+      investigations: [
+        { channel: "employer_site" as const, result: "no_confirmation" as const },
+        { channel: "mailbox" as const, result: "no_confirmation" as const },
+      ],
+    },
+    receiptCheckNote: "No confirmation email found.",
+  };
+  const uncheckedRow = {
+    ...claimed[2]!,
+    state: "uncertain" as const,
+    uncertainSendCount: 1,
+  };
+  const checkUncertainSend = vi.fn().mockResolvedValue({
+    checked: true,
+    state: "uncertain" as const,
+    outcome: "outcome_uncertain" as const,
+    summary: "Still no confirmation found.",
+  });
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: ({ state }: { state: string }) =>
+        Promise.resolve({
+          rows: state === "uncertain" ? [checkedRow, uncheckedRow] : [],
+          nextCursor: null,
+        }),
+      checkUncertainSend,
+      resolveUncertainSend: vi.fn().mockResolvedValue(true),
+    },
+  });
+  show("/job-finder/actions");
+  await screen.findByRole("article", { name: "What is your notice period?" });
+  const card = await screen.findByRole("region", {
+    name: "Check uncertain sends",
+  });
+  // Collapsed by default while open questions wait so questions stay above the fold.
+  expect(card.getAttribute("data-needs-uncertain-compact")).toBe("true");
+  expect(within(card).queryByRole("list")).toBeNull();
+  expect(within(card).getByText("Check uncertain sends (2)")).toBeTruthy();
+
+  // One click expands all receipts.
+  fireEvent.click(within(card).getByRole("button", { name: "Show receipts" }));
+  const checkedItem = card.querySelector<HTMLElement>(
+    `[data-uncertain-application-id="${checkedRow.id}"]`,
+  )!;
+  const checkedButtons = within(checkedItem)
+    .getAllByRole("button")
+    .map((button) => button.textContent?.trim());
+  expect(checkedButtons).toEqual([
+    "Open in Applications",
+    "Sent",
+    "Not sent",
+    "Check with AI",
+  ]);
+  expect(
+    within(checkedItem)
+      .getByRole("button", { name: "Check with AI" })
+      .getAttribute("data-ai-check-demoted"),
+  ).toBe("true");
+
+  // An unchecked row keeps Check with AI first until AI checks and cannot confirm.
+  const uncheckedItem = card.querySelector<HTMLElement>(
+    `[data-uncertain-application-id="${uncheckedRow.id}"]`,
+  )!;
+  expect(
+    within(uncheckedItem)
+      .getAllByRole("button")
+      .map((button) => button.textContent?.trim()),
+  ).toEqual(["Check with AI", "Open in Applications", "Sent", "Not sent"]);
+  fireEvent.click(
+    within(uncheckedItem).getByRole("button", { name: "Check with AI" }),
+  );
+  await waitFor(() =>
+    expect(
+      within(uncheckedItem)
+        .getAllByRole("button")
+        .map((button) => button.textContent?.trim()),
+    ).toEqual(["Open in Applications", "Sent", "Not sent", "Check with AI"]),
+  );
+});
+
+it("keeps per-source captcha verification separate from sign-in on the same host with honest list labels", async () => {
+  const sites = createJobSitesStore(jobs);
+  const access = createSourceAccessStore(jobs);
+  const protectedSite = sites.add({
+    text: "https://board.example.test/protected-jobs",
+  }).firstAddedId!;
+  const signInSite = sites.add({
+    text: "https://board.example.test/member-jobs",
+  }).firstAddedId!;
+  sites.update({ id: protectedSite, label: "Protected Feed" });
+  sites.update({ id: signInSite, label: "Member Feed" });
+
+  access.request(
+    protectedSite,
+    "Protected Feed: Finish the Cloudflare security check.",
+    "captcha",
+  );
+  access.request(signInSite, "Member Feed: Sign in to view postings.", "sign_in");
+
+  show("/job-finder/actions?view=list");
+
+  expect(
+    await screen.findByRole("button", { name: "2 job sites need you" }),
+  ).toBeTruthy();
+  expect(screen.getByText("Verify Protected Feed", { selector: "strong" })).toBeTruthy();
+  expect(screen.getByText("Sign in to Member Feed", { selector: "strong" })).toBeTruthy();
+  expect(screen.getByText("Security check blocked search")).toBeTruthy();
 });

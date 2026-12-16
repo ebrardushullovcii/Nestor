@@ -3,7 +3,10 @@ import { useWatch, type UseFormReturn } from "react-hook-form";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import type { ProfileEditorValues } from "../../lib/profile-editor";
 import { joinListInput, parseListInput } from "../../lib/job-finder-utils";
-import { ProfileBasicsFields, ProfileLinkField } from "./profile-basics-fields";
+import {
+  ProfileBasicsFields,
+  ProfileWebsiteField,
+} from "./profile-basics-fields";
 import { ProfileOptionalSection } from "./profile-optional-section";
 import {
   ProfileFieldHint,
@@ -89,10 +92,9 @@ export function ProfileCoreTab({ profileForm }: ProfileCoreTabProps) {
               />
             </Field>
             <div className="md:col-span-2">
-              <ProfileLinkField
-                field="personalWebsiteUrl"
+              <ProfileWebsiteField
+                extra
                 id={buildProfileCoreFieldId("extra-website")}
-                label="Extra website"
                 profileForm={profileForm}
               />
             </div>

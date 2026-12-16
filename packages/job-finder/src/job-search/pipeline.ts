@@ -104,6 +104,7 @@ export function createSearchPipeline(input: {
     source: SourceWork,
     reason: string,
     blockedBy?: SourceInventory["blockedBy"],
+    parkedHandoff?: boolean,
   ): void;
   browser(
     source: SourceWork,
@@ -565,6 +566,7 @@ export function createSearchPipeline(input: {
                 source,
                 `${source.target.label} (${card.url}): ${failure.reason}`,
                 failure.blockedBy,
+                failure.blockedBy === "security_check",
               );
           }
         }
@@ -1385,6 +1387,7 @@ export function createSearchPipeline(input: {
         source,
         `${source.target.label} (${url}): ${inventory.notes.join(" ")}`,
         inventory.blockedBy,
+        inventory.needsYou === true,
       );
     else if (failure !== null || !inventory?.complete) {
       const reason =

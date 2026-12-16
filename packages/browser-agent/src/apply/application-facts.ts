@@ -273,7 +273,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     savedAnswerGuidance:
       "Only confirmed answers are evidence. Respect the recorded application, site and hiring country. Site answers belong only to that origin. A global answer with a country applies across employers and sites in that country only. Compare savedAt within the applicable scope, including later edits. A past answer for one role does not establish permission for another.",
     eligibilityInterpretation: [
-      "requiresVisaSponsorship is about work outside authorizedWorkCountries. In a country listed in authorizedWorkCountries the person can work without sponsorship, so a sponsorship question for that country is answered No. For any other country use requiresVisaSponsorship, a newer confirmed saved answer within its scope or workAuthorizationInOwnWords; ask the person if none settles it.",
+      "requiresVisaSponsorship is about work outside authorizedWorkCountries. In a country listed in authorizedWorkCountries the person can work without sponsorship, so a sponsorship question for that country is answered No. For any other country use requiresVisaSponsorship, a newer confirmed saved answer within its scope or workAuthorizationInOwnWords; ask the person if none settles it. Never select a work-authorization or sponsorship choice whose wording explicitly asserts citizenship, permanent residency, green card, or domestic legal work authorization in a specific country (for example, 'No — I am authorized to work in the United States (e.g., U.S. citizen, green card holder)') unless authorizedWorkCountries or citizenshipCountries actually includes that country, even if a saved answer says No for remote-from-home sponsorship.",
       ...(profile.workEligibility.limitedWorkPermissions?.length
         ? [
             "Limited permissions establish present authorization only within their country and stated conditions. requiresFutureSponsorship describes future work, not a blanket answer for this application. Compare the job type, hours and dates with the permit. Use a newer confirmed answer that explicitly updates a condition within its scope, comparing savedAt for applicable answers. A general answer does not lift a specific limit. Ask the person only if authorization or sponsorship remains unresolved.",
@@ -290,7 +290,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     skills: profile.skills,
     skillGroups: profile.skillGroups,
     writtenAnswerGuidance:
-      "For open-text employer questions and cover letters, answer directly in plain human prose without echoing the question stem ('I want to join X because...', 'What draws me to X is...'). Connect concrete recorded work and results to a specific problem in this posting rather than recapping the resume or posting. Keep tense consistent (past for ended roles and completed projects, present for ongoing duties), keep exact spoken-language levels clear when relevant, keep each employer's industry distinct, and skip canned essay closings ('This experience showed me...', 'I would welcome the opportunity...').",
+      "For open-text employer questions and cover letters, answer directly in plain human prose without echoing the question stem ('I want to join X because...', 'What draws me to X is...'). Connect concrete recorded work and results to a specific problem in this posting rather than recapping the resume or posting. Keep tense consistent (past for ended roles and completed projects, present for ongoing duties), keep exact spoken-language levels clear when relevant, describe each employer's industry only as the person's data shows it (never imply target-industry experience without support, and state same-field work plainly), and skip canned essay closings ('This experience showed me...', 'I would welcome the opportunity...').",
     ...(hasMultiSourceWorkHistory || formattedProofBank.length > 0
       ? {
           attributionGuidance:
@@ -626,7 +626,7 @@ export function storedFacts(
   add(
     profile.workEligibility.availableStartDate,
     "profile.workEligibility.availableStartDate",
-    "your available start date",
+    "the date you can start employment (availableStartDate)",
   );
   add(
     profile.workEligibility.securityClearance,

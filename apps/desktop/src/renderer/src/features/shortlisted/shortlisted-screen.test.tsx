@@ -170,6 +170,51 @@ it.each([1, 2])("answers only the open role from Shortlisted with %i waiting que
   }else expect(params.get("view")).toBe("application");
 });
 
+it.each(["docked", "closed"])(
+  "keeps the requested surface visible on resize with Assistant %s",
+  async (sidebar) => {
+    const style = document.createElement("style");
+    style.textContent = '[data-detail-sheet="open"] > [data-detail-sheet-panel] { position: absolute; }';
+    document.head.appendChild(style);
+    let resize: ((width: number) => void) | undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(element: Element) {
+          if (element.hasAttribute("data-detail-sheet")) {
+            resize = (width) =>
+              this.callback(
+                [{ contentRect: { width }, target: element } as ResizeObserverEntry],
+                this,
+              );
+          }
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    try {
+      render(
+        <MemoryRouter>
+          <ToastProvider><ShortlistedScreen /></ToastProvider>
+        </MemoryRouter>,
+      );
+      await screen.findByRole("heading", { level: 2, name: /Instructional Designer/ });
+      expect(resize).toBeDefined();
+      act(() => resize!(1350));
+      document.documentElement.dataset.assistantSidebar = sidebar;
+      act(() => resize!(900));
+      expect(document.querySelector("[data-detail-sheet]")?.getAttribute("data-detail-sheet"))
+        .toBe(sidebar === "docked" ? "closed" : "open");
+      expect(document.documentElement.hasAttribute("data-reading-over-assistant")).toBe(false);
+    } finally {
+      style.remove();
+      delete document.documentElement.dataset.assistantSidebar;
+    }
+  },
+);
+
 it("counts To review as the sidebar does and names the jobs Apply already handles", async () => {
   const jobId = ids[0]!;
   const resumes = createResumeStore(store);
@@ -1795,6 +1840,11 @@ it("uses the whole filter for retries and honors select-all exclusions beyond th
     screen.getByRole("checkbox", { name: "Select Instructional Designer 55" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Recheck 54 postings" }));
+  // Bulk recheck of closed/region-restricted postings requires explicit confirmation.
+  expect(requests()).toHaveLength(0);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Confirm recheck (54)" }),
+  );
   await waitFor(() => expect(requests()).toHaveLength(54));
   expect(requests()).toContainEqual(expect.objectContaining({ jobId: ids[0] }));
   expect(requests()).not.toContainEqual(
@@ -2023,6 +2073,21 @@ it("updates the header as original resumes become ready and queues both in one c
   expect(
     screen.getByText("Resume writing failed. Could not read the source file."),
   ).toBeTruthy();
+});
+
+it("shows oversubscribed employers while selecting, even with no prior applications", async () => {
+  createPreferencesStore(store).settings.patch({ fields: { writeResumesOnShortlist: false } });
+  store.sql("UPDATE profile_settings SET ai_behavior_applying_max_applications_per_employer_per_week=2").run();
+  store.sql("UPDATE jobs SET company='Example Company'").run();
+  render(<MemoryRouter><ToastProvider><ShortlistedScreen /></ToastProvider></MemoryRouter>);
+  await screen.findByRole("button", { name: "Apply to all 3 jobs" });
+  const list = within(screen.getByRole("region", { name: "Resumes to review" }));
+  fireEvent.click(list.getByRole("button", { name: "Select" }));
+  fireEvent.click(await list.findByRole("checkbox", { name: /Select all/i }));
+  expect(await screen.findByText(/Example Company has 2 slots left for 3 selected jobs/u)).toBeTruthy();
+  expect(list.getByRole("button", { name: "Apply to 3 selected" })).toHaveProperty("disabled", false);
+  fireEvent.click(list.getByRole("checkbox", { name: "Select Instructional Designer 1" }));
+  expect(screen.queryByText(/Weekly employer limits for this batch/u)).toBeNull();
 });
 
 it("keeps Approve disabled on unwritten jobs while enabling Apply, updates allApplying, supports single-job retry on stopped/skipped unwritten jobs, and refreshes on settings change when writeResumesOnShortlist is off", async () => {
@@ -2398,4 +2463,320 @@ it("finds the exact stored punctuated title Web Engineer - JS/TS/Flutter in To r
   expect(
     screen.queryByRole("button", { name: /^Web Engineer \(JS\/TS\/Flutter\),/ }),
   ).toBeNull();
+});
+
+it("defaults bulk recheck to recoverable unverified postings and guards closed/restricted bulk rechecks behind confirmation", async () => {
+  const [unverified, closedJob, restrictedJob] = ids as [number, number, number];
+  const resumes = createResumeStore(store);
+  legacyFailure(unverified, "Could not verify posting because a site security check blocked access.");
+  store
+    .sql("UPDATE resumes SET recoverable_read = 1 WHERE job_id = ?")
+    .run(unverified);
+  resumes.startWriting(closedJob, "tailored");
+  resumes.failWriting(closedJob, "The posting is closed: Role filled.", undefined, {
+    postingResult: { category: "closed", reason: "Role filled." },
+  });
+  resumes.startWriting(restrictedJob, "tailored");
+  resumes.failWriting(restrictedJob, "The posting is region-ineligible: US only.", undefined, {
+    postingResult: { category: "place", reason: "US only." },
+  });
+  const requests = recordRewriteRequests();
+
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Recheck 1 unverified posting" }),
+  );
+  await waitFor(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0]).toEqual({
+    jobId: unverified,
+    expectedFailedAt: resumes.get(unverified)!.updatedAt,
+  });
+
+  // Closed/restricted bulk button requires explicit confirmation before firing.
+  fireEvent.click(
+    screen.getByRole("button", { name: "Recheck 2 closed or restricted" }),
+  );
+  expect(requests()).toHaveLength(1);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Confirm recheck (2)" }),
+  );
+  await waitFor(() => expect(requests()).toHaveLength(3));
+  expect(requests()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ jobId: unverified }),
+      expect.objectContaining({ jobId: closedJob }),
+      expect.objectContaining({ jobId: restrictedJob }),
+    ]),
+  );
+});
+
+it("lets the person dismiss employer Needs you and skipped-jobs notices on Shortlisted", async () => {
+  const resumes = createResumeStore(store);
+  const [firstId, secondId] = ids as [number, number];
+  for (const id of [firstId, secondId]) {
+    resumes.startWriting(id, "light");
+    resumes.finishWriting(
+      id,
+      ResumeDraftSchema.parse({
+        id: `draft-${id}`,
+        jobId: String(id),
+        status: "draft",
+        templateId: "classic_ats",
+        createdAt: "2026-12-13T10:00:00.000Z",
+        updatedAt: "2026-12-13T10:00:00.000Z",
+      }),
+    );
+  }
+  const reads = createResumeCommandReads(store, () => []);
+  window.nestor.resumes.run = ((
+    name: ResumeCommandName,
+    input: ResumeCommandInput<ResumeCommandName>,
+  ) => {
+    if (name === "list_shortlisted") {
+      const page = reads.list(input as JobListQueryInput);
+      return Promise.resolve({
+        ...page,
+        bulkApplyReadyCount: 2,
+        bulkApplyReadyWithoutEmployerBlockersCount: 1,
+        employerNeedsYouBlockers: [
+          {
+            employerKey: "acorn 1",
+            company: "Acorn 1",
+            openTaskCount: 1,
+            waitingApplicationCount: 1,
+          },
+        ],
+      });
+    }
+    return Promise.resolve(reads.get((input as { jobId: number }).jobId));
+  }) as typeof window.nestor.resumes.run;
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs: vi.fn(() =>
+        Promise.resolve({
+          queued: 0,
+          queuedJobIds: [],
+          skipped: [
+            {
+              jobId: firstId,
+              title: "Instructional Designer 1",
+              company: "Acorn 1",
+              reason: "employer_needs_you",
+              detail: "Resolve open Needs you items first.",
+            },
+          ],
+          employerNeedsYouNotices: [],
+        }),
+      ),
+      applicationsForJobs: vi.fn(() => Promise.resolve([])),
+      onApplicationsChange: () => () => {},
+    },
+  });
+
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  expect(
+    await screen.findByText(/1 ready job belongs to an employer/i),
+  ).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Dismiss employer Needs you notice" }),
+  );
+  expect(
+    document.querySelector("[data-shortlisted-employer-blockers]"),
+  ).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Apply to all 2 jobs" }));
+  expect(await screen.findByText("1 job wasn’t queued")).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Dismiss skipped jobs notice" }),
+  );
+  expect(screen.queryByText("1 job wasn’t queued")).toBeNull();
+});
+
+it("keeps Apply without blocked employers reachable when dismissed and resurfaces new blockers after resolution or task-id change", async () => {
+  const resumes = createResumeStore(store);
+  const [firstId, secondId] = ids as [number, number];
+  for (const id of [firstId, secondId]) {
+    resumes.startWriting(id, "light");
+    resumes.finishWriting(
+      id,
+      ResumeDraftSchema.parse({
+        id: `draft-${id}`,
+        jobId: String(id),
+        status: "draft",
+        templateId: "classic_ats",
+        createdAt: "2026-12-13T10:00:00.000Z",
+        updatedAt: "2026-12-13T10:00:00.000Z",
+      }),
+    );
+  }
+  const reads = createResumeCommandReads(store, () => []);
+  let currentBlockers: Array<{
+    employerKey: string;
+    company: string;
+    openTaskCount: number;
+    questionCount: number;
+    accessCount: number;
+    waitingApplicationCount: number;
+    samplePrompts: string[];
+    taskIds: number[];
+  }> = [
+    {
+      employerKey: "acorn 1",
+      company: "Acorn 1",
+      openTaskCount: 1,
+      questionCount: 1,
+      accessCount: 0,
+      waitingApplicationCount: 1,
+      samplePrompts: ["First question"],
+      taskIds: [101],
+    },
+  ];
+  window.nestor.resumes.run = ((
+    name: ResumeCommandName,
+    input: ResumeCommandInput<ResumeCommandName>,
+  ) => {
+    if (name === "list_shortlisted") {
+      const page = reads.list(input as JobListQueryInput);
+      return Promise.resolve({
+        ...page,
+        bulkApplyReadyCount: 2,
+        bulkApplyReadyWithoutEmployerBlockersCount:
+          currentBlockers.length > 0 ? 1 : 2,
+        employerNeedsYouBlockers: currentBlockers,
+      });
+    }
+    return Promise.resolve(reads.get((input as { jobId: number }).jobId));
+  }) as typeof window.nestor.resumes.run;
+  const applySpy = vi.fn(() =>
+    Promise.resolve({
+      queued: 1,
+      queuedJobIds: [secondId],
+      skipped: [],
+      employerNeedsYouNotices: [],
+    }),
+  );
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs: applySpy,
+      applicationsForJobs: vi.fn(() => Promise.resolve([])),
+      onApplicationsChange: () => () => {},
+    },
+  });
+
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  // 1. Dismiss the full banner: filtered apply + re-show action remain accessible.
+  expect(
+    await screen.findByText(/1 ready job belongs to an employer/i),
+  ).toBeTruthy();
+  const dismissButton = screen.getByRole("button", {
+    name: "Dismiss employer Needs you notice",
+  });
+  dismissButton.focus();
+  fireEvent.click(dismissButton);
+  expect(
+    document.querySelector("[data-shortlisted-employer-blockers]"),
+  ).toBeNull();
+  const skipBlockedButton = screen.getByRole("button", {
+    name: "Apply without blocked employers (1)",
+  });
+  expect(skipBlockedButton).toBeTruthy();
+  const showBlockedButton = screen.getByRole("button", {
+    name: "Show blocked employer (1)",
+  });
+  expect(document.activeElement).toBe(showBlockedButton);
+
+  fireEvent.click(skipBlockedButton);
+  await waitFor(() =>
+    expect(applySpy).toHaveBeenCalledWith(
+      expect.objectContaining({ skipEmployersWithOpenNeedsYou: true }),
+    ),
+  );
+
+  // 2. A different blocker task ID for the same employer + same counts immediately resurfaces the banner.
+  currentBlockers = [
+    {
+      employerKey: "acorn 1",
+      company: "Acorn 1",
+      openTaskCount: 1,
+      questionCount: 1,
+      accessCount: 0,
+      waitingApplicationCount: 1,
+      samplePrompts: ["Second question"],
+      taskIds: [202],
+    },
+  ];
+  store.notify({
+    cause: "resume",
+    stages: ["shortlisted"],
+    ids: [firstId],
+    searchId: null,
+  });
+  expect(
+    await screen.findByText(/1 ready job belongs to an employer/i),
+  ).toBeTruthy();
+
+  // 3. Dismiss again, resolve all blockers (empty), then hit a new blocker with identical shape:
+  //    clearing dismissal state on empty ensures the new blocker is shown.
+  fireEvent.click(
+    screen.getByRole("button", { name: "Dismiss employer Needs you notice" }),
+  );
+  expect(
+    document.querySelector("[data-shortlisted-employer-blockers]"),
+  ).toBeNull();
+
+  currentBlockers = [];
+  store.notify({
+    cause: "resume",
+    stages: ["shortlisted"],
+    ids: [firstId],
+    searchId: null,
+  });
+  await waitFor(() =>
+    expect(
+      document.querySelector("[data-shortlisted-employer-blockers-collapsed]"),
+    ).toBeNull(),
+  );
+
+  currentBlockers = [
+    {
+      employerKey: "acorn 1",
+      company: "Acorn 1",
+      openTaskCount: 1,
+      questionCount: 1,
+      accessCount: 0,
+      waitingApplicationCount: 1,
+      samplePrompts: ["Second question"],
+      taskIds: [202],
+    },
+  ];
+  store.notify({
+    cause: "resume",
+    stages: ["shortlisted"],
+    ids: [firstId],
+    searchId: null,
+  });
+  expect(
+    await screen.findByText(/1 ready job belongs to an employer/i),
+  ).toBeTruthy();
 });

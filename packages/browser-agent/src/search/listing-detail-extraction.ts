@@ -930,7 +930,7 @@ export function listingPageLinks(
   html: string,
   baseUrl: string,
 ): Array<{ label: string; url: string }> {
-  return listingPageEvidence(html, baseUrl).links;
+  return listingPageEvidence(parse(html), baseUrl).links;
 }
 
 /** A client-rendered vacancy can publish its text in the document head before the body loads. */
@@ -938,16 +938,15 @@ export function readListingPublication(input: ExtractListingDetailInput) {
   if (!input.html) return { links: [], descriptions: [], structured: null };
   const { markup, scripts } = takeScripts(input.html);
   return {
-    ...listingPageEvidence(markup, input.url),
+    ...listingPageEvidence(parse(markup), input.url),
     structured: extractJobPostingFromJsonLd(scripts, input),
   };
 }
 
-function listingPageEvidence(html: string, baseUrl: string) {
+export function listingPageEvidence(document: Tree.Node, baseUrl: string) {
   const links: Array<{ label: string; url: string }> = [];
   const descriptions = new Set<string>();
   const seen = new Set<string>();
-  const document = parse(html);
   const visit = (node: Tree.Node): void => {
     if (isElementNode(node)) {
       const tag = node.tagName.toLowerCase();

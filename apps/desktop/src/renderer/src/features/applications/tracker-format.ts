@@ -68,9 +68,9 @@ export const STAGE_GROUPS: readonly {
   },
   {
     id: "applied",
-    label: "Applied",
+    label: "Awaiting reply",
     statuses: ["applied"],
-    hint: "Still at Applied: sent, with no reply, interview or rejection yet. All counts every send.",
+    hint: "Sent applications still awaiting a reply, interview, or decision. Sidebar counts all recorded applications.",
   },
   { id: "replied", label: "Heard back", statuses: ["replied"] },
   { id: "assessment", label: "Assessment", statuses: ["assessment"] },

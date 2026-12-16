@@ -184,6 +184,17 @@ export function shortChangeTitle(summary: string): string {
   return first.length > 90 ? `${first.slice(0, 87).trimEnd()}…` : first;
 }
 
+function turnActivityLabel(trigger: AssistantTurn["trigger"]): string {
+  switch (trigger) {
+    case "continuation":
+      return "Reviewing the latest results";
+    case "recovery":
+      return "Resuming the conversation";
+    case "message":
+      return "Reading your message";
+  }
+}
+
 function hashArguments(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 32);
 }
@@ -230,6 +241,7 @@ export class AssistantSessionHost {
   private readonly live = new Map<string, LiveTurn>();
   private readonly watches = new Map<string, RunWatch>();
   private watchCheckInFlight: Promise<void> | null = null;
+  private watchCheckQueued = false;
   private readonly handles = new Map<string, AssistantHandleStore>();
   private readonly calibrators = new Map<string, TokenCalibrator>();
   private readonly contextParts = new Map<
@@ -878,6 +890,9 @@ export class AssistantSessionHost {
             pendingQuestions: [],
             now: contextTime,
           });
+          const toolSchemaTokens = estimateJsonTokens(
+            definitions().map(withStatusArgument),
+          );
           const messages = await assembleModelInput({
             losslessContextParts: true,
             repository: this.repository,
@@ -889,9 +904,7 @@ export class AssistantSessionHost {
             turnMessages,
             contextWindowTokens: handle.capabilities.contextWindowTokens,
             reservedOutputTokens: handle.capabilities.reservedOutputTokens,
-            toolSchemaTokens: estimateJsonTokens(
-              definitions().map(withStatusArgument),
-            ),
+            toolSchemaTokens,
             calibrator,
             summarize: handle.summarize
               ? (prompt) => handle.summarize!(conversationId, prompt)
@@ -911,9 +924,7 @@ export class AssistantSessionHost {
           });
           // Provider usage includes tools too; treating that as message-only
           // usage inflated the learned ratio and compacted history too early.
-          lastEstimate =
-            estimateTokens(messages) +
-            estimateJsonTokens(definitions().map(withStatusArgument));
+          lastEstimate = estimateTokens(messages) + toolSchemaTokens;
           return messages;
         },
         onEvent: (event) =>
@@ -1133,7 +1144,7 @@ export class AssistantSessionHost {
                   0,
                   200,
                 )
-              : "Reading your message",
+              : turnActivityLabel(live.turn.trigger),
             toolName: null,
             startedAt: live.turn.startedAt,
           });
@@ -1158,7 +1169,7 @@ export class AssistantSessionHost {
           live.draftText = "";
           if (live.activity?.label === "Waiting for the AI provider")
             await this.setActivity(live, {
-              label: "Reading your message",
+              label: turnActivityLabel(live.turn.trigger),
               toolName: null,
               startedAt: live.turn.startedAt,
             });
@@ -1213,6 +1224,7 @@ export class AssistantSessionHost {
     live: LiveTurn,
     activity: AssistantActivity | null,
   ) {
+    if (this.live.get(live.turn.conversationId) !== live) return;
     live.activity = activity;
     await this.emit(live.turn.conversationId, live.turn.id, {
       type: "activity",
@@ -1349,6 +1361,13 @@ export class AssistantSessionHost {
     if (this.live.get(conversationId) === live)
       this.live.delete(conversationId);
     await this.clearIdleActivity(conversationId);
+    if (
+      [...this.watches.values()].some(
+        (watch) => watch.conversationId === conversationId,
+      )
+    ) {
+      void this.checkWatches();
+    }
     await this.repository.pruneEvents(conversationId, EVENT_KEEP_LAST);
     this.ports.publishWorkspaceUpdate();
     // Messages that arrived after the last tool boundary start the next turn.
@@ -2135,14 +2154,19 @@ export class AssistantSessionHost {
         void this.closeQuestionsAnsweredElsewhere();
       }, 300);
     }
-    if (this.watches.size === 0 || this.watchCheckPending) return;
+    if (this.watches.size === 0) return;
+    if (this.watchCheckInFlight) {
+      this.watchCheckQueued = true;
+      return;
+    }
+    if (this.watchCheckPending) return;
     this.watchCheckPending = true;
     setTimeout(
       () => {
         this.watchCheckPending = false;
         void this.checkWatches();
       },
-      Math.max(750, this.watchCheckRestUntil - Date.now()),
+      Math.max(150, Math.min(1_000, this.watchCheckRestUntil - Date.now())),
     );
   }
 
@@ -2199,10 +2223,14 @@ export class AssistantSessionHost {
     const startedAt = Date.now();
     const check = this.checkWatchesOnce().finally(() => {
       this.watchCheckInFlight = null;
-      // Coalesce bursts of updates while following only each watch's store rows.
+      // Coalesce bursts of updates while clearing settled runs promptly.
       const finishedAt = Date.now();
       this.watchCheckRestUntil =
-        finishedAt + Math.min(8_000, 2 * (finishedAt - startedAt));
+        finishedAt + Math.min(1_000, 2 * (finishedAt - startedAt));
+      if (this.watchCheckQueued && this.watches.size > 0 && !this.closed) {
+        this.watchCheckQueued = false;
+        void this.checkWatches();
+      }
     });
     this.watchCheckInFlight = check;
     return check;
@@ -2285,6 +2313,10 @@ export class AssistantSessionHost {
         !watch.reportedHandoff &&
         Date.now() - watch.resumedAt < RESUME_GRACE_MS
       ) {
+        if (watch.lastActivityLabel !== undefined) {
+          delete watch.lastActivityLabel;
+          await this.clearIdleActivity(watch.conversationId);
+        }
         continue;
       }
       if (status.pendingHandoffKey) {

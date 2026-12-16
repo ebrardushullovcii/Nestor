@@ -16,6 +16,7 @@ import {
   Fit,
   ListRowFrame,
   describeAge,
+  describeEmployerPacing,
   describeFit,
   describeWhere,
   type ListRowState,
@@ -91,7 +92,10 @@ export const FindJobsRow = memo(function FindJobsRow(
         ? "Earlier score"
         : describeFit(row.fitScore, row.stage).label;
     const sources = row.matchingSourceLabels?.join(", ");
-    const notice = row.eligibilityUnconfirmed ? "Eligibility unclear" : "";
+    const notice = [
+      row.eligibilityUnconfirmed && "Eligibility unclear",
+      describeEmployerPacing(row),
+    ].filter(Boolean).join(" · ");
     const withNotice = (text: string) =>
       notice && text ? `${notice} · ${text}` : notice || text;
     const reason = row.stageNote
@@ -285,7 +289,7 @@ export const FindJobsToolbar = memo(function FindJobsToolbar(props: {
         aria-label={props.review ? "Search saved jobs" : "Filter jobs"}
         // Takes nearly all the free room while the pair sits beside it;
         // wrapped, the pair below takes its row's room (the sort grows).
-        className="min-w-20 flex-[999_1_0%]"
+        className="min-w-32 flex-[999_1_0%]"
         data-find-jobs-filter
         onChange={(event) => props.onText(event.target.value)}
         maxLength={200}

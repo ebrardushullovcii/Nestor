@@ -271,7 +271,7 @@ test("a prompt's lookup is the list Enter opens, never a field's pills", async (
     const searched = await raw.pressKey(source.ref, "Enter");
     expect(searched.optionList).toMatchObject({
       open: true,
-      options: ["Job Board not checked"],
+      options: ["Job Board"],
     });
 
     // The result row is a clickable that ticks a box: set_checkbox reaches it.
@@ -283,15 +283,16 @@ test("a prompt's lookup is the list Enter opens, never a field's pills", async (
     expect(chosen.selectedItems).toEqual(["Job Board"]);
     expect(chosen.answered).toBe(true);
 
+    // The option's changing accessibility state is separate from its value.
     // The picker offers the rows that opened, never the pills beside it.
     const offered = await raw.chooseOption(
       (await field(hands, "Country Phone Code")).ref,
       "Albania (+355)",
     );
-    expect(offered).toMatchObject({ ok: false });
-    expect((offered as { offeredOptions?: string[] }).offeredOptions).toContain(
-      "Albania (+355) not checked",
-    );
+    expect(offered).toMatchObject({ ok: true, observedValue: "Albania (+355)" });
+    expect((await field(hands, "Country Phone Code")).selectedItems).toEqual([
+      "Albania (+355)",
+    ]);
     expect(JSON.stringify(offered)).not.toContain("press delete");
   } finally {
     await page.close();
@@ -323,6 +324,10 @@ test("Skills reports its own results after Enter, its pills as selected, and the
       expect(text).toMatch(new RegExp(`: Add \\(in: ${block}\\)`, "u"));
 
     const skills = (await field(hands, "Skills")).ref;
+    expect(await raw.chooseOption(skills, "Kubernetes")).toMatchObject({
+      ok: true,
+      observedValue: "Kubernetes",
+    });
     for (const [query, result] of [
       ["React", "React (Software)"],
       ["TypeScript", "TypeScript"],
@@ -337,7 +342,7 @@ test("Skills reports its own results after Enter, its pills as selected, and the
         "press delete",
       );
       const searched = await raw.pressKey(skills, "Enter");
-      expect(searched.optionList?.options).toContain(`${result} not checked`);
+      expect(searched.optionList?.options).toContain(result);
       const row = (await raw.readPage()).clickables.find(
         (c) => c.label === `${result} not checked`,
       )!;
@@ -345,6 +350,7 @@ test("Skills reports its own results after Enter, its pills as selected, and the
     }
     const held = await field(hands, "Skills");
     expect(held.selectedItems).toEqual([
+      "Kubernetes",
       "React (Software)",
       "TypeScript",
       "Node.js",

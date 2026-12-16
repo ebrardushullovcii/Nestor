@@ -264,6 +264,97 @@ async function createQueueHarness(options: {
 }
 
 describe("application queue site scheduling and active/queued status", () => {
+  it("reserves a repost across boards while a different opening at the same employer runs", async () => {
+    const h = await createQueueHarness({
+      concurrency: 2,
+      useRealScheduler: true,
+      jobs: [
+        {
+          title: "Senior Frontend Engineer",
+          company: "Northwind",
+          url: "https://first.test/jobs/1",
+        },
+        {
+          title: "Senior  FRONTEND Engineer",
+          company: "Northwind LLC",
+          url: "https://second.test/jobs/2",
+        },
+        {
+          title: "Staff Platform Engineer",
+          company: "Northwind",
+          url: "https://third.test/jobs/3",
+        },
+      ],
+    });
+    expect(h.ids).toHaveLength(3);
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } });
+    await vi.waitFor(() => expect(h.pending).toHaveLength(2));
+    expect(h.applications.forJobs(h.ids)).toMatchObject([
+      { state: "running", attempt: 1 },
+      { state: "queued", attempt: 0 },
+      { state: "running", attempt: 1 },
+    ]);
+    const first = h.pending.find((p) => p.jobId === h.ids[0])!;
+    first.resolve();
+    await vi.waitFor(() => expect(h.startedJobIds[2]).toBe(h.ids[1]));
+    for (const p of h.pending) if (p !== first) p.resolve();
+    await vi.waitFor(() =>
+      expect(
+        h.applications.forJobs(h.ids).every((r) => r.state === "ready"),
+      ).toBe(true),
+    );
+  });
+
+  it.each(["listing", "apply"])(
+    "keeps the original %s URL reserved after redirecting to a different site",
+    async (kind) => {
+      const h = await createQueueHarness({
+        concurrency: 2,
+        jobs: [
+          {
+            title: "Role A",
+            company: "Northwind",
+            url: "https://first.test/jobs/1",
+          },
+          {
+            title: "Role B",
+            company: "Northwind",
+            url: "https://second.test/jobs/2",
+          },
+          {
+            title: "Role C",
+            company: "Northwind",
+            url: "https://third.test/jobs/3",
+          },
+        ],
+      });
+      // A shared destination discovered after the listings were saved.
+      const update = h.jobs.sql(
+        kind === "apply"
+          ? "UPDATE jobs SET apply_url=? WHERE id=?"
+          : "UPDATE jobs SET url=? WHERE id=?",
+      );
+      update.run("https://forms.test/openings/17", h.ids[0]!);
+      update.run("https://forms.test/openings/17?utm_source=other", h.ids[1]!);
+      await h.service.start();
+      h.applications.applyJobs({ selection: { ids: [h.ids[0]!] } });
+      await vi.waitFor(() => expect(h.pending).toHaveLength(1));
+      h.pending[0]!.input.onApplicationSiteKeyChange?.("redirect.test");
+      h.applications.applyJobs({ selection: { ids: h.ids.slice(1) } });
+      await vi.waitFor(() => expect(h.pending).toHaveLength(2));
+      expect(h.startedJobIds).toEqual([h.ids[0], h.ids[2]]);
+      h.pending.shift()!.resolve();
+      await vi.waitFor(() => expect(h.startedJobIds[2]).toBe(h.ids[1]));
+      for (const p of h.pending) p.resolve();
+      await vi.waitFor(() =>
+        expect(
+          h.applications.forJobs(h.ids).every((r) => r.state === "ready"),
+        ).toBe(true),
+      );
+    },
+  );
+
   it("never reloads parked forms to route an idle wake or a new claim", async () => {
     const h = await createQueueHarness({
       useRealScheduler: true,

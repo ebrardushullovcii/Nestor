@@ -3,6 +3,7 @@ import {
   canReclaimWaitingForm,
   measureWaitingFormMemory,
   waitingFormsHaveCapacity,
+  waitingFormsOverBudget,
   WAITING_FORM_MEMORY_BUDGET,
 } from "./waiting-form-memory";
 
@@ -151,4 +152,38 @@ test("includes unique cross-origin OOPIF subframe processes in waiting-form memo
   expect(memory.totalBytes).toBe((150 + 180 + 120 + 150 + 140) * 1024 * 1024);
   expect(memory.overBudget).toBe(true);
   expect(waitingFormsHaveCapacity(memory)).toBe(false);
+});
+
+test("waitingFormsOverBudget catches partial metrics that already exceed budget without false positives on unknown memory", () => {
+  const partialOverBudget = measureWaitingFormMemory({
+    recordedAt,
+    tabs: [
+      { tabId: "measured-a", processId: 1, backgroundThrottled: true },
+      { tabId: "measured-b", processId: 2, backgroundThrottled: true },
+      { tabId: "unmeasured-c", processId: 99, backgroundThrottled: true },
+    ],
+    processes: [
+      { pid: 1, memory: { workingSetSize: 350 * 1024 } },
+      { pid: 2, memory: { workingSetSize: 350 * 1024 } },
+    ],
+  });
+  expect(partialOverBudget.measurementComplete).toBe(false);
+  expect(partialOverBudget.overBudget).toBe(true);
+  expect(waitingFormsOverBudget(partialOverBudget)).toBe(true);
+
+  const unknownOnly = measureWaitingFormMemory({
+    recordedAt,
+    tabs: [{ tabId: "unmeasured", processId: 99, backgroundThrottled: true }],
+    processes: [],
+  });
+  expect(unknownOnly.measurementComplete).toBe(false);
+  expect(unknownOnly.overBudget).toBe(false);
+  expect(waitingFormsOverBudget(unknownOnly)).toBe(false);
+
+  const underBudget = measureWaitingFormMemory({
+    recordedAt,
+    tabs: [{ tabId: "small", processId: 1, backgroundThrottled: true }],
+    processes: [{ pid: 1, memory: { workingSetSize: 200 * 1024 } }],
+  });
+  expect(waitingFormsOverBudget(underBudget)).toBe(false);
 });

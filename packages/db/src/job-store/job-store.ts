@@ -120,7 +120,10 @@ export {
   type PreferencesStore,
 } from "./preferences-store";
 export { createJobSitesStore, type JobSitesStore } from "./job-sites";
-export { createSourceAccessStore } from "./source-access";
+export {
+  createSourceAccessStore,
+  type SourceAccessTaskKind,
+} from "./source-access";
 export {
   createSearchSourcesStore,
   readPersistedJobSearchStatus,

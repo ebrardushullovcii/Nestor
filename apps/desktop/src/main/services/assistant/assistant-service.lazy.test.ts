@@ -55,7 +55,7 @@ it("loads the provider on first use with the saved assistant route for that turn
     expect(resolveAssistantModel({}).kind).toBe("unavailable");
     expect(resolveAssistantModel(env)).toMatchObject({
       kind: "ready",
-      handle: { name: "muse-ember-1.1-free" },
+      handle: { name: "muse-ember-1.1" },
     });
     createAiProviderSettingsStore(store).update({
       configuredInApp: true,

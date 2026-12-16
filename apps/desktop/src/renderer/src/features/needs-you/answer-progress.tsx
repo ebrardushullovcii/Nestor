@@ -1,4 +1,7 @@
-import type { ApplicationRow } from "@nestor/contracts";
+import type {
+  ApplicationRow,
+  NeedsYouTriageCommandOutput,
+} from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
@@ -14,11 +17,33 @@ export type AnswerRecipient = Pick<
   "id" | "jobId" | "title" | "company"
 > & { progressId?: number; startedAttempt?: number | null };
 
+/** The question an answer was saved for and the value saved. */
+export type AnsweredWith = { question: string; value: string };
+
+/**
+ * What an Undo could not take back: forms that had already started with the
+ * answer keep it. Shown beside those applications so it can be reviewed.
+ */
+export type RetainedAnswer = AnsweredWith & {
+  undoId: number;
+  applicationIds: ReadonlySet<number>;
+};
+
+export type UndoOutcome = Pick<
+  NeedsYouTriageCommandOutput<"undo_needs_you_bulk">,
+  "changed" | "alreadyResumed"
+>;
+
 export type AnswerFollowUp = {
   recipients: readonly AnswerRecipient[];
-  setRecipients: (roles: AnswerRecipient[], undoId: number | null) => void;
-  onUndo?: (undoId: number) => void;
+  setRecipients: (
+    roles: AnswerRecipient[],
+    undoId: number | null,
+    answered?: AnsweredWith,
+  ) => void;
+  onUndo?: (undoId: number, outcome?: UndoOutcome) => void;
   dismiss: (shown: readonly AnswerRecipient[]) => void;
+  retained?: RetainedAnswer | null;
 };
 
 type Props = {
@@ -26,7 +51,26 @@ type Props = {
   compact?: boolean;
   onDismiss?: () => void;
   onLeave?: () => void;
+  retained?: RetainedAnswer | null | undefined;
 };
+
+/** A multi-select answer is kept as its exact options; show them as a list. */
+export function answerValueText(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (
+        Array.isArray(parsed) &&
+        parsed.every((entry) => typeof entry === "string")
+      )
+        return parsed.join(", ");
+    } catch {
+      // Not a list: shown as written.
+    }
+  }
+  return trimmed.replace(/\s+/gu, " ");
+}
 
 /** Rows shown before "Show all": the list grows with the page, never in a
  * small scroll box of its own that cuts rows off beside empty space. */
@@ -98,6 +142,7 @@ export function AnswerProgressRows({
   onLeave,
   onDismiss,
   compact,
+  retained,
 }: Props & ReturnType<typeof useAnswerProgress>) {
   const navigate = useNavigate();
   const [error, setError] = useState(false);
@@ -145,8 +190,14 @@ export function AnswerProgressRows({
     const row = record?.jobId === role.jobId ? record : undefined;
     const resumed =
       role.startedAttempt != null && role.startedAttempt === row?.attempt;
-    return { role, row, resumed };
+    // Undo could not reach a form that had already started with the answer.
+    const kept = Boolean(
+      row && role.startedAttempt != null && retained?.applicationIds.has(role.id),
+    );
+    return { role, row, resumed, kept };
   });
+  const keptApplications = applications.filter((item) => item.kept);
+  const keptValue = retained ? answerValueText(retained.value) : "";
   const awaitingApproval = applications.filter(
     ({ row }) => row?.state === "queued" && row.resumeApprovalRequired,
   ).length;
@@ -154,46 +205,172 @@ export function AnswerProgressRows({
     ({ row }) => row?.state === "queued" && !row.resumeApprovalRequired,
   ).length;
   const resumedCount = applications.filter((item) => item.resumed).length;
-  // Leave room for unanswered questions. The full progress list stays
-  // available in place, and opens by default once the inbox is clear.
-  // While another question is open, a batch of identical queued states
-  // needs just one line. A running or blocked form still gets its own row.
-  const summaryOnly = compact && queued > 1 && queued === applications.length && !expanded;
-  const rowLimit = summaryOnly ? 0 : compact ? 1 : PROGRESS_ROWS_SHOWN;
+  const describeRowStatus = (row: ApplicationRow | undefined) => {
+    const status = row && applicationOutcome(row);
+    const review = row?.state === "queued" && row.resumeApprovalRequired;
+    return review
+      ? "Answer saved. Approve the resume to continue."
+      : row?.state === "queued"
+        ? "Queued for Apply"
+        : row?.state === "running"
+          ? row.modelWait
+            ? `${MODEL_WAIT_WORDS[row.modelWait].detail}…`
+            : "Filling in application…"
+          : (status?.text ?? "Application no longer available.");
+  };
+  // Leave room above the fold for open Needs you questions: collapse to a
+  // single summary bar with counts and 1-click expand while open work waits,
+  // and open by default once the inbox is clear.
+  const summaryOnly = Boolean(compact && rows !== null && !expanded);
+  const rowLimit = summaryOnly ? 0 : PROGRESS_ROWS_SHOWN;
   const hidden = expanded
     ? 0
     : Math.max(0, applications.length - rowLimit);
   const shownRows = hidden ? applications.slice(0, rowLimit) : applications;
+  const summaryParts =
+    rows && recipients.length > 1
+      ? [
+          `${recipients.length.toLocaleString()} applications`,
+          queued ? `${queued.toLocaleString()} queued` : null,
+          awaitingApproval
+            ? `${awaitingApproval.toLocaleString()} awaiting resume approval`
+            : null,
+          resumedCount
+            ? `${resumedCount.toLocaleString()} resumed automatically`
+            : null,
+        ].filter(Boolean)
+      : [];
+  const singleCompact =
+    summaryOnly && rows && applications.length === 1
+      ? {
+          label: [applications[0]!.role.company, applications[0]!.role.title]
+            .filter(Boolean)
+            .join(" · "),
+          status: describeRowStatus(applications[0]!.row),
+        }
+      : null;
+  const firstKept = keptApplications[0];
+  // One press from the bar to the running form that kept the earlier answer.
+  const keptLink =
+    summaryOnly && firstKept?.row ? (
+      <Button
+        size="sm"
+        variant="outline"
+        data-answer-retained-open={firstKept.role.id}
+        onClick={() => {
+          if (keptApplications.length === 1) void open(firstKept.role, firstKept.row!);
+          else setExpanded(true);
+        }}
+      >
+        {keptApplications.length === 1
+          ? "Review kept answer"
+          : `Review ${keptApplications.length.toLocaleString()} kept answers`}
+      </Button>
+    ) : null;
+  // One application: the kept value joins its status line, never a third row.
+  const keptInline = Boolean(singleCompact && keptApplications.length === 1);
+  const keptSummary =
+    summaryOnly && firstKept && !keptInline ? (
+      <span
+        className="min-w-0 max-w-full truncate text-xs text-foreground-muted"
+        data-answer-retained-summary
+        title={`Undo kept “${keptValue}” on ${keptApplications.length === 1 ? [firstKept.role.company, firstKept.role.title].filter(Boolean).join(" · ") : `${keptApplications.length} running forms`}`}
+      >
+        <span className="font-medium text-foreground">
+          Kept “{keptValue}”
+        </span>{" "}
+        on{" "}
+        {keptApplications.length === 1
+          ? firstKept.role.company || firstKept.role.title
+          : `${keptApplications.length.toLocaleString()} running forms`}
+      </span>
+    ) : null;
   return (
     <section
       data-answer-progress
+      data-answer-progress-compact={summaryOnly ? "true" : undefined}
       aria-label="Applications continued from Needs you"
-      className="grid min-w-0 gap-2 text-sm"
+      className={
+        summaryOnly
+          ? "flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2 text-sm"
+          : "grid min-w-0 gap-2 text-sm"
+      }
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className={summaryOnly ? "flex flex-1 flex-wrap gap-x-3" : undefined}>
+      <div
+        className={
+          summaryOnly
+            ? "flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5"
+            : "flex items-center justify-between gap-2"
+        }
+      >
+        <div
+          className={
+            summaryOnly
+              ? "flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5"
+              : undefined
+          }
+        >
           <h4 className="font-medium">Applications continued from Needs you</h4>
-          {rows && recipients.length > 1 ? (
-            <p className="text-foreground-muted" data-answer-progress-summary>
-              {[
-                `${recipients.length.toLocaleString()} applications`,
-                queued ? `${queued.toLocaleString()} queued` : null,
-                awaitingApproval ? `${awaitingApproval.toLocaleString()} awaiting resume approval` : null,
-                resumedCount
-                  ? `${resumedCount.toLocaleString()} resumed automatically`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
+          {singleCompact ? (
+            <p
+              // One row: the role name gives way first, so a kept value never
+              // adds a line to the folded bar.
+              className="flex min-w-0 items-baseline gap-x-1.5 text-xs text-foreground-muted"
+              data-answer-application={applications[0]!.role.id}
+              data-answer-progress-summary
+            >
+              <span className="min-w-0 truncate">{singleCompact.label}</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0 whitespace-nowrap font-medium text-foreground">
+                {singleCompact.status}
+              </span>
+              {keptInline ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className="max-w-64 shrink-0 truncate font-medium text-foreground"
+                    data-answer-retained-summary
+                    title={`Undo didn’t reach this form: it kept “${keptValue}”`}
+                  >
+                    Kept “{keptValue}”
+                  </span>
+                </>
+              ) : null}
+            </p>
+          ) : rows && recipients.length > 1 ? (
+            <p
+              className={
+                summaryOnly
+                  ? "text-xs text-foreground-muted"
+                  : "text-foreground-muted"
+              }
+              data-answer-progress-summary
+            >
+              {summaryParts.join(" · ")}
             </p>
           ) : null}
+          {keptSummary}
         </div>
         {summaryOnly ? (
-          <Button aria-expanded={false} size="sm" variant="ghost" onClick={() => setExpanded(true)}>
-            Show all {applications.length.toLocaleString()}
-          </Button>
-        ) : null}
-        {onDismiss ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {keptLink}
+            <Button
+              aria-expanded={false}
+              size="sm"
+              variant="ghost"
+              onClick={() => setExpanded(true)}
+            >
+              {applications.length === 1
+                ? "Show"
+                : `Show all ${applications.length.toLocaleString()}`}
+            </Button>
+            {onDismiss ? (
+              <Button variant="ghost" size="sm" onClick={onDismiss}>
+                Dismiss
+              </Button>
+            ) : null}
+          </div>
+        ) : onDismiss ? (
           <Button variant="ghost" size="sm" onClick={onDismiss}>
             Dismiss
           </Button>
@@ -208,7 +385,7 @@ export function AnswerProgressRows({
         </div>
       ) : (
         <ul className="grid min-w-0 gap-2" aria-live="polite">
-          {shownRows.map(({ role, row, resumed }) => {
+          {shownRows.map(({ role, row, resumed, kept }) => {
             const status = row && applicationOutcome(row);
             const review = row?.state === "queued" && row.resumeApprovalRequired;
             const step = row?.state === "needs_you" || row?.state === "blocked";
@@ -231,16 +408,18 @@ export function AnswerProgressRows({
                       Resumed automatically after an answer
                     </span>
                   ) : null}
+                  {kept && retained ? (
+                    <span
+                      className="text-xs text-foreground"
+                      data-answer-retained={role.id}
+                    >
+                      Undo didn’t reach this form: it had already started
+                      with your earlier answer to {retained.question}:{" "}
+                      <span className="font-medium">“{keptValue}”</span>
+                    </span>
+                  ) : null}
                   <span className="font-medium">
-                    {review
-                      ? "Answer saved. Approve the resume to continue."
-                      : row?.state === "queued"
-                      ? "Queued for Apply"
-                      : row?.state === "running"
-                        ? row.modelWait
-                          ? `${MODEL_WAIT_WORDS[row.modelWait].detail}…`
-                          : "Filling in application…"
-                        : (status?.text ?? "Application no longer available.")}
+                    {describeRowStatus(row)}
                   </span>
                 </div>
                 {row ? (
@@ -253,7 +432,9 @@ export function AnswerProgressRows({
                       ? "Review in Shortlisted"
                       : step
                       ? "View next step"
-                      : status?.review
+                      : kept
+                        ? "Review kept answer"
+                        : status?.review
                         ? "Review application"
                         : "View application"}
                   </Button>
@@ -263,7 +444,7 @@ export function AnswerProgressRows({
           })}
         </ul>
       )}
-      {!summaryOnly && rows && applications.length > rowLimit ? (
+      {!summaryOnly && rows && (compact || applications.length > rowLimit) ? (
         <Button
           aria-expanded={expanded}
           className="justify-self-start"

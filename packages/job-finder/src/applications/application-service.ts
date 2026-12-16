@@ -13,7 +13,10 @@ import {
   withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
-import { applicationIdentity } from "./application-identity";
+import {
+  applicationIdentity,
+  applicationPostingKeys,
+} from "./application-identity";
 import {
   buildConfirmedSubmissionDetails,
   parseReceiptAttemptNumber,
@@ -155,6 +158,7 @@ import {
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
   loadOriginalResumeBytes,
+  originalResumeFileName,
   renderApplicationResume,
   renderReadyJobResume,
 } from "./resume-artifacts";
@@ -169,7 +173,10 @@ import {
   scopeReviewCardToSameOrigin,
 } from "../internal/agent-application-preparation";
 import { withApplicationAuthorityGate } from "../internal/application-authority-gate";
-import { runApplicationSubmissionRuntime } from "../internal/application-submission-runtime";
+import {
+  runApplicationSubmissionRuntime,
+  type ApplicationSubmissionRuntimeInput,
+} from "../internal/application-submission-runtime";
 import {
   explainSendReason,
   sendPressFacts,
@@ -329,6 +336,7 @@ import {
   resolvePacingAndCooldownExclusions,
 } from "./pacing-and-quota";
 import {
+  createFormSendReservations,
   expectedApplicationSiteTarget,
   mergeDeferredApplicationIds,
   resolveSiteQueueExclusions,
@@ -1098,7 +1106,9 @@ export function applyLinkInstruction(
  * sees known location/eligibility context alongside the raw listing.
  */
 export function jobFitFactsInstruction(
-  job: Pick<JobDetail, "fitScore" | "fitSummary" | "fitShort" | "facts">,
+  job: Pick<JobDetail, "fitScore" | "fitSummary" | "fitShort" | "facts"> & {
+    fit?: JobDetail["fit"];
+  },
 ): string | null {
   const parts: string[] = [];
   if (job.fitScore !== null) parts.push(`fitScore=${job.fitScore}`);
@@ -1106,6 +1116,8 @@ export function jobFitFactsInstruction(
     parts.push(`fitShort=${JSON.stringify(job.fitShort.trim())}`);
   if (job.fitSummary?.trim())
     parts.push(`fitSummary=${JSON.stringify(job.fitSummary.trim())}`);
+  if (job.fit?.eligibility)
+    parts.push(`fitEligibility=${JSON.stringify(job.fit.eligibility)}`);
   const { listingLocation, listingCardText, employerPageLocation, employerPosting } =
     job.facts ?? {};
   if (listingLocation || listingCardText)
@@ -1183,6 +1195,30 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   };
   const resumes = createResumeStore(jobs);
   const active = new Map<number, AbortController>();
+  const reserveForm = createFormSendReservations();
+
+  // Both send paths reserve the observed target before arming and release
+  // it only after the submission runtime has written the ledger outcome.
+  async function submitOnObservedForm(input: ApplicationSubmissionRuntimeInput) {
+    const runtime = input.browserRuntime;
+    let release: (() => void) | undefined;
+    try {
+      return await runApplicationSubmissionRuntime({
+        ...input,
+        browserRuntime: {
+          ...runtime,
+          observeApplicationForm: async (...args) => {
+            const form = await runtime.observeApplicationForm(...args);
+            release = await reserveForm(form, input.signal);
+            return form;
+          },
+        },
+      });
+    } finally {
+      release?.();
+    }
+  }
+
   const activeRunState = new Map<
     number,
     {
@@ -1190,6 +1226,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       attempt: number;
       artifact: ApplicationResumeArtifact | null;
       siteKey: string | null;
+      postingKeys: string[];
       hasOpenPress: () => boolean;
       hasUnconfirmedSend: () => boolean;
     }
@@ -2507,7 +2544,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         sourceDocumentId:
           resume.pdfPath === null ? profile.baseResume.id : null,
         exportArtifactId: exportIdentity,
-        fileName: basename(filePath),
+        fileName: resume.pdfPath
+          ? basename(filePath)
+          : originalResumeFileName(profile.baseResume),
         filePath,
         sha256: digest,
         approvedAt: resume.approvedAt,
@@ -3977,7 +4016,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     runtimeInput.now,
                     pressReview,
                   );
-                  return runApplicationSubmissionRuntime(runtimeInput)
+                  return submitOnObservedForm(runtimeInput)
                     .then((result) => {
                       recordSendPress(sendCallId, result);
                       return result;
@@ -4015,7 +4054,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   : { requestsAfterClick: requests }),
                 outcome: receipt?.outcome ?? null,
                 content: receipt
-                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt} (local ${formatLocalClockWithOffset(new Date(receipt.attemptedAt))}), ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome (if the site reports a future scheduled release, Undo window, or delayed/pending acknowledgement with or without an explicit countdown, pass receiptCheck { checkAt, reason } on outcome 'uncertain' so Nestor checks automatically without resending). ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
+                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt} (local ${formatLocalClockWithOffset(new Date(receipt.attemptedAt))}), ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then settle that sendCallId — when the outcome is clear and no further page action is needed, pass sendOutcome directly inside finish (or call record_send_outcome and finish together in this same turn) instead of taking an extra turn; otherwise call record_send_outcome with that sendCallId and your observed outcome (if the site reports a future scheduled release, Undo window, or delayed/pending acknowledgement with or without an explicit countdown, pass receiptCheck { checkAt, reason } on outcome 'uncertain' so Nestor checks automatically without resending). ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
                   : sent.status === "blocked"
                     ? `${sent.detail} No press was issued for this call and nothing reached the employer; this is not the employer's answer.`
                     : "detail" in sent
@@ -5705,7 +5744,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             loadResumeBytes: outgoing.loadBytes,
             now: new Date().toISOString(),
             signal,
-            runSubmission: runApplicationSubmissionRuntime,
+            runSubmission: submitOnObservedForm,
           });
           if ("outcome" in outcome && outcome.outcome) {
             applications.recordSubmission(row.id, row.attempt, outcome.outcome);
@@ -6125,6 +6164,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             applications,
             candidates: applications.claimableWork(rejectedRequests, recheck, deferredByPacing),
             occupiedSiteKeys: occupiedSiteKeys(),
+            activePostingKeys: new Set(
+              [...activeRunState.values()].flatMap((run) => run.postingKeys),
+            ),
             sitePausedUntil: browser.applicationSitePausedUntil?.bind(browser),
           });
           scheduleSiteCooldownWake(sites.nextWakeAt);
@@ -6163,15 +6205,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     controller: AbortController,
   ): Promise<void> {
     active.set(row.id, controller);
+    const job = jobs.getJob(row.jobId);
     activeRunState.set(row.id, {
       jobId: row.jobId,
       attempt: row.attempt,
       artifact: null,
-      siteKey: expectedApplicationSiteTarget(
-        row,
-        jobs.getJob(row.jobId),
-        applications,
-      ).siteKey,
+      siteKey: expectedApplicationSiteTarget(row, job, applications).siteKey,
+      postingKeys: job ? applicationPostingKeys(job) : [],
       hasOpenPress: () => false,
       hasUnconfirmedSend: () => false,
     });
@@ -6910,7 +6950,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       source: resume?.pdfPath ? "tailored_export" : "original_upload",
       sourceDocumentId: resume?.pdfPath ? null : profile.baseResume.id,
       exportArtifactId: null,
-      fileName: basename(filePath),
+      fileName: resume?.pdfPath
+        ? basename(filePath)
+        : originalResumeFileName(profile.baseResume),
       filePath,
       ...(digest ? { sha256: digest } : {}),
       approvedAt: resume?.approvedAt ?? null,
@@ -6940,10 +6982,32 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
     let checked = false;
     let rescheduledCheckAt: number | null = null;
+    const persistFollowUp = () => {
+      if (!row || rescheduledCheckAt === null || controller.signal.aborted || stopped)
+        return false;
+      const current = applications.getApplication(id);
+      if (current?.attempt !== row.attempt || current.state !== "uncertain")
+        return false;
+      // A check that came due while the model was finishing is still owed.
+      // The worker will pick it up once this investigation releases the row.
+      if (current.receiptCheckAt !== new Date(rescheduledCheckAt).toISOString()) {
+        applications.scheduleReceiptCheck(id, row.attempt, {
+          checkAt: rescheduledCheckAt,
+          reschedule: true,
+        });
+      }
+      return true;
+    };
     const operation = runCheckUncertainSend(id, controller.signal, {
       automatic: options.automatic,
-      onScheduleReceiptCheck: (checkAt) => {
+      onScheduleReceiptCheck: (checkAt = rescheduledCheckAt) => {
+        if (!row || controller.signal.aborted || stopped) return;
+        if (checkAt === null && rescheduledCheckAt !== null)
+          applications.finishReceiptCheck(id, row.attempt);
         rescheduledCheckAt = checkAt;
+        // Persist before acknowledging the tool. A later receipt revision
+        // can clear the pending row, so restore it on each uncertain report.
+        persistFollowUp();
       },
     })
       .then((result) => {
@@ -6962,21 +7026,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
       .finally(() => {
         try {
-          const latestRow = applications.getApplication(id);
-          const canReschedule =
-            rescheduledCheckAt !== null &&
-            rescheduledCheckAt > Date.now() &&
-            !controller.signal.aborted &&
-            !stopped &&
-            row !== null &&
-            latestRow?.attempt === row.attempt &&
-            latestRow.state === "uncertain";
-          if (canReschedule && row) {
-            applications.scheduleReceiptCheck(id, row.attempt, {
-              checkAt: rescheduledCheckAt!,
-              reschedule: true,
-            });
-          } else if (
+          if (
+            !persistFollowUp() &&
             (row?.receiptCheckPending || row?.receiptCheckInterruption) &&
             !controller.signal.aborted &&
             !stopped
@@ -7015,7 +7066,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     signal: AbortSignal,
     options: {
       automatic: boolean;
-      onScheduleReceiptCheck: (checkAt: number | null) => void;
+      onScheduleReceiptCheck: (checkAt?: number | null) => void;
     },
   ): Promise<CheckUncertainSendResult> {
     const row = applications.getApplication(id);
@@ -7510,7 +7561,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           decision.outcome === "failed"
                         ) {
                           options.onScheduleReceiptCheck(null);
+                          return "";
                         }
+                        options.onScheduleReceiptCheck();
                         return "";
                       };
                       if (ledger && previous) {

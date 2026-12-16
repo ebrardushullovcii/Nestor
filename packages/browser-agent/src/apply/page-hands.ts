@@ -169,25 +169,25 @@ function radioOptionLabel(control: RawApplyControl): string {
   return label;
 }
 
+function unnamedRadioIdentity(entry: RawApplyControl): string {
+  return JSON.stringify([
+    entry.frame ?? null,
+    entry.scopeKey ?? "root",
+    entry.rowScopeKey ?? null,
+    entry.groupLabel.trim(),
+    entry.sectionPath ?? [],
+  ]);
+}
+
 /** Nameless ARIA options still belong to their observed question group. */
-function radioGroupKey(control: RawApplyControl, page: RawApplyPage): string {
+function radioGroupKey(
+  control: RawApplyControl,
+  unnamedRadioPeers: ReadonlyMap<string, readonly RawApplyControl[]>,
+): string {
   if (control.name.trim())
     return `${control.scopeKey ?? "root"}:name:${control.name.trim()}`;
-  const identity = (entry: RawApplyControl) =>
-    JSON.stringify([
-      entry.frame ?? null,
-      entry.scopeKey ?? "root",
-      entry.rowScopeKey ?? null,
-      entry.groupLabel.trim(),
-      entry.sectionPath ?? [],
-    ]);
-  const key = identity(control);
-  const peers = page.controls.filter(
-    (entry) =>
-      toControlKind(entry) === "radio" &&
-      !entry.name.trim() &&
-      identity(entry) === key,
-  );
+  const key = unnamedRadioIdentity(control);
+  const peers = unnamedRadioPeers.get(key) ?? [];
   const labels = peers.map(radioOptionLabel);
   // Equal labels can be separate, equally worded questions. Wording alone
   // must not collapse them into a choice the page never established.
@@ -269,6 +269,14 @@ export function buildApplyFormObservation(
         !control.disabled &&
         control.inputType.toLowerCase() === "password",
     ) || /\b(?:sign[ -]?in|log[ -]?in)\b/iu.test(`${raw.title} ${raw.url}`);
+  const unnamedRadioPeers = new Map<string, RawApplyControl[]>();
+  for (const entry of raw.controls) {
+    if (toControlKind(entry) !== "radio" || entry.name.trim()) continue;
+    const key = unnamedRadioIdentity(entry);
+    const list = unnamedRadioPeers.get(key);
+    if (list) list.push(entry);
+    else unnamedRadioPeers.set(key, [entry]);
+  }
   const controls: ApplyFormControl[] = raw.controls.map((rawControl) => {
     const kind = toControlKind(rawControl);
     const inputType = rawControl.inputType.toLowerCase();
@@ -400,7 +408,7 @@ export function buildApplyFormObservation(
             choiceGroupKey:
               rawControl.choiceGroupKey ??
               (kind === "radio"
-                ? radioGroupKey(rawControl, raw)
+                ? radioGroupKey(rawControl, unnamedRadioPeers)
                 : rawControl.name.trim()
                   ? `${rawControl.scopeKey ?? "root"}:name:${rawControl.name.trim()}`
                   : `ref:${rawControl.ref ?? `c${rawControl.index}`}`),
@@ -452,28 +460,38 @@ export function buildApplyFormObservation(
   // the chosen value. Treating each unselected option as a separate empty
   // required field makes an agent overwrite a valid Yes with No (and vice
   // versa) while trying to satisfy an impossible form state.
+  const choiceGroups = new Map<string, ApplyFormControl[]>();
   for (const control of controls) {
-    if (control.kind !== "radio" && control.kind !== "checkbox") continue;
-    const groupKey = control.choiceGroupKey;
-    if (!groupKey) continue;
-    const group = controls.filter(
-      (candidate) =>
-        candidate.kind === control.kind &&
-        candidate.choiceGroupKey === groupKey,
-    );
-    if (control.kind === "checkbox" && group.length < 2) continue;
-    if (control.kind === "radio" || !control.required)
-      control.answered = group.some((candidate) => candidate.checked);
-    // Radio choices must pass through the same saved-answer matching as a
-    // select. Otherwise a saved prose answer appears usable until every
-    // individual radio is refused, without a question for the person.
-    if (control.kind === "checkbox") control.answerControlType = "multi_choice";
+    if (
+      (control.kind !== "radio" && control.kind !== "checkbox") ||
+      !control.choiceGroupKey
+    )
+      continue;
+    const key = `${control.kind}:${control.choiceGroupKey}`;
+    const group = choiceGroups.get(key);
+    if (group) group.push(control);
+    else choiceGroups.set(key, [control]);
+  }
+  for (const group of choiceGroups.values()) {
+    const first = group[0];
+    if (!first) continue;
+    const kind = first.kind;
+    if (kind === "checkbox" && group.length < 2) continue;
+    const anyChecked = group.some((candidate) => candidate.checked);
     const visibleGroup = group.some((candidate) => candidate.visible)
       ? group.filter((candidate) => candidate.visible)
       : group;
-    control.options = visibleGroup.map(
+    const options = visibleGroup.map(
       (candidate) => candidate.label || candidate.value,
     );
+    for (const control of group) {
+      if (kind === "radio" || !control.required) control.answered = anyChecked;
+      // Radio choices must pass through the same saved-answer matching as a
+      // select. Otherwise a saved prose answer appears usable until every
+      // individual radio is refused, without a question for the person.
+      if (kind === "checkbox") control.answerControlType = "multi_choice";
+      control.options = [...options];
+    }
   }
 
   const actions: ApplyFormAction[] = raw.actions.map((rawAction) => ({

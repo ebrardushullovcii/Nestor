@@ -184,7 +184,8 @@ it("asks identical wording with different choice lists once, fills each list it 
     cards.find((group) => group.taskIds.includes(typed.id))?.taskIds,
   ).toEqual([typed.id]);
 
-  // An answer both lists offer settles both and saves both keys.
+  // An answer both lists offer settles both, while saving ONE truthful row
+  // under the lead question rather than fabricating a copy under the sibling key.
   const both = memory.answerGroup({
     taskIds: card.taskIds,
     answer: "3",
@@ -197,12 +198,16 @@ it("asks identical wording with different choice lists once, fills each list it 
   expect(
     jobs
       .sql(
-        "SELECT answer_key, site_origin, answer FROM form_answers ORDER BY answer_key",
+        "SELECT answer_key, site_origin, prompt, answer FROM form_answers ORDER BY answer_key",
       )
       .all(),
   ).toEqual([
-    { answer_key: "companies-a", site_origin: "", answer: "3" },
-    { answer_key: "companies-b", site_origin: "", answer: "3" },
+    {
+      answer_key: "companies-a",
+      site_origin: "",
+      prompt: COMPANIES,
+      answer: "3",
+    },
   ]);
   expect(memory.undoBulk({ undoId: both.undoId! }).skipped).toBe(0);
 
@@ -807,4 +812,60 @@ it("undoes a role's answer after the model's review reopened that role for its o
     )?.applications,
   ).toEqual([]);
   expect(claimAll(applications)).toEqual([]);
+});
+
+it("keeps a forgotten copy as withdrawn history on the waiting form, including after restart and Undo", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "nestor-forget-linked-"));
+  folders.push(dir);
+  const db = path.join(dir, "jobs.sqlite");
+  const store = open(db);
+  const [first, second] = running(store, ["Original", "Copied"]);
+  const memory = store.applications.needsYou;
+  const prior = "EUR 45,000 gross per year";
+  const original = {
+    key: "expected-eur", prompt: "Expected annual salary (EUR)?",
+    scope: { siteOrigin: SITE }, answerScope: "global", factKey: "eur_gross",
+  } as const;
+  const copied = {
+    ...original, key: "expected-inr", prompt: "Expected CTC (INR lakhs)?",
+    factKey: "ctc_inr", scope: { siteOrigin: "https://second.example.test" },
+  };
+  const q = ask(store.applications, first!, original);
+  ask(store.applications, second!, { key: "current", prompt: "Current CTC?" });
+  const old = ask(store.applications, second!, { ...copied, sameAsTaskId: q.id });
+  // Recreate two rows from the pre-upgrade bulk save. Only the first was
+  // supplied by the person. The second was copied under a different key.
+  for (const [task, source] of [[q, original], [old, copied]] as const) {
+    store.jobs.sql("UPDATE needs_you SET answer=?, resolved_at=10 WHERE id=?")
+      .run(prior, task.id);
+    store.jobs.sql(`INSERT INTO form_answers
+      (answer_key,country,site_origin,prompt,answer,input,options_json,updated_at)
+      VALUES (?, '', '', ?, ?, 'text','[]',10)`).run(source.key, source.prompt, prior);
+  }
+  const exact = () => store.jobs.sql("SELECT * FROM needs_you WHERE id=?").get(old.id);
+  const before = exact();
+  const id = memory.listAnswers({}).rows.find((r) => r.prompt === copied.prompt)!.id;
+  const change = memory.changeAnswers(() => memory.forgetAnswers({ ids: [id] }));
+  expect(change.value).toBe(1);
+  expect(change.undoCount).toBe(1);
+  expect(exact()).toEqual(before);
+  expect(memory.answeredFields(first!.id)[0]).not.toHaveProperty("withdrawnAt");
+  expect(memory.findAnswer(original.key)).toBe(prior);
+  expect(state(store.jobs, second!.id)?.state).toBe("needs_you");
+  store.jobs.close();
+
+  const reopened = open(db);
+  const after = reopened.applications.needsYou;
+  const lookup = () => after.answersForQuestions(second!.id,
+    [{ key: copied.key, prompt: copied.prompt, reusePrompt: true }], copied.scope.siteOrigin);
+  const [history] = after.answeredFields(second!.id);
+  expect(history?.answer).toBe(prior);
+  expect(history?.withdrawnAt).toBeGreaterThan(10);
+  expect(lookup()).toEqual([]);
+  expect(after.undoAnswerChange(change.undoId!)).toEqual({changed: 1, skipped: 0});
+  expect(after.answeredFields(second!.id)[0]).not.toHaveProperty("withdrawnAt");
+  expect(lookup()).toMatchObject([{answer: prior}]);
+  expect(after.forgetAnswers({filter: {text: "lakhs"}, except: []})).toBe(1);
+  expect(request(reopened.applications, second!, copied).status).toBe("needs_you");
+  expect(after.answeredFields(second!.id)[0]).toHaveProperty("withdrawnAt");
 });

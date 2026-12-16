@@ -233,7 +233,7 @@ async function readDestinationPage(
     url: observedUrl,
     expectedTitle,
   });
-  const body = readListingHtml(rawHtml, expectedTitle ?? "", page.visibleText);
+  const body = readListingHtml(rawHtml, expectedTitle ?? "", page.visibleText, observedUrl);
   if (
     !structured &&
     body.text.trim().length < 200 &&
@@ -248,7 +248,7 @@ async function readDestinationPage(
     };
   }
 
-  const cleanText = readCleanPageText(rawHtml, { stripNavAndFooter: true });
+  const cleanText = body.scopedLinks ? body.text : readCleanPageText(rawHtml, { stripNavAndFooter: true });
   const cleanBodyOnly = stripPageHeaderLines(cleanText);
   const hasVisibleBody = body.text.trim().length >= 25;
   const hasCleanBody = cleanBodyOnly.length >= 25;

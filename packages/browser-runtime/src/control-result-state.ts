@@ -31,7 +31,7 @@ function cleanHeldItem(value: string): string {
     .trim();
 }
 
-function readBaseControlResultState(
+export function readBaseControlResultState(
   target: Element,
   listboxTriggerSelector: string,
 ) {
@@ -172,11 +172,16 @@ function readBaseControlResultState(
 }
 
 type BaseControlResultState = ReturnType<typeof readBaseControlResultState>;
-type CombinedControlResultBundle = {
+export type CombinedControlResultBundle = {
   base: BaseControlResultState;
   custom: ReturnType<typeof collectCustomComboboxStates>[number][1] | null;
   ownListboxItems: string[] | null;
 };
+
+export const COMBINED_CONTROL_RESULT_STATE_ARG = {
+  listboxTriggerSelector: APPLY_LISTBOX_TRIGGER_SELECTOR,
+  listboxMark: "data-nestor-option-list",
+} as const;
 
 // Fixed in-package browser reader combining base state, custom combobox state,
 // and own listbox items into one CDP evaluation.
@@ -204,20 +209,11 @@ const compileCombinedControlResultState = new Function(
   target: Element,
   arg: { listboxTriggerSelector: string; listboxMark: string },
 ) => CombinedControlResultBundle;
-const readCombinedControlResultState = compileCombinedControlResultState();
+export const readCombinedControlResultState = compileCombinedControlResultState();
 
-export async function controlResultState(
-  locator: Locator,
-): Promise<NonNullable<ApplyWriteResult["controlState"]>> {
-  const bundle = await evaluatePresent(
-    locator,
-    readCombinedControlResultState,
-    {
-      listboxTriggerSelector: APPLY_LISTBOX_TRIGGER_SELECTOR,
-      listboxMark: "data-nestor-option-list",
-    },
-  ).catch(() => null);
-
+export function finalizeControlResultState(
+  bundle: CombinedControlResultBundle | null | undefined,
+): NonNullable<ApplyWriteResult["controlState"]> {
   if (!bundle?.base || !bundle.base.present) return { present: false };
 
   const {
@@ -300,4 +296,15 @@ export async function controlResultState(
   }
 
   return result;
+}
+
+export async function controlResultState(
+  locator: Locator,
+): Promise<NonNullable<ApplyWriteResult["controlState"]>> {
+  const bundle = await evaluatePresent(
+    locator,
+    readCombinedControlResultState,
+    COMBINED_CONTROL_RESULT_STATE_ARG,
+  ).catch(() => null);
+  return finalizeControlResultState(bundle);
 }

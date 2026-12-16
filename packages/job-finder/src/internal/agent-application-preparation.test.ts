@@ -2053,11 +2053,11 @@ describe("toApplyDocuments", () => {
       const input = executionInput();
       const base = input.profile.baseResume;
       expect(originalProfileResume(base)).toBeUndefined();
-      const storagePath = join(dir, "original.pdf");
+      const storagePath = join(dir, "1797364790176_1793953887560_original.pdf");
       const bytes = Buffer.from("Synthetic original document");
       const digest = createHash("sha256").update(bytes).digest("hex");
       const original = originalProfileResume({
-        ...base, storagePath, fileName: "folder/original.pdf", sha256: digest,
+        ...base, storagePath, fileName: "folder\\1793953887560_original.pdf", sha256: digest,
       });
       const documents = toApplyDocuments(input, original);
       expect(documents.map(file => file.fileName)).toEqual([

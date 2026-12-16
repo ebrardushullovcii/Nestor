@@ -279,10 +279,16 @@ export function isControlAnswered(control: ApplyFormControl): boolean {
     case "checkbox":
     case "radio":
       return control.checked;
-    case "select":
+    case "select": {
       // A native select can display placeholder text while its submitted value
-      // is still empty. The label is presentation; the value is the answer.
-      return control.value.trim().length > 0 && !control.invalid;
+      // is empty or holds a hidden mobile fallback sentinel ("blank"). The
+      // label is presentation; the backing value and DOM validity decide.
+      const value = control.value.trim();
+      if (!value || (!control.visible && value === "blank")) {
+        return false;
+      }
+      return !control.invalid;
+    }
     case "combobox":
       return (
         control.selectedOptionLabel.trim().length > 0 ||

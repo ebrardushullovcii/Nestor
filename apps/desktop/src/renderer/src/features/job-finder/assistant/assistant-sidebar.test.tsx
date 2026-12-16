@@ -243,9 +243,13 @@ describe("undocking", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Close the assistant" }),
     );
-    // Still drawn while it slides out, and nothing in it takes focus.
+    // Still drawn while it slides out, and nothing in it takes focus or pointer clicks.
     expect(aside.hasAttribute("data-assistant-leaving")).toBe(true);
     expect(aside.className).not.toMatch(/(^|\s)hidden(\s|$)/);
+    expect(aside.className).toMatch(/(^|\s)pointer-events-none(\s|$)/);
+    expect(aside.style.maxWidth).toBe(
+      "calc(100vw - var(--job-finder-side-width, 0px))",
+    );
     expect(aside.hasAttribute("inert")).toBe(true);
     fireEvent.animationEnd(aside);
     expect(aside.hasAttribute("data-assistant-leaving")).toBe(false);
@@ -706,7 +710,10 @@ describe("following the latest", () => {
     // The person scrolls up: growth no longer moves the thread.
     size.top = 200;
     fireEvent.scroll(thread);
-    await screen.findByRole("button", { name: /Jump to latest/ });
+    const jump = await screen.findByRole("button", { name: /Jump to latest/ });
+    // Rendered outside the scrollable thread so it never overlaps card action buttons.
+    expect(jump.closest("[data-assistant-thread]")).toBeNull();
+    expect(jump.closest("[data-assistant-jump-slot]")).not.toBeNull();
     scrolls.length = 0;
     size.height = 1400;
     resized();

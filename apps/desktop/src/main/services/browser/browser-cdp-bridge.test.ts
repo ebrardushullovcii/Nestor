@@ -984,4 +984,32 @@ describe("scoped embedded browser transport", () => {
       expect(endFrameSubscription).toHaveBeenCalledTimes(1),
     );
   });
+
+  test("synchronous host onAutomationCommand fast path handles rapid Runtime/Input bursts cleanly", async () => {
+    const activity = vi.fn<
+      (pageId: string, active: boolean, needsFocus?: boolean) => undefined
+    >(() => undefined);
+    const { transport } = await fixture({ onAutomationCommand: activity });
+    const client = await connect(transport);
+    await client.send("Target.setAutoAttach", { autoAttach: true });
+    const session = String(
+      client.messages.find(
+        (message) => message.method === "Target.attachedToTarget",
+      )?.params?.sessionId,
+    );
+
+    for (let i = 0; i < 15; i += 1) {
+      const res = await client.send(
+        "Runtime.evaluate",
+        { expression: `${i}` },
+        session,
+      );
+      expect(res.error).toBeUndefined();
+    }
+    expect(activity).toHaveBeenCalledTimes(30);
+    expect(activity.mock.calls.filter(([, active]) => active)).toHaveLength(15);
+    expect(activity.mock.calls.filter(([, active]) => !active)).toHaveLength(
+      15,
+    );
+  });
 });

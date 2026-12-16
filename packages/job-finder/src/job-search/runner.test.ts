@@ -2491,7 +2491,9 @@ test("an explicit Assistant batch visits only its three sites and never falls ba
   }
 });
 
-test("900 sites have compact progress and paged results; a repeat does not reread or refit saved jobs", async () => {
+// This exercises two full SQLite searches under the same worker load as the
+// rest of the suite. The assertions are about bounded progress and reuse.
+test("900 sites have compact progress and paged results; a repeat does not reread or refit saved jobs", { timeout: 30_000 }, async () => {
   const { runner, store, engine, context } = setup();
   const sites = createJobSitesStore(store);
   sites.add({

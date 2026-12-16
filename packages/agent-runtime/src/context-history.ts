@@ -4,14 +4,42 @@ import type {
   AgentLoopToolOutcome,
 } from "./agent-loop";
 
+const messageCharsCache = new WeakMap<
+  AgentLoopMessage,
+  {
+    content: string;
+    toolCalls: unknown;
+    continuationText: string | undefined;
+    chars: number;
+  }
+>();
+
 export function contextMessageChars(message: AgentLoopMessage): number {
-  return (
+  const toolCalls = message.role === "assistant" ? message.toolCalls : undefined;
+  const continuationText =
+    message.role === "assistant" ? message.continuation?.text : undefined;
+  const cached = messageCharsCache.get(message);
+  if (
+    cached &&
+    cached.content === message.content &&
+    cached.toolCalls === toolCalls &&
+    cached.continuationText === continuationText
+  ) {
+    return cached.chars;
+  }
+  const chars =
     message.content.length +
     (message.role === "assistant"
-      ? (message.continuation?.text.length ?? 0) +
-        JSON.stringify(message.toolCalls ?? []).length
-      : 0)
-  );
+      ? (continuationText?.length ?? 0) +
+        (toolCalls ? JSON.stringify(toolCalls).length : 2)
+      : 0);
+  messageCharsCache.set(message, {
+    content: message.content,
+    toolCalls,
+    continuationText,
+    chars,
+  });
+  return chars;
 }
 
 /** Model-window recovery, not a spending limit. Archived messages remain readable verbatim. */

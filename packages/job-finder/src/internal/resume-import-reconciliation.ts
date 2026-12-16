@@ -281,6 +281,11 @@ function normalizeLocationForComparison(value: string): string {
   );
 }
 
+// Punctuation carries meaning in UTC offsets and IANA zone identifiers.
+function comparableScalar(key: string, value: string): string {
+  return key === "timeZone" ? value.trim().toLowerCase() : normalizeText(value);
+}
+
 function normalizePhoneDigits(value: string): string {
   return value.replace(/\D/gu, "");
 }
@@ -395,7 +400,10 @@ function scalarValueConflictsWithWorkspace(
         normalizeLocationForComparison(candidate.value)
       );
     }
-    return normalizeText(currentValue) !== normalizeText(candidate.value);
+    return (
+      comparableScalar(candidate.target.key, currentValue) !==
+      comparableScalar(candidate.target.key, candidate.value)
+    );
   }
 
   if (typeof currentValue === "number" && typeof candidate.value === "number") {
@@ -534,7 +542,10 @@ export function scalarValueMatchesCandidate(
         : "";
       return Boolean(savedCity && normalizedCandidate === savedCity);
     }
-    return normalizeText(currentValue) === normalizeText(candidate.value);
+    return (
+      comparableScalar(candidate.target.key, currentValue) ===
+      comparableScalar(candidate.target.key, candidate.value)
+    );
   }
 
   if (
@@ -599,7 +610,10 @@ export function shouldPreferCandidateOverExistingValue(
       typeof currentValue === "string" &&
       typeof candidate.value === "string"
     ) {
-      return normalizeText(currentValue) !== normalizeText(candidate.value);
+      return (
+        comparableScalar(candidate.target.key, currentValue) !==
+        comparableScalar(candidate.target.key, candidate.value)
+      );
     }
 
     return currentValue !== candidate.value;
@@ -770,10 +784,18 @@ function normalizeRecordCandidateValue(
       // the next (company/employer, highlights/bullets, current/present).
       // Reading the aliases keeps the employer and the bullets instead of
       // silently dropping them into an empty card.
-      const rawEndDate = readAliasString(value, ["endDate", "end", "to"]);
-      const endDateSaysCurrent =
-        rawEndDate !== null &&
-        /^(?:present|current|now|ongoing)$/i.test(rawEndDate.trim());
+      const rawEndDate = readAliasDateText(value, [
+        "endDate",
+        "end",
+        "to",
+        "endYear",
+      ]);
+      const isCurrent =
+        value.isCurrent === true ||
+        value.current === true ||
+        value.isPresent === true ||
+        (rawEndDate !== null &&
+          /^(?:present|current|now|ongoing)$/i.test(rawEndDate.trim()));
       const rawTitle = readAliasString(value, [
         "title",
         "role",
@@ -807,16 +829,10 @@ function normalizeRecordCandidateValue(
         location: readAliasString(value, ["location"]),
         workMode: toStringArray(value.workMode ?? value.workModes),
         startDate: canonicalizeRecordDateText(
-          readAliasString(value, ["startDate", "start", "from"]),
+          readAliasDateText(value, ["startDate", "start", "from", "startYear"]),
         ),
-        endDate: endDateSaysCurrent
-          ? null
-          : canonicalizeRecordDateText(rawEndDate),
-        isCurrent:
-          value.isCurrent === true ||
-          value.current === true ||
-          value.isPresent === true ||
-          endDateSaysCurrent,
+        endDate: isCurrent ? null : canonicalizeRecordDateText(rawEndDate),
+        isCurrent,
         summary: readAliasString(value, ["summary", "description", "overview"]),
         achievements: toNarrativeStringArray(
           value.achievements ??
@@ -1392,6 +1408,13 @@ function enrichRecordCandidateFromSiblings(
       if (key === "companyName" && keepEmployerEmpty) {
         continue;
       }
+      // An open end and a dated end are alternative readings of one
+      // fact. Never borrow one half from a sibling with the other reading.
+      if (
+        (key === "endDate" && merged.isCurrent) ||
+        (key === "isCurrent" && merged.endDate)
+      )
+        continue;
       const current = merged[key];
       if (Array.isArray(current) && Array.isArray(siblingValue)) {
         const stringValues = [
@@ -3035,7 +3058,8 @@ function hasTextVisionMaterialConflict(
           return digits;
         }
       }
-      return normalizeText(
+      return comparableScalar(
+        candidate.target.key,
         candidate.valuePreview ??
           buildValuePreview(candidate.value) ??
           JSON.stringify(candidate.value),
@@ -3525,6 +3549,7 @@ export function reconcileCandidates(
     }
 
     if (
+      !options.readByModel &&
       candidate.target.key === "phone" &&
       isClearlyResumeDateRange(candidate.value)
     ) {

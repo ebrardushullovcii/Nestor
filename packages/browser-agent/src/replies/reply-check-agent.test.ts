@@ -580,4 +580,58 @@ describe("runReplyCheckAgent", () => {
     expect(webmailUrlForEmail("riley@northwind.example")).toBe("https://mail.google.com/mail/u/0/");
     expect(webmailUrlForEmail(null)).toBe("https://mail.google.com/mail/u/0/");
   });
+
+  it("instructs the reply-check agent to restore unread state on threads that were unread before opening", async () => {
+    const seenPrompts: string[] = [];
+    const llmClient: LLMClient = {
+      chatWithTools: vi.fn((messages: ReadonlyArray<{ content?: unknown }>) => {
+        for (const msg of messages) {
+          if (typeof msg.content === "string") seenPrompts.push(msg.content);
+        }
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "call_finish",
+              type: "function" as const,
+              function: {
+                name: "finish_reply_check",
+                arguments: JSON.stringify({
+                  mailboxStatus: "available",
+                  statusNote: "Checked inbox.",
+                  findings: [],
+                  ambiguous: [],
+                }),
+              },
+            },
+          ],
+        });
+      }),
+    };
+    const hands = {
+      observe: vi.fn(() => Promise.resolve(observation())),
+      clickElement: vi.fn(),
+      followLink: vi.fn(),
+      navigate: vi.fn(),
+      goBack: vi.fn(),
+      scroll: vi.fn(),
+      typeText: vi.fn(),
+      pressKey: vi.fn(),
+      readText: vi.fn(() => Promise.resolve("")),
+    } as unknown as ApplyPageHands;
+
+    const result = await runReplyCheckAgent({
+      hands,
+      llmClient,
+      mailboxUrl: "http://127.0.0.1:47950/reply-mailbox/synth/inbox",
+      candidateName: "Riley",
+      candidateEmail: "riley@gmail.com",
+      applications: [],
+      timeZone: "UTC",
+      nowIso: "2026-12-16T00:00:00Z",
+      signal: new AbortController().signal,
+    });
+    expect(result.mailboxStatus).toBe("available");
+    expect(seenPrompts.join("\n")).toContain("Mark as unread");
+    expect(seenPrompts.join("\n")).toContain("Preserve the person's unread state");
+  });
 });

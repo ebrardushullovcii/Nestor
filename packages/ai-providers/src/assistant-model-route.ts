@@ -31,7 +31,7 @@ function parsePositiveInteger(
  * The assistant sidebar's model route metadata (ADR 0037), decoupled from
  * HTTP/SDK client construction so status checks do not load provider SDKs.
  */
-export const DEFAULT_ASSISTANT_MODEL = "muse-ember-1.1-free";
+export const DEFAULT_ASSISTANT_MODEL = "muse-ember-1.1";
 export const DEFAULT_ASSISTANT_API_MODE: ModelApiMode = "responses";
 export const DEFAULT_ASSISTANT_REASONING_EFFORT: ModelReasoningEffort = "high";
 export const ALTERNATIVE_ASSISTANT_MODEL = "deepseek-v4.1-flash";

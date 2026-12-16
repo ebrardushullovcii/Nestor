@@ -175,14 +175,22 @@ test("shows 30-day spend, fit >= 65 count, cost per fit, and submit conversion o
     expect(orderedIds).toEqual([zeroYield.id, direct.id]);
   });
 
-  // Detail card for the selected zero-yield burner shows exact spend & ∞ cost/fit.
+  // Detail card and row for the zero-yield burner use plain English, never literal ∞.
+  const zeroYieldRow = container.querySelector(
+    `[data-list-row-id="${zeroYield.id}"]`,
+  );
+  expect(zeroYieldRow?.textContent).toContain("No matches ≥ 65 yet");
+  expect(zeroYieldRow?.textContent).not.toContain("∞");
   expect((await screen.findByTestId("site-yield-spend")).textContent).toBe(
     "$1.47",
   );
   expect(screen.getByTestId("site-yield-fit65").textContent).toBe("0");
-  expect(screen.getByTestId("site-yield-cost-per-fit").textContent).toContain(
-    "∞",
+  expect(screen.getByTestId("site-yield-cost-per-fit").textContent).toBe(
+    "No matches ≥ 65 yet",
   );
+  expect(
+    screen.getByTestId("site-yield-cost-per-fit").textContent,
+  ).not.toContain("∞");
   expect(screen.getByTestId("site-yield-submit-rate").textContent).toBe("—");
   const link = screen.getByRole("link", {
     name: "Review saved jobs in Found · All dates",

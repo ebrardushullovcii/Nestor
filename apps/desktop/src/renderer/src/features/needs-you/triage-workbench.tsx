@@ -330,7 +330,7 @@ export function TriageWorkbench(props: {
           return {
             title: kept
               ? `Nothing skipped.${kept}`
-              : "Nothing skipped: a job site sign-in stays until you sign in.",
+              : "Nothing skipped: a job site step stays until the site can be read.",
             tone: "warning",
           };
         },
@@ -456,7 +456,11 @@ export function TriageWorkbench(props: {
         (result) =>
           answerReceipt(result, group.lead, scope === "global" ? [] : roles),
       );
-      if (done) setRecipients(done.recipients ?? roles, done.undoId);
+      if (done)
+        setRecipients(done.recipients ?? roles, done.undoId, {
+          question: shortItem(group.lead),
+          value: answer,
+        });
       if (done && scope === "global" && !done.leftOpen.length) {
         settled.settle(group.key, {
           label: done.queued
@@ -509,7 +513,10 @@ export function TriageWorkbench(props: {
             : answerReceipt(result, item.task, roles),
       );
       if (done) {
-        setRecipients(done.recipients ?? roles, done.undoId);
+        setRecipients(done.recipients ?? roles, done.undoId, {
+          question: shortItem(item.task),
+          value: answer,
+        });
         toggle([item.task.id], false);
         await refresh();
         setFocusNext({ from: writeKey(item), to: next });
@@ -686,8 +693,9 @@ export function TriageWorkbench(props: {
       )}
       <AnswerProgress
         recipients={recipients}
-        compact={!empty || Boolean(props.notices)}
+        compact={!empty}
         onDismiss={() => props.followUp.dismiss(recipients)}
+        retained={props.followUp.retained}
       />
       {props.notices}
       {empty && !props.notices && !recipients.length ? (

@@ -162,8 +162,8 @@ export function SettingsAiSpendSummary(props: {
     applicationsSent30d === null
       ? "Sent count unavailable"
       : applicationsSent30d > 0
-        ? `${applicationsSent30d.toLocaleString()} sent in 30 days`
-        : "Nothing sent in 30 days";
+        ? `${applicationsSent30d.toLocaleString()} sent in the last 30 days`
+        : "Nothing sent in the last 30 days";
   const costPerApplicationUsd =
     usage && applicationsSent30d ? spent30d / applicationsSent30d : null;
 
@@ -373,13 +373,14 @@ export function SettingsAiSpendSummary(props: {
                   className="h-2 w-full overflow-hidden rounded-full bg-(--surface-panel-border)"
                   role="progressbar"
                 >
+                  {/* Near or over the target takes the warning token, which
+                      clears 3:1 on the track in both themes; a raw amber-500
+                      washed out to about 1.3:1 on the light track. */}
                   <div
                     className={
-                      budgetRatio >= 1
+                      budgetRatio >= 0.8
                         ? "h-full rounded-full bg-(--warning-text) transition-all"
-                        : budgetRatio >= 0.8
-                          ? "h-full rounded-full bg-amber-500 transition-all"
-                          : "h-full rounded-full bg-primary transition-all"
+                        : "h-full rounded-full bg-primary transition-all"
                     }
                     style={{
                       width: `${Math.min(100, Math.max(0, Math.round(budgetRatio * 100)))}%`,

@@ -1,13 +1,13 @@
 import {
   AI_MODEL_NOT_CONFIGURED_MESSAGE,
-  JobSearchSettingsSchema,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   type JobSearchSettings,
   type JobSearchStatus,
+  type JobSiteSelection,
 } from "@nestor/contracts";
-import { CircleStop, Plus, Search } from "lucide-react";
+import { CircleStop, Plus, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { memo, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
@@ -32,6 +32,12 @@ import {
   JOB_FINDER_SETTINGS_AI_HREF,
 } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { stoppedSearch } from "./paused-search";
+import {
+  adoptSearchSettings,
+  createInitialSearchDraft,
+  readStoredSearchSiteSelection,
+  writeStoredSearchSiteSelection,
+} from "./search-site-selection";
 import { SitePicker } from "./site-picker";
 import { SiteResults, useKeepReading } from "./site-results";
 
@@ -55,8 +61,6 @@ const POSTED: readonly SegmentedControlOption<
   { value: "month", label: "Month", title: "Search the past 30 days on dated boards. Employer feeds can still include older active openings." },
   { value: "any", label: "Any time", title: "Search without a posting date preference." },
 ];
-
-const DEFAULT_SETTINGS = JobSearchSettingsSchema.parse({});
 
 function Choice(props: {
   label: string;
@@ -261,6 +265,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
   status: JobSearchStatus;
   starting: boolean;
   error: string | null;
+  onDismissError?: (() => void) | undefined;
   onStart: (settings: JobSearchSettings) => void;
   onRetry?: (() => void) | undefined;
   onStop: () => void;
@@ -276,24 +281,42 @@ export const SearchPanel = memo(function SearchPanel(props: {
 }) {
   const navigate = useNavigate();
   const noSites = props.siteTotal === 0;
-  const last = props.status.search?.settings ?? null;
-  const [draft, setSettings] = useState<JobSearchSettings>(
-    last ?? DEFAULT_SETTINGS,
+  const search = props.status.search;
+  const last = search?.settings ?? null;
+  const running = search?.state === "running";
+  const [{ draft, adopted }, setDraftState] = useState(() =>
+    createInitialSearchDraft(search, readStoredSearchSiteSelection()),
   );
-  const [adopted, setAdopted] = useState(last !== null);
   useEffect(() => {
     // The last search's choices arrive after the first paint.
-    if (!adopted && last) {
-      setSettings({ ...last, note: "" });
-      setAdopted(true);
+    if (!adopted && search) {
+      setDraftState((current) => adoptSearchSettings(current, search));
     }
-  }, [adopted, last]);
-  const set = <K extends keyof JobSearchSettings>(
+  }, [adopted, search]);
+  const set = <K extends "note" | "depth" | "postedWithin">(
     key: K,
     value: JobSearchSettings[K],
-  ) => setSettings((current) => ({ ...current, [key]: value }));
+  ) => {
+    if (running) return;
+    setDraftState((current) => ({
+      ...current,
+      draft: { ...current.draft, [key]: value },
+      explicit:
+        key === "depth" || key === "postedWithin"
+          ? { ...current.explicit, [key]: true }
+          : current.explicit,
+    }));
+  };
+  const setSites = (value: JobSiteSelection) => {
+    if (running) return;
+    writeStoredSearchSiteSelection(value);
+    setDraftState((current) => ({
+      ...current,
+      draft: { ...current.draft, sites: value },
+      explicit: { ...current.explicit, sites: true },
+    }));
+  };
 
-  const running = props.status.search?.state === "running";
   const standaloneFitting = !running && props.status.fitRunning === true;
   // A search launched from an Assistant card can have a different site
   // selection. Show what is running without replacing the person's draft.
@@ -331,22 +354,35 @@ export const SearchPanel = memo(function SearchPanel(props: {
         className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!running) props.onStart(settings);
+          if (!running) {
+            writeStoredSearchSiteSelection(draft.sites);
+            setDraftState((current) =>
+              current.explicit.sites
+                ? current
+                : {
+                    ...current,
+                    explicit: { ...current.explicit, sites: true },
+                  },
+            );
+            props.onStart(draft);
+          }
         }}
       >
         <fieldset className="contents" disabled={running}>
           <Input
-            aria-label="Anything specific for this search"
+            aria-label="Anything specific for this search (optional)"
             className="order-1 min-w-40 flex-1"
             maxLength={500}
             onChange={(event) => set("note", event.target.value)}
-            placeholder="Anything specific? (optional)"
+            // Short enough to read whole at the card's narrowest (beside
+            // the docked assistant); the field's label says it's optional.
+            placeholder="Anything specific?"
             size="toolbar"
             value={settings.note}
           />
           <div className="order-2 shrink-0">
             <SitePicker
-              onChange={(value) => set("sites", value)}
+              onChange={setSites}
               {...(props.onSiteTotal
                 ? { onEnabledTotal: props.onSiteTotal }
                 : {})}
@@ -363,7 +399,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
           {/* Wide, the three dates are one segmented choice. In a narrow
               card they fold into one compact menu that opens the second
               row. */}
-          <div className="hidden @3xl/search:contents">
+          <div className="hidden @4xl/search:contents">
             <Choice className="order-3" label="Posted">
               <SegmentedControl
                 label="What to keep by posting date"
@@ -373,7 +409,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
               />
             </Choice>
           </div>
-          <div className="contents @3xl/search:hidden">
+          <div className="contents @4xl/search:hidden">
             <Select
               disabled={running}
               onValueChange={(value) =>
@@ -400,7 +436,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
           </div>
         </fieldset>
         {running ? (
-          <div className="order-7 ml-auto flex flex-wrap gap-2 @3xl/search:order-4">
+          <div className="order-7 ml-auto flex flex-wrap gap-2 @4xl/search:order-4">
             {props.onRetry ? (
               <Button
                 onClick={props.onRetry}
@@ -426,7 +462,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
           // A search reads the sites turned on in Profile; with none, the
           // way on is adding one, not a Search that cannot work.
           <Button
-            className="order-7 ml-auto @3xl/search:order-4"
+            className="order-7 ml-auto @4xl/search:order-4"
             onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.profileSources)}
             size="toolbar"
             type="button"
@@ -436,7 +472,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
           </Button>
         ) : (
           <Button
-            className="order-7 ml-auto @3xl/search:order-4"
+            className="order-7 ml-auto @4xl/search:order-4"
             disabled={
               "ids" in settings.sites && settings.sites.ids.length === 0
             }
@@ -452,15 +488,16 @@ export const SearchPanel = memo(function SearchPanel(props: {
           <>
             <div
               aria-hidden="true"
-              className="order-4 h-0 basis-full @3xl/search:order-5"
+              className="order-4 h-0 basis-full @4xl/search:order-5"
             />
             {/* Its own row at every width: beside Posted and Search in a
                 narrow card (1024 beside the docked assistant) it had no
                 room left and no line fitted, so the last search vanished. */}
             <SearchStatus
-              className="order-8 min-w-0 basis-full @3xl/search:order-6"
+              className="order-8 min-w-0 basis-full @4xl/search:order-6"
               error={props.error}
               noSites={noSites}
+              onDismissError={props.onDismissError}
               onRescoreMissingStale={props.onRescoreMissingStale}
               status={props.status}
             />
@@ -495,6 +532,7 @@ export function SearchStatus(props: {
   status: JobSearchStatus;
   error: string | null;
   noSites: boolean;
+  onDismissError?: (() => void) | undefined;
   onRescoreMissingStale?: (() => void) | undefined;
   className?: string;
 }) {
@@ -502,6 +540,9 @@ export function SearchStatus(props: {
   const navigate = useNavigate();
   const [fitPending, setFitPending] = useState(false);
   const [fitError, setFitError] = useState<string | null>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
+  const dismissButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusRestoreRef = useRef(false);
   const partial = props.status.progress?.partial ?? 0;
   const running = props.status.search?.state === "running";
   const stoppedWithSites = stoppedSearch(props.status) !== null;
@@ -556,8 +597,18 @@ export function SearchStatus(props: {
   const canContinue =
     (partial > 0 || failed || stoppedWithSites) &&
     (!running || (!props.status.parked && sitesSettled(props.status.search!)));
-  const actionError =
-    props.error ?? fitError ?? (canContinue ? more.error : null);
+  const displayedError:
+    | { source: "search"; message: string }
+    | { source: "fit"; message: string }
+    | { source: "more"; message: string }
+    | null = props.error
+    ? { source: "search", message: props.error }
+    : fitError
+      ? { source: "fit", message: fitError }
+      : canContinue && more.error
+        ? { source: "more", message: more.error }
+        : null;
+  const actionError = displayedError?.message ?? null;
   const fitNote = needsSetup
     ? ` Set up AI to score ${plural(remaining, "saved job")}.`
     : scoreRetry
@@ -607,27 +658,106 @@ export function SearchStatus(props: {
           ? `Checking fit for ${plural(remaining, "saved job")} (${fitActive.toLocaleString()} in progress)…`
           : `Checking fit for ${plural(remaining, "saved job")}…`
       : "Updating saved matches…";
+  const restoreStatusFocus = useCallback(() => {
+    const container = statusRef.current;
+    if (!container) return;
+    const adjacentButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("button:not([disabled])"),
+    ).find((button) => button !== dismissButtonRef.current);
+    if (adjacentButton) {
+      adjacentButton.focus();
+      return;
+    }
+    const form = container.closest("form");
+    const formControl = form?.querySelector<HTMLElement>(
+      'button[type="submit"]:not([disabled]), button:not([disabled])',
+    );
+    if (
+      props.noSites &&
+      idle.length === 0 &&
+      formControl &&
+      formControl !== dismissButtonRef.current
+    ) {
+      formControl.focus();
+      return;
+    }
+    container.focus();
+  }, [idle.length, props.noSites]);
+  useEffect(() => {
+    if (!pendingFocusRestoreRef.current || actionError !== null) return;
+    pendingFocusRestoreRef.current = false;
+    if (
+      document.activeElement === null ||
+      document.activeElement === document.body ||
+      document.activeElement === dismissButtonRef.current
+    ) {
+      restoreStatusFocus();
+    }
+  }, [actionError, restoreStatusFocus]);
+  const dismissActionError = () => {
+    if (!displayedError) return;
+    const hasRemainingError =
+      (displayedError.source === "search" &&
+        Boolean(fitError || (canContinue && more.error))) ||
+      (displayedError.source === "fit" && Boolean(canContinue && more.error));
+    if (!hasRemainingError) {
+      pendingFocusRestoreRef.current = true;
+      restoreStatusFocus();
+    } else {
+      pendingFocusRestoreRef.current = false;
+    }
+    if (displayedError.source === "search") {
+      props.onDismissError?.();
+    } else if (displayedError.source === "fit") {
+      setFitError(null);
+    } else {
+      more.clearError();
+    }
+  };
   return (
     <div
-      className={cn("flex min-h-8 min-w-0 items-center gap-2", props.className)}
+      className={cn(
+        // With nothing to say and no action (no sites yet: the card's Add a
+        // job site and the list say it), the row folds away instead of
+        // leaving a blank band under the card's choices.
+        "flex min-h-8 min-w-0 flex-wrap items-center gap-2 [&:has(>[data-status-spacer]:only-child)]:hidden",
+        props.className,
+      )}
       data-search-status
+      ref={statusRef}
+      tabIndex={-1}
     >
       {actionError ||
       (!running &&
         props.status.fitError === NESTOR_REQUEST_REJECTED_MESSAGE) ? (
-        <p
-          className="min-w-0 flex-1 truncate text-(length:--text-small) text-(--warning-text)"
-          role="alert"
-          title={actionError ?? props.status.fitError ?? undefined}
-        >
-          {actionError ?? props.status.fitError}
-        </p>
+        <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5">
+          <p
+            className="min-w-0 flex-1 truncate text-(length:--text-small) text-(--warning-text)"
+            role="alert"
+            title={actionError ?? props.status.fitError ?? undefined}
+          >
+            {actionError ?? props.status.fitError}
+          </p>
+          {actionError ? (
+            <Button
+              aria-label="Dismiss search error"
+              onClick={dismissActionError}
+              ref={dismissButtonRef}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              <X aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
       ) : !running && fitting ? (
-        <p role="status" className="min-w-0 flex-1 text-(length:--text-small)">
+        <p role="status" className="min-w-0 flex-[1_1_10rem] text-(length:--text-small)">
           {standaloneStatus}
         </p>
       ) : progress ? (
         <FitText
+          boxClassName="min-w-0 flex-[1_1_10rem]"
           candidates={[
             progress.text,
             progressParts.slice(0, 2).join(" · "),
@@ -641,9 +771,10 @@ export function SearchStatus(props: {
           {...(progress.detail ? { title: progress.detail } : {})}
         />
       ) : idle.length === 0 ? (
-        <span className="flex-1" />
+        <span className="flex-1" data-status-spacer />
       ) : (
         <FitText
+          boxClassName="min-w-0 flex-[1_1_10rem]"
           candidates={[...new Set(idle)]}
           className={cn(
             "text-(length:--text-small)",

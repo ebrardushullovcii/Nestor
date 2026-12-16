@@ -1,4 +1,7 @@
-import { applicationSiteKey } from "@nestor/browser-runtime";
+import {
+  applicationSiteKey,
+  type ApplicationFormObservation,
+} from "@nestor/browser-runtime";
 import {
   applicationPageUrl,
   type ApplicationRow,
@@ -8,6 +11,34 @@ import type {
   ApplicationStore,
   ClaimableApplication,
 } from "@nestor/db/applications";
+import { applicationPostingKeys } from "./application-identity";
+import { abortable } from "../job-search/async";
+
+/** A redirect or auxiliary tab can reveal a shared form only at press time. */
+export function createFormSendReservations() {
+  const sendingTo = new Map<string, Promise<void>>();
+  return async (form: ApplicationFormObservation, signal?: AbortSignal) => {
+    const targets = [form.page, form.controls[0]?.action].flatMap((url) =>
+      url?.origin && url.safePath ? [url.origin + url.safePath] : [],
+    );
+    // Claim both addresses together. Never hold one while waiting on the other.
+    for (;;) {
+      signal?.throwIfAborted();
+      const busy = targets.map((url) => sendingTo.get(url)).find(Boolean);
+      if (!busy) break;
+      await (signal ? abortable(busy, signal) : busy);
+    }
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    for (const url of targets) sendingTo.set(url, done);
+    return () => {
+      for (const url of targets) sendingTo.delete(url);
+      finish();
+    };
+  };
+}
 
 export interface ExpectedApplicationSiteTarget {
   siteKey: string;
@@ -74,20 +105,30 @@ export function resolveSiteQueueExclusions(input: {
   applications: Pick<ApplicationStore, "getWork" | "needsYou">;
   candidates: Iterable<ClaimableApplication>;
   occupiedSiteKeys: ReadonlySet<string>;
+  activePostingKeys: ReadonlySet<string>;
   sitePausedUntil?: ((url: string) => number | null) | undefined;
   now?: number | undefined;
 }): {
   deferred: Set<number>;
   nextWakeAt: number | null;
 } {
-  const { applications, candidates, occupiedSiteKeys, sitePausedUntil } = input;
+  const { applications, candidates, occupiedSiteKeys, activePostingKeys, sitePausedUntil } = input;
   const deferred = new Set<number>();
   let nextWakeAt: number | null = null;
-  if (occupiedSiteKeys.size === 0 && !sitePausedUntil) {
+  if (!occupiedSiteKeys.size && !activePostingKeys.size && !sitePausedUntil) {
     return { deferred, nextWakeAt };
   }
   const now = input.now ?? Date.now();
   for (const row of candidates) {
+    // A redirect releases the old site, but the posting stays active through
+    // receipt settlement. Its next run reads that history before deciding.
+    if (
+      activePostingKeys.size &&
+      applicationPostingKeys(row).some((key) => activePostingKeys.has(key))
+    ) {
+      deferred.add(row.id);
+      continue;
+    }
     const { siteKey, url } = expectedApplicationSiteTarget(row, row, applications);
     if (occupiedSiteKeys.has(siteKey)) {
       deferred.add(row.id);

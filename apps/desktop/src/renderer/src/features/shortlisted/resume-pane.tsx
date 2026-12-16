@@ -509,18 +509,24 @@ export function ResumePane(props: {
       data-resume-mode={draft ? mode : undefined}
       // The one detail frame (Find jobs, Applications, Needs you share it):
       // a bordered panel, with the paper's desk as the only level inside.
-      className="@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
+      className={cn(
+        "@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)",
+        showChanges ? "gap-2 p-3" : "gap-3 p-4",
+      )}
       id={detailId}
     >
       {props.onBack && !reviewing ? <DetailSheetBack onBack={props.onBack} /> : null}
-      <header className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1">
+      <header className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
+        <div className="min-w-40 flex-1">
           {/* Autosave says so beside the title, as a document editor does:
               on one line that never wraps, so a burst of typing moves
               nothing. In the toolbar row it pushed Resume/Edit · PDF ·
               Approve onto a second row for ~1 s (the editor jumped 44 px). */}
           <div className="flex min-w-0 items-baseline gap-3">
-            <h2 className="min-w-0 truncate font-display text-(length:--text-title) text-(--text-headline)">
+            <h2
+              className="min-w-0 truncate font-display text-(length:--text-title) text-(--text-headline)"
+              title={job.title}
+            >
               {job.title}
             </h2>
             <span
@@ -534,7 +540,10 @@ export function ResumePane(props: {
                 : null}
             </span>
           </div>
-          <p className="truncate text-sm text-foreground-soft">
+          <p
+            className="truncate text-sm text-foreground-soft"
+            title={[job.company, job.location].filter(Boolean).join(" · ")}
+          >
             {[job.company, job.location].filter(Boolean).join(" · ")}
           </p>
           {props.bulkActive ? (
@@ -543,38 +552,47 @@ export function ResumePane(props: {
             </p>
           ) : null}
         </div>
-        {(!onDemand || props.application) && (
-          <ShortlistJobDetailsButton
-            key={job.id}
-            job={job}
-            postingResult={postingResult}
-          />
-        )}
-        {/* Icon only in a narrow pane, so the title keeps the width. */}
-        <Button
-          aria-label="Open the listing"
-          onClick={() => openUrlInJobFinderBrowser(job.url)}
-          size="toolbar"
-          title="Open the listing"
-          variant="ghost"
-        >
-          <ExternalLink aria-hidden />
-          <span className="hidden @2xl/resume:inline">Listing</span>
-        </Button>
-        <Button
-          aria-label="Move back to Find jobs"
-          onClick={props.onMoveBack}
-          size="toolbar"
-          title="Move back to Find jobs"
-          variant="ghost"
-        >
-          <ArrowLeftToLine aria-hidden />
-          <span className="hidden @2xl/resume:inline">Move back</span>
-        </Button>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {(!onDemand || props.application) && (
+            <ShortlistJobDetailsButton
+              key={job.id}
+              job={job}
+              postingResult={postingResult}
+            />
+          )}
+          {/* Icon only in a narrow pane, so the title keeps the width. */}
+          <Button
+            aria-label="Open the listing"
+            onClick={() => openUrlInJobFinderBrowser(job.url)}
+            size="toolbar"
+            title="Open the listing"
+            variant="ghost"
+          >
+            <ExternalLink aria-hidden />
+            <span className="hidden @2xl/resume:inline">Listing</span>
+          </Button>
+          <Button
+            aria-label="Move back to Find jobs"
+            onClick={props.onMoveBack}
+            size="toolbar"
+            title="Move back to Find jobs"
+            variant="ghost"
+          >
+            <ArrowLeftToLine aria-hidden />
+            <span className="hidden @2xl/resume:inline">Move back</span>
+          </Button>
+        </div>
       </header>
 
-      <div className={reviewing ? "hidden" : "flex flex-wrap items-center gap-3"}>
+      <div
+        className={
+          reviewing
+            ? "hidden"
+            : cn("flex min-w-0 flex-wrap items-center", showChanges ? "gap-2" : "gap-3")
+        }
+      >
         <SegmentedControl<ResumeLevel | "">
+          className="max-w-full"
           label="Resume level"
           onValueChange={(next) => next && void changeLevel(next)}
           options={LEVELS.map((value) => ({
@@ -630,6 +648,7 @@ export function ResumePane(props: {
             </div>
           ) : draft ? (
             <SegmentedControl<ResumeViewMode | "changes">
+              className="max-w-full"
               label="Read or edit the resume"
               onValueChange={chooseView}
               options={[
@@ -857,7 +876,7 @@ export function ResumePane(props: {
 
       {props.employerNeedsYou ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-xs text-(--warning-text)"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
           data-employer-needs-you-callout={props.employerNeedsYou.employerKey}
           role="status"
         >
@@ -890,11 +909,11 @@ export function ResumePane(props: {
 
       {staleQueued ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-xs text-(--warning-text)"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
           data-resume-stale-banner
           role="status"
         >
-          <span className="min-w-0 flex-1 leading-relaxed">
+          <span className="min-w-0 flex-1 leading-snug">
             {writeRequested === job.id
               ? "Fresh resume requested. You can review and approve it here when it’s ready."
               : staleReason
@@ -918,14 +937,16 @@ export function ResumePane(props: {
 
       {needsAggressiveApproval && ready && draft && !writing && !reviewing && (!props.application || waitingForApproval || failedApply) ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-xs text-(--warning-text)"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
           data-aggressive-approval-banner
+          data-aggressive-approval-compact={showChanges ? "true" : undefined}
           role="status"
         >
-          <span className="min-w-0 flex-1 leading-relaxed">
+          <span className="min-w-0 flex-1 leading-snug">
             <strong>Review this Aggressive draft before applying.</strong>{" "}
-            Check the assumptions and edit or remove anything inaccurate.
-            Approval covers only this version. Edits and rewrites clear it.
+            {showChanges
+              ? "Approval covers only this version; edits and rewrites clear it."
+              : "Check the assumptions and edit or remove anything inaccurate. Approval covers only this version. Edits and rewrites clear it."}
             {waitingForApproval
               ? props.application?.status === "needs_you"
                 ? " Your application will keep its place in Needs you."

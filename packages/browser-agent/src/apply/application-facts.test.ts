@@ -271,6 +271,9 @@ test("Apply sees permit limits alongside scoped, dated updates to those limits",
   expect(facts.eligibilityInterpretation).toContain(
     "requiresVisaSponsorship is about work outside authorizedWorkCountries",
   );
+  expect(facts.eligibilityInterpretation).toContain(
+    "Never select a work-authorization or sponsorship choice whose wording explicitly asserts citizenship, permanent residency, green card, or domestic legal work authorization",
+  );
 });
 
 test("date of birth, postal address and citizenship reach the model as stored facts", () => {

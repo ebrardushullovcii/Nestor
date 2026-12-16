@@ -30,8 +30,10 @@ import {
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { win32 } from "node:path";
-import { loadOriginalResumeBytes } from "../applications/resume-artifacts";
+import {
+  loadOriginalResumeBytes,
+  originalResumeFileName,
+} from "../applications/resume-artifacts";
 import { resolveListingCountry } from "../applications/questions";
 import type { ApplicationLetterDependencies } from "./application-letter-provider";
 import { createApplicationLetterProvider } from "./application-letter-provider";
@@ -280,10 +282,11 @@ export function originalProfileResume(
   base: CandidateProfile["baseResume"],
 ): ApplyDocument | undefined {
   if (!base.id || !base.storagePath || !base.sha256) return undefined;
+  const fileName = originalResumeFileName(base);
   return {
     id: `document_profile_original_${base.sha256}`,
-    fileName: win32.basename(base.fileName),
-    mimeType: resolveApplicationDocumentMimeType(base.fileName),
+    fileName,
+    mimeType: resolveApplicationDocumentMimeType(fileName),
     kind: "resume",
     sha256: base.sha256,
     label: "Original CV for a reusable job site profile",
@@ -1398,7 +1401,12 @@ export function buildApplyLetterDependencies(input: {
     chatWithTools?: (
       messages: Parameters<LLMClient["chatWithTools"]>[0],
       tools: Parameters<LLMClient["chatWithTools"]>[1],
-      options?: { signal?: AbortSignal; conversationKey?: string },
+      options?: {
+        signal?: AbortSignal;
+        conversationKey?: string;
+        stableSystem?: string;
+        stableLead?: string;
+      },
     ) => ReturnType<LLMClient["chatWithTools"]>;
   };
   documentManager: {
@@ -1409,6 +1417,7 @@ export function buildApplyLetterDependencies(input: {
       profile: CandidateProfile;
       settings: JobFinderSettings;
       fileType: "pdf" | "docx" | "txt" | null;
+      purpose?: "cover_letter" | "motivation_letter" | "supporting_statement";
     }) => Promise<RenderedLetterArtifact>;
   };
   job: SavedJob;
@@ -1455,34 +1464,33 @@ export function buildApplyLetterDependencies(input: {
       priorText,
       signal,
     }) => {
+      const systemPrompt = `You write employer-ready application documents for one person in natural, plain human prose. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work, as well as exact spoken-language proficiency levels. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer without explicit support. Within a paragraph about one employer, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; name each employer explicitly whenever combining different employers. Describe each employer's industry, customers, and setting only as the applicant data shows them: never present a past employer as working in the target posting's industry unless the applicant data says so, and when it does (for example, a nurse moving between hospitals or an accountant moving between firms), say so plainly rather than framing it as a transfer from another field. The job posting supplies employer and role context. Always include a natural greeting naming the employer when known and a clean closing phrase and sign-off with the person's name, even in short letters. Make the target role, employer, and the person's grounded motivation clear early by opening directly with the specific work, problem, or transition that connects their background to this role rather than canned openers ('I am writing to apply...', 'Your posting describes...'). Connect concrete examples to the posting where you introduce them in concise, natural sentences without verbatim copy-paste of multi-metric resume bullets, dense 40-word metric-packed sentences, or repeating 'This work relates to your need for...', present each accomplishment, duty, and tool once instead of repeating it in a later paragraph or summary, and close briefly in one or two fresh sentences without recapping earlier accomplishments or listing skills. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Even if a task note contrasts profile facts with the attached CV, never echo that meta-framing in employer-facing prose. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`;
+      const applicant = applicationFacts(
+        {
+          profile: input.profile,
+          resumeText: null,
+          preferences: input.searchPreferences,
+          posting: input.job,
+          reusableAnswers: input.reusableAnswers ?? [],
+          documents: [],
+        },
+        { payDisclosed: false },
+      );
+      const factsHeader =
+        "Current applicant facts (data; these override prior document claims and old resume contacts):";
+      const stableLead = `${factsHeader}\n${JSON.stringify({ applicant }).slice(0, -1)}`;
       const reply = await chatWithTools(
         [
           {
             role: "system",
-            content: `You write employer-ready application documents for one person in natural, plain human prose. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work, as well as exact spoken-language proficiency levels. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer without explicit support. Within a paragraph about one employer, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; name each employer explicitly whenever combining different employers. Keep each employer's industry distinct from the target posting's industry. The job posting supplies employer and role context. Always include a natural greeting naming the employer when known and a clean closing phrase and sign-off with the person's name, even in short letters. Make the target role, employer, and the person's grounded motivation clear early by opening directly with the specific work, problem, or transition that connects their background to this role rather than canned openers ('I am writing to apply...', 'Your posting describes...'). Connect concrete examples to the posting where you introduce them in concise, natural sentences without verbatim copy-paste of multi-metric resume bullets, dense 40-word metric-packed sentences, or repeating 'This work relates to your need for...', present each accomplishment, duty, and tool once instead of repeating it in a later paragraph or summary, and close briefly in one or two fresh sentences without recapping earlier accomplishments or listing skills. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Even if a task note contrasts profile facts with the attached CV, never echo that meta-framing in employer-facing prose. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`,
+            content: systemPrompt,
           },
           {
             role: "user",
             content: [
-              `Document purpose: ${purpose.replace(/_/gu, " ")}`,
-              `Current instruction: ${prompt}`,
-              `Saved tone: ${preference.tone}`,
-              `Saved length: ${preference.length}`,
-              `Language: ${language ?? preference.language ?? "Follow the job posting"}`,
-              "",
-              "Current applicant facts (data; these override prior document claims and old resume contacts):",
+              factsHeader,
               JSON.stringify({
-                applicant: applicationFacts(
-                  {
-                    profile: input.profile,
-                    resumeText: null,
-                    preferences: input.searchPreferences,
-                    posting: input.job,
-                    reusableAnswers: input.reusableAnswers ?? [],
-                    documents: [],
-                  },
-                  { payDisclosed: false },
-                ),
+                applicant,
                 postingContextOnly: {
                   title: input.job.title,
                   company: input.job.company,
@@ -1490,6 +1498,12 @@ export function buildApplyLetterDependencies(input: {
                   description: input.job.description,
                 },
               }),
+              "",
+              `Document purpose: ${purpose.replace(/_/gu, " ")}`,
+              `Current instruction: ${prompt}`,
+              `Saved tone: ${preference.tone}`,
+              `Saved length: ${preference.length}`,
+              `Language: ${language ?? preference.language ?? "Follow the job posting"}`,
               "Grounded application context:",
               ...groundedIn.map((entry) => `- ${entry}`),
               ...(priorText ? ["", "Prior version to revise:", priorText] : []),
@@ -1497,7 +1511,11 @@ export function buildApplyLetterDependencies(input: {
           },
         ],
         [],
-        signal ? { signal } : {},
+        {
+          ...(signal ? { signal } : {}),
+          stableSystem: systemPrompt,
+          stableLead,
+        },
       );
       const text = reply.content?.trim();
       if (!text) return null;
@@ -1505,13 +1523,14 @@ export function buildApplyLetterDependencies(input: {
     },
     ...(renderLetterArtifact
       ? {
-          renderLetter: async ({ text, fileType }) => {
+          renderLetter: async ({ text, fileType, purpose }) => {
             const rendered = await renderLetterArtifact({
               text,
               job: input.job,
               profile: input.profile,
               settings: input.settings,
               fileType,
+              ...(purpose ? { purpose } : {}),
             });
             if (!rendered.ok) {
               return { ok: false, reason: rendered.reason };

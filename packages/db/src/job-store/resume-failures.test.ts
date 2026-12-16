@@ -59,6 +59,59 @@ function makeDraft(jobId: number, label: string) {
 }
 
 describe("resume failure persistence and recovery", () => {
+  it("pages current scores ahead of earlier posting scores without dropping or hiding jobs", () => {
+    const store = open();
+    const resumes = createResumeStore(store);
+    const { added } = store.saveFoundJobs({ searchId: null, jobs: [1, 2, 3, 4].map(found) });
+    store.setStage(added, "shortlisted");
+    const [closed, active, failed, older] = added as [number, number, number, number];
+    for (const [index, id] of added.entries())
+      store.sql("UPDATE jobs SET fit_score=?, stage_at=? WHERE id=?").run(95 - index, 100 - index, id);
+    for (const id of [closed, older])
+      resumes.failWriting(id, "Closed", resumes.startWritingLease(id, "tailored")!, {
+        postingResult: { category: "closed", reason: "Filled." },
+      });
+    resumes.failWriting(failed, "Could not write", resumes.startWritingLease(failed, "tailored")!, {
+      failure: { stage: "write", kind: "generation", verifiedListing: true },
+    });
+    const query = { stage: "shortlisted", limit: 1 } as const;
+    const ids: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = store.listJobs({ ...query, workModes: ["remote"], cursor });
+      expect(page.total).toBe(4);
+      ids.push(page.rows[0]!.id);
+      cursor = page.nextCursor;
+    } while (cursor && ids.length < 5);
+    expect(ids).toEqual([active, failed, closed, older]);
+    expect(store.listJobs({ stage: "shortlisted", sort: "recent" }).rows[0]?.id).toBe(closed);
+    const pinned = { stage: "shortlisted", firstJobId: older, limit: 1 } as const;
+    const first = store.listJobs(pinned);
+    expect(first.rows[0]?.id).toBe(older);
+    expect(store.listJobs({ ...pinned, cursor: first.nextCursor }).rows[0]?.id).toBe(active);
+  });
+
+  it("shows the same rolling employer usage in Found and Shortlisted as bulk Apply", () => {
+    const store = open();
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2, 3, 4].map((n) => ({ ...found(n), company: n === 1 ? "Acme, Inc." : "Acme" })),
+    });
+    store.sql("INSERT OR REPLACE INTO profile_settings (id, ai_behavior_applying_max_applications_per_employer_per_week) VALUES (1, 2)").run();
+    const now = Date.now();
+    const insert = store.sql(`INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+      VALUES (?, 'confirm_before_submit', ?, ?, ?)`);
+    insert.run(added[0]!, "submitted", now, now);
+    insert.run(added[1]!, "running", now, now);
+    insert.run(added[2]!, "submitted", now, now - 8 * 86400000);
+    expect(store.listJobs({ stage: "found" }).rows.find((row) => row.id === added[3])?.employerPacing)
+      .toEqual({ used: 2, limit: 2 });
+    store.setStage([added[3]!], "shortlisted");
+    expect(store.listJobs({ stage: "shortlisted" }).rows[0]?.employerPacing).toEqual({ used: 2, limit: 2 });
+    store.sql("UPDATE profile_settings SET ai_behavior_applying_max_applications_per_employer_per_week=NULL").run();
+    expect(store.listJobs({ stage: "shortlisted" }).rows[0]?.employerPacing).toBeUndefined();
+  });
+
   it("stores structured failure kinds, exclusionKind, and statusCounts without polluting postingResult", () => {
     const store = open();
     const { added } = store.saveFoundJobs({

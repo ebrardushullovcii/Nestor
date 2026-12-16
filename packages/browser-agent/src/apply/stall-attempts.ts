@@ -433,6 +433,7 @@ function formProgressFingerprint(
       control.answerUnverified ? 1 : 0,
       control.value,
       control.selectedOptionLabel,
+      control.selectedItems ?? [],
       control.checked ? 1 : 0,
       control.invalid ? 1 : 0,
       control.disabled ? 1 : 0,

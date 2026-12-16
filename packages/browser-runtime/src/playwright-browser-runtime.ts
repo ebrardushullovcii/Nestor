@@ -48,6 +48,7 @@ import {
   BrowserVisualSnapshotRequestSchema,
   BrowserSessionStateSchema,
   DiscoveryRunResultSchema,
+  ParkedBrowserTabReferenceSchema,
   toJobSearchGoals,
   type ApplicationPageState,
   type ApplicationPageReopenProgress,
@@ -68,14 +69,16 @@ import {
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
+  BOT_CHECK_CHALLENGE_SELECTOR,
   createApplyPageHands,
   createSearchResultCache,
   readCachedSearchResult,
   runJobSearchAgent,
   type AgentConfig,
-  type AgentResult,
   type AgentExtractorPageType,
+  type AgentResult,
   type LLMClient,
+  type PageApiReadResult,
 } from "@nestor/browser-agent";
 import type {
   AgentDiscoveryOptions,
@@ -151,6 +154,11 @@ import {
 } from "./playwright-browser-runtime-utils";
 import { buildApplyVisualDiagnostics } from "./apply-visual-diagnostics";
 
+export const DISCOVERY_BOT_CHECK_CHALLENGE_SELECTOR =
+  BOT_CHECK_CHALLENGE_SELECTOR;
+
+export type DiscoveryPageApiReadResult = PageApiReadResult;
+
 export interface JobPageExtractionInput {
   pageText: string;
   pageUrl: string;
@@ -171,6 +179,466 @@ export interface JobPageExtractionInput {
 export type JobPageExtractor = (
   input: JobPageExtractionInput,
 ) => Promise<JobPosting[]>;
+
+export function createJobPageExtractorBridge(jobExtractor: JobPageExtractor) {
+  return {
+    extractJobsFromPage: async (input: {
+      pageText: string;
+      pageUrl: string;
+      pageType: AgentExtractorPageType;
+      maxJobs: number;
+      excludedCanonicalUrls?: readonly string[];
+      selectionContext?: string;
+      signal?: AbortSignal;
+      onStreamEvent?: JobPageExtractionInput["onStreamEvent"];
+    }) => {
+      const extractionInput: JobPageExtractionInput = {
+        pageText: input.pageText,
+        pageUrl: input.pageUrl,
+        pageType: input.pageType,
+        maxJobs: input.maxJobs,
+        ...(input.excludedCanonicalUrls
+          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
+          : {}),
+        ...(input.selectionContext
+          ? { selectionContext: input.selectionContext }
+          : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
+      };
+
+      const jobs = validateJobPostings(
+        await jobExtractor(extractionInput),
+        input.pageUrl,
+      );
+
+      return jobs.map((job) => ({
+        needsRenderedPage: job.needsRenderedPage,
+        sourceJobId: job.sourceJobId,
+        canonicalUrl: job.canonicalUrl,
+        applicationUrl: job.applicationUrl,
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        description: job.description,
+        summary: job.summary,
+        postedAt: job.postedAt,
+        postedAtText: job.postedAtText,
+        providerUpdatedAt: job.providerUpdatedAt,
+        salaryText: job.salaryText,
+        workMode: job.workMode,
+        applyPath: job.applyPath,
+        easyApplyEligible: job.easyApplyEligible,
+        keySkills: job.keySkills,
+        responsibilities: job.responsibilities,
+        minimumQualifications: job.minimumQualifications,
+        preferredQualifications: job.preferredQualifications,
+        seniority: job.seniority,
+        employmentType: job.employmentType,
+        department: job.department,
+        team: job.team,
+        employerWebsiteUrl: job.employerWebsiteUrl,
+        employerDomain: job.employerDomain,
+        benefits: job.benefits,
+        ...(job.searchRejection
+          ? { searchRejection: job.searchRejection }
+          : {}),
+      }));
+    },
+  };
+}
+
+export function createAgentChatWithToolsBridge(
+  chatWithTools: NonNullable<JobFinderAiClient["chatWithTools"]>,
+): LLMClient {
+  return {
+    chatWithTools,
+  };
+}
+
+/**
+ * ADR 0013 compact-first discovery can finish without model tools. When the
+ * configured client lacks `chatWithTools`, keep a rejecting stub so escalation
+ * fails with the same honest warning instead of skipping the page scan.
+ */
+export function resolveAgentDiscoveryChatWithTools(
+  chatWithTools: JobFinderAiClient["chatWithTools"] | undefined,
+): NonNullable<JobFinderAiClient["chatWithTools"]> {
+  return (
+    chatWithTools ??
+    (() =>
+      Promise.reject(
+        new Error(
+          "AI client does not support tool calling. Cannot run agent discovery.",
+        ),
+      ))
+  );
+}
+
+/** Resolve control references on the current page. Only the host handles secrets. */
+export function createSitePageMechanics(
+  mechanics: ApplyRawPageHands,
+  host: BrowserPageHost,
+): ApplyRawPageHands {
+  const targetFor = (
+    raw: Awaited<ReturnType<ApplyRawPageHands["readPage"]>>,
+    ref: string,
+  ) => {
+    const control = raw.controls.find(
+      (entry) => (entry.ref ?? `c${entry.index}`) === ref,
+    );
+    return control
+      ? {
+          controlIndex: control.index,
+          id: control.id,
+          name: control.name,
+          ...(control.frame ? { frame: control.frame } : {}),
+        }
+      : null;
+  };
+  const fillCredential =
+    (fill: BrowserPageHost["fillSavedCredential"]) =>
+    async (ref: string, credentialId: string) => {
+      const raw = await mechanics.readPage();
+      const target = targetFor(raw, ref);
+      return target && fill
+        ? fill({ url: raw.url ?? "", credentialId, target })
+        : false;
+    };
+  const listCredentials =
+    (list: BrowserPageHost["listSavedCredentials"]) => async () =>
+      list?.((await mechanics.readPage()).url ?? "") ?? {
+        available: false,
+        credentials: [],
+        message: "The vault is unavailable.",
+      };
+  return {
+    ...mechanics,
+    listSavedCredentials: listCredentials(host.listSavedCredentials),
+    fillSavedCredential: fillCredential(host.fillSavedCredential),
+    listAccountDrafts: listCredentials(host.listAccountDrafts),
+    fillAccountDraft: fillCredential(host.fillAccountDraft),
+    generateAccountCredential: async ({ username, passwordRefs }) => {
+      const raw = await mechanics.readPage();
+      const targets = passwordRefs.flatMap((ref) => targetFor(raw, ref) ?? []);
+      if (
+        !host.generateAccountCredential ||
+        targets.length !== passwordRefs.length
+      )
+        return {
+          ok: false,
+          credentialId: null,
+          origin: null,
+          username,
+          message:
+            "The vault or named password fields are unavailable; observe again or report the app error.",
+        };
+      return host.generateAccountCredential({
+        url: raw.url ?? "",
+        username,
+        targets,
+      });
+    },
+    ...(host.resolveAccountCredential
+      ? { resolveAccountCredential: host.resolveAccountCredential }
+      : {}),
+  };
+}
+
+export function buildAgentDiscoveryConfig(
+  source: JobSource,
+  agentOptions: AgentDiscoveryOptions,
+): AgentConfig {
+  return {
+    source,
+    ...(agentOptions.requestedListing
+      ? { requestedListing: agentOptions.requestedListing }
+      : {}),
+    ...(agentOptions.savedAnswers
+      ? { savedAnswers: agentOptions.savedAnswers }
+      : {}),
+    ...(agentOptions.countryOptionFallbacks
+      ? { countryOptionFallbacks: agentOptions.countryOptionFallbacks }
+      : {}),
+    ...(agentOptions.browserPermissions
+      ? { browserPermissions: agentOptions.browserPermissions }
+      : {}),
+    ...(agentOptions.prepareBrowserCredentials
+      ? {
+          prepareBrowserCredentials: agentOptions.prepareBrowserCredentials,
+        }
+      : {}),
+    ...(agentOptions.readIntendedAccountEmail
+      ? { readIntendedAccountEmail: agentOptions.readIntendedAccountEmail }
+      : {}),
+    ...(agentOptions.readBrowserPermissions
+      ? { readBrowserPermissions: agentOptions.readBrowserPermissions }
+      : {}),
+    ...(agentOptions.inventoryOnly ? { inventoryOnly: true } : {}),
+    ...(agentOptions.lookupKnownUrls
+      ? { lookupKnownUrls: agentOptions.lookupKnownUrls }
+      : {}),
+    ...(agentOptions.sourceCatalog
+      ? {
+          sourceCatalog: agentOptions.sourceCatalog,
+          sourceCatalogComplete: agentOptions.sourceCatalogComplete === true,
+        }
+      : {}),
+    ...(agentOptions.retainAllFound ? { retainAllFound: true } : {}),
+    maxSteps: agentOptions.maxSteps,
+    ...(agentOptions.runControl ? { runControl: agentOptions.runControl } : {}),
+    ...(agentOptions.resumeCheckpoint
+      ? { resumeCheckpoint: agentOptions.resumeCheckpoint }
+      : {}),
+    ...(agentOptions.onCheckpoint
+      ? { onCheckpoint: agentOptions.onCheckpoint }
+      : {}),
+    targetJobCount: agentOptions.targetJobCount,
+    userProfile: agentOptions.userProfile,
+    searchPreferences: toJobSearchGoals(agentOptions.searchPreferences),
+    startingUrls: agentOptions.startingUrls,
+    navigationPolicy: {
+      allowedHostnames: agentOptions.navigationHostnames,
+      allowSubdomains: true,
+    },
+    promptContext: {
+      siteLabel: agentOptions.siteLabel,
+      ...(agentOptions.searchMode
+        ? { searchMode: agentOptions.searchMode }
+        : {}),
+      ...(agentOptions.searchRequest
+        ? { searchRequest: agentOptions.searchRequest }
+        : {}),
+      ...(agentOptions.searchGuidance
+        ? { searchGuidance: agentOptions.searchGuidance }
+        : {}),
+      ...(agentOptions.siteInstructions
+        ? { siteInstructions: agentOptions.siteInstructions }
+        : {}),
+      ...(agentOptions.toolUsageNotes
+        ? { toolUsageNotes: agentOptions.toolUsageNotes }
+        : {}),
+      ...(agentOptions.taskPacket
+        ? { taskPacket: agentOptions.taskPacket }
+        : {}),
+    },
+  };
+}
+
+export function buildMissingJobExtractorDiscoveryResult(
+  source: JobSource,
+  startedAt: string,
+  agentOptions: AgentDiscoveryOptions,
+): DiscoveryRunResult {
+  return DiscoveryRunResultSchema.parse({
+    source,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    querySummary: buildQuerySummary(
+      agentOptions.searchPreferences.targetRoles,
+      agentOptions.searchPreferences.locations,
+      agentOptions.siteLabel,
+    ),
+    warning: "No job extractor configured. Cannot run agent discovery.",
+    inventoryCompleteness: "unknown",
+    jobs: [],
+  });
+}
+
+export function buildAgentDiscoveryResult(input: {
+  source: JobSource;
+  startedAt: string;
+  agentOptions: AgentDiscoveryOptions;
+  result: AgentResult;
+  parkedTabTitle?: string | null;
+}): DiscoveryRunResult {
+  const { source, startedAt, agentOptions, result } = input;
+  const trimmedTitle = input.parkedTabTitle?.trim() || null;
+  const parkedTabCandidate = result.parkedPageUrl
+    ? ParkedBrowserTabReferenceSchema.safeParse({
+        tabId: null,
+        url: result.parkedPageUrl,
+        title: trimmedTitle ? trimmedTitle.slice(0, 240) : null,
+      })
+    : null;
+  return DiscoveryRunResultSchema.parse({
+    source,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    querySummary: buildQuerySummary(
+      agentOptions.searchPreferences.targetRoles,
+      agentOptions.searchPreferences.locations,
+      agentOptions.siteLabel,
+    ),
+    // Never states a SAVED count for board searches; single-job listing
+    // verification uses single-posting copy rather than search-stage text.
+    warning: formatDiscoveryWarning({
+      requestedListing: Boolean(agentOptions.requestedListing),
+      incomplete: Boolean(result.incomplete),
+      jobsReadCount: result.jobs.length,
+      accessBlockerReason: result.accessBlockerReason ?? null,
+      warning: result.warning ?? null,
+      error: result.error ?? null,
+    }),
+    inventoryCompleteness: "partial",
+    jobs: result.jobs,
+    agentMetadata: {
+      steps: result.steps,
+      incomplete: result.incomplete ?? false,
+      transcriptMessageCount: result.transcriptMessageCount,
+      reviewTranscript: result.reviewTranscript ?? [],
+      compactionState: result.compactionState ?? null,
+      compactionUsedFallbackTrigger:
+        result.compactionUsedFallbackTrigger ?? false,
+      phaseCompletionMode: result.phaseCompletionMode ?? null,
+      phaseCompletionReason: result.phaseCompletionReason ?? null,
+      listingIndexUrl: result.listingIndexUrl,
+      coveredPageUrls: result.coveredPageUrls,
+      deferredListingPageUrls: result.deferredListingPageUrls,
+      duplicateListingPageUrls: result.duplicateListingPageUrls,
+      duplicateListings: result.duplicateListings,
+      unreadableListings: result.unreadableListings,
+      ...(result.pagesCovered !== undefined
+        ? { pagesCovered: result.pagesCovered }
+        : {}),
+      ...(result.outsideWindowCount !== undefined
+        ? { outsideWindowCount: result.outsideWindowCount }
+        : {}),
+      ...(result.stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+      phaseEvidence: result.phaseEvidence ?? null,
+      debugFindings: result.debugFindings ?? null,
+      accessBlockerReason: result.accessBlockerReason ?? null,
+      parkedTab: parkedTabCandidate?.success ? parkedTabCandidate.data : null,
+    },
+  });
+}
+
+export function isAgentDiscoveryAbortError(
+  error: unknown,
+  signal?: AbortSignal,
+): boolean {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    Boolean(signal?.aborted)
+  );
+}
+
+export function buildAgentDiscoveryFailureResult(input: {
+  source: JobSource;
+  startedAt: string;
+  agentOptions: AgentDiscoveryOptions;
+  error: unknown;
+}): DiscoveryRunResult {
+  const { source, startedAt, agentOptions, error } = input;
+  const detail =
+    error instanceof Error
+      ? error.message
+      : "Unknown error during agent discovery";
+  // The AI account refusing the request is a step only the person can
+  // take (Needs you carries the service's own words and link).
+  const accessFailure = getAiProviderAccessFailure(error);
+
+  return DiscoveryRunResultSchema.parse({
+    source,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    querySummary: buildQuerySummary(
+      agentOptions.searchPreferences.targetRoles,
+      agentOptions.searchPreferences.locations,
+      agentOptions.siteLabel,
+    ),
+    warning: accessFailure
+      ? accessFailure.message
+      : /Close a browser tab before opening another/i.test(detail)
+        ? "The browser tab limit is reached. Close finished tabs, then run this search again."
+        : `Agent discovery failed: ${detail}`,
+    inventoryCompleteness: "unknown",
+    jobs: [],
+    agentMetadata: null,
+  });
+}
+
+/**
+ * Shared agent-discovery invocation over host-supplied raw page hands.
+ * Used by non-Playwright hosts (such as Companion) without adding a second
+ * browser-runtime -> browser-agent import edge.
+ */
+export async function runAgentDiscoveryOnHands(input: {
+  source: JobSource;
+  options: AgentDiscoveryOptions;
+  mechanics: ApplyRawPageHands;
+  readRenderedDocument?: () => Promise<{ url: string; html: string }>;
+  readPageApi?: (
+    url: string,
+    signal?: AbortSignal,
+  ) => Promise<DiscoveryPageApiReadResult>;
+  hasChallengeElement?: () => Promise<boolean>;
+  readParkedTabTitle?: () => string | null;
+}): Promise<DiscoveryRunResult> {
+  const { source, options, mechanics } = input;
+  const startedAt = new Date().toISOString();
+  const aiClient = options.aiClient;
+  const jobExtractor: JobPageExtractor | null =
+    aiClient && typeof aiClient.extractJobsFromPage === "function"
+      ? (extractionInput) => aiClient.extractJobsFromPage(extractionInput)
+      : null;
+
+  if (!jobExtractor) {
+    return buildMissingJobExtractorDiscoveryResult(source, startedAt, options);
+  }
+
+  options.signal?.throwIfAborted();
+
+  const chatWithTools = resolveAgentDiscoveryChatWithTools(
+    aiClient?.chatWithTools
+      ? (messages, tools, chatOptions) =>
+          aiClient.chatWithTools!(messages, tools, chatOptions)
+      : undefined,
+  );
+  const agentConfig = buildAgentDiscoveryConfig(source, options);
+  const modelContextWindowTokens =
+    typeof aiClient?.getStatus === "function"
+      ? (aiClient.getStatus().modelContextWindowTokens ?? undefined)
+      : undefined;
+
+  try {
+    const result = await runJobSearchAgent({
+      modelContextWindowTokens,
+      hands: createApplyPageHands(createSitePageMechanics(mechanics, options)),
+      ...(input.readRenderedDocument
+        ? { readRenderedDocument: input.readRenderedDocument }
+        : {}),
+      ...(input.readPageApi ? { readPageApi: input.readPageApi } : {}),
+      ...(input.hasChallengeElement
+        ? { hasChallengeElement: input.hasChallengeElement }
+        : {}),
+      config: agentConfig,
+      llmClient: createAgentChatWithToolsBridge(chatWithTools),
+      jobExtractor: createJobPageExtractorBridge(jobExtractor),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    return buildAgentDiscoveryResult({
+      source,
+      startedAt,
+      agentOptions: options,
+      result,
+      parkedTabTitle: input.readParkedTabTitle?.() ?? null,
+    });
+  } catch (error) {
+    if (isAgentDiscoveryAbortError(error, options.signal)) {
+      throw error;
+    }
+
+    return buildAgentDiscoveryFailureResult({
+      source,
+      startedAt,
+      agentOptions: options,
+      error,
+    });
+  }
+}
 
 export function selectPreparedApplicationPage<
   TPage extends Pick<Page, "isClosed">,
@@ -276,101 +744,6 @@ async function markManagedChromeProfileExitedCleanly(
   } catch {
     // A malformed or temporarily locked Preferences file must not block the browser.
   }
-}
-
-export function createJobPageExtractorBridge(jobExtractor: JobPageExtractor) {
-  return {
-    extractJobsFromPage: async (input: {
-      pageText: string;
-      pageUrl: string;
-      pageType: AgentExtractorPageType;
-      maxJobs: number;
-      excludedCanonicalUrls?: readonly string[];
-      selectionContext?: string;
-      signal?: AbortSignal;
-      onStreamEvent?: JobPageExtractionInput["onStreamEvent"];
-    }) => {
-      const extractionInput: JobPageExtractionInput = {
-        pageText: input.pageText,
-        pageUrl: input.pageUrl,
-        pageType: input.pageType,
-        maxJobs: input.maxJobs,
-        ...(input.excludedCanonicalUrls
-          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
-          : {}),
-        ...(input.selectionContext
-          ? { selectionContext: input.selectionContext }
-          : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
-      };
-
-      const jobs = validateJobPostings(
-        await jobExtractor(extractionInput),
-        input.pageUrl,
-      );
-
-      return jobs.map((job) => ({
-        needsRenderedPage: job.needsRenderedPage,
-        sourceJobId: job.sourceJobId,
-        canonicalUrl: job.canonicalUrl,
-        applicationUrl: job.applicationUrl,
-        title: job.title,
-        company: job.company,
-        location: job.location,
-        description: job.description,
-        summary: job.summary,
-        postedAt: job.postedAt,
-        postedAtText: job.postedAtText,
-        providerUpdatedAt: job.providerUpdatedAt,
-        salaryText: job.salaryText,
-        workMode: job.workMode,
-        applyPath: job.applyPath,
-        easyApplyEligible: job.easyApplyEligible,
-        keySkills: job.keySkills,
-        responsibilities: job.responsibilities,
-        minimumQualifications: job.minimumQualifications,
-        preferredQualifications: job.preferredQualifications,
-        seniority: job.seniority,
-        employmentType: job.employmentType,
-        department: job.department,
-        team: job.team,
-        employerWebsiteUrl: job.employerWebsiteUrl,
-        employerDomain: job.employerDomain,
-        benefits: job.benefits,
-        ...(job.searchRejection
-          ? { searchRejection: job.searchRejection }
-          : {}),
-      }));
-    },
-  };
-}
-
-export function createAgentChatWithToolsBridge(
-  chatWithTools: NonNullable<JobFinderAiClient["chatWithTools"]>,
-): LLMClient {
-  return {
-    chatWithTools,
-  };
-}
-
-/**
- * ADR 0013 compact-first discovery can finish without model tools. When the
- * configured client lacks `chatWithTools`, keep a rejecting stub so escalation
- * fails with the same honest warning instead of skipping the page scan.
- */
-export function resolveAgentDiscoveryChatWithTools(
-  chatWithTools: JobFinderAiClient["chatWithTools"] | undefined,
-): NonNullable<JobFinderAiClient["chatWithTools"]> {
-  return (
-    chatWithTools ??
-    (() =>
-      Promise.reject(
-        new Error(
-          "AI client does not support tool calling. Cannot run agent discovery.",
-        ),
-      ))
-  );
 }
 
 function buildUnsupportedApplyResult(input: {
@@ -1238,76 +1611,6 @@ export async function reserveEmbeddedApplicationTab(
   }
 }
 
-/** Resolve control references on the current page. Only the host handles secrets. */
-function createSitePageMechanics(
-  mechanics: ApplyRawPageHands,
-  host: BrowserPageHost,
-): ApplyRawPageHands {
-  const targetFor = (
-    raw: Awaited<ReturnType<ApplyRawPageHands["readPage"]>>,
-    ref: string,
-  ) => {
-    const control = raw.controls.find(
-      (entry) => (entry.ref ?? `c${entry.index}`) === ref,
-    );
-    return control
-      ? {
-          controlIndex: control.index,
-          id: control.id,
-          name: control.name,
-          ...(control.frame ? { frame: control.frame } : {}),
-        }
-      : null;
-  };
-  const fillCredential =
-    (fill: BrowserPageHost["fillSavedCredential"]) =>
-    async (ref: string, credentialId: string) => {
-      const raw = await mechanics.readPage();
-      const target = targetFor(raw, ref);
-      return target && fill
-        ? fill({ url: raw.url ?? "", credentialId, target })
-        : false;
-    };
-  const listCredentials =
-    (list: BrowserPageHost["listSavedCredentials"]) => async () =>
-      list?.((await mechanics.readPage()).url ?? "") ?? {
-        available: false,
-        credentials: [],
-        message: "The vault is unavailable.",
-      };
-  return {
-    ...mechanics,
-    listSavedCredentials: listCredentials(host.listSavedCredentials),
-    fillSavedCredential: fillCredential(host.fillSavedCredential),
-    listAccountDrafts: listCredentials(host.listAccountDrafts),
-    fillAccountDraft: fillCredential(host.fillAccountDraft),
-    generateAccountCredential: async ({ username, passwordRefs }) => {
-      const raw = await mechanics.readPage();
-      const targets = passwordRefs.flatMap((ref) => targetFor(raw, ref) ?? []);
-      if (
-        !host.generateAccountCredential ||
-        targets.length !== passwordRefs.length
-      )
-        return {
-          ok: false,
-          credentialId: null,
-          origin: null,
-          username,
-          message:
-            "The vault or named password fields are unavailable; observe again or report the app error.",
-        };
-      return host.generateAccountCredential({
-        url: raw.url ?? "",
-        username,
-        targets,
-      });
-    },
-    ...(host.resolveAccountCredential
-      ? { resolveAccountCredential: host.resolveAccountCredential }
-      : {}),
-  };
-}
-
 /** Binds Stop to the currently resolved page, including during navigation. */
 export function createDiscoveryPageAbortBinding(signal?: AbortSignal): {
   dispose: () => void;
@@ -1338,6 +1641,20 @@ export function createDiscoveryPageAbortBinding(signal?: AbortSignal): {
  * works on that page.
  */
 const PERSON_HANDOFF_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+/** Keeps form-recovery closures decoupled from executeApplicationFlow's async frame. */
+function createLiveReclaimCheck(
+  check: ((result: ApplyExecutionResult) => boolean) | undefined,
+  result: ApplyExecutionResult,
+): (() => boolean) | undefined {
+  return check ? () => check(result) : undefined;
+}
+
+function createResumeByteLoader(
+  artifact: ExecuteApplicationFlowInput["resumeArtifact"],
+): () => Promise<Uint8Array> {
+  return () => loadVerifiedResumeBytes(artifact);
+}
 
 /** The person pressed this form's Send; a page it cannot read counts too. */
 async function sendPressedOn(page: Page): Promise<boolean> {
@@ -1870,7 +2187,7 @@ export function createBrowserAgentRuntime(
       }
     });
     if (!matched || matched.isClosed()) return;
-    preparedApplicationPages.set(key, matched);
+    bindPreparedApplicationPage(key, matched);
     // The in-page half of the prepare-only guard lives in the tab and
     // survived; its network half went with the old connection.
     await ensurePrepareOnlyMutationGuard(matched, false).catch(() => undefined);
@@ -3187,6 +3504,8 @@ export function createBrowserAgentRuntime(
         // may have taken the page since. Close it only if it is still free right now.
         if (!(await pageStillFreeToClose())) return false;
         recovery.snapshot = snapshot;
+        // Release the live-reclaim closure and executionResult once hibernated.
+        delete recovery.canReclaim;
         preparedApplicationPages.delete(key);
         preparedPagesWithPerson.delete(key);
         await page.close({ runBeforeUnload: false });
@@ -4038,9 +4357,10 @@ export function createBrowserAgentRuntime(
           recordExecutionTiming("total", executionStartedAtMs);
           const lastCheckpointIndex = executionResult.checkpoints.length - 1;
 
-          const liveReclaimCheck = input.canReclaimWaitingPage
-            ? () => input.canReclaimWaitingPage!(executionResult)
-            : undefined;
+          const liveReclaimCheck = createLiveReclaimCheck(
+            input.canReclaimWaitingPage,
+            executionResult,
+          );
           // Uncertain sends live in the ledger and are covered by the live
           // caller check. Execution outcomes here are application stages.
           const safeForWaitingRecovery = executionResult.outcome !== "submitted";
@@ -4083,7 +4403,7 @@ export function createBrowserAgentRuntime(
                   ...(resumeArtifact.sha256
                     ? { sha256: resumeArtifact.sha256.toLowerCase() }
                     : {}),
-                  load: () => loadVerifiedResumeBytes(resumeArtifact),
+                  load: createResumeByteLoader(resumeArtifact),
                 },
                 ...attachments.map((file) => ({
                   name: file.fileName,
@@ -4179,6 +4499,7 @@ export function createBrowserAgentRuntime(
           }
           if (
             executionResult.state === "submitted" ||
+            executionResult.state === "cancelled" ||
             (executionResult.state === "failed" && !retainFailedPage) ||
             executionResult.state === "unsupported"
           ) {
@@ -4258,19 +4579,11 @@ export function createBrowserAgentRuntime(
       const aiClient = agentOptions.aiClient ?? runtimeAiClient;
 
       if (!jobExtractor) {
-        return DiscoveryRunResultSchema.parse({
+        return buildMissingJobExtractorDiscoveryResult(
           source,
           startedAt,
-          completedAt: new Date().toISOString(),
-          querySummary: buildQuerySummary(
-            agentOptions.searchPreferences.targetRoles,
-            agentOptions.searchPreferences.locations,
-            agentOptions.siteLabel,
-          ),
-          warning: "No job extractor configured. Cannot run agent discovery.",
-          inventoryCompleteness: "unknown",
-          jobs: [],
-        });
+          agentOptions,
+        );
       }
 
       // ADR 0013: compact-first observation can finish without any model.
@@ -4281,142 +4594,14 @@ export function createBrowserAgentRuntime(
         aiClient?.chatWithTools,
       );
 
-      const agentConfig: AgentConfig = {
-        source,
-        ...(agentOptions.requestedListing
-          ? { requestedListing: agentOptions.requestedListing }
-          : {}),
-        ...(agentOptions.savedAnswers
-          ? { savedAnswers: agentOptions.savedAnswers }
-          : {}),
-        ...(agentOptions.countryOptionFallbacks
-          ? { countryOptionFallbacks: agentOptions.countryOptionFallbacks }
-          : {}),
-        ...(agentOptions.browserPermissions
-          ? { browserPermissions: agentOptions.browserPermissions }
-          : {}),
-        ...(agentOptions.prepareBrowserCredentials
-          ? {
-              prepareBrowserCredentials: agentOptions.prepareBrowserCredentials,
-            }
-          : {}),
-        ...(agentOptions.readIntendedAccountEmail
-          ? { readIntendedAccountEmail: agentOptions.readIntendedAccountEmail }
-          : {}),
-        ...(agentOptions.readBrowserPermissions
-          ? { readBrowserPermissions: agentOptions.readBrowserPermissions }
-          : {}),
-        ...(agentOptions.inventoryOnly ? { inventoryOnly: true } : {}),
-        ...(agentOptions.lookupKnownUrls
-          ? { lookupKnownUrls: agentOptions.lookupKnownUrls }
-          : {}),
-        ...(agentOptions.sourceCatalog
-          ? {
-              sourceCatalog: agentOptions.sourceCatalog,
-              sourceCatalogComplete:
-                agentOptions.sourceCatalogComplete === true,
-            }
-          : {}),
-        ...(agentOptions.retainAllFound ? { retainAllFound: true } : {}),
-        maxSteps: agentOptions.maxSteps,
-        ...(agentOptions.runControl
-          ? { runControl: agentOptions.runControl }
-          : {}),
-        ...(agentOptions.resumeCheckpoint
-          ? { resumeCheckpoint: agentOptions.resumeCheckpoint }
-          : {}),
-        ...(agentOptions.onCheckpoint
-          ? { onCheckpoint: agentOptions.onCheckpoint }
-          : {}),
-        targetJobCount: agentOptions.targetJobCount,
-        userProfile: agentOptions.userProfile,
-        searchPreferences: toJobSearchGoals(agentOptions.searchPreferences),
-        startingUrls: agentOptions.startingUrls,
-        navigationPolicy: {
-          allowedHostnames: agentOptions.navigationHostnames,
-          allowSubdomains: true,
-        },
-        promptContext: {
-          siteLabel: agentOptions.siteLabel,
-          ...(agentOptions.searchMode
-            ? { searchMode: agentOptions.searchMode }
-            : {}),
-          ...(agentOptions.searchRequest
-            ? { searchRequest: agentOptions.searchRequest }
-            : {}),
-          ...(agentOptions.searchGuidance
-            ? { searchGuidance: agentOptions.searchGuidance }
-            : {}),
-          ...(agentOptions.siteInstructions
-            ? { siteInstructions: agentOptions.siteInstructions }
-            : {}),
-          ...(agentOptions.toolUsageNotes
-            ? { toolUsageNotes: agentOptions.toolUsageNotes }
-            : {}),
-          ...(agentOptions.taskPacket
-            ? { taskPacket: agentOptions.taskPacket }
-            : {}),
-        },
-      };
-
-      const toDiscoveryResult = (result: AgentResult): DiscoveryRunResult => {
-        return DiscoveryRunResultSchema.parse({
+      const agentConfig = buildAgentDiscoveryConfig(source, agentOptions);
+      const toDiscoveryResult = (result: AgentResult): DiscoveryRunResult =>
+        buildAgentDiscoveryResult({
           source,
           startedAt,
-          completedAt: new Date().toISOString(),
-          querySummary: buildQuerySummary(
-            agentOptions.searchPreferences.targetRoles,
-            agentOptions.searchPreferences.locations,
-            agentOptions.siteLabel,
-          ),
-          // Never states a SAVED count for board searches; single-job listing
-          // verification uses single-posting copy rather than search-stage text.
-          warning: formatDiscoveryWarning({
-            requestedListing: Boolean(agentOptions.requestedListing),
-            incomplete: Boolean(result.incomplete),
-            jobsReadCount: result.jobs.length,
-            accessBlockerReason: result.accessBlockerReason ?? null,
-            warning: result.warning ?? null,
-            error: result.error ?? null,
-          }),
-          inventoryCompleteness: "partial",
-          jobs: result.jobs,
-          agentMetadata: {
-            steps: result.steps,
-            incomplete: result.incomplete ?? false,
-            transcriptMessageCount: result.transcriptMessageCount,
-            reviewTranscript: result.reviewTranscript ?? [],
-            compactionState: result.compactionState ?? null,
-            compactionUsedFallbackTrigger:
-              result.compactionUsedFallbackTrigger ?? false,
-            phaseCompletionMode: result.phaseCompletionMode ?? null,
-            phaseCompletionReason: result.phaseCompletionReason ?? null,
-            listingIndexUrl: result.listingIndexUrl,
-            coveredPageUrls: result.coveredPageUrls,
-            deferredListingPageUrls: result.deferredListingPageUrls,
-            duplicateListingPageUrls: result.duplicateListingPageUrls,
-            duplicateListings: result.duplicateListings,
-            unreadableListings: result.unreadableListings,
-            ...(result.pagesCovered !== undefined
-              ? { pagesCovered: result.pagesCovered }
-              : {}),
-            ...(result.outsideWindowCount !== undefined
-              ? { outsideWindowCount: result.outsideWindowCount }
-              : {}),
-            ...(result.stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
-            phaseEvidence: result.phaseEvidence ?? null,
-            debugFindings: result.debugFindings ?? null,
-            accessBlockerReason: result.accessBlockerReason ?? null,
-            parkedTab: result.parkedPageUrl
-              ? {
-                  tabId: null,
-                  url: result.parkedPageUrl,
-                  title: null,
-                }
-              : null,
-          },
+          agentOptions,
+          result,
         });
-      };
       agentOptions.signal?.throwIfAborted();
       const reused = await readCachedSearchResult(
         searchResultCache,
@@ -4538,38 +4723,15 @@ export function createBrowserAgentRuntime(
 
         return toDiscoveryResult(result);
       } catch (error) {
-        if (
-          (error instanceof DOMException && error.name === "AbortError") ||
-          agentOptions.signal?.aborted
-        ) {
+        if (isAgentDiscoveryAbortError(error, agentOptions.signal)) {
           throw error;
         }
 
-        const detail =
-          error instanceof Error
-            ? error.message
-            : "Unknown error during agent discovery";
-        // The AI account refusing the request is a step only the person can
-        // take (Needs you carries the service's own words and link).
-        const accessFailure = getAiProviderAccessFailure(error);
-
-        return DiscoveryRunResultSchema.parse({
+        return buildAgentDiscoveryFailureResult({
           source,
           startedAt,
-          completedAt: new Date().toISOString(),
-          querySummary: buildQuerySummary(
-            agentOptions.searchPreferences.targetRoles,
-            agentOptions.searchPreferences.locations,
-            agentOptions.siteLabel,
-          ),
-          warning: accessFailure
-            ? accessFailure.message
-            : /Close a browser tab before opening another/i.test(detail)
-              ? "The browser tab limit is reached. Close finished tabs, then run this search again."
-              : `Agent discovery failed: ${detail}`,
-          inventoryCompleteness: "unknown",
-          jobs: [],
-          agentMetadata: null,
+          agentOptions,
+          error,
         });
       } finally {
         releaseReservedTab?.();
@@ -4587,6 +4749,9 @@ export function createBrowserAgentRuntime(
         // person (sign-in, a challenge) stays open: the host binds it to the
         // request, and closing the request closes it.
         if (!pageParkedForPerson && page && !page.isClosed()) {
+          await closeTaskAuxiliaryTabs(page, { keepSendTab: false }).catch(
+            () => undefined,
+          );
           await page.close().catch(() => undefined);
         }
       }

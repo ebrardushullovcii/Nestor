@@ -2786,6 +2786,18 @@ describe("assistant session host", () => {
       ),
     ).toBe(true);
 
+    // The following reply may take time. Its status describes the new turn,
+    // separate from the completed application work or a new user message.
+    const activities = publishedEvents
+      .filter((e) => e.conversationId === sent.conversationId && e.payload.type === "activity")
+      .map((e) => e.payload.activity);
+    expect(activities).toContainEqual(
+      expect.objectContaining({
+        label: "Reviewing the latest results",
+        toolName: null,
+      }),
+    );
+
     // No duplicate verbatim handoff notices above question cards.
     const handoffNotices = afterBothSettled.messages.filter((m) =>
       m.parts.some(

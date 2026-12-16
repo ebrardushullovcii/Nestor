@@ -10,6 +10,7 @@ import { getApplicationDocumentLibrary } from "../services/job-finder/applicatio
 import { createGeneratedResumeCleanup } from "./generated-resume-cleanup";
 import {
   listLocalResumeTemplates,
+  renderCoverLetterHtml,
   renderResumeTemplateHtml,
   sanitizeSegment,
 } from "../../shared/job-finder-resume-renderer";
@@ -30,53 +31,6 @@ async function inspectLocalPdf(pdfPath: string) {
     ...(await inspectPdfLayout(pdfPath)),
     sha256: createHash("sha256").update(await readFile(pdfPath)).digest("hex"),
   };
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/gu, "&amp;")
-    .replace(/</gu, "&lt;")
-    .replace(/>/gu, "&gt;");
-}
-
-/**
- * A letter on a page: the text, in paragraphs, with ordinary margins.
- *
- * Deliberately plain. A letter that looks like a letter is what an employer
- * expects; anything more decorative reads as generated.
- */
-function renderLetterHtml(text: string, authorName: string): string {
-  const paragraphs = text
-    .split(/\n{2,}/u)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean)
-    .map(
-      (paragraph) =>
-        `<p>${escapeHtml(paragraph).replace(/\n/gu, "<br />")}</p>`,
-    )
-    .join("\n");
-
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <title>${escapeHtml(authorName)} — cover letter</title>
-    <style>
-      @page { size: Letter; margin: 22mm 20mm; }
-      body {
-        font-family: Georgia, "Times New Roman", serif;
-        font-size: 11.5pt;
-        line-height: 1.55;
-        color: #111;
-        margin: 0;
-      }
-      p { margin: 0 0 12pt; }
-    </style>
-  </head>
-  <body>
-${paragraphs}
-  </body>
-</html>`;
 }
 
 function escapeXml(value: string): string {
@@ -380,7 +334,11 @@ function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
 /** "Jane Doe" + "resume" -> "jane-doe-resume"; never a storage id. */
 function employerFacingFileBaseName(
   fullName: string | null | undefined,
-  documentKind: "resume" | "cover-letter",
+  documentKind:
+    | "resume"
+    | "cover-letter"
+    | "motivation-letter"
+    | "supporting-statement",
 ): string {
   const name = sanitizeSegment(fullName ?? "");
   return name ? `${name}-${documentKind}` : documentKind;
@@ -503,9 +461,15 @@ export function createLocalJobFinderDocumentManager(
         options.outputDirectory,
         `${Date.now()}_${randomUUID()}`,
       );
+      const purposeKind =
+        input.purpose === "motivation_letter"
+          ? "motivation-letter"
+          : input.purpose === "supporting_statement"
+            ? "supporting-statement"
+            : "cover-letter";
       const baseName = employerFacingFileBaseName(
         input.profile.fullName,
-        "cover-letter",
+        purposeKind,
       );
       if (input.fileType === "txt") {
         await mkdir(documentDirectory, { recursive: true });
@@ -542,7 +506,7 @@ export function createLocalJobFinderDocumentManager(
       const pdfPath = path.join(documentDirectory, `${baseName}.pdf`);
 
       await renderPdfFromHtml(
-        renderLetterHtml(input.text, input.profile.fullName ?? ""),
+        renderCoverLetterHtml(input.text, input.profile.fullName ?? ""),
         htmlPath,
         pdfPath,
         maxConcurrentPdfRenders,

@@ -1,6 +1,8 @@
 import { ResumeDocumentBundleSchema } from "@nestor/contracts";
 import { describe, expect, test } from "vitest";
 
+import { createSeed } from "../test-fixtures";
+import { applyResolvedResumeImportCandidatesToWorkspace } from "./resume-import-apply";
 import { extractLiteralCandidates } from "./resume-import-literal-extraction";
 
 const createdAt = "2026-09-15T09:00:00.000Z";
@@ -24,6 +26,104 @@ function bundle(fullText: string) {
     })),
   });
 }
+
+test.each([
+  ["React | Next.js | https://example.test", "https://example.test"],
+  ["React | Node.js | Vue.js", undefined],
+  ["Next.js", undefined],
+  ["alex@example.test | Node.js", undefined],
+  ["React | stack.dev", undefined],
+  ["alex@example.test | alex.dev", "https://alex.dev"],
+  [
+    "alex.dev | https://example.test | Website: alex.example",
+    "https://alex.example",
+  ],
+  [
+    "Portfolio: work.example | Next.js | http://example.test",
+    "http://example.test",
+  ],
+])(
+  "extracts the personal website from contact fields in %s",
+  (line, expected) => {
+    const candidates = extractLiteralCandidates(
+      "run_test",
+      bundle(`Alex Rivera\n${line}`),
+      createdAt,
+    );
+    expect(
+      candidates.find((entry) => entry.target.key === "personalWebsiteUrl")
+        ?.value,
+    ).toBe(expected);
+  },
+);
+
+test.each([
+  ["alex.dev", "personalWebsiteUrl", "https://employer.example"],
+  ["linkedin.com/in/alex", "linkedinUrl", "https://linkedin.com/company/acme"],
+  ["github.com/alex", "githubUrl", "https://github.com/acme"],
+])(
+  "prefers the bare header contact %s over an employer link",
+  (raw, key, employer) => {
+    const candidates = extractLiteralCandidates(
+      "run_test",
+      bundle(
+        `Alex Rivera\nalex@example.test | Next.js | ${raw}\nExperience\nAcme 2016\n${employer}`,
+      ),
+      createdAt,
+    );
+    expect(candidates.find((entry) => entry.target.key === key)).toMatchObject({
+      value: "https://" + raw,
+      evidenceText: raw,
+      sourceBlockIds: ["block_1"],
+    });
+  },
+);
+
+test("recognizes a labeled bare LinkedIn profile before an employer's URL", () => {
+  const candidates = extractLiteralCandidates(
+    "run_test",
+    bundle(
+      "Alex Rivera\nLinkedIn: linkedin.com/in/alex\nExperience\nhttps://linkedin.com/company/acme",
+    ),
+    createdAt,
+  );
+  expect(
+    candidates.find((entry) => entry.target.key === "linkedinUrl")?.value,
+  ).toBe("https://linkedin.com/in/alex");
+});
+
+test("imports Web into the personal website slot shown in Basics without duplicating links", () => {
+  const url = "https://alexrivera.dev";
+  const seed = createSeed();
+  const candidates = extractLiteralCandidates(
+    "run_test",
+    bundle(`Alex Rivera\nWeb: ${url}`),
+    createdAt,
+  );
+  const apply = (profile: typeof seed.profile) =>
+    applyResolvedResumeImportCandidatesToWorkspace({
+      profile,
+      candidates,
+      searchPreferences: seed.searchPreferences,
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Deterministic test provider",
+      analysisWarnings: [],
+    }).profile;
+  const fresh = apply({
+    ...seed.profile,
+    portfolioUrl: null,
+    personalWebsiteUrl: null,
+    links: [],
+  });
+  expect(fresh).toMatchObject({ personalWebsiteUrl: url, portfolioUrl: null });
+  const portfolioUrl = "https://portfolio.example.test";
+  const reimport = apply({ ...fresh, portfolioUrl });
+  expect(reimport).toMatchObject({ personalWebsiteUrl: url, portfolioUrl });
+  expect(fresh.links).toEqual([
+    expect.objectContaining({ url: new URL(url).href }),
+  ]);
+  expect(reimport.links).toEqual(fresh.links);
+});
 
 describe("literal resume phone extraction", () => {
   test("does not turn an employment date range into a phone number", () => {

@@ -104,3 +104,11 @@ export function measureWaitingFormMemory(input: {
 export function waitingFormsHaveCapacity(memory: WaitingFormMemory): boolean {
   return memory.measurementComplete && memory.totalBytes <= memory.budgetBytes;
 }
+
+/**
+ * True whenever measured waiting-form memory already exceeds the budget, even
+ * if another waiting tab's OS process has not reported metrics yet.
+ */
+export function waitingFormsOverBudget(memory: WaitingFormMemory): boolean {
+  return memory.overBudget || memory.totalBytes > memory.budgetBytes;
+}

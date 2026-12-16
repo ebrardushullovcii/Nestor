@@ -336,6 +336,19 @@ export type NativePreparedFormSyncInput =
   | { status: "sent" };
 
 export interface BrowserSessionRuntime {
+  /** Handles only tabs created by a search in the paired browser. */
+  discoveryTabs?: {
+    has(id: string): boolean;
+    focus(id: string): Promise<boolean>;
+    release(id: string): Promise<void>;
+    setChecking?(id: string, checking: boolean): void;
+    onContinue(id: string, retry: () => Promise<void>): void;
+    reopen?(
+      site: { id: number; label: string; url: string },
+      verification: boolean,
+      retry: () => Promise<void>,
+    ): Promise<string | null>;
+  };
   /** Run in a fresh tab of the persistent browser. Only the host can park it. */
   withTaskPage?<T>(
     options: {
@@ -607,6 +620,10 @@ export interface BrowserPageHost {
 }
 
 export interface AgentDiscoveryOptions extends BrowserPageHost {
+  /** Opaque runtime handle for resuming a parked search, never a browser tab number. */
+  resumeDiscoveryTabId?: string;
+  /** Interactive collection was requested after a rendered read was insufficient. */
+  afterRenderedRead?: boolean;
   requestedListing?: {
     url: string;
     title: string;

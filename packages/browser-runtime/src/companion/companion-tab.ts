@@ -1,0 +1,649 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { RawApplyPageMessage } from "@nestor/contracts";
+import type {
+  CompanionCdpEvent,
+  CompanionTabDetachedEvent,
+  CompanionTempUploadFile,
+  CompanionTransport,
+} from "./companion-transport";
+import { CompanionNetwork } from "./companion-network";
+
+interface FrameTree {
+  frame: {
+    id: string;
+    loaderId: string;
+    url: string;
+    name?: string;
+    parentId?: string;
+  };
+  childFrames?: FrameTree[];
+}
+interface DomNode {
+  backendNodeId: number;
+  frameId?: string;
+  shadowRootType?: string;
+  children?: DomNode[];
+  shadowRoots?: DomNode[];
+  contentDocument?: DomNode;
+}
+type Remote<T> = {
+  result: { value: T; objectId?: string };
+  exceptionDetails?: { exception?: { description?: string } };
+};
+export interface FrameWorld {
+  id: string;
+  parentId: string | undefined;
+  sessionId: string | undefined;
+  contextId: number;
+  objectId: string;
+  loaderId: string;
+  url: string;
+  name: string;
+  prefix: string;
+  closedRoots: number[];
+}
+
+export interface CompanionTabOptions {
+  transport: CompanionTransport;
+  browserId: string;
+  tabId: number;
+  prefix?: string;
+  onDetach?: (event: CompanionTabDetachedEvent) => void;
+}
+
+const autoAttach = {
+  autoAttach: true,
+  waitForDebuggerOnStart: false,
+  flatten: true,
+};
+function remote<T>(response: Remote<T>) {
+  if (response.exceptionDetails)
+    throw new Error(
+      response.exceptionDetails.exception?.description ??
+        "Could not read this page.",
+    );
+  return response.result;
+}
+
+export class CompanionTab {
+  readonly network = new CompanionNetwork();
+  readonly messages: RawApplyPageMessage[] = [];
+  readonly uploads = new Set<CompanionTempUploadFile>();
+  readonly selections = new Map<string, { name: string; size: number }>();
+  readonly worlds = new Map<string, FrameWorld>();
+  readonly refs = new Map<string, FrameWorld>();
+  readonly secretRefs = new Set<string>();
+  private readonly targets = new Map<
+    string,
+    { parent?: string; ready: Promise<void> }
+  >();
+  private readonly unsubscribe: (() => void)[] = [];
+  private readonly detached = new AbortController();
+  private nextWorld = 0;
+  private focusEmulated = false;
+  private mainFrameId: string | undefined;
+  private mainFrameLoading = false;
+  private lastActivityMs = 0;
+  private readonly activityWaiters = new Set<() => void>();
+  private readonly loadStopWaiters = new Set<() => void>();
+  signal: AbortSignal | undefined;
+  url = "";
+  title = "";
+  constructor(readonly options: CompanionTabOptions) {}
+
+  get id() {
+    return this.options.tabId;
+  }
+  get isDetached() {
+    return this.detached.signal.aborted;
+  }
+  check() {
+    this.detached.signal.throwIfAborted();
+    this.signal?.throwIfAborted();
+    const pin = this.options.transport.getPinnedState();
+    if (!pin.connected || pin.pinnedBrowserId !== this.options.browserId)
+      throw new Error("The selected browser is no longer connected.");
+  }
+  async send<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string,
+  ) {
+    this.check();
+    const { transport, browserId, tabId } = this.options;
+    const result = await transport.sendCdp<T>(
+      browserId,
+      tabId,
+      method,
+      params,
+      sessionId,
+    );
+    this.check();
+    return result;
+  }
+  async setFocusEmulated(enabled: boolean) {
+    this.focusEmulated = enabled;
+    if (this.isDetached) return;
+    await this.send("Emulation.setFocusEmulationEnabled", { enabled }).catch(
+      () => undefined,
+    );
+  }
+  markBeforeClick() {
+    return Date.now();
+  }
+  async waitIfActiveAfterClick(sinceMs: number, signal?: AbortSignal) {
+    this.check();
+    // Avoid paying net.quiet's 500ms idle tail on local UI clicks (toggles,
+    // dropdowns, dialogs) that trigger neither a navigation nor a network call.
+    if (!this.mainFrameLoading && this.lastActivityMs < sinceMs) {
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted || this.isDetached) {
+          resolve();
+          return;
+        }
+        const done = () => {
+          clearTimeout(timer);
+          this.activityWaiters.delete(done);
+          signal?.removeEventListener("abort", done);
+          this.detached.signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, 40);
+        this.activityWaiters.add(done);
+        signal?.addEventListener("abort", done, { once: true });
+        this.detached.signal.addEventListener("abort", done, { once: true });
+      });
+    }
+    if (!this.mainFrameLoading && this.lastActivityMs < sinceMs) return;
+    await this.waitForPostClickSettle(sinceMs, signal);
+  }
+  async waitForPostClickSettle(sinceMs: number, signal?: AbortSignal) {
+    this.check();
+    const waitEvent = (set: Set<() => void>, ms: number) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted || this.isDetached) {
+          resolve();
+          return;
+        }
+        const done = () => {
+          clearTimeout(timer);
+          set.delete(done);
+          signal?.removeEventListener("abort", done);
+          this.detached.signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        set.add(done);
+        signal?.addEventListener("abort", done, { once: true });
+        this.detached.signal.addEventListener("abort", done, { once: true });
+      });
+    // A form POST or navigation often queues asynchronously right after
+    // mouseReleased; wait briefly for activity before treating the page as quiet.
+    if (!this.mainFrameLoading && this.lastActivityMs < sinceMs) {
+      await waitEvent(this.activityWaiters, 350);
+    }
+    if (this.mainFrameLoading) {
+      await waitEvent(this.loadStopWaiters, 5_000);
+    }
+    await this.quiet();
+    if (this.mainFrameLoading) {
+      await waitEvent(this.loadStopWaiters, 2_000);
+    }
+  }
+  async quiet() {
+    this.check();
+    const { transport, browserId, tabId } = this.options;
+    await transport.waitForNetworkQuiet(browserId, tabId);
+    this.check();
+  }
+  async attach() {
+    const { transport, browserId, tabId, onDetach } = this.options;
+    this.check();
+    this.unsubscribe.push(
+      transport.onTabDetached(browserId, tabId, (event) => {
+        if (event.tabId !== tabId) return;
+        this.detached.abort(
+          new Error(event.detail ?? "The browser tab was detached."),
+        );
+        onDetach?.(event);
+        void this.dispose(false).catch(() => undefined);
+      }),
+      transport.onCdpEvent(browserId, tabId, (event) => {
+        if (event.tabId === tabId) this.event(event);
+      }),
+    );
+    await transport.attachDebugger(browserId, tabId);
+    await this.initialize();
+  }
+  private async initialize(sessionId?: string) {
+    await this.send("Page.enable", {}, sessionId);
+    await this.send("Network.enable", {}, sessionId);
+    await this.send("Target.setAutoAttach", autoAttach, sessionId);
+    if (!sessionId) {
+      this.focusEmulated = true;
+      // Keep background tabs unthrottled so mouse events and native form
+      // submissions execute immediately without taking OS focus.
+      await this.send("Emulation.setFocusEmulationEnabled", {
+        enabled: true,
+      }).catch(() => undefined);
+      const tree = await this.frameTree().catch(() => null);
+      if (tree) {
+        this.mainFrameId = tree.frame.id;
+        if (tree.frame.url) this.url = tree.frame.url;
+      }
+    }
+  }
+  private notifyActivity() {
+    this.lastActivityMs = Date.now();
+    for (const wake of [...this.activityWaiters]) wake();
+  }
+  private notifyLoadStopped() {
+    this.mainFrameLoading = false;
+    for (const wake of [...this.loadStopWaiters]) wake();
+  }
+  private event(event: CompanionCdpEvent) {
+    const { method, params, sessionId } = event;
+    if (method.startsWith("Network.")) {
+      const frameId = typeof params.frameId === "string" ? params.frameId : "";
+      const isMainFrame =
+        !sessionId &&
+        (!frameId || !this.mainFrameId || frameId === this.mainFrameId);
+      this.network.event(event, isMainFrame);
+      if (method === "Network.requestWillBeSent") this.notifyActivity();
+    }
+    if (!sessionId) {
+      if (method === "Page.frameStartedLoading") {
+        const frameId =
+          typeof params.frameId === "string" ? params.frameId : "";
+        if (!this.mainFrameId || frameId === this.mainFrameId) {
+          this.mainFrameLoading = true;
+          this.network.mainDocumentStatus = null;
+          this.notifyActivity();
+        }
+      } else if (method === "Page.frameNavigated") {
+        const frame = params.frame as
+          | { id?: string; parentId?: string; url?: string }
+          | undefined;
+        if (frame && !frame.parentId) {
+          if (frame.id) this.mainFrameId = frame.id;
+          if (frame.url) this.url = frame.url;
+          this.notifyActivity();
+          if (this.focusEmulated) {
+            void this.send("Emulation.setFocusEmulationEnabled", {
+              enabled: true,
+            }).catch(() => undefined);
+          }
+        }
+      } else if (
+        method === "Page.frameStoppedLoading" &&
+        (!this.mainFrameId ||
+          (typeof params.frameId === "string" ? params.frameId : "") ===
+            this.mainFrameId)
+      ) {
+        this.notifyLoadStopped();
+      } else if (method === "Page.loadEventFired") {
+        this.notifyLoadStopped();
+      }
+    }
+    if (method === "Target.attachedToTarget") {
+      const info = params.targetInfo as {
+        type: string;
+        parentFrameId?: string;
+      };
+      if (info.type === "iframe") {
+        const id = String(params.sessionId);
+        const ready = this.initialize(id).catch((error) => {
+          if (this.targets.has(id)) throw error;
+        });
+        // The read below awaits this initialization, even if it failed before the read.
+        void ready.catch(() => undefined);
+        this.targets.set(id, {
+          ...(info.parentFrameId ? { parent: info.parentFrameId } : {}),
+          ready,
+        });
+      }
+    }
+    if (method === "Target.detachedFromTarget")
+      this.targets.delete(String(params.sessionId));
+    if (method === "Page.javascriptDialogOpening") {
+      const kind = params.type;
+      if (kind === "alert" || kind === "confirm" || kind === "prompt")
+        this.messages.push({
+          kind,
+          text: String(params.message),
+          at: Date.now(),
+        });
+      void this.send(
+        "Page.handleJavaScriptDialog",
+        { accept: false },
+        sessionId,
+      ).catch(() => undefined);
+    }
+  }
+  async dispose(close: boolean) {
+    const { transport, browserId, tabId } = this.options;
+    for (const off of this.unsubscribe.splice(0)) off();
+    if (!this.isDetached) {
+      if (this.focusEmulated) {
+        this.focusEmulated = false;
+        await transport
+          .sendCdp(browserId, tabId, "Emulation.setFocusEmulationEnabled", {
+            enabled: false,
+          })
+          .catch(() => undefined);
+      }
+      this.detached.abort();
+      await transport
+        .setPageStatus(browserId, tabId, null)
+        .catch(() => undefined);
+      await transport.detachDebugger(browserId, tabId).catch(() => undefined);
+      if (close)
+        await transport.closeTab(browserId, tabId).catch(() => undefined);
+    }
+    const files = [...this.uploads];
+    this.uploads.clear();
+    // A local cleanup error must not replace the application result or
+    // cause the caller to replay an action that has already reached the site.
+    await Promise.all(
+      files.map(async (file) => {
+        try {
+          await file.dispose();
+        } catch {
+          console.warn(
+            "Unable to remove a temporary Companion upload after tab disposal.",
+          );
+        }
+      }),
+    );
+  }
+  async frameTree(sessionId?: string) {
+    return (
+      await this.send<{ frameTree: FrameTree }>(
+        "Page.getFrameTree",
+        {},
+        sessionId,
+      )
+    ).frameTree;
+  }
+  async currentUrl() {
+    this.url = (await this.frameTree()).frame.url;
+    return this.url;
+  }
+  async refreshFrames() {
+    const trees = new Map<
+      string,
+      { frame: FrameTree["frame"]; sessionId: string | undefined }
+    >();
+    const closed = new Map<string, number[]>();
+    const collect = async (sessionId?: string, parent?: string) => {
+      const tree = await this.frameTree(sessionId);
+      const visit = ({ frame, childFrames }: FrameTree) => {
+        trees.set(frame.id, { frame, sessionId });
+        childFrames?.forEach(visit);
+      };
+      if (parent) tree.frame.parentId ??= parent;
+      visit(tree);
+      const { root } = await this.send<{ root: DomNode }>(
+        "DOM.getDocument",
+        { depth: -1, pierce: true },
+        sessionId,
+      );
+      const walk = (node: DomNode, frameId: string) => {
+        if (node.shadowRootType === "closed") {
+          const roots = closed.get(frameId) ?? [];
+          roots.push(node.backendNodeId);
+          closed.set(frameId, roots);
+        }
+        if (node.contentDocument)
+          walk(node.contentDocument, node.frameId ?? frameId);
+        for (const child of node.children ?? []) walk(child, frameId);
+        for (const shadow of node.shadowRoots ?? [])
+          if (shadow.shadowRootType !== "user-agent") walk(shadow, frameId);
+      };
+      walk(root, tree.frame.id);
+    };
+    await collect();
+    for (const [id, target] of this.targets) {
+      await target.ready;
+      if (this.targets.has(id)) await collect(id, target.parent);
+    }
+    for (const id of this.worlds.keys())
+      if (!trees.has(id)) this.worlds.delete(id);
+    const frames: FrameWorld[] = [];
+    for (const { frame, sessionId } of trees.values()) {
+      const { executionContextId: contextId } = await this.send<{
+        executionContextId: number;
+      }>(
+        "Page.createIsolatedWorld",
+        {
+          frameId: frame.id,
+          worldName: "nestor_isolated",
+          grantUniveralAccess: true,
+        },
+        sessionId,
+      );
+      let world = this.worlds.get(frame.id);
+      if (
+        !world ||
+        world.sessionId !== sessionId ||
+        world.contextId !== contextId ||
+        world.loaderId !== frame.loaderId
+      ) {
+        // The remote object is held only by CDP. No attributes, expandos or window globals.
+        const { objectId } = remote(
+          await this.send<Remote<unknown>>(
+            "Runtime.evaluate",
+            {
+              contextId,
+              expression:
+                "({ ids: new WeakMap(), nodes: new Map(), counts: {} })",
+              returnByValue: false,
+            },
+            sessionId,
+          ),
+        );
+        if (!objectId)
+          throw new Error("The isolated document is no longer available.");
+        const ordinal = this.nextWorld++;
+        world = {
+          id: frame.id,
+          parentId: frame.parentId,
+          sessionId,
+          contextId,
+          objectId,
+          loaderId: frame.loaderId,
+          name: frame.name ?? "",
+          url: frame.url,
+          prefix:
+            (this.options.prefix ?? "") +
+            (ordinal === 0 ? "" : `f${ordinal - 1}`),
+          closedRoots: [],
+        };
+        this.worlds.set(frame.id, world);
+      }
+      world.url = frame.url;
+      world.closedRoots = closed.get(frame.id) ?? [];
+      frames.push(world);
+    }
+    return frames;
+  }
+  binding(ref: string) {
+    const world = this.refs.get(ref);
+    if (!world || this.worlds.get(world.id) !== world)
+      throw new Error("Stale control, observe again.");
+    return world;
+  }
+  async call<T>(
+    world: FrameWorld,
+    declaration: string,
+    args: unknown[] = [],
+    objects: string[] = [],
+    objectId = world.objectId,
+  ): Promise<T> {
+    return remote(
+      await this.send<Remote<T>>(
+        "Runtime.callFunctionOn",
+        {
+          objectId,
+          functionDeclaration: declaration,
+          arguments: [
+            ...args.map((value) => ({ value })),
+            ...objects.map((objectId) => ({ objectId })),
+          ],
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        world.sessionId,
+      ),
+    ).value;
+  }
+  async element<T>(
+    ref: string,
+    operation: string,
+    ...args: unknown[]
+  ): Promise<T> {
+    return this.call<T>(
+      this.binding(ref),
+      `function(ref,...args) {
+      const el=this.nodes.get(ref)?.deref();
+      if(!el?.isConnected || el.ownerDocument !== document) throw Error("Stale control, observe again.");
+      return (${operation})(el,...args);
+    }`,
+      [ref, ...args],
+    );
+  }
+  async elementId(ref: string) {
+    const world = this.binding(ref);
+    const { objectId } = remote(
+      await this.send<Remote<unknown>>(
+        "Runtime.callFunctionOn",
+        {
+          objectId: world.objectId,
+          functionDeclaration:
+            "function(ref){const el=this.nodes.get(ref)?.deref();return el?.isConnected ? el : null}",
+          arguments: [{ value: ref }],
+        },
+        world.sessionId,
+      ),
+    );
+    if (!objectId) throw new Error("Stale control, observe again.");
+    return objectId;
+  }
+  async resolve(world: FrameWorld, backendNodeId: number) {
+    const result = await this.send<{ object: { objectId: string } }>(
+      "DOM.resolveNode",
+      {
+        backendNodeId,
+        executionContextId: world.contextId,
+      },
+      world.sessionId,
+    );
+    return result.object.objectId;
+  }
+  async release(world: FrameWorld, objectId: string) {
+    await this.send(
+      "Runtime.releaseObject",
+      { objectId },
+      world.sessionId,
+    ).catch(() => undefined);
+  }
+  async ownerBox(world: FrameWorld, point?: { x: number; y: number }) {
+    const parent = this.worlds.get(world.parentId ?? "");
+    if (!parent) throw new Error("Frame owner unavailable.");
+    const { backendNodeId } = await this.send<{ backendNodeId: number }>(
+      "DOM.getFrameOwner",
+      { frameId: world.id },
+      parent.sessionId,
+    );
+    const owner = await this.resolve(parent, backendNodeId);
+    try {
+      // scrollIntoView on the actual control propagates through its ancestor
+      // scrollers. Scrolling the iframe again can undo that positioning on
+      // high-DPI displays. Let Chromium update its cross-process pointer routing
+      // before checking the parent hit. A minimized tab can suspend page rAF.
+      if (point && world.sessionId !== parent.sessionId) await delay(40);
+      return await this.call<{
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }>(
+        parent,
+        `function(point) {
+        const rect=this.getBoundingClientRect();
+        const x=rect.x+this.clientLeft, y=rect.y+this.clientTop;
+        if(point && this.getRootNode().elementFromPoint(point.x+x,point.y+y)!==this) throw Error("Frame is covered.");
+        return {x,y,width:this.clientWidth,height:this.clientHeight};
+      }`,
+        [point ?? null],
+        [],
+        owner,
+      );
+    } finally {
+      await this.release(parent, owner);
+    }
+  }
+  async toViewport(world: FrameWorld, point?: { x: number; y: number }) {
+    let x = point?.x ?? 0,
+      y = point?.y ?? 0;
+    while (world.parentId) {
+      const offset = await this.ownerBox(world, point ? { x, y } : undefined);
+      x += offset.x;
+      y += offset.y;
+      world = this.worlds.get(world.parentId)!;
+    }
+    return { x, y };
+  }
+  async point(ref: string) {
+    const position = await this.element<{
+      x: number;
+      y: number;
+      opensTab?: boolean;
+    }>(
+      ref,
+      `el=>{
+      const pointFor=(target)=>{
+        target.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+        const r=target.getBoundingClientRect();
+        if(!r.width||!r.height) return {error:"unavailable"};
+        const left=Math.max(0,r.left), right=Math.min(innerWidth,r.right);
+        const top=Math.max(0,r.top), bottom=Math.min(innerHeight,r.bottom);
+        if(left>=right||top>=bottom) return {error:"unavailable"};
+        const x=(left+right)/2, y=(top+bottom)/2;
+        for(let node=target;node;node=node.getRootNode().host){
+          const hit=node.getRootNode().elementFromPoint(x,y);
+          if(!node.contains(hit)) return {error:"covered",hit};
+        }
+        const a=target.closest('a[href]');
+        const blankLink=a?.target.toLowerCase()==='_blank' && !a.hasAttribute('download') &&
+          (a.protocol==='https:' || a.protocol==='http:');
+        // A plain non-submit button may itself declare a new window.
+        // Read only that declaration, never evaluate or copy page script.
+        const button=target.closest("button[onclick]");
+        const popup=button?.type==="button" &&
+          button.getAttribute("onclick").trimStart().startsWith("window.open(");
+        return {x,y,opensTab:blankLink||popup};
+      };
+      if(el.matches(':disabled,[aria-disabled=true]')) throw Error("Control is unavailable.");
+      const comboboxTrigger=()=>{
+        if(!(el instanceof HTMLInputElement)||!el.matches("[role='combobox'],[aria-autocomplete='list'],[aria-autocomplete='both']")) return null;
+        return el.parentElement?.closest("[role='combobox'],[aria-haspopup='listbox'],button,[role='button'],[class*='__control'],[class*='-control'],.select-shell") ?? null;
+      };
+      const style=getComputedStyle(el);
+      const rect=el.getBoundingClientRect();
+      const dummy=style.opacity==="0"||rect.width<2||rect.height<2;
+      const direct=dummy?{error:"unavailable"}:pointFor(el);
+      if(!("error" in direct)) return direct;
+      const trigger=comboboxTrigger();
+      if(trigger&&(dummy||direct.error==="unavailable"||(direct.hit&&(direct.hit===trigger||trigger.contains(direct.hit))))){
+        const fallback=pointFor(trigger);
+        if(!("error" in fallback)) return fallback;
+        throw Error(fallback.error==="covered"?"Control is covered.":"Control is unavailable.");
+      }
+      throw Error(direct.error==="covered"?"Control is covered.":"Control is unavailable.");
+    }`,
+    );
+    const point = await this.toViewport(this.binding(ref), position);
+    return { ...point, opensTab: !!position.opensTab };
+  }
+}

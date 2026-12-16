@@ -502,6 +502,24 @@ CREATE TABLE IF NOT EXISTS form_answers (
 );
 CREATE INDEX IF NOT EXISTS form_answers_by_kind ON form_answers(kind,country,site_origin,updated_at DESC);
 CREATE INDEX IF NOT EXISTS form_answers_by_prompt ON form_answers(prompt_key,country,site_origin,updated_at DESC);
+-- Forgetting a reusable answer also withdraws its exact copies on a
+-- resumed form. Keep the original answer and all receipt history intact.
+-- Only IDs and the time of the person's action belong here.
+CREATE TABLE IF NOT EXISTS forgotten_form_answer_sources (
+  task_id INTEGER PRIMARY KEY REFERENCES needs_you(id) ON DELETE CASCADE,
+  answer_id INTEGER NOT NULL,
+  withdrawn_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS forgotten_form_answer_id ON forgotten_form_answer_sources(answer_id);
+-- Undo restores the original AUTOINCREMENT id. A later new answer with
+-- the same key is a separate fact and must not revive the old response.
+CREATE TRIGGER IF NOT EXISTS forgotten_form_answer_restored AFTER INSERT ON form_answers BEGIN
+  DELETE FROM forgotten_form_answer_sources WHERE answer_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS forgotten_form_answer_reopened AFTER UPDATE OF resolved_at, answer ON needs_you
+WHEN NEW.resolved_at IS NULL OR OLD.answer IS NOT NEW.answer BEGIN
+  DELETE FROM forgotten_form_answer_sources WHERE task_id = OLD.id;
+END;
 CREATE TRIGGER IF NOT EXISTS form_answers_count_insert AFTER INSERT ON form_answers BEGIN
   UPDATE needs_you_counts SET n = n + 1 WHERE kind = 'saved';
 END;

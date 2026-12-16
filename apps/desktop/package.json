@@ -10,7 +10,7 @@
     "qa": "node ./scripts/agent-qa/cli.mjs",
     "qa:test": "node --test ./scripts/agent-qa/support.test.mjs",
     "dev": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && electron-vite dev --ignoreConfigWarning",
-    "build": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && electron-vite build",
+    "build": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && node -e \"if(require('node:fs').existsSync('./browser-extension/build.mjs')) require('node:child_process').execFileSync(process.execPath,['./browser-extension/build.mjs'],{stdio:'inherit'})\" && electron-vite build",
     "start": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && electron-vite preview --ignoreConfigWarning",
     "package:dir": "pnpm run prepare:resume-parser-sidecar -- --target win32-x64 && pnpm build && electron-builder --config electron-builder.json --dir",
     "package:win": "pnpm run prepare:resume-parser-sidecar -- --target win32-x64 && pnpm build && electron-builder --config electron-builder.json --win",

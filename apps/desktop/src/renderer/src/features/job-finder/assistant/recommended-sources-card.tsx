@@ -39,6 +39,20 @@ type Batch = Pick<Added, "added" | "undoId">;
 
 type Board = { url: string; label: string };
 
+const postingDate = new Intl.DateTimeFormat("en", {
+  month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+});
+
+/** Keep the calendar date printed by the employer across time zones. */
+function formatExampleDate(posted: string): string {
+  const date = /^(\d{4}-\d{2}-\d{2})(?:T|$)/u.exec(posted.trim())?.[1];
+  if (!date) return posted;
+  const parsed = new Date(date);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().startsWith(date)
+    ? postingDate.format(parsed)
+    : posted;
+}
+
 const EXAMPLE_STALE_MS = 30 * 86_400_000;
 
 /** Flags observed example dates that fall outside the default 30-day search window. */
@@ -502,7 +516,7 @@ export function RecommendedSourcesCard({
                         {[
                           example.title,
                           example.location,
-                          example.posted && `posted ${example.posted}`,
+                          example.posted && `posted ${formatExampleDate(example.posted)}`,
                         ]
                           .filter(Boolean)
                           .join(" · ")}{" "}

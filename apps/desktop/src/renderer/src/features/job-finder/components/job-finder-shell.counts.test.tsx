@@ -181,7 +181,7 @@ describe("shell destination counts", () => {
     expect(row("Shortlisted").getAttribute("aria-description")).toBe(
       "2 to review",
     );
-    expect(row("Applications").getAttribute("aria-description")).toBe("1 applied");
+    expect(row("Applications").getAttribute("aria-description")).toBe("1 total");
   });
 
   it("uses shortlistedToReview so Apply-handled shortlisted jobs do not show stale review counts", () => {
@@ -234,7 +234,7 @@ describe("shell destination counts", () => {
     for (const [name, countText] of [
       ["Find jobs", "8,181"],
       ["Shortlisted", "120 to review"],
-      ["Applications", "142 applied"],
+      ["Applications", "142 total"],
     ] as const) {
       const destination = row(name);
       const label = destination.querySelector<HTMLElement>(

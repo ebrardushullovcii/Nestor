@@ -88,6 +88,35 @@ export function ProfileLinkField(props: {
   );
 }
 
+// Choose slots from the saved profile, never the text being edited. A reset
+// after import can change the binding, but clearing a field mid-edit cannot.
+export function ProfileWebsiteField(props: {
+  extra?: boolean;
+  id: string;
+  profileForm: UseFormReturn<ProfileEditorValues>;
+}) {
+  const { defaultValues } = useFormState({
+    control: props.profileForm.control,
+  });
+  const identity = defaultValues?.identity;
+  const personalFirst = Boolean(
+    identity?.personalWebsiteUrl?.trim() && !identity.portfolioUrl?.trim(),
+  );
+  const field =
+    personalFirst !== Boolean(props.extra)
+      ? "personalWebsiteUrl"
+      : "portfolioUrl";
+  return (
+    <ProfileLinkField
+      key={field}
+      field={field}
+      id={props.id}
+      label={props.extra ? "Extra website" : "Website"}
+      profileForm={props.profileForm}
+    />
+  );
+}
+
 export function ProfileBasicsFields(props: {
   /** Namespaces the field ids so setup and Profile never collide. */
   idPrefix: string;
@@ -360,10 +389,8 @@ export function ProfileBasicsFields(props: {
             label="LinkedIn URL"
             profileForm={props.profileForm}
           />
-          <ProfileLinkField
-            field="portfolioUrl"
+          <ProfileWebsiteField
             id={fieldId("website")}
-            label="Website"
             profileForm={props.profileForm}
           />
           <ProfileLinkField

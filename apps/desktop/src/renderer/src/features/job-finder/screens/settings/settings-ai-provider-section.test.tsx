@@ -7,6 +7,7 @@ import {
   type TestAiConnectionResult,
 } from "@nestor/contracts";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,6 +16,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createKeptRouteVisibility,
+  KeptRouteVisibilityContext,
+} from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { SettingsAiProviderSection } from "./settings-ai-provider-section";
 
 function makeControlState(
@@ -349,6 +354,79 @@ describe("SettingsAiProviderSection", () => {
     expect(document.body.textContent).not.toContain("sk-secret-deepseek-9999");
   });
 
+  it("says No API key configured on a cold-start OpenCode Go free route with no bundled key, and refreshes spend each time the kept screen is shown again", async () => {
+    // A fresh install: bundled free model selected, but no key anywhere.
+    const state = makeControlState({
+      settings: {
+        configuredInApp: false,
+        providerId: "opencode_go",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+        stageOverrides: {},
+        updatedAt: null,
+      },
+      effective: {
+        providerId: "opencode_go",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+        source: "default",
+        hasApiKey: false,
+        keySource: "none",
+        maskedKey: null,
+      },
+      keys: makeControlState().keys.map((entry) => ({
+        ...entry,
+        source: "none" as const,
+        maskedKey: null,
+        hasSavedKey: false,
+        hasEnvKey: false,
+      })),
+    });
+    const getUsageSummary = vi.fn(() => Promise.resolve(makeUsageSummary()));
+    const bridge: DesktopAiBridge = {
+      getState: vi.fn(() => Promise.resolve(state)),
+      updateSettings: vi.fn(),
+      saveApiKey: vi.fn(),
+      clearApiKey: vi.fn(),
+      testConnection: vi.fn(),
+      getUsageSummary,
+      getSearchUsage: vi.fn(),
+      getSiteYieldMetrics: vi.fn(),
+    };
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { ai: bridge },
+    });
+    const visibility = createKeptRouteVisibility(false);
+    render(
+      <KeptRouteVisibilityContext.Provider value={visibility}>
+        <SettingsAiProviderSection />
+      </KeptRouteVisibilityContext.Provider>,
+    );
+
+    expect(await screen.findByText("No API key configured")).toBeTruthy();
+    expect(screen.queryByText("Optional for bundled route")).toBeNull();
+    await waitFor(() => expect(getUsageSummary).toHaveBeenCalledTimes(1));
+    expect(getUsageSummary).toHaveBeenLastCalledWith({ windowDays: 30 });
+
+    // Hidden behind another screen: no reads while it can't be seen.
+    act(() => visibility.setHidden(true));
+    expect(getUsageSummary).toHaveBeenCalledTimes(1);
+    // Shown again: spend is read afresh without any press.
+    act(() => visibility.setHidden(false));
+    await waitFor(() => expect(getUsageSummary).toHaveBeenCalledTimes(2));
+    act(() => visibility.setHidden(true));
+    act(() => visibility.setHidden(false));
+    await waitFor(() => expect(getUsageSummary).toHaveBeenCalledTimes(3));
+    // The key status never flips to the bundled wording along the way.
+    expect(screen.getByText("No API key configured")).toBeTruthy();
+    expect(screen.queryByText("Optional for bundled route")).toBeNull();
+  });
+
   it("respects bundled AI without requiring an API key, never auto-saves on edit or unmount, and handles later edits and discard", async () => {
     let currentState = makeControlState({
       settings: {
@@ -368,7 +446,7 @@ describe("SettingsAiProviderSection", () => {
         model: "muse-ember-1.1-free",
         reasoningEffort: "high",
         source: "default",
-        hasApiKey: false,
+        hasApiKey: true,
         keySource: "none",
         maskedKey: null,
       },
@@ -751,7 +829,7 @@ describe("SettingsAiProviderSection", () => {
     );
     expect(
       screen.getByTestId("ai-cost-per-application").parentElement?.textContent,
-    ).toContain("50 sent in 30 days");
+    ).toContain("50 sent in the last 30 days");
     expect(screen.getByTestId("ai-model-breakdown").textContent).toContain(
       "muse-ember-1.1",
     );
@@ -769,15 +847,31 @@ describe("SettingsAiProviderSection", () => {
     expect(screen.getByTestId("ai-budget-remaining").textContent).toBe(
       "$10.05 left of $25.00",
     );
-    expect(
-      screen.getByRole("progressbar", { name: "Monthly AI budget usage" }),
-    ).toBeTruthy();
+    const budgetFill = () =>
+      screen.getByRole("progressbar", { name: "Monthly AI budget usage" })
+        .firstElementChild!.className;
+    // Under 80% of the target: the pine accent.
+    expect(budgetFill()).toContain("bg-primary");
 
     // Selecting a lower target reports over-target clearly without blocking.
     fireEvent.click(screen.getByRole("button", { name: "$10" }));
     expect(screen.getByTestId("ai-budget-remaining").textContent).toBe(
       "$4.95 over $10.00 target",
     );
+    // Near or over the target: the theme's warning token, never a raw
+    // palette colour that loses contrast on the light track.
+    expect(budgetFill()).toContain("bg-(--warning-text)");
+    // $14.95 of a $17 target is 88%: near the target, the same token.
+    fireEvent.change(screen.getByLabelText("Monthly budget target (USD)"), {
+      target: { value: "17" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Set" }));
+    expect(screen.getByTestId("ai-budget-remaining").textContent).toBe(
+      "$2.05 left of $17.00",
+    );
+    expect(budgetFill()).toContain("bg-(--warning-text)");
+    expect(budgetFill()).not.toMatch(/\bbg-amber-\d+/u);
+    fireEvent.click(screen.getByRole("button", { name: "$10" }));
 
     // Hit 404 on Test connection -> recovery banner switches in 1 click to Meta Model API muse-ember-1.1.
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));

@@ -262,6 +262,8 @@ export function BrowserPeek(props: {
    * on other platforms and in native fullscreen.
    */
   chromeInsetStart?: string | undefined;
+  /** Current Job Finder route key; navigating yields an open peek sheet. */
+  routeKey?: string | undefined;
 }) {
   const bridge = window.nestor?.browser;
   const { showToast } = useToast();
@@ -516,9 +518,64 @@ export function BrowserPeek(props: {
     },
     [bridge, accept],
   );
+  const handoffOpenedUrlRef = useRef<{
+    taskId: number;
+    tabId: unknown;
+    url: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!shown || !handoff || handoff.source) {
+      handoffOpenedUrlRef.current = null;
+      return;
+    }
+    const url = active?.url ?? "";
+    if (!url || url === "about:blank") return;
+    if (handoffOpenedUrlRef.current?.taskId !== handoff.id) {
+      handoffOpenedUrlRef.current = {
+        taskId: handoff.id,
+        tabId: active?.id,
+        url,
+      };
+    }
+  }, [shown, handoff, active?.id, active?.url]);
   const minimize = useCallback(() => {
-    void command({ type: "minimize" });
-  }, [command]);
+    const opened = handoffOpenedUrlRef.current;
+    const navigated =
+      Boolean(
+        handoff &&
+          !handoff.source &&
+          !signingIn &&
+          !checkingNow &&
+          !application &&
+          props.hasUnresolvedAttention !== false &&
+          opened &&
+          opened.taskId === handoff.id &&
+          active?.id === opened.tabId &&
+          active?.url &&
+          active.url !== "about:blank" &&
+          active.url !== opened.url,
+      );
+    const taskId = navigated ? handoff!.id : null;
+    void (async () => {
+      if (taskId !== null && paused) {
+        await command({ type: "resume", preserveHeldTabs: true });
+      }
+      await command({ type: "minimize" });
+      if (taskId !== null) {
+        await window.nestor?.needsYou?.run("check_need", { id: taskId }).catch(() => undefined);
+      }
+    })();
+  }, [
+    command,
+    handoff,
+    signingIn,
+    checkingNow,
+    application,
+    props.hasUnresolvedAttention,
+    active?.id,
+    active?.url,
+    paused,
+  ]);
   const { isTopmost } = useJobFinderOverlayOwnership({
     active: shown,
     close: minimize,
@@ -662,11 +719,39 @@ export function BrowserPeek(props: {
       cancelled = true;
     };
   }, [bridge, shown, blank, overlayRequested]);
+  const lastRouteKeyRef = useRef(props.routeKey);
+  useEffect(() => {
+    const previous = lastRouteKeyRef.current;
+    lastRouteKeyRef.current = props.routeKey;
+    if (
+      previous !== undefined &&
+      props.routeKey !== undefined &&
+      previous !== props.routeKey &&
+      shown
+    ) {
+      minimize();
+    }
+  }, [props.routeKey, shown, minimize]);
+
   useEffect(() => {
     if (!shown) return;
-    const root = document.getElementById("root");
-    const wasInert = root?.inert ?? false;
-    if (root) root.inert = true;
+    const expanded = state.presentation === "expanded";
+    const shellContent = !expanded
+      ? document.querySelector<HTMLElement>("[data-job-finder-shell-content]")
+      : null;
+    const shellHeader = !expanded
+      ? document.querySelector<HTMLElement>("[data-job-finder-shell-header]")
+      : null;
+    // In peek mode, keep the left-rail navigation interactive so clicking
+    // Applications / Needs you / Find jobs navigates cleanly in one click.
+    const targets: HTMLElement[] = shellContent
+      ? [shellContent, ...(shellHeader ? [shellHeader] : [])]
+      : (() => {
+          const root = document.getElementById("root");
+          return root ? [root] : [];
+        })();
+    const previousInert = targets.map((node) => [node, node.inert] as const);
+    for (const node of targets) node.inert = true;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || !isTopmost()) return;
       if (event.key === "Escape") {
@@ -701,10 +786,19 @@ export function BrowserPeek(props: {
     document.addEventListener("keydown", keydown);
     return () => {
       document.removeEventListener("keydown", keydown);
-      if (root) root.inert = wasInert;
+      for (const [node, wasInert] of previousInert) node.inert = wasInert;
       triggerRef.current?.focus();
     };
-  }, [shown, blank, isTopmost, minimize, importPanel, menuOpen, passwordPanel]);
+  }, [
+    shown,
+    state.presentation,
+    blank,
+    isTopmost,
+    minimize,
+    importPanel,
+    menuOpen,
+    passwordPanel,
+  ]);
   // The address bar takes focus when the person opens an empty browser, not
   // whenever the page goes blank under them (a sent form's tab closing).
   const wasShown = useRef(false);
@@ -1438,8 +1532,13 @@ export function BrowserPeek(props: {
                   data-browser-walk
                 >
                   <span className="browser-notice-text">
-                    <strong>Signing in</strong> · {signingIn.label} ·{" "}
-                    {walk.index + 1} of {walk.items.length}
+                    <strong>
+                      {signingIn.siteKind === "captcha"
+                        ? "Verifying"
+                        : "Signing in"}
+                    </strong>{" "}
+                    · {signingIn.label} · {walk.index + 1} of{" "}
+                    {walk.items.length}
                   </span>
                   <button
                     type="button"
