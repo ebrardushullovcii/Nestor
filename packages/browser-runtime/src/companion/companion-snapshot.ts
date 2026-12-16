@@ -284,7 +284,9 @@ async function captureFrame(tab: CompanionTab, world: FrameWorld) {
 }
 
 export async function captureTab(tab: CompanionTab) {
-  const [main, ...frames] = await tab.refreshFrames();
+  const [main, ...frames] = await tab.refreshFrames({
+    includeClosedRoots: true,
+  });
   if (!main) throw new Error("Application page is unavailable.");
   const snapshot = await captureFrame(tab, main);
   const { page } = snapshot;

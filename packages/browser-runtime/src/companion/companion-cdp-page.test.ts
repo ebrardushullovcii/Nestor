@@ -151,6 +151,33 @@ async function fixture(
   return session;
 }
 
+test("a subframe that vanishes during discovery does not discard the surviving page", async () => {
+  const hands = await fixture(
+    '<h1>Open roles</h1><iframe srcdoc="<button>Temporary</button>"></iframe>',
+  );
+  const tab = hands.active;
+  const original = tab.frameTree.bind(tab);
+  const stale = await original();
+  expect(stale.childFrames).toHaveLength(1);
+  await page.locator("iframe").evaluate((node) => node.remove());
+  vi.spyOn(tab, "frameTree").mockResolvedValueOnce(stale);
+  const fresh = await hands.readPage();
+  expect(fresh.headings.map(({ text }) => text)).toContain("Open roles");
+  expect(fresh.embeddedFrames ?? []).toHaveLength(0);
+  // A failed read in a still-present document must remain an error.
+  await page.setContent('<iframe srcdoc="<button>New</button>"></iframe>');
+  const current = await original();
+  const child = current.childFrames?.[0]?.frame.id;
+  expect(child).toBeTruthy();
+  const send = tab.send.bind(tab);
+  vi.spyOn(tab, "send").mockImplementation(async (method, params, sessionId) => {
+    if (method === "Page.createIsolatedWorld" && params?.frameId === child)
+      throw new Error("Cannot create world");
+    return send(method, params, sessionId);
+  });
+  await expect(hands.readPage()).rejects.toThrow("Cannot create world");
+});
+
 test("isolated snapshots and stable refs across reorder, frame, closed shadow and replacement", async () => {
   const hands = await fixture(`<h1>Form</h1><label>Name<input id="name"></label>
     <input type=password value=hidden><input autocomplete=one-time-code value=123456>
@@ -1140,6 +1167,7 @@ test("companion runtime readRenderedPage reads local loopback HTML, linked visib
     expect(rendered.visibleText).toContain(`${baseUrl}/jobs/42`);
     expect(cdpMethods).toContain("Runtime.callFunctionOn");
     expect(cdpMethods).not.toContain("Runtime.enable");
+    expect(cdpMethods).not.toContain("DOM.getDocument");
     expect(openTabs.size).toBe(0);
     expect(context.pages()).toHaveLength(0);
 
@@ -1182,6 +1210,79 @@ test("companion runtime readRenderedPage reads local loopback HTML, linked visib
     await context.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("text and image reads skip the full DOM transfer while controls retain closed roots", async () => {
+  const hands = await fixture(`<a href="/info">Details</a><div id="host"></div>
+    <script>document.querySelector('#host').attachShadow({mode:'closed'}).innerHTML = '<button>Continue</button>'</script>`);
+  const scans = () =>
+    calls.filter((c) => c.method === "DOM.getDocument").length;
+  expect(await hands.readLinkedText()).toContain("Details");
+  await hands.screenshot();
+  expect(scans()).toBe(0);
+  expect(
+    (await hands.readPage()).actions.some(
+      (action) => action.label === "Continue",
+    ),
+  ).toBe(true);
+  expect(scans()).toBe(1);
+});
+
+test("a trusted blank-link click leaves opening and cleanup to the background transport", async () => {
+  const hands =
+    await fixture(`<a target="_blank" href="/details"><span>Details</span></a>
+    <script>document.addEventListener("click", e => document.title += e.isTrusted ? "trusted" : "synthetic")</script>`);
+  const transport = hands.active.options.transport;
+  const create = vi
+    .spyOn(transport, "createTab")
+    .mockResolvedValue({ tabId: 89, windowId: 1 });
+  const close = vi.spyOn(transport, "closeTab");
+  const ref = (await hands.readPage()).links[0]!.ref!;
+  expect(await hands.clickElement(ref)).toMatchObject({ ok: true });
+  expect(await page.title()).toBe("trusted");
+  expect(page.context().pages()).toHaveLength(1);
+  expect(create).toHaveBeenCalledExactlyOnceWith({
+    browserId: "p",
+    windowOf: 7,
+    url: origin + "/details",
+  });
+  expect((await hands.readPage()).openedTabs).toEqual([
+    { index: 0, url: origin + "/details", title: "" },
+  ]);
+  await hands.closeAuxiliaryTabs();
+  expect(close).toHaveBeenCalledExactlyOnceWith("p", 89);
+  expect((await hands.readPage()).openedTabs).toEqual([]);
+});
+
+test("the site can cancel a new-tab link, and the listener cannot affect a later click", async () => {
+  const hands = await fixture(`<a href="/info" target="_blank">Info</a>
+    <script>window.addEventListener("click", e => e.preventDefault(), { once: true })</script>`);
+  const create = vi.spyOn(hands.active.options.transport, "createTab");
+  const ref = (await hands.readPage()).links[0]!.ref!;
+  expect(await hands.clickElement(ref)).toMatchObject({ ok: true });
+  expect(create).not.toHaveBeenCalled();
+  expect(page.context().pages()).toHaveLength(1);
+  await page
+    .context()
+    .route(origin + "/info", (route) => route.fulfill({ body: "Info" }));
+  const next = page.context().waitForEvent("page", { timeout: 2000 });
+  await page.locator("a").click({ modifiers: ["ControlOrMeta"] });
+  await (await next).close();
+});
+
+test("a link that explicitly needs its opener is left to Chrome", async () => {
+  const hands = await fixture(
+    `<a target="_blank" href="/info" rel="opener">Info</a>`,
+  );
+  const create = vi.spyOn(hands.active.options.transport, "createTab");
+  const ref = (await hands.readPage()).links[0]!.ref!;
+  await page
+    .context()
+    .route(origin + "/info", (route) => route.fulfill({ body: "Info" }));
+  const next = page.context().waitForEvent("page", { timeout: 2000 });
+  expect(await hands.clickElement(ref)).toMatchObject({ ok: true });
+  expect(create).not.toHaveBeenCalled();
+  await (await next).close();
 });
 
 test("only explicit new-tab controls get Chrome's background gesture", async () => {

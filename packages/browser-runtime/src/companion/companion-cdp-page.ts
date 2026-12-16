@@ -18,6 +18,7 @@ import {
 } from "./companion-input";
 import { choosePickerOption, pickerSource } from "./companion-picker";
 import { companionSessionReaders } from "./companion-mailbox";
+import { captureBackgroundLink } from "./companion-background-link";
 import { trackPopups } from "./companion-popups";
 import { clickFacts } from "./companion-network";
 
@@ -101,7 +102,9 @@ export async function createCompanionCdpPage(
       throw error;
     }
   };
-  const popups = trackPopups(transport, browserId, (id) => tabs.has(String(id)));
+  const popups = trackPopups(transport, browserId, (id) =>
+    tabs.has(String(id)),
+  );
   const primary = await attach(options.tabId).catch(async (error: unknown) => {
     await popups.dispose(true);
     throw error;
@@ -195,16 +198,29 @@ export async function createCompanionCdpPage(
       if (settings?.applicationSend) sendTab = tab;
       const sinceMs = tab.markBeforeClick();
       try {
-        // A normal click on a new-tab control promotes Chrome before the
-        // extension even receives the popup event. Use Chrome's native
-        // background-tab gesture for explicit openers. Leave submit clicks alone.
         const background = position.opensTab && !settings?.applicationSend;
-        await dispatchPointer(
-          tab,
-          { action: "click", x: position.x, y: position.y },
-          undefined,
-          background ? (process.platform === "darwin" ? 4 : 2) : 0,
-        );
+        let takeLink: Awaited<ReturnType<typeof captureBackgroundLink>>;
+        let destination: string | undefined;
+        try {
+          await dispatchPointer(
+            tab,
+            { action: "click", x: position.x, y: position.y },
+            background
+              ? async () => {
+                  takeLink = await captureBackgroundLink(tab, ref);
+                }
+              : undefined,
+            background ? (process.platform === "darwin" ? 4 : 2) : 0,
+          );
+        } finally {
+          // A handler can navigate the source, destroying its isolated world.
+          // Never replay the click after a navigation or a transport error.
+          destination = await takeLink?.().catch(() => undefined);
+        }
+        if (destination) {
+          tab.check();
+          await popups.openBackground(tab.id, destination);
+        }
         if (settings?.applicationSend)
           await tab.waitForPostClickSettle(sinceMs, signal);
         else await tab.waitIfActiveAfterClick(sinceMs, signal);

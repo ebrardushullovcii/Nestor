@@ -15,11 +15,15 @@ export function trackPopups(
     opened.get(tabId)?.off();
     opened.delete(tabId);
   }
-  const unsubscribe = transport.onPopup?.(browserId, (opener, tabId, url) => {
-    if (!belongsToTask(opener) && !opened.has(opener)) return;
+  let disposed = false;
+  function remember(tabId: number, url: string) {
     if (opened.has(tabId) || belongsToTask(tabId)) return;
     const off = transport.onTabDetached(browserId, tabId, () => forget(tabId));
     opened.set(tabId, { index: nextIndex++, url, off });
+  }
+  const unsubscribe = transport.onPopup?.(browserId, (opener, tabId, url) => {
+    if (!belongsToTask(opener) && !opened.has(opener)) return;
+    remember(tabId, url);
   });
   async function closePending() {
     await Promise.all(
@@ -30,6 +34,19 @@ export function trackPopups(
     );
   }
   return {
+    async openBackground(opener: number, url: string) {
+      if (disposed || !belongsToTask(opener)) return;
+      const { tabId } = await transport.createTab({
+        browserId,
+        windowOf: opener,
+        url,
+      });
+      if (disposed || !belongsToTask(opener)) {
+        await transport.closeTab(browserId, tabId);
+        return;
+      }
+      remember(tabId, url);
+    },
     async list() {
       if (!opened.size) return [];
       const details = await transport
@@ -51,6 +68,7 @@ export function trackPopups(
     },
     closePending,
     async dispose(close: boolean) {
+      disposed = true;
       unsubscribe?.();
       if (close) await closePending();
       else for (const tabId of opened.keys()) forget(tabId);

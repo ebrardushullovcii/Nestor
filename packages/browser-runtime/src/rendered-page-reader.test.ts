@@ -11,7 +11,7 @@ const executablePath =
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : chromium.executablePath());
 it.skipIf(!existsSync(executablePath))(
-  "returns the current rendered snapshot without waiting for scripts, and closes only its own tab",
+  "lets scripted listings render with or without a readiness hint and closes only its own tab",
   async () => {
     const html = await readFile(
       new URL("./fixtures/script-rendered-listing.html", import.meta.url),
@@ -21,6 +21,20 @@ it.skipIf(!existsSync(executablePath))(
       const errorStatus = /\/status\/(\d{3})/u.exec(request.url ?? "");
       if (errorStatus) response.statusCode = Number(errorStatus[1]);
       response.setHeader("Content-Type", "text/html");
+      if (request.url === "/board") {
+        response.end(`<nav>Browse companies</nav><main></main>
+          <script>
+            addEventListener("DOMContentLoaded", () => setTimeout(async () => {
+              const data = await fetch('/results');
+              document.querySelector('main').innerHTML = await data.text();
+            }, 1100));
+          </script>`);
+        return;
+      }
+      if (request.url === "/results") {
+        setTimeout(() => response.end('<a href="/posting">Research engineer</a>'), 425);
+        return;
+      }
       if (request.url === "/animated") {
         response.end(
           '<main id="clock"></main><script>setInterval(() => document.getElementById("clock").textContent = String(Date.now()), 1)</script>',
@@ -43,8 +57,18 @@ it.skipIf(!existsSync(executablePath))(
         context,
         `http://127.0.0.1:${address.port}/job`,
       );
-      expect(result.html).toContain('<main id="listing">');
+      expect(result.html).toContain('<main id="listing"><h1>Product designer');
+      expect(result.visibleText).toContain("Hours vary from 20 to 30");
       expect(result.html).toContain("Hours vary from 20 to 30");
+      expect(context.pages()).toEqual([personPage]);
+      // Some boards first paint only their navigation and schedule a request
+      // for the actual index about one second after DOMContentLoaded.
+      const board = await readRenderedPageHtml(
+        context,
+        `http://127.0.0.1:${address.port}/board`,
+      );
+      expect(board.visibleText).toContain("Research engineer");
+      expect(board.html).toContain('<a href="/posting">');
       expect(context.pages()).toEqual([personPage]);
       const late = await readRenderedPageHtml(
         context,

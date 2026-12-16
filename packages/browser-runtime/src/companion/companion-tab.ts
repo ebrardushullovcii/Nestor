@@ -18,6 +18,11 @@ interface FrameTree {
   };
   childFrames?: FrameTree[];
 }
+function containsFrame(tree: FrameTree, id: string): boolean {
+  return tree.frame.id === id ||
+    !!tree.childFrames?.some((child) => containsFrame(child, id));
+}
+
 interface DomNode {
   backendNodeId: number;
   frameId?: string;
@@ -369,7 +374,7 @@ export class CompanionTab {
     this.url = (await this.frameTree()).frame.url;
     return this.url;
   }
-  async refreshFrames() {
+  async refreshFrames(options?: { includeClosedRoots: boolean }) {
     const trees = new Map<
       string,
       { frame: FrameTree["frame"]; sessionId: string | undefined }
@@ -383,6 +388,10 @@ export class CompanionTab {
       };
       if (parent) tree.frame.parentId ??= parent;
       visit(tree);
+      // Only a controls snapshot resolves nodes inside closed shadow roots.
+      // For HTML, text and screenshots, avoid transferring the whole DOM
+      // over the relay a second time for every frame and readiness probe.
+      if (!options?.includeClosedRoots) return;
       const { root } = await this.send<{ root: DomNode }>(
         "DOM.getDocument",
         { depth: -1, pierce: true },
@@ -405,67 +414,96 @@ export class CompanionTab {
     await collect();
     for (const [id, target] of this.targets) {
       await target.ready;
-      if (this.targets.has(id)) await collect(id, target.parent);
+      if (!this.targets.has(id)) continue;
+      try {
+        await collect(id, target.parent);
+      } catch (error) {
+        this.check();
+        if (this.targets.has(id)) throw error;
+      }
     }
     for (const id of this.worlds.keys())
       if (!trees.has(id)) this.worlds.delete(id);
     const frames: FrameWorld[] = [];
     for (const { frame, sessionId } of trees.values()) {
-      const { executionContextId: contextId } = await this.send<{
-        executionContextId: number;
-      }>(
-        "Page.createIsolatedWorld",
-        {
-          frameId: frame.id,
-          worldName: "nestor_isolated",
-          grantUniveralAccess: true,
-        },
-        sessionId,
-      );
-      let world = this.worlds.get(frame.id);
-      if (
-        !world ||
-        world.sessionId !== sessionId ||
-        world.contextId !== contextId ||
-        world.loaderId !== frame.loaderId
-      ) {
-        // The remote object is held only by CDP. No attributes, expandos or window globals.
-        const { objectId } = remote(
-          await this.send<Remote<unknown>>(
-            "Runtime.evaluate",
-            {
-              contextId,
-              expression:
-                "({ ids: new WeakMap(), nodes: new Map(), counts: {} })",
-              returnByValue: false,
-            },
-            sessionId,
-          ),
-        );
-        if (!objectId)
-          throw new Error("The isolated document is no longer available.");
-        const ordinal = this.nextWorld++;
-        world = {
-          id: frame.id,
-          parentId: frame.parentId,
-          sessionId,
-          contextId,
-          objectId,
-          loaderId: frame.loaderId,
-          name: frame.name ?? "",
-          url: frame.url,
-          prefix:
-            (this.options.prefix ?? "") +
-            (ordinal === 0 ? "" : `f${ordinal - 1}`),
-          closedRoots: [],
-        };
-        this.worlds.set(frame.id, world);
+      let world: FrameWorld;
+      try {
+        world = await this.resolveWorld(frame, sessionId);
+      } catch (error) {
+        this.check();
+        // An iframe can disappear between getFrameTree and creation of
+        // its isolated world. Ignore only a confirmed removal. Never mask
+        // a failure in a surviving frame or replay an action.
+        if (!frame.parentId && !sessionId) throw error;
+        if (!sessionId || this.targets.has(sessionId)) {
+          const live = await this.frameTree(sessionId);
+          if (containsFrame(live, frame.id)) throw error;
+        }
+        this.worlds.delete(frame.id);
+        continue;
       }
-      world.url = frame.url;
-      world.closedRoots = closed.get(frame.id) ?? [];
+      if (options?.includeClosedRoots)
+        world.closedRoots = closed.get(frame.id) ?? [];
       frames.push(world);
     }
     return frames;
+  }
+  private async resolveWorld(
+    frame: FrameTree["frame"],
+    sessionId: string | undefined,
+  ): Promise<FrameWorld> {
+    const { executionContextId: contextId } = await this.send<{
+      executionContextId: number;
+    }>(
+      "Page.createIsolatedWorld",
+      {
+        frameId: frame.id,
+        worldName: "nestor_isolated",
+        grantUniveralAccess: true,
+      },
+      sessionId,
+    );
+    let world = this.worlds.get(frame.id);
+    if (
+      !world ||
+      world.sessionId !== sessionId ||
+      world.contextId !== contextId ||
+      world.loaderId !== frame.loaderId
+    ) {
+      // The remote object is held only by CDP. No attributes, expandos or window globals.
+      const { objectId } = remote(
+        await this.send<Remote<unknown>>(
+          "Runtime.evaluate",
+          {
+            contextId,
+            expression:
+              "({ ids: new WeakMap(), nodes: new Map(), counts: {} })",
+            returnByValue: false,
+          },
+          sessionId,
+        ),
+      );
+      if (!objectId)
+        throw new Error("The isolated document is no longer available.");
+      const ordinal = this.nextWorld++;
+      world = {
+        id: frame.id,
+        parentId: frame.parentId,
+        sessionId,
+        contextId,
+        objectId,
+        loaderId: frame.loaderId,
+        name: frame.name ?? "",
+        url: frame.url,
+        prefix:
+          (this.options.prefix ?? "") +
+          (ordinal === 0 ? "" : `f${ordinal - 1}`),
+        closedRoots: [],
+      };
+      this.worlds.set(frame.id, world);
+    }
+    world.url = frame.url;
+    return world;
   }
   binding(ref: string) {
     const world = this.refs.get(ref);
