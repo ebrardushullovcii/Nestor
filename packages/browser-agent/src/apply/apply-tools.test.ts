@@ -13,6 +13,23 @@ import {
 } from "./apply-tools";
 import type { ApplyFormObservation, ApplyPageHands } from "./types";
 
+test("Send distinguishes an earlier application upload from a site profile preview", () => {
+  const submit = getApplyToolDefinitions().find(
+    (tool) => tool.function.name === "submit_application",
+  );
+  const field = submit?.function.parameters.properties.savedResume;
+  const description =
+    field && typeof field === "object" && "description" in field
+      ? field.description
+      : undefined;
+  expect(description).toContain("uploaded for this application");
+  expect(description).toContain("existing site profile");
+  expect(parseApplyProposal("submit_application", '{"ref":"a0"}')).toEqual({
+    ok: true,
+    proposal: { tool: "submit_application", ref: "a0" },
+  });
+});
+
 test("navigate preserves edits by default and accepts a fresh read on request", () => {
   const url = "https://board.example.test/status";
   const navigate = getApplyToolDefinitions().find((tool) => tool.function.name === "navigate");
@@ -983,5 +1000,65 @@ test("finish keeps onPage for the person's own page step and eligibility facts i
   );
   expect(pickers?.function.description).toContain(
     "search again with the common English or ASCII spelling and with the country name before asking the person",
+  );
+});
+
+test("deduplicated finish fact-link branches stay schema-identical, inline storedFactId avoids redundant record_answer_source, and submit_application prefers finish.sendOutcome for terminal outcomes", async () => {
+  const definitions = getApplyToolDefinitions();
+  const finish = definitions.find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const forPerson = finish?.function.parameters.properties.forPerson as {
+    items?: {
+      oneOf?: Array<{
+        properties?: Record<string, Record<string, unknown>>;
+      }>;
+    };
+  };
+  const branches = forPerson.items?.oneOf ?? [];
+  const factLinkKeys = [
+    "eligibilityKind",
+    "eligibilityCountry",
+    "roleSpecific",
+    "answerScope",
+    "profileTarget",
+    "factKey",
+    "sameAsTaskId",
+  ] as const;
+  const stripDescription = (schema: Record<string, unknown>) => {
+    const { description: _desc, ...rest } = schema;
+    void _desc;
+    return rest;
+  };
+  const primaryBranch = branches[1]?.properties ?? {};
+  for (const key of factLinkKeys) {
+    expect(typeof primaryBranch[key]?.description).toBe("string");
+  }
+  for (const idx of [2, 3, 4]) {
+    const branchProps = branches[idx]?.properties ?? {};
+    for (const key of factLinkKeys) {
+      expect(branchProps[key]).toEqual(stripDescription(primaryBranch[key]));
+    }
+  }
+
+  expect(FILL_FIELDS_TOOL_DEFINITION.function.description).toContain(
+    "do not repeat it with record_answer_source",
+  );
+  expect(
+    FILL_FIELDS_TOOL_DEFINITION.function.parameters.properties.fields.items
+      .properties.storedFactId.description,
+  ).toContain("do not repeat with record_answer_source");
+
+  const { answerSourceTool } = await import("./answer-source-tool");
+  const sourceTool = answerSourceTool({} as never, () => null);
+  expect(sourceTool.definition.function.description).toContain(
+    "already recorded and do not need record_answer_source",
+  );
+
+  const submit = definitions.find(
+    ({ function: definition }) => definition.name === "submit_application",
+  );
+  expect(submit?.function.description).toContain(
+    "pass sendOutcome directly inside finish in the same turn instead of a separate record_send_outcome turn",
   );
 });

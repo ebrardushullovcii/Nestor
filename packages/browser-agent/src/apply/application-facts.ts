@@ -142,9 +142,43 @@ function confirmedProfile(profile: ApplyAnswerSources["profile"]) {
   };
 }
 
+/** True when a record holds at least one non-null, non-empty value. */
+function hasPopulatedFields(value: Record<string, unknown> | undefined): boolean {
+  if (!value) return false;
+  return Object.values(value).some((entry) => {
+    if (entry === null || entry === undefined || entry === "") return false;
+    if (Array.isArray(entry)) return entry.length > 0;
+    if (typeof entry === "object")
+      return hasPopulatedFields(entry as Record<string, unknown>);
+    return true;
+  });
+}
+
 export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   const profile = confirmedProfile(sources.profile);
-  const { baseResume, ...profileFacts } = profile;
+  const {
+    baseResume,
+    professionalSummary,
+    narrative,
+    answerBank: rawAnswerBank,
+    links: profileLinks,
+    applicationIdentity,
+    skillGroups,
+    ...profileFacts
+  } = profile;
+  const links = {
+    professionalProfile: profile.linkedinUrl,
+    codeProfile: profile.githubUrl,
+    portfolio: profile.portfolioUrl,
+    website: profile.personalWebsiteUrl,
+    other: profileLinks,
+  };
+  const filteredAnswerBank = {
+    ...rawAnswerBank,
+    customAnswers: rawAnswerBank.customAnswers.filter(
+      (answer) => !answer.needsConfirmation,
+    ),
+  };
   const primaryEmail =
     profile.applicationIdentity.preferredEmail ?? profile.email;
   const primaryPhone =
@@ -201,12 +235,10 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   return {
     contactFacts,
     ...profileFacts,
-    answerBank: {
-      ...profile.answerBank,
-      customAnswers: profile.answerBank.customAnswers.filter(
-        (answer) => !answer.needsConfirmation,
-      ),
-    },
+    ...(hasPopulatedFields(applicationIdentity) ? { applicationIdentity } : {}),
+    ...(hasPopulatedFields(filteredAnswerBank)
+      ? { answerBank: filteredAnswerBank }
+      : {}),
     originalResume: {
       label: "Original imported resume",
       text: baseResume.textContent,
@@ -241,17 +273,11 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       postalCode: profile.postalCode,
       country: profile.currentCountry,
     },
-    links: {
-      professionalProfile: profile.linkedinUrl,
-      codeProfile: profile.githubUrl,
-      portfolio: profile.portfolioUrl,
-      website: profile.personalWebsiteUrl,
-      other: profile.links,
-    },
+    ...(hasPopulatedFields(links) ? { links } : {}),
     headline: profile.headline,
     summary: profile.summary,
-    professionalSummary: profile.professionalSummary,
-    narrative: profile.narrative,
+    ...(hasPopulatedFields(professionalSummary) ? { professionalSummary } : {}),
+    ...(hasPopulatedFields(narrative) ? { narrative } : {}),
     targetRoles: profile.targetRoles,
     preferredLocations: profile.locations,
     preferences: sources.preferences
@@ -270,8 +296,6 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       : {}),
     yearsExperience: profile.yearsExperience,
     workEligibility: workEligibilityForModel(profile.workEligibility),
-    savedAnswerGuidance:
-      "Only confirmed answers are evidence. Respect the recorded application, site and hiring country. Site answers belong only to that origin. A global answer with a country applies across employers and sites in that country only. Compare savedAt within the applicable scope, including later edits. A past answer for one role does not establish permission for another.",
     eligibilityInterpretation: [
       "requiresVisaSponsorship is about work outside authorizedWorkCountries. In a country listed in authorizedWorkCountries the person can work without sponsorship, so a sponsorship question for that country is answered No. For any other country use requiresVisaSponsorship, a newer confirmed saved answer within its scope or workAuthorizationInOwnWords; ask the person if none settles it. Never select a work-authorization or sponsorship choice whose wording explicitly asserts citizenship, permanent residency, green card, or domestic legal work authorization in a specific country (for example, 'No — I am authorized to work in the United States (e.g., U.S. citizen, green card holder)') unless authorizedWorkCountries or citizenshipCountries actually includes that country, even if a saved answer says No for remote-from-home sponsorship.",
       ...(profile.workEligibility.limitedWorkPermissions?.length
@@ -288,7 +312,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
         }
       : {}),
     skills: profile.skills,
-    skillGroups: profile.skillGroups,
+    ...(hasPopulatedFields(skillGroups) ? { skillGroups } : {}),
     writtenAnswerGuidance:
       "For open-text employer questions and cover letters, answer directly in plain human prose without echoing the question stem ('I want to join X because...', 'What draws me to X is...'). Connect concrete recorded work and results to a specific problem in this posting rather than recapping the resume or posting. Keep tense consistent (past for ended roles and completed projects, present for ongoing duties), keep exact spoken-language levels clear when relevant, describe each employer's industry only as the person's data shows it (never imply target-industry experience without support, and state same-field work plainly), and skip canned essay closings ('This experience showed me...', 'I would welcome the opportunity...').",
     ...(hasMultiSourceWorkHistory || formattedProofBank.length > 0
@@ -378,15 +402,22 @@ export function applicationJobFacts(
   const attachedSkills = sources.selectedResume?.skills?.length
     ? sources.selectedResume.skills
     : extractResumeSkillsFromText(sources.resumeText);
+  const sameTextAsOriginalResume =
+    Boolean(sources.resumeText) &&
+    sources.resumeText === sources.profile.baseResume.textContent;
   return {
     attachedResume: {
       label:
         sources.selectedResume?.source === "tailored_export"
           ? "Selected tailored resume attachment submitted with this application. Keep skill, technology, and experience form answers consistent with this submitted resume alongside Profile while keeping core identity, employer names, dates, education, work authorization, and contact facts exact from Profile and saved answers."
-          : "Selected resume attachment submitted with this application",
+          : sameTextAsOriginalResume
+            ? "Selected resume attachment submitted with this application (exact same text as originalResume.text in the applicant facts above)."
+            : "Selected resume attachment submitted with this application",
       ...sources.selectedResume,
       ...(attachedSkills.length > 0 ? { skills: attachedSkills } : {}),
-      text: sources.resumeText,
+      ...(sameTextAsOriginalResume
+        ? { sameTextAsOriginalResume: true }
+        : { text: sources.resumeText }),
     },
     payDisclosure: options.payDisclosed,
     listingDiscovery: sources.listingDiscovery,

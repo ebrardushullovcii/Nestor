@@ -191,8 +191,12 @@ export function applicationResumeFactsMessage(
       : undefined,
   });
   return [
-    "Earlier application state and actions (history only; choose any restoration yourself). Compare the earlier send and upload results with the current form to see what changed or whether the same refusal repeated. An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
-    history,
+    ...(history !== "{}"
+      ? [
+          "Earlier application state and actions (history only; choose any restoration yourself). Compare earlier send and upload results with the current form to see what changed or whether a refusal repeated. An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
+          history,
+        ]
+      : []),
     ...(previousResumes.size
       ? [
           "previousResumeUploads compares earlier uploads with the person's selected resume. A different version is obsolete, even if the filename is unchanged. Inspect the live form. Replace an obsolete resume with the selected version in the format the site accepts before sending. Check the result on the form. A matching filename alone cannot verify an unknown upload. Preserve the other answers and files. If you cannot replace an obsolete resume, report what happened and leave the form unsent.",
@@ -318,8 +322,7 @@ function modelOwnerFacts(
       const path = recordPath(fact.sourceId) ?? paths.get(fact.value);
       if (!path || at(path) !== fact.value) return literal;
       const reference = { id: fact.sourceId, at: path, ...meaning };
-      return JSON.stringify(reference).length + 64 <
-        JSON.stringify(literal).length
+      return JSON.stringify(reference).length < JSON.stringify(literal).length
         ? reference
         : literal;
     }),
@@ -1031,34 +1034,117 @@ export function applicationModelFactsMessages(
     sameEmployerHistory: history.sameEmployerHistory,
     openNeedsYouQuestions: openNeedsYouQuestions ?? null,
   });
+  const hasApplicationFacts = Boolean(
+    sources.profile.applicationFacts &&
+      (sources.profile.applicationFacts.noticePeriod ||
+        sources.profile.applicationFacts.contractB2bPreference ||
+        sources.profile.applicationFacts.aiScreeningConsent !== null ||
+        sources.profile.applicationFacts.standingFacts.length > 0),
+  );
+  const hasStandingFacts =
+    (sources.profile.applicationFacts?.standingFacts.length ?? 0) > 0;
+  const hasCatalogPointers = ownerFacts.storedFactCatalog.some(
+    (entry) => "at" in entry,
+  );
+  const hasProofBank = ownerFacts.proofBank.length > 0;
+  const hasAttributionGuidance = Boolean(ownerFacts.attributionGuidance);
+  const hasEmployerHistory =
+    history.sameEmployerHistory.length > 0 ||
+    history.alreadySentToEmployer.length > 0 ||
+    history.unresolvedPriorSends.length > 0;
+  const hasSavedAskedBy = reusableAnswers.some(
+    (answer) => (answer.context?.askedBy?.length ?? 0) > 0,
+  );
+  const hasSavedTimestamp = reusableAnswers.some(
+    (answer) =>
+      answer.context?.savedAt !== undefined ||
+      (answer.context?.askedBy?.length ?? 0) > 0,
+  );
+  const hasSavedSuggestions = reusableAnswers.some(
+    (answer) => answer.needsConfirmation === true,
+  );
+  const ownerHeader = [
+    "The person's facts (applicant record: saved Profile and original imported resume; saved answers are supplied separately).",
+    hasApplicationFacts
+      ? "Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again."
+      : null,
+    hasStandingFacts
+      ? 'A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer).'
+      : null,
+    "Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification; omission of another degree or credential leaves it unknown (if required, ask once). Use N/A or a negative answer only with evidence" +
+      (hasStandingFacts
+        ? ", including an explicit rule in standingFacts that covers this case."
+        : "."),
+    hasCatalogPointers
+      ? "A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value, keep id as storedFactId, and never type the pointer itself."
+      : null,
+    "label says what each fact is; scope, when present, says where it holds, so use the fact only within that scope.",
+    hasProofBank
+      ? 'Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection.'
+      : null,
+    hasAttributionGuidance
+      ? "Within a passage focused on one employer, name it once naturally rather than repeating it on every sentence; whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction."
+      : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" ");
+  const savedAnswersHeader = [
+    'The person\'s saved answers (data). Only confirmed answers are evidence. Confirmed answers with context.scope "global" apply across every site and employer (respecting context.country when set). Site answers belong only to that origin. A confirmed personal fact such as pronouns or spoken languages travels across sites. Reuse only what the original question and answer establish. For declarations, compare jurisdiction, time window, events covered and exceptions. For pay, distinguish current, desired and minimum amounts and preserve currency, period and tax basis (never paste a foreign-currency answer like EUR into a field asking for another local currency/unit such as INR/Lacs without a saved rule for that currency—leave it blank and ask once). Reuse matching facts directly without asking again. An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site. An interview or personal connection with one employer says nothing about a different employer on the same platform.',
+    hasSavedAskedBy
+      ? "context.askedBy, when present, lists past forms (employer, role, askedAt) for this question in the saved scope. The person may have corrected their answer since then. Use the current value."
+      : null,
+    hasSavedTimestamp
+      ? "Compare savedAt within the applicable scope, including later edits. savedAt and askedAt are Unix time in milliseconds."
+      : null,
+    hasSavedSuggestions
+      ? "A record with needsConfirmation=true is a suggestion."
+      : null,
+    "Use each record's storedFactId for its answer:",
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" ");
+  const jobHeader = [
+    history.unresolvedPriorSends.length
+      ? "unresolvedPriorSends lists earlier applications with uncertain receipt. Compare requisitions, including redirects and recorded form URLs. Different roles may share a form. If the posting may be the same, check the employer's applied list, page or receipt before deciding to send; if received, finish without sending and cite the prior application and evidence. Never report an uncertain receipt as confirmed or use another application's sendCallId."
+      : null,
+    "Facts for this application.",
+    sources.taskInstructions?.length
+      ? "Follow the person's taskGuidance when supplied."
+      : null,
+    history.currentApplication
+      ? "currentApplication is this run's own history."
+      : null,
+    hasEmployerHistory
+      ? "alreadySentToEmployer lists confirmed submissions; sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Prior review and send choices describe what was entered for roleLocation, never proof of residence or work authorization for this posting. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts (check samePostingUrl, sharedPostingNumber, sameTitle, and employer quotas/duplicate rules). For a confirmed prior application to the same opening, finish without sending with duplicateOfApplication."
+      : null,
+    history.sameEmployerHistory.some(
+      (record) => "openSteps" in record && record.openSteps?.length,
+    )
+      ? "An openSteps entry describes a prior form, not a submission or a quota. Check the current posting for the same issue, try the employer’s direct route if a board was blocked, work independently on distinct roles, leave parked steps and other drafts alone, and link identical missing facts to the existing question."
+      : null,
+    sources.relatedPostings?.length
+      ? "relatedPostings lists other saved jobs under this employer and title, or on the same board under the same posting number (sharedPostingNumber). Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt; a sharedPostingNumber means both addresses name the same board posting (a confirmed submission through either counts for both; uncertain stays uncertain). Treat distinct requisitions separately."
+      : null,
+    "In every user-facing explanation, summary, question, or eligibility conflict (finish.reason, forPerson, eligibilityConflictConfirmation), translate structured posting/JSON-LD metadata and profile fields into plain everyday sentences — never expose raw schema, API, or internal property names such as applicantLocationRequirements, jobLocationType, preferredRelocationRegions, workEligibility, or storedFactId. When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab.",
+    applicationAnswers.length
+      ? "Any savedAnswers here are scoped to an application; read them alongside the saved-answer library and cite storedFactId."
+      : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" ");
   return {
     relevantFingerprint,
     unrelatedHistoryPrefix,
-    owner:
-      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer). Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence, including an explicit rule in standingFacts that covers this case. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. label says what each fact is; scope, when present, says where it holds, so use the fact only within that scope. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection. Within a passage focused on one employer, name it once naturally rather than repeating it on every sentence; whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
-      serializeApplicationData(ownerFacts),
+    owner: `${ownerHeader}\n${serializeApplicationData(ownerFacts)}`,
     completeHistory: unrelatedHistoryPrefix.completeBlocks,
     partialHistory: unrelatedHistoryPrefix.partialBlock,
     savedAnswers: reusableAnswers.length
-      ? "The person's saved answers (data). Confirmed answers with context.scope \"global\" apply across every site and employer (respecting context.country when set). A confirmed personal fact such as pronouns or spoken languages travels across sites. Reuse only what the original question and answer establish. For declarations, compare jurisdiction, time window, events covered and exceptions. For pay, distinguish current, desired and minimum amounts and preserve currency, period and tax basis (never paste a foreign-currency answer like EUR into a field asking for another local currency/unit such as INR/Lacs without a saved rule for that currency—leave it blank and ask once). Reuse matching facts directly without asking again. An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site. An interview or personal connection with one employer says nothing about a different employer on the same platform. context.askedBy, when present, lists past forms (employer, role, askedAt) for this question in the saved scope. The person may have corrected their answer since then. Use the current value. An answer about a particular employer, role or offer stays with it. savedAt and askedAt are Unix time in milliseconds. A record with needsConfirmation=true is a suggestion. Use each record's storedFactId for its answer:\n" +
-        serializeApplicationData(applicationSavedAnswers(reusableAnswers))
+      ? `${savedAnswersHeader}\n${serializeApplicationData(applicationSavedAnswers(reusableAnswers))}`
       : undefined,
     openQuestions: openNeedsYouQuestions?.length
       ? "Open Needs you questions (openNeedsYouQuestions, past agent requests, never applicant answers or proof a field is required — reuse existingQuestionId when format-compatible, or set sameAsTaskId and matching factKey when asking the same fact in another format; match country for work authorization or sponsorship):\n" +
         JSON.stringify(openNeedsYouQuestions)
       : undefined,
-    job:
-      (history.unresolvedPriorSends.length
-        ? "unresolvedPriorSends lists earlier applications with uncertain receipt. Compare requisitions, including redirects and recorded form URLs. Different roles may share a form. If the posting may be the same, check the employer's applied list, page or receipt before deciding to send. If it was received, finish without sending and cite the prior application and evidence. Never report an uncertain receipt as confirmed or use another application's sendCallId. "
-        : "") +
-      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. alreadySentToEmployer lists confirmed submissions. sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Prior review and send choices describe what was entered for roleLocation, never proof of residence or work authorization for this posting. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts. Check samePostingUrl, sharedPostingNumber and sameTitle matches and any employer-wide quota or duplicate-role rule. " +
-      (history.sameEmployerHistory.some(record => "openSteps" in record && record.openSteps?.length)
-        ? "An openSteps entry describes a prior form, not a submission or a quota. Check the current posting for the same issue. Try the employer’s direct route if a board was blocked. Work independently on distinct roles, leave parked steps and other drafts alone, and link identical missing facts to the existing question. "
-        : "") +
-      (sources.relatedPostings?.length
-        ? "relatedPostings lists other saved jobs under this employer and title, or on the same board under the same posting number (sharedPostingNumber), whatever their titles say now. Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt. Different listings may lead to one opening. A sharedPostingNumber means both addresses name the same board posting. A confirmed submission through either address counts for both. An uncertain send remains uncertain. Treat distinct requisitions separately. "
-        : "") +
-      "For a confirmed prior application to the same opening, finish without sending and use duplicateOfApplication with its application ID. In every user-facing explanation, summary, question, or eligibility conflict (finish.reason, forPerson, eligibilityConflictConfirmation), translate structured posting/JSON-LD metadata and profile fields into plain everyday sentences — never expose raw schema, API, or internal property names such as applicantLocationRequirements, jobLocationType, preferredRelocationRegions, workEligibility, or storedFactId. When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab. Likewise, an onPage: own_browser handoff closes the blocked Nestor tab on settle and opens the link in the person's own browser; never claim the tab, posting, or form was left open for own_browser. Any savedAnswers here are scoped to an application. Read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
-      serializeApplicationData(jobFacts),
+    job: `${jobHeader}\n${serializeApplicationData(jobFacts)}`,
   };
 }

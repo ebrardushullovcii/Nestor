@@ -21,7 +21,7 @@ export function answerSourceTool(
       function: {
         name: "record_answer_source",
         description:
-          "Link an answer you already entered on this form to the stored fact you used. If you missed the source, use this instead of rewriting a correct value. No browser action. Pass the current field ref and the exact storedFactId from the saved facts.",
+          "Link an answer you already entered on this form to the stored fact you used. Only use this if you omitted storedFactId on the write—fields written with inline storedFactId in fill_fields, type, select, or set_checkbox are already recorded and do not need record_answer_source. No browser action. Pass the current field ref and the exact storedFactId.",
         parameters: {
           type: "object",
           properties: {

@@ -1,4 +1,7 @@
-import { candidateEligibility, COUNTRY_SCOPE_GUIDANCE } from "../search/candidate-eligibility";
+import {
+  candidateEligibility,
+  COUNTRY_SCOPE_GUIDANCE,
+} from "../search/candidate-eligibility";
 import { BrowserAgentPermissionsSchema } from "@nestor/contracts";
 import {
   buildSharedEligibilityGuidance,
@@ -906,10 +909,13 @@ export function formatApplyObservationView(
       `- ${handles.map(({ from, to }) => `${from} → ${to}`).join(", ")}`,
     );
   }
+  const beforeUpdates = changedSections(view.beforeFields, previous.beforeFields);
+  const afterUpdates = changedSections(view.afterFields, previous.afterFields);
+  const visibilityUpdates = describeVisibility(view, previous, reusedHandles);
   return [
     `Page update: ${view.fieldRefs.length} field handles; still empty: ${view.emptyCounts.requiredVisible} required visible, ${view.emptyCounts.optionalVisible} optional visible, ${view.emptyCounts.hidden} hidden or off-screen. Unchanged fields and page text remain as last shown.`,
-    "Use updated sections and field descriptions in place of the earlier ones. Visibility updates replace only the listed columns for each handle.",
-    ...changedSections(view.beforeFields, previous.beforeFields),
+    `Use updated sections and field descriptions in place of the earlier ones.${visibilityUpdates.length ? " Visibility updates replace only the listed columns for each handle." : ""}`,
+    ...beforeUpdates,
     redrawn.length
       ? `Field descriptions and visibility reused (previous → current handles; use only the current handles):\n${redrawn.join("\n")}`
       : null,
@@ -920,8 +926,8 @@ export function formatApplyObservationView(
     removed.length
       ? `Removed fields (do not use these handles): ${removed.join(", ")}.`
       : null,
-    ...describeVisibility(view, previous, reusedHandles),
-    ...changedSections(view.afterFields, previous.afterFields),
+    ...visibilityUpdates,
+    ...afterUpdates,
   ]
     .filter((section): section is string => section !== null)
     .join("\n\n");

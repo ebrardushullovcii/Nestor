@@ -18,11 +18,64 @@ const GROUNDED_IN_PARAMETER = {
     "Optional explanation. Omit when unnecessary. Never use placeholders. Cite saved answers in storedFactId first. A standing instruction for omissions is evidence within its scope. Ask via forPerson only for a required fact still unknown.",
 };
 
+const GROUNDED_IN_PARAMETER_COMPACT = {
+  ...GROUNDED_IN_PARAMETER,
+  description:
+    "Optional grounding notes (omit when unnecessary; cite storedFactId first).",
+};
+
 const STORED_FACT_PARAMETER = {
   type: "string",
   description:
-    "Copy the storedFactId you used, including for name, email and Yes/No choices. For an employer answer use the ID on that earlierQuestionAnswers entry. This records the source alongside what you entered, even when you adapt the value. Omit it for answers you chose without a stored source.",
+    "Copy the storedFactId you used, including for name, email and Yes/No choices. For an employer answer use the ID on that earlierQuestionAnswers entry. Passing storedFactId inline already records the source alongside what you entered, even when you adapt the value—do not repeat with record_answer_source. Omit it for answers you chose without a stored source.",
 };
+
+const STORED_FACT_PARAMETER_COMPACT = {
+  ...STORED_FACT_PARAMETER,
+  description:
+    "Exact storedFactId used (including name, email, Yes/No, or earlierQuestionAnswers ID). Passing it inline already records the source—do not repeat with record_answer_source.",
+};
+
+const LEAVE_SITE_REASON_DESCRIPTION =
+  "If leaving the listing's site: why it serves this application, what points there, and what you expect.";
+
+export const RECEIPT_CHECK_PARAMETER = {
+  type: "object",
+  description:
+    "Optional, only with outcome 'uncertain'. When the site shows a pending or delayed delivery (with an explicit future release time/countdown, or a delayed acknowledgement / Undo window / async processing notice without an explicit countdown), set checkAt to the ISO-8601 timestamp with timezone offset when Nestor should automatically run a verification-only receipt check (without resending). Use the site's observed release time when shown, or a brief reasonable time after current local time when delivery is delayed without a countdown. Omit when the site shows no pending delivery or remains genuinely unclear without progress.",
+  properties: {
+    checkAt: {
+      type: "string",
+      format: "date-time",
+      description:
+        "ISO-8601 timestamp with timezone offset (for example '2026-12-14T12:21:15+01:00' or '2026-12-14T11:21:15Z') when Nestor should run the verification-only receipt check.",
+    },
+    reason: {
+      type: "string",
+      minLength: 1,
+      maxLength: 300,
+      description:
+        "Optional concise observation of the pending delivery, delayed acknowledgement, or scheduled release window (no private mail or codes).",
+    },
+  },
+  required: ["checkAt"],
+  additionalProperties: false,
+} as const;
+
+const RECEIPT_CHECK_PARAMETER_COMPACT = {
+  ...RECEIPT_CHECK_PARAMETER,
+  description:
+    "Optional, only with outcome 'uncertain' for pending/scheduled/delayed delivery (same contract as record_send_outcome.receiptCheck).",
+  properties: Object.fromEntries(
+    Object.entries(RECEIPT_CHECK_PARAMETER.properties).map(
+      ([key, { description: _description, ...schema }]) => {
+        void _description;
+        return [key, schema];
+      },
+    ),
+  ),
+} as const;
+
 const NEEDS_YOU_FACT_LINK_PROPERTIES = {
   eligibilityKind: {
     type: "string",
@@ -68,6 +121,15 @@ const NEEDS_YOU_FACT_LINK_PROPERTIES = {
       "Optional ID from openNeedsYouQuestions asking for the exact same fact, even when input format or choices differ (match hiring country for work authorization/sponsorship).",
   },
 } as const;
+
+const NEEDS_YOU_FACT_LINK_PROPERTIES_COMPACT = Object.fromEntries(
+  Object.entries(NEEDS_YOU_FACT_LINK_PROPERTIES).map(
+    ([key, { description: _description, ...schema }]) => {
+      void _description;
+      return [key, schema];
+    },
+  ),
+);
 const SettledQuestionIdsSchema = z.array(z.number().int().positive());
 const InspectPickersSchema = z.object({
   refs: z.array(z.string().regex(/\S/u)).nonempty(),
@@ -235,8 +297,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
             },
             reason: {
               type: "string",
-              description:
-                "If this leaves the site the listing is on: exactly why it serves the application, what on the page points there, and what you expect to find. You decide whether the move serves this application.",
+              description: LEAVE_SITE_REASON_DESCRIPTION,
             },
           },
           required: ["ref"],
@@ -258,8 +319,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
             },
             reason: {
               type: "string",
-              description:
-                "If this leaves the site the listing is on: exactly why it serves the application, what on the page points there, and what you expect to find. You decide whether the move serves this application.",
+              description: LEAVE_SITE_REASON_DESCRIPTION,
             },
           },
           required: ["ref"],
@@ -300,8 +360,8 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           additionalProperties: false,
           properties: {
             ref: { type: "string" },
-            storedFactId: STORED_FACT_PARAMETER,
-            groundedIn: GROUNDED_IN_PARAMETER,
+            storedFactId: STORED_FACT_PARAMETER_COMPACT,
+            groundedIn: GROUNDED_IN_PARAMETER_COMPACT,
             option: {
               type: "string",
               description: "The option's exact label.",
@@ -322,8 +382,8 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           additionalProperties: false,
           properties: {
             ref: { type: "string" },
-            storedFactId: STORED_FACT_PARAMETER,
-            groundedIn: GROUNDED_IN_PARAMETER,
+            storedFactId: STORED_FACT_PARAMETER_COMPACT,
+            groundedIn: GROUNDED_IN_PARAMETER_COMPACT,
             checked: { type: "boolean" },
           },
           required: ["ref", "checked"],
@@ -400,14 +460,15 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "submit_application",
         description:
-          "Use this for every final application send—including a webmail/Gmail compose Send button in an auxiliary tab—never send an application with click or press_key (such as Ctrl+Enter or Cmd+Enter). First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable pre-send intent and presses the Send control once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts and record the observed outcome with record_send_outcome. A press that only opened a CAPTCHA or other challenge on the still-open form, with no request reaching the employer's site, has not sent the application: record it failed, then solve the challenge or hand it off with onPage: captcha.",
+          "Use this for every final application send—including a webmail/Gmail compose Send button in an auxiliary tab—never send an application with click or press_key (such as Ctrl+Enter or Cmd+Enter). First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable pre-send intent and presses the Send control once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts: for a clear terminal outcome (confirmed, or pending/delayed delivery with no further page action), pass sendOutcome directly inside finish in the same turn instead of a separate record_send_outcome turn; use record_send_outcome when staying on the page for further action (e.g. waiting for a verification code or recovering after a failed press). A press that only opened a CAPTCHA or other challenge on the still-open form, with no request reaching the employer's site, has not sent the application: record it failed, then solve the challenge or hand it off with onPage: captcha.",
         parameters: {
           type: "object",
           properties: {
             ref: { type: "string" },
             savedResume: {
               type: "string", minLength: 1, pattern: "\\S",
-              description: "When this application shows it will send an existing site profile résumé, give the saved filename or visible label. Include read-only previews without a file input. Omit for ordinary uploads or if reuse is unclear. No URLs or private data.",
+              description:
+                "Omit this field for a résumé uploaded for this application, even if a later step shows its filename or has no file input. Nestor already records uploads. Only give the visible filename or label when the site shows it will use a résumé from an existing site profile, including a read-only profile preview. Omit if unclear. No URLs or private data.",
             },
           },
           required: ["ref"],
@@ -449,28 +510,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                   enum: ["confirmed", "failed", "uncertain"],
                 },
                 evidence: { type: "string" },
-                receiptCheck: {
-                  type: "object",
-                  description:
-                    "Optional, only with outcome 'uncertain'. When the site shows a pending or delayed delivery (with an explicit future release time/countdown, or a delayed acknowledgement / Undo window / async processing notice without an explicit countdown), set checkAt to the ISO-8601 timestamp with timezone offset when Nestor should automatically run a verification-only receipt check (without resending). Use the site's observed release time when shown, or a brief reasonable time after current local time when delivery is delayed without a countdown. Omit when the site shows no pending delivery or remains genuinely unclear without progress.",
-                  properties: {
-                    checkAt: {
-                      type: "string",
-                      format: "date-time",
-                      description:
-                        "ISO-8601 timestamp with timezone offset (for example '2026-12-14T12:21:15+01:00' or '2026-12-14T11:21:15Z') when Nestor should run the verification-only receipt check.",
-                    },
-                    reason: {
-                      type: "string",
-                      minLength: 1,
-                      maxLength: 300,
-                      description:
-                        "Optional concise observation of the pending delivery, delayed acknowledgement, or scheduled release window (no private mail or codes).",
-                    },
-                  },
-                  required: ["checkAt"],
-                  additionalProperties: false,
-                },
+                receiptCheck: RECEIPT_CHECK_PARAMETER_COMPACT,
               },
               required: ["outcome", "evidence"],
               additionalProperties: false,
@@ -632,7 +672,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                         description:
                           "Other open question IDs asking for the same fact to merge into existingQuestionId. Requires existingQuestionId.",
                       },
-                      ...NEEDS_YOU_FACT_LINK_PROPERTIES,
+                      ...NEEDS_YOU_FACT_LINK_PROPERTIES_COMPACT,
                     },
                     required: [
                       "ref",
@@ -651,7 +691,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                       },
                       question: { type: "string", minLength: 1 },
                       existingQuestionId: { type: "integer", minimum: 1 },
-                      ...NEEDS_YOU_FACT_LINK_PROPERTIES,
+                      ...NEEDS_YOU_FACT_LINK_PROPERTIES_COMPACT,
                     },
                     required: ["refs", "question"],
                     additionalProperties: false,
@@ -672,7 +712,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                         description:
                           "Other open question IDs asking for the same fact to merge into existingQuestionId. Requires existingQuestionId.",
                       },
-                      ...NEEDS_YOU_FACT_LINK_PROPERTIES,
+                      ...NEEDS_YOU_FACT_LINK_PROPERTIES_COMPACT,
                     },
                     required: [
                       "refs",
@@ -706,7 +746,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                 ],
               },
               description:
-                "One item per missing required fact or website step. Leave unknown optional fields blank and settle any corresponding pending IDs. Ask in plain language, without internal, API, or JSON-LD field names such as preferredRelocationRegions or applicantLocationRequirements. Include the decision and its material terms. Omit research notes and repeated explanations. For a missing answer to one field, use its observed control ref (for example c3) or {ref, question} when supplying concise, clear, employer-neutral question text bound to that field (never prefix the question with an internal ref like c3). For distinct sub-questions in separate fields, emit a separate concise question per missing fact, each with its own ref. For a multi-part essay in one textarea, keep all required parts together in one employer-specific question with answerScope: 'employer'. Do not link it to a portable fact, profile field or open card for just one part (for example, years of Rails experience). For one fact split across several fields or represented by a choice group or picker, use {refs: [observed control and companion action or element refs], question: one question naming the full fact}. The card shows the site's choices when the refs identify one picker or radio group. On every missing-fact object, set answerScope ('global' for reusable personal, career, or eligibility facts across sites; 'employer' for company/role-specific essays or referrals), optional profileTarget (exact Profile field key when it directly fills that field and fits its input type), a stable snake_case factKey for a portable fact (e.g. notice_period, salary_expectation_eur_gross_year, requires_sponsorship_de) so equivalent questions across employers group under Answer once, and sameAsTaskId when an openNeedsYouQuestions item asks for the exact same fact (match the material terms, including country for permits, and currency, period and tax basis for pay, even if input format or choices differ). In Send for me, answering a missing-fact card automatically continues the application. Use the answer with the current controls, then finish and send when ready. When openNeedsYouQuestions already contains the same unanswered fact in a compatible format, use {ref, existingQuestionId} (optionally with question) with the observed field ref, or include existingQuestionId in {refs, question} for a grouped question. When several compatible open cards ask for exactly the same fact, use existingQuestionId for the card to keep and consolidateQuestionIds for the other open IDs. Do not add an onPage item asking the person to enter the same fact or press Send. Reserve onPage for a separate observed step genuinely requiring the person on the page, such as blocked verification or CAPTCHA, a passkey or non-email MFA, or a step that still fails after a real attempt. For that website step, use {onPage: sign_in|captcha|mfa|passkey|other, instructions: why you need the person to act and what they should do}. When a visual image-grid or interactive CAPTCHA still blocks, reloads a new puzzle, or expires after a real attempt, hand off right away with {onPage: captcha, instructions} on the open form (or {onPage: own_browser, instructions} if server-side verification rejects Nestor's browser) instead of looping — attempt solving a visual CAPTCHA genuinely once, and if it resets, spawns a second repeating image grid, or refuses verification, stop immediately instead of burning extra turns. Those cards render only Open in browser (or Open in Nestor for other) on the kept tab plus Check again, with no answer sheet — do not refer to an answer sheet in instructions for sign_in, captcha, mfa, passkey, or other. When you will leave the action to the person even with an answer, represent that action once as an onPage item. Never add an onPage item to keep the tab open, to wait for the person's answers or eligibility choice, or to say what Nestor will do afterwards: for question-only or eligibility pauses Nestor saves your filled progress, closes the tab on settle, and reopens and continues automatically once they answer; onPage: own_browser also closes the blocked Nestor tab on settle and sends the person to their own browser (only a live Nestor-browser onPage step — captcha, sign_in, mfa, passkey, or other — keeps the tab open). Before finish, leave the primary application tab on the exact page where the person can act. If you left that page while exploring another route, return to it and observe it. If the site rejects submission verification or repeatedly resets a Turnstile/anti-bot interstitial blocking access to the posting or form in Nestor's browser after real attempts, use {onPage: own_browser, instructions: what happened and how to finish in their browser} (or {onPage: captcha, instructions} when solvable on the open tab) instead of declining or stopping. Needs you closes the blocked Nestor tab and opens the observed public form URL in their own browser when available, or the posting's apply link otherwise — never claim in reason or instructions that the posting or tab was left open for own_browser. Only the own_browser card includes a copyable answer sheet preserving the filled values and selected resume path; do not refill wiped fields or re-upload wiped files on a rejected Nestor tab before handing off. Missing passwords, passkeys and MFA belong on the website, never in a text answer. Leave it empty when the form is complete; a form that only wants looking over is complete.",
+                "One item per missing required fact or website step (leave unknown optional fields blank and settle their pending IDs). Use plain language without internal, API, or JSON-LD field names such as preferredRelocationRegions or applicantLocationRequirements; include material terms and omit repeated notes. Single field: ref or {ref, question} (never prefix with ref like c3); emit a separate concise question per missing fact for distinct sub-questions. Keep a multi-part essay in one textarea together as one employer-specific question with answerScope: 'employer' (Do not link it to a portable fact, profile field, or open card for just one part). One fact split across fields or a choice group/picker: {refs, question}. Set answerScope, optional profileTarget, factKey, sameAsTaskId, and existingQuestionId / consolidateQuestionIds per the item schema (all four object variants share the same fact-link semantics). Never add an onPage item to keep the tab open, to wait for the person's answers or eligibility choice, or to say what Nestor will do afterwards: question-only and eligibility pauses save filled progress, closes the tab on settle, and reopens and continues automatically once they answer; own_browser also closes the blocked Nestor tab on settle. Reserve {onPage, instructions} for a genuine on-page step (leave the primary tab on that exact page). When a visual image-grid or interactive CAPTCHA still blocks, reloads a new puzzle, or expires after a real attempt, hand off right away with {onPage: captcha, instructions} on the open form (or {onPage: own_browser, instructions} if server-side verification rejects Nestor's browser or repeatedly resets a Turnstile/anti-bot interstitial blocking access to the posting or form). Non-own_browser cards render only Open in browser/Nestor plus Check again, with no answer sheet — do not refer to an answer sheet in instructions for sign_in, captcha, mfa, passkey, or other. Only the own_browser card includes a copyable answer sheet preserving filled values and selected resume path (never claim the posting or tab was left open for own_browser, and do not refill wiped fields/files first). Missing passwords, passkeys and MFA belong on-page. Leave empty when complete.",
             },
           },
           required: ["reason"],
@@ -1065,7 +1105,7 @@ export const FILL_FIELDS_TOOL_DEFINITION = {
   function: {
     name: "fill_fields",
     description:
-      "Batch the visible step in one call. Keep correct committed answers and uploads. For each change pass tool, ref and only the relevant arguments. Use text for type, option for select, checked for set_checkbox, documentId for upload and reason for click. On each answer taken from a stored fact include its exact storedFactId. Omit unused properties. Use thenContinue for Continue, Next, Save and continue, or a repeating modal's Save/Done button when no required answer on that step or modal is missing. Fields execute in the supplied order; clicks, uploads and writes to the same field or choice group retain their order. Click may dismiss a cookie banner or add a required history row on this step; use handles already observed and read the returned page for newly revealed handles. Choose a radio with set_checkbox on its option's ref. A planned field the page redraws is followed to its new ref; the batch stops when a planned ref's field is no longer on the page or when an upload fails or is rejected or cleared by the site. A pending upload returns the page before remaining entries, thenContinue or finishWhenReady. Wait for processing, verify the file and review parsed fields before resuming. A failed or site-rejected upload halts remaining batch entries (suppressing trailing actions such as thenContinue and finishWhenReady) and returns a fresh page read; other entries still run after an ordinary failed entry, but any failed entry leaves Continue unpressed (reported as \"Continue not pressed: entry N failed.\") and keeps finishWhenReady from finishing, with a one-line reason naming the failed entry or new validation errors. Ordinary upload buttons changing after a successful upload or a chore click revealing a row on this same page do not stop planned entries. Omit thenContinue when a question needs the person; fill everything else, then finish once. Never use this tool to send. Validation errors or an unchanged step are reported with one fresh page observation.",
+      "Batch the visible step in one call. Keep correct committed answers and uploads. For each change pass tool, ref and only the relevant arguments. Use text for type, option for select, checked for set_checkbox, documentId for upload and reason for click. On each answer taken from a stored fact include its exact storedFactId inline—that already records the source, so do not repeat it with record_answer_source. Omit unused properties. Use thenContinue for Continue, Next, Save and continue, or a repeating modal's Save/Done button when no required answer on that step or modal is missing. Fields execute in the supplied order; clicks, uploads and writes to the same field or choice group retain their order. Click may dismiss a cookie banner or add a required history row on this step; use handles already observed and read the returned page for newly revealed handles. Choose a radio with set_checkbox on its option's ref. A planned field the page redraws is followed to its new ref; the batch stops when a planned ref's field is no longer on the page or when an upload fails or is rejected or cleared by the site. A pending upload returns the page before remaining entries, thenContinue or finishWhenReady. Wait for processing, verify the file and review parsed fields before resuming. A failed or site-rejected upload halts remaining batch entries (suppressing trailing actions such as thenContinue and finishWhenReady) and returns a fresh page read; other entries still run after an ordinary failed entry, but any failed entry leaves Continue unpressed (reported as \"Continue not pressed: entry N failed.\") and keeps finishWhenReady from finishing, with a one-line reason naming the failed entry or new validation errors. Ordinary upload buttons changing after a successful upload or a chore click revealing a row on this same page do not stop planned entries. Omit thenContinue when a question needs the person; fill everything else, then finish once. Never use this tool to send. Validation errors or an unchanged step are reported with one fresh page observation.",
     parameters: {
       type: "object",
       properties: {
@@ -1091,7 +1131,7 @@ export const FILL_FIELDS_TOOL_DEFINITION = {
                 enum: ["type", "select", "set_checkbox", "upload", "click"],
               },
               ref: { type: "string" },
-              storedFactId: STORED_FACT_PARAMETER,
+              storedFactId: STORED_FACT_PARAMETER_COMPACT,
               text: {
                 type: "string",
                 description:
@@ -1115,7 +1155,7 @@ export const FILL_FIELDS_TOOL_DEFINITION = {
                 type: "string",
                 description: "For click: why this page chore is needed.",
               },
-              groundedIn: GROUNDED_IN_PARAMETER,
+              groundedIn: GROUNDED_IN_PARAMETER_COMPACT,
             },
             required: ["tool", "ref"],
           },

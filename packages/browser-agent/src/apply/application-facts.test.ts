@@ -642,3 +642,52 @@ test("profile applicationFacts, standingFacts, and populated workEligibility fie
     "None",
   );
 });
+
+test("deduplicates attachedResume text only when byte-identical to originalResume and omits empty all-null profile sub-objects", () => {
+  const sharedResumeText = "Built distributed backend services. ".repeat(80);
+  const sameResumeSources: ApplyAnswerSources = {
+    ...sources,
+    profile: {
+      ...sources.profile,
+      baseResume: {
+        ...sources.profile.baseResume,
+        textContent: sharedResumeText,
+      },
+    },
+    resumeText: sharedResumeText,
+  };
+  const sameJob = applicationJobFacts(sameResumeSources, {
+    payDisclosed: false,
+  });
+  expect(sameJob.attachedResume).toMatchObject({
+    sameTextAsOriginalResume: true,
+  });
+  expect("text" in sameJob.attachedResume).toBe(false);
+  expect(sameJob.attachedResume.label).toContain("originalResume.text");
+
+  const reformatted = applicationJobFacts(
+    { ...sameResumeSources, resumeText: sharedResumeText.trimEnd() },
+    { payDisclosed: false },
+  );
+  expect(reformatted.attachedResume).toMatchObject({
+    text: sharedResumeText.trimEnd(),
+  });
+
+  const tailoredJob = applicationJobFacts(
+    { ...sameResumeSources, resumeText: "Tailored resume text for this role." },
+    { payDisclosed: false },
+  );
+  expect(tailoredJob.attachedResume).toMatchObject({
+    text: "Tailored resume text for this role.",
+  });
+  expect("sameTextAsOriginalResume" in tailoredJob.attachedResume).toBe(false);
+
+  const owner = applicationOwnerFacts(sameResumeSources);
+  expect("professionalSummary" in owner).toBe(false);
+  expect("narrative" in owner).toBe(false);
+  expect("answerBank" in owner).toBe(false);
+  expect("applicationIdentity" in owner).toBe(false);
+  expect("skillGroups" in owner).toBe(false);
+  // workEligibility keeps explicit nulls (unknown !== false).
+  expect("workEligibility" in owner).toBe(true);
+});

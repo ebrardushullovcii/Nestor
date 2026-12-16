@@ -887,4 +887,124 @@ describe("Apply lossless-fact context compaction", () => {
     expect(foldedShot?.content).toContain("Screenshot folded");
     expect(afterAdvance.find((r) => r.index === 7)).toBeUndefined();
   });
+
+  test("preserves distinct same-screen screenshots, folds byte-identical duplicate screenshots, and folds superseded read_text, inspect_pickers, and consumed read_context_history payloads", () => {
+    const tracker = createApplyViewCompactionTracker();
+    const page1 = makeFormObservation({
+      url: "https://apply.example.test/step-1",
+      title: "Step 1",
+      stepLabel: "Step 1 of 2",
+      bodyText: "Step 1 instructions.\n".repeat(40),
+    });
+    const view1 = applyObservationView(page1);
+    const text1 = tracker.recordFullView(
+      formatApplyObservationView(view1),
+      page1,
+      view1,
+    );
+    const shotA = {
+      label: "Top viewport",
+      dataUrl: `data:image/png;base64,${"A".repeat(4_000)}`,
+    };
+    const shotB = {
+      label: "Scrolled viewport",
+      dataUrl: `data:image/png;base64,${"B".repeat(4_000)}`,
+    };
+
+    const messages: AgentLoopMessage[] = [
+      { role: "system", content: "Apply harness." },
+      { role: "user", content: `Opening:\n${text1}` },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          { id: "shot_1", type: "function", function: { name: "screenshot", arguments: "{}" } },
+          { id: "read_1", type: "function", function: { name: "read_text", arguments: "{}" } },
+          { id: "pick_1", type: "function", function: { name: "inspect_pickers", arguments: '{"refs":["c1"]}' } },
+        ],
+      },
+      { role: "tool", toolCallId: "shot_1", content: "Shot 1.", images: [shotA] },
+      { role: "tool", toolCallId: "read_1", content: "Long page text. ".repeat(400) },
+      { role: "tool", toolCallId: "pick_1", content: "Picker options list. ".repeat(300) },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          { id: "shot_2", type: "function", function: { name: "screenshot", arguments: "{}" } },
+          { id: "hist_1", type: "function", function: { name: "read_context_history", arguments: '{"archive":1}' } },
+        ],
+      },
+      // Distinct screenshot on same screen (different crop/scroll) -> MUST keep BOTH shot_1 and shot_2!
+      { role: "tool", toolCallId: "shot_2", content: "Shot 2.", images: [shotB] },
+      {
+        role: "tool",
+        toolCallId: "hist_1",
+        content: JSON.stringify({
+          archive: 1,
+          totalMessages: 2,
+          messages: [{ role: "user", content: "Archived content. ".repeat(600) }],
+        }),
+      },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          { id: "shot_3", type: "function", function: { name: "screenshot", arguments: "{}" } },
+        ],
+      },
+      // Byte-identical to shot_1 -> shot_1 folds cleanly while shot_2 (distinct) and shot_3 (newest) stay!
+      { role: "tool", toolCallId: "shot_3", content: "Shot 3.", images: [shotA] },
+    ];
+
+    const sameScreenRewrites = tracker.supersededContent(messages);
+    // shot_1 (index 3) is byte-identical to newer shot_3 (index 10) -> folds!
+    const dupShotRewrite = sameScreenRewrites.find((r) => r.index === 3);
+    expect(dupShotRewrite?.dropImages).toBe(true);
+    expect(dupShotRewrite?.content).toContain("byte-identical image");
+    // shot_2 (index 7) has distinct image -> MUST stay visible!
+    expect(sameScreenRewrites.find((r) => r.index === 7)).toBeUndefined();
+    // shot_3 (index 10) is newest -> MUST stay visible!
+    expect(sameScreenRewrites.find((r) => r.index === 10)).toBeUndefined();
+    // Same-screen read_text (index 4) and inspect_pickers (index 5) stay visible!
+    expect(sameScreenRewrites.find((r) => r.index === 4)).toBeUndefined();
+    expect(sameScreenRewrites.find((r) => r.index === 5)).toBeUndefined();
+    // Consumed read_context_history (index 8, strictly before lastAssistantIndex=9) folds cleanly!
+    expect(sameScreenRewrites.find((r) => r.index === 8)?.content).toContain(
+      "Consumed read_context_history payload folded: archive=1",
+    );
+
+    // Advance to Step 2 -> superseded read_text and inspect_pickers from Step 1 now fold too!
+    const page2 = makeFormObservation({
+      url: "https://apply.example.test/step-2",
+      title: "Step 2",
+      stepLabel: "Step 2 of 2",
+      bodyText: "Step 2 instructions.\n".repeat(40),
+    });
+    const view2 = applyObservationView(page2);
+    const text2 = tracker.recordFullView(
+      formatApplyObservationView(view2),
+      page2,
+      view2,
+    );
+    messages.push(
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          { id: "next_2", type: "function", function: { name: "click", arguments: '{"ref":"a0"}' } },
+        ],
+      },
+      { role: "tool", toolCallId: "next_2", content: `Advanced:\n${text2}` },
+    );
+
+    const afterStep2 = tracker.supersededContent(messages);
+    expect(afterStep2.find((r) => r.index === 4)?.content).toContain(
+      "Superseded read_text result",
+    );
+    expect(afterStep2.find((r) => r.index === 5)?.content).toContain(
+      "Superseded inspect_pickers result",
+    );
+    expect(afterStep2.find((r) => r.index === 7)?.dropImages).toBe(true);
+    expect(afterStep2.find((r) => r.index === 10)?.dropImages).toBe(true);
+  });
 });

@@ -29,6 +29,8 @@ export const APPLY_SUPERSEDED_CONTENT_BATCH_CHARS = 56_000;
 export const APPLY_DELTA_CHAIN_REFRESH_CHARS = 36_000;
 
 const CONSUMED_PART_FOLD_MIN_CHARS = 8_000;
+const SUPERSEDED_READ_TOOL_FOLD_MIN_CHARS = 4_000;
+const SUPERSEDED_READ_TOOLS = new Set(["read_text", "inspect_pickers"]);
 
 interface RecordedApplyView {
   id: string;
@@ -197,8 +199,14 @@ function foldConsumedReadContextParts(
     const message = messages.at(index);
     if (
       message?.role !== "tool" ||
-      message.content.length < CONSUMED_PART_FOLD_MIN_CHARS ||
-      toolNameByCallId.get(message.toolCallId) !== "read_context_part"
+      message.content.length < CONSUMED_PART_FOLD_MIN_CHARS
+    ) {
+      continue;
+    }
+    const toolName = toolNameByCallId.get(message.toolCallId);
+    if (
+      toolName !== "read_context_part" &&
+      toolName !== "read_context_history"
     ) {
       continue;
     }
@@ -212,21 +220,33 @@ function foldConsumedReadContextParts(
       continue;
     }
     const chunk = parsed as Record<string, unknown>;
-    if (
-      typeof chunk.id !== "string" ||
-      typeof chunk.offset !== "number" ||
-      typeof chunk.end !== "number" ||
-      typeof chunk.totalChars !== "number" ||
-      typeof chunk.text !== "string"
-    ) {
+    if (toolName === "read_context_part") {
+      if (
+        typeof chunk.id !== "string" ||
+        typeof chunk.offset !== "number" ||
+        typeof chunk.end !== "number" ||
+        typeof chunk.totalChars !== "number" ||
+        typeof chunk.text !== "string"
+      ) {
+        continue;
+      }
+      const nextOffset =
+        typeof chunk.nextOffset === "number" ? String(chunk.nextOffset) : "null";
+      rewrites.set(
+        index,
+        `[Consumed read_context_part payload folded: id=${JSON.stringify(chunk.id)}, chars ${chunk.offset}..${chunk.end} of ${chunk.totalChars}, nextOffset=${nextOffset}. Re-read with read_context_part if needed.]`,
+      );
       continue;
     }
-    const nextOffset =
-      typeof chunk.nextOffset === "number" ? String(chunk.nextOffset) : "null";
-    rewrites.set(
-      index,
-      `[Consumed read_context_part payload folded: id=${JSON.stringify(chunk.id)}, chars ${chunk.offset}..${chunk.end} of ${chunk.totalChars}, nextOffset=${nextOffset}. Re-read with read_context_part if needed.]`,
-    );
+    if (
+      typeof chunk.archive === "number" &&
+      typeof chunk.totalMessages === "number"
+    ) {
+      rewrites.set(
+        index,
+        `[Consumed read_context_history payload folded: archive=${chunk.archive}, ${chunk.totalMessages} messages (${message.content.length} chars). Re-read with read_context_history if needed.]`,
+      );
+    }
   }
 }
 
@@ -382,7 +402,9 @@ export function createApplyViewCompactionTracker(
 
           // Fold screenshots only after the model has seen them AND a later
           // observation batch has superseded their screen (never fold images
-          // from the newest tool batch or the same batch as liveBaseIndex).
+          // from the newest tool batch or the same batch as liveBaseIndex),
+          // unless an earlier screenshot on the same screen is provably
+          // byte-identical to a newer live screenshot.
           const liveBaseBatchStart = owningBatchStartIndex(
             messages,
             liveBaseIndex,
@@ -391,20 +413,72 @@ export function createApplyViewCompactionTracker(
             lastAssistantIndex >= 0
               ? Math.min(liveBaseBatchStart, lastAssistantIndex)
               : liveBaseBatchStart;
-          for (let index = 0; index < screenshotFoldCutoff; index += 1) {
+          const seenLiveImageSets = new Set<string>();
+          for (let index = messages.length - 1; index >= 0; index -= 1) {
             const message = messages.at(index);
             if (
-              message?.role === "tool" &&
-              message.images &&
-              message.images.length > 0
+              message?.role !== "tool" ||
+              !message.images ||
+              message.images.length === 0
             ) {
+              continue;
+            }
+            if (index < screenshotFoldCutoff) {
               screenshots.add(index);
               const content = rewrites.get(index) ?? message.content;
               rewrites.set(
                 index,
                 `${content}\n[Screenshot folded: later page view ${latestView.id} replaced this page.]`,
               );
+              continue;
             }
+            if (
+              ARCHIVE_READ_TOOLS.has(
+                toolNameByCallId.get(message.toolCallId) ?? "",
+              )
+            ) {
+              continue;
+            }
+            const imageKey = JSON.stringify(
+              message.images.map((image) => [image.label, image.dataUrl]),
+            );
+            if (
+              seenLiveImageSets.has(imageKey) &&
+              lastAssistantIndex >= 0 &&
+              index < lastAssistantIndex
+            ) {
+              screenshots.add(index);
+              const content = rewrites.get(index) ?? message.content;
+              rewrites.set(
+                index,
+                `${content}\n[Screenshot folded: byte-identical image is already present in a newer live screenshot.]`,
+              );
+            } else {
+              seenLiveImageSets.add(imageKey);
+            }
+          }
+
+          // Fold large read_text / inspect_pickers results from strictly earlier
+          // screens (losslessly archived via read_context_part by foldSupersededContent).
+          const screenToolFoldCutoff =
+            lastAssistantIndex >= 0
+              ? Math.min(liveBaseBatchStart, lastAssistantIndex)
+              : liveBaseBatchStart;
+          for (let index = 0; index < screenToolFoldCutoff; index += 1) {
+            if (rewrites.has(index)) continue;
+            const message = messages.at(index);
+            if (
+              message?.role !== "tool" ||
+              message.content.length < SUPERSEDED_READ_TOOL_FOLD_MIN_CHARS
+            ) {
+              continue;
+            }
+            const toolName = toolNameByCallId.get(message.toolCallId);
+            if (!toolName || !SUPERSEDED_READ_TOOLS.has(toolName)) continue;
+            rewrites.set(
+              index,
+              `[Superseded ${toolName} result (${message.content.length} chars) from an earlier screen folded; replaced by ${latestView.id}.]`,
+            );
           }
         }
       }
