@@ -3159,7 +3159,7 @@ test.each([401, 403])(
   },
 );
 
-test("a successful access step rechecks rendered inventory before claiming coverage", async () => {
+test("an access recheck adds cards without replacing the incomplete browser collection", async () => {
   const readPage = vi
     .fn()
     .mockRejectedValueOnce(new DiscoveryPageReadError(401))
@@ -3174,14 +3174,19 @@ test("a successful access step rechecks rendered inventory before claiming cover
     browserAccessAuthorized: true,
     navigateFallback: () =>
       Promise.resolve({
-        cards: [card("Platform engineer")],
+        cards: [card("Platform engineer", "jobs/other")],
         complete: false,
         pagesRead: 1,
         notes: [],
       }),
   });
   expect(readPage).toHaveBeenCalledTimes(2);
-  expect(result.complete).toBe(true);
+  expect(result.complete).toBe(false);
+  expect(result.cards.map((item) => item.url).sort()).toEqual([
+    source.url + "jobs/1",
+    source.url + "jobs/other",
+  ]);
+  expect(result.notes.join(" ")).not.toContain("all observed pages covered");
   expect(result.notes.join(" ")).not.toContain("HTTP 401");
 });
 
@@ -4666,6 +4671,9 @@ test("selectRelevantDirectories fails open on out-of-range indices and Quick alr
       }),
   });
   expect(quick.stoppedAtBoundary).toBe(true);
+  expect(quick.complete).toBe(true);
+  expect(quick.notes.join(" ")).toContain("Stopped Quick refresh");
+  expect(quick.notes.join(" ")).not.toContain("all in-window pages covered");
   expect(quick.pagesRead).toBe(2);
 
   // A subsequent Thorough run sharing the same pageLog continues into page 3.

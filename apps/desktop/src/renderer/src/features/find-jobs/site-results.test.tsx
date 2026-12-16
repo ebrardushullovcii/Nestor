@@ -407,6 +407,19 @@ test("site counts read in plain words", () => {
 test("a collected card is not a successful posting read", () => {
   expect(
     describeSiteSummaryCounts({
+      cards: 72,
+      fullReads: 30,
+      added: 19,
+      merged: 11,
+      seen: 8,
+      failedReads: 0,
+      partialReads: 0,
+    }),
+  ).toBe(
+    "72 listings found · 30 full postings read · 19 new jobs kept · 11 matching updated",
+  );
+  expect(
+    describeSiteSummaryCounts({
       cards: 2,
       added: 1,
       failedReads: 1,

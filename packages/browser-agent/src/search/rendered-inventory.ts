@@ -370,7 +370,7 @@ export async function collectRenderedInventory(input: {
         ? { listsOnlyActiveOpenings: true }
         : {}),
       notes: [
-        `${cards.size} listings collected from ${pagesRead} rendered batches; ${stoppedAtBoundary ? "all in-window batches covered" : "every observed forward control is exhausted"}.`,
+        `${cards.size} listings collected from ${pagesRead} rendered batches; ${stoppedAtBoundary ? "pagination stopped early" : "every observed forward control is exhausted"}.`,
         ...stopNotes,
       ],
     };

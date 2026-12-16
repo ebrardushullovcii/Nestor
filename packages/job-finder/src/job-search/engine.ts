@@ -409,7 +409,15 @@ export function createListingSearchEngine(deps: {
             ...update,
             savedAt: new Date().toISOString(),
           });
-        const remainingWork = earlier?.remainingWork ?? earlier?.outcome?.notes;
+        // A partial finish may have only a stopping report. Empty arrays
+        // must not hide it on Keep reading or send the run back through a
+        // standalone rendered read of the last page.
+        const remainingWork =
+          earlier?.remainingWork?.length ||
+          earlier?.deferredWork?.length ||
+          earlier?.unreadPages?.length
+            ? earlier.remainingWork
+            : (earlier?.outcome?.notes ?? earlier?.remainingWork);
         const priorCoverage = earlier?.priorCoverage;
         // Matches the agent's fresh-entry prompt. Previous search evidence
         // does not mean this collection already accepted the pending URLs.
@@ -583,10 +591,11 @@ export function createListingSearchEngine(deps: {
           hasParkedTab &&
           (phaseMode == null || phaseMode === "blocked_site_protection");
         const needsYou = blockedBy === "sign_in" || parkedSecurityCheck;
-        // A collection the model finished, without leaving the
-        // person a step, is not repeated after a restart. One an
-        // outage or error cut short continues from where it was,
-        // and is ours to try again.
+        // A reported partial finish has more work for Keep reading. Only
+        // errors and interruptions belong to the failed-attempt retry queue.
+        const reportedFinish =
+          phaseMode === "structured_finish" &&
+          result.agentMetadata?.phaseCompletionReason;
         const inventory = {
           cards,
           pagesRead: result.agentMetadata?.pagesCovered ?? 0,
@@ -607,7 +616,9 @@ export function createListingSearchEngine(deps: {
             ? { stoppedAtBoundary: true }
             : {}),
           ...(activeOpeningsFallback ? { listsOnlyActiveOpenings: true } : {}),
-          ...(!complete && !needsYou && !blockedBy ? { cutShort: true } : {}),
+          ...(!complete && !reportedFinish && !needsYou && !blockedBy
+            ? { cutShort: true }
+            : {}),
         };
         if (input.navigation) {
           signal.throwIfAborted();

@@ -2771,7 +2771,9 @@ async function runJobSearchAgentPrivate(
         name: "finish",
         description: isSourceCheck
           ? "Finish the check. The reason is your report: which pages you were on, what you tried, what the site did. Put what you proved into the structured fields; leave a field empty rather than guess."
-          : "Finish when you have the jobs asked for, when the site has no more relevant results, when only the person can go further, or when you are genuinely stuck. The reason is your report to the person: which page you were on, what you tried, what the site did, and what they would have to do.",
+          : config.inventoryOnly
+            ? "Finish when you covered the requested search or cannot continue. Follow reachable in-scope pages now. If any remain unread, set coverageComplete to false, describe what stopped you in reason and save the observed next steps in deferredWork."
+            : "Finish when you have the jobs asked for, when the site has no more relevant results, when only the person can go further, or when you are genuinely stuck. The reason is your report to the person: which page you were on, what you tried, what the site did, and what they would have to do.",
         parameters: {
           type: "object",
           properties: {

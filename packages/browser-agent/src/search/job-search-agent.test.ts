@@ -1546,6 +1546,10 @@ test("the browser inventory is told the search depth, and Thorough means the who
   expect(thorough).not.toContain("rather than walking every location portal");
   for (const system of [thorough, prompt("quick"), prompt()]) {
     expect(system).toContain("so a resumed search can continue");
+    expect(system).toContain(
+      "relevance order does not establish a date boundary",
+    );
+    expect(system).toContain("keep following reachable pages now");
     expect(system).not.toContain("does not mean the source was exhausted");
   }
   expect(prompt("quick")).toContain("Search depth: Quick.");

@@ -2344,7 +2344,7 @@ export async function collectPublicFeed(
     ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
     ...(feed.listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
     notes: [
-      `${cards.size} listings collected from the public provider feed; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : (incomplete ?? "coverage incomplete: no listings were read")}.`,
+      `${cards.size} listings collected from the public provider feed; ${complete ? (stoppedAtBoundary ? "pagination stopped early" : "all reported listings covered") : (incomplete ?? "coverage incomplete: no listings were read")}.`,
       ...(stopNote ? [stopNote] : []),
       ...feedNotes,
       ...(hostedPages

@@ -34,7 +34,7 @@ const LABELS: Record<JobSearchSourceState["state"], string> = {
   needs_you: "Needs you",
   // The person pressed Stop.
   stopped: "Stopped",
-  // Quick stopped reading a healthy site early, on purpose.
+  // Collection or individual posting reads left work for Keep reading.
   partial: "More to read",
 };
 
@@ -132,8 +132,12 @@ export function describeSiteSummaryCounts(
 ): string {
   const merged = source.merged ?? 0;
   const related = source.related ?? 0;
+  const showPostingReads =
+    source.failedReads ||
+    source.partialReads ||
+    (source.fullReads != null && source.fullReads !== source.cards);
   return [
-    ...(source.failedReads || source.partialReads
+    ...(showPostingReads
       ? [`${plural(source.cards, "listing")} found`, ...postingReads(source)]
       : [`${plural(source.cards, "listing")} read`]),
     ...(source.added > 0 ? [`${plural(source.added, "new job")} kept`] : []),

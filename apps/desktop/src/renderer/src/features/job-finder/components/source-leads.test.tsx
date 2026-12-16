@@ -106,7 +106,11 @@ function setup() {
         throw new Error(name);
       }),
   );
-  Object.assign(window, { nestor: { jobs: { run }, browser: { command } } });
+  const browser = {
+    command,
+    getState: () => Promise.resolve({ phase: "closed" }),
+  };
+  Object.assign(window, { nestor: { jobs: { run }, browser } });
   render(
     <MemoryRouter>
       <SourceLeadsButton />
@@ -131,7 +135,7 @@ const pick = async (name: string) =>
   );
 
 it("uses only the selected history across pages and rechecks the actual additions before searching", async () => {
-  const { run } = setup();
+  const { run, command } = setup();
   await click("Find more sites");
   await pick("Acorn");
   await click("Next");
@@ -161,6 +165,7 @@ it("uses only the selected history across pages and rechecks the actual addition
   await waitFor(() =>
     expect(screen.getByTestId("route").textContent).toContain("22"),
   );
+  expect(command).not.toHaveBeenCalled();
 });
 
 it("keeps prior picks through filtering, offers read-only research, and never auto-sends", async () => {

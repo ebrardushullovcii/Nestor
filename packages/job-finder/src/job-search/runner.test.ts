@@ -3,6 +3,7 @@ import {
   DiscoveryRunResultSchema,
   JobPostingSchema,
   JobSearchSettingsSchema,
+  SourceDebugPhaseEvidenceSchema,
   jobSiteTarget,
   JobDiscoveryTargetSchema,
   JobSearchPreferencesSchema,
@@ -2137,6 +2138,125 @@ test.each([false, true])(
 afterEach(() => {
   for (const runner of runners.splice(0)) runner.stop();
   for (const store of stores.splice(0)) store.close();
+});
+
+test("an accessible entry page cannot finish a partial filtered search or discard its next step", async () => {
+  const { runner, engine, context, store } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://board.example/jobs" });
+  const [site] = sites.enabled();
+  const target = jobSiteTarget(site!);
+  context.sources = [target];
+  sites.record(site!.id, { lane: "browser" }, false);
+  const entry = target.startingUrl;
+  const pages = Array.from(
+    { length: 6 },
+    (_, i) => entry + "?role=platform&order=relevance&page=" + (i + 1),
+  );
+  const next = {
+    url: entry + "?role=platform&order=relevance&page=7",
+    filters: ["Platform", "Relevance"],
+    covered: "Pages 1–6",
+    nextStep: "Read pages 7–22 via Next.",
+  };
+  const report = "Read pages 1–6 by relevance. Pages 7–22 remain unread.";
+  const calls: AgentDiscoveryOptions[] = [];
+  const rendered = vi
+    .fn()
+    .mockResolvedValueOnce({
+      finalUrl: entry,
+      html: "<title>Just a moment...</title>",
+    })
+    .mockResolvedValue({
+      finalUrl: entry,
+      html: '<main><h1>Open jobs</h1><article><h2><a href="/jobs/entry">Platform engineer</a></h2><p>Example Company</p><p>Berlin</p></article></main>',
+    });
+  const browser = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: vi.fn(),
+    },
+    browserRuntime: {
+      readRenderedPage: rendered,
+      runAgentDiscovery: async (_, options) => {
+        calls.push(options);
+        const resumed = calls.length > 1;
+        const currentUrl = resumed ? next.url : pages.at(-1)!;
+        const job = JobPostingSchema.parse({
+          source: "target_site",
+          canonicalUrl: entry + (resumed ? "/later" : "/first"),
+          sourceJobId: resumed ? "later" : "first",
+          title: "Platform engineer",
+          company: "Example",
+          location: "Remote",
+          description: "Build and maintain systems.",
+          workMode: [],
+          applyPath: "unknown",
+          easyApplyEligible: false,
+          salaryText: null,
+          discoveredAt: now,
+        });
+        await options.onCheckpoint?.({
+          revision: 1,
+          currentUrl,
+          lastStableUrl: currentUrl,
+          savedAt: now,
+          visitedUrls: [entry, ...pages, ...(resumed ? [next.url] : [])],
+          collectedJobs: [job],
+          stepCount: 12,
+          phaseEvidence: SourceDebugPhaseEvidenceSchema.parse({}),
+          remainingWork: [],
+          deferredWork: resumed ? [] : [next],
+          unreadPages: [],
+        });
+        return DiscoveryRunResultSchema.parse({
+          source: "target_site",
+          startedAt: now,
+          completedAt: now,
+          querySummary: "Platform",
+          warning: null,
+          jobs: [job],
+          agentMetadata: {
+            incomplete: !resumed,
+            pagesCovered: resumed ? 16 : 6,
+            phaseCompletionMode: "structured_finish",
+            phaseCompletionReason: resumed ? "Read the rest." : report,
+          },
+        });
+      },
+    },
+  });
+  engine.collectSource.mockImplementation((input) =>
+    browser.collectSource(input),
+  );
+  const rows = createSearchSourcesStore(store);
+  const first = await runner.start({ depth: "quick", postedWithin: "month" });
+  const status = await finished(runner);
+  const row = rows.get(first.id, target.id);
+  expect(row?.message).toContain(report);
+  expect(row?.message).not.toContain("all observed pages covered");
+  expect(row).toMatchObject({ state: "partial", failedReads: 0 });
+  expect(status.progress).toMatchObject({ partial: 1, failed: 0 });
+  expect(rows.failure(first.id, target.id)).toBeNull();
+  expect(rows.navigation(first.id, target.id, entry)).toMatchObject({
+    currentUrl: pages.at(-1),
+    visitedUrls: [entry, ...pages],
+    deferredWork: [next],
+    outcome: { complete: false, pagesRead: 6, notes: [report] },
+  });
+  const second = await runner.keepReading(site!.id);
+  await finished(runner);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]?.searchRequest).toMatchObject({
+    depth: "thorough",
+    postedWithin: "month",
+  });
+  expect(calls[1]?.resumeCheckpoint).toMatchObject({
+    currentUrl: pages.at(-1),
+    visitedUrls: [entry, ...pages],
+    deferredWork: [next],
+  });
+  expect(rows.get(second.id, target.id)).toMatchObject({ state: "done" });
 });
 
 test("a source stays partial with the model's unfinished-work report after its saved jobs are read", async () => {

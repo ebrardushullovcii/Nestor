@@ -1319,7 +1319,7 @@ async function collectAtsList(
       : {}),
     notes: [
       ...leadingNotes,
-      `${cards.size} distinct listings collected from ${pagesRead} public provider pages${total !== null ? `; ${total} reported by the site` : ""}; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : "coverage incomplete"}.`,
+      `${cards.size} distinct listings collected from ${pagesRead} public provider pages${total !== null ? `; ${total} reported by the site` : ""}; ${complete ? (stoppedAtBoundary ? "pagination stopped early" : "all reported listings covered") : "coverage incomplete"}.`,
       ...(stopNote ? [stopNote] : []),
       ...(repeated.size
         ? [

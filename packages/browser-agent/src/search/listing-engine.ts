@@ -1038,7 +1038,8 @@ async function collectSourceObserved(
     outsideWindowCount += tracker.outsideWindowCount;
   }
   if ((!recognized || !complete) && input.navigateFallback) {
-    let fallback = await input.navigateFallback([...visited].at(-1));
+    const fallback = await input.navigateFallback([...visited].at(-1));
+    let accessRead: SourceInventory | undefined;
     if (
       needsAccess &&
       !fallback.needsYou &&
@@ -1046,10 +1047,9 @@ async function collectSourceObserved(
       !fallback.complete &&
       fallback.cards.length
     ) {
-      // Signing in changes the browser session. Re-read the inventory through
-      // that session to prove coverage; the agent's collected cards alone do
-      // not establish that every page was read.
-      const recovered = await collectSource({
+      // The entry page may now expose more cards. Its links only describe
+      // that view, not the filtered streams or cursors the agent left unread.
+      accessRead = await collectSource({
         source: input.source,
         readPage: input.readPage,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -1071,11 +1071,11 @@ async function collectSourceObserved(
           : {}),
         browserAccessAuthorized: true,
       });
-      if (recovered.complete)
-        fallback = {
-          ...recovered,
-          notes: recovered.notes,
-        };
+      // Prefer the agent's posting facts when the same URL appears in both.
+      for (const card of accessRead.cards)
+        cards.set(postingUrlKey(card.url), card);
+      if (accessRead.listsOnlyActiveOpenings) sawActiveOpeningsFeed = true;
+      if (accessRead.stoppedAtBoundary) stoppedAtBoundary = true;
     }
     const fallbackActiveOpenings =
       sawActiveOpeningsFeed || fallback.listsOnlyActiveOpenings === true;
@@ -1087,16 +1087,27 @@ async function collectSourceObserved(
       cards.set(postingUrlKey(normalizedCard.url), normalizedCard);
     }
     const totalOutsideWindow =
-      outsideWindowCount + (fallback.outsideWindowCount ?? 0);
+      outsideWindowCount +
+      (fallback.outsideWindowCount ?? 0) +
+      (accessRead?.outsideWindowCount ?? 0);
     return {
       cards: [...cards.values()],
       lane: "browser",
-      pagesRead: visited.size + fallback.pagesRead,
+      pagesRead:
+        visited.size + fallback.pagesRead + (accessRead?.pagesRead ?? 0),
       complete: fallback.complete,
       ...(!cards.size && fallback.emptyConfirmed
         ? { emptyConfirmed: true }
         : {}),
-      notes: [...(feedFailure ? [feedFailure.note] : []), ...fallback.notes],
+      notes: [
+        ...(feedFailure ? [feedFailure.note] : []),
+        ...fallback.notes,
+        ...(accessRead
+          ? [
+              `A separate read from the entry page found ${accessRead.cards.length} listing ${accessRead.cards.length === 1 ? "card" : "cards"}. Search coverage remains incomplete.`,
+            ]
+          : []),
+      ],
       ...(fallback.needsYou ? { needsYou: true } : {}),
       ...(fallback.blockedBy ? { blockedBy: fallback.blockedBy } : {}),
       ...(resumed || fallback.resumed ? { resumed: true } : {}),
@@ -1119,7 +1130,7 @@ async function collectSourceObserved(
       outsideWindowCount > 0);
   if (feedFailure) notes.unshift(feedFailure.note);
   notes.push(
-    `${cards.size} listings collected; ${visited.size} page ${visited.size === 1 ? "address" : "addresses"} attempted${alreadyRead ? `, ${alreadyRead} of them already read earlier in this search` : ""}; ${covered ? (stoppedAtBoundary ? "all in-window pages covered" : "all observed pages covered") : "coverage incomplete"}.`,
+    `${cards.size} listings collected; ${visited.size} page ${visited.size === 1 ? "address" : "addresses"} attempted${alreadyRead ? `, ${alreadyRead} of them already read earlier in this search` : ""}; ${covered ? (stoppedAtBoundary ? "pagination stopped early" : "all observed pages covered") : "coverage incomplete"}.`,
   );
   return {
     cards: [...cards.values()],
