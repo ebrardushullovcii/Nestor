@@ -357,14 +357,14 @@ describe("Responses API transport", () => {
     ).toHaveProperty("temperature", 0.2);
   });
 
-  test("keeps ordinary text and image-only defaults on separate OpenCode Go routes", () => {
+  test("uses the same OpenCode Go Ember default for text and vision", () => {
     expect(DEFAULT_OPENCODE_GO_BASE_URL).toBe("https://opencode.ai/zen/go/v1");
     expect({
       model: DEFAULT_TEXT_MODEL,
       apiMode: DEFAULT_TEXT_MODEL_API_MODE,
       reasoningEffort: DEFAULT_TEXT_MODEL_REASONING_EFFORT,
     }).toEqual({
-      model: "muse-ember-1.1-free",
+      model: "muse-ember-1.1",
       apiMode: "responses",
       reasoningEffort: "high",
     });
@@ -373,7 +373,7 @@ describe("Responses API transport", () => {
       apiMode: DEFAULT_VISION_MODEL_API_MODE,
       reasoningEffort: DEFAULT_VISION_MODEL_REASONING_EFFORT,
     }).toEqual({
-      model: "muse-ember-1.1-free",
+      model: "muse-ember-1.1",
       apiMode: "responses",
       reasoningEffort: "high",
     });

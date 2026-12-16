@@ -140,7 +140,7 @@ export function PairingCard(props: {
       <div className="flex min-w-0 flex-wrap items-center gap-3">
         <output
           aria-label="Connection code"
-          className="select-all rounded-(--radius-small) border border-(--surface-panel-border) bg-(--input) px-3 py-1.5 font-mono text-2xl font-semibold tracking-[0.2em] text-(--text-headline)"
+          className="select-all rounded-(--radius-small) border border-(--surface-panel-border) bg-(--input) px-3 py-1.5 text-(length:--text-heading-1) font-semibold tabular-nums text-(--text-headline)"
         >
           {props.pairing.code}
         </output>
@@ -160,7 +160,7 @@ export function PairingCard(props: {
           size="compact"
           variant="outline"
         >
-          Open browser extensions
+          Open extensions page
         </Button>
         <Button
           disabled={props.disabled}

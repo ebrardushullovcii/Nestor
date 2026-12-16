@@ -297,7 +297,7 @@ describe("Settings: where applications run", () => {
     expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open browser extensions" }),
+      screen.getByRole("button", { name: "Open extensions page" }),
     );
     expect(companion.launchProfile).toHaveBeenCalledWith({
       profileKey: WORK.key,
