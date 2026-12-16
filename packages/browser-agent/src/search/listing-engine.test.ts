@@ -5469,7 +5469,7 @@ test.each(["…", "...", " in Milan"])("published snippets preserve different cl
 
 test("the first browser read can observe a late header outside main without copying navigation", async () => {
   const selected = card("Engineer");
-  const html = '<header>Site chrome<h1>Engineer</h1></header><main>Build robots in Porto</main>';
+  const html = '<header role="banner">Site chrome<h1>Engineer</h1></header><main>Build robots in Porto</main>';
   const result = await readListings({
     cards: [selected],
     lane: "browser",
@@ -5491,7 +5491,7 @@ test.each(["Build robots.\n• Use tools.", "Build robots.\nUse too\nOnly Porto 
   "publish new information once when the source repeats formatted or partial lines (%s)",
   async (description) => {
     const content = JSON.stringify({ "@type": "JobPosting", title: "Engineer", description });
-    const html = '<script type="application/ld+json">' + content + '</script><main><h1>Engineer</h1><p>Build robots.</p><ul><li>Use tools.</li></ul></main>';
+    const html = '<script type="application/ld+json">' + content + '</script><main><h1>Engineer</h1><p>Build robots.</p><h2>Requirements</h2><ul><li>Use tools.</li></ul></main>';
     const result = await readListings({
       cards: [card("Engineer")],
       client: metadataClient(),

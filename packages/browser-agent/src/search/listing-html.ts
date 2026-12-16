@@ -98,11 +98,12 @@ const clean = (value: string): string =>
     .trim();
 const text = (node: Node): string => clean(textOf(node));
 function ignoredElement(node: Element, excludeForms = true, includeHeader = false): boolean {
+  const role = attr(node, "role");
+  const skipTag = ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms);
   return (
-    (ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms) && !(includeHeader && node.tagName === "header")) ||
-    ["navigation", "banner", "contentinfo", "complementary", "dialog"].includes(
-      attr(node, "role"),
-    ) ||
+    (skipTag && !(includeHeader && node.tagName === "header")) ||
+    (role === "banner" && !includeHeader) ||
+    ["navigation", "contentinfo", "complementary", "dialog"].includes(role) ||
     node.attrs.some((a) => a.name === "hidden") ||
     attr(node, "aria-hidden") === "true" ||
     /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(

@@ -1716,16 +1716,23 @@ function additionalDescription(visible: string, published?: string) {
   const prose = (value: string) =>
     value.replace(/^[ \t]*•[ \t]+/gmu, "").replace(/\s+/gu, " ").trim();
   const shown = prose(visible);
-  const repeated = (value: string) =>
-    shown.includes(prose(value).replace(/(?:…|\.{3})$/u, "").trimEnd());
-  if (repeated(published)) return "";
-  // A clipped excerpt sometimes ends mid-word before a separate footer.
-  // Keep the distinct line verbatim, even when it contains a restriction.
-  const boundary = published.trimEnd().lastIndexOf("\n");
-  if (boundary > 0 && repeated(published.slice(0, boundary))) {
-    return published.slice(boundary + 1).trim();
+  // Headings may be interleaved with the same paragraphs on the page.
+  // Match whole lines in order, never isolated words from different roles.
+  const lines = published.trim().split(/\n+/u);
+  let cursor = 0;
+  for (const [index, line] of lines.entries()) {
+    const part = prose(line).replace(/(?:…|\.{3})$/u, "").trimEnd();
+    if (!part) continue;
+    const start = shown.indexOf(part, cursor);
+    if (start < 0) {
+      // A clipped excerpt may end mid-word before a distinct footer.
+      // Keep a new last line verbatim. Otherwise keep the full alternative
+      // so a differing requirement stays attached to its original context.
+      return index === lines.length - 1 && cursor > 0 ? line.trim() : published;
+    }
+    cursor = start + part.length;
   }
-  return published;
+  return "";
 }
 
 function listingRendered(html: string, card: ListingCard) {
