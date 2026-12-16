@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import process from "node:process";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createServer as createViteServer } from "vite";
@@ -1295,7 +1296,6 @@ async function runBenchmark4(mods, iterations) {
   };
 
   const smallChunks = makeSseChunks(25);
-  const smallBytes = Buffer.byteLength(smallChunks.join(""));
   const largeChunks = makeSseChunks(500);
 
   const server = createHttpServer((req, res) => {
@@ -1305,10 +1305,6 @@ async function runBenchmark4(mods, iterations) {
     req.on("end", () => {
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
-        // Measure reuse of completed responses. If a chunked terminator arrives
-        // after [DONE], the client can cancel that still-open body and lose the
-        // socket. Keep the large streaming benchmark chunked.
-        ...(chunks === smallChunks ? { "Content-Length": smallBytes } : {}),
         "Cache-Control": "no-cache",
         Connection: "keep-alive",
       });
@@ -1385,6 +1381,9 @@ async function runBenchmark4(mods, iterations) {
     let concWave1Connections = 0;
     let concWave2Connections = 0;
     for (let iter = 0; iter < iterations; iter += 1) {
+      // On Windows, Node's fetch can resolve before its pool marks the sockets
+      // idle. Give it a turn before each wave, outside the timed intervals.
+      await setImmediate();
       const c1 = tcpConnections;
       const t1 = performance.now();
       await Promise.all(
@@ -1401,6 +1400,7 @@ async function runBenchmark4(mods, iterations) {
       concWave1Samples.push(performance.now() - t1);
       concWave1Connections = tcpConnections - c1;
 
+      await setImmediate();
       const c2 = tcpConnections;
       const t2 = performance.now();
       await Promise.all(
