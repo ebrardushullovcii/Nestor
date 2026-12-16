@@ -1295,6 +1295,7 @@ async function runBenchmark4(mods, iterations) {
   };
 
   const smallChunks = makeSseChunks(25);
+  const smallBytes = Buffer.byteLength(smallChunks.join(""));
   const largeChunks = makeSseChunks(500);
 
   const server = createHttpServer((req, res) => {
@@ -1304,6 +1305,10 @@ async function runBenchmark4(mods, iterations) {
     req.on("end", () => {
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
+        // Measure reuse of completed responses. If a chunked terminator arrives
+        // after [DONE], the client can cancel that still-open body and lose the
+        // socket. Keep the large streaming benchmark chunked.
+        ...(chunks === smallChunks ? { "Content-Length": smallBytes } : {}),
         "Cache-Control": "no-cache",
         Connection: "keep-alive",
       });
