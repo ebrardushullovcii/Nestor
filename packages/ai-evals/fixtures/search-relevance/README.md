@@ -74,14 +74,31 @@ writes readable JSON reports. The [original baseline](baseline-2026-10-26.md)
 preserves the earlier results. New tapes pin `assessmentDate`, so replay uses the
 same eligibility date rather than silently changing the fit request each day.
 
+## December 16, 2026
+
+The default tape covers the engine at `95bc68b2e` (with the current integration
+search changes) on the same frozen corpus and independent labels (`corpusDigest`
+`a7f9ca84a81825a2b729d952e540aedb9d6387cdbcaed959d17b6f9457126c5b`). Muse Ember
+1.1 (`muse-ember-1.1`, Responses API, `high` effort on every task) recorded 51
+fresh provider calls and 3 replayed calls in one session (`393.14s` active
+engine time). An exact offline replay reproduces all 118 dispositions, scores
+and ranks in 54 logical calls with no provider access. The prior December 14
+recording (`45e7a986e`) is preserved as `fit-quality-45e7a986e-*.json.gz`.
+
+| Search | Relevant jobs recovered including collection | Relevant in top ten | Input and output tokens |
+| --- | ---: | ---: | ---: |
+| High volume | 22/22 | 10/10 | 272,310 |
+| Close matches | 8/8 | 8/10 | 240,386 |
+
 ## December 14, 2026
 
-The default tape covers the engine at `45e7a986e` after the language and fit
-prompt changes. Ember 1.1 Free at high effort recorded 56 provider calls across
-two sessions. An offline replay reproduced all 118 dispositions, scores and
-ranks in 58 logical calls with no provider access. The earlier December
-recording is preserved as `fit-quality-230179ad9-*.json.gz`. The November
-recording is preserved as `fit-quality-2026-11-06-*.json.gz`.
+The December 14 tape (preserved as `fit-quality-45e7a986e-*.json.gz`) covers the
+engine at `45e7a986e` after the language and fit prompt changes. Ember 1.1 Free
+at high effort recorded 56 provider calls across two sessions. An offline replay
+reproduced all 118 dispositions, scores and ranks in 58 logical calls with no
+provider access. The earlier December recording is preserved as
+`fit-quality-230179ad9-*.json.gz`. The November recording is preserved as
+`fit-quality-2026-11-06-*.json.gz`.
 
 The labels, personas, sample cards and posting details are unchanged. Seven
 public responses from December 14 supplement the October collection recordings

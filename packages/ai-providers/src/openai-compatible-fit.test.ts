@@ -222,12 +222,12 @@ test.each([
         jobs: [{ jobId: "one", posting: createJobPosting() }],
       });
       expect(JSON.parse(mock.getCapturedBody())).toMatchObject({
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         reasoning: { effort: expected },
       });
       await client.assessJobFit({ ...input, job: createJobPosting() });
       expect(JSON.parse(mock.getCapturedBody())).toMatchObject({
-        model: "muse-ember-1.1-free",
+        model: "muse-ember-1.1",
         reasoning: { effort: "high" },
       });
     } finally {
