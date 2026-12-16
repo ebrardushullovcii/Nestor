@@ -456,7 +456,7 @@ describe("resume vision provider", () => {
       role: "vision",
       ready: true,
       label: "Resume visual scan",
-      model: "muse-ember-1.1-free",
+      model: "muse-ember-1.1",
       baseUrl: "https://shared.example.com/v1",
       modelContextWindowTokens: 128_000,
       reservedHeadroomTokens: 30_000,
