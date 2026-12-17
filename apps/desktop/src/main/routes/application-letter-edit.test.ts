@@ -206,3 +206,42 @@ describe("save-application-letter IPC route", () => {
     expect(routeMocks.saveLetterEdit).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("save-application-letter input and result contract", () => {
+  beforeEach(() => {
+    routeMocks.saveLetterEdit.mockReset();
+  });
+
+  it("hands the service the trimmed words", async () => {
+    routeMocks.saveLetterEdit.mockResolvedValueOnce({ saved: true });
+    await expect(
+      executeApplicationStoreCommand("save-application-letter", {
+        id: 9,
+        text: `  ${EDITED}\n`,
+      }),
+    ).resolves.toEqual({ saved: true });
+    expect(routeMocks.saveLetterEdit).toHaveBeenCalledExactlyOnceWith(9, EDITED);
+  });
+
+  it.each([
+    ["an empty letter", { id: 9, text: "   " }],
+    ["a letter past 12,000 characters", { id: 9, text: "x".repeat(12_001) }],
+    ["no application", { text: EDITED }],
+    ["an unknown field", { id: 9, text: EDITED, send: true }],
+  ])("rejects %s before reaching the service", async (_label, input) => {
+    await expect(
+      executeApplicationStoreCommand("save-application-letter", input),
+    ).rejects.toThrow();
+    expect(routeMocks.saveLetterEdit).not.toHaveBeenCalled();
+  });
+
+  it("never passes on a result outside the contract", async () => {
+    routeMocks.saveLetterEdit.mockResolvedValueOnce({ saved: true, sent: true });
+    await expect(
+      executeApplicationStoreCommand("save-application-letter", {
+        id: 9,
+        text: EDITED,
+      }),
+    ).rejects.toThrow();
+  });
+});

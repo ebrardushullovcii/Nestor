@@ -180,7 +180,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "speed_limits_waiting_pages",
     definition: "INTEGER",
   },
-  // Empty means off, as in a file from before the browser permissions.
+  // Unset legacy browser-permission columns default on unless explicitly saved off (0).
   {
     table: "profile_settings",
     column: "ai_behavior_browser_permissions_solve_captchas",

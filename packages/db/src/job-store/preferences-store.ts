@@ -143,9 +143,9 @@ const defaultSettings = () =>
 /**
  * What a new profile stores: full access, the owner's default. Pay
  * questions are answered from the person's saved facts and every browser
- * permission is on; Guided setup and Settings show each with a switch. A
- * file from before a setting existed keeps reading its empty column through
- * `defaultSettings` (off), so an upgrade never switches anything on.
+ * permission is on; Guided setup and Settings show each with a switch.
+ * Legacy workspaces with unset browser-permission columns also default on
+ * via `AiBehaviorBrowserPermissionsSchema` unless explicitly saved as off.
  */
 const newProfileSettings = () =>
   JobFinderSettingsSchema.parse({

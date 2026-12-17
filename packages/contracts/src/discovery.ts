@@ -2510,7 +2510,7 @@ export type ApplyStepReceipt = z.infer<typeof ApplyStepReceiptSchema>;
 export type StoredApplyPickerAttempt = z.input<typeof ApplyPickerAttemptSchema>;
 
 export const ApplyExecutionResultSchema = z.object({
-  /** Profile that owns a paused form, so a lost tab can reopen there. */
+  /** Paired browser profile that owns this non-submitted form across Ready, pauses, restarts, and reopens. */
   companionBrowserId: NonEmptyStringSchema.optional(),
   /** Local relay diagnostic only. No command arguments or page data. */
   companionCommandTimeout: NonEmptyStringSchema.optional(),
