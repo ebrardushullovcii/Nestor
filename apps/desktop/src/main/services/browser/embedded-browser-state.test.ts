@@ -125,6 +125,11 @@ function deferred() {
 
 function makeBrowser() {
   const browser = new EmbeddedBrowser();
+  onTestFinished(() => {
+    (
+      browser as unknown as { clearIdleAutomationCloseTimer(): void }
+    ).clearIdleAutomationCloseTimer();
+  });
   const state = browser as unknown as {
     pageMap: Map<
       string,
@@ -811,6 +816,11 @@ describe("embedded browser tab state", () => {
     "%s stops connecting work and identifies the action",
     async (_name, stop, message) => {
       const browser = new EmbeddedBrowser();
+      onTestFinished(() => {
+        (
+          browser as unknown as { clearIdleAutomationCloseTimer(): void }
+        ).clearIdleAutomationCloseTimer();
+      });
       const connected = deferred();
       const application = browser.runAutomation(
         "Preparing application",
@@ -3941,6 +3951,11 @@ describe("idle automation teardown", () => {
     const browser = new EmbeddedBrowser(
       idleAutomationCloseMs === undefined ? {} : { idleAutomationCloseMs },
     );
+    onTestFinished(() => {
+      (
+        browser as unknown as { clearIdleAutomationCloseTimer(): void }
+      ).clearIdleAutomationCloseTimer();
+    });
     let backstageDestroyed = false;
     const backstage = {
       ...makeViewHost(),

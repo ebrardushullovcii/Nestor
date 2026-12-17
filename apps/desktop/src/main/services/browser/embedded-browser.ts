@@ -74,11 +74,15 @@ import {
   normalizeBrowserNavigation,
 } from "./browser-navigation";
 import { snapshotIsPrivate } from "./browser-snapshot-privacy";
+import {
+  IDLE_AUTOMATION_CLOSE_MS,
+  IdleAutomationTeardown,
+} from "./idle-automation-teardown";
 
+export { IDLE_AUTOMATION_CLOSE_MS };
 export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
 const MAX_TOTAL_TABS = EMBEDDED_BROWSER_MAX_TOTAL_TABS;
-export const IDLE_AUTOMATION_CLOSE_MS = 15_000;
 const MEMORY_CLEANUP_INTERVAL_MS = 10_000;
 const MEMORY_SAMPLE_INTERVAL_MS = 1_000;
 const MEMORY_CLEANUP_SLICE_MS = 5_000;
@@ -148,15 +152,25 @@ export interface EmbeddedBrowserOptions {
 }
 
 export class EmbeddedBrowser {
-  private readonly idleAutomationCloseMs: number;
-  private idleAutomationCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly idleTeardown: IdleAutomationTeardown;
 
   constructor(options: EmbeddedBrowserOptions = {}) {
     const delay = options.idleAutomationCloseMs;
-    this.idleAutomationCloseMs =
+    const delayMs =
       delay !== undefined && Number.isFinite(delay) && delay >= 0
         ? delay
         : IDLE_AUTOMATION_CLOSE_MS;
+    this.idleTeardown = new IdleAutomationTeardown({
+      delayMs,
+      canClose: () => this.canIdleCloseAutomationSession(),
+      onIdleClose: () => {
+        void this.releaseAutomationSession().catch(() => undefined);
+      },
+    });
+  }
+
+  private get idleAutomationCloseTimer(): ReturnType<typeof setTimeout> | null {
+    return this.idleTeardown.activeTimer;
   }
 
   private passwordManager: BrowserPasswords | null = null;
@@ -4148,11 +4162,22 @@ export class EmbeddedBrowser {
     );
   }
 
+  private hasActiveAutomationResources(): boolean {
+    return (
+      this.pageMap.size > 0 ||
+      this.bridge !== null ||
+      this.connection !== null ||
+      this.backstage !== null ||
+      this.browserSession !== null
+    );
+  }
+
   private canIdleCloseAutomationSession(): boolean {
     return (
       this.operations.size === 0 &&
       !this.closing &&
       !this.closed &&
+      this.hasActiveAutomationResources() &&
       !this.isPausedForPerson() &&
       !this.hasRetainedPages() &&
       !this.memoryCleanup &&
@@ -4161,21 +4186,11 @@ export class EmbeddedBrowser {
   }
 
   private clearIdleAutomationCloseTimer(): void {
-    if (this.idleAutomationCloseTimer !== null) {
-      clearTimeout(this.idleAutomationCloseTimer);
-      this.idleAutomationCloseTimer = null;
-    }
+    this.idleTeardown.clear();
   }
 
   private scheduleIdleAutomationClose(): void {
-    this.clearIdleAutomationCloseTimer();
-    if (!this.canIdleCloseAutomationSession()) return;
-    this.idleAutomationCloseTimer = setTimeout(() => {
-      this.idleAutomationCloseTimer = null;
-      if (!this.canIdleCloseAutomationSession()) return;
-      void this.releaseAutomationSession().catch(() => undefined);
-    }, this.idleAutomationCloseMs);
-    this.idleAutomationCloseTimer.unref?.();
+    this.idleTeardown.schedule();
   }
 
   async releaseAutomationSession(): Promise<void> {
