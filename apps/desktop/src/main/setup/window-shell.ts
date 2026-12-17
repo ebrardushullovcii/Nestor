@@ -519,7 +519,7 @@ export function createMainWindow(currentDir: string) {
   if (startupGeometry?.zoomFactor !== undefined) {
     bindStartupWindowZoom(mainWindow, startupGeometry.zoomFactor);
   }
-  bindMainWindowStatePersistence(mainWindow);
+  bindMainWindowStatePersistence(mainWindow, isWindows ? options : undefined);
   // The shortcuts binder owns the window zoom factor for the whole session.
   // An explicit tester startup request is adopted as that owned factor so its
   // post-load reassertion (which beats persisted Chromium host zoom restored

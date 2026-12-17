@@ -133,18 +133,22 @@ describe("main window state", () => {
     expect(
       resolveMainWindowBounds(saved, primary, second, "win32").options,
     ).toEqual({
-      ...second.workArea,
-      minWidth: 960,
-      minHeight: 516,
+      x: -952,
+      y: 32,
+      width: 944,
+      height: 500,
+      minWidth: 944,
+      minHeight: 500,
     });
   });
 
   test.each([
-    [1.25, 1536, 826],
-    [1.5, 1280, 688],
+    [1.25, 1536, 826, 6, 3],
+    [1.5, 1280, 688, 6, 3],
+    [2, 960, 516, 0, 1],
   ])(
     "leaves room for native rounding at %sx on Windows",
-    (scaleFactor, width, height) => {
+    (scaleFactor, width, height, extraWidth, extraHeight) => {
       const display = {
         ...primary,
         scaleFactor,
@@ -157,12 +161,11 @@ describe("main window state", () => {
         display,
         "win32",
       );
-      expect(options).toMatchObject({
-        x: 4,
-        y: 4,
-        width: width - 8,
-        height: height - 8,
-      });
+      expect(options.x + options.width + extraWidth).toBeLessThanOrEqual(width);
+      expect(options.y + options.height + extraHeight).toBeLessThanOrEqual(
+        height,
+      );
+      expect(options.minWidth).toBeLessThanOrEqual(options.width);
       expect(options.minHeight).toBeLessThanOrEqual(options.height);
       expect(
         resolveMainWindowBounds(saved, display, display, "darwin").options,
@@ -183,6 +186,39 @@ describe("main window state", () => {
       width: 1024,
       height: 720,
     });
+  });
+
+  test("does not save Windows frame rounding as a resize on each restart", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "nestor-window-dpi-"));
+    process.env.NESTOR_USER_DATA_DIR = directory;
+    const handlers = new Map<string, () => void>();
+    const bounds = { x: 48, y: 8, width: 1446, height: 813 };
+    try {
+      bindMainWindowStatePersistence(
+        {
+          getBounds: () => ({ ...bounds }),
+          isMaximized: () => false,
+          isFullScreen: () => false,
+          webContents: { getZoomFactor: () => 1 },
+          on: (event: string, handler: () => void) =>
+            handlers.set(event, handler),
+        } as unknown as Parameters<typeof bindMainWindowStatePersistence>[0],
+        { width: 1440, height: 810 },
+      );
+      handlers.get("close")?.();
+      expect(loadMainWindowState()).toMatchObject({ width: 1440, height: 810 });
+      bounds.width = 1200;
+      bounds.x = 100;
+      handlers.get("resize")?.();
+      handlers.get("close")?.();
+      expect(loadMainWindowState()).toMatchObject({
+        x: 100,
+        width: 1200,
+        height: 810,
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("round-trips the persisted state through the desktop user data directory", () => {

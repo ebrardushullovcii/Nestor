@@ -167,9 +167,9 @@ export function resolveMainWindowBounds(
     doRectanglesIntersect(requested, matching.bounds);
   const display = positioned ? matching : primary;
   const { workArea, scaleFactor } = display;
-  // Electron rounds frameless Windows bounds outwards by up to four logical
-  // pixels at fractional scales. Leave room for that conversion on each edge.
-  const inset = platform === "win32" && !Number.isInteger(scaleFactor) ? 4 : 0;
+  // At 125–200% scaling, Windows expanded frameless windows by up to
+  // six logical pixels on the right and three below the requested bounds.
+  const inset = platform === "win32" && scaleFactor > 1 ? 8 : 0;
   const availableWidth = Math.max(1, workArea.width - 2 * inset);
   const availableHeight = Math.max(1, workArea.height - 2 * inset);
   const minWidth = Math.min(1024, availableWidth);
@@ -243,8 +243,12 @@ export function bindMainWindowDisplay(
   });
 }
 
-export function bindMainWindowStatePersistence(window: BrowserWindow) {
-  let normalBounds = window.getBounds();
+export function bindMainWindowStatePersistence(
+  window: BrowserWindow,
+  requested?: Pick<Rectangle, "width" | "height">,
+) {
+  const initial = window.getBounds();
+  let normalBounds = initial;
 
   const updateNormalBounds = () => {
     if (!window.isMaximized() && !window.isFullScreen()) {
@@ -256,6 +260,16 @@ export function bindMainWindowStatePersistence(window: BrowserWindow) {
     updateNormalBounds();
     saveMainWindowState({
       ...normalBounds,
+      // Feeding Windows' rounded outer size back to the constructor on every
+      // launch grows the window. Keep each unchanged axis at its requested size.
+      width:
+        requested && normalBounds.width === initial.width
+          ? requested.width
+          : normalBounds.width,
+      height:
+        requested && normalBounds.height === initial.height
+          ? requested.height
+          : normalBounds.height,
       displayMode: getMainWindowDisplayMode(window),
       zoomFactor: window.webContents.getZoomFactor(),
     });

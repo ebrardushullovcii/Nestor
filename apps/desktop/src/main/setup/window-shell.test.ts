@@ -797,8 +797,16 @@ describe("createMainWindow wiring", () => {
       display.scaleFactor = 2;
       display.workArea = { x: 0, y: 0, width: 960, height: 516 };
       events.emit("display-metrics-changed");
-      expect(setMinimumSize).toHaveBeenCalledWith(960, 516);
-      expect(setBounds).toHaveBeenCalledWith(display.workArea);
+      const inset = process.platform === "win32" ? 8 : 0;
+      const width = 960 - 2 * inset;
+      const height = 516 - 2 * inset;
+      expect(setMinimumSize).toHaveBeenCalledWith(width, height);
+      expect(setBounds).toHaveBeenCalledWith({
+        x: inset,
+        y: inset,
+        width,
+        height,
+      });
       display.id = 2;
       display.workArea = original.workArea;
       instance.emitWindow("moved");
