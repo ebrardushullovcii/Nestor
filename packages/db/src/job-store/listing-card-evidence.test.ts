@@ -2024,3 +2024,103 @@ test("prepareListingCards ignores inline parenthesized age ticks and matches red
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test("prepareListingCards ignores seconds/qualifier age ticks and migrates legacy www. evidence rows without duplicates or refreshes", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-sec-www-evidence-"));
+  const store = openJobStore(path.join(folder, "jobs.sqlite"));
+  try {
+    const postingUrl = "https://www.board.example.test/job/remote-ts-500";
+    const cardSeconds: ListingCard = {
+      url: postingUrl,
+      title: "Senior Data Engineer",
+      text: "Senior Data Engineer\nNorthwind\nLocation Europe\nFull Time\nPosted 46 seconds ago",
+      sourceId: "board-http",
+      sourceLabel: "Remote Board",
+      cardFingerprint: "fp-500",
+      companyHint: "Northwind",
+      locationHint: "Europe",
+    };
+    const firstPrep = store.prepareListingCards([cardSeconds]);
+    const saved = store.saveFoundJobs({
+      searchId: "s1",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Data Engineer",
+          company: "Northwind",
+          location: "Europe",
+          url: postingUrl,
+          applyUrl: "https://employer.example.test/apply/500",
+          sourceId: "board-http",
+          sourceLabel: "Remote Board",
+          sourceJobId: "500",
+          description: "Complete job description for Senior Data Engineer.",
+          facts: { fullListingRead: true },
+          listingCardEvidence: {
+            url: postingUrl,
+            sourceId: "board-http",
+            fingerprint: firstPrep.cards[0]!.evidenceFingerprint!,
+          },
+        },
+      ],
+    });
+    expect(saved.added).toHaveLength(1);
+    const id = saved.added[0]!;
+
+    // Age ticks from "Posted 46 seconds ago" -> "Posted 2 minutes ago" -> "Posted about 2 hours ago" -> "Posted 1 year ago"
+    // must keep an identical v3 fingerprint and emit ZERO refreshUrls.
+    for (const age of [
+      "Posted 2 minutes ago",
+      "Posted about 2 hours ago",
+      "Posted 1 year ago",
+      "Posted 3d",
+    ]) {
+      const nextCard: ListingCard = {
+        ...cardSeconds,
+        text: cardSeconds.text.replace("Posted 46 seconds ago", age),
+      };
+      const repeat = store.prepareListingCards([nextCard]);
+      expect(repeat.refreshUrls).toEqual([]);
+      expect(repeat.cards[0]!.evidenceFingerprint).toBe(
+        firstPrep.cards[0]!.evidenceFingerprint,
+      );
+    }
+
+    // Simulate a legacy DB that stored listing_card_evidence under `www.board.example.test/...`
+    // before `www.` normalization.
+    store
+      .sql("UPDATE listing_card_evidence SET url = ? WHERE job_id = ?")
+      .run("www.board.example.test/job/remote-ts-500", id);
+
+    // Next search sees apex or www URL -> matches legacy www. row, emits ZERO refreshUrls,
+    // migrates cleanly to apex URL, and removes the legacy www. duplicate!
+    const migrated = store.prepareListingCards([
+      {
+        ...cardSeconds,
+        url: "https://board.example.test/job/remote-ts-500",
+        text: cardSeconds.text.replace(
+          "Posted 46 seconds ago",
+          "Posted 22 hours ago",
+        ),
+      },
+    ]);
+    expect(migrated.refreshUrls).toEqual([]);
+    const rows = store
+      .sql("SELECT url FROM listing_card_evidence WHERE job_id = ?")
+      .all(id) as Array<{ url: string }>;
+    expect(rows).toEqual([{ url: "board.example.test/job/remote-ts-500" }]);
+
+    // Genuine card edit still triggers refreshUrls.
+    expect(
+      store.prepareListingCards([
+        {
+          ...cardSeconds,
+          text: `${cardSeconds.text}\nMust live in Berlin`,
+        },
+      ]).refreshUrls,
+    ).toEqual([postingUrl]);
+  } finally {
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

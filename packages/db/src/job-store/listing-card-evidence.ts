@@ -8,6 +8,7 @@ import {
   normalizeLegacyV3CardText,
   normalizeListingWhitespace,
   normalizePreInlineAgeV3CardText,
+  normalizePreSecondsV3CardText,
 } from "./listing-text-normalize";
 import { effectiveSubmittedLedgerOutcomes } from "./sent-postings";
 import type { Statements } from "./statements";
@@ -292,6 +293,31 @@ function legacyV3CardFingerprint(card: ListingCard): string {
           employmentType: card.providerFacts.employmentType,
           salaryText: card.providerFacts.salaryText,
           applyUrl: card.providerFacts.applyUrl,
+        }
+      : undefined,
+  })}`;
+}
+
+function preSecondsV3CardFingerprint(card: ListingCard): string {
+  return `${CARD_FINGERPRINT_VERSION}${hash({
+    title: card.title,
+    text: normalizePreSecondsV3CardText(card.text),
+    company: card.companyHint,
+    location: card.locationHint,
+    closed: card.closed ?? false,
+    sourceJobId: card.sourceJobId,
+    listingText:
+      card.listingText === undefined ? undefined : text(card.listingText),
+    providerFacts: card.providerFacts
+      ? {
+          company: card.providerFacts.company,
+          location: card.providerFacts.location,
+          workModes: [...card.providerFacts.workModes].sort(),
+          employmentType: card.providerFacts.employmentType,
+          salaryText: card.providerFacts.salaryText,
+          applyUrl: card.providerFacts.applyUrl
+            ? normalizeUrl(card.providerFacts.applyUrl)
+            : card.providerFacts.applyUrl,
         }
       : undefined,
   })}`;
@@ -599,6 +625,11 @@ export function prepareListingCards(
       let match =
         (findJob.get(`url:${url}`) as { job_id: number } | undefined) ??
         (findJob.get(`alias:${url}`) as { job_id: number } | undefined);
+      if (!match && !url.startsWith("www.")) {
+        match =
+          (findJob.get(`url:www.${url}`) as { job_id: number } | undefined) ??
+          (findJob.get(`alias:www.${url}`) as { job_id: number } | undefined);
+      }
       let matchedById = false;
       if (!match && card.sourceJobId?.trim()) {
         match = findJob.get(
@@ -652,9 +683,17 @@ export function prepareListingCards(
           ((publication && Number.isFinite(Date.parse(publication))) ||
             (!cardAge && ((card.postedAtText && card.postedAtObservedAt) || dates?.card)) ||
             (!detailAge && dates?.detail));
-        const prior = findEvidence.get(url, card.sourceId) as
+        const directPrior = findEvidence.get(url, card.sourceId) as
           | { fingerprint: string; record_fingerprint: string }
           | undefined;
+        const legacyWwwPrior =
+          !directPrior && !url.startsWith("www.")
+            ? (findEvidence.get(`www.${url}`, card.sourceId) as
+                | { fingerprint: string; record_fingerprint: string }
+                | undefined)
+            : undefined;
+        const prior = directPrior ?? legacyWwwPrior;
+        const priorFromLegacyWww = Boolean(!directPrior && legacyWwwPrior);
         // A terminal response settles this exact card even if the earlier
         // live listing had an application link we never got to follow.
         const unfollowed =
@@ -672,7 +711,8 @@ export function prepareListingCards(
           !card.closed &&
           prior.record_fingerprint === recordFingerprint &&
           (prior.fingerprint === legacyV3CardFingerprint(card) ||
-            prior.fingerprint === preInlineAgeV3CardFingerprint(card));
+            prior.fingerprint === preInlineAgeV3CardFingerprint(card) ||
+            prior.fingerprint === preSecondsV3CardFingerprint(card));
         const isProviderComplete =
           card.providerFacts !== undefined &&
           card.listingText !== undefined &&
@@ -700,6 +740,7 @@ export function prepareListingCards(
         if (needsRefresh || hasNewDate) refreshUrls.push(card.url);
         else if (
           !prior ||
+          priorFromLegacyWww ||
           prior.fingerprint !== fingerprint ||
           prior.record_fingerprint !== recordFingerprint
         )
@@ -781,6 +822,11 @@ function writeCardEvidence(
     fingerprint,
     recordFingerprint,
   );
+  if (!url.startsWith("www.")) {
+    sql(
+      "DELETE FROM listing_card_evidence WHERE url=? AND source_id=?",
+    ).run(`www.${url}`, sourceId);
+  }
 }
 
 /** Bind only the exact card whose full read succeeded. A new model decision,

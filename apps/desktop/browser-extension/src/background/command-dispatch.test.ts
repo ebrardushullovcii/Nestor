@@ -30,8 +30,9 @@ test("a stalled tab leaves Apply, connection checks, tab creation and dialog dis
     dispatch(command(7, 17, "pageStatus.set")),
     dispatch(command(8, 17, "tabs.focus")),
     dispatch(command(9, 17, "pageStatus.clear")),
+    dispatch(command(10, 17, "personSend.watch")),
   ])
-  expect(calls.toSorted()).toEqual([1, 3, 4, 5, 6, 7, 8, 9])
+  expect(calls.toSorted((a, b) => a - b)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10])
   release()
   await Promise.all([first, next])
   expect(calls.at(-1)).toBe(2)

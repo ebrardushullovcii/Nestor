@@ -17,6 +17,7 @@ import * as DebuggerHub from "./debugger-hub"
 import { CompanionError, errorText } from "./link"
 import type { NetQuiet } from "./net-quiet"
 import { clearPageStatus, renderBadge, setBadge, setPageStatus } from "./page-status"
+import { setPersonSendWatch } from "./person-send"
 import { createTab, discardUnclaimedTab, focusTab, groupTab, readObject, readTabId, rememberPopupGroup, removeTab, tabPages, ungroupTab, waitForPopupCommit, windowsList } from "./tabs"
 
 type Handler = (params: JsonObject) => Promise<JsonObject>
@@ -79,6 +80,12 @@ export function createRpcHandlers(deps: { netQuiet: NetQuiet }): Record<RpcMetho
     "pageStatus.clear": (params) => {
       clearPageStatus(readTabId(params))
       return Promise.resolve(OK)
+    },
+    "personSend.watch": async (params) => {
+      const tabId = readTabId(params)
+      if (typeof params.enabled !== "boolean") throw new CompanionError("enabled must be a boolean", "invalid_params")
+      await setPersonSendWatch(tabId, params.enabled)
+      return OK
     },
     "net.quiet": async (params) => {
       const tabId = readTabId(params)

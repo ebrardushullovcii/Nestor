@@ -2727,7 +2727,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     return store.transaction(() => {
       const ids = JSON.stringify(taskIds);
       const applications = sql(`SELECT DISTINCT a.id, a.state, a.posting_closed,
-          a.submission_outcome_json IS NOT NULL AS sent, j.company
+          CASE
+            WHEN a.submission_outcome_json IS NULL THEN 0
+            WHEN NOT json_valid(a.submission_outcome_json) THEN 1
+            ELSE COALESCE(json_extract(a.submission_outcome_json, '$.outcome'), 'outcome_uncertain') <> 'not_submitted'
+          END AS sent, j.company
         FROM application_needs_you n
         JOIN applications a ON a.id = n.application_id AND n.attempt <= a.attempt
         JOIN jobs j ON j.id = a.job_id

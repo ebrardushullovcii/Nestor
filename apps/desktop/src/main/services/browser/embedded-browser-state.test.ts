@@ -1,7 +1,10 @@
 import { app } from "electron";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { browserUserAgent } from "./browser-navigation";
-import { EmbeddedBrowser } from "./embedded-browser";
+import {
+  EmbeddedBrowser,
+  IDLE_AUTOMATION_CLOSE_MS,
+} from "./embedded-browser";
 import { chromium, type Browser, type Page } from "playwright";
 import {
   DiscoveryRunResultSchema,
@@ -78,6 +81,9 @@ const { openExternal, ELECTRON_UA, sessions, makeSession } = vi.hoisted(() => {
       setPermissionCheckHandler: vi.fn(),
       setPermissionRequestHandler: vi.fn(),
       on: vi.fn(),
+      cookies: { flushStore: vi.fn(() => Promise.resolve()) },
+      clearStorageData: vi.fn(() => Promise.resolve()),
+      closeAllConnections: vi.fn(() => Promise.resolve()),
     };
     sessions.push(value);
     return value;
@@ -3928,4 +3934,556 @@ test("closePage, releaseOwnedTabs(finished), transferOwnedTabs, and close() leav
   expect(internal.personSendContext.size).toBe(0);
   expect(state.sentTabs.size).toBe(0);
   expect(state.lentTabs.size).toBe(0);
+});
+
+describe("idle automation teardown", () => {
+  function makeIdleBrowser(idleAutomationCloseMs?: number) {
+    const browser = new EmbeddedBrowser(
+      idleAutomationCloseMs === undefined ? {} : { idleAutomationCloseMs },
+    );
+    let backstageDestroyed = false;
+    const backstage = {
+      ...makeViewHost(),
+      isDestroyed: () => backstageDestroyed,
+      destroy: vi.fn(() => {
+        backstageDestroyed = true;
+      }),
+    };
+    const bridgeClose = vi.fn();
+    const bridge = {
+      close: bridgeClose,
+      releasePage: vi.fn(),
+      reclaimPage: vi.fn(() => Promise.resolve()),
+      syncFocusEmulation: vi.fn(() => Promise.resolve()),
+    };
+    const browserSession = {
+      cookies: { flushStore: vi.fn(() => Promise.resolve()) },
+      clearStorageData: vi.fn(() => Promise.resolve()),
+      closeAllConnections: vi.fn(() => Promise.resolve()),
+    };
+    const placeholder = makeContents("placeholder");
+    const state = browser as unknown as {
+      pageMap: Map<
+        string,
+        {
+          id: string;
+          openerId?: string;
+          contents: ReturnType<typeof makeContents>;
+          view?: ReturnType<typeof makePageView>;
+          host?: ReturnType<typeof makeViewHost> | null;
+        }
+      >;
+      activeTabId: string | null;
+      automationPlaceholderTabId: string | null;
+      backstage: typeof backstage | null;
+      bridge: typeof bridge | null;
+      connection: Promise<Browser> | null;
+      browserSession: typeof browserSession | null;
+      ownedTabs: Map<string, Set<string>>;
+      parkedTabs: Map<string, null>;
+      personTabs: Set<string>;
+      preparedForms: Map<string, number>;
+      tabAttentions: Map<string, unknown>;
+      closed: boolean;
+      closing: boolean;
+      idleAutomationCloseTimer: ReturnType<typeof setTimeout> | null;
+      closePage(id: string): void;
+      removePage(id: string): void;
+    };
+    state.pageMap.set("placeholder", {
+      id: "placeholder",
+      contents: placeholder,
+      view: makePageView(),
+      host: backstage,
+    });
+    state.activeTabId = "placeholder";
+    state.automationPlaceholderTabId = "placeholder";
+    state.backstage = backstage;
+    state.bridge = bridge;
+    state.connection = Promise.resolve({} as Browser);
+    state.browserSession = browserSession;
+    return {
+      browser,
+      state,
+      placeholder,
+      backstage,
+      bridgeClose,
+      browserSession,
+    };
+  }
+
+  test("tears down placeholder tab, backstage, bridge, and service workers after idle debounce when automation finishes with no retained pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const {
+        browser,
+        state,
+        placeholder,
+        backstage,
+        bridgeClose,
+        browserSession,
+      } = makeIdleBrowser();
+
+      await browser.runAutomation("Checking replies", undefined, () =>
+        Promise.resolve(),
+      );
+
+      expect(state.idleAutomationCloseTimer).not.toBeNull();
+      // Still warm before the idle debounce expires.
+      await vi.advanceTimersByTimeAsync(IDLE_AUTOMATION_CLOSE_MS - 1);
+      expect(placeholder.close).not.toHaveBeenCalled();
+      expect(backstage.destroy).not.toHaveBeenCalled();
+      expect(browserSession.clearStorageData).not.toHaveBeenCalled();
+
+      // Once the idle window elapses, close("idle") tears down every idle resource.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placeholder.close).toHaveBeenCalledWith({
+        waitForBeforeUnload: false,
+      });
+      expect(backstage.destroy).toHaveBeenCalledOnce();
+      expect(state.backstage).toBeNull();
+      expect(state.automationPlaceholderTabId).toBeNull();
+      expect(state.pageMap.size).toBe(0);
+      expect(bridgeClose).toHaveBeenCalledOnce();
+      expect(state.bridge).toBeNull();
+      expect(state.connection).toBeNull();
+      expect(browserSession.cookies.flushStore).toHaveBeenCalledOnce();
+      expect(browserSession.clearStorageData).toHaveBeenCalledWith({
+        storages: ["serviceworkers", "cachestorage"],
+      });
+      expect(browserSession.closeAllConnections).toHaveBeenCalledOnce();
+      expect(browser.getState().phase).toBe("closed");
+      expect(browser.isClosedByPerson()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels idle teardown when a new runAutomation starts and re-arms after it finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, state, placeholder, backstage, browserSession } =
+        makeIdleBrowser(5_000);
+
+      await browser.runAutomation("Board check 1", undefined, () =>
+        Promise.resolve(),
+      );
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(placeholder.close).not.toHaveBeenCalled();
+
+      // Starting a new automation run cancels the pending idle timer immediately.
+      const releaseSecond = deferred();
+      const secondRun = browser.runAutomation(
+        "Board check 2",
+        undefined,
+        async () => {
+          expect(state.idleAutomationCloseTimer).toBeNull();
+          await releaseSecond.promise;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(placeholder.close).not.toHaveBeenCalled();
+      expect(backstage.destroy).not.toHaveBeenCalled();
+
+      releaseSecond.resolve();
+      await secondRun;
+
+      // Full debounce runs again after the second operation ends.
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(placeholder.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placeholder.close).toHaveBeenCalledOnce();
+      expect(backstage.destroy).toHaveBeenCalledOnce();
+      expect(browserSession.clearStorageData).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels idle teardown when the user opens or expands the browser and closes after minimize", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, state, placeholder, backstage, browserSession } =
+        makeIdleBrowser(5_000);
+
+      await browser.runAutomation("Reply check", undefined, () =>
+        Promise.resolve(),
+      );
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      // Opening the browser cancels idle teardown.
+      await browser.command({ type: "open" });
+      expect(state.idleAutomationCloseTimer).toBeNull();
+      browser.setViewport({
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 580,
+        visible: true,
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(placeholder.close).not.toHaveBeenCalled();
+      expect(backstage.destroy).not.toHaveBeenCalled();
+
+      // Another background run finishing while the panel is visible also does not arm teardown.
+      await browser.runAutomation("Quick check", undefined, () =>
+        Promise.resolve(),
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(placeholder.close).not.toHaveBeenCalled();
+
+      // Expanding keeps it open; minimizing starts the idle teardown countdown.
+      await browser.command({ type: "expand", expanded: true });
+      browser.setViewport({
+        x: 0,
+        y: 0,
+        width: 1200,
+        height: 700,
+        visible: true,
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(placeholder.close).not.toHaveBeenCalled();
+
+      await browser.command({ type: "minimize" });
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(placeholder.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placeholder.close).toHaveBeenCalledOnce();
+      expect(backstage.destroy).toHaveBeenCalledOnce();
+      expect(browserSession.clearStorageData).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("stays alive while retained or waiting pages exist and closes once the last retained page is released", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, state, placeholder, backstage, browserSession } =
+        makeIdleBrowser(5_000);
+      const waiting = makeContents("waiting-form");
+      state.pageMap.set("waiting-form", {
+        id: "waiting-form",
+        contents: waiting,
+        view: makePageView(),
+        host: backstage,
+      });
+      state.ownedTabs.set("application_1_attempt_1", new Set(["waiting-form"]));
+
+      await browser.runAutomation("Preparing application", undefined, () => {
+        browser.markPreparedForm("application_1_attempt_1");
+        return Promise.resolve();
+      });
+
+      // Retained waiting form keeps the browser alive past the idle window.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(waiting.close).not.toHaveBeenCalled();
+      expect(placeholder.close).not.toHaveBeenCalled();
+      expect(backstage.destroy).not.toHaveBeenCalled();
+
+      // Releasing the last retained form arms idle teardown and closes leftover placeholder + backstage.
+      browser.releaseOwnedTabs("application_1_attempt_1", { finished: true });
+      expect(waiting.close).toHaveBeenCalledOnce();
+      expect(placeholder.close).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(placeholder.close).toHaveBeenCalledOnce();
+      expect(backstage.destroy).toHaveBeenCalledOnce();
+      expect(browserSession.clearStorageData).toHaveBeenCalledWith({
+        storages: ["serviceworkers", "cachestorage"],
+      });
+      expect(browser.getState().phase).toBe("closed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("closes idle browser after reclaiming the last question-only waiting form via reduceWaitingFormMemory", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, state, placeholder, backstage, browserSession } =
+        makeIdleBrowser(5_000);
+      const waiting = makeContents("question-only");
+      state.pageMap.set("question-only", {
+        id: "question-only",
+        contents: waiting,
+        view: makePageView(),
+        host: backstage,
+      });
+      state.ownedTabs.set("application_2_attempt_1", new Set(["question-only"]));
+      browser.setPreparedFormReclaimer((owner, canDiscard) => {
+        if (!canDiscard()) return Promise.resolve(false);
+        browser.releaseOwnedTabs(owner);
+        return Promise.resolve(true);
+      });
+
+      await browser.runAutomation("Preparing question-only form", undefined, () => {
+        browser.markPreparedForm("application_2_attempt_1", {
+          questionOnly: true,
+        });
+        return Promise.resolve();
+      });
+
+      // Question-only form reclaims immediately; leftover placeholder closes after idle debounce.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting.close).toHaveBeenCalledOnce();
+      expect(placeholder.close).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(placeholder.close).toHaveBeenCalledOnce();
+      expect(backstage.destroy).toHaveBeenCalledOnce();
+      expect(browserSession.clearStorageData).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("stays alive for a parked attention tab and closes after closePage clears the last retained tab", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, state, placeholder, backstage } = makeIdleBrowser(5_000);
+      const handoff = makeContents("handoff-tab");
+      state.pageMap.set("handoff-tab", {
+        id: "handoff-tab",
+        contents: handoff,
+        view: makePageView(),
+        host: backstage,
+      });
+
+      await browser.runAutomation("Checking board", undefined, () => {
+        browser.requestAttention(
+          {
+            kind: "challenge",
+            title: "Solve CAPTCHA",
+            detail: "Finish challenge",
+          },
+          "handoff-tab",
+        );
+        return Promise.resolve();
+      });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(placeholder.close).not.toHaveBeenCalled();
+
+      // Closing the handoff tab removes its tabAttention so idle teardown fires.
+      state.closePage("handoff-tab");
+      expect(handoff.close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(placeholder.close).toHaveBeenCalledOnce();
+      expect(backstage.destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("cleanly reconnects on subsequent waitUntilReady and runAutomation after idle close with zero stale Playwright references", async () => {
+    const browser = new EmbeddedBrowser({ idleAutomationCloseMs: 25 });
+    const browserSession = {
+      getUserAgent: () => "Mozilla/5.0 Chrome/152.0.0.0 Safari/537.36",
+      cookies: { flushStore: vi.fn(() => Promise.resolve()) },
+      clearStorageData: vi.fn(() => Promise.resolve()),
+      closeAllConnections: vi.fn(() => Promise.resolve()),
+    };
+    const internal = browser as unknown as {
+      pageMap: Map<
+        string,
+        {
+          id: string;
+          contents: ReturnType<typeof makeContents> & {
+            id: number;
+            on: ReturnType<typeof vi.fn>;
+            once: ReturnType<typeof vi.fn>;
+            removeListener: ReturnType<typeof vi.fn>;
+          };
+          view: ReturnType<typeof makePageView>;
+          host: ReturnType<typeof makeViewHost> | null;
+          createdAt: number;
+        }
+      >;
+      activeTabId: string | null;
+      automationPlaceholderTabId: string | null;
+      backstage: (ReturnType<typeof makeViewHost> & { destroy: ReturnType<typeof vi.fn> }) | null;
+      bridge: { close(): void } | null;
+      connection: Promise<Browser> | null;
+      browserSession: typeof browserSession | null;
+      closed: boolean;
+      createPage(url: string): {
+        id: string;
+        contents: ReturnType<typeof makeContents>;
+      };
+    };
+    internal.browserSession = browserSession;
+
+    let pageCounter = 0;
+    const createdPlaceholders: Array<ReturnType<typeof makeContents>> = [];
+    const createdBackstages: Array<
+      ReturnType<typeof makeViewHost> & { destroy: ReturnType<typeof vi.fn> }
+    > = [];
+    vi.spyOn(internal, "createPage").mockImplementation((url: string) => {
+      pageCounter += 1;
+      const id = `placeholder-${pageCounter}`;
+      let attached = false;
+      const base = makeContents(id);
+      const contents = Object.assign(base, {
+        id: pageCounter,
+        getURL: () => url,
+        on: vi.fn(),
+        once: vi.fn(),
+        removeListener: vi.fn(),
+        debugger: {
+          isAttached: () => attached,
+          attach: vi.fn(() => {
+            attached = true;
+          }),
+          detach: vi.fn(() => {
+            attached = false;
+          }),
+          on: vi.fn(),
+          removeListener: vi.fn(),
+          sendCommand: vi.fn((method: string) => {
+            if (method === "Target.getTargetInfo") {
+              return Promise.resolve({ targetInfo: { targetId: `target-${id}` } });
+            }
+            return Promise.resolve({});
+          }),
+        },
+      });
+      let destroyed = false;
+      const backstage = {
+        ...makeViewHost(),
+        isDestroyed: () => destroyed,
+        destroy: vi.fn(() => {
+          destroyed = true;
+        }),
+      };
+      internal.backstage = backstage;
+      createdBackstages.push(backstage);
+      createdPlaceholders.push(base);
+      const page = {
+        id,
+        contents,
+        view: makePageView(),
+        host: backstage,
+        createdAt: Date.now(),
+      };
+      internal.pageMap.set(id, page);
+      internal.activeTabId = id;
+      internal.closed = false;
+      return page;
+    });
+
+    const disconnectHandlers: Array<() => void> = [];
+    const fakeBrowsers: Browser[] = [];
+    const connectSpy = vi
+      .spyOn(chromium, "connectOverCDP")
+      .mockImplementation(() => {
+        const index = fakeBrowsers.length;
+        let connected = true;
+        const fakeBrowser = {
+          isConnected: () => connected,
+          contexts: () => [{}],
+          once: vi.fn((event: string, listener: () => void) => {
+            if (event === "disconnected") {
+              disconnectHandlers[index] = () => {
+                connected = false;
+                listener();
+              };
+            }
+          }),
+        } as unknown as Browser;
+        fakeBrowsers.push(fakeBrowser);
+        return Promise.resolve(fakeBrowser);
+      });
+    onTestFinished(async () => {
+      connectSpy.mockRestore();
+      await browser.close("idle");
+    });
+
+    // 1. First automation connects and creates placeholder + backstage + real CDP bridge.
+    const firstConnection = await browser.runAutomation(
+      "First run",
+      undefined,
+      () => browser.connect(),
+    );
+    expect(firstConnection).toBe(fakeBrowsers[0]);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    const firstBridge = internal.bridge;
+    expect(firstBridge).not.toBeNull();
+    expect(internal.automationPlaceholderTabId).toBe("placeholder-1");
+
+    // 2. Wait for idle teardown to run automatically.
+    await vi.waitFor(() => {
+      expect(browser.getState().phase).toBe("closed");
+    });
+    expect(createdPlaceholders[0]!.close).toHaveBeenCalledOnce();
+    expect(createdBackstages[0]!.destroy).toHaveBeenCalledOnce();
+    expect(internal.backstage).toBeNull();
+    expect(internal.bridge).toBeNull();
+    expect(internal.connection).toBeNull();
+    expect(browserSession.clearStorageData).toHaveBeenCalledWith({
+      storages: ["serviceworkers", "cachestorage"],
+    });
+
+    // 3. Reconnect seamlessly via waitUntilReady() + fresh runAutomation().
+    await expect(browser.waitUntilReady()).resolves.toBeUndefined();
+    expect(connectSpy).toHaveBeenCalledTimes(2);
+    expect(internal.automationPlaceholderTabId).toBe("placeholder-2");
+    const secondBridge = internal.bridge;
+    expect(secondBridge).not.toBeNull();
+    expect(secondBridge).not.toBe(firstBridge);
+
+    // A late "disconnected" event on the old Playwright Browser must not disturb the new connection.
+    disconnectHandlers[0]?.();
+    expect(internal.bridge).toBe(secondBridge);
+
+    const secondConnection = await browser.runAutomation(
+      "Second run",
+      undefined,
+      () => browser.connect(),
+    );
+    expect(secondConnection).toBe(fakeBrowsers[1]);
+    expect(secondConnection).not.toBe(firstConnection);
+    expect(browser.getState().phase).toBe("ready");
+
+    // 4. Subsequent idle window tears down the reconnected session cleanly as well.
+    await vi.waitFor(() => {
+      expect(browser.getState().phase).toBe("closed");
+    });
+    expect(createdPlaceholders[1]!.close).toHaveBeenCalledOnce();
+    expect(createdBackstages[1]!.destroy).toHaveBeenCalledOnce();
+    expect(browserSession.clearStorageData).toHaveBeenCalledTimes(2);
+  });
+
+  test("connect() arriving while idle close is in flight waits for cleanup and reconnects cleanly", async () => {
+    const { browser, state, browserSession } = makeIdleBrowser();
+    const flushGate = deferred();
+    browserSession.cookies.flushStore.mockImplementation(
+      () => flushGate.promise,
+    );
+
+    const fakeBrowser = {
+      isConnected: () => true,
+      contexts: () => [{}],
+      once: vi.fn(),
+    } as unknown as Browser;
+    const connectInternal = vi
+      .spyOn(
+        browser as unknown as {
+          connectInternal(observationOnly: boolean): Promise<Browser>;
+        },
+        "connectInternal",
+      )
+      .mockResolvedValue(fakeBrowser);
+    onTestFinished(() => connectInternal.mockRestore());
+
+    const closing = browser.close("idle");
+    const reconnecting = browser.connect();
+    expect(connectInternal).not.toHaveBeenCalled();
+
+    flushGate.resolve();
+    await closing;
+    await expect(reconnecting).resolves.toBe(fakeBrowser);
+    expect(connectInternal).toHaveBeenCalledOnce();
+    expect(state.closing).toBe(false);
+  });
 });

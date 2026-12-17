@@ -163,9 +163,11 @@ async function execute(
   let control: ApplicationFinalControl | null = null;
   const blocked = (
     reason: ApplicationFinalActionBlockReason,
+    detail?: readonly string[],
   ): ApplicationFinalActionResult => ({
     outcome: "not_submitted",
     reason,
+    ...(detail?.length ? { validationErrors: detail } : {}),
     observation,
     control,
     facts: {
@@ -222,10 +224,27 @@ async function execute(
   if (input.signal?.aborted) return blocked("aborted");
   const binding = first.entries[index]!.binding;
   const before = tab.url;
-  const point = await tab.point(binding).catch(() => null);
+  let pointError: string | undefined;
+  const point = await tab.point(binding).catch((error: unknown) => {
+    const raw =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string"
+          ? error
+          : "";
+    const firstLine = raw
+      .split(/\r?\n/u)[0]
+      ?.replace(/^Error:\s*/u, "")
+      .trim();
+    if (firstLine) pointError = firstLine;
+    return null;
+  });
   if (tab !== page.active) return blocked("stale_control");
   if (!point)
-    return blocked(input.signal?.aborted ? "aborted" : "control_unreachable");
+    return blocked(
+      input.signal?.aborted ? "aborted" : "control_unreachable",
+      input.signal?.aborted || !pointError ? undefined : [pointError],
+    );
   let attempted = false,
     completed = false;
   let watch: ReturnType<typeof tab.network.watch> | undefined;

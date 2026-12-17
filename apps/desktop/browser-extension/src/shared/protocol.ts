@@ -194,6 +194,7 @@ export const RPC_METHODS = [
   "debugger.sendCommand",
   "pageStatus.set",
   "pageStatus.clear",
+  "personSend.watch",
   "net.quiet",
   "action.setBadge",
 ] as const
@@ -230,6 +231,7 @@ export type CompanionEvent =
   | { readonly event: "tab.closed"; readonly params: { tabId: number } }
   | { readonly event: "tab.popup"; readonly params: { openerTabId: number; tabId: number; url: string } }
   | { readonly event: "pageStatus.continue"; readonly params: { tabId: number } }
+  | { readonly event: "personSend.pressed"; readonly params: { tabId: number; pressedAt: number; origin?: string } }
   | { readonly event: "browser.identity"; readonly params: { browserName: string; browserFamily?: BrowserFamily; profileLabel?: string } }
 
 export function eventFrame(event: CompanionEvent): string {

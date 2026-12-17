@@ -6265,3 +6265,232 @@ test("declared feed completes HTTP collection when entries cross postedWithinCut
     "Full published role description for Backend Engineer",
   );
 });
+
+test("page_read omits already-covered body from description, keeps only genuinely missing JSON-LD lines, and preserves full saved description", async () => {
+  const sentListings: Array<{
+    pageText?: unknown;
+    description?: string;
+  }> = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>((messages) => {
+      const parsed = JSON.parse(messages[1].content) as {
+        listings: Array<{ id: number; url: string; pageText?: unknown; description?: string }>;
+      };
+      for (const item of parsed.listings) {
+        sentListings.push({
+          pageText: item.pageText,
+          ...(item.description !== undefined ? { description: item.description } : {}),
+        });
+      }
+      return Promise.resolve({
+        content: JSON.stringify({
+          jobs: parsed.listings.map((item) => ({
+            id: item.id,
+            title: "Senior Backend Engineer",
+            company: "Northwind",
+            location: "Remote, Europe",
+            workModes: ["remote"],
+            sourceJobId: null,
+            employmentType: "Full-time",
+            seniority: null,
+            salaryText: null,
+            canonicalUrl: item.url,
+            applyUrl: `https://board.example/apply/${item.id}`,
+            closed: false,
+            isListing: true,
+            index: false,
+            fullListingRead: true,
+          })),
+        }),
+      });
+    }),
+  };
+
+  const p1 =
+    "Northwind builds real-time logistics infrastructure across twenty European markets with TypeScript and PostgreSQL.";
+  const p2 =
+    "You will architect distributed microservices, improve database query plans, and mentor engineers across time zones.";
+  const p3 =
+    "Requirements include five years of production backend engineering experience, automated testing, and clear written communication.";
+  const missingClaim = "Must hold valid work authorization in the European Union.";
+
+  // Page 1: single-line flattened JSON-LD repeating visible body + 1 genuinely missing sentence.
+  const htmlWithExtra = `<html><head><script type="application/ld+json">${JSON.stringify({
+    "@type": "JobPosting",
+    title: "Senior Backend Engineer",
+    description: `${p1} ${p2} ${missingClaim} ${p3}`,
+  })}</script></head><body><main><h1>Senior Backend Engineer</h1><p>${p1}</p><h2>What you will do</h2><p>${p2}</p><h2>Requirements</h2><ul><li>${p3}</li></ul></main></body></html>`;
+
+  // Page 2: JSON-LD repeats visible body with different bullet formatting and interleaved headings -> zero extra.
+  const htmlFullyCovered = `<html><head><script type="application/ld+json">${JSON.stringify({
+    "@type": "JobPosting",
+    title: "Senior Backend Engineer",
+    description: `${p1}\n- ${p2}\n• ${p3}`,
+  })}</script></head><body><main><h1>Senior Backend Engineer</h1><p>${p1}</p><h2>What you will do</h2><p>${p2}</p><h2>Requirements</h2><ul><li>${p3}</li></ul></main></body></html>`;
+
+  const pages = new Map([
+    ["https://www.board.example/jobs/extra", { finalUrl: "https://www.board.example/jobs/extra", html: htmlWithExtra }],
+    ["https://board.example/jobs/covered", { finalUrl: "https://board.example/jobs/covered", html: htmlFullyCovered }],
+  ]);
+
+  const result = await readListings({
+    cards: [
+      { ...card("Senior Backend Engineer", "extra"), url: "https://www.board.example/jobs/extra" },
+      { ...card("Senior Backend Engineer", "covered"), url: "https://board.example/jobs/covered" },
+    ],
+    client,
+    readPage: (url) => Promise.resolve(pages.get(url)!),
+  });
+
+  expect(result.jobs).toHaveLength(2);
+  expect(sentListings).toHaveLength(2);
+  // Listing 1: page_read receives ONLY the single missing sentence in `description`, never a 9KB copy of visible body.
+  expect(sentListings[0]?.description).toBe(missingClaim);
+  // Saved job description keeps full visible body AND the missing claim once (not duplicated).
+  expect(result.jobs[0]?.description).toContain(p1);
+  expect(result.jobs[0]?.description).toContain(missingClaim);
+  expect(result.jobs[0]?.description.split(p1)).toHaveLength(2);
+  // Listing 2: fully covered by pageText -> `description` omitted entirely from page_read!
+  expect(sentListings[1]).not.toHaveProperty("description");
+  expect(result.jobs[1]?.description).toContain(p1);
+  expect(result.jobs[1]?.description.split(p1)).toHaveLength(2);
+});
+
+test("page_read warms shared textOnEveryPage (leadKey) across sibling batches even when linksOnEveryPage differs and handles leader failure without cold stampede", async () => {
+  const signal = new AbortController().signal;
+  const releases: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+  const startedBatches: Array<{ urls: string[]; lead?: string; leadEnd?: string }> = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages, _tools, options) => {
+      const parsed = JSON.parse(messages[1].content) as {
+        listings: Array<{ id: number; title: string; url: string }>;
+      };
+      startedBatches.push({
+        urls: parsed.listings.map((item) => item.url),
+        lead: options?.stableLead,
+        leadEnd: options?.stableLeadEnd,
+      });
+      await new Promise<void>((resolve, reject) => {
+        releases.push({ resolve, reject });
+      });
+      return {
+        content: JSON.stringify({
+          jobs: parsed.listings.map((item) => ({
+            id: item.id,
+            title: item.title,
+            company: "Northwind",
+            location: "Remote",
+            workModes: ["remote"],
+            sourceJobId: null,
+            employmentType: "Full-time",
+            seniority: null,
+            salaryText: null,
+            canonicalUrl: item.url,
+            applyUrl: `https://board.example/apply/${item.id}`,
+            closed: false,
+            isListing: true,
+            index: false,
+            fullListingRead: true,
+          })),
+        }),
+      };
+    }),
+  };
+
+  const fullNavHtml =
+    '<nav><a href="https://board.example/jobs">All jobs</a><a href="https://board.example/about">About</a><a href="https://board.example/pricing">Pricing</a><a href="https://board.example/blog">Blog</a></nav>';
+  const partialNavHtml =
+    '<nav><a href="https://board.example/jobs">All jobs</a></nav>';
+  const headerText = "Board Header\nAll jobs\nAbout\n";
+  const footerText = "Board Footer\nPrivacy\nTerms";
+  const heavyBody = "Detailed distributed systems engineering work. ".repeat(1_000); // >40k => 1 listing per batch
+
+  const pages = new Map([
+    [
+      "https://other.example/jobs/a1",
+      {
+        finalUrl: "https://other.example/jobs/a1",
+        html: `<main><h1>Other A1</h1><p>Short other site body.</p></main>`,
+      },
+    ],
+    [
+      "https://board.example/jobs/b1",
+      {
+        finalUrl: "https://board.example/jobs/b1",
+        html: `<html><body>${fullNavHtml}<main><h1>Role B1</h1><p>${heavyBody} B1</p></main></body></html>`,
+        visibleText: `${headerText}\nRole B1\n${heavyBody} B1\n\n${footerText}`,
+      },
+    ],
+    [
+      "https://board.example/jobs/b2",
+      {
+        finalUrl: "https://board.example/jobs/b2",
+        html: `<html><body>${fullNavHtml}<main><h1>Role B2</h1><p>${heavyBody} B2</p></main></body></html>`,
+        visibleText: `${headerText}\nRole B2\n${heavyBody} B2\n\n${footerText}`,
+      },
+    ],
+    [
+      "https://board.example/jobs/b3",
+      {
+        finalUrl: "https://board.example/jobs/b3",
+        html: `<html><body>${partialNavHtml}<main><h1>Role B3</h1><p>${heavyBody} B3</p></main></body></html>`,
+        visibleText: `${headerText}\nRole B3\n${heavyBody} B3\n\n${footerText}`,
+      },
+    ],
+  ]);
+
+  // 1. Site A starts warming systemKey first.
+  const siteARun = readListings({
+    cards: [{ ...card("Other A1", "a1"), sourceId: "other", url: "https://other.example/jobs/a1" }],
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage: (url) => Promise.resolve(pages.get(url)!),
+  });
+  await vi.waitFor(() => expect(releases).toHaveLength(1));
+
+  // 2. While Site A is warming systemKey, Board B launches 3 batches:
+  //    B1 & B2 share textOnEveryPage + full 3-link linksOnEveryPage,
+  //    B3 shares the EXACT same textOnEveryPage but only 2-link linksOnEveryPage (different leadEnd!).
+  const boardBRun = readListings({
+    cards: [
+      { ...card("Role B1", "b1"), url: "https://board.example/jobs/b1" },
+      { ...card("Role B2", "b2"), url: "https://board.example/jobs/b2" },
+      { ...card("Role B3", "b3"), url: "https://board.example/jobs/b3" },
+    ],
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage: (url) => Promise.resolve(pages.get(url)!),
+  });
+
+  // Still only Site A in flight.
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(releases).toHaveLength(1);
+
+  // Release Site A -> ONLY Board B's lead batch (B1) may launch to warm textOnEveryPage (leadKey)!
+  // B3 MUST wait for B1 even though B3 has a different linksOnEveryPage (leadEnd)!
+  releases[0].resolve();
+  await siteARun;
+  await vi.waitFor(() => expect(releases).toHaveLength(2));
+  await new Promise((r) => setTimeout(r, 15));
+  expect(releases).toHaveLength(2);
+  expect(startedBatches[1]?.urls).toEqual(["https://board.example/jobs/b1"]);
+
+  // Fail B1 -> ONLY ONE follower (B2) takes over as leader (NO cold stampede of both B2 and B3!).
+  releases[1].reject(new Error("transient 503"));
+  await vi.waitFor(() => expect(releases).toHaveLength(3));
+  await new Promise((r) => setTimeout(r, 15));
+  expect(releases).toHaveLength(3);
+
+  // Complete B2 -> now B3 launches with leadKey warm!
+  releases[2].resolve();
+  await vi.waitFor(() => expect(releases).toHaveLength(4));
+  expect(startedBatches[2]?.lead).toBeTruthy();
+  expect(startedBatches[3]?.lead).toBe(startedBatches[2]?.lead);
+  expect(startedBatches[3]?.leadEnd).not.toBe(startedBatches[2]?.leadEnd);
+
+  releases[3].resolve();
+  await boardBRun;
+});

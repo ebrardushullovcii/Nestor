@@ -3464,6 +3464,58 @@ it("an unavailable pre-send check retains Ready work for explicit retry and cann
   expect(applications.getApplication(retry.id)?.state).toBe("submitting");
 });
 
+it("failBeforeSubmission allows failing when prior submission_outcome_json is not_submitted and still blocks submitted, uncertain, missing, or malformed outcomes", () => {
+  const { jobs, applications } = open();
+  const ids = add(jobs, 5);
+  applications.applyJobs({ selection: { ids } });
+  const rows = ids.map(() => applications.claimNext()!);
+  const [notSubmitted, uncertain, submitted, missingOutcome, malformed] = rows;
+
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"outcome":"not_submitted"}' WHERE id = ?`,
+    )
+    .run(notSubmitted!.id);
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"outcome":"outcome_uncertain"}' WHERE id = ?`,
+    )
+    .run(uncertain!.id);
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"outcome":"submitted"}' WHERE id = ?`,
+    )
+    .run(submitted!.id);
+  jobs
+    .sql(`UPDATE applications SET submission_outcome_json = '{}' WHERE id = ?`)
+    .run(missingOutcome!.id);
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{not-json' WHERE id = ?`,
+    )
+    .run(malformed!.id);
+
+  expect(
+    applications.failBeforeSubmission(
+      notSubmitted!.id,
+      notSubmitted!.attempt,
+      "Pre-submit check failed on retry.",
+    ),
+  ).toBe(true);
+  expect(applications.getApplication(notSubmitted!.id)?.state).toBe("failed");
+
+  for (const guarded of [uncertain!, submitted!, missingOutcome!, malformed!]) {
+    expect(
+      applications.failBeforeSubmission(
+        guarded.id,
+        guarded.attempt,
+        "Must not overwrite settled/uncertain send.",
+      ),
+    ).toBe(false);
+    expect(applications.getApplication(guarded.id)?.state).toBe("running");
+  }
+});
+
 it.each([
   ["submitted", "submitted", "submission_confirmed"],
   ["not_submitted", "failed", "policy_decision"],

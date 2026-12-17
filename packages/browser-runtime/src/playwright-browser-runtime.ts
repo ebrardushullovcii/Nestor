@@ -2563,10 +2563,34 @@ export function createBrowserAgentRuntime(
     return browser;
   }
 
+  const watchedHostBrowsers = new WeakSet<Browser>();
+  let activeHostBrowser: Browser | null = null;
+
   async function ensureBrowser(signal?: AbortSignal): Promise<Browser> {
     if (options.browserHost) {
-      browserPromise = options.browserHost.connect();
-      return browserPromise;
+      const pending = options.browserHost.connect().then(
+        (browser) => {
+          activeHostBrowser = browser;
+          if (!watchedHostBrowsers.has(browser)) {
+            watchedHostBrowsers.add(browser);
+            browser.once("disconnected", () => {
+              if (activeHostBrowser === browser) {
+                activeHostBrowser = null;
+                browserPromise = null;
+              }
+            });
+          }
+          return browser;
+        },
+        (error: unknown) => {
+          if (browserPromise === pending) {
+            browserPromise = null;
+          }
+          throw error;
+        },
+      );
+      browserPromise = pending;
+      return pending;
     }
     if (browserPromise) {
       const existing = browserPromise;

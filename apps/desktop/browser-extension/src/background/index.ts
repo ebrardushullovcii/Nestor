@@ -15,6 +15,11 @@ import {
   renderAllBadges,
   renderBadge,
 } from "./page-status"
+import {
+  clearAllPersonSendWatches,
+  forgetPersonSendWatch,
+  installPersonSendListeners,
+} from "./person-send"
 import { createRpcHandlers, dispatchRpc } from "./rpc"
 import { installStatusPages, pagesOpen, pushStatus } from "./status-pages"
 import { installTabListeners, isNestorTab } from "./tabs"
@@ -30,11 +35,13 @@ DebuggerHub.onAttachmentsChanged(() => {
 DebuggerHub.installDebuggerListeners()
 installNetQuietListeners(netQuiet)
 installPageStatusListeners()
+installPersonSendListeners()
 installStatusPages()
 installMeetings(sendMeeting)
 installTabListeners((tabId) => {
   netQuiet.forget(tabId)
   forgetPageStatus(tabId)
+  forgetPersonSendWatch(tabId)
 })
 
 initConnection({
@@ -46,6 +53,7 @@ initConnection({
     // Nestor is gone: its waiting cards and badges would promise a handover nobody receives. The attachments stay, so
     // a quick reconnect finds its tabs as they were.
     clearAllPageStatuses()
+    clearAllPersonSendWatches()
   },
 })
 

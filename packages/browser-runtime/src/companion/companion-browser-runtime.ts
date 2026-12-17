@@ -91,22 +91,28 @@ interface Binding {
 /**
  * The person's own press of a held form's send in their paired browser.
  *
- * The same semantic observer as the built-in browser runs in Nestor's
- * isolated world of each frame, where the page's scripts never see it, and
- * records the press time there. Nothing polls: the page is read only when
- * the tab itself sends a form-like request (pushed network events), since a
- * send that reached no server sent nothing, and only until a press is seen.
- * With the person idle on the page this costs no relay call at all.
+ * When the companion extension supports `personSend.watch`, the semantic
+ * observer runs in the extension's isolated world across all frames (and
+ * newly committed post-takeover frames) and pushes the press timestamp
+ * synchronously in capture phase before fast full-page POST navigations can
+ * unload the document. As a backward-compatible fallback, the same observer
+ * also runs in Nestor's CDP isolated world (including newly attached OOPIF
+ * sessions) and is read only on same-site form writes. Neither path calls
+ * `Runtime.enable` or polls while the person is idle.
  */
 interface PersonSendWatch {
   tab: CompanionTab;
   off: () => void;
   /** The latest press seen during this hold, ISO time. */
   pressedAt: string | null;
+  /** Origin reported with the press, used only if the tab address cannot be read. */
+  pressedOrigin: string | null;
   /** The press already handed to the application service. */
   reported: string | null;
   reading: Promise<void> | null;
   again: boolean;
+  /** Whether the extension push watch is currently armed on this tab. */
+  extWatching: boolean;
   /** CDP sessions whose new documents already get the observer. */
   sessions: Set<string>;
 }
@@ -147,10 +153,21 @@ async function readPersonSendPress(
   return latest ? new Date(latest).toISOString() : null;
 }
 
-/** Install the observer in every frame now and in each later document. */
-async function installPersonSendObserver(watch: PersonSendWatch) {
+/** Install the observer in every frame (or one newly attached OOPIF session) now and in each later document. */
+async function installPersonSendObserver(
+  watch: PersonSendWatch,
+  onlySessionId?: string,
+) {
   const worlds = await watch.tab.refreshFrames();
-  for (const sessionId of new Set(worlds.map((world) => world.sessionId))) {
+  const targetWorlds =
+    onlySessionId === undefined
+      ? worlds
+      : worlds.filter((world) => world.sessionId === onlySessionId);
+  const sessionIds =
+    onlySessionId === undefined
+      ? new Set(targetWorlds.map((world) => world.sessionId))
+      : new Set<string | undefined>([onlySessionId]);
+  for (const sessionId of sessionIds) {
     const id = sessionId ?? "";
     if (watch.sessions.has(id)) continue;
     watch.sessions.add(id);
@@ -163,7 +180,7 @@ async function installPersonSendObserver(watch: PersonSendWatch) {
       .catch(() => watch.sessions.delete(id));
   }
   await Promise.all(
-    worlds.map((world) =>
+    targetWorlds.map((world) =>
       watch.tab
         .call(world, `function(){${PERSON_SEND_OBSERVER}}`)
         .catch(() => undefined),
@@ -276,16 +293,24 @@ export function createCompanionBrowserRuntime({
     }
     watch.reading = readPersonSendPress(watch.tab)
       .then((at) => {
-        if (at) watch.pressedAt = at;
+        if (at && watch.pressedAt === null) watch.pressedAt = at;
       })
       .catch(() => undefined)
       .finally(() => {
         watch.reading = null;
         if (watch.again) {
           watch.again = false;
-          readPersonSend(watch);
+          if (watch.pressedAt === null) readPersonSend(watch);
         }
       });
+  };
+  const stopPersonSendWatch = (binding: Binding) => {
+    const watch = binding.personSends;
+    if (!watch?.extWatching) return;
+    watch.extWatching = false;
+    void transport
+      .watchPersonSend?.(binding.browserId, watch.tab.id, false)
+      .catch(() => undefined);
   };
   /** Start (or restart) watching for the person's own send on a held page. */
   const watchPersonSends = (
@@ -301,14 +326,52 @@ export function createCompanionBrowserRuntime({
         tab,
         off: () => undefined,
         pressedAt: null,
+        pressedOrigin: null,
         reported: null,
         reading: null,
         again: false,
+        extWatching: false,
         sessions: new Set(),
       };
-      next.off = transport.onCdpEvent(binding.browserId, tab.id, (event) => {
+      const offCdp = transport.onCdpEvent(binding.browserId, tab.id, (event) => {
+        if (event.tabId !== tab.id) return;
+        if (event.method === "Target.detachedFromTarget") {
+          const detachedSession =
+            typeof event.params.sessionId === "string"
+              ? event.params.sessionId
+              : "";
+          if (detachedSession) next.sessions.delete(detachedSession);
+          return;
+        }
+        if (event.method === "Target.attachedToTarget") {
+          const info = event.params.targetInfo as { type?: unknown } | undefined;
+          const attachedSession =
+            typeof event.params.sessionId === "string"
+              ? event.params.sessionId
+              : "";
+          if (
+            info?.type === "iframe" &&
+            attachedSession &&
+            binding.person &&
+            !binding.working &&
+            next.pressedAt === null &&
+            !next.sessions.has(attachedSession)
+          ) {
+            void exclusive(binding.key, async () => {
+              if (
+                !binding.person ||
+                binding.working ||
+                binding.personSends !== next ||
+                next.pressedAt !== null ||
+                next.sessions.has(attachedSession)
+              )
+                return;
+              await installPersonSendObserver(next, attachedSession);
+            }).catch(() => undefined);
+          }
+          return;
+        }
         if (
-          event.tabId !== tab.id ||
           event.method !== "Network.requestWillBeSent" ||
           !binding.person ||
           binding.working ||
@@ -318,18 +381,52 @@ export function createCompanionBrowserRuntime({
           return;
         readPersonSend(next);
       });
+      const offExt =
+        transport.onPersonSendPressed?.(binding.browserId, tab.id, (event) => {
+          if (
+            event.tabId !== tab.id ||
+            !binding.person ||
+            binding.working ||
+            next.pressedAt !== null
+          )
+            return;
+          next.pressedAt = new Date(event.pressedAt).toISOString();
+          next.pressedOrigin =
+            event.origin && /^https?:\/\//iu.test(event.origin)
+              ? event.origin
+              : null;
+        }) ?? (() => undefined);
+      next.off = () => {
+        offCdp();
+        offExt();
+        if (next.extWatching) {
+          next.extWatching = false;
+          void transport
+            .watchPersonSend?.(binding.browserId, tab.id, false)
+            .catch(() => undefined);
+        }
+      };
       binding.personSends = watch = next;
     }
     // A new hold: only a press from now on is the person's. Installing waits
     // for any run on this page to finish, never interleaving its reads.
     watch.pressedAt = null;
+    watch.pressedOrigin = null;
+    watch.reported = null;
     const installing = watch;
-    if (alreadyExclusive) {
-      return installPersonSendObserver(installing).catch(() => undefined);
+    let extWatch: Promise<void> = Promise.resolve();
+    if (transport.watchPersonSend) {
+      installing.extWatching = true;
+      extWatch = transport
+        .watchPersonSend(binding.browserId, tab.id, true)
+        .catch(() => undefined);
     }
-    return exclusive(binding.key, () =>
-      installPersonSendObserver(installing),
-    ).catch(() => undefined);
+    const cdpInstall = alreadyExclusive
+      ? installPersonSendObserver(installing).catch(() => undefined)
+      : exclusive(binding.key, () =>
+          installPersonSendObserver(installing),
+        ).catch(() => undefined);
+    return Promise.all([extWatch, cdpInstall]).then(() => undefined);
   };
   /** The person holds this page now; their own send on it is watched. */
   const holdForPerson = (
@@ -474,6 +571,8 @@ export function createCompanionBrowserRuntime({
       onReturnToOpener() {
         if (binding?.waitingStatus)
           void status(binding, binding.waitingStatus).catch(() => undefined);
+        if (binding?.person && !binding.working)
+          void holdForPerson(binding).catch(() => undefined);
       },
     });
     binding = {
@@ -780,6 +879,7 @@ export function createCompanionBrowserRuntime({
           current.reopened = false;
           current.working = true;
           current.person = false;
+          stopPersonSendWatch(current);
           const page = current.page;
           page.setSignal(signal);
           const prepared = await whileActive(signal, async () => {
@@ -819,7 +919,10 @@ export function createCompanionBrowserRuntime({
               await release(current.key);
             } else {
               if (result.state === "paused") await holdForPerson(current, true);
-              else current.person = false;
+              else {
+                current.person = false;
+                stopPersonSendWatch(current);
+              }
               await page
                 .closeAuxiliaryTabs(current.person || result.companionCommandTimeout
                   ? String(page.active.id)
@@ -938,7 +1041,10 @@ export function createCompanionBrowserRuntime({
     },
     closeApplicationFormAction(_source, key) {
       const binding = bindings.get(key);
-      if (binding) binding.person = false;
+      if (binding) {
+        binding.person = false;
+        stopPersonSendWatch(binding);
+      }
       return Promise.resolve();
     },
     handApplicationPageToPerson(_source, key) {
@@ -961,7 +1067,8 @@ export function createCompanionBrowserRuntime({
       if (!watch || !pressedAt || pressedAt === watch.reported) return null;
       watch.reported = pressedAt;
       const page = await binding.page.readPage().catch(() => null);
-      const url = page?.url ?? (binding.page.active.url || null);
+      const url =
+        page?.url ?? (binding.page.active.url || watch.pressedOrigin || null);
       if (!url) return null;
       return page
         ? { ...page, sendPressedAt: pressedAt }

@@ -2089,7 +2089,13 @@ export function createApplicationStore(store: JobStore) {
         const row =
           sql(`UPDATE applications SET state = 'failed', error = ?, updated_at = ?
           WHERE id = ? AND attempt = ? AND state IN ('running', 'ready')
-          AND submitted_at IS NULL AND submission_outcome_json IS NULL RETURNING job_id`).get(
+          AND submitted_at IS NULL
+          AND CASE
+            WHEN submission_outcome_json IS NULL THEN 1
+            WHEN NOT json_valid(submission_outcome_json) THEN 0
+            ELSE COALESCE(json_extract(submission_outcome_json, '$.outcome'), 'outcome_uncertain') = 'not_submitted'
+          END = 1
+          RETURNING job_id`).get(
             normalizedReason,
             Date.now(),
             id,

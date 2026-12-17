@@ -404,9 +404,44 @@ describe("Companion relay with the extension's WebCrypto client", () => {
     const received = vi.fn();
     const detach = vi.fn();
     const proceed = vi.fn();
+    const pressed = vi.fn();
     const off = transport.onCdpEvent(browserId, 7, received);
     transport.onPageContinue(browserId, 7, proceed);
     transport.onTabDetached(browserId, 7, detach);
+    const offPress = transport.onPersonSendPressed!(browserId, 7, pressed);
+    const watchReq = receive(socket);
+    const watching = transport.watchPersonSend!(browserId, 7, true);
+    const watchMessage = await watchReq;
+    expect(watchMessage).toMatchObject({
+      type: "rpc",
+      method: "personSend.watch",
+      params: { tabId: 7, enabled: true },
+    });
+    socket.send(
+      JSON.stringify({ type: "rpc_result", id: watchMessage.id, result: { ok: true } }),
+    );
+    await watching;
+    socket.send(
+      JSON.stringify({
+        type: "event",
+        event: "personSend.pressed",
+        params: { tabId: 8, pressedAt: 1_700_000_000_000, origin: "https://other.test" },
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "event",
+        event: "personSend.pressed",
+        params: { tabId: 7, pressedAt: 1_700_000_001_000, origin: "https://jobs.test" },
+      }),
+    );
+    await vi.waitFor(() => expect(pressed).toHaveBeenCalledOnce());
+    expect(pressed).toHaveBeenCalledWith({
+      tabId: 7,
+      pressedAt: 1_700_000_001_000,
+      origin: "https://jobs.test",
+    });
+    offPress();
     const event = (name: string, tabId: number) =>
       socket.send(
         JSON.stringify({
