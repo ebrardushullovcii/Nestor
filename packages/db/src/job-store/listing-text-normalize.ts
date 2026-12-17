@@ -17,6 +17,9 @@ export const CARD_VOLATILE_BADGE_LINE =
 const LEGACY_V3_CARD_VOLATILE_BADGE_LINE =
   /^(?:(?:(?:Posted|Reposted|Updated|Active)\s+)?(?:(?:<\s*)?\d+\+?\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|m|h|d|w|mo)\s+ago|today|yesterday|just\s+now)|Posted:\s+\d{4}-\d{2}-\d{2}|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+applicants?)$/iu;
 
+const INLINE_PARENTHESIZED_AGE_BADGE =
+  /\(\s*(?:(?:posted|reposted|updated|active|published)\s*:?\s*)?(?:(?:(?:about|over|almost|less\s+than)\s+)?(?:(?:<\s*)?\d+\+?|an?)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?)\s+ago|today|yesterday|just\s+now)\s*\)/giu;
+
 const TRAILING_RECOMMENDATION_HEADING =
   /^(?:#{1,6}\s+)?(?:\*\*)?(?:similar\s+jobs|similar\s+companies\s+hiring|related\s+jobs|recommended\s+jobs|more\s+jobs\s+like\s+this|people\s+also\s+viewed|jobs\s+you\s+may\s+like|explore\s+top\s+content[^\n]*)(?:\*\*)?:?$/iu;
 
@@ -36,10 +39,14 @@ const PROSE_SUMMARY_METADATA_KEY =
 function normalizeCardTextWithBadgePattern(
   value: string,
   badgePattern: RegExp,
+  stripInlineParenthesizedAge: boolean,
 ): string {
   const cleanedLines: string[] = [];
   for (const rawLine of value.replace(/\r\n?/gu, "\n").split("\n")) {
-    const trimmed = rawLine.trim();
+    const cleaned = stripInlineParenthesizedAge
+      ? rawLine.replace(INLINE_PARENTHESIZED_AGE_BADGE, " ")
+      : rawLine;
+    const trimmed = cleaned.trim();
     if (!trimmed || badgePattern.test(trimmed)) continue;
     if (/\s*[•·|]\s*/u.test(trimmed)) {
       const parts = trimmed
@@ -55,7 +62,20 @@ function normalizeCardTextWithBadgePattern(
 }
 
 export function normalizeCardText(value: string): string {
-  return normalizeCardTextWithBadgePattern(value, CARD_VOLATILE_BADGE_LINE);
+  return normalizeCardTextWithBadgePattern(
+    value,
+    CARD_VOLATILE_BADGE_LINE,
+    true,
+  );
+}
+
+/** Pre-inline-age `v3:` card text normalizer for silent baseline upgrades. */
+export function normalizePreInlineAgeV3CardText(value: string): string {
+  return normalizeCardTextWithBadgePattern(
+    value,
+    CARD_VOLATILE_BADGE_LINE,
+    false,
+  );
 }
 
 /** Pre-expansion `v3:` card text normalizer for silent baseline upgrades. */
@@ -63,6 +83,7 @@ export function normalizeLegacyV3CardText(value: string): string {
   return normalizeCardTextWithBadgePattern(
     value,
     LEGACY_V3_CARD_VOLATILE_BADGE_LINE,
+    false,
   );
 }
 

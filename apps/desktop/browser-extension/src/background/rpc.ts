@@ -32,8 +32,8 @@ export function createRpcHandlers(deps: { netQuiet: NetQuiet }): Record<RpcMetho
       return OK
     },
     "tabs.focus": async (params) => {
-      await focusTab(readTabId(params))
-      return OK
+      const focused = await focusTab(readTabId(params))
+      return focused ? { ok: true, windowId: focused.windowId, title: focused.title } : OK
     },
     "tabs.pages": async (params) => ({ pages: await tabPages(params.tabIds) }),
     "tabs.windows": async () => ({ windows: await windowsList() }),

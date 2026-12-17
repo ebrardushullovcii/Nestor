@@ -581,9 +581,12 @@ export function openJobStore(
 
     findKnownUrls(urls) {
       const find = sql("SELECT 1 FROM job_keys WHERE key = ?");
-      return [...new Set(urls)].filter((url) =>
-        Boolean(find.get(`url:${normalizeUrl(url)}`)),
-      );
+      return [...new Set(urls)].filter((url) => {
+        const normalized = normalizeUrl(url);
+        return Boolean(
+          find.get(`url:${normalized}`) ?? find.get(`alias:${normalized}`),
+        );
+      });
     },
     samePostingNumberJobs: (listing) =>
       postingNumberLinks(sql, {
@@ -595,13 +598,14 @@ export function openJobStore(
     prepareListingCards: (cards) =>
       transaction(() => prepareListingCards(sql, cards)),
     knownListingsByUrl(urls) {
-      const keys = [...new Set(urls)].map((url) => [
-        url,
-        `url:${normalizeUrl(url)}`,
-      ]);
+      const keys = [...new Set(urls)].map((url) => {
+        const normalized = normalizeUrl(url);
+        return [url, `url:${normalized}`, `alias:${normalized}`];
+      });
       const rows =
         sql(`SELECT item.value ->> 0 AS url, j.id, j.found_by AS foundBy, j.posted_at AS postedAtMs
-        FROM json_each(?) item JOIN job_keys k ON k.key = (item.value ->> 1)
+        FROM json_each(?) item
+        JOIN job_keys k ON k.key IN (item.value ->> 1, item.value ->> 2)
         JOIN jobs j ON j.id = k.job_id`).all(JSON.stringify(keys)) as {
           url: string;
           id: number;

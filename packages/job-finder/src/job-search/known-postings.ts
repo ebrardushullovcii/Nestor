@@ -684,9 +684,14 @@ export function filterUnchangedBrowserRefreshUrls(
       continue;
     }
     let state: StoredJobState | null = null;
-    const byUrl = findByKey.get(`url:${normalizeKnownUrl(card.url)}`) as
-      | { job_id: number }
-      | undefined;
+    const normalizedCardUrl = normalizeKnownUrl(card.url);
+    const byUrl =
+      (findByKey.get(`url:${normalizedCardUrl}`) as
+        | { job_id: number }
+        | undefined) ??
+      (findByKey.get(`alias:${normalizedCardUrl}`) as
+        | { job_id: number }
+        | undefined);
     if (byUrl) {
       state = loadJobState(store, byUrl.job_id, stateCache);
     }
@@ -898,11 +903,16 @@ export function lookupKnownPostingsInStore(
     const query = queries[index];
     if (!query) continue;
 
-    // 1. Canonical URL lookup
+    // 1. Canonical URL (or proven redirect alias) lookup
     if (query.url?.trim()) {
-      const hit = findByKey.get(`url:${normalizeKnownUrl(query.url)}`) as
-        | { job_id: number }
-        | undefined;
+      const normalizedQueryUrl = normalizeKnownUrl(query.url);
+      const hit =
+        (findByKey.get(`url:${normalizedQueryUrl}`) as
+          | { job_id: number }
+          | undefined) ??
+        (findByKey.get(`alias:${normalizedQueryUrl}`) as
+          | { job_id: number }
+          | undefined);
       if (hit) {
         const state = loadJobState(store, hit.job_id, stateCache);
         if (state) {
@@ -1119,9 +1129,13 @@ export function partitionBrowserReadCards(
     const normalizedUrl = normalizeKnownUrl(card.url);
     let state: StoredJobState | null = null;
 
-    const byUrl = findByKey.get(`url:${normalizedUrl}`) as
-      | { job_id: number }
-      | undefined;
+    const byUrl =
+      (findByKey.get(`url:${normalizedUrl}`) as
+        | { job_id: number }
+        | undefined) ??
+      (findByKey.get(`alias:${normalizedUrl}`) as
+        | { job_id: number }
+        | undefined);
     if (byUrl) {
       state = loadJobState(store, byUrl.job_id, stateCache);
     }

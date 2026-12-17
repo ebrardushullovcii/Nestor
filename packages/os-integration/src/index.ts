@@ -1,6 +1,11 @@
 export const osIntegrationPackageReady = true;
 
 export { unprotectWindowsCurrentUserData } from "./windows-dpapi";
+export {
+  activateWindowsBrowserWindow,
+  browserProcessCandidates,
+  type WindowsBrowserForegroundInput,
+} from "./windows-foreground";
 
 export const appWindowKinds = [
   "main",

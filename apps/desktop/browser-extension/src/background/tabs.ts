@@ -337,9 +337,15 @@ export async function removeTab(tabId: number): Promise<void> {
   if (tab) await closeOwnedTab(tab)
 }
 
-export async function focusTab(tabId: number): Promise<void> {
+export async function focusTab(tabId: number): Promise<{ windowId: number; title: string } | null> {
   const tab = await chrome.tabs.update(tabId, { active: true })
-  if (tab) await chrome.windows.update(tab.windowId, { focused: true })
+  if (!tab) return null
+  const win = await chrome.windows.get(tab.windowId).catch(() => undefined)
+  await chrome.windows.update(tab.windowId, {
+    focused: true,
+    ...(win?.state === "minimized" ? { state: "normal" } : {}),
+  })
+  return { windowId: tab.windowId, title: tab.title ?? "" }
 }
 
 export async function tabPages(tabIds: unknown): Promise<Record<string, { url: string; title: string }>> {

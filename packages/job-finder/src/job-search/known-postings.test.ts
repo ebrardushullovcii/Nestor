@@ -694,3 +694,64 @@ test("filterUnchangedBrowserRefreshUrls and partitionBrowserReadCards skip LLM-p
     store.close();
   }
 });
+
+test("lookupKnownPostingsInStore and partitionBrowserReadCards resolve redirected alias URLs", () => {
+  const store = openStore();
+  try {
+    const preRedirectUrl =
+      "https://directory.example.test/companies/acme/jobs/slug-42";
+    const canonicalUrl = "https://board.example.test/jobs/60110";
+    store.saveFoundJobs({
+      searchId: "s-alias",
+      jobs: [
+        {
+          title: "Senior Full-Stack Engineer",
+          company: "Acme Labs",
+          location: "Remote, Europe",
+          workModes: ["remote"],
+          url: canonicalUrl,
+          alternateUrls: [preRedirectUrl],
+          applyUrl: null,
+          sourceId: "src-14",
+          sourceLabel: "Directory",
+          sourceJobId: "60110",
+          postedAt: null,
+          salaryText: "$180K - $200K",
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: "Full-time",
+          summary: "Full-stack engineering role.",
+          description: "Complete job description for Senior Full-Stack Engineer.",
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+
+    const matches = lookupKnownPostingsInStore(store, [
+      { url: preRedirectUrl, sourceId: "src-14" },
+    ]);
+    expect(matches.get(0)).toMatchObject({
+      status: "saved",
+      matchedBy: "url",
+      complete: true,
+    });
+
+    const card = markBrowserExtractedCard(
+      baseCard({
+        url: preRedirectUrl,
+        title: "Senior Full-Stack Engineer",
+        companyHint: "Acme Labs",
+        locationHint: "Remote, Europe",
+        sourceId: "src-14",
+      }),
+    );
+    const { read, skipped } = partitionBrowserReadCards(store, [card]);
+    expect(read).toEqual([]);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.reason).toBe("unchanged_browser_card");
+  } finally {
+    store.close();
+  }
+});

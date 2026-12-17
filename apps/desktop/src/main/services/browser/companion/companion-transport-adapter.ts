@@ -3,6 +3,7 @@ import { rmSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CompanionTransport } from "@nestor/browser-runtime";
+import { activateWindowsBrowserWindow } from "@nestor/os-integration";
 import type { CompanionRelay } from "./companion-relay";
 import { isObject, type Params } from "./companion-rpc";
 
@@ -178,7 +179,18 @@ export function createCompanionTransport(
       return { tabId, windowId };
     },
     closeTab: (id, tabId) => run(id, "tabs.remove", { tabId }),
-    focusTab: (id, tabId) => run(id, "tabs.focus", { tabId }),
+    async focusTab(id, tabId) {
+      const response = await relay.rpc(id, "tabs.focus", { tabId });
+      const windowTitle =
+        typeof response.title === "string" && response.title.trim()
+          ? response.title.trim()
+          : null;
+      const pinned = relay.getPinnedState();
+      await activateWindowsBrowserWindow({
+        browserName: pinned.browserName,
+        windowTitle,
+      }).catch(() => undefined);
+    },
     attachDebugger: (id, tabId) => run(id, "debugger.attach", { tabId }),
     detachDebugger: (id, tabId) => run(id, "debugger.detach", { tabId }),
     async formatViewportPng(png, viewport, clip) {

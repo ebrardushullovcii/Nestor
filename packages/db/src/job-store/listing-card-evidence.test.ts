@@ -1942,3 +1942,85 @@ test("prepareListingCards silently upgrades pre-expansion v3 baselines and keeps
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test("prepareListingCards ignores inline parenthesized age ticks and matches redirected alias URLs", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-inline-age-alias-"));
+  const store = openJobStore(path.join(folder, "jobs.sqlite"));
+  try {
+    const preRedirectUrl =
+      "https://board.example.test/companies/acme/jobs/abc-senior-engineer";
+    const canonicalUrl = "https://board-app.example.test/jobs/60110";
+    const dayOneCard = {
+      url: preRedirectUrl,
+      title: "Acme (W22)",
+      text: "Acme (W22)•Developer tools(1 day ago)Senior Engineer\nRemote (US)\n$180K - $200K",
+      sourceId: "board-14",
+      sourceLabel: "Example Startup Board",
+      cardFingerprint: "fp-day-1",
+    };
+    const firstPrep = store.prepareListingCards([dayOneCard]);
+    const saved = store.saveFoundJobs({
+      searchId: "s1",
+      jobs: [
+        {
+          title: "Senior Engineer",
+          company: "Acme",
+          location: "Remote (US)",
+          workModes: ["remote"],
+          url: canonicalUrl,
+          alternateUrls: [preRedirectUrl],
+          applyUrl: null,
+          sourceId: "board-14",
+          sourceLabel: "Example Startup Board",
+          sourceJobId: "60110",
+          postedAt: null,
+          salaryText: "$180K - $200K",
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: "Full-time",
+          summary: "Build developer tools.",
+          description: "Full role description for Senior Engineer at Acme.",
+          facts: { fullListingRead: true },
+          listingCardEvidence: {
+            url: preRedirectUrl,
+            sourceId: "board-14",
+            fingerprint: firstPrep.cards[0]!.evidenceFingerprint!,
+          },
+        },
+      ],
+    });
+    expect(saved.added).toHaveLength(1);
+    const daySixCard = {
+      ...dayOneCard,
+      text: "Acme (W22)•Developer tools(6 days ago)Senior Engineer\nRemote (US)\n$180K - $200K",
+      cardFingerprint: "fp-day-6",
+    };
+    const repeat = store.prepareListingCards([daySixCard]);
+    expect(repeat.refreshUrls).toEqual([]);
+    expect(repeat.cards[0]!.evidenceFingerprint).toBe(
+      firstPrep.cards[0]!.evidenceFingerprint,
+    );
+    expect(store.findKnownUrls([preRedirectUrl, canonicalUrl])).toEqual([
+      preRedirectUrl,
+      canonicalUrl,
+    ]);
+    expect(store.knownListingsByUrl([preRedirectUrl]).get(preRedirectUrl)?.id).toBe(
+      saved.added[0],
+    );
+
+    // Real non-age parenthesized change (e.g. location/cohort) still triggers refresh.
+    const changedCard = {
+      ...daySixCard,
+      text: "Acme (W22)•Developer tools(6 days ago)Senior Engineer\nRemote (EU)\n$180K - $200K",
+      cardFingerprint: "fp-eu",
+    };
+    expect(store.prepareListingCards([changedCard]).refreshUrls).toEqual([
+      preRedirectUrl,
+    ]);
+  } finally {
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

@@ -10,7 +10,7 @@ function browser(options: { window?: number; separateWindow?: boolean; state?: "
   let normal = options.window
   let next = 10
   const groups = new Map<number, { id: number; windowId: number; title: string }>()
-  const tabs = new Map<number, { id: number; windowId: number; active: boolean; url: string; groupId: number; pinned?: boolean; index?: number }>()
+  const tabs = new Map<number, { id: number; windowId: number; active: boolean; url: string; title?: string; groupId: number; pinned?: boolean; index?: number }>()
   const createWindow = vi.fn(async () => {
     await Promise.resolve()
     const id = 81
@@ -260,4 +260,14 @@ test("a separate window keeps the person's selection during subsequent tasks", a
   expect(host.tabs.get(2)?.active).toBe(true)
   expect(host.windowUpdate).not.toHaveBeenCalled()
   expect(host.createWindow).toHaveBeenCalledOnce()
+})
+
+test("focusTab activates the tab, unminimizes minimized windows, and returns window title metadata", async () => {
+  const host = browser({window:71, state:"minimized"})
+  host.tabs.set(15, {id:15, windowId:71, active:false, url:"https://jobs.example.test/apply", title:"Apply - Acme", groupId:42})
+  ;(chrome.windows as unknown as { get: ReturnType<typeof vi.fn> }).get = vi.fn().mockResolvedValue({id:71, focused:false, state:"minimized"})
+  const {focusTab} = await import("./tabs")
+  await expect(focusTab(15)).resolves.toEqual({windowId:71, title:"Apply - Acme"})
+  expect(host.tabs.get(15)?.active).toBe(true)
+  expect(host.windowUpdate).toHaveBeenCalledWith(71, {focused:true, state:"normal"})
 })
