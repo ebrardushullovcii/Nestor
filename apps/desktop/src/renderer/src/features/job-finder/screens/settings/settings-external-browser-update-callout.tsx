@@ -20,7 +20,7 @@ export function CompanionUpdateCallout(props: {
         </p>
         <p>
           Open{" "}
-          <code className="rounded bg-background/40 px-1 py-0.5 font-mono text-[0.92em]">
+          <code className="rounded bg-background/40 px-1 py-0.5 font-mono text-xs">
             chrome://extensions
           </code>
           , find Nestor Companion, and click the Reload icon so manual submits
