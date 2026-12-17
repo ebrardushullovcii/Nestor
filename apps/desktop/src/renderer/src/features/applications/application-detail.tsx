@@ -1558,7 +1558,7 @@ function TimelineItem(props: {
         <Checkbox
           aria-label={`${event.title} done`}
           checked={event.doneAt !== null}
-          className="mt-0.5"
+          className="translate-y-0.5"
           onCheckedChange={(checked) => void toggle(checked === true)}
         />
       ) : null}

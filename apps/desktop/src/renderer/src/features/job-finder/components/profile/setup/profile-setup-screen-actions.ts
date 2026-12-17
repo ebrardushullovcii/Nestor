@@ -63,8 +63,16 @@ function normalizeSetupProfileValues(
       "currentLocation",
       profile.currentLocation,
     );
+  const structuredLocationChanged =
+    values.identity.currentCity.trim() !== (profile.currentCity?.trim() ?? "") ||
+    values.identity.currentRegion.trim() !==
+      (profile.currentRegion?.trim() ?? "") ||
+    values.identity.currentCountry.trim() !==
+      (profile.currentCountry?.trim() ?? "");
   const locationChanged =
-    !storesOwnLocation && setupLocation !== persistedLocation;
+    !storesOwnLocation &&
+    !structuredLocationChanged &&
+    setupLocation !== persistedLocation;
   const locationParts = setupLocation
     .split(",")
     .map((part) => part.trim())

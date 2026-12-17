@@ -388,7 +388,9 @@ describe("Apply retry pacing with a controlled synthetic provider", () => {
 
       // Provider recovers -> all 3 concurrent Apply runs finish cleanly.
       failing = false;
-      await vi.advanceTimersByTimeAsync(30_000);
+      // Allow the outstanding sustained-outage probe to wake, then
+      // exercise every queued caller against the recovered provider.
+      await vi.advanceTimersByTimeAsync(121_000);
       const results = await Promise.all(runs);
       for (let index = 0; index < results.length; index += 1) {
         expect(results[index]?.outcome).toBe("prepared");

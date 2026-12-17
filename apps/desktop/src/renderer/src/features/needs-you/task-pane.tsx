@@ -791,7 +791,7 @@ export function TaskPane(props: {
                             ? "Nestor could not prove this button only moves the form to its next step, so pressing it is yours."
                             : task.askReason.check ===
                                 "eligibility_conflict_confirmation"
-                              ? "This job states an eligibility requirement that conflicts with your profile, and your setting asks once before applying."
+                              ? "A job requirement conflicts with your profile. “Ask for each job” was on when Nestor paused this application. Changing the setting later leaves this decision open."
                               : ASK_REASON_LEAD[task.askReason.kind]}
                   </p>
                   {task.askReason.detail &&
@@ -1114,7 +1114,7 @@ export function TaskPane(props: {
                       // Named by the short line; the longer one describes it.
                       aria-describedby={rememberHint}
                       checked={draft.remember}
-                      className="mt-0.5"
+                      className="translate-y-0.5"
                       onCheckedChange={(value) =>
                         edit({ remember: value === true })
                       }
@@ -1228,7 +1228,7 @@ export function TaskPane(props: {
               {task.kind !== "other" ? (
                 <p className="text-sm text-foreground-muted">
                   {task.kind === "captcha"
-                    ? "Open the kept form in Nestor’s browser to complete the CAPTCHA, then press Check again."
+                    ? "Open the application in Nestor’s browser to complete the CAPTCHA, then press Check again."
                     : "Finish this step in the browser. Waiting applications continue automatically once their pages are accessible."}
                 </p>
               ) : null}
@@ -1255,7 +1255,7 @@ export function TaskPane(props: {
                     data-captcha-form-link={formUrl}
                     disabled={busy}
                     onClick={() => void act(() => openInNestor(false))}
-                    title="Open the kept form in Nestor’s browser"
+                    title="Open the application in Nestor’s browser"
                   >
                     {formUrl}
                   </TextLink>
@@ -1316,6 +1316,19 @@ export function TaskPane(props: {
                   {CONFIRM_STEP_DONE_ACTION}
                 </Button>
               </div>
+              {single && record && (task.kind === "captcha" || task.kind === "other") &&
+              (record.handoffStep || record.reviewCard?.answers.length || record.reviewCard?.letter ||
+                record.resumeFilePath || record.reviewCard?.attachments.length) ? (
+                <Disclosure summary="Answer sheet and résumé">
+                  <OwnBrowserFinish
+                    resourcesOnly
+                    record={record}
+                    disabled={busy}
+                    onOpen={() => void act(() => openInNestor(false))}
+                    onSettle={null}
+                  />
+                </Disclosure>
+              ) : null}
             </>
           )}
           {details.applications.length > 1 ? (

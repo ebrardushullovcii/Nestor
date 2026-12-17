@@ -36,6 +36,7 @@ let searchService: JobSearchService | null = null;
 let searchServicePending: Promise<JobSearchService> | null = null;
 let createSearchService: (() => Promise<JobSearchService>) | null = null;
 let closing = false;
+let searchStopGeneration = 0;
 let startupScoreTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeStoreChanges: (() => void) | null = null;
 const subscribers = new Set<WebContents>();
@@ -111,6 +112,7 @@ export function setJobSearchServiceFactory(
 export async function getSearchService(): Promise<JobSearchService> {
   if (closing) throw new Error("Job search is shutting down.");
   if (searchService) return searchService;
+  const stopGenerationAtStart = searchStopGeneration;
   if (!createSearchService) {
     // The search runs on Job Finder's browser and AI; starting its runtime
     // registers how to build it.
@@ -128,6 +130,12 @@ export async function getSearchService(): Promise<JobSearchService> {
         throw new Error("Job search is shutting down.");
       }
       if (searchServicePending !== pending) return service;
+      // If stop_search arrived while this runner was booting (potentially after
+      // it already read an interrupted `running` row from SQLite), stop it
+      // synchronously before exposing the service or starting new work.
+      if (searchStopGeneration !== stopGenerationAtStart) {
+        service.stop();
+      }
       searchService = service;
       // What main sends is checked here; the preload passes it through. A bad
       // status is dropped with a warning rather than thrown into the runner.
@@ -192,6 +200,26 @@ async function getJobCommandRunner(): Promise<RunJobCommand> {
           return (await startJobFinderRuntime()).siteProfiles;
         },
         currentSearch: () => searchService,
+        onStopPendingSearch: () => {
+          searchStopGeneration += 1;
+          if (searchService) return;
+          const persisted = JobSearchStatusSchema.safeParse(
+            readPersistedJobSearchStatus(getJobStore()),
+          );
+          if (persisted.success) {
+            broadcastToJobSubscribers(
+              JOBS_SEARCH_STATUS_CHANNEL,
+              persisted.data,
+            );
+            for (const listener of [...searchStatusListeners]) {
+              try {
+                listener(persisted.data);
+              } catch {
+                // Isolate main-process listener errors.
+              }
+            }
+          }
+        },
         readScorerRoute: async () => {
           // Fit may use a different model and price from the primary client.
           const { resolveDesktopAiRouting } = await import(

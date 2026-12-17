@@ -29,6 +29,8 @@ export interface SourceWork {
   screened: number;
   collected: boolean;
   accessBlocked: boolean;
+  /** Whether a terminal non-healthy site health update was recorded in this run. */
+  healthRecorded: boolean;
   counted: boolean;
   notes: string[];
   /** The notes come from an attempt that read listings or finished. */
@@ -74,6 +76,7 @@ export function sourceWork(
     screened: 0,
     collected: false,
     accessBlocked: false,
+    healthRecorded: false,
     counted: false,
     notes: [],
     notesRead: false,

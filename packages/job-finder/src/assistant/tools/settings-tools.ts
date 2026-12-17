@@ -4,6 +4,7 @@ import {
   AiBehaviorPreferenceSchema,
   ApplicationAttestationKindSchema,
   ApplicationApplyModeSchema,
+  ApplicationSalaryDisclosureRuleSchema,
   CoverLetterPolicySchema,
   EligibilityConflictBehaviorSchema,
   ProfileAssistantInitiativeSchema,
@@ -35,6 +36,8 @@ const describeLevel = (level: keyof typeof SPEED_LEVELS) => {
 
 const SETTINGS_LABELS: Record<string, string> = {
   applicationAutomationMode: "Apply mode",
+  salaryDisclosure: "Pay questions",
+  convertSalaryCurrency: "Convert salary currency",
   resumeTemplateId: "Resume template",
   fontPreset: "Font",
   resumeApplicationMode: "Resume level",
@@ -104,7 +107,7 @@ export const readSettingsTool = defineTool({
   name: "read_settings",
   group: "settings",
   description:
-    "Reads Settings including writeResumesOnShortlist (write now or prepare on demand), apply mode, template and font, cover letters, AI behavior and available resume templates. The default resume level belongs to Profile > Preferences.",
+    "Reads Settings: writeResumesOnShortlist, apply mode, salaryDisclosure, convertSalaryCurrency, template/font, cover letters, AI behavior, and resume templates (default resume level is in Settings > Resumes).",
   parameters: json.object({}),
   input: z.object({}).passthrough(),
   label: () => "Reading your settings",
@@ -112,11 +115,15 @@ export const readSettingsTool = defineTool({
   async execute(_input, { ports }) {
     const snapshot = await ports.readPersonalState();
     return {
-      summary: `Apply mode ${snapshot.settings.applicationAutomationMode ?? "confirm_before_submit"}. Profile > Preferences resume level: ${defaultResumeLevelLabel(snapshot)}.`,
+      summary: `Apply mode ${snapshot.settings.applicationAutomationMode ?? "confirm_before_submit"}. Settings > Resumes resume level: ${defaultResumeLevelLabel(snapshot)}.`,
       data: {
         applyMode:
           snapshot.settings.applicationAutomationMode ??
           "confirm_before_submit",
+        salaryDisclosure:
+          snapshot.settings.salaryDisclosure ?? "pause_for_user",
+        convertSalaryCurrency:
+          snapshot.settings.convertSalaryCurrency !== false,
         resumeLevel: defaultResumeLevelLabel(snapshot),
         resumeTemplateId: snapshot.settings.resumeTemplateId,
         fontPreset: snapshot.settings.fontPreset,
@@ -149,9 +156,16 @@ export const updateApplySettingsTool = defineTool({
   name: "update_apply_settings",
   group: "settings",
   description:
-    "Changes how applying works by default: fill and leave for the person's click (confirm_before_submit) or send for them (autonomous_submit), resume template, font, cover letter preference, or the default resume level (original_resume or tailored_per_job). Saved with Undo. Only when the person asks to change the default: to send applications they told you to send, use send_application and leave this alone.",
+    "Changes default applying settings: apply mode (confirm_before_submit or autonomous_submit), salaryDisclosure (answer_from_profile or pause_for_user), convertSalaryCurrency (boolean, default true), template, font, coverLetter, or resumeApplicationMode (original_resume or tailored_per_job). Saved with Undo. Defaults only—use send_application to send specific jobs.",
   parameters: json.object({
     applicationAutomationMode: json.enumOf(ApplicationApplyModeSchema.options),
+    salaryDisclosure: json.enumOf(
+      ApplicationSalaryDisclosureRuleSchema.options,
+      "answer_from_profile uses saved pay facts; pause_for_user pauses for required pay.",
+    ),
+    convertSalaryCurrency: json.boolean(
+      "True (default) converts saved pay to employer currency; false pauses when currencies differ.",
+    ),
     resumeTemplateId: json.string(),
     fontPreset: json.string(),
     resumeApplicationMode: json.enumOf(["tailored_per_job", "original_resume"]),
@@ -215,6 +229,9 @@ export const updateAiBehaviorTool = defineTool({
       applying: json.object({
         representMe: json.boolean(
           'Explicit affirmative opt-in authorizing Nestor to act as the person\'s representative even on "own words / no generic AI" prompts, alongside routine form filling and enabled agreements. Default false (routine filling and enabled declarations remain active when false). Never permits falsely certifying "I did not use AI".',
+        ),
+        workHistoryComplete: json.boolean(
+          "Settings › Applying: \"My CV history is complete — answer No for unlisted employers\". True tells Apply the original resume and Profile list every employer the person has worked for, so it answers No for an employer absent there instead of asking. Change only when the person asks.",
         ),
         eligibilityConflictBehavior: json.enumOf(
           EligibilityConflictBehaviorSchema.options,
@@ -448,7 +465,7 @@ export const setDefaultResumeLevelTool = defineTool({
   name: "set_default_resume_level",
   group: "settings",
   description:
-    "Sets Profile > Preferences > Resume level for newly shortlisted jobs: Original, Light, Tailored, Aggressive. Existing jobs keep their levels. Use for default requests; set_resume_level changes only named jobs. This setting is not in Settings.",
+    "Sets Settings > Resumes > Resume level for newly shortlisted jobs: Original, Light, Tailored, Aggressive. Existing jobs keep their levels. Use for default requests; set_resume_level changes only named jobs.",
   parameters: json.object(
     { level: json.enumOf(["original", "light", "tailored", "aggressive"]) },
     ["level"],
@@ -485,7 +502,7 @@ export const setDefaultResumeLevelTool = defineTool({
       );
     return {
       ...result,
-      summary: `The saved default resume level in Profile > Preferences is ${actual[0]!.toUpperCase()}${actual.slice(1)}. Existing job choices are preserved.`,
+      summary: `The saved default resume level in Settings > Resumes is ${actual[0]!.toUpperCase()}${actual.slice(1)}. Existing job choices are preserved.`,
       data: {
         ...(result.data as Record<string, unknown>),
         defaultResumeLevel: actual,

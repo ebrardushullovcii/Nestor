@@ -53,6 +53,7 @@ import {
 import { coalesceScreening } from "./coalesce-screening";
 import {
   createKnownUrlLookupWithDetails,
+  markBrowserExtractedCard,
   type KnownPostingDetailsLookup,
 } from "./known-postings";
 
@@ -147,6 +148,7 @@ export interface JobSearchEngine {
     prefixWarm?: boolean;
     request?: string;
     postedWithin?: "week" | "month" | "any";
+    assessmentDate?: string;
     jobs: Parameters<typeof fitJobs>[0]["jobs"];
     context: JobSearchContext;
     signal: AbortSignal;
@@ -321,54 +323,59 @@ export function createListingSearchEngine(deps: {
         jobs: readonly JobPosting[],
         activeOpenings = false,
       ): ListingCard[] =>
-        jobs.map((job) => ({
-          url: job.canonicalUrl,
-          title: job.title,
-          text: [job.title, job.company, job.location, job.description].join(
-            "\n",
-          ),
-          cardFingerprint: createHash("sha256")
-            .update(JSON.stringify(job.title.trim().toLowerCase()))
-            .digest("hex")
-            .slice(0, 32),
-          sourceId: target.id,
-          sourceLabel: target.label,
-          ...(job.sourceJobId ? { sourceJobId: job.sourceJobId } : {}),
-          ...(job.company && job.company !== "Company not stated on card"
-            ? { companyHint: job.company }
-            : {}),
-          ...(job.location && job.location !== "Location not stated on card"
-            ? { locationHint: job.location }
-            : {}),
-          ...(job.postedAt ? { postedAt: job.postedAt } : {}),
-          postedAtObservedAt: job.discoveredAt,
-          ...cardDateFields(job),
-          ...(activeOpenings ? { listsOnlyActiveOpenings: true } : {}),
-          ...(job.searchRejection?.category === "closed"
-            ? { closed: true }
-            : {}),
-          ...(job.searchRejection
-            ? { searchRejection: job.searchRejection }
-            : {}),
-          ...(job.listingDetailFetch?.outcome === "enriched"
-            ? {
-                listingText: job.description,
-                providerFacts: {
-                  company: job.company,
-                  location: job.location,
-                  workModes: job.workMode,
-                  employmentType: job.employmentType ?? null,
-                  salaryText: job.salaryText ?? null,
-                  facts: {
-                    ...listingFactsFromPosting(job, true),
-                    postingDateEvidence: postingDateEvidenceOf(job),
+        jobs.map((job) => {
+          const card: ListingCard = {
+            url: job.canonicalUrl,
+            title: job.title,
+            text: [job.title, job.company, job.location, job.description].join(
+              "\n",
+            ),
+            cardFingerprint: createHash("sha256")
+              .update(JSON.stringify(job.title.trim().toLowerCase()))
+              .digest("hex")
+              .slice(0, 32),
+            sourceId: target.id,
+            sourceLabel: target.label,
+            ...(job.sourceJobId ? { sourceJobId: job.sourceJobId } : {}),
+            ...(job.company && job.company !== "Company not stated on card"
+              ? { companyHint: job.company }
+              : {}),
+            ...(job.location && job.location !== "Location not stated on card"
+              ? { locationHint: job.location }
+              : {}),
+            ...(job.postedAt ? { postedAt: job.postedAt } : {}),
+            postedAtObservedAt: job.discoveredAt,
+            ...cardDateFields(job),
+            ...(activeOpenings ? { listsOnlyActiveOpenings: true } : {}),
+            ...(job.searchRejection?.category === "closed"
+              ? { closed: true }
+              : {}),
+            ...(job.searchRejection
+              ? { searchRejection: job.searchRejection }
+              : {}),
+            ...(job.listingDetailFetch?.outcome === "enriched"
+              ? {
+                  listingText: job.description,
+                  providerFacts: {
+                    company: job.company,
+                    location: job.location,
+                    workModes: job.workMode,
+                    employmentType: job.employmentType ?? null,
+                    salaryText: job.salaryText ?? null,
+                    facts: {
+                      ...listingFactsFromPosting(job, true),
+                      postingDateEvidence: postingDateEvidenceOf(job),
+                    },
+                    applyUrl: job.applicationUrl ?? null,
+                    postedAt: job.postedAt ?? null,
                   },
-                  applyUrl: job.applicationUrl ?? null,
-                  postedAt: job.postedAt ?? null,
-                },
-              }
-            : {}),
-        }));
+                }
+              : {}),
+          };
+          return job.listingDetailFetch?.outcome === "enriched"
+            ? card
+            : markBrowserExtractedCard(card);
+        });
       // The browser collector merges the fallback's cards and coverage. Keep
       // the model's access reason alongside that merged result.
       let blockedBy: SourceInventory["blockedBy"];
@@ -616,6 +623,14 @@ export function createListingSearchEngine(deps: {
             ? { stoppedAtBoundary: true }
             : {}),
           ...(activeOpeningsFallback ? { listsOnlyActiveOpenings: true } : {}),
+          ...(!cards.length &&
+          complete &&
+          !needsYou &&
+          !blockedBy &&
+          phaseMode === "structured_finish" &&
+          (result.agentMetadata?.pagesCovered ?? 0) > 0
+            ? { emptyConfirmed: true }
+            : {}),
           ...(!complete && !reportedFinish && !needsYou && !blockedBy
             ? { cutShort: true }
             : {}),
@@ -936,7 +951,10 @@ export function createListingSearchEngine(deps: {
       }
       const context = input.context;
       const result: ReadListingResult = { jobs: [], failures: [] };
-      const keep = async (card: ListingCard, part: ReadListingResult) => {
+      const keep = async (
+        cards: readonly ListingCard[],
+        part: ReadListingResult,
+      ) => {
         const kept = onRead
           ? await followBoardApplyLinks(part, readPage, input.signal)
           : part;
@@ -944,28 +962,59 @@ export function createListingSearchEngine(deps: {
         result.failures.push(...kept.failures);
         if (kept.indexes?.length) (result.indexes ??= []).push(...kept.indexes);
         if (kept.closed?.length) (result.closed ??= []).push(...kept.closed);
-        await onRead?.([card], kept);
+        await onRead?.(cards, kept);
       };
-      for (const card of input.cards) {
+      // Group contiguous same-source cards into bounded passive browser chunks
+      // (lead chunk of 2 establishes shared site chrome on call 0 without a
+      // cold seed call and streams quickly; subsequent chunks of up to 4
+      // amortize page_read prefix/reasoning tokens and deliver full fit batches).
+      // Per-host rendered reads are already serialized by `browser` host queue.
+      const passiveChunks: ListingCard[][] = [];
+      if (deps.browserRuntime.readRenderedPage) {
+        let index = 0;
+        while (index < input.cards.length) {
+          const sourceId = input.cards[index]!.sourceId;
+          let runEnd = index + 1;
+          while (
+            runEnd < input.cards.length &&
+            input.cards[runEnd]!.sourceId === sourceId
+          ) {
+            runEnd += 1;
+          }
+          let cursor = index;
+          let firstInRun = true;
+          while (cursor < runEnd) {
+            const size = firstInRun ? 2 : 4;
+            passiveChunks.push(
+              input.cards.slice(cursor, Math.min(runEnd, cursor + size)),
+            );
+            cursor += size;
+            firstInRun = false;
+          }
+          index = runEnd;
+        }
+      } else {
+        for (const card of input.cards) passiveChunks.push([card]);
+      }
+      for (const chunk of passiveChunks) {
         input.signal.throwIfAborted();
-        // One listing's complete result, handed over when onRead is given.
-        const own: ReadListingResult = { jobs: [], failures: [] };
-        const traceScope = {
-          sourceId: card.sourceId,
+        const chunkSourceId = chunk[0]!.sourceId;
+        const chunkSiteId = parseUsageSiteId(chunkSourceId);
+        const passiveTraceScope = {
+          sourceId: chunkSourceId,
           sourceUrl: undefined,
-          listingUrl: card.url,
+          listingUrl: chunk.length === 1 ? chunk[0]!.url : undefined,
         };
-        const cardSiteId = parseUsageSiteId(card.sourceId);
         const passive = deps.browserRuntime.readRenderedPage
           ? await withModelUsageContext(
-              { siteId: cardSiteId, jobId: null, applicationId: null },
+              { siteId: chunkSiteId, jobId: null, applicationId: null },
               () =>
-                withTraceScope(traceScope, () =>
+                withTraceScope(passiveTraceScope, () =>
                   readListings({
                     client,
                     conversationKey: modelConversationKeys.listingPageReading(),
                     ...modelContext(),
-                    cards: [card],
+                    cards: chunk,
                     lane: "browser",
                     continueInBrowser: true,
                     signal: input.signal,
@@ -975,161 +1024,194 @@ export function createListingSearchEngine(deps: {
                 ),
             )
           : null;
-        if (
-          passive &&
-          (!deps.browserRuntime.runAgentDiscovery ||
-            !passive.failures.some((failure) => failure.requiresBrowser))
-        ) {
-          await keep(card, passive);
-          continue;
+        const escalatingUrls =
+          passive && deps.browserRuntime.runAgentDiscovery
+            ? new Set(
+                passive.failures
+                  .filter((failure) => failure.requiresBrowser)
+                  .map((failure) => failure.url),
+              )
+            : new Set<string>();
+        const settledCards = passive
+          ? chunk.filter((card) => !escalatingUrls.has(card.url))
+          : [];
+        const escalatingCards = passive
+          ? chunk.filter((card) => escalatingUrls.has(card.url))
+          : chunk;
+        if (passive && settledCards.length > 0) {
+          const settledResult: ReadListingResult =
+            escalatingCards.length === 0
+              ? passive
+              : {
+                  jobs: passive.jobs,
+                  failures: passive.failures.filter(
+                    (failure) => !escalatingUrls.has(failure.url),
+                  ),
+                  ...(passive.indexes?.length
+                    ? { indexes: passive.indexes }
+                    : {}),
+                  ...(passive.closed?.length ? { closed: passive.closed } : {}),
+                };
+          await keep(settledCards, settledResult);
         }
-        try {
-          const discovery = await withModelUsageContext(
-            { siteId: cardSiteId, jobId: null, applicationId: null },
-            () =>
-              withTraceScope(traceScope, () =>
-                readListingInBrowser(
-                  {
-                    browserRuntime: deps.browserRuntime,
-                    aiClient: deps.aiClient,
-                  },
-                  {
-                    listing: {
-                      url: card.url,
-                      title: card.title,
-                      text: card.text,
+        for (const card of escalatingCards) {
+          input.signal.throwIfAborted();
+          // One listing's complete result, handed over when onRead is given.
+          const own: ReadListingResult = { jobs: [], failures: [] };
+          const traceScope = {
+            sourceId: card.sourceId,
+            sourceUrl: undefined,
+            listingUrl: card.url,
+          };
+          const cardSiteId = parseUsageSiteId(card.sourceId);
+          try {
+            const discovery = await withModelUsageContext(
+              { siteId: cardSiteId, jobId: null, applicationId: null },
+              () =>
+                withTraceScope(traceScope, () =>
+                  readListingInBrowser(
+                    {
+                      browserRuntime: deps.browserRuntime,
+                      aiClient: deps.aiClient,
                     },
-                    sourceId: card.sourceId,
-                    sourceLabel: card.sourceLabel,
-                    ...(passive ? { afterRenderedRead: true } : {}),
-                    context,
-                    signal: input.signal,
-                  },
-                ),
-              ),
-          );
-          const indexUrl = discovery.agentMetadata?.listingIndexUrl;
-          if (indexUrl)
-            (own.indexes ??= []).push({ requestedUrl: card.url, indexUrl });
-          const discoveredJobs = indexUrl ? [] : discovery.jobs;
-          const requestedJob =
-            discoveredJobs.find(
-              (job) => job.requestedListingMatch?.same === true,
-            ) ??
-            discoveredJobs.find(
-              (job) =>
-                job.canonicalUrl === card.url &&
-                job.requestedListingMatch?.same !== false,
-            ) ??
-            (() => {
-              const enriched = discoveredJobs.filter(
-                (job) =>
-                  job.listingDetailFetch?.outcome === "enriched" &&
-                  job.requestedListingMatch?.same !== false,
-              );
-              return enriched.length === 1 ? enriched[0] : undefined;
-            })() ??
-            (discoveredJobs.length === 1 &&
-            discoveredJobs[0]?.requestedListingMatch?.same !== false
-              ? discoveredJobs[0]
-              : undefined);
-          for (const job of discoveredJobs) {
-            const isRequested = job === requestedJob;
-            const postingDateEvidence = postingDateEvidenceOf(job);
-            const fullListingRead =
-              job.listingDetailFetch?.outcome === "enriched";
-            own.jobs.push({
-              ...(isRequested && card.evidenceFingerprint
-                ? {
-                    listingCardEvidence: {
-                      url: card.url,
+                    {
+                      listing: {
+                        url: card.url,
+                        title: card.title,
+                        text: card.text,
+                      },
                       sourceId: card.sourceId,
-                      fingerprint: card.evidenceFingerprint,
+                      sourceLabel: card.sourceLabel,
+                      ...(passive ? { afterRenderedRead: true } : {}),
+                      context,
+                      signal: input.signal,
                     },
-                  }
-                : {}),
-              ...(isRequested && job.canonicalUrl !== card.url
-                ? { alternateUrls: [card.url] }
-                : {}),
-              title: job.title,
-              company: job.company,
-              location: job.location,
-              workModes: job.workMode,
-              // The model gets the requested identity and the landed page;
-              // its canonical URL can resolve an observed login redirect.
-              url: job.canonicalUrl,
-              applyUrl: job.applicationUrl ?? null,
-              sourceId: card.sourceId,
-              sourceLabel: card.sourceLabel,
-              sourceJobId: job.sourceJobId ?? null,
-              postedAt:
-                job.postedAt ??
-                (isRequested
-                  ? (card.providerFacts?.postedAt ?? card.postedAt)
-                  : null) ??
-                null,
-              description: job.description,
-              // An index the agent walked yields cards, not read postings.
-              facts: {
-                ...listingFactsFromPosting(job, fullListingRead),
-                ...(isRequested
-                  ? listingCardFacts(
-                      { ...card, ...cardDateFields(job) },
-                      job.description,
-                      fullListingRead,
-                      { detailDate: postingDateEvidence?.detail },
-                    )
-                  : { postingDateEvidence }),
-              },
-              summary: job.summary,
-              seniority: job.seniority ?? null,
-              employmentType: job.employmentType ?? null,
-              salaryText: job.salaryText ?? null,
-              salaryMin: job.normalizedCompensation.minAmount ?? null,
-              salaryMax: job.normalizedCompensation.maxAmount ?? null,
-              salaryCurrency: job.normalizedCompensation.currency ?? null,
-              ...(job.searchRejection?.category === "closed"
-                ? { hiddenReason: `Closed: ${job.searchRejection.reason}` }
-                : {}),
-            });
-          }
-          // Keep sibling postings, but only the requested vacancy can
-          // settle its own queue entry. A saved preview stays retryable.
-          const requestedListingRead =
-            requestedJob?.listingDetailFetch?.outcome === "enriched" ||
-            requestedJob?.searchRejection?.category === "closed";
-          const accessReason = discovery.agentMetadata?.accessBlockerReason;
-          if (
-            !indexUrl &&
-            !requestedListingRead &&
-            (!requestedJob || accessReason)
-          )
+                  ),
+                ),
+            );
+            const indexUrl = discovery.agentMetadata?.listingIndexUrl;
+            if (indexUrl)
+              (own.indexes ??= []).push({ requestedUrl: card.url, indexUrl });
+            const discoveredJobs = indexUrl ? [] : discovery.jobs;
+            const requestedJob =
+              discoveredJobs.find(
+                (job) => job.requestedListingMatch?.same === true,
+              ) ??
+              discoveredJobs.find(
+                (job) =>
+                  job.canonicalUrl === card.url &&
+                  job.requestedListingMatch?.same !== false,
+              ) ??
+              (() => {
+                const enriched = discoveredJobs.filter(
+                  (job) =>
+                    job.listingDetailFetch?.outcome === "enriched" &&
+                    job.requestedListingMatch?.same !== false,
+                );
+                return enriched.length === 1 ? enriched[0] : undefined;
+              })() ??
+              (discoveredJobs.length === 1 &&
+              discoveredJobs[0]?.requestedListingMatch?.same !== false
+                ? discoveredJobs[0]
+                : undefined);
+            for (const job of discoveredJobs) {
+              const isRequested = job === requestedJob;
+              const postingDateEvidence = postingDateEvidenceOf(job);
+              const fullListingRead =
+                job.listingDetailFetch?.outcome === "enriched";
+              own.jobs.push({
+                ...(isRequested && card.evidenceFingerprint
+                  ? {
+                      listingCardEvidence: {
+                        url: card.url,
+                        sourceId: card.sourceId,
+                        fingerprint: card.evidenceFingerprint,
+                      },
+                    }
+                  : {}),
+                ...(isRequested && job.canonicalUrl !== card.url
+                  ? { alternateUrls: [card.url] }
+                  : {}),
+                title: job.title,
+                company: job.company,
+                location: job.location,
+                workModes: job.workMode,
+                // The model gets the requested identity and the landed page;
+                // its canonical URL can resolve an observed login redirect.
+                url: job.canonicalUrl,
+                applyUrl: job.applicationUrl ?? null,
+                sourceId: card.sourceId,
+                sourceLabel: card.sourceLabel,
+                sourceJobId: job.sourceJobId ?? null,
+                postedAt:
+                  job.postedAt ??
+                  (isRequested
+                    ? (card.providerFacts?.postedAt ?? card.postedAt)
+                    : null) ??
+                  null,
+                description: job.description,
+                // An index the agent walked yields cards, not read postings.
+                facts: {
+                  ...listingFactsFromPosting(job, fullListingRead),
+                  ...(isRequested
+                    ? listingCardFacts(
+                        { ...card, ...cardDateFields(job) },
+                        job.description,
+                        fullListingRead,
+                        { detailDate: postingDateEvidence?.detail },
+                      )
+                    : { postingDateEvidence }),
+                },
+                summary: job.summary,
+                seniority: job.seniority ?? null,
+                employmentType: job.employmentType ?? null,
+                salaryText: job.salaryText ?? null,
+                salaryMin: job.normalizedCompensation.minAmount ?? null,
+                salaryMax: job.normalizedCompensation.maxAmount ?? null,
+                salaryCurrency: job.normalizedCompensation.currency ?? null,
+                ...(job.searchRejection?.category === "closed"
+                  ? { hiddenReason: `Closed: ${job.searchRejection.reason}` }
+                  : {}),
+              });
+            }
+            // Keep sibling postings, but only the requested vacancy can
+            // settle its own queue entry. A saved preview stays retryable.
+            const requestedListingRead =
+              requestedJob?.listingDetailFetch?.outcome === "enriched" ||
+              requestedJob?.searchRejection?.category === "closed";
+            const accessReason = discovery.agentMetadata?.accessBlockerReason;
+            if (
+              !indexUrl &&
+              !requestedListingRead &&
+              (!requestedJob || accessReason)
+            )
+              own.failures.push({
+                url: card.url,
+                reason:
+                  discovery.warning ??
+                  (accessReason === "site_protection"
+                    ? "A browser security check blocked this vacancy."
+                    : "The browser agent did not finish reading this vacancy."),
+                ...(accessReason === "auth_required"
+                  ? { needsYou: true, blockedBy: "sign_in" as const }
+                  : accessReason === "manual_step_required"
+                    ? { needsYou: true }
+                    : {}),
+              });
+          } catch (error) {
+            input.signal.throwIfAborted();
+            if (
+              getRejectedModelRequest(error) ||
+              getAiProviderAccessFailure(error)
+            )
+              throw error;
             own.failures.push({
               url: card.url,
-              reason:
-                discovery.warning ??
-                (accessReason === "site_protection"
-                  ? "A browser security check blocked this vacancy."
-                  : "The browser agent did not finish reading this vacancy."),
-              ...(accessReason === "auth_required"
-                ? { needsYou: true, blockedBy: "sign_in" as const }
-                : accessReason === "manual_step_required"
-                  ? { needsYou: true }
-                  : {}),
+              reason: error instanceof Error ? error.message : String(error),
             });
-        } catch (error) {
-          input.signal.throwIfAborted();
-          if (
-            getRejectedModelRequest(error) ||
-            getAiProviderAccessFailure(error)
-          )
-            throw error;
-          own.failures.push({
-            url: card.url,
-            reason: error instanceof Error ? error.message : String(error),
-          });
+          }
+          await keep([card], own);
         }
-        await keep(card, own);
       }
       return onRead
         ? result

@@ -2,6 +2,7 @@ import type { StoredResume } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
 import { describeResumeFailure, LEVEL_LABEL } from "./resume-format";
+import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
 
 /**
  * Honest, structured failure and recovery notice for Shortlisted's resume pane.
@@ -18,6 +19,7 @@ export function ResumeFailureNotice({
   onRestorePrevious,
   onOpenNeedsYou,
   onOpenAiSettings,
+  onDismiss,
 }: {
   resume: StoredResume | null;
   canApply: boolean;
@@ -28,8 +30,17 @@ export function ResumeFailureNotice({
   onRestorePrevious?: (() => void) | undefined;
   onOpenNeedsYou?: () => void;
   onOpenAiSettings?: () => void;
+  /** Closes this notice; the pane shows it again once the failure changes. */
+  onDismiss?: (() => void) | undefined;
 }) {
   if (!resume || applyHasTakenOver) return null;
+
+  const dismissAction = onDismiss ? (
+    <ResumeNoticeDismissButton
+      label="resume problem notice"
+      onDismiss={onDismiss}
+    />
+  ) : null;
 
   const canRestorePrevious = Boolean(
     resume.previousLevel && resume.levelChangeId && onRestorePrevious,
@@ -62,6 +73,7 @@ export function ResumeFailureNotice({
           {`Your earlier ${previousLabel} resume was kept.`}
         </span>
         {restoreAction}
+        {dismissAction}
       </div>
     );
   }
@@ -70,26 +82,29 @@ export function ResumeFailureNotice({
     const info = resume.failure ? describeResumeFailure(resume.failure) : null;
     return (
       <div
-        className="grid max-h-48 gap-1.5 overflow-auto wrap-anywhere text-sm text-foreground-soft"
+        className={FAILURE_NOTICE_CLASS}
         data-posting-read-error
         data-resume-failure-kind={resume.failure?.kind}
         role="status"
       >
-        {info ? (
-          <p className="font-medium text-foreground">{info.heading}</p>
-        ) : null}
-        <p className="text-(--warning-text)">{resume.error}</p>
-        <p>
-          Recheck the posting to prepare your resume.
-          {canApply && !hasApplication
-            ? " Apply can try again on the employer’s site. If a step needs your help, it will appear in Needs you."
-            : null}
-        </p>
-        {restoreAction ? (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            {restoreAction}
-          </div>
-        ) : null}
+        <div className={FAILURE_NOTICE_BODY_CLASS}>
+          {info ? (
+            <p className="font-medium text-foreground">{info.heading}</p>
+          ) : null}
+          <p className="text-(--warning-text)">{resume.error}</p>
+          <p>
+            Recheck the posting to prepare your resume.
+            {canApply && !hasApplication
+              ? " Apply can try again on the employer’s site. If a step needs your help, it will appear in Needs you."
+              : null}
+          </p>
+          {restoreAction ? (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {restoreAction}
+            </div>
+          ) : null}
+        </div>
+        {dismissAction}
       </div>
     );
   }
@@ -103,37 +118,45 @@ export function ResumeFailureNotice({
       resume.failure.accessReason === "permission";
     return (
       <div
-        className="grid max-h-48 gap-1.5 overflow-auto wrap-anywhere text-sm text-foreground-soft"
+        className={FAILURE_NOTICE_CLASS}
         data-resume-ai-access-error
         data-resume-failure-kind="ai_access"
         role="status"
       >
-        <p className="font-medium text-foreground">{info.heading}</p>
-        {resume.error ? (
-          <p className="text-(--warning-text)">{resume.error}</p>
-        ) : null}
-        {resume.failure.stage === "write" && resume.failure.verifiedListing ? (
-          <p>
-            The posting is already verified, so retrying resumes writing
-            directly without rechecking the posting.
-          </p>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          {routeFailure && onOpenAiSettings ? (
-            <Button
-              onClick={onOpenAiSettings}
-              size="toolbar"
-              variant="outline"
-            >
-              Open Settings &gt; AI
-            </Button>
-          ) : needsYouFailure && onOpenNeedsYou ? (
-            <Button onClick={onOpenNeedsYou} size="toolbar" variant="outline">
-              Open Needs you
-            </Button>
+        <div className={FAILURE_NOTICE_BODY_CLASS}>
+          <p className="font-medium text-foreground">{info.heading}</p>
+          {resume.error ? (
+            <p className="text-(--warning-text)">{resume.error}</p>
           ) : null}
-          {restoreAction}
+          {resume.failure.stage === "write" &&
+          resume.failure.verifiedListing ? (
+            <p>
+              The posting is already verified, so retrying resumes writing
+              directly without rechecking the posting.
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {routeFailure && onOpenAiSettings ? (
+              <Button
+                onClick={onOpenAiSettings}
+                size="toolbar"
+                variant="outline"
+              >
+                Open Settings &gt; AI
+              </Button>
+            ) : needsYouFailure && onOpenNeedsYou ? (
+              <Button
+                onClick={onOpenNeedsYou}
+                size="toolbar"
+                variant="outline"
+              >
+                Open Needs you
+              </Button>
+            ) : null}
+            {restoreAction}
+          </div>
         </div>
+        {dismissAction}
       </div>
     );
   }
@@ -145,29 +168,60 @@ export function ResumeFailureNotice({
         : null;
     return (
       <div
-        className="grid max-h-48 gap-1.5 overflow-auto wrap-anywhere text-sm text-foreground-soft"
+        className={FAILURE_NOTICE_CLASS}
         data-resume-write-error
         data-resume-failure-kind={resume.failure?.kind}
         role="status"
       >
-        {info ? (
-          <p className="font-medium text-foreground">{info.heading}</p>
-        ) : null}
-        <p className="text-(--warning-text)">{resume.error}</p>
-        {resume.failure?.stage === "write" && resume.failure.verifiedListing ? (
-          <p>
-            The posting is already verified. Write again retries writing
-            directly without rechecking the posting.
-          </p>
-        ) : null}
-        {restoreAction ? (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            {restoreAction}
-          </div>
-        ) : null}
+        <div className={FAILURE_NOTICE_BODY_CLASS}>
+          {info ? (
+            <p className="font-medium text-foreground">{info.heading}</p>
+          ) : null}
+          <p className="text-(--warning-text)">{resume.error}</p>
+          {resume.failure?.stage === "write" &&
+          resume.failure.verifiedListing ? (
+            <p>
+              The posting is already verified. Write again retries writing
+              directly without rechecking the posting.
+            </p>
+          ) : null}
+          {restoreAction ? (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {restoreAction}
+            </div>
+          ) : null}
+        </div>
+        {dismissAction}
       </div>
     );
   }
 
   return null;
 }
+
+/**
+ * Identifies the notice this resume would show now: its job, state, failure
+ * and error text, and when it failed. A new failure (or new wording) is a
+ * new notice, so closing one never hides the next.
+ */
+export function resumeFailureNoticeKey(
+  resume: StoredResume | null,
+): string | null {
+  if (!resume) return null;
+  return JSON.stringify([
+    "resume-failure",
+    resume.jobId,
+    resume.state,
+    resume.failure?.kind ?? null,
+    resume.failedAt ?? resume.updatedAt,
+    resume.error,
+    resume.levelChangeId,
+  ]);
+}
+
+// Text and actions on the left, the × on the right; long text scrolls in
+// its own 12rem box instead of pushing the editor down.
+const FAILURE_NOTICE_CLASS =
+  "flex min-w-0 items-start gap-2 text-sm text-foreground-soft";
+const FAILURE_NOTICE_BODY_CLASS =
+  "grid max-h-48 min-w-0 flex-1 gap-1.5 overflow-auto wrap-anywhere";

@@ -31,7 +31,7 @@ import {
  * (Undo rides on the save toast). How picky a search is is not here; it
  * is chosen on Find jobs before each search. What an application writes
  * is not here either; it lives under Applying. The resume level lives
- * in Profile, under Preferences.
+ * in Settings, under Resumes.
  */
 
 function parseSettings(
@@ -79,7 +79,7 @@ describe("SettingsAiBehaviorSection", () => {
       }),
     ).toBeTruthy();
     expect(screen.getByText("Finding jobs")).toBeTruthy();
-    // No resume level here: it lives in Profile, under Preferences. The
+    // No resume level here: it lives in Settings, under Resumes. The
     // Resumes group only appears with the write-on-shortlist switch.
     expect(
       screen.queryByRole("radiogroup", { name: "Resume level" }),
@@ -90,7 +90,7 @@ describe("SettingsAiBehaviorSection", () => {
       screen.queryByRole("radiogroup", { name: "How picky a search is" }),
     ).toBeNull();
     expect(screen.queryByTestId("settings-ai-applying")).toBeNull();
-    // When a resume gets written lives in Resume look.
+    // When a resume gets written lives in Resumes.
     expect(
       screen.queryByRole("switch", { name: "Write resumes when I shortlist" }),
     ).toBeNull();
@@ -160,10 +160,10 @@ describe("SettingsAiBehaviorSection", () => {
         },
         jobSearch: { remoteCountsAsAnyLocation: false },
         browserPermissions: {
-          solveCaptchas: false,
-          googleSignIn: false,
-          signIn: false,
-          createAccounts: false,
+          solveCaptchas: true,
+          googleSignIn: true,
+          signIn: true,
+          createAccounts: true,
         },
       },
     });
@@ -175,7 +175,7 @@ describe("SettingsAiBehaviorSection", () => {
     ).toBeNull();
   });
 
-  it("keeps each in-app browser permission off until turned on, and saves each on its own", async () => {
+  it("starts each in-app browser permission on by default and saves each toggle on its own", async () => {
     const onUpdateAiBehavior = vi
       .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()
       .mockResolvedValue(true);
@@ -196,14 +196,14 @@ describe("SettingsAiBehaviorSection", () => {
       "Create website accounts",
     ];
     for (const name of names)
-      expect(toggle(name).getAttribute("aria-checked")).toBe("false");
+      expect(toggle(name).getAttribute("aria-checked")).toBe("true");
 
     fireEvent.click(toggle("Sign in to websites"));
     expect(onUpdateAiBehavior.mock.calls[0]?.[0].aiBehavior).toMatchObject({
       browserPermissions: {
-        solveCaptchas: false,
-        signIn: true,
-        createAccounts: false,
+        solveCaptchas: true,
+        signIn: false,
+        createAccounts: true,
       },
     });
     await waitFor(() =>
@@ -215,21 +215,21 @@ describe("SettingsAiBehaviorSection", () => {
     expect(
       onUpdateAiBehavior.mock.calls[1]?.[0].aiBehavior?.browserPermissions,
     ).toEqual({
-      solveCaptchas: false,
-      signIn: true,
-      googleSignIn: false,
-      createAccounts: true,
+      solveCaptchas: true,
+      signIn: false,
+      googleSignIn: true,
+      createAccounts: false,
     });
-    expect(toggle("Solve CAPTCHAs").getAttribute("aria-checked")).toBe("false");
+    expect(toggle("Solve CAPTCHAs").getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle("Use Google to sign in or sign up"));
     await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(3));
     expect(
       onUpdateAiBehavior.mock.calls[2]?.[0].aiBehavior?.browserPermissions,
     ).toEqual({
-      solveCaptchas: false,
-      signIn: true,
-      googleSignIn: true,
-      createAccounts: true,
+      solveCaptchas: true,
+      signIn: false,
+      googleSignIn: false,
+      createAccounts: false,
     });
   });
 
@@ -285,7 +285,7 @@ describe("SettingsAiBehaviorSection", () => {
       vi.fn(() => Promise.resolve(true)),
       parseSettings({
         aiBehavior: AiBehaviorPreferenceSchema.parse({
-          browserPermissions: { solveCaptchas: true },
+          browserPermissions: { solveCaptchas: true, signIn: false },
         }),
       }),
     );

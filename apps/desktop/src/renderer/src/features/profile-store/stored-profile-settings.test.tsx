@@ -467,16 +467,16 @@ test("Settings turns off one in-app browser permission of a new profile without 
   ]);
 });
 
-test("Settings can enable Google's default-off permission in an upgraded workspace", async () => {
+test("Settings can toggle Google's default-on permission in an upgraded workspace", async () => {
   const preferences = createPreferencesStore(store);
-  // A file from before the permissions: every column is empty (off).
+  // A file from before the permissions: empty columns default to on.
   store
     .sql(
       "UPDATE profile_settings SET ai_behavior_browser_permissions_solve_captchas=NULL,ai_behavior_browser_permissions_sign_in=NULL,ai_behavior_browser_permissions_google_sign_in=NULL,ai_behavior_browser_permissions_create_accounts=NULL",
     )
     .run();
   preferences.settings.patch({
-    fields: { "aiBehavior.browserPermissions.signIn": true },
+    fields: { "aiBehavior.browserPermissions.signIn": false },
   });
   const view = render(
     <MemoryRouter>
@@ -485,21 +485,21 @@ test("Settings can enable Google's default-off permission in an upgraded workspa
   );
   const label = "Use Google to sign in or sign up";
   const toggle = await screen.findByRole("switch", { name: label });
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(toggle);
   await screen.findByText("AI behavior saved.");
   expect(preferences.settings.read().aiBehavior?.browserPermissions).toEqual({
-    solveCaptchas: false,
-    signIn: true,
-    googleSignIn: true,
-    createAccounts: false,
+    solveCaptchas: true,
+    signIn: false,
+    googleSignIn: false,
+    createAccounts: true,
   });
   expect(calls.filter((call) => call.name === "patch_settings")).toEqual([
     {
       name: "patch_settings",
       input: {
-        fields: { "aiBehavior.browserPermissions.googleSignIn": true },
-        expected: { "aiBehavior.browserPermissions.googleSignIn": false },
+        fields: { "aiBehavior.browserPermissions.googleSignIn": false },
+        expected: { "aiBehavior.browserPermissions.googleSignIn": true },
       },
     },
   ]);
@@ -513,7 +513,7 @@ test("Settings can enable Google's default-off permission in an upgraded workspa
     (await screen.findByRole("switch", { name: label })).getAttribute(
       "aria-checked",
     ),
-  ).toBe("true");
+  ).toBe("false");
 });
 
 test("Reset everything clears the workspace and opens guided setup", async () => {

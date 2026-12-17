@@ -14,6 +14,7 @@ import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
   UpdateDailyRunInputSchema,
   dailyRunPickyForMinFit,
+  normalizeEmployerKey,
   resolveDailyRunMinFit,
   writesResumesOnShortlist,
   type ApplicationApplyMode,
@@ -26,6 +27,8 @@ import {
   type DailyRunState,
   type DailyRunTimeLocal,
   type DailyRunTrigger,
+  type FitCompanyApplicationHistory,
+  type JobDetail,
   type JobFinderActivityControl,
   type JobFinderSettings,
   type JobSearchSettings,
@@ -34,6 +37,7 @@ import {
 } from "@nestor/contracts";
 import {
   createApplicationStore,
+  readFitCompanyApplicationHistory,
   type ApplicationStore,
 } from "@nestor/db/applications";
 import {
@@ -47,6 +51,7 @@ import {
 } from "@nestor/db/job-store";
 
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
+import { isFactuallyStaleDailyCandidate } from "./candidate-freshness";
 import { resumeWriterWaitingForProfile } from "../resumes/resume-writer-profile-wait";
 
 /** Max timer wait so DST / wall-clock jumps are re-evaluated without spinning. */
@@ -950,6 +955,8 @@ export function createDailyRunScheduler(
       return Math.max(0, cap - confirmed - inFlight);
     };
     let syncedRevision: string | undefined;
+    const refreshedStale = new Set<number>();
+    let refreshedStaleRevision: string | undefined;
     while (!run.stopRequested && !disposed) {
       await waitWhilePaused(run);
       if (run.stopRequested || disposed) return;
@@ -1034,6 +1041,52 @@ export function createDailyRunScheduler(
       // Only a prospective wave counts as viewed. Never promote the rest
       // of the catalog or commit pacing reservations against earlier fits.
       if (store.requestDeferredFits(selected).length) continue;
+      if (syncedRevision !== refreshedStaleRevision) {
+        refreshedStale.clear();
+        refreshedStaleRevision = syncedRevision;
+      }
+      const prospectiveFound = selected
+        .filter((id) => !refreshedStale.has(id))
+        .map((id) => store.getJob(id))
+        .filter(
+          (job): job is JobDetail =>
+            Boolean(
+              job &&
+              job.stage === "found" &&
+              !job.fitStale &&
+              job.fitScore !== null,
+            ),
+        );
+      if (prospectiveFound.length) {
+        const fitContextKey = dailyRunStore.fitContextFingerprint();
+        const assessmentDate = new Date(now()).toISOString().slice(0, 10);
+        const companyHistory = fitContextKey
+          ? readFitCompanyApplicationHistory(
+              store,
+              prospectiveFound.map((job) => job.company),
+            )
+          : new Map<string, FitCompanyApplicationHistory>();
+        const staleSelectedIds = prospectiveFound
+          .filter((job) =>
+            isFactuallyStaleDailyCandidate(
+              job,
+              fitContextKey,
+              companyHistory.get(normalizeEmployerKey(job.company)),
+              assessmentDate,
+            ),
+          )
+          .map((job) => job.id);
+        if (staleSelectedIds.length) {
+          for (const id of staleSelectedIds) refreshedStale.add(id);
+          if (dailyRunStore.requestStaleFits(staleSelectedIds).length) continue;
+        }
+      }
+      if (
+        syncedRevision !== store.fitRevision() ||
+        dailyRunStore.hasPendingFits()
+      ) {
+        continue;
+      }
       run.skippedBlockedEmployersCount += blocked;
       for (let i = 0; i < cursor; i++) {
         const id = candidates[i]!.id;
@@ -1127,12 +1180,15 @@ export function createDailyRunScheduler(
       const freshCap = freshSchedule.dailySendCap;
 
       if (rejected.size) run.requestRejected = true;
+      const retiredFailedIds = new Set(
+        dailyRunStore.retireFailedWavePreparations(run.cycleId, waveIds),
+      );
       let safeWaveIds = eligibleJobs(freshSettings, null, {
         cycleId: run.cycleId,
         ids: waveIds,
       })
         .map((candidate) => candidate.id)
-        .filter((id) => !rejected.has(id));
+        .filter((id) => !rejected.has(id) && !retiredFailedIds.has(id));
       if (safeWaveIds.length === 0) continue;
 
       // Re-verify dailySendCap headroom immediately before queueing in case

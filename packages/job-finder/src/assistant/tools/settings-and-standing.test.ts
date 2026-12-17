@@ -7,7 +7,9 @@ import type { AssistantHostPorts } from "../ports";
 import type { AssistantTurnSession } from "../tool-kit";
 import {
   pauseActivityTool,
+  readSettingsTool,
   setAppearanceTool,
+  updateApplySettingsTool,
   updateWorkspaceBehaviorTool,
 } from "./settings-tools";
 
@@ -113,5 +115,55 @@ describe("settings and application standing the assistant reports", () => {
     expect(paused.summary).toContain(
       "Current applications are still finishing.",
     );
+  });
+
+  it("advertises and persists salaryDisclosure and convertSalaryCurrency in apply settings", async () => {
+    const { service } = createProfileServiceHarness();
+    const session = {
+      assertCurrent: () => undefined,
+      recordChange: () =>
+        Promise.resolve({
+          receipt: { id: "receipt_pay" },
+          part: { type: "notice", kind: "info", text: "Saved" },
+        }),
+    } as unknown as AssistantTurnSession;
+    const context = { service, session, ports: portsFor(service) };
+
+    expect(updateApplySettingsTool.parameters).toMatchObject({
+      properties: {
+        salaryDisclosure: {
+          type: "string",
+          enum: ["pause_for_user", "answer_from_profile"],
+        },
+        convertSalaryCurrency: {
+          type: "boolean",
+        },
+      },
+    });
+
+    const initial = await readSettingsTool.execute({}, context);
+    const initialData = initial.data as {
+      salaryDisclosure: "answer_from_profile" | "pause_for_user";
+      convertSalaryCurrency: boolean;
+    };
+    expect(initialData.convertSalaryCurrency).toBe(true);
+    const nextSalaryDisclosure =
+      initialData.salaryDisclosure === "answer_from_profile"
+        ? "pause_for_user"
+        : "answer_from_profile";
+
+    await updateApplySettingsTool.execute(
+      updateApplySettingsTool.input.parse({
+        salaryDisclosure: nextSalaryDisclosure,
+        convertSalaryCurrency: false,
+      }),
+      context,
+    );
+
+    const updated = await readSettingsTool.execute({}, context);
+    expect(updated.data).toMatchObject({
+      salaryDisclosure: nextSalaryDisclosure,
+      convertSalaryCurrency: false,
+    });
   });
 });

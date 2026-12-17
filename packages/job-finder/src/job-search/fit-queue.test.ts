@@ -777,3 +777,80 @@ test("a Fit answer with eligibility.assessment === 'blocked' auto-hides the Foun
   expect(store.stageCounts()).toMatchObject({ found: 2, hidden: 1 });
   controller.abort();
 });
+
+test("in-flight fit replies drop jobs shortlisted or closed mid-flight without overwriting or spinning", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const shortlistedMidFlight = seedJob(store, 95);
+  const closedMidFlight = seedJob(store, 96);
+  store.setFit([
+    {
+      id: shortlistedMidFlight,
+      score: 84,
+      summary: "Original shortlisted score",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: closedMidFlight,
+      score: 72,
+      summary: "Original score before close",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  store
+    .sql("UPDATE jobs SET fit_stale = 1 WHERE id IN (?, ?)")
+    .run(shortlistedMidFlight, closedMidFlight);
+
+  let observedAssessmentDate: string | undefined;
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(
+    ({ jobs, assessmentDate }) => {
+      observedAssessmentDate = assessmentDate;
+      store.moveJobs({
+        selection: { ids: [shortlistedMidFlight] },
+        to: "shortlisted",
+      });
+      store.closeFoundUrls([store.getJob(closedMidFlight)!.url]);
+      return Promise.resolve(jobs.map((job) => ({
+        id: job.id,
+        score: 11,
+        summary: "Stale in-flight reply",
+        reasons: [],
+        gaps: [],
+      })));
+    },
+  );
+
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+  const requests = createFitRequests(controller.signal);
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    requests,
+  );
+
+  queue.enqueue([shortlistedMidFlight, closedMidFlight], { fresh: true });
+  await queue.drain();
+
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+  expect(observedAssessmentDate).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
+  expect(store.getJob(shortlistedMidFlight)).toMatchObject({
+    stage: "shortlisted",
+    fitScore: 84,
+  });
+  expect(store.getJob(closedMidFlight)).toMatchObject({
+    stage: "hidden",
+    hideOwner: "closed_listing",
+    fitScore: 72,
+  });
+  controller.abort();
+});

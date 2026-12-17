@@ -86,6 +86,7 @@ describe("model request identity", () => {
     expect(modelConversationKeys.listingPageReading()).toBe(
       "listing-page-reading",
     );
+    expect(modelConversationKeys.jobPageExtraction()).toBe("job-page-extraction");
   });
 });
 

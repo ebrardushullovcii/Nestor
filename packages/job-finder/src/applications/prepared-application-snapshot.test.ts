@@ -32,9 +32,11 @@ import {
 import {
   PREPARED_APPLICATION_SNAPSHOT_CHECKPOINT_ID,
   buildPreparedApplicationSnapshot,
+  buildPreparedSnapshotSendInstruction,
   embedPreparedApplicationSnapshotCheckpoint,
   probePreparedTabLiveness,
   readPreparedApplicationSnapshot,
+  replayWithApprovedLetter,
   verifyPreparedResumeArtifact,
 } from "./prepared-application-snapshot";
 
@@ -690,23 +692,8 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
           version: 1 as const,
           answerPolicy: {
             approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-            unknownRequiredQuestion: "pause_for_user" as const,
-            unknownEligibility: "pause_for_user" as const,
-            unknownLegalRequirement: "pause_for_user" as const,
             preApprovedAttestationKinds: [],
             salaryDisclosure: "pause_for_user" as const,
-          },
-          stopConditions: {
-            unavailableCredentials: "pause_for_user" as const,
-            loginRequired: "pause_for_user" as const,
-            mfaRequired: "pause_for_user" as const,
-            captcha: "pause_for_user" as const,
-            antiBot: "pause_for_user" as const,
-            accountCreation: "pause_for_user" as const,
-            staleObservation: "pause_for_user" as const,
-            ambiguousFinalControl: "pause_for_user" as const,
-            originDrift: "pause_for_user" as const,
-            outcomeUncertain: "stop_no_retry" as const,
           },
         };
         const envelope = ApplicationAuthorityEnvelopeSchema.parse({
@@ -717,7 +704,6 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
           scope: { campaignId: null, jobIds: [String(application.jobId)] },
           maxApplicationsPerRun: 1,
           intermediateMutationsAuthorized: true,
-          accountCreationAuthorized: false,
           revokedAt: null,
           allowedResumeSha256: [artifact.sha256],
           allowedOrigins: ["https://jobs.replica.test"],
@@ -934,6 +920,137 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
     } finally {
       f.service.stop();
       f.jobs.close();
+    }
+  });
+
+  it("replayWithApprovedLetter replaces earlier letter copies in answers and preparedSnapshot without touching other fields", () => {
+    const earlier = "Dear Acme,\n\nEarlier draft.\n\nAlex";
+    const edited = "Dear Acme,\n\nMy edited cover letter.\n\nAlex";
+    const replay: FormReplay = {
+      answers: [
+        {
+          question: "Full name",
+          answer: "Alex Synthetic",
+          source: "profile",
+          written: false,
+          groundedIn: [],
+        },
+        {
+          question: "Cover letter",
+          answer: `${earlier}\n`,
+          source: "letter",
+          written: true,
+          groundedIn: [],
+        },
+      ],
+      attachments: [],
+      path: [],
+      preparedSnapshot: {
+        liveness: "tab_missing",
+        livenessReason: "Tab was closed before Send.",
+        preparedAt: "2026-12-16T10:00:00.000Z",
+        jobUrl: "https://jobs.replica.test/roles/42/apply",
+        formUrl: "https://jobs.replica.test/roles/42/apply",
+        fieldAnswersMap: {
+          "Full name": "Alex Synthetic",
+          cover_letter: earlier,
+          "Cover letter": earlier,
+        },
+        attachmentReceipts: [],
+        letterText: earlier,
+        preparedQuestions: ["Full name", "Cover letter"],
+        resumeArtifact: {
+          id: "resume_1",
+          fileName: "Alex.pdf",
+          sha256: "a".repeat(64),
+          level: "tailored",
+          approvedAt: "2026-12-16T09:55:00.000Z",
+        },
+      },
+    };
+
+    const updated = replayWithApprovedLetter(replay, edited, earlier);
+    expect(updated?.answers).toEqual([
+      {
+        question: "Full name",
+        answer: "Alex Synthetic",
+        source: "profile",
+        written: false,
+        groundedIn: [],
+      },
+      {
+        question: "Cover letter",
+        answer: edited,
+        source: "letter",
+        written: true,
+        groundedIn: [],
+      },
+    ]);
+    expect(updated?.preparedSnapshot?.letterText).toBe(edited);
+    expect(updated?.preparedSnapshot?.fieldAnswersMap).toEqual({
+      "Full name": "Alex Synthetic",
+      cover_letter: edited,
+      "Cover letter": edited,
+    });
+
+    // Absent, blank, or already-matching approved text leaves replay untouched.
+    expect(replayWithApprovedLetter(replay, undefined, earlier)).toBe(replay);
+    expect(replayWithApprovedLetter(replay, "   ", earlier)).toBe(replay);
+    expect(replayWithApprovedLetter(replay, earlier, earlier)).toBe(replay);
+    expect(replayWithApprovedLetter(undefined, edited, earlier)).toBeUndefined();
+  });
+
+  it("gives the person's Approved application letter precedence in both live and stale prepared-snapshot Send instructions", () => {
+    const snapshot = buildPreparedApplicationSnapshot({
+      job: {
+        url: "https://jobs.replica.test/roles/42",
+        applyUrl: "https://jobs.replica.test/roles/42/apply",
+      },
+      reviewCard: ApplicationReviewCardSchema.parse({
+        siteLabel: "Replica Co",
+        pageUrl: "https://jobs.replica.test/roles/42/apply",
+        answers: [],
+        attachments: [],
+        letter: null,
+        intermediateSaved: false,
+        preparedAt: "2026-12-16T10:00:00.000Z",
+      }),
+      resumeArtifact: ApplicationResumeArtifactSchema.parse({
+        id: "resume_1",
+        jobId: "42",
+        source: "tailored_export",
+        sourceDocumentId: null,
+        exportArtifactId: "exp_1",
+        fileName: "Alex.pdf",
+        filePath: "/tmp/alex.pdf",
+        sha256: "a".repeat(64),
+        approvedAt: "2026-12-16T09:55:00.000Z",
+        level: "tailored",
+      }),
+      execution: ApplyExecutionResultSchema.parse({
+        state: "ready",
+        summary: "Prepared",
+        detail: "Ready to review",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: "Open form",
+        replay: {
+          lastUrl: "https://jobs.replica.test/roles/42/apply",
+          completedStepCount: 1,
+          restorable: true,
+        },
+      }),
+      preparedAt: "2026-12-16T10:00:00.000Z",
+    });
+    for (const probe of [
+      { status: "live_unchanged" as const, reason: "Live tab intact." },
+      { status: "tab_missing" as const, reason: "Tab closed." },
+    ]) {
+      const instruction = buildPreparedSnapshotSendInstruction(snapshot, probe);
+      expect(instruction).toContain(
+        "If this run has an Approved application letter, it is the person's latest edit",
+      );
+      expect(instruction).toContain('documentId "letter"');
     }
   });
 });

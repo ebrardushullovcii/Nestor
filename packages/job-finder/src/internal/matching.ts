@@ -50,8 +50,6 @@ import {
 } from "./listing-sightings";
 import {
   buildDiscoveryJobs as orderVisibleDiscoveryJobs,
-  isLikelyEmptyNonDetailPosting,
-  isLikelyUtilityShortlistJob,
 } from "./matching-review-queue";
 export {
   buildApplicationRecords,
@@ -879,12 +877,7 @@ export function mergeDiscoveredPostings(
       }
     })();
 
-    if (
-      !posting.sourceJobId ||
-      !postingUrl ||
-      isLikelyUtilityShortlistJob(posting) ||
-      isLikelyEmptyNonDetailPosting(posting)
-    ) {
+    if (!posting.sourceJobId || !postingUrl) {
       invalidSkipped += 1;
       continue;
     }

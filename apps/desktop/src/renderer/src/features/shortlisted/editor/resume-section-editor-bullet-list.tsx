@@ -1,4 +1,13 @@
-import { Eye, EyeOff, Lock, LockOpen, MoveDown, MoveUp } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  Lock,
+  LockOpen,
+  MoveDown,
+  MoveUp,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import type { ResumeDraftBullet, ResumeDraftSection } from "@nestor/contracts";
 import {
@@ -13,6 +22,7 @@ import { StatusBadge } from "@renderer/features/job-finder/components/status-bad
 import {
   createResumeDraftPatch,
   updateBulletText,
+  updateSectionEntry,
 } from "./resume-section-editor-helpers";
 
 const GENERATED_ORIGINS = new Set<ResumeDraftBullet["origin"]>([
@@ -68,20 +78,32 @@ export function ResumeBulletListEditor(props: ResumeBulletListEditorProps) {
   const sectionLocked = section.locked;
   const isCompact = density === "compact";
   const original = useRef<ResumeDraftBullet | null>(null);
-  const [clearedId, setClearedId] = useState<string | null>(null);
-
-  if (bulletRows.length === 0 && emptyState) {
-    return (
-      <EmptyState
-        description={emptyState.description}
-        title={emptyState.title}
-      />
+  const [cleared, setCleared] = useState<ResumeDraftBullet | null>(null);
+  // Empty bullets are not valid draft data. Keep the new row local until
+  // the first keystroke, then reuse its DOM node throughout autosave.
+  const [pending, setPending] = useState<ResumeDraftBullet | null>(null);
+  const rows = pending ? [...bulletRows, pending] : bulletRows;
+  const replaceRows = (bullets: ResumeDraftBullet[]) =>
+    onChange(
+      entryId
+        ? updateSectionEntry(section, entryId, (entry) => ({
+            ...entry,
+            bullets,
+          }))
+        : { ...section, bullets },
     );
-  }
+  const addLabel = entryId ? "Add entry bullet" : "Add section bullet";
 
   return (
     <>
-      {bulletRows.map((bullet, bulletIndex) => {
+      {bulletRows.length === 0 && emptyState && !pending ? (
+        <EmptyState
+          description={emptyState.description}
+          title={emptyState.title}
+        />
+      ) : null}
+      {rows.map((bullet, bulletIndex) => {
+        const isNew = pending === bullet;
         const isEntryBullet = entryId !== null;
         const bulletNumber = bulletIndex + 1;
         const bulletId = isEntryBullet
@@ -90,13 +112,14 @@ export function ResumeBulletListEditor(props: ResumeBulletListEditorProps) {
         const targetId = isEntryBullet
           ? getResumeEntryBulletTargetId(section.id, entryId, bullet.id)
           : getResumeSectionBulletTargetId(section.id, bullet.id);
-        const rowLocked = disabled || sectionLocked;
+        const rowLocked = disabled || sectionLocked || isNew;
         const moveUpDisabled = rowLocked || bulletIndex <= 0;
         const moveDownDisabled =
           rowLocked || bulletIndex >= bulletRows.length - 1;
-        const textDisabled = rowLocked || bullet.locked;
+        const textDisabled = disabled || sectionLocked || bullet.locked;
         const bulletScope = isEntryBullet ? "entry " : "";
         const includeLabel = `${bullet.included ? "Hide" : "Show"} ${bulletScope}bullet ${bulletNumber}`;
+        const deleteLabel = `Delete ${bulletScope}bullet ${bulletNumber}`;
         const lockLabel = bullet.locked ? "Unlock" : "Lock";
         const moveUpLabel = `Move ${bulletScope}bullet ${bulletNumber} up`;
         const moveDownLabel = `Move ${bulletScope}bullet ${bulletNumber} down`;
@@ -237,6 +260,22 @@ export function ResumeBulletListEditor(props: ResumeBulletListEditorProps) {
               >
                 <MoveDown className="size-4" />
               </Button>
+              <Button
+                aria-label={deleteLabel}
+                className={bulletActionClassName}
+                disabled={rowLocked || bullet.locked}
+                onClick={() =>
+                  replaceRows(
+                    bulletRows.filter((item) => item.id !== bullet.id),
+                  )
+                }
+                size="icon-sm"
+                title={deleteLabel}
+                type="button"
+                variant="ghost"
+              >
+                <Trash2 className="size-4" />
+              </Button>
               {showGeneratedMarkers && GENERATED_ORIGINS.has(bullet.origin) ? (
                 <StatusBadge className="ml-1" tone="muted">
                   AI-generated
@@ -254,27 +293,67 @@ export function ResumeBulletListEditor(props: ResumeBulletListEditorProps) {
               id={bulletId}
               disabled={textDisabled}
               rows={isCompact ? 1 : 2}
-              value={clearedId === bullet.id ? "" : bullet.text}
+              autoFocus={isNew}
+              value={cleared === bullet ? "" : bullet.text}
               onFocus={() => {
                 original.current = bullet;
               }}
               onBlur={() => {
                 original.current = null;
-                setClearedId(null);
+                setCleared(null);
+                if (isNew) setPending(null);
               }}
               onChange={(event) => {
                 const text = event.currentTarget.value;
+                if (isNew) {
+                  if (!text.trim()) return;
+                  const added = { ...bullet, text };
+                  original.current = added;
+                  setPending(null);
+                  replaceRows([...bulletRows, added]);
+                  return;
+                }
                 const initial =
                   original.current?.id === bullet.id
                     ? original.current
                     : bullet;
-                setClearedId(text.trim() ? null : bullet.id);
-                onChange(updateBulletText(section, entryId, initial, text));
+                const next = updateBulletText(section, entryId, initial, text);
+                const updated = entryId
+                  ? next.entries.find((entry) => entry.id === entryId)?.bullets
+                  : next.bullets;
+                setCleared(
+                  text.trim() ? null : (updated?.[bulletIndex] ?? null),
+                );
+                onChange(next);
               }}
             />
           </div>
         );
       })}
+      <Button
+        aria-label={addLabel}
+        className="justify-self-start"
+        disabled={disabled || sectionLocked || Boolean(pending)}
+        onClick={() =>
+          setPending({
+            id: crypto.randomUUID(),
+            text: "",
+            origin: "user_edited",
+            included: true,
+            locked: false,
+            lastGeneratedContentHash: null,
+            sourceRefs: [],
+            updatedAt: new Date().toISOString(),
+          })
+        }
+        size="xs"
+        title={addLabel}
+        type="button"
+        variant="outline"
+      >
+        <Plus aria-hidden />
+        {entryId ? "Add bullet" : addLabel}
+      </Button>
     </>
   );
 }

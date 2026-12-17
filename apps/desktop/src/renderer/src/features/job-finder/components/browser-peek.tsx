@@ -1151,16 +1151,6 @@ export function BrowserPeek(props: {
       >
         <span className="browser-trigger-icon">
           <BrowserGlyph size={16} />
-          {/* Icon only (below 1200px): the status sits at the icon's
-              corner, clear of the glyph, as the other tools' counts do. */}
-          {!quietTrigger && (
-            <span
-              className="browser-trigger-badge is-corner"
-              aria-hidden="true"
-            >
-              {triggerState === "needs-you" ? "!" : ""}
-            </span>
-          )}
         </span>
         {/* Same collapse as Tasks and Needs you: below 1100px the toolbar has
             to fit beside the section nav, and this label was the one that
@@ -1168,12 +1158,17 @@ export function BrowserPeek(props: {
         <span className="browser-trigger-label hidden @min-[75rem]/shell-header:inline">
           Browser
         </span>
-        {/* With its label (from 1200px) the status follows the label, where
-            the other tools put their counts. With nothing to show the slot
-            goes and its width comes back as even padding, so the button
-            keeps one width and the label stays centred. */}
+        {/* The status follows the label (the glyph, when the label folds
+            away below 1200px), where the other tools put their counts, so it
+            never covers the glyph. With its label and nothing to show, the
+            slot's width comes back as even padding and the label stays
+            centred. */}
         {!quietTrigger && (
-          <span className="browser-trigger-badge is-inline" aria-hidden="true">
+          <span
+            className="browser-trigger-badge"
+            aria-hidden="true"
+            data-browser-trigger-status
+          >
             {triggerState === "needs-you" ? "!" : ""}
           </span>
         )}

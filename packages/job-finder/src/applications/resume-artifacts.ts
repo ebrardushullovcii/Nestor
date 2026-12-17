@@ -564,6 +564,14 @@ export async function renderApplicationResume(input: {
       (currentDocMatchesArtifact && currentRenderDocument
         ? applicationResumeText(currentRenderDocument)
         : null));
+  // A retained file keeps its own provenance even after the draft changes.
+  const writerInferences =
+    artifact.writerInferences ??
+    (!isOriginalUpload && currentDocMatchesArtifact
+      ? input.resume.draft?.writerReview?.lines
+          .filter((line) => line.inferred)
+          .map(({ writtenText, assumption }) => ({ writtenText, assumption }))
+      : undefined);
   const extractedSkills =
     artifact.skills && artifact.skills.length > 0
       ? artifact.skills
@@ -577,6 +585,7 @@ export async function renderApplicationResume(input: {
       ...artifactWithoutDocx,
       ...(persistedDocx ? { docx: persistedDocx } : {}),
       textContent: resolvedTextContent,
+      ...(writerInferences?.length ? { writerInferences } : {}),
       ...(extractedSkills.length > 0 ? { skills: extractedSkills } : {}),
     },
     docx,

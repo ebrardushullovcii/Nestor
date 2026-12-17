@@ -12,7 +12,11 @@ export function createCommandDispatch(
   const dispatch = async (request: RpcRequest): Promise<RpcResult | undefined> => {
     if (!live()) return
     const { tabId } = request.params
+    // Bringing forward a tab on request and posting the handoff card do
+    // not issue page actions. A stalled debugger must not strand either.
     if (typeof tabId !== "number" || request.method === "net.quiet" ||
+      request.method === "tabs.focus" || request.method === "pageStatus.set" ||
+      request.method === "pageStatus.clear" ||
       (request.method === "debugger.sendCommand" && request.params.method === "Page.handleJavaScriptDialog"))
       return run(request)
 

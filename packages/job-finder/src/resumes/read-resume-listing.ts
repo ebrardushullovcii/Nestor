@@ -340,8 +340,26 @@ export function createResumeListingReader(deps: {
     }
     const fromPosting = (value: string[], fallback: string[]) =>
       value.length > 0 ? value : fallback;
+    // A verified live open read supersedes any earlier unavailability,
+    // generic-redirect, or active-feed-absence observation stored on the listing.
+    const {
+      atsAvailabilityEvidence: _staleAtsAvailability,
+      applyLinkRedirectEvidence: _staleRedirect,
+      activeFeedEvidence: existingActiveFeedEvidence,
+      ...retainedFacts
+    } = job.facts;
+    void _staleAtsAvailability;
+    void _staleRedirect;
+    const retainedActiveFeedEvidence =
+      existingActiveFeedEvidence &&
+      !existingActiveFeedEvidence.absentFromLatestCompleteRead
+        ? existingActiveFeedEvidence
+        : undefined;
     const facts = {
-      ...job.facts,
+      ...retainedFacts,
+      ...(retainedActiveFeedEvidence
+        ? { activeFeedEvidence: retainedActiveFeedEvidence }
+        : {}),
       fullListingRead: true,
       keySkills: fromPosting(posting.keySkills, job.facts.keySkills),
       responsibilities: fromPosting(

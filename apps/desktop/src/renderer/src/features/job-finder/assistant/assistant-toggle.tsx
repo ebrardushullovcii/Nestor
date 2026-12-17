@@ -16,7 +16,8 @@ import { useAssistant } from "./assistant-provider";
 
 /**
  * The button beside the browser launcher that shows or hides the assistant.
- * A dot says the assistant is still working while the sidebar is hidden.
+ * A dot after it says the assistant is still working while the sidebar is
+ * hidden.
  */
 export function AssistantToggle(props: { platform: JobFinderPlatform }) {
   const assistant = useAssistant();
@@ -40,15 +41,17 @@ export function AssistantToggle(props: { platform: JobFinderPlatform }) {
     >
       <span className={HEADER_TOOL_ICON_CLASS}>
         <Sparkles aria-hidden="true" className="size-4 shrink-0" />
-        {assistant.working && !assistant.open ? (
-          <span
-            aria-hidden="true"
-            className="absolute -top-1 -right-1 size-2 rounded-full bg-primary ring-2 ring-(--shell-header-bg) motion-safe:animate-pulse-brief"
-            data-assistant-working-dot
-          />
-        ) : null}
       </span>
       <span className={HEADER_TOOL_LABEL_CLASS}>Assistant</span>
+      {/* After the label (the icon, when the label folds away), as the other
+          tools' counts are: on the icon's corner it covered the sparkle. */}
+      {assistant.working && !assistant.open ? (
+        <span
+          aria-hidden="true"
+          className="size-2 shrink-0 rounded-full bg-primary motion-safe:animate-pulse-brief"
+          data-assistant-working-dot
+        />
+      ) : null}
     </button>
   );
 }

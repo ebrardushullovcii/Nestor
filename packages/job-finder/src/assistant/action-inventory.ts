@@ -201,7 +201,12 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     screen: "Find jobs",
     action: "Search with a few choices, and follow it",
     channels: [],
-    coverage: tools("start_search", "search_status", "daily_run_report"),
+    coverage: tools(
+      "start_search",
+      "search_status",
+      "daily_run_report",
+      "follow_work",
+    ),
   },
   {
     id: "discovery.keep_reading",
@@ -313,6 +318,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "reveal_application_resume",
       "open_application",
       "stop_application",
+      "follow_work",
     ),
   },
   {

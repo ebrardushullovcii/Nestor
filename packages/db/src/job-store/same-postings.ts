@@ -18,6 +18,11 @@ import {
   sendRevealsPosting,
 } from "./found-jobs";
 import {
+  observedApplicationApplyTarget,
+  observedApplicationTargetsForJob,
+  readAllObservedJobUrls,
+} from "./observed-apply-urls";
+import {
   listingPath,
   postingNumber,
   postingNumberGroups,
@@ -236,15 +241,34 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     }
   }
 
+  const atsJobIds = new Set(
+    (
+      sql(
+        `SELECT job_id FROM job_details
+         WHERE instr(facts_json, 'atsProvider') > 0
+           AND json_valid(facts_json)
+           AND TRIM(COALESCE(json_extract(facts_json, '$.atsProvider'), '')) <> ''`,
+      ).all() as { job_id: number }[]
+    ).map((row) => row.job_id),
+  );
+
   const canonicalGroups = new Map<
     string,
-    Map<number, { viaListingUrl: boolean; recorded: boolean }>
+    Map<
+      number,
+      {
+        viaListingUrl: boolean;
+        recorded: boolean;
+        viaObservedRuntime: boolean;
+      }
+    >
   >();
   const registerCanonical = (
     normUrl: string,
     jobId: number,
     viaListingUrl: boolean,
     recorded = false,
+    viaObservedRuntime = false,
   ) => {
     let members = canonicalGroups.get(normUrl);
     if (!members) {
@@ -255,11 +279,19 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     members.set(jobId, {
       recorded: recorded || Boolean(prev?.recorded),
       viaListingUrl: (prev?.viaListingUrl ?? false) || viaListingUrl,
+      viaObservedRuntime: prev
+        ? prev.viaObservedRuntime && viaObservedRuntime
+        : viaObservedRuntime,
     });
   };
   for (const job of allJobs) {
     registerCanonical(normalizeUrl(job.url), job.id, true);
-    const target = employerApplyTarget(job.url, job.apply_url);
+    const target = observedApplicationApplyTarget(
+      job.url,
+      job.company,
+      job.apply_url,
+      atsJobIds.has(job.id),
+    );
     if (target) registerCanonical(target, job.id, false);
   }
   for (const sighting of sql(
@@ -268,7 +300,12 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     const job = jobsById.get(sighting.job_id);
     if (!job) continue;
     registerCanonical(normalizeUrl(sighting.url), job.id, true);
-    const target = employerApplyTarget(sighting.url, sighting.apply_url);
+    const target = observedApplicationApplyTarget(
+      sighting.url,
+      job.company,
+      sighting.apply_url,
+      atsJobIds.has(job.id),
+    );
     if (target) registerCanonical(target, job.id, false);
   }
 
@@ -355,6 +392,24 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     registerCanonical(norm, job.id, false);
   }
 
+  // Link applications (including pending/needs_you/stopped) that reached a
+  // specific apply form at runtime via replay.lastUrl, blocker.url, or review
+  // pageUrl. Keep separately owned resumes/applications apart while indexing
+  // the discovered apply destination in job_keys for both current and future rows.
+  for (const { jobId, urls } of readAllObservedJobUrls(sql)) {
+    const job = jobsById.get(jobId);
+    if (!job) continue;
+    const hasAts = atsJobIds.has(job.id);
+    for (const url of urls) {
+      const target = observedApplicationApplyTarget(
+        job.url,
+        job.company,
+        url,
+        hasAts,
+      );
+      if (target) registerCanonical(target, job.id, false, false, true);
+    }
+  }
   for (const [normUrl, members] of canonicalGroups) {
     if (members.size < 2) {
       const soleId = members.keys().next().value;
@@ -391,7 +446,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         anchors.push([otherId, otherInfo]);
         continue;
       }
-      const [anchorId] = anchor;
+      const [anchorId, anchorInfo] = anchor;
       const left = resolve(anchorId);
       const right = resolve(otherId);
       if (left === right || !exists.get(left) || !exists.get(right)) continue;
@@ -403,7 +458,9 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         : [];
       references ??= jobReferences(sql);
       const result = mergePair(sql, references, first, second, {
-        allowResumeOverlap: true,
+        allowResumeOverlap: !(
+          anchorInfo.viaObservedRuntime || otherInfo.viaObservedRuntime
+        ),
       });
       if ("tables" in result) {
         apart.add(pair);
@@ -923,6 +980,12 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     // The posting its application was sent through ties a listing too, when
     // the listing that was applied to stored no link to it.
     const sent = sentPages(sql, job.id);
+    const observed = observedApplicationTargetsForJob(
+      sql,
+      job.id,
+      job.url,
+      job.company,
+    );
     // Proven redirect/card URL aliases of this job stay tied across restarts.
     const aliases = new Set(
       (
@@ -977,9 +1040,15 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
       if (carriesNumber(row.url)) return true;
       if (carriesOwnReqId(row)) return true;
       const target = employerApplyTarget(row.url, row.apply_url);
-      return (
-        target !== null && (targets.has(target) || sentThrough(sent, target))
-      );
+      if (
+        target !== null &&
+        (targets.has(target) ||
+          sentThrough(sent, target) ||
+          observed.includes(target))
+      ) {
+        return true;
+      }
+      return observed.includes(normalizeUrl(row.url));
     };
     const listings = new Map<string, Set<string>>();
     for (const row of sightings) {
@@ -1022,6 +1091,7 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
       const target = employerApplyTarget(row.url, row.apply_url);
       if (target) recordApplyTarget(sql, target, job.id);
     }
+    for (const obs of observed) recordApplyTarget(sql, obs, job.id);
     sql("DELETE FROM listing_card_evidence WHERE job_id = ?").run(job.id);
     if (!kept.some((row) => row.apply_url === job.apply_url))
       sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(

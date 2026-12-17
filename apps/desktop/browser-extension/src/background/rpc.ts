@@ -74,9 +74,9 @@ export function createRpcHandlers(deps: { netQuiet: NetQuiet }): Record<RpcMetho
       await setPageStatus(tabId, status)
       return OK
     },
-    "pageStatus.clear": async (params) => {
-      await clearPageStatus(readTabId(params))
-      return OK
+    "pageStatus.clear": (params) => {
+      clearPageStatus(readTabId(params))
+      return Promise.resolve(OK)
     },
     "net.quiet": async (params) => {
       const tabId = readTabId(params)

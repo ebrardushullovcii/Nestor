@@ -24,6 +24,7 @@ import { clickFacts } from "./companion-network";
 
 export interface CompanionCdpPageOptions extends CompanionTabOptions {
   signal?: AbortSignal;
+  onReturnToOpener?: () => void;
   /** Shared by the runtime for the lifetime of a binding, including a reopened page. */
   issued?: Set<string>;
 }
@@ -80,18 +81,34 @@ export async function createCompanionCdpPage(
   const { transport, browserId } = options;
   const tabs = new Map<string, CompanionTab>();
   let signal = options.signal;
-  const attach = async (tabId: number) => {
+  const openers = new WeakMap<CompanionTab, CompanionTab>();
+  const attach = async (tabId: number, opener?: CompanionTab) => {
     const tab = new CompanionTab({
       transport,
       browserId,
       prefix: tabId === options.tabId ? "" : "t" + tabId + "-",
       tabId,
+      ...(options.onCommandTimeout ? { onCommandTimeout: options.onCommandTimeout } : {}),
       onDetach: (event) => {
         tabs.delete(String(tabId));
+        // Closing a mailbox or a sign-in popup does not close the form.
+        // Losing the primary page, a send tab or control of the task does.
+        if (
+          event.reason === "tab_closed" &&
+          tabId !== options.tabId &&
+          tab !== sendTab
+        ) {
+          if (tab === active) {
+            active = opener && tabs.has(String(opener.id)) ? opener : primary;
+            options.onReturnToOpener?.();
+          }
+          return;
+        }
         options.onDetach?.(event);
       },
     });
     tab.signal = signal;
+    if (opener) openers.set(tab, opener);
     tabs.set(String(tabId), tab);
     try {
       await tab.attach();
@@ -291,10 +308,18 @@ export async function createCompanionCdpPage(
     );
     return values.join("\n\n");
   };
-  const closeAuxiliaryTabs = async () => {
+  const closeAuxiliaryTabs = async (keepTabId?: string) => {
     await popups.closePending();
+    // A board can open an employer tab which opens its own sign-in.
+    // Closing the employer would strand the return from that sign-in.
+    const retained = new Set<CompanionTab>();
+    let current = keepTabId ? tabs.get(keepTabId) : undefined;
+    while (current) {
+      retained.add(current);
+      current = openers.get(current);
+    }
     for (const [id, tab] of tabs)
-      if (tab !== primary && tab !== sendTab) {
+      if (tab !== primary && tab !== sendTab && !retained.has(tab)) {
         tabs.delete(id);
         if (tab === active) active = primary;
         await tab.dispose(true);
@@ -426,7 +451,8 @@ export async function createCompanionCdpPage(
       }),
     adoptOpenedTab: (index) =>
       navigation(async () => {
-        active = await attach(popups.claim(index));
+        const { tabId, opener } = popups.claim(index);
+        active = await attach(tabId, tabs.get(String(opener)));
       }),
     openTab: (url) =>
       navigation(async () => {

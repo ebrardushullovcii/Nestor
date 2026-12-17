@@ -46,7 +46,7 @@ describe("SettingsApplicationDefaultsSection", () => {
     vi.clearAllMocks();
   });
 
-  it("owns only the look of a tailored resume; the resume level lives in Profile", () => {
+  it("holds the resume look beside the resume level, with the files pointer to Profile", () => {
     render(
       <SettingsApplicationDefaultsSection
         availableResumeTemplates={[]}
@@ -56,8 +56,7 @@ describe("SettingsApplicationDefaultsSection", () => {
       { wrapper: MemoryRouter },
     );
 
-    expect(screen.getByText("Resume look")).toBeTruthy();
-    expect(screen.getByText(/resume level lives in Profile/)).toBeTruthy();
+    expect(screen.getByText("Resumes")).toBeTruthy();
     // The pointer to where the resume itself lives sits with the section it
     // concerns, not in the page header.
     expect(
@@ -157,5 +156,122 @@ describe("SettingsApplicationDefaultsSection", () => {
     await waitFor(() =>
       expect(toggle.getAttribute("aria-checked")).toBe(String(!before)),
     );
+  });
+
+  describe("resume level", () => {
+    function stubGoals(tailoringMode: string) {
+      const listeners = new Set<(change: { cause: string }) => void>();
+      const run = vi.fn((name: string) =>
+        Promise.resolve(name === "get_profile_goals" ? { tailoringMode } : null),
+      );
+      Object.defineProperty(window, "nestor", {
+        configurable: true,
+        value: {
+          jobs: {
+            run,
+            onChange: (listener: (change: { cause: string }) => void) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+          },
+        },
+      });
+      return {
+        run,
+        change: (cause: string) => {
+          for (const listener of listeners) listener({ cause });
+        },
+      };
+    }
+    const checked = (name: RegExp) =>
+      screen.getByRole("radio", { name }).getAttribute("aria-checked");
+
+    it("offers the four levels here with the saved one picked", async () => {
+      stubGoals("balanced");
+      render(
+        <SettingsApplicationDefaultsSection
+          availableResumeTemplates={[]}
+          onUpdateApplicationDefaults={vi.fn()}
+          onUpdateResumeApproach={vi.fn()}
+          settings={parseSettings()}
+        />,
+        { wrapper: MemoryRouter },
+      );
+
+      expect(
+        await screen.findByRole("radiogroup", { name: "Resume level" }),
+      ).toBeTruthy();
+      expect(checked(/^Original/)).toBe("false");
+      expect(checked(/^Light/)).toBe("false");
+      expect(checked(/^Tailored/)).toBe("true");
+      expect(checked(/^Aggressive/)).toBe("false");
+      // The level and the look are one section now.
+      expect(
+        screen.getByRole("group", { name: "Default resume template" }),
+      ).toBeTruthy();
+      expect(document.getElementById("settings-resume-level")).toBeTruthy();
+    });
+
+    it("shows Original picked when the saved mode keeps the imported file", async () => {
+      stubGoals("balanced");
+      render(
+        <SettingsApplicationDefaultsSection
+          availableResumeTemplates={[]}
+          onUpdateApplicationDefaults={vi.fn()}
+          onUpdateResumeApproach={vi.fn()}
+          settings={parseSettings({ resumeApplicationMode: "original_resume" })}
+        />,
+        { wrapper: MemoryRouter },
+      );
+      await screen.findByRole("radiogroup", { name: "Resume level" });
+      expect(checked(/^Original/)).toBe("true");
+      expect(checked(/^Tailored/)).toBe("false");
+    });
+
+    it("saves Aggressive at once and warns, then shows a level saved elsewhere", async () => {
+      const goals = stubGoals("balanced");
+      const onUpdateResumeApproach = vi.fn(() => Promise.resolve(true));
+      render(
+        <SettingsApplicationDefaultsSection
+          availableResumeTemplates={[]}
+          onUpdateApplicationDefaults={vi.fn()}
+          onUpdateResumeApproach={onUpdateResumeApproach}
+          settings={parseSettings()}
+        />,
+        { wrapper: MemoryRouter },
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: /^Aggressive/ }));
+
+      expect(onUpdateResumeApproach).toHaveBeenCalledWith("aggressive");
+      expect(checked(/^Aggressive/)).toBe("true");
+      expect(screen.getByText(/never saved to your Profile/)).toBeTruthy();
+
+      // The Assistant (or guided setup) sets Light: Settings follows.
+      goals.run.mockImplementation((name: string) =>
+        Promise.resolve(
+          name === "get_profile_goals" ? { tailoringMode: "conservative" } : null,
+        ),
+      );
+      goals.change("profile");
+      await waitFor(() => expect(checked(/^Light/)).toBe("true"));
+    });
+
+    it("goes back to the saved level when the save fails", async () => {
+      stubGoals("balanced");
+      render(
+        <SettingsApplicationDefaultsSection
+          availableResumeTemplates={[]}
+          onUpdateApplicationDefaults={vi.fn()}
+          onUpdateResumeApproach={vi.fn(() => Promise.resolve(false))}
+          settings={parseSettings()}
+        />,
+        { wrapper: MemoryRouter },
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: /^Light/ }));
+      await waitFor(() =>
+        expect(screen.getByText(/This was not saved/)).toBeTruthy(),
+      );
+      expect(checked(/^Tailored/)).toBe("true");
+    });
   });
 });

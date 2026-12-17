@@ -46,7 +46,10 @@ import {
   ProfileTextarea,
   profileSelectTriggerClassName,
 } from "../profile-form-primitives";
-import { ProfileBasicsFields } from "../profile-basics-fields";
+import {
+  ProfileBasicsFields,
+  ProfileMorePersonalDetailsSection,
+} from "../profile-basics-fields";
 import { ProfilePayFields } from "../profile-pay-fields";
 import {
   parseProfileLocationDraft,
@@ -477,6 +480,11 @@ export function ProfileSetupEssentialsStep(props: {
         {/* One shared field list with Profile › Basics: same fields, same
             order, same labels. */}
         <ProfileBasicsFields
+          idPrefix="profile-setup-field-identity"
+          profileForm={props.profileForm}
+        />
+
+        <ProfileMorePersonalDetailsSection
           idPrefix="profile-setup-field-identity"
           profileForm={props.profileForm}
         />

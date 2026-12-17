@@ -540,7 +540,8 @@ export interface ApplyRawPageHands {
   openTab?: (url: string) => Promise<ApplyNavigationResult>;
   switchTab?: (tabId: string) => Promise<ApplyNavigationResult>;
   closeTab?: (tabId: string) => Promise<ApplyNavigationResult>;
-  closeAuxiliaryTabs?: () => Promise<void>;
+  /** A handoff can keep the specific working tab alongside the original page. */
+  closeAuxiliaryTabs?: (keepTabId?: string) => Promise<void>;
   /** Non-secret facts from opening the mailbox in the task's browser session. */
   readMailboxSession?: () => Promise<
     | { status: "signed_in"; accounts: { email: string; url: string }[] }

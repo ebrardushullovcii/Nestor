@@ -211,7 +211,7 @@ export function SelectBox(props: {
     <Checkbox
       aria-label={`Select ${props.label}`}
       checked={props.checked}
-      className="mt-1"
+      className="translate-y-1"
       onCheckedChange={(value) => props.onChange(value === true)}
     />
   );
@@ -467,14 +467,16 @@ export function AnswerCard(props: {
               className="rounded-full bg-accent-tint px-2.5 py-0.5 font-medium text-foreground"
               data-unlocks
               title={
-                group.unlocks > 0 && group.waiting > group.unlocks
-                  ? `${plural(group.waiting, "application waits", "applications wait")} on it; your answer continues ${group.unlocks.toLocaleString()}.`
+                scope !== "employer" && group.unlocks > 0 && group.waiting > group.unlocks
+                  ? `${plural(group.waiting, "application waits", "applications wait")} on this answer. ${group.unlocks.toLocaleString()} can continue right away.`
                   : undefined
               }
             >
               {scope === "employer"
                 ? `${group.waiting} waiting`
-                : waitingBadge(group.waiting, group.unlocks, stillNeeds)}
+                : group.linkedRechecks
+                  ? `${group.unlocks} can continue · ${plural(group.linkedRechecks, "needs a recheck", "need a recheck")}`
+                  : waitingBadge(group.waiting, group.unlocks, stillNeeds)}
               {companyText ? ` · ${companyText}` : ""}
             </span>
             {group.closed ? <span>Posting closed</span> : null}
@@ -484,6 +486,12 @@ export function AnswerCard(props: {
               </span>
             ) : null}
           </div>
+          {group.linkedRechecks ? (
+            <p className="text-(length:--text-small) text-foreground-soft">
+              Some forms ask for this fact differently. Nestor checks how your
+              answer fits each of those fields before filling it in.
+            </p>
+          ) : null}
           {!value.trim() && props.relatedReview}
           <PriorDecisions
             decisions={group.priorDecisions}

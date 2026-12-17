@@ -7,10 +7,12 @@ import {
 import {
   ReplyCheckAgentResultSchema,
   describeBrowserError,
+  type MailboxReceiptState,
   replyCheckOutcomeValues,
   type ReplyCheckAgentResult,
   type ReplyCheckFinding,
   type ReplyCheckOutcome,
+  type ReplyCheckReceipt,
   type TrackerEvent,
   type TrackerEventAtPrecision,
   type TrackerStatus,
@@ -55,6 +57,11 @@ export interface ReplyCheckTrackedApplication {
   manualStatusAt: string | null;
   archivedAt: string | null;
   events: readonly TrackerEvent[];
+  /**
+   * Where the check stands on this send's own receipt email; null or absent
+   * when Nestor recorded no confirmed send for the role.
+   */
+  mailboxReceipt?: MailboxReceiptState | null;
 }
 
 /** The identity fields a finding would carry, checked against processed mail. */
@@ -108,9 +115,9 @@ Safety and read-only rules:
 How to inspect and match mail:
 - Use the signed-in account for the candidate email. Verify the active identity from the mailbox and signedInMailboxAccounts. If an account switch is needed, use its already signed-in address. If you can only access someone else's inbox, report unavailable without reading messages.
 - The mailbox may be any webmail (Gmail, Outlook, Yahoo, Proton, Fastmail, iCloud, Zoho, a work or school webmail, or another). Use that mailbox's own search box and search syntax. knownWebmail lists entry points you may navigate to when the opened mailbox is not the candidate's.
-- Read only what is new. lastCompletedCheckAt is when the last check of every sent application started (null if none has finished), each application's lastMailboxEventDate is its most recent known mail date (null if none is known), and appliedDate is when it was sent. Scope searches to the window that can hold unseen mail, for example Gmail's after:YYYY/MM/DD or newer_than:7d, or the equivalent date filter in other webmail, starting a day or two before lastCompletedCheckAt to cover time zones and late delivery. Search further back only for roles with no known mail date, or when the person's mail suggests something earlier was missed.
+- For new replies, lastCompletedCheckAt is when the last check of every sent application started (null if none has finished), each application's lastMailboxEventDate is its most recent known mail date (null if none is known), and appliedDate is when it was sent. Scope reply searches to the window that can hold unseen mail, for example Gmail's after:YYYY/MM/DD or newer_than:7d, or the equivalent date filter in other webmail, starting a day or two before lastCompletedCheckAt to cover time zones and late delivery. Search further back for pending receipts, roles with no known mail date, or when the person's mail suggests something earlier was missed.
 - Use the inbox list and search results first: sender, subject, date and preview snippets usually tell you which messages matter. Open a thread only when its row looks relevant and you need its details (role title, requisition ID, date/time, meeting platform/location, whether an interview was rescheduled or cancelled). Preserve the person's unread state: note whether a row was unread before opening it, and if opening it marked it read, click the mailbox's "Mark as unread" control (or press Shift+U in Gmail) before moving on so unseen employer replies stay unread. Use was_message_processed to skip messages an earlier check already handled.
-- Employers often write through an applicant tracking system, a recruiting agency, or a legal entity whose name differs from the brand (for example "via Greenhouse", Workday, Lever, Ashby, SmartRecruiters, iCIMS, Teamtailor, a no-reply or do-not-reply address, or "Acme Holdings Ltd" for "Acme"). Automated and no-reply messages count fully when they communicate a real status change: a rejection, an interview or scheduling request, an assessment or take-home, an offer, or a request for more information. Ignore only messages that merely acknowledge submission ("Thank you for applying", "We received your application") with no status change, plus newsletters, job alerts, marketing, verification codes, security alerts, and personal or unrelated emails.
+- Employers often write through an applicant tracking system, a recruiting agency, or a legal entity whose name differs from the brand (for example "via Greenhouse", Workday, Lever, Ashby, SmartRecruiters, iCIMS, Teamtailor, a no-reply or do-not-reply address, or "Acme Holdings Ltd" for "Acme"). Automated and no-reply messages count fully when they communicate a real status change: a rejection, an interview or scheduling request, an assessment or take-home, an offer, or a request for more information. A message that only acknowledges submission ("Thank you for applying", "We received your application") is not a finding; it is a receipt (see Receipts below). Ignore newsletters, job alerts, marketing, verification codes, security alerts, and personal or unrelated emails.
 - Match an email to a specific jobId ONLY when you have clear evidence it is about that tracked role.
 - Two applications to the same employer: if the employer has more than one tracked application in the input data, match a specific jobId only when the email identifies the role (title, team, requisition ID, or thread context). If the email could belong to more than one tracked role at that employer and you cannot tell which one, do NOT emit a finding and do NOT guess — add an entry to ambiguous with all matching candidateJobIds, the company name, a short reason, and what the message reported (outcome, title, summary, receivedAt, dueAt, place and messageRef, as for a finding) so the person can assign it to the right role. Use was_message_processed with each candidate jobId first: a message already processed for any of them was recorded, assigned or dismissed earlier and is not reported again.
 - trackedApplications lists every role in applicationColumns order. Use read_reply_applications for the matching jobIds together before reporting. It supplies the posting, location, timestamps, manual edits and existingEvents. Check each application's existingEvents before reporting. Do not re-report replies, interviews, or rejections already reflected in existingEvents.
@@ -120,6 +127,12 @@ How to inspect and match mail:
 - Rescheduling: when an email changes the time or location of an open interview, emit outcome "interview_rescheduled" with the new dueAt and place. Point at the interview with rescheduleEventId (an id from existingEvents) or, when the interview was reported by an earlier finding in this same check, with rescheduleFindingKey set to that finding's key.
 - Assessments and offers: emit outcome "assessment" or "offer", and set dueAt only if there is a concrete deadline.
 - Rejections: emit outcome "rejected". Name open interviews this message cancels in cancelEventIds (ids from existingEvents) and in cancelFindingKeys (keys of interview findings earlier in this same check).
+
+Receipts:
+- pendingReceipts gives the outstanding count and earliest application date. Prior reply checks may predate receipt tracking. Include older pending sends even if lastCompletedCheckAt is recent. You can cover many roles in one search. If results span pages, account for which dates you actually saw. A role outside the inspected results stays pending.
+- mailboxReceipt says where Nestor stands on each sent application's own receipt email (the employer's or its applicant tracking system's acknowledgement that this application was received): "awaiting" (not yet seen), "receipt_observed", "no_receipt_observed", or null (Nestor recorded no send for that role; report nothing for it).
+- For each "awaiting" application, look for that acknowledgement from its appliedDate on. One search for acknowledgement wording across the awaiting dates usually covers them all; match each message to a role as for findings. Report it in receipts with result "receipt_observed" and receivedAt when the mailbox shows the time. A later reply about the role (rejection, interview, assessment) also shows it was received; report both.
+- Acknowledgements can arrive minutes to hours after the send (some sites send theirs only after an optional follow-up page closes). When you looked and found none, report "no_receipt_observed" only if enough time has passed since the send that it would normally have arrived; otherwise leave that application out so the next check looks again. Many employers never send one, so a missing acknowledgement says nothing else about the application. A "no_receipt_observed" application may still be reported "receipt_observed" if you come across its acknowledgement.
 
 Privacy and output hygiene:
 - Keep raw messages ephemeral. Write short, clean, paraphrased title and summary strings in your own words. Never paste or quote raw email bodies, raw email headers (From:/Subject:/Reply-To:), personal email addresses, verification codes, passwords, auth tokens, or mailbox URLs into title, summary, place, statusNote, or ambiguous reasons.
@@ -957,6 +970,28 @@ function createFinishReplyCheckTool(
                 additionalProperties: false,
               },
             },
+            receipts: {
+              type: "array",
+              description:
+                "Receipt emails (acknowledgements that an application was received) for applications whose mailboxReceipt is not null. Leave out an application whose receipt may still be on its way.",
+              items: {
+                type: "object",
+                properties: {
+                  jobId: { type: "integer", minimum: 1 },
+                  result: {
+                    type: "string",
+                    enum: ["receipt_observed", "no_receipt_observed"],
+                  },
+                  receivedAt: {
+                    type: ["string", "null"],
+                    description:
+                      "ISO-8601 timestamp with timezone offset when the receipt arrived, or null.",
+                  },
+                },
+                required: ["jobId", "result"],
+                additionalProperties: false,
+              },
+            },
           },
           required: ["mailboxStatus", "findings", "ambiguous"],
           additionalProperties: false,
@@ -1034,11 +1069,21 @@ function createFinishReplyCheckTool(
         })
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
+      // One result per sent application; a seen receipt outranks a miss.
+      const receiptsByJob = new Map<number, ReplyCheckReceipt>();
+      for (const receipt of data.receipts ?? []) {
+        if (byJobId.get(receipt.jobId)?.mailboxReceipt == null) continue;
+        const earlier = receiptsByJob.get(receipt.jobId);
+        if (earlier?.result === "receipt_observed") continue;
+        receiptsByJob.set(receipt.jobId, receipt);
+      }
+
       const sanitizedResult: ReplyCheckAgentResult = {
         mailboxStatus: data.mailboxStatus,
         statusNote: sanitizeVisibleReplyText(data.statusNote, mailboxOrigins),
         findings: sanitizedFindings,
         ambiguous: sanitizedAmbiguous,
+        ...(receiptsByJob.size ? { receipts: [...receiptsByJob.values()] } : {}),
       };
 
       return {
@@ -1094,6 +1139,7 @@ export async function runReplyCheckAgent(
       mailboxOrigins.add(openingOrigin);
     }
 
+    const pending = input.applications.filter((app) => app.mailboxReceipt === "awaiting");
     const facts = {
       nowIso: input.nowIso,
       timeZone: input.timeZone,
@@ -1111,8 +1157,15 @@ export async function runReplyCheckAgent(
         : {}),
       knownWebmail: KNOWN_WEBMAIL.map(({ name, url }) => ({ name, url })),
       lastCompletedCheckAt: input.lastCompletedCheckAt ?? null,
+      pendingReceipts: {
+        count: pending.length,
+        earliestAppliedDate: pending.flatMap((app) =>
+          app.appliedAt ? [app.appliedAt.slice(0, 10)] : [],
+        ).sort()[0] ?? null,
+      },
       applicationColumns: [
         "jobId", "company", "role", "status", "appliedDate", "lastMailboxEventDate",
+        "mailboxReceipt",
       ],
       trackedApplications: input.applications.map((app) => [
         app.jobId,
@@ -1121,6 +1174,7 @@ export async function runReplyCheckAgent(
         app.status,
         app.appliedAt?.slice(0, 10) ?? null,
         latestMailboxEventAt(app)?.slice(0, 10) ?? null,
+        app.mailboxReceipt ?? null,
       ]),
     };
 

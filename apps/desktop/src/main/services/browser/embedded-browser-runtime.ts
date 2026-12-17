@@ -593,11 +593,18 @@ export function withEmbeddedBrowserActivity(
     closeSession: (source) => runtime.closeSession(source),
     onApplicationSendPressed: (listener) =>
       browser.onApplicationSendPressed(listener),
-    async readApplicationPageWithPerson(source, key) {
+    async readApplicationPageWithPerson(source, key, options) {
+      // Native input records the press independently of the document,
+      // including when navigation has already replaced the original form.
+      if (
+        options?.onlyIfSendPressed &&
+        browser.applicationPageWithPerson(key) &&
+        !browser.ownerHasSendEvidence(key)
+      ) return null;
       const page = await browser.readApplicationPageWithPerson(key);
       if (!page)
         return (
-          (await runtime.readApplicationPageWithPerson?.(source, key)) ?? null
+          (await runtime.readApplicationPageWithPerson?.(source, key, options)) ?? null
         );
       // The person's read sees the page; the automation's read of the same
       // page also heard its upload requests. Carry the server's word on each
@@ -950,7 +957,11 @@ export function withEmbeddedBrowserActivity(
                   key,
                   waitingPageReclaimCheck(input, result),
                 );
-                const marked = isQuestionOnlyWait(result)
+                // Keep the newest paused forms within the person's waiting
+                // tab limit. Mixed forms depend on their original tab, and
+                // native forms need a spare tab to verify an exact refill.
+                const marked = isQuestionOnlyWait(result) &&
+                  !runtime.hasSavedApplicationForm?.(source, key)
                   ? browser.markPreparedForm(key, { questionOnly: true })
                   : browser.markPreparedForm(key);
                 if (!marked) {

@@ -673,6 +673,7 @@ export function createProfileService(options: ProfileServiceOptions) {
             coverLetter: parsed.coverLetter,
             applicationAutomationMode: parsed.applicationAutomationMode,
             salaryDisclosure: parsed.salaryDisclosure,
+            convertSalaryCurrency: parsed.convertSalaryCurrency,
           }).filter(([, value]) => value !== undefined),
         ),
       );

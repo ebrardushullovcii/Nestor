@@ -447,7 +447,7 @@ export interface ApplyAnswerSources {
   resumeText: string | null;
   selectedResume?: Pick<
     ApplicationResumeArtifact,
-    "source" | "level" | "skills"
+    "source" | "level" | "skills" | "writerInferences"
   >;
   posting: {
     title: string;
@@ -494,6 +494,12 @@ export interface ApplyAuthority {
    */
   representMe?: boolean;
   /**
+   * The person's optional standing instruction that their original resume and
+   * Profile list every employer they have worked for ("My CV history is
+   * complete — answer No for unlisted employers"). An instruction only.
+   */
+  workHistoryComplete?: boolean;
+  /**
    * Effective eligibility-conflict policy for this application. Daily run
    * always uses "skip".
    */
@@ -502,6 +508,12 @@ export interface ApplyAuthority {
   eligibilityConflictConfirmed?: boolean;
   preApprovedAttestationKinds: readonly ApplicationAttestationKind[];
   salaryDisclosure: ApplicationSalaryDisclosureRule;
+  /**
+   * The person's Settings choice to convert saved pay into the currency and
+   * period a form asks for and carry on. Absent means on; only `false` asks
+   * once instead. An instruction to the model only.
+   */
+  convertSalaryCurrency?: boolean;
   /** Exact origins where the final application may be sent. */
   allowedOrigins: readonly string[];
 }
@@ -540,8 +552,16 @@ export interface ApplyLetterProvider {
   provide: (request: {
     /** The kind of application document being written. */
     purpose?: "cover_letter" | "motivation_letter" | "supporting_statement";
-    /** The actual field being answered; prompt below is drafting instructions. */
-    formControl?: { ref: string; question: string };
+    /**
+     * The actual field being answered; prompt below is drafting instructions.
+     * Hint and maxLength are what the page itself says about the field.
+     */
+    formControl?: {
+      ref: string;
+      question: string;
+      hint?: string;
+      maxLength?: number;
+    };
     prompt: string;
     groundedIn: string[];
     language: string | null;
@@ -688,6 +708,9 @@ export interface ApplyAgentResult {
   finalUrl: string | null;
   /** Earliest observed public entry URL on the active employer route for own_browser handoffs when finalUrl lands on a session sub-step. */
   handoffEntryUrl?: string | null;
+  /** A pending/consumed send stays on its page. Only an explicit new
+   * decision can continue on a fresh page after a recorded rejection. */
+  companionContinuation?: "keep_page" | { failedSendIds: string[] };
   filled: ApplyFilledControl[];
   attachments: ApplyAttachedDocument[];
   reviewFilled?: ApplyFilledControl[];
@@ -763,6 +786,7 @@ export type ApplyProposal =
       tool: "finish";
       outcome?: "declined";
       sendOutcome?: ApplyFinishSendOutcome;
+      continueInCompanion?: boolean;
       employerPageLocation?: EmployerPageLocationEvidence;
       eligibilityConflictConfirmation?: ApplyEligibilityConflictConfirmation;
       siteQuotaReached?: ApplySiteQuotaReached;
@@ -789,6 +813,12 @@ export interface ApplyPrePressSnapshot {
 }
 
 export interface ApplyAgentConfig extends BrowserPermissionPolicy {
+  companion?:
+    | { state: "available" }
+    | {
+        state: "active";
+        previous?: { reason: string; failedSendIds: string[] };
+      };
   openNeedsYouQuestions?:
     | ReadonlyArray<
         Pick<

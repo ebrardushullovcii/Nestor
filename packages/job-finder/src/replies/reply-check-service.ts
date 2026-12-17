@@ -61,8 +61,11 @@ function summarizeCheckResult(input: {
   statusNote: string | null;
   /** Replies from earlier checks still waiting for the person to pick a role. */
   earlierWaiting: number;
+  /** Sent applications whose receipt email this check newly found. */
+  receiptsFound?: number;
 }): string {
   const { updates, ambiguous, statusNote, earlierWaiting } = input;
+  const receiptsFound = input.receiptsFound ?? 0;
   const parts: string[] = [];
   if (updates.length > 0) {
     parts.push(`Updated ${plural(updates.length, "application")}.`);
@@ -79,9 +82,18 @@ function summarizeCheckResult(input: {
       `${plural(earlierWaiting, "earlier reply", "earlier replies")} still ${earlierWaiting === 1 ? "needs" : "need"} a role.`,
     );
   }
+  const receipts =
+    receiptsFound > 0
+      ? `Found receipts for ${plural(receiptsFound, "sent application")}.`
+      : null;
   if (updates.length === 0 && ambiguous.length === 0 && statusNote) {
-    return earlierWaiting > 0 ? `${statusNote} ${parts.at(-1)}` : statusNote;
+    return [
+      statusNote,
+      ...(earlierWaiting > 0 ? [parts.at(-1)] : []),
+      ...(receipts ? [receipts] : []),
+    ].join(" ");
   }
+  if (receipts) parts.push(receipts);
   return parts.join(" ");
 }
 
@@ -329,6 +341,11 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         now: now(),
         timeZone,
       });
+      const receiptsFound = tracker.recordMailboxReceipts({
+        receipts: agentResult.receipts ?? [],
+        applications: eligible,
+        now: now(),
+      });
 
       // Remember a real webmail that opened signed in (never a local replica),
       // and when a check of every sent application last read it.
@@ -356,6 +373,7 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         ambiguous,
         statusNote: agentResult.statusNote,
         earlierWaiting: Math.max(0, waiting - ambiguous.length),
+        receiptsFound,
       });
 
       const state = persistState({

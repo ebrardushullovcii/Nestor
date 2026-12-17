@@ -1,6 +1,5 @@
 import type {
   ApplicationDocumentRevision,
-  ApplicationQuestionRecord,
   ApplicationRecord,
   CandidateAsset,
   CandidateAssetListInput,
@@ -85,15 +84,14 @@ export interface JobFinderDocumentManager {
   ): Promise<ApplicationDocumentRevision | null>;
   /**
    * Keeps a letter the person wrote or accepted while answering a form's
-   * letter question as this application's approved letter.
+   * letter question as this application's approved letter. The next fill or
+   * send of the application reads it back through getApprovedApplicationLetter.
    */
   saveApprovedApplicationLetter?(input: {
-    profile: CandidateProfile;
     job: SavedJob;
-    applicationRecord: ApplicationRecord;
-    question: ApplicationQuestionRecord;
+    applicationRecord: Pick<ApplicationRecord, "id" | "jobId">;
     text: string;
-  }): Promise<void>;
+  }): Promise<ApplicationDocumentRevision>;
   renderLetterArtifact?(input: {
     text: string;
     job: SavedJob;

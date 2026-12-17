@@ -1303,4 +1303,81 @@ describe("runBoardCheckAgent", () => {
       runBoardCheckAgent({ ...input, signal: aborted.signal }),
     ).rejects.toThrow("cancelled");
   });
+
+  it("allows sibling subdomains on the same registrable board domain and opens savedHistoryUrl when the tab starts blank", async () => {
+    const blankPage = observation({
+      url: "about:blank",
+      title: "",
+      bodyText: "",
+    });
+    const savedHistoryPage = observation({
+      url: "https://my.board.example/applications",
+      title: "My Applications",
+      bodyText: "Acme Corp — Platform Engineer — Applied",
+    });
+    const { hands, navigated } = statefulHands(blankPage, {
+      onNavigate: (url) =>
+        url === "https://my.board.example/applications" ? savedHistoryPage : null,
+    });
+    const { llmClient } = scriptedLlm([
+      {
+        toolCalls: [
+          {
+            id: "f1",
+            name: "finish_board_check",
+            arguments: JSON.stringify({
+              boardStatus: "available",
+              historyUrl: "https://my.board.example/applications",
+              matchedJobIds: [12],
+              ambiguousCount: 0,
+              findings: [],
+            }),
+          },
+        ],
+      },
+    ]);
+
+    const result = await runBoardCheckAgent({
+      hands,
+      llmClient,
+      boardUrl: "https://de.board.example/jobs",
+      savedHistoryUrl: "https://my.board.example/applications",
+      siteSignInState: "signed_in",
+      previousCheck: {
+        status: "available",
+        checkedAt: "2026-12-14T06:00:00.000Z",
+      },
+      candidateName: "Riley Synthetic",
+      candidateEmail: "riley@example.test",
+      applications: [
+        trackedApp({
+          jobId: 12,
+          company: "Acme Corp",
+          title: "Platform Engineer",
+          url: "https://de.board.example/jobs/12",
+        }),
+      ],
+      nowIso: "2026-12-14T12:00:00Z",
+      timeZone: "UTC",
+      signal: new AbortController().signal,
+    });
+
+    expect(navigated).toEqual(["https://my.board.example/applications"]);
+    expect(result.historyUrl).toBe("https://my.board.example/applications");
+    const firstTurnMessages = vi.mocked(llmClient.chatWithTools).mock
+      .calls[0]?.[0];
+    const facts = JSON.parse(String(firstTurnMessages?.[1]?.content ?? "{}")) as Record<
+      string,
+      unknown
+    >;
+    expect(facts).toMatchObject({
+      boardUrl: "https://de.board.example/jobs",
+      savedHistoryUrl: "https://my.board.example/applications",
+      siteSignInState: "signed_in",
+      previousCheck: {
+        status: "available",
+        checkedAt: "2026-12-14T06:00:00.000Z",
+      },
+    });
+  });
 });

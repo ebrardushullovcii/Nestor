@@ -1,8 +1,9 @@
+import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { chromium } from "playwright";
-import { expect, it } from "vitest";
+import { chromium, type BrowserContext, type Page } from "playwright";
+import { expect, it, vi } from "vitest";
 import { readRenderedPageHtml } from "./rendered-page-reader";
 import { createHostQueue } from "./host-queue";
 const executablePath =
@@ -116,3 +117,108 @@ it.skipIf(!existsSync(executablePath))(
   },
   30_000,
 );
+
+function createFakePage(options: {
+  url: string;
+  html?: string;
+  visibleText?: string;
+  goto?: () => Promise<{ status: () => number; url: () => string }>;
+}) {
+  const emitter = new EventEmitter();
+  let closed = false;
+  const mainFrame = {};
+  const close = vi.fn((opts?: { runBeforeUnload?: boolean }) => {
+    void opts;
+    closed = true;
+    emitter.emit("close");
+    return Promise.resolve();
+  });
+  const page = {
+    on: (event: string, listener: (...args: unknown[]) => void) => {
+      emitter.on(event, listener);
+      return page;
+    },
+    off: (event: string, listener: (...args: unknown[]) => void) => {
+      emitter.off(event, listener);
+      return page;
+    },
+    url: () => options.url,
+    mainFrame: () => mainFrame,
+    frames: () => [mainFrame],
+    context: () => ({}),
+    isClosed: () => closed,
+    close,
+    goto:
+      options.goto ??
+      (() => Promise.resolve({ status: () => 200, url: () => options.url })),
+    content: () => Promise.resolve(options.html ?? "<main>Listing</main>"),
+    locator: () => ({
+      evaluate: () => Promise.resolve(options.visibleText ?? "Listing"),
+    }),
+    waitForLoadState: () => Promise.resolve(),
+  };
+  return {
+    page: page as unknown as Page,
+    emitter,
+    close,
+  };
+}
+
+it("closes spawned and nested popups with runBeforeUnload:false and detaches listeners on success and failure", async () => {
+  const nestedPopup = createFakePage({ url: "https://example.test/nested" });
+  const popup = createFakePage({ url: "https://example.test/popup" });
+  const main = createFakePage({
+    url: "https://example.test/job",
+    html: "<main><h1>Engineer</h1></main>",
+    visibleText: "Engineer",
+    goto: () => {
+      main.emitter.emit("popup", popup.page);
+      popup.emitter.emit("popup", nestedPopup.page);
+      return Promise.resolve({
+        status: () => 200,
+        url: () => "https://example.test/job",
+      });
+    },
+  });
+  const context = {
+    newPage: vi.fn(() => Promise.resolve(main.page)),
+  } as unknown as BrowserContext;
+
+  const result = await readRenderedPageHtml(context, "https://example.test/job");
+  expect(result).toEqual({
+    html: "<main><h1>Engineer</h1></main>",
+    finalUrl: "https://example.test/job",
+    visibleText: "Engineer",
+  });
+  expect(main.close).toHaveBeenCalledWith({ runBeforeUnload: false });
+  expect(popup.close).toHaveBeenCalledWith({ runBeforeUnload: false });
+  expect(nestedPopup.close).toHaveBeenCalledWith({ runBeforeUnload: false });
+  expect(main.emitter.listenerCount("request")).toBe(0);
+  expect(main.emitter.listenerCount("requestfinished")).toBe(0);
+  expect(main.emitter.listenerCount("popup")).toBe(0);
+  expect(popup.emitter.listenerCount("popup")).toBe(0);
+  expect(nestedPopup.emitter.listenerCount("popup")).toBe(0);
+
+  // Also verify cleanup when navigation fails after spawning a popup.
+  const failingPopup = createFakePage({ url: "https://example.test/err-popup" });
+  const failingMain = createFakePage({
+    url: "https://example.test/error",
+    goto: () => {
+      failingMain.emitter.emit("popup", failingPopup.page);
+      return Promise.reject(new Error("Navigation failed"));
+    },
+  });
+  const failingContext = {
+    newPage: vi.fn(() => Promise.resolve(failingMain.page)),
+  } as unknown as BrowserContext;
+
+  await expect(
+    readRenderedPageHtml(failingContext, "https://example.test/error"),
+  ).rejects.toThrow("Navigation failed");
+  expect(failingMain.close).toHaveBeenCalledWith({ runBeforeUnload: false });
+  expect(failingPopup.close).toHaveBeenCalledWith({ runBeforeUnload: false });
+  expect(failingMain.emitter.listenerCount("request")).toBe(0);
+  expect(failingMain.emitter.listenerCount("requestfinished")).toBe(0);
+  expect(failingMain.emitter.listenerCount("popup")).toBe(0);
+  expect(failingPopup.emitter.listenerCount("popup")).toBe(0);
+});

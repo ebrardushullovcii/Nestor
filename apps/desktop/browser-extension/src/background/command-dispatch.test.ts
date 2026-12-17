@@ -27,8 +27,11 @@ test("a stalled tab leaves Apply, connection checks, tab creation and dialog dis
     dispatch(command(4, undefined, "ping")),
     dispatch(command(5, undefined, "tabs.create")),
     dispatch(command(6, 17, "debugger.sendCommand", "Page.handleJavaScriptDialog")),
+    dispatch(command(7, 17, "pageStatus.set")),
+    dispatch(command(8, 17, "tabs.focus")),
+    dispatch(command(9, 17, "pageStatus.clear")),
   ])
-  expect(calls.toSorted()).toEqual([1, 3, 4, 5, 6])
+  expect(calls.toSorted()).toEqual([1, 3, 4, 5, 6, 7, 8, 9])
   release()
   await Promise.all([first, next])
   expect(calls.at(-1)).toBe(2)

@@ -54,23 +54,8 @@ function envelope(jobId: number, sha256: string, origin: string) {
     version: 1 as const,
     answerPolicy: {
       approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-      unknownRequiredQuestion: "pause_for_user" as const,
-      unknownEligibility: "pause_for_user" as const,
-      unknownLegalRequirement: "pause_for_user" as const,
       preApprovedAttestationKinds: [],
       salaryDisclosure: "pause_for_user" as const,
-    },
-    stopConditions: {
-      unavailableCredentials: "pause_for_user" as const,
-      loginRequired: "pause_for_user" as const,
-      mfaRequired: "pause_for_user" as const,
-      captcha: "pause_for_user" as const,
-      antiBot: "pause_for_user" as const,
-      accountCreation: "pause_for_user" as const,
-      staleObservation: "pause_for_user" as const,
-      ambiguousFinalControl: "pause_for_user" as const,
-      originDrift: "pause_for_user" as const,
-      outcomeUncertain: "stop_no_retry" as const,
     },
   };
   return ApplicationAuthorityEnvelopeSchema.parse({
@@ -81,7 +66,6 @@ function envelope(jobId: number, sha256: string, origin: string) {
     scope: { campaignId: null, jobIds: [String(jobId)] },
     maxApplicationsPerRun: 1,
     intermediateMutationsAuthorized: true,
-    accountCreationAuthorized: false,
     revokedAt: null,
     allowedResumeSha256: [sha256],
     allowedOrigins: [origin],

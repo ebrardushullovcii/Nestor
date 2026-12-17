@@ -430,8 +430,13 @@ async function createJsdomCompanionPage(input: {
         }
         case "Input.dispatchKeyEvent":
           return {} as T;
-        case "Page.captureScreenshot":
-          return { data: TINY_PNG_BASE64 } as T;
+        case "Page.startScreencast":
+          for (const listener of listeners) listener({
+            tabId: _tabId,
+            method: "Page.screencastFrame",
+            params: { data: TINY_PNG_BASE64 },
+          });
+          return {} as T;
         default:
           return {} as T;
       }
@@ -715,11 +720,13 @@ test("runs multi-turn interactive search through Companion hands: observe, form 
   expect(observedLinksJson).toContain("https://jobs.example.test/jobs/101");
   expect(observedLinksJson).toContain("Senior Backend Engineer");
 
-  // Real screenshot came through CDP Page.captureScreenshot.
+  // The painted frame came through the tab's CDP session.
   expect(observedScreenshotDataUrl).toBe(
     `data:image/png;base64,${TINY_PNG_BASE64}`,
   );
-  expect(cdpMethods).toContain("Page.captureScreenshot");
+  expect(cdpMethods).toContain("Page.startScreencast");
+  expect(cdpMethods).toContain("Page.stopScreencast");
+  expect(cdpMethods).not.toContain("Page.captureScreenshot");
 
   // Extraction used options.aiClient.extractJobsFromPage with filtered linked text.
   expect(

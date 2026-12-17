@@ -5,12 +5,11 @@ import type { ProfileEditorValues } from "../../lib/profile-editor";
 import { joinListInput, parseListInput } from "../../lib/job-finder-utils";
 import {
   ProfileBasicsFields,
-  ProfileWebsiteField,
+  ProfileMorePersonalDetailsSection,
 } from "./profile-basics-fields";
 import { ProfileOptionalSection } from "./profile-optional-section";
 import {
   ProfileFieldHint,
-  ProfileInput,
   ProfileTextarea,
 } from "./profile-form-primitives";
 import { ProfileListEditor } from "./profile-list-editor";
@@ -77,29 +76,10 @@ export function ProfileCoreTab({ profileForm }: ProfileCoreTabProps) {
           profileForm={profileForm}
         />
 
-        <ProfileOptionalSection
-          description="Keep the main profile focused on the details Job Finder uses most often. Open this only when an application needs the extras."
-          title="More personal details"
-        >
-          <div className="grid gap-(--gap-content) md:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor={buildProfileCoreFieldId("time-zone")}>
-                Time zone
-              </FieldLabel>
-              <ProfileInput
-                id={buildProfileCoreFieldId("time-zone")}
-                {...register("identity.timeZone")}
-              />
-            </Field>
-            <div className="md:col-span-2">
-              <ProfileWebsiteField
-                extra
-                id={buildProfileCoreFieldId("extra-website")}
-                profileForm={profileForm}
-              />
-            </div>
-          </div>
-        </ProfileOptionalSection>
+        <ProfileMorePersonalDetailsSection
+          idPrefix="profile-core-field"
+          profileForm={profileForm}
+        />
       </section>
 
       <section className={PROFILE_LATER_SECTION_CLASS}>

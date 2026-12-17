@@ -590,7 +590,7 @@ function renderSection(
     sectionId: section.id,
     sectionKind: section.kind,
     title: section.label,
-    proseBullets: section.kind !== "skills",
+    proseBullets: section.kind !== "skills" && section.kind !== "keywords",
     mode,
     text: section.text,
     bullets: section.bullets,
@@ -1492,7 +1492,9 @@ function buildLongformTimelineLayout(
     headerMarkup: renderLongformHeader(context.renderDocument, context.mode),
     bodyContent: joinRenderedSections([
       renderSectionCluster("section-cluster section-longform-orientation", [
-        renderCareerSnapshotSection(context),
+        context.renderDocument.sectionOrder
+          ? ""
+          : renderCareerSnapshotSection(context),
         renderSummaryCallout(
           context.catalog.summarySection,
           "section-summary-tight section-longform-summary",
@@ -1586,24 +1588,66 @@ function buildTemplateLayout(input: {
     mode: input.mode ?? "export",
   });
 
-  switch (input.templateId) {
+  const layout = templateBuilder(input.templateId);
+  if (input.renderDocument.sectionOrder !== "manual") return layout(context);
+
+  // Use each template's own section treatment, but let the editor place
+  // the blocks. Only adjacent skill lists can share a heading in this mode.
+  const groups: RenderSection[][] = [];
+  const isSkillList = (section: RenderSection) =>
+    section === context.catalog.coreSkillsSection ||
+    section === context.catalog.additionalSkillsSection;
+  for (const section of input.renderDocument.sections) {
+    const previous = groups.at(-1);
+    if (previous?.[0] && isSkillList(previous[0]) && isSkillList(section))
+      previous.push(section);
+    else groups.push([section]);
+  }
+  const renderGroup = (sections: RenderSection[]) => {
+    if (sections[0]?.kind === "keywords")
+      return renderSection(sections[0], undefined, context.mode);
+    const part = createTemplateRenderContext({
+      renderDocument: { ...input.renderDocument, sections },
+      mode: context.mode,
+    });
+    return layout(part).bodyContent;
+  };
+  const shell = layout(
+    createTemplateRenderContext({
+      renderDocument: { ...input.renderDocument, sections: [] },
+      mode: context.mode,
+    }),
+  );
+  return {
+    ...shell,
+    bodyContent: joinRenderedSections([
+      input.templateId === "timeline_longform"
+        ? renderCareerSnapshotSection(context)
+        : "",
+      ...groups.map(renderGroup),
+    ]),
+  };
+}
+
+function templateBuilder(templateId: ResumeTemplateId) {
+  switch (templateId) {
     case "compact_exec":
-      return buildExecutiveBriefDenseLayout(context);
+      return buildExecutiveBriefDenseLayout;
     case "modern_split":
-      return buildSwissMinimalAccentLayout(context);
+      return buildSwissMinimalAccentLayout;
     case "technical_matrix":
-      return buildEngineeringSpecLayout(context);
+      return buildEngineeringSpecLayout;
     case "project_showcase":
-      return buildPortfolioNarrativeLayout(context);
+      return buildPortfolioNarrativeLayout;
     case "credentials_focus":
-      return buildExecutiveBriefCredentialsLayout(context);
+      return buildExecutiveBriefCredentialsLayout;
     case "timeline_longform":
-      return buildLongformTimelineLayout(context);
+      return buildLongformTimelineLayout;
     case "career_pivot":
-      return buildCareerPivotLayout(context);
+      return buildCareerPivotLayout;
     case "classic_ats":
     default:
-      return buildSwissMinimalStandardLayout(context);
+      return buildSwissMinimalStandardLayout;
   }
 }
 

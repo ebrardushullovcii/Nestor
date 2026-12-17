@@ -3102,6 +3102,38 @@ it("recovers each posting's instructions from a saved run linked to an old site 
   );
 });
 
+it("recovers each missing CAPTCHA URL from its own blocked link or posting on restart", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 2) } });
+  const rows = [applications.claimNext()!, applications.claimNext()!];
+  for (const [index, row] of rows.entries()) {
+    jobs.sql("UPDATE jobs SET apply_url=? WHERE id=?").run(
+      `https://careers.example.test/job?id=${index}&token=expired`, row.jobId,
+    );
+    applications.needsYou.request({
+      applicationId: row.id,
+      attempt: row.attempt,
+      fieldKey: "site_access",
+      key: "site_access",
+      kind: "captcha",
+      scope: { siteOrigin: "https://careers.example.test" },
+      prompt: "Complete verification.",
+      input: "text",
+      options: [],
+      ...(index === 0 ? { blockedUrl: "https://careers.example.test/apply/first?token=expired" } : {}),
+    });
+  }
+  const restarted = createApplicationStore(jobs).needsYou;
+  const urls = rows.map((row) => restarted.accessForApplication(row.id)[0]?.pageUrl);
+  expect(urls).toEqual([
+    "https://careers.example.test/apply/first",
+    "https://careers.example.test/job?id=1",
+  ]);
+  const before = restarted.list().rows;
+  expect(restarted.accessForApplication(rows[0]!.id)[0]?.blockedUrl).toBe(urls[0]);
+  expect(createApplicationStore(jobs).needsYou.list().rows).toEqual(before);
+});
+
 it("keeps access checks scoped to a site and does not skip another unanswered question", () => {
   const { jobs, applications } = open();
   applications.applyJobs({ selection: { ids: add(jobs, 2) } });
@@ -3823,8 +3855,6 @@ it("Fit groups history by exact employer keys, omits junk labels, and includes r
     "AI",
     "A.I.",
     "Privacy Policy",
-    "Senior DevOps Engineer",
-    "12d",
   ];
   const historyRows = [
     { company: "Camunda Services GmbH", state: "submitted" },

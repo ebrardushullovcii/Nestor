@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import {
+  ApplicationResumeArtifactSchema,
   ResumeDraftIdentitySchema,
   type ApplicationResumeArtifact,
   type StoredResume,
@@ -649,6 +650,29 @@ describe("Word/PDF companion version binding, reuse, and original .docx retentio
       });
       draftV1.identity = null;
       draftV1.sections[0]!.text = "APPROVED_V1_SUMMARY";
+      const inference = {
+        writtenText: "APPROVED_V1_SUMMARY",
+        assumption: "Elixir came from the listing.",
+      };
+      draftV1.writerReview = {
+        sources: [],
+        lines: [
+          {
+            fieldId: "summary",
+            ...inference,
+            inferred: true,
+            evidenceRefs: [],
+            jobRefs: ["listing:skills"],
+          },
+          {
+            fieldId: "headline",
+            writtenText: "Platform Engineer",
+            inferred: false,
+            evidenceRefs: ["profile:headline"],
+            jobRefs: [],
+          },
+        ],
+      };
 
       const pdfPath = path.join(directory, "jamie-contact-resume.pdf");
       const pdfBytes = Buffer.from("%PDF-1.4\nAPPROVED_V1_SUMMARY\n", "utf8");
@@ -688,6 +712,10 @@ describe("Word/PDF companion version binding, reuse, and original .docx retentio
       expect(renderResumeDocxArtifact).toHaveBeenCalledTimes(1);
       expect(prepared.artifact.docx).toBeDefined();
 
+      const restored = ApplicationResumeArtifactSchema.parse(prepared.artifact);
+      expect(restored.writerInferences).toEqual([inference]);
+      expect(restored.textContent).not.toContain(inference.assumption);
+
       // Now simulate profile contact edit + draft V2 edit (unapproved) + restart, sending prepared V1 artifact.
       const profileV2 = {
         ...profileV1,
@@ -701,6 +729,7 @@ describe("Word/PDF companion version binding, reuse, and original .docx retentio
       };
       const draftV2 = structuredClone(draftV1);
       draftV2.sections[0]!.text = "UNAPPROVED_V2_EDITED_SUMMARY";
+      draftV2.writerReview!.lines[0]!.assumption = "New draft assumption.";
       const resumeV2 = {
         ...resumeV1,
         draft: draftV2,
@@ -710,7 +739,7 @@ describe("Word/PDF companion version binding, reuse, and original .docx retentio
       } as unknown as StoredResume;
 
       const sent = await renderApplicationResume({
-        artifact: prepared.artifact,
+        artifact: restored,
         resume: resumeV2,
         profile: profileV2,
         job: seed.savedJobs[0]!,
@@ -720,6 +749,7 @@ describe("Word/PDF companion version binding, reuse, and original .docx retentio
       });
       expect(sent.docx).toEqual(prepared.docx);
       expect(sent.artifact.docx).toEqual(prepared.artifact.docx);
+      expect(sent.artifact.writerInferences).toEqual([inference]);
       expect(sent.artifact.textContent).toContain("APPROVED_V1_SUMMARY");
       expect(sent.artifact.textContent).toContain("old-contact@example.test");
       expect(sent.artifact.textContent).not.toContain(
@@ -735,6 +765,7 @@ describe("Word/PDF companion version binding, reuse, and original .docx retentio
         ...prepared.artifact,
       };
       delete legacyWithText.docx;
+      delete legacyWithText.writerInferences;
       const legacySent = await renderApplicationResume({
         artifact: legacyWithText,
         resume: resumeV2,
@@ -744,6 +775,7 @@ describe("Word/PDF companion version binding, reuse, and original .docx retentio
         documentManager,
         existingArtifact: legacyWithText,
       });
+      expect(legacySent.artifact.writerInferences).toBeUndefined();
       expect(legacySent.docx?.ok).toBe(true);
       expect(renderResumeDocxArtifact).toHaveBeenCalledTimes(2);
       const legacyCall = renderResumeDocxArtifact.mock.calls[1]![0];

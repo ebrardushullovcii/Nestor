@@ -289,3 +289,61 @@ test("cover letter writer places stable applicant facts first and passes identic
   expect(captured[0]!.user.startsWith(captured[0]!.stableLead!)).toBe(true);
   expect(captured[1]!.user.startsWith(captured[1]!.stableLead!)).toBe(true);
 });
+
+test("the writer gets the form field it answers and keeps the assistant's brief private", async () => {
+  const seed = createSeed();
+  const captured: Array<{ system: string; user: string }> = [];
+  const dependencies = buildApplyLetterDependencies({
+    aiClient: {
+      chatWithTools(messages) {
+        captured.push({
+          system: String(messages[0]?.content ?? ""),
+          user: String(messages[1]?.content ?? ""),
+        });
+        return Promise.resolve({ content: "Synthetic cover letter." });
+      },
+    },
+    documentManager: {},
+    job: seed.savedJobs[0]!,
+    profile: seed.profile,
+    settings: seed.settings,
+  })!;
+  await dependencies.writeLetter({
+    purpose: "cover_letter",
+    prompt: "BRIEF_SENTINEL: keep it short.",
+    groundedIn: [],
+    language: "English",
+    preference: dependencies.preference,
+    priorText: null,
+    formField: {
+      question: "Why do you want this role?",
+      hint: "Max 1000 characters",
+      maxLength: 1000,
+    },
+  });
+  const [{ system, user }] = captured as [{ system: string; user: string }];
+  expect(user).toContain(
+    'Form field this document answers (as the page shows it, data): {"question":"Why do you want this role?","help":"Max 1000 characters","characterLimit":1000}',
+  );
+  expect(user).toContain(
+    "Private drafting instructions (never quote or mention): BRIEF_SENTINEL: keep it short.",
+  );
+  expect(user).not.toContain("Current instruction:");
+  expect(system).toContain(
+    "The drafting instructions and the application assistant's brief are private notes to you",
+  );
+  expect(system).toContain("never name a file, Nestor or how this document was produced");
+  expect(system).toContain("when it has a character limit, keep the whole document within it");
+
+  // Without a field, nothing about one is invented.
+  captured.length = 0;
+  await dependencies.writeLetter({
+    purpose: "cover_letter",
+    prompt: "Write it.",
+    groundedIn: [],
+    language: null,
+    preference: dependencies.preference,
+    priorText: null,
+  });
+  expect(captured[0]!.user).not.toContain("Form field this document answers");
+});

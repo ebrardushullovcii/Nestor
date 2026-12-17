@@ -687,23 +687,8 @@ async function commitGuardedSubmittedAndRevise(input: {
     version: 1 as const,
     answerPolicy: {
       approvedAnswerSnapshot: { revision: 1, digest },
-      unknownRequiredQuestion: "pause_for_user" as const,
-      unknownEligibility: "pause_for_user" as const,
-      unknownLegalRequirement: "pause_for_user" as const,
       preApprovedAttestationKinds: [] as ApplicationAttestationKind[],
       salaryDisclosure: "pause_for_user" as const,
-    },
-    stopConditions: {
-      unavailableCredentials: "pause_for_user" as const,
-      loginRequired: "pause_for_user" as const,
-      mfaRequired: "pause_for_user" as const,
-      captcha: "pause_for_user" as const,
-      antiBot: "pause_for_user" as const,
-      accountCreation: "pause_for_user" as const,
-      staleObservation: "pause_for_user" as const,
-      ambiguousFinalControl: "pause_for_user" as const,
-      originDrift: "pause_for_user" as const,
-      outcomeUncertain: "stop_no_retry" as const,
     },
   } as const;
   const decisionPolicy = {
@@ -734,7 +719,6 @@ async function commitGuardedSubmittedAndRevise(input: {
         },
         maxApplicationsPerRun: 5,
         intermediateMutationsAuthorized: false,
-        accountCreationAuthorized: false,
         allowedResumeSha256: [digest],
         allowedOrigins: [url.origin],
         createdAt: at,

@@ -18,14 +18,14 @@ Someone imports a resume, finds lots of relevant jobs, gets a good resume for ea
 ## Job Finder screens
 
 - **Home:** a real dashboard with charts that make sense.
-- **Profile:** import once, the AI builds it, the person fixes what's wrong and adds their own job sites (about 900). It holds the resume level preference.
+- **Profile:** import once, the AI builds it, the person fixes what's wrong and adds their own job sites (about 900).
 - **Find jobs:** a few simple choices before each search — which sites, how to search, what to keep — replace the Search plans screen; how picky is the list's fit floor, which the next search records. Searches run in the background, the app stays usable, jobs show up as they're found with fit scores and duplicates merged, and a repeat search adds only new ones. Triage is fast: list and detail, keys or clicks, select some or all, shortlist, hide, Undo, and easy ways to move things back.
-- **Shortlisted:** the resume starts writing the moment a job is shortlisted, at the Profile level, many at once. The AI fixes its own flagged problems, with no chores for the person. Apply works as soon as a resume is written, approved or not; approving it is the person's own marker.
+- **Shortlisted:** the resume starts writing the moment a job is shortlisted, at the default level from Settings, many at once. The AI fixes its own flagged problems, with no chores for the person. Apply works as soon as a resume is written, approved or not; approving it is the person's own marker.
 - **Resume editor:** editing, preview, PDF/export and approval.
 - **Apply:** one setting — either fill everything and leave it for the person's click, or send it for them. Apply one, the selected ones, the page or all, in background tabs, several at once but never unlimited. Needs you receives only what the person alone has: a missing fact not in their profile, resume, or saved answers (asked once and remembered); a secret the vault lacks (such as non-email MFA); or a sign-in, CAPTCHA/anti-bot check, or submission step that still fails after a real attempt, handed off on the open page or in the person's own browser ([ADR 0079](adr/0079-job-finder-is-a-harness.md)).
 - **Needs you:** the one place for what only the person can do. Form answers live only here.
 - **Applications:** a real tracker, with statuses, replies and interviews, built for about 200 applications a week.
-- **Settings:** shorter, with one home per setting.
+- **Settings:** shorter, with one home per setting. Resumes holds every resume choice: the default level, template, font and whether a resume is written on shortlist (owner, 2026-12-16).
 - **Assistant:** the chat on the side of the app stays. Behind it goes a proper MCP for the app, so the chat can do everything the person can, navigation included, and someone could mostly run the app from the chat.
 
 ## Resume levels
@@ -39,7 +39,7 @@ Original, Light, Tailored, Aggressive, exactly as they are now. Don't reword Agg
 
 ## Cut
 
-Quick review, Safeguards, the daily limit, the Search plans screen, Companies, Outcomes, the Resume approaches screen and the unused Settings section. Don't build on them or bring them back.
+Quick review, Safeguards, any default or mandatory daily limit (an optional user-set numeric daily send cap in Daily run stays per [ADR 0079](adr/0079-job-finder-is-a-harness.md), defaulting to no limit), the Search plans screen, Companies, Outcomes, the Resume approaches screen and the unused Settings section. Don't build on them or bring them back.
 
 ## Screen rules
 

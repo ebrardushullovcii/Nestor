@@ -1236,7 +1236,7 @@ describe("tool-using AI capabilities", () => {
       selectionLocked: false,
     });
     expect(systemText).toContain(
-      "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction",
+      "templateSelection.personTemplateId is the resume template the person chose in Settings › Resumes. Treat it as their instruction",
     );
     expect(systemText).toContain(
       "only when the person asks for another template",

@@ -29,28 +29,12 @@ const ORIGIN = "https://apply.example.test";
 
 const answerPolicy = {
   approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-  unknownRequiredQuestion: "pause_for_user" as const,
-  unknownEligibility: "pause_for_user" as const,
-  unknownLegalRequirement: "pause_for_user" as const,
   preApprovedAttestationKinds: ["truthfulness_certification" as const],
   salaryDisclosure: "answer_from_profile" as const,
 };
 
-const stopConditions = {
-  unavailableCredentials: "pause_for_user" as const,
-  loginRequired: "pause_for_user" as const,
-  mfaRequired: "pause_for_user" as const,
-  captcha: "pause_for_user" as const,
-  antiBot: "pause_for_user" as const,
-  accountCreation: "pause_for_user" as const,
-  staleObservation: "pause_for_user" as const,
-  ambiguousFinalControl: "pause_for_user" as const,
-  originDrift: "pause_for_user" as const,
-  outcomeUncertain: "stop_no_retry" as const,
-};
-
 function envelope(overrides: Record<string, unknown> = {}) {
-  const content = { version: 1 as const, answerPolicy, stopConditions };
+  const content = { version: 1 as const, answerPolicy };
   return ApplicationAuthorityEnvelopeSchema.parse({
     id: "authority_test",
     mode: "autonomous_submit",
@@ -59,7 +43,6 @@ function envelope(overrides: Record<string, unknown> = {}) {
     scope: { campaignId: null, jobIds: ["job_test"] },
     maxApplicationsPerRun: 10,
     intermediateMutationsAuthorized: false,
-    accountCreationAuthorized: false,
     allowedResumeSha256: [RESUME_DIGEST],
     allowedOrigins: [`${ORIGIN}/`],
     createdAt: EARLIER,

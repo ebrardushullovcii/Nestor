@@ -22,6 +22,7 @@ import {
 } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
 import {
+  createDailyRunStore,
   createPreferencesStore,
   createProfileStore,
   createResumeStore,
@@ -4539,5 +4540,313 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       { fallbackToSavedOnReadError: true },
     );
     expect(reopenedFallback.id).toBe(closedId);
+  });
+
+  it("invalidates same-company Found siblings on pre-writer place failure and honors explicit user Rewrite under always_apply", async () => {
+    let conflictCalls = 0;
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+      readsByUrl: {
+        "https://replica.test/jobs/901": () => {
+          conflictCalls += 1;
+          // First call is Daily Run (forced to "skip" -> returns place rejection);
+          // second call is explicit user Rewrite under always_apply (retains posting).
+          return conflictCalls === 1
+            ? {
+                fullPostingText: false,
+                searchRejection: {
+                  category: "place",
+                  reason: "Requires US residence.",
+                },
+              }
+            : {
+                description:
+                  "Build distributed TypeScript platforms. US residence preferred.",
+                employerPageLocation: {
+                  pageUrl: "https://replica.test/jobs/901",
+                  quote: "US residents",
+                  eligibilityNote: "US residence requirement.",
+                },
+              };
+        },
+      },
+    });
+    env.preferences.settings.patch({
+      fields: {
+        "aiBehavior.applying.eligibilityConflictBehavior": "always_apply",
+      },
+    });
+    env.seed.settings = env.preferences.settings.read();
+
+    const [dailyJobId, siblingFoundId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(901, { company: "StrictGeo Corp" }),
+        makeJob(902, { company: "StrictGeo Corp" }),
+      ],
+    }).added as [number, number];
+
+    env.store.setFit([
+      {
+        id: dailyJobId,
+        score: 88,
+        summary: "Strong fit.",
+        reasons: [],
+        gaps: [],
+      },
+      {
+        id: siblingFoundId,
+        score: 87,
+        summary: "Strong fit.",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+
+    const daily = createDailyRunStore(env.store);
+    const cycle = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: Date.now(),
+    });
+    daily.shortlistWave(cycle.id, [dailyJobId]);
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => expect(env.resumes.get(dailyJobId)?.state).toBe("failed"),
+      { timeout: 10_000 },
+    );
+    expect(env.resumes.get(dailyJobId)?.postingResult).toEqual({
+      category: "place",
+      reason: "Requires US residence.",
+    });
+
+    // Same-company Found sibling is immediately view-deferred (fit_stale = 4)
+    // so Daily Run refreshes it with priorPostingReads before shortlisting it.
+    expect(
+      env.store
+        .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+        .get(siblingFoundId),
+    ).toEqual({ fit_stale: 4 });
+    // Failed job itself has location_fit_pending = 1 so returning it to Found refreshes Fit.
+    expect(
+      env.store
+        .sql("SELECT location_fit_pending FROM jobs WHERE id = ?")
+        .get(dailyJobId),
+    ).toEqual({ location_fit_pending: 1 });
+
+    // Explicit user Rewrite releases Daily Run ownership and honors always_apply.
+    env.resumeService.rewrite(dailyJobId);
+    await vi.waitFor(
+      () => expect(env.resumes.get(dailyJobId)?.state).toBe("ready"),
+      { timeout: 10_000 },
+    );
+    expect(
+      env.store
+        .sql("SELECT 1 FROM daily_run_shortlist WHERE job_id = ?")
+        .get(dailyJobId),
+    ).toBeUndefined();
+    const retryPrompt =
+      env.discoveryCalls
+        .filter((call) => call.url === "https://replica.test/jobs/901")
+        .at(-1)
+        ?.siteInstructions.join("\n") ?? "";
+    expect(retryPrompt).toContain(
+      "authorized applying with their real, accurate details",
+    );
+  });
+
+  it("clears stale atsAvailabilityEvidence and applyLinkRedirectEvidence when pre-writer verifies the live posting open", async () => {
+    const env = await setupApplyEnv({ writeResumesOnShortlist: false });
+    const [jobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(905, {
+          facts: {
+            atsAvailabilityEvidence: {
+              provider: "employer_page",
+              requestedUrl: "https://replica.test/jobs/905",
+              observedUrl: "https://replica.test/jobs/905",
+              observedAt: "2026-12-09T10:00:00.000Z",
+              reason: "http_not_found",
+              status: 404,
+              detail: "HTTP 404",
+            },
+            applyLinkRedirectEvidence: {
+              requestedUrl: "https://replica.test/jobs/905",
+              landedUrl: "https://replica.test/careers",
+              observedAt: "2026-12-09T10:00:00.000Z",
+              differentHost: false,
+              genericOrNonPosting: true,
+            },
+          },
+        }),
+      ],
+    }).added as [number];
+
+    const reader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: (job) =>
+        Promise.resolve({
+          ...env.seed.savedJobs[0]!,
+          canonicalUrl: job.url,
+          producingPageUrl: job.url,
+          description: "Live verified TypeScript engineering role.",
+        }),
+    });
+
+    const refreshed = await reader(
+      env.store.getJob(jobId)!,
+      new AbortController().signal,
+    );
+    expect(refreshed.facts).not.toHaveProperty("atsAvailabilityEvidence");
+    expect(refreshed.facts).not.toHaveProperty("applyLinkRedirectEvidence");
+    expect(env.store.getJob(jobId)?.facts.atsAvailabilityEvidence).toBeUndefined();
+    expect(env.store.getJob(jobId)?.facts.applyLinkRedirectEvidence).toBeUndefined();
+  });
+
+  it("propagates fit.eligibility, fit.closed, dates, and availability/redirect/active-feed facts into pre-writer verification and clears stale activeFeedEvidence on live open read", async () => {
+    const env = await setupApplyEnv({ writeResumesOnShortlist: true });
+    const [jobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(906, {
+          postedAt: "2026-10-01T00:00:00.000Z",
+          facts: {
+            fullListingRead: true,
+            sourcePostingDates: [
+              {
+                sourceKind: "employer_ats",
+                sourceId: "src-1",
+                sourceLabel: "Employer ATS",
+                url: "https://replica.test/jobs/906",
+                postedAt: "2026-10-01T00:00:00.000Z",
+              },
+            ],
+            atsAvailabilityEvidence: {
+              provider: "greenhouse",
+              requestedUrl: "https://boards.greenhouse.io/acme/jobs/906",
+              observedUrl: "https://boards.greenhouse.io/acme/jobs/906",
+              observedAt: "2026-12-15T00:00:00.000Z",
+              reason: "http_not_found",
+              status: 404,
+              detail: "Greenhouse returned 404",
+            },
+            applyLinkRedirectEvidence: {
+              requestedUrl: "https://replica.test/apply/906",
+              landedUrl: "https://replica.test/careers",
+              observedAt: "2026-12-15T00:00:00.000Z",
+              differentHost: false,
+              genericOrNonPosting: true,
+            },
+            activeFeedEvidence: {
+              sourceId: "replica",
+              sourceLabel: "Replica Board",
+              lastSeenAt: "2026-12-10T00:00:00.000Z",
+              lastCompleteReadAt: "2026-12-15T00:00:00.000Z",
+              absentFromLatestCompleteRead: true,
+            },
+          },
+        }),
+      ],
+    }).added as [number];
+
+    env.store.setFit([
+      {
+        id: jobId,
+        score: 20,
+        closed: true,
+        summary: "US residents only and appears closed.",
+        reasons: [],
+        gaps: [],
+        eligibility: {
+          assessment: "blocked",
+          explanation: "US residents only.",
+          quote: "Must reside in US",
+          kind: "country_remote",
+          countries: ["US"],
+        },
+      },
+    ]);
+    env.store.moveJobs({ selection: { ids: [jobId] }, to: "shortlisted" });
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => expect(env.resumes.get(jobId)?.state).toBe("ready"),
+      { timeout: 10_000 },
+    );
+
+    const prompt =
+      env.discoveryCalls
+        .find((call) => call.url === "https://replica.test/jobs/906")
+        ?.siteInstructions.join("\n") ?? "";
+    expect(prompt).toContain("fitClosed=true");
+    expect(prompt).toContain("fitEligibility=");
+    expect(prompt).toContain("flagged an eligibility restriction");
+    expect(prompt).toContain('"postedAt":"2026-10-01T00:00:00.000Z"');
+    expect(prompt).toContain('"atsAvailabilityEvidence"');
+    expect(prompt).toContain('"applyLinkRedirectEvidence"');
+    expect(prompt).toContain('"activeFeedEvidence"');
+
+    // Verified live open read clears stale activeFeedEvidence.absentFromLatestCompleteRead.
+    expect(
+      env.store.getJob(jobId)?.facts.activeFeedEvidence,
+    ).toBeUndefined();
+  });
+
+  it("re-verifies a previously verified shortlisted job before invoking resume_writer when active-feed absence arrives", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      readsByUrl: {
+        "https://replica.test/jobs/907": {
+          fullPostingText: false,
+          description: "This posting is closed.",
+          searchRejection: {
+            category: "closed",
+            reason: "Vacancy is no longer accepting applications.",
+          },
+        },
+      },
+    });
+    const [jobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(907, {
+          sourceId: "src-active-feed",
+          description:
+            "Senior TypeScript Engineer building distributed services with Node, React, and SQLite across remote teams.",
+          facts: { fullListingRead: true },
+        }),
+      ],
+    }).added as [number];
+    env.store.moveJobs({ selection: { ids: [jobId] }, to: "shortlisted" });
+
+    // Mark as previously verified from an earlier run, then report absent from active feed.
+    const lease = env.resumes.startWritingLease(jobId, "tailored")!;
+    env.resumes.markListingVerified(jobId, lease);
+    env.resumes.releaseWriteLease(jobId, lease);
+    env.store
+      .sql("UPDATE resumes SET state = 'queued' WHERE job_id = ?")
+      .run(jobId);
+    env.store.recordActiveFeedRead({
+      sourceId: "src-active-feed",
+      liveUrls: [],
+      observedAt: Date.parse("2026-12-16T00:00:00.000Z"),
+    });
+
+    env.resumeService.start();
+    env.resumeService.setLevel(jobId, "tailored");
+    await vi.waitFor(
+      () => expect(env.resumes.get(jobId)?.state).toBe("failed"),
+      { timeout: 10_000 },
+    );
+
+    expect(env.runAgentDiscovery).toHaveBeenCalledTimes(1);
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
+    expect(env.resumes.get(jobId)?.postingResult).toEqual({
+      category: "closed",
+      reason: "Vacancy is no longer accepting applications.",
+    });
   });
 });

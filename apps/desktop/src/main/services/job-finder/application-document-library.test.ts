@@ -112,6 +112,45 @@ describe("ApplicationDocumentLibrary", () => {
     ).toBeNull();
   });
 
+  it("saves the person's wording without requiring a profile or generating a draft", async () => {
+    const { job, applicationRecord } = createGrounding();
+    const original = await library.saveEditedCoverLetter({
+      job,
+      applicationRecord,
+      text: "My first letter.",
+    });
+    expect(original).toMatchObject({
+      authorship: "user_edited",
+      status: "approved",
+      revision: 1,
+      evidence: [{ source: "user_edit" }],
+      outputAsset: { kind: "cover_letter", sensitivity: "sensitive" },
+    });
+    const text = "Dear hiring team,\n\nMy revised letter.\n\nAlex";
+    const updated = await library.saveEditedCoverLetter({
+      job,
+      applicationRecord,
+      text: "  " + text + "\n",
+    });
+    expect(updated).toMatchObject({ id: original.id, revision: 2, content: text });
+    expect(updated.evidenceDigest).not.toEqual(original.evidenceDigest);
+    const reopened = new ApplicationDocumentLibrary(
+      path.join(temporaryDirectory, "documents"),
+      new CandidateAssetLibrary(path.join(temporaryDirectory, "assets")),
+    );
+    expect(await reopened.getLatestApprovedCoverLetter(job.id, applicationRecord.id)).toEqual(updated);
+    expect(await reopened.list({ jobId: job.id, applicationRecordId: applicationRecord.id }))
+      .toEqual({ documents: [updated], approvedRevisions: [] });
+    await expect(
+      reopened.saveEditedCoverLetter({
+        job,
+        applicationRecord: { id: applicationRecord.id, jobId: "another-job" },
+        text: "Other job",
+      }),
+    ).rejects.toThrow(/does not belong/);
+    expect(await reopened.getLatestApprovedCoverLetter(job.id, applicationRecord.id)).toEqual(updated);
+  });
+
   it("proposes only profile-backed text with exact job and question lineage", async () => {
     const base = createGrounding();
     const grounding = {

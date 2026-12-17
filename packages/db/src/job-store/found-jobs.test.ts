@@ -13,6 +13,7 @@ import {
   normalizeUrl,
   offBoardPortalPostingKey,
   sameApplyPosting,
+  sameFormEmployer,
   sanitizeApplyUrl,
   savedPostingFacts,
 } from "./found-jobs";
@@ -888,5 +889,74 @@ describe("posting facts cache soundness and linear cross-board merges", () => {
     ).toMatchObject([{ applicationId: submittedAppId, jobId: empA }]);
     expect(store.getJob(empB)?.stage).toBe("found");
     expect(store.getJob(empC)?.stage).toBe("found");
+  });
+
+  it("keeps ambiguous shared intake URLs isolated across employers while aligning sameFormEmployer and sameApplyPosting with unique posting targets", () => {
+    const sharedIntake = "https://agency.example.test/intake/shared-42";
+    const sharedIntakeTarget = normalizeUrl(sharedIntake);
+    const regionalApply = "https://careers.example.test/apply/europe";
+    const regionalTarget = normalizeUrl(regionalApply);
+    const uniquePosting = "https://boards.ats.example.test/jobs/7776635";
+    const uniqueTarget = normalizeUrl(uniquePosting);
+
+    // Ambiguous shared intake stays specific enough to record as observed
+    // evidence, without counting as a unique posting target.
+    expect(isSpecificApplyUrl(sharedIntake)).toBe(true);
+    expect(hasUniquePostingTarget(sharedIntakeTarget)).toBe(false);
+    expect(hasUniquePostingTarget(regionalTarget)).toBe(false);
+    expect(hasUniquePostingTarget(uniqueTarget)).toBe(true);
+
+    // On a shared intake URL, conflicting or unknown employers never match;
+    // compatible employer spellings still do.
+    expect(
+      sameFormEmployer(sharedIntakeTarget, "acme robotics", "globex analytics"),
+    ).toBe(false);
+    expect(sameFormEmployer(sharedIntakeTarget, "acme robotics", null)).toBe(
+      false,
+    );
+    expect(sameFormEmployer(sharedIntakeTarget, null, null)).toBe(false);
+    expect(
+      sameFormEmployer(sharedIntakeTarget, "helios", "helios operations"),
+    ).toBe(true);
+
+    // A unique posting target identifies one opening regardless of board alias.
+    expect(
+      sameFormEmployer(uniqueTarget, "recruitco agency", "northwind cloud"),
+    ).toBe(true);
+    expect(sameFormEmployer(uniqueTarget, null, null)).toBe(true);
+
+    // sameApplyPosting agrees: different employers on /intake/shared-42 never collapse.
+    expect(
+      sameApplyPosting(
+        {
+          company: "Acme Robotics",
+          title: "Backend Engineer",
+          url: "https://board-a.example.test/jobs/1",
+        },
+        {
+          company: "Globex Analytics",
+          title: "Backend Engineer",
+          url: "https://board-b.example.test/jobs/2",
+        },
+        sharedIntakeTarget,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      sameApplyPosting(
+        {
+          company: "Helios",
+          title: "Backend Engineer",
+          url: "https://board-a.example.test/jobs/1",
+        },
+        {
+          company: "Helios Operations Limited",
+          title: "Backend Engineer",
+          url: "https://board-b.example.test/jobs/2",
+        },
+        sharedIntakeTarget,
+        true,
+      ),
+    ).toBe(true);
   });
 });

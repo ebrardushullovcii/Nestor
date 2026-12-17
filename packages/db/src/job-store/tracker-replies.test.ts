@@ -1906,3 +1906,113 @@ describe("job-board status updates", () => {
     ).toMatchObject({ updatedApplications: 0, undoId: null });
   });
 });
+
+describe("mailbox receipts for sent applications", () => {
+  it("lists each confirmed send's receipt state, counting a receipt the apply run already saw", () => {
+    const { store, ids, tracker } = seedTrackedApps(
+      [makeJob(1), makeJob(2), makeJob(3)],
+      { sentCount: 3 },
+    );
+    const app = (jobId: number) =>
+      store.sql("SELECT id, attempt FROM applications WHERE job_id = ?").get(jobId) as {
+        id: number;
+        attempt: number;
+      };
+    // The apply run's own mailbox investigation already found job 2's receipt.
+    store
+      .sql(
+        `UPDATE applications SET submission_outcome_json = json_set(submission_outcome_json,
+           '$.evidence', json(?)) WHERE job_id = ?`,
+      )
+      .run(
+        JSON.stringify([
+          {
+            id: "e1",
+            kind: "employer_site_state",
+            receiptCheck: {
+              automatic: false,
+              investigations: [{ channel: "mailbox", result: "receipt_observed" }],
+            },
+          },
+        ]),
+        ids[1]!,
+      );
+    // A role added by hand has no send Nestor recorded.
+    store
+      .sql("UPDATE applications SET state = 'stopped', submitted_at = NULL WHERE job_id = ?")
+      .run(ids[2]!);
+    store.sql("UPDATE tracker SET status = 'applied' WHERE job_id = ?").run(ids[2]!);
+
+    const state = () =>
+      Object.fromEntries(
+        tracker
+          .eligibleApplicationsForReplyCheck()
+          .map((item) => [item.jobId, item.mailboxReceipt]),
+      );
+    expect(state()).toEqual({
+      [ids[0]!]: "awaiting",
+      [ids[1]!]: "receipt_observed",
+      [ids[2]!]: null,
+    });
+
+    const applications = tracker.eligibleApplicationsForReplyCheck();
+    expect(
+      tracker.recordMailboxReceipts({
+        applications,
+        now: 1_000,
+        receipts: [
+          { jobId: ids[0]!, result: "no_receipt_observed", receivedAt: null },
+          { jobId: ids[2]!, result: "receipt_observed", receivedAt: null },
+        ],
+      }),
+    ).toBe(0);
+    expect(state()[ids[0]!]).toBe("no_receipt_observed");
+    expect(
+      store.sql("SELECT COUNT(*) AS n FROM application_mailbox_receipts").get(),
+    ).toEqual({ n: 1 });
+
+    // A late receipt replaces the miss; a later miss never hides it.
+    expect(
+      tracker.recordMailboxReceipts({
+        applications,
+        now: 2_000,
+        receipts: [
+          {
+            jobId: ids[0]!,
+            result: "receipt_observed",
+            receivedAt: "2026-12-14T10:15:00Z",
+          },
+        ],
+      }),
+    ).toBe(1);
+    tracker.recordMailboxReceipts({
+      applications,
+      now: 3_000,
+      receipts: [{ jobId: ids[0]!, result: "no_receipt_observed", receivedAt: null }],
+    });
+    expect(state()[ids[0]!]).toBe("receipt_observed");
+    expect(
+      store
+        .sql(
+          "SELECT attempt, result, received_at, checked_at FROM application_mailbox_receipts WHERE application_id = ?",
+        )
+        .get(app(ids[0]!).id),
+    ).toEqual({
+      attempt: app(ids[0]!).attempt,
+      result: "receipt_observed",
+      received_at: Date.parse("2026-12-14T10:15:00Z"),
+      checked_at: 2_000,
+    });
+
+    // A later attempt that sends again is looked for anew.
+    store
+      .sql("UPDATE applications SET attempt = attempt + 1 WHERE job_id = ?")
+      .run(ids[0]!);
+    expect(tracker.recordMailboxReceipts({
+      applications,
+      now: 4_000,
+      receipts: [{ jobId: ids[0]!, result: "receipt_observed", receivedAt: null }],
+    })).toBe(0);
+    expect(state()[ids[0]!]).toBe("awaiting");
+  });
+});

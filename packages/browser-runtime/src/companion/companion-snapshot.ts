@@ -294,13 +294,6 @@ export async function captureTab(tab: CompanionTab) {
   tab.title = page.title ?? "";
   page.networkMutationCount = tab.network.mutations;
   page.pageMessages = [...tab.messages];
-  if (tab.selections.size) {
-    // A verified selection records a local fact. It cannot establish server receipt.
-    page.uploads = [...tab.selections.values()].map((file) => ({
-      fileName: file.name,
-      network: "unconfirmed",
-    }));
-  }
   if (frames.length) page.embeddedFrames = [];
   for (const frame of frames) {
     const box = await tab.ownerBox(frame).catch(() => null);
@@ -345,12 +338,64 @@ export async function captureTab(tab: CompanionTab) {
     page.loading ||= child.page.loading;
     page.stepLabel ??= child.page.stepLabel;
   }
+  const heldInSubmittingForm = new Set<string>();
+  const selectionList = [...tab.selections.values()];
   for (const control of page.controls) {
-    const selected = control.ref && tab.selections.get(control.ref);
-    if (control.upload && selected) {
+    if (!control.upload) continue;
+    const direct = control.ref ? tab.selections.get(control.ref) : undefined;
+    const directMatches =
+      direct &&
+      (!control.upload.fileName ||
+        (direct.name === control.upload.fileName &&
+          direct.size === control.upload.fileSize));
+    const heldMatches =
+      !directMatches && control.upload.fileName
+        ? selectionList.filter(
+            (file) =>
+              file.name === control.upload?.fileName &&
+              file.size === control.upload?.fileSize,
+          )
+        : [];
+    const holders =
+      heldMatches.length === 1
+        ? page.controls.filter(
+            (other) =>
+              other.upload?.fileName === control.upload?.fileName &&
+              other.upload?.fileSize === control.upload?.fileSize,
+          )
+        : [];
+    const selected =
+      (directMatches ? direct : undefined) ??
+      (heldMatches.length === 1 && holders.length === 1
+        ? heldMatches[0]
+        : undefined);
+    if (selected) {
       control.upload.selectedFileName = selected.name;
       control.upload.selectedFileSize = selected.size;
+      const evidence = tab.network.uploadEvidence(selected);
+      if (evidence) {
+        control.upload.network = evidence.network;
+        control.upload.requests = evidence.requests;
+      } else if (
+        control.upload.formSubmits === true &&
+        control.upload.fileName === selected.name &&
+        control.upload.fileSize === selected.size
+      ) {
+        heldInSubmittingForm.add(`${selected.name}\0${selected.size}`);
+      }
     }
+  }
+  if (selectionList.length) {
+    // Report observed upload carrier outcomes when present; omit synthetic
+    // "unconfirmed" only when a native submitting <form> holds the exact file
+    // with no separate async upload request (matching Playwright's ledger).
+    const uploads = selectionList.flatMap((file) => {
+      const evidence = tab.network.uploadEvidence(file);
+      if (evidence) return [{ fileName: file.name, network: evidence.network }];
+      if (heldInSubmittingForm.has(`${file.name}\0${file.size}`)) return [];
+      return [{ fileName: file.name, network: "unconfirmed" as const }];
+    });
+    if (uploads.length) page.uploads = uploads;
   }
   tab.check();
   return snapshot;

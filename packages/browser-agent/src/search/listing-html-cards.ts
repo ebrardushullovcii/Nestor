@@ -31,10 +31,29 @@ const VACANCY_QUERY_ID_PARAMS = new Set([
 ]);
 
 const VACANCY_PATH_CONTAINERS = new Set([
+  "apply",
   "career",
   "careers",
+  "carrieres",
+  "empleo",
+  "empleos",
+  "emploi",
+  "emplois",
   "job",
+  "jobb",
   "jobs",
+  "karriere",
+  "konkurse",
+  "lavoro",
+  "ledige-stillinger",
+  "listing",
+  "listings",
+  "offer",
+  "offers",
+  "offre",
+  "offres",
+  "ofertas",
+  "oferty",
   "opening",
   "openings",
   "opportunities",
@@ -43,16 +62,35 @@ const VACANCY_PATH_CONTAINERS = new Set([
   "positions",
   "posting",
   "postings",
+  "praca",
+  "pune",
+  "requisition",
+  "requisitions",
   "role",
   "roles",
+  "stelle",
+  "stellen",
+  "stellenangebote",
+  "stillinger",
+  "tyopaikat",
   "vacancies",
   "vacancy",
+  "vacature",
+  "vacatures",
+  "vaga",
+  "vagas",
 ]);
+
+const SHORT_ATS_PATH_CONTAINERS = new Set(["j", "o", "p"]);
+const CAREER_HOST_HINT =
+  /(?:^|[.-])(?:jobs?|careers?|hiring|hire|recruit|talent|work|ats)(?:$|[.-])/iu;
 
 const NON_VACANCY_PATH_SEGMENTS = new Set([
   "about",
   "about-us",
   "auth",
+  "author",
+  "authors",
   "benefits",
   "blog",
   "changelog",
@@ -70,6 +108,7 @@ const NON_VACANCY_PATH_SEGMENTS = new Set([
   "faqs",
   "features",
   "graduates",
+  "handbook",
   "help",
   "inclusion",
   "internships",
@@ -78,20 +117,36 @@ const NON_VACANCY_PATH_SEGMENTS = new Set([
   "locations",
   "login",
   "logout",
+  "member",
+  "members",
   "news",
   "perks",
+  "podcast",
+  "podcasts",
   "press",
   "pricing",
   "privacy",
+  "profile",
+  "profiles",
   "security",
   "signin",
   "signup",
+  "status",
+  "statuses",
   "students",
   "support",
   "teams",
   "terms",
+  "tweet",
+  "tweets",
   "university",
+  "user",
+  "users",
   "values",
+  "video",
+  "videos",
+  "webinar",
+  "webinars",
 ]);
 
 const GENERIC_INDEX_LEAVES = new Set([
@@ -121,7 +176,7 @@ const GENERIC_INDEX_LEAVES = new Set([
 ]);
 
 const ACTION_CTA_LABEL =
-  /^(?:apply(?:\s+now)?|read\s+more|learn\s+more|view(?:\s+(?:job|role|position|details|more))?|see\s+(?:details|more)|details?|more|→|›|»|->)$/iu;
+  /^(?:(?:apply(?:\s+now)?|read\s+more|learn\s+more|view(?:\s+(?:job|role|position|opening|details|more))?|see\s+(?:job|role|position|opening|details|more)|details?|more)(?:\s*(?:→|↗|›|»|->|>))?|→|↗|›|»|->|>)$/iu;
 
 const GENERIC_NAV_TITLE =
   /^(?:(?:back\s+to\s+)?careers?|(?:view|see|explore|browse|search|find|check\s+out)\s+(?:all\s+|our\s+|current\s+|available\s+|open\s+)*(?:jobs|roles|positions|opportunities|vacancies).*|(?:all|open|current|available)\s+(?:jobs|roles|positions|opportunities|vacancies)|apply(?:\s+now)?|read\s+more|learn\s+more|home|sign\s+in|log\s+in|join\s+us)$/iu;
@@ -273,6 +328,18 @@ function elementMarker(node: Element, attr: HeadinglessCardHelpers["attr"]): str
   return [attr(node, "class"), attr(node, "data-testid")].filter(Boolean).join(" ");
 }
 
+function hasVisibleTextNode(
+  node: Node,
+  excluded: (element: Element) => boolean,
+): boolean {
+  if (node.nodeName === "#text") {
+    return (node as Tree.TextNode).value.trim().length > 0;
+  }
+  if (!("childNodes" in node)) return false;
+  if ("tagName" in node && excluded(node as Element)) return false;
+  return node.childNodes.some((child) => hasVisibleTextNode(child, excluded));
+}
+
 function isCleanTitleText(value: string): boolean {
   const trimmed = value.replace(/\s+/gu, " ").trim();
   if (trimmed.length < 2 || trimmed.length > 200) return false;
@@ -318,15 +385,27 @@ export function extractHeadinglessVacancyCard(
         byUrl.set(href, group);
       }
       const repeated = [...byUrl.values()].filter((group) => group.length > 1);
-      const primary = repeated.at(0);
-      if (!primary || repeated.length !== 1) return null;
-      const labels = new Map<string, Element>();
-      for (const a of primary) {
-        const label = helpers.text(a).replace(/\s+/gu, " ").trim();
-        if (isCleanTitleText(label)) labels.set(label, a);
+      if (repeated.length === 1) {
+        const primary = repeated[0];
+        if (!primary) return null;
+        const labels = new Map<string, Element>();
+        for (const a of primary) {
+          const label = helpers.text(a).replace(/\s+/gu, " ").trim();
+          if (isCleanTitleText(label)) labels.set(label, a);
+        }
+        if (labels.size !== 1) return null;
+        const firstEntry = [...labels.entries()][0];
+        if (!firstEntry) return null;
+        [repeatedTitle, anchor] = firstEntry;
+      } else if (byUrl.size === 1 && repeated.length === 0) {
+        const only = [...byUrl.values()][0]?.[0];
+        if (!only) return null;
+        const label = helpers.text(only).replace(/\s+/gu, " ").trim();
+        if (!isCleanTitleText(label)) return null;
+        anchor = only;
+      } else {
+        return null;
       }
-      if (labels.size !== 1) return null;
-      [repeatedTitle, anchor] = [...labels.entries()][0]!;
     }
     // When the anchor already carries the full card text, let the anchor node
     // itself emit the card to avoid duplicate wrapper processing.
@@ -349,9 +428,23 @@ export function extractHeadinglessVacancyCard(
     .filter(Boolean)
     .join(" ");
 
+  // A bare numeric path can point to any document, including a team
+  // member on the same domain. Look for card structure or a vacancy route.
+  const target = new URL(href);
+  const segments = target.pathname.split("/").filter(Boolean);
+  const parentSegments = segments
+    .slice(0, -1)
+    .map((part) => part.toLowerCase());
+  const hasShortAtsRoute =
+    CAREER_HOST_HINT.test(target.hostname) &&
+    parentSegments.some((part) => SHORT_ATS_PATH_CONTAINERS.has(part));
+  const standaloneNumber =
+    NUMERIC_ID_PATTERN.test(segments.at(-1) ?? "") &&
+    !parentSegments.some((part) => VACANCY_PATH_CONTAINERS.has(part)) &&
+    !hasShortAtsRoute;
   const hasCardSemantics =
     (repeatedTitle && children.some((child) => child.tagName === "time")) ||
-    hrefKind === "strong_id" ||
+    (hrefKind === "strong_id" && !standaloneNumber) ||
     CARD_SEMANTIC_ATTR.test(nodeMarkers) ||
     children.some((child) =>
       CARD_META_CHILD_ATTR.test(elementMarker(child, helpers.attr)),
@@ -380,6 +473,13 @@ export function extractHeadinglessVacancyCard(
     const visibleChildren = children.filter((child) => !helpers.excluded(child));
     const skippedBranches: Element[] = [];
     for (const child of visibleChildren) {
+      if (
+        child.tagName === "img" ||
+        child.tagName === "picture" ||
+        child.tagName === "figure"
+      ) {
+        continue;
+      }
       if (skippedBranches.some((branch) => isDescendantOf(child, branch))) {
         continue;
       }
@@ -388,6 +488,7 @@ export function extractHeadinglessVacancyCard(
         skippedBranches.push(child);
         continue;
       }
+      if (!hasVisibleTextNode(child, helpers.excluded)) continue;
       const childText = helpers.text(child).replace(/\s+/gu, " ").trim();
       if (!childText) continue;
       // Only take leaf text containers (no descendant element carrying distinct
@@ -416,7 +517,8 @@ export function extractHeadinglessVacancyCard(
   }
 
   // 3. Minimalist title-only anchor with a strong posting ID (e.g. `/jobs/123456`).
-  if (!title && hrefKind === "strong_id") {
+  // Require real visible text (never an avatar/logo image-only anchor).
+  if (!title && hrefKind === "strong_id" && hasVisibleTextNode(anchor, helpers.excluded)) {
     const anchorText = helpers.text(anchor).replace(/\s+/gu, " ").trim();
     if (anchorText.length >= 4 && isCleanTitleText(anchorText)) {
       title = anchorText;

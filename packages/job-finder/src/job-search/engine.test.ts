@@ -2237,3 +2237,120 @@ test("collectSource marks security_check needsYou=true only when interactive sit
     expect(inventory.complete, scenario.name).toBe(false);
   }
 });
+
+test("batches passive browser readListings chunks (lead 2 then 4) to reuse site chrome and escalates only individual requiresInteraction failures", async () => {
+  const seed = createSeed();
+  const batchSizes: number[] = [];
+  const escalatedUrls: string[] = [];
+  const streamedBatches: number[] = [];
+  const nav =
+    '<nav><a href="https://board.example.test/jobs">Jobs</a><a href="https://board.example.test/about">About</a></nav>';
+  const cards = Array.from({ length: 6 }, (_, index) => ({
+    url: `https://board.example.test/jobs/role-${index + 1}`,
+    title: `Engineer ${index + 1}`,
+    text: `Engineer ${index + 1}\nNorthwind\nRemote`,
+    sourceId: "board",
+    sourceLabel: "Board",
+    cardFingerprint: `fp-${index + 1}`,
+  }));
+
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: (messages) => {
+        const parsed = JSON.parse(messages[1]?.content ?? "{}") as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        batchSizes.push(parsed.listings.length);
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: parsed.listings.map((item) => {
+              const needsInteractive = item.url.endsWith("/role-4");
+              return {
+                id: item.id,
+                title: item.title,
+                company: "Northwind",
+                location: "Remote",
+                workModes: ["remote"],
+                sourceJobId: null,
+                employmentType: "Full-time",
+                seniority: null,
+                salaryText: null,
+                canonicalUrl: item.url,
+                applyUrl: null,
+                closed: false,
+                isListing: true,
+                index: false,
+                fullListingRead: !needsInteractive,
+                requiresInteraction: needsInteractive,
+              };
+            }),
+          }),
+        });
+      },
+    },
+    browserRuntime: {
+      readRenderedPage: (url) =>
+        Promise.resolve({
+          finalUrl: url,
+          html: `<html><body>${nav}<main><h1>${url}</h1><p>Build reliable backend services for ${url}.</p></main></body></html>`,
+          visibleText: `Northwind Board\nJobs\nAbout\n${url}\nBuild reliable backend services for ${url}.\nPrivacy\nTerms`,
+        }),
+      runAgentDiscovery: (_source, options) => {
+        const requestedUrl = options.requestedListing?.url ?? "";
+        escalatedUrls.push(requestedUrl);
+        return Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            querySummary: "Interactive detail read",
+            warning: null,
+            jobs: [
+              {
+                ...seed.savedJobs[0],
+                canonicalUrl: requestedUrl,
+                applicationUrl: null,
+                title: "Engineer 4",
+                company: "Northwind",
+                location: "Remote",
+                description: "Revealed description after clicking show more.",
+                listingDetailFetch: {
+                  attemptedAt: new Date().toISOString(),
+                  outcome: "enriched",
+                  method: "page_text",
+                  detail: "Read interactively.",
+                },
+              },
+            ],
+          }),
+        );
+      },
+    },
+  });
+
+  const result = await engine.readListings({
+    cards,
+    lane: "browser",
+    signal: new AbortController().signal,
+    onRead: (readCards) => {
+      streamedBatches.push(readCards.length);
+      return Promise.resolve();
+    },
+    context: {
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      sources: [],
+      sourceInstructionArtifacts: [],
+    },
+  });
+
+  // 6 cards run as 2 passive page_read chunks (lead 2, then 4) instead of 6 single-card calls.
+  expect(batchSizes).toEqual([2, 4]);
+  // Only role-4 escalated to interactive browser agent discovery.
+  expect(escalatedUrls).toEqual(["https://board.example.test/jobs/role-4"]);
+  // Settled cards stream immediately (2 from lead chunk, 3 non-escalating from second chunk, then 1 escalated).
+  expect(streamedBatches).toEqual([2, 3, 1]);
+  expect(result.jobs).toHaveLength(6);
+  expect(result.failures).toEqual([]);
+});

@@ -4,12 +4,40 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { startPerfModel } from "./perf-model.mjs";
 
 const perf = path.join(import.meta.dirname, "perf.mjs");
 const run = (...args) =>
   spawnSync(process.execPath, [perf, ...args], { encoding: "utf8" });
+
+test("the scripted model completes replica detail reads with page content", async (t) => {
+  const model = await startPerfModel();
+  t.after(() => model.close());
+  const listings = [
+    { id: 0, pageText: "Frontend Engineer at the replica company" },
+    { id: 1, pageText: [0, "Frontend Engineer", 1] },
+    { id: 2, pageText: "", description: "A complete replica listing" },
+    { id: 3, pageText: "" },
+  ];
+  const response = await globalThis.fetch(
+    model.env.NESTOR_AI_BASE_URL + "/chat/completions",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        messages: [{ role: "user", content: JSON.stringify({ listings }) }],
+      }),
+    },
+  );
+  const { choices } = await response.json();
+  const { jobs } = JSON.parse(choices[0].message.content);
+  assert.deepEqual(
+    jobs.map((job) => job.fullListingRead),
+    [true, true, true, false],
+  );
+});
 
 test("--seed-into seeds the folder with the first size and measures nothing", (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), "nestor-perf-test-"));

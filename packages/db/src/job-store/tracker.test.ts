@@ -4,7 +4,7 @@ import {
   SubmissionOutcomeRecordSchema,
   type FoundJob,
 } from "@nestor/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApplicationStore } from "./applications";
 import {
@@ -19,6 +19,7 @@ import { createTrackerStore, trackerPageSql } from "./tracker";
 
 const stores: JobStore[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const store of stores.splice(0)) store.close();
 });
 
@@ -1215,5 +1216,161 @@ describe("applications tracker", () => {
         `selectedIds(${text})`,
       ).toEqual([...expected].sort((a, b) => a - b));
     }
+  });
+
+  it("reverts heard_back (replied) and interview status when deleteEvent removes the last supporting event, preserves remaining replies and manual status, and restores on undo", () => {
+    let now = Date.parse("2026-12-10T10:00:00.000Z");
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { store, tracker, ids, send } = sent(5);
+    const [
+      singleReplyId,
+      priorNoReplyId,
+      twoRepliesId,
+      manualAfterId,
+      replyThenInterviewId,
+    ] = ids as [number, number, number, number, number];
+    send(ids);
+    const statusMeta = (jobId: number) =>
+      store
+        .sql(
+          "SELECT status_source, manual_status_at FROM tracker WHERE job_id = ?",
+        )
+        .get(jobId) as {
+        status_source: string;
+        manual_status_at: number | null;
+      };
+
+    // 1. Deleting the sole employer reply reverts status from replied back to applied,
+    //    and undoing the delete restores both the reply event and replied status.
+    const appliedAtSingle = tracker.getRow(singleReplyId)!.appliedAt;
+    now += 1_000;
+    const onlyReply = tracker.addEvent({
+      jobId: singleReplyId,
+      kind: "reply",
+      title: "Recruiter reply",
+    });
+    expect(tracker.getRow(singleReplyId)?.status).toBe("replied");
+    const deletedOnly = tracker.deleteEvent(onlyReply.id);
+    expect(deletedOnly.deleted).toBe(true);
+    expect(tracker.getRow(singleReplyId)).toMatchObject({
+      status: "applied",
+      statusAt: appliedAtSingle,
+    });
+    expect(statusMeta(singleReplyId)).toEqual({
+      status_source: "apply",
+      manual_status_at: null,
+    });
+    expect(tracker.events(singleReplyId)).toEqual([]);
+    expect(tracker.undoChange(deletedOnly.undoId!).changed).toBeGreaterThan(0);
+    expect(tracker.getRow(singleReplyId)?.status).toBe("replied");
+    expect(
+      tracker.events(singleReplyId).some((event) => event.id === onlyReply.id),
+    ).toBe(true);
+
+    // 2. When status before the reply was manually set to no_reply, deleting the
+    //    reply reverts to no_reply rather than applied.
+    now += 1_000;
+    tracker.setStatus([priorNoReplyId], "no_reply");
+    const noReplyAt = tracker.getRow(priorNoReplyId)!.statusAt;
+    const noReplyAtMs = Date.parse(noReplyAt);
+    now += 1_000;
+    const replyAfterNoReply = tracker.addEvent({
+      jobId: priorNoReplyId,
+      kind: "reply",
+      title: "Late follow-up",
+    });
+    expect(tracker.getRow(priorNoReplyId)?.status).toBe("replied");
+    tracker.deleteEvent(replyAfterNoReply.id);
+    expect(tracker.getRow(priorNoReplyId)).toMatchObject({
+      status: "no_reply",
+      statusAt: noReplyAt,
+    });
+    expect(statusMeta(priorNoReplyId)).toEqual({
+      status_source: "manual",
+      manual_status_at: noReplyAtMs,
+    });
+
+    // 3. With two logged replies, deleting the first hands replied to the second;
+    //    deleting the second (last) reverts replied back to applied.
+    now += 1_000;
+    const firstReply = tracker.addEvent({
+      jobId: twoRepliesId,
+      kind: "reply",
+      title: "Initial screen note",
+    });
+    now += 1_000;
+    const secondReply = tracker.addEvent({
+      jobId: twoRepliesId,
+      kind: "reply",
+      title: "Hiring manager reply",
+    });
+    expect(tracker.getRow(twoRepliesId)?.status).toBe("replied");
+    tracker.deleteEvent(firstReply.id);
+    expect(tracker.getRow(twoRepliesId)).toMatchObject({
+      status: "replied",
+      statusAt: secondReply.at,
+    });
+    expect(statusMeta(twoRepliesId)).toEqual({
+      status_source: "manual",
+      manual_status_at: Date.parse(secondReply.at),
+    });
+    tracker.deleteEvent(secondReply.id);
+    expect(tracker.getRow(twoRepliesId)).toMatchObject({
+      status: "applied",
+    });
+    expect(statusMeta(twoRepliesId)).toEqual({
+      status_source: "apply",
+      manual_status_at: null,
+    });
+
+    // 4. Deleting a reply never overwrites a status the user manually changed later.
+    now += 1_000;
+    const replyBeforeManual = tracker.addEvent({
+      jobId: manualAfterId,
+      kind: "reply",
+      title: "Offer discussion",
+    });
+    now += 1_000;
+    tracker.setStatus([manualAfterId], "offer");
+    const offerAt = tracker.getRow(manualAfterId)!.statusAt;
+    tracker.deleteEvent(replyBeforeManual.id);
+    expect(tracker.getRow(manualAfterId)).toMatchObject({
+      status: "offer",
+      statusAt: offerAt,
+    });
+    expect(statusMeta(manualAfterId)).toEqual({
+      status_source: "manual",
+      manual_status_at: Date.parse(offerAt),
+    });
+
+    // 5. Deleting an interview logged after a reply reverts interview -> replied,
+    //    and deleting the remaining reply reverts replied -> applied.
+    now += 1_000;
+    const baseReply = tracker.addEvent({
+      jobId: replyThenInterviewId,
+      kind: "reply",
+      title: "Intro email",
+    });
+    now += 1_000;
+    const scheduledInterview = tracker.addEvent({
+      jobId: replyThenInterviewId,
+      kind: "interview",
+      title: "Technical round",
+      dueAt: new Date(now + 86_400_000).toISOString(),
+    });
+    expect(tracker.getRow(replyThenInterviewId)?.status).toBe("interview");
+    tracker.deleteEvent(scheduledInterview.id);
+    expect(tracker.getRow(replyThenInterviewId)).toMatchObject({
+      status: "replied",
+      statusAt: baseReply.at,
+    });
+    tracker.deleteEvent(baseReply.id);
+    expect(tracker.getRow(replyThenInterviewId)).toMatchObject({
+      status: "applied",
+    });
+    expect(statusMeta(replyThenInterviewId)).toEqual({
+      status_source: "apply",
+      manual_status_at: null,
+    });
   });
 });

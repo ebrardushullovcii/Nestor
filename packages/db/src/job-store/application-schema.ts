@@ -237,6 +237,17 @@ BEGIN
   DELETE FROM application_receipt_checks WHERE application_id = NEW.id;
 END;
 
+-- What the scheduled mailbox check found for a sent application's own receipt
+-- email, for the attempt that sent it. Structured result only, never mail
+-- text. A later attempt that sends again is looked for anew.
+CREATE TABLE IF NOT EXISTS application_mailbox_receipts (
+  application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL,
+  result TEXT NOT NULL CHECK (result IN ('receipt_observed','no_receipt_observed')),
+  received_at INTEGER,
+  checked_at INTEGER NOT NULL
+);
+
 -- Persist the latest edit so a restart during the quiet period keeps the work.
 CREATE TABLE IF NOT EXISTS application_facts_revision (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -498,6 +509,9 @@ CREATE TABLE IF NOT EXISTS form_answers (
   input TEXT NOT NULL,
   options_json TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
+  -- The asking model's canonical fact for the question this answers, with
+  -- its conditions (currency, pay period, tax basis, country, time window).
+  fact_key TEXT,
   UNIQUE (answer_key, country, site_origin)
 );
 CREATE INDEX IF NOT EXISTS form_answers_by_kind ON form_answers(kind,country,site_origin,updated_at DESC);

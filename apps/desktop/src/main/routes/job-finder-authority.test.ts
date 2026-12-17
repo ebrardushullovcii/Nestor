@@ -43,7 +43,6 @@ describe("Job Finder authority IPC routes", () => {
         id: "authority_used",
         status: "active",
         revision: 1,
-        accountCreationAuthorized: false,
         createdAt: "2026-10-04T09:00:00.000Z",
         revokedAt: null,
         decisionPolicy: null,

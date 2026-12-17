@@ -1,4 +1,5 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
+import { isSameAuxiliaryApplicationRoute } from "./auxiliary-tab-attachments";
 import type {
   AuxiliaryTabFormState,
   OwnBrowserAuxiliaryHandoffSnapshot,
@@ -180,7 +181,10 @@ export function buildAttachmentReceipt(input: {
 export interface PrimaryUploadObservationTracker {
   observe(observation: ApplyFormObservation): void;
   recordUpload(origin: string | null | undefined): void;
-  hasFileInput(origin: string | null | undefined): boolean;
+  hasFileInput(
+    origin: string | null | undefined,
+    url?: string | null,
+  ): boolean;
   uploadsAttempted(origin: string | null | undefined): number;
   buildReceipt(input: {
     savedResume?: string | undefined;
@@ -195,23 +199,99 @@ export interface PrimaryUploadObservationTracker {
   }): ApplicationAttachmentReceipt;
 }
 
+export function normalizeObservationRoute(
+  url: string | null | undefined,
+): string | null {
+  const trimmed = url?.trim();
+  if (!trimmed) return null;
+  const parsed = URL.parse(trimmed);
+  if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+    return `${parsed.origin}${parsed.pathname}${parsed.search}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Determine whether a file input was observed for the active form/route without
+ * letting an unrelated route (e.g. a profile page) or a mounted off-form file
+ * input excluded by `includeControl` taint a no-file-input modal.
+ */
+export function hasObservedFileInputForObservation(input: {
+  observation: ApplyFormObservation;
+  seenRoutes: ReadonlySet<string | null> | undefined;
+  uploadsAttempted: number;
+  includeControl?: ((control: ApplyFormControl) => boolean) | undefined;
+  fallbackObserved?: boolean | undefined;
+}): boolean {
+  const {
+    observation,
+    seenRoutes,
+    uploadsAttempted,
+    includeControl,
+    fallbackObserved,
+  } = input;
+  if (uploadsAttempted > 0) return true;
+  const currentHasAnyFileInput = observation.controls.some(
+    (control) => control.kind === "file",
+  );
+  const currentHasFileInput = observation.controls.some(
+    (control) =>
+      control.kind === "file" && (!includeControl || includeControl(control)),
+  );
+  if (currentHasFileInput) return true;
+  const currentRoute = normalizeObservationRoute(observation.url);
+  if (seenRoutes?.size) {
+    return [...seenRoutes].some((seen) => {
+      if (!seen || !currentRoute) return true;
+      if (seen === currentRoute) {
+        // If the file input is still mounted on this exact URL but excluded
+        // from the sending form, do not treat it as belonging to the sending
+        // form. If it was unmounted across a same-URL step, retain it.
+        return !currentHasAnyFileInput || currentHasFileInput;
+      }
+      return isSameAuxiliaryApplicationRoute(seen, currentRoute);
+    });
+  }
+  if (fallbackObserved) {
+    return !currentHasAnyFileInput || currentHasFileInput;
+  }
+  return false;
+}
+
 export function createPrimaryUploadObservationTracker(): PrimaryUploadObservationTracker {
-  const fileInputOrigins = new Set<string>();
+  const fileInputRoutesByOrigin = new Map<string, Set<string | null>>();
   const uploadsByOrigin = new Map<string, number>();
   const keyOf = (origin: string | null | undefined) => origin ?? "";
   return {
     observe(observation) {
       if (observation.controls.some((control) => control.kind === "file")) {
-        fileInputOrigins.add(keyOf(observation.origin));
+        const key = keyOf(observation.origin);
+        let routes = fileInputRoutesByOrigin.get(key);
+        if (!routes) {
+          routes = new Set();
+          fileInputRoutesByOrigin.set(key, routes);
+        }
+        routes.add(normalizeObservationRoute(observation.url));
       }
     },
     recordUpload(origin) {
       const key = keyOf(origin);
-      fileInputOrigins.add(key);
       uploadsByOrigin.set(key, (uploadsByOrigin.get(key) ?? 0) + 1);
     },
-    hasFileInput(origin) {
-      return fileInputOrigins.has(keyOf(origin));
+    hasFileInput(origin, url) {
+      const key = keyOf(origin);
+      if ((uploadsByOrigin.get(key) ?? 0) > 0) return true;
+      const routes = fileInputRoutesByOrigin.get(key);
+      if (!routes?.size) return false;
+      if (url === undefined) return true;
+      const currentRoute = normalizeObservationRoute(url);
+      return [...routes].some(
+        (seen) =>
+          !seen ||
+          !currentRoute ||
+          seen === currentRoute ||
+          isSameAuxiliaryApplicationRoute(seen, currentRoute),
+      );
     },
     uploadsAttempted(origin) {
       return uploadsByOrigin.get(keyOf(origin)) ?? 0;
@@ -226,6 +306,7 @@ export function createPrimaryUploadObservationTracker(): PrimaryUploadObservatio
       redactText,
     }) {
       const key = keyOf(observation.origin);
+      const uploadsAttempted = uploadsByOrigin.get(key) ?? 0;
       return buildAttachmentReceipt({
         savedResume,
         attachments,
@@ -234,10 +315,13 @@ export function createPrimaryUploadObservationTracker(): PrimaryUploadObservatio
         includeControl,
         isPrivateValue,
         redactText,
-        fileInputObserved:
-          fileInputOrigins.has(key) ||
-          observation.controls.some((control) => control.kind === "file"),
-        uploadsAttempted: uploadsByOrigin.get(key) ?? 0,
+        fileInputObserved: hasObservedFileInputForObservation({
+          observation,
+          seenRoutes: fileInputRoutesByOrigin.get(key),
+          uploadsAttempted,
+          includeControl,
+        }),
+        uploadsAttempted,
       });
     },
   };
@@ -279,18 +363,20 @@ export function resolveFinalAttachmentReceipt(input: {
   }
   if (useAuxiliaryHandoff && handoffAuxiliaryTabSnapshot) {
     const auxState = auxiliaryTabForms.get(handoffAuxiliaryTabSnapshot.tabId);
+    const uploadsAttempted = auxState?.uploadsAttempted ?? 0;
     return buildAttachmentReceipt({
       attachments: resolvedReviewAttachments,
       filled: resolvedReviewFilled,
       observation: handoffAuxiliaryTabSnapshot.observation,
       isPrivateValue,
       redactText,
-      fileInputObserved:
-        Boolean(auxState?.fileInputObserved) ||
-        handoffAuxiliaryTabSnapshot.observation.controls.some(
-          (control) => control.kind === "file",
-        ),
-      uploadsAttempted: auxState?.uploadsAttempted ?? 0,
+      fileInputObserved: hasObservedFileInputForObservation({
+        observation: handoffAuxiliaryTabSnapshot.observation,
+        seenRoutes: auxState?.fileInputRoutes,
+        uploadsAttempted,
+        fallbackObserved: auxState?.fileInputObserved,
+      }),
+      uploadsAttempted,
     });
   }
   if (latestPrimaryObservation) {

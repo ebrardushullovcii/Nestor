@@ -6,7 +6,7 @@ afterEach(() => {
   vi.resetModules()
 })
 
-function browser(options: { window?: number; separateWindow?: boolean }) {
+function browser(options: { window?: number; separateWindow?: boolean; state?: "fullscreen" | "minimized" }) {
   let normal = options.window
   let next = 10
   const groups = new Map<number, { id: number; windowId: number; title: string }>()
@@ -32,7 +32,14 @@ function browser(options: { window?: number; separateWindow?: boolean }) {
     for (const tabId of tabIds) tabs.get(tabId)!.groupId = id
     return Promise.resolve(id)
   })
-  const remove = vi.fn(() => Promise.resolve())
+  const ungroup = vi.fn((ids: number[]) => {
+    for (const id of ids) tabs.get(id)!.groupId = -1
+    return Promise.resolve()
+  })
+  const remove = vi.fn((id: number) => {
+    tabs.delete(id)
+    return Promise.resolve()
+  })
   const update = vi.fn((id: number, input: {title:string}) => {
     groups.set(id, {id,windowId:normal!, title:input.title})
     return Promise.resolve()
@@ -61,18 +68,18 @@ function browser(options: { window?: number; separateWindow?: boolean }) {
     windows: {
       onRemoved: event(),
       create: createWindow, get: (id: number) => Promise.resolve({id}), update: windowUpdate,
-      getLastFocused: () => Promise.resolve(normal ? { id:normal } : undefined),
+      getLastFocused: () => Promise.resolve(normal ? { id:normal, state: options.state } : undefined),
       getAll: () => Promise.resolve(normal ? [{id:normal}] : []),
     },
     tabs: {
       query: ({windowId, active}: {windowId: number; active?: boolean}) =>
         Promise.resolve([...tabs.values()].filter(tab => tab.windowId === windowId && (active === undefined || tab.active === active))),
-      create, group, remove, get:(id:number)=>Promise.resolve(tabs.get(id)),
+      create, group, ungroup, remove, get:(id:number)=>Promise.resolve(tabs.get(id)),
       update: tabUpdate, onActivated, onRemoved:event(), onReplaced:event(),
     },
-    tabGroups: { move, TAB_GROUP_ID_NONE: -1, get: (id: number) => Promise.resolve({id, collapsed: true}), query: ({title}: {title:string}) => Promise.resolve([...groups.values()].filter(group => group.title === title)), update },
+    tabGroups: { move, onRemoved: event(), TAB_GROUP_ID_NONE: -1, get: (id: number) => Promise.resolve({id, collapsed: true}), query: ({title}: {title:string}) => Promise.resolve([...groups.values()].filter(group => group.title === title)), update },
   })
-  return {move,groups,create,createWindow,group,remove,update,windowUpdate,tabs,onActivated,onCreatedNavigationTarget,tabUpdate}
+  return {move,groups,create,createWindow,group,ungroup,remove,update,windowUpdate,tabs,onActivated,onCreatedNavigationTarget,tabUpdate}
 }
 
 test("a burst of searches opens a single collapsed group without focusing or adding windows",async () => {
@@ -192,4 +199,65 @@ test("named tasks also belong to the left of the person's current tab", async ()
   await createTab({group:"Study"})
   expect(host.move).toHaveBeenCalledExactlyOnceWith(42, {index:0})
   expect(host.tabs.get(1)?.active).toBe(true)
+})
+
+test.each(["fullscreen", "minimized"] as const)(
+  "keeps a %s window unchanged and dissolves its group before cleanup", async state => {
+    const host = browser({window: 71, state})
+    host.tabs.set(1, {id:1, index:0, windowId:71, active:true, groupId:-1, url:"about:blank"})
+    const {createTab, removeTab} = await import("./tabs")
+    const first = await createTab({})
+    const second = await createTab({})
+    expect(host.move).toHaveBeenCalledExactlyOnceWith(42, {index:0})
+    await removeTab(first.tabId)
+    await removeTab(second.tabId)
+    expect(host.ungroup.mock.calls).toEqual([[[first.tabId]], [[second.tabId]]])
+    expect(host.ungroup.mock.invocationCallOrder[1]).toBeLessThan(host.remove.mock.invocationCallOrder[1]!)
+    expect(host.createWindow).not.toHaveBeenCalled()
+    expect(host.windowUpdate).not.toHaveBeenCalled()
+    expect(host.create.mock.calls.every(([options]) => !options.active)).toBe(true)
+    expect(host.tabUpdate.mock.calls.some(([, options]) => options.active)).toBe(false)
+    expect(host.tabs.get(1)?.active).toBe(true)
+  },
+)
+
+test("manual handoffs are tracked for closure only, outside automatic tab management", async () => {
+  const host = browser({window:71})
+  const {createTab, isOwned, removeTab, groupTab, ungroupTab, discardUnclaimedTab} = await import("./tabs")
+  const {tabId} = await createTab({personalHandoff:true, group:false, separateWindow:false})
+  expect(await isOwned(tabId)).toBe(false)
+  expect(await discardUnclaimedTab(tabId)).toBe(false)
+  await groupTab(tabId)
+  await ungroupTab(tabId)
+  expect(host.ungroup).not.toHaveBeenCalled()
+  await removeTab(tabId)
+  expect(host.remove).not.toHaveBeenCalled()
+  expect(host.tabUpdate).not.toHaveBeenCalled()
+  expect(host.group).not.toHaveBeenCalled()
+})
+
+test("a group shared with a person's tab is left alone on join and cleanup", async () => {
+  const host = browser({window:71})
+  const {createTab, removeTab} = await import("./tabs")
+  const first = await createTab({})
+  host.tabs.set(1, {id:1, index:1, windowId:71, active:true, groupId:42, url:"about:blank"})
+  const next = await createTab({})
+  expect(host.tabs.get(next.tabId)?.groupId).not.toBe(42)
+  await removeTab(1)
+  await removeTab(first.tabId)
+  expect(host.ungroup).not.toHaveBeenCalled()
+  expect(host.remove).toHaveBeenCalledExactlyOnceWith(first.tabId)
+  expect(host.tabs.get(1)).toMatchObject({active:true, groupId:42})
+})
+
+test("a separate window keeps the person's selection during subsequent tasks", async () => {
+  const host = browser({window:71, separateWindow:true})
+  const {createTab} = await import("./tabs")
+  await createTab({})
+  host.tabs.get(2)!.active = true
+  const next = await createTab({})
+  expect(host.tabs.get(next.tabId)).toMatchObject({windowId:81, active:false})
+  expect(host.tabs.get(2)?.active).toBe(true)
+  expect(host.windowUpdate).not.toHaveBeenCalled()
+  expect(host.createWindow).toHaveBeenCalledOnce()
 })

@@ -199,6 +199,21 @@ function link(node: Element, base: string): string | null {
   }
 }
 
+function urlAttr(
+  node: Element,
+  key: "href" | "src",
+  base: string,
+): string | null {
+  const raw = attr(node, key).trim();
+  if (!raw) return null;
+  try {
+    const resolved = new URL(raw, base);
+    return /^https?:$/u.test(resolved.protocol) ? resolved.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A link to a section of this same page, such as `#positions`, leads to the
  * listings already on it, never to another index. A `#/` or `#!` route is
@@ -383,6 +398,16 @@ export function readInventoryHtml(
   );
 }
 
+const normalizePortalLabel = (raw: string): string =>
+  raw
+    .trim()
+    .replace(/[\s→↗›»]+$/gu, "")
+    .replace(/\s*\(\s*\d+\s*\)\s*$/u, "")
+    .trim();
+
+const PORTAL_LINK_LABEL =
+  /^(?:(?:view|see|explore|browse|search|find|check out)\s+)?(?:(?:all|our|current|available|open)\s+)*(?:\d+\s+)?(?:open\s+)?(?:jobs|roles|positions|openings|opportunities|vacancies)(?:\s+(?:here|now|at\b.*))?$/iu;
+
 function readInventoryDocument(
   { nodes, scripts }: ReturnType<typeof inventoryDocument>,
   html: string,
@@ -399,6 +424,8 @@ function readInventoryDocument(
   directoryEntries: Array<{ url: string; label: string }>;
   /** For each card wrapped inside one or more directory sections, the containing directory URLs. */
   cardDirectories: Map<string, string[]>;
+  /** Observed iframe/link destinations on 0-card pages so the caller can recognize embedded public feeds. */
+  embeddedUrls: string[];
   needsInteraction: boolean;
   /** Published vacancy records on this index that carry no address of their own. */
   unlinked: number;
@@ -547,12 +574,19 @@ function readInventoryDocument(
       !(
         node.tagName === "article" ||
         node.tagName === "li" ||
+        node.tagName === "tr" ||
         node.tagName === "a" ||
         attr(node, "role") === "listitem"
       )
     )
       continue;
     const children = descendants(node);
+    // Skip layout/wrapper table rows that contain nested table rows.
+    if (
+      node.tagName === "tr" &&
+      children.some((child) => child.tagName === "tr")
+    )
+      continue;
     const heading = children.find((child) => /^h[1-6]$/u.test(child.tagName));
     let anchor: Element | undefined;
     let href: string | null = null;
@@ -563,18 +597,80 @@ function readInventoryDocument(
         node.tagName === "a"
           ? node
           : descendants(heading).find((child) => child.tagName === "a");
+      if (!anchor && node.tagName === "tr") {
+        // Common table-row card shape: <tr><td><a href="/jobs/123"><h2>Role</h2></a></td>...</tr>
+        // Walk up from heading within the same <tr> to see if an enclosing <a> wraps the heading.
+        let parent = heading.parentNode;
+        while (parent && parent !== node) {
+          if (
+            "tagName" in parent &&
+            typeof parent.tagName === "string" &&
+            parent.tagName === "a"
+          ) {
+            anchor = parent;
+            break;
+          }
+          parent = "parentNode" in parent ? parent.parentNode : null;
+        }
+      }
+      if (
+        !anchor &&
+        node.tagName !== "a" &&
+        !(
+          node.tagName === "article" &&
+          children.some((child) => child.tagName === "section")
+        )
+      ) {
+        // Common direct-employer card shape: <li><h3>Role</h3><span>Location</span><a href="/jobs/123">Apply</a></li>
+        // Require a real vacancy URL (never a generic index/portal link like `/careers/jobs`).
+        const vacancyAnchors = children.flatMap((child) => {
+          if (child.tagName !== "a" || excluded(child)) return [];
+          const candidateHref = link(child, url);
+          if (
+            !candidateHref ||
+            candidateHref === url ||
+            samePageAnchor(candidateHref, url)
+          ) {
+            return [];
+          }
+          if (PORTAL_LINK_LABEL.test(normalizePortalLabel(text(child)))) {
+            return [];
+          }
+          if (!classifyVacancyHref(candidateHref, url)) {
+            return [];
+          }
+          return [{ child, href: candidateHref }];
+        });
+        const uniqueHrefs = new Set(vacancyAnchors.map((entry) => entry.href));
+        if (uniqueHrefs.size === 1) {
+          anchor = vacancyAnchors[0]?.child;
+        }
+      }
       if (!anchor) continue;
       href = link(anchor, url);
+      // Avoid treating an enclosing <a> as a separate card when a richer
+      // <tr>/<li>/<article> already captured the exact same posting URL.
+      if (
+        node.tagName === "a" &&
+        href &&
+        candidates.some(
+          (prior) => prior.inside.has(node) && prior.href === href,
+        )
+      ) {
+        continue;
+      }
       title = text(heading);
       const body = text(node);
-      if (!href || !title || body === title) continue;
+      const hrefClass = href ? classifyVacancyHref(href, url) : null;
+      if (!href || !title || (body === title && hrefClass !== "strong_id"))
+        continue;
       // Editorial/product cards use the same article/heading markup. Require
       // observed vacancy semantics, never just a heading inside navigation.
       if (
         !/(?:job|position|vacanc|opening|posting)/iu.test(
           [href, attr(node, "class"), attr(node, "data-testid")].join(" "),
         ) &&
-        !classifyVacancyHref(href, url) &&
+        !hrefClass &&
         !children.some((child) =>
           /(?:company|employer|location|job-location)/iu.test(
             attr(child, "class"),
@@ -608,26 +704,58 @@ function readInventoryDocument(
       headinglessLocationHint = extracted.locationHint;
     }
     const paragraphs = children.filter((child) => child.tagName === "p");
+    const isMetaLeaf = (child: Element) =>
+      child !== heading &&
+      (child.tagName === "p" ||
+        child.tagName === "span" ||
+        child.tagName === "div" ||
+        child.tagName === "td" ||
+        /^h[3-6]$/u.test(child.tagName)) &&
+      (!heading || !descendants(child).includes(heading));
     const companyNode = heading
       ? (paragraphs.find((child) =>
           /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
             attr(child, "class"),
           ),
         ) ??
+        children.find(
+          (child) =>
+            isMetaLeaf(child) &&
+            (/(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
+              attr(child, "class"),
+            ) ||
+              attr(child, "itemprop") === "hiringOrganization"),
+        ) ??
         paragraphs.find(
           (child) => children.indexOf(child) < children.indexOf(heading),
         ))
-      : paragraphs.find((child) =>
+      : (paragraphs.find((child) =>
           /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
             attr(child, "class"),
           ),
-        );
+        ) ??
+        children.find(
+          (child) =>
+            isMetaLeaf(child) &&
+            (/(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
+              attr(child, "class"),
+            ) ||
+              attr(child, "itemprop") === "hiringOrganization"),
+        ));
     const companyHint = companyNode ? text(companyNode) : "";
     const locationNode = heading
       ? (paragraphs.find((child) =>
           /(?:^|[-_\s])(?:location|job-location)(?:$|[-_\s])/iu.test(
             attr(child, "class"),
           ),
+        ) ??
+        children.find(
+          (child) =>
+            isMetaLeaf(child) &&
+            child !== companyNode &&
+            /(?:^|[-_\s])(?:location|job-location)(?:$|[-_\s])/iu.test(
+              attr(child, "class"),
+            ),
         ) ??
         // Without an employer before the title, this could be the employer.
         (companyNode && children.indexOf(companyNode) < children.indexOf(heading)
@@ -1023,14 +1151,35 @@ function readInventoryDocument(
     .filter(
       (node) =>
         node.tagName === "a" &&
-        /^(?:(?:view|see|explore|browse|search|find|check out)\s+)?(?:(?:all|our|current|available|open)\s+)*(?:open\s+)?(?:jobs|roles|positions|opportunities|vacancies)(?:\s+(?:here|now|at\b.*))?$/iu.test(
-          text(node).trim(),
-        ),
+        PORTAL_LINK_LABEL.test(normalizePortalLabel(text(node))),
     )
     .flatMap((node) => {
       const href = link(node, url);
       return href && href !== url && !samePageAnchor(href, url) ? [href] : [];
     });
+  const embeddedUrls: string[] = [];
+  if (!cards.size) {
+    const seenEmbedded = new Set<string>();
+    for (const node of nodes) {
+      if (excluded(node)) continue;
+      const candidate =
+        node.tagName === "iframe"
+          ? urlAttr(node, "src", url)
+          : node.tagName === "a"
+            ? link(node, url)
+            : null;
+      if (
+        !candidate ||
+        candidate === url ||
+        samePageAnchor(candidate, url) ||
+        seenEmbedded.has(candidate)
+      ) {
+        continue;
+      }
+      seenEmbedded.add(candidate);
+      embeddedUrls.push(candidate);
+    }
+  }
   if (!cards.size) {
     for (const heading of nodes.filter(
       (node) =>
@@ -1076,6 +1225,7 @@ function readInventoryDocument(
     directories,
     directoryEntries,
     cardDirectories,
+    embeddedUrls,
     needsInteraction,
     unlinked,
   };

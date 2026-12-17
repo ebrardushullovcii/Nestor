@@ -40,6 +40,8 @@ export interface ApplicationLetterDependencies {
     language: string | null;
     preference: CoverLetterPreference;
     priorText: string | null;
+    /** The field on the page this document answers, as the page shows it. */
+    formField?: { question: string; hint?: string; maxLength?: number };
     signal?: AbortSignal;
   }) => Promise<string | null>;
   /**
@@ -97,6 +99,19 @@ export function createApplicationLetterProvider(
               language: request.language,
               preference: dependencies.preference,
               priorText: latestByPurpose.get(purpose)?.text ?? null,
+              ...(request.formControl
+                ? {
+                    formField: {
+                      question: request.formControl.question,
+                      ...(request.formControl.hint
+                        ? { hint: request.formControl.hint }
+                        : {}),
+                      ...(request.formControl.maxLength
+                        ? { maxLength: request.formControl.maxLength }
+                        : {}),
+                    },
+                  }
+                : {}),
               ...(signal ? { signal } : {}),
             }));
           signal?.throwIfAborted();

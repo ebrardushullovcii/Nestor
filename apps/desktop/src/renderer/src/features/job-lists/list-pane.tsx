@@ -3,7 +3,7 @@ import {
   useVirtualizer,
   type Range,
 } from "@tanstack/react-virtual";
-import { CheckIcon, ListChecks } from "lucide-react";
+import { ListChecks } from "lucide-react";
 import {
   createContext,
   Fragment,
@@ -26,7 +26,11 @@ import {
 import type { AssistantJobView, AssistantTrackerView } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
-import { Checkbox } from "@renderer/components/ui/checkbox";
+import {
+  Checkbox,
+  CheckboxBox,
+  checkboxTargetClassName,
+} from "@renderer/components/ui/checkbox";
 import {
   FitText,
   estimateRemainingFitRoom,
@@ -678,9 +682,6 @@ const listRowTransitions = new WeakMap<
   ListRowTransitionHandler
 >();
 
-const LIST_ROW_CHECKBOX_CLASS =
-  "peer group/checkbox relative size-4 shrink-0 rounded-(--radius-small) border border-(--control-border) bg-(--field) outline-none transition-[border-color] duration-(--duration-fast) focus-ring before:absolute before:-inset-1 before:content-[''] hover:border-(--control-border-hover) disabled:cursor-not-allowed disabled:border-(--disabled-border) disabled:bg-(--disabled-surface) disabled:text-(--disabled-foreground) data-[state=checked]:border-primary-fill data-[state=checked]:bg-primary-fill data-[state=checked]:text-primary-fill-foreground";
-
 function moveRowFocus(next: HTMLElement, focused: HTMLElement): void {
   // Sync roving tabindex before moving focus so React's subsequent commit sees
   // matching attribute values and skips Blink's UpdateFocusable forced reflow.
@@ -756,7 +757,7 @@ export const ListRowCheck = memo(function ListRowCheck(props: {
       <button
         aria-checked={props.checked}
         aria-label={`Select ${props.label}`}
-        className={LIST_ROW_CHECKBOX_CLASS}
+        className={checkboxTargetClassName}
         data-slot="checkbox"
         data-state={props.checked ? "checked" : "unchecked"}
         onClick={(event) => {
@@ -769,15 +770,7 @@ export const ListRowCheck = memo(function ListRowCheck(props: {
         tabIndex={-1}
         type="button"
       >
-        {props.checked ? (
-          <span
-            aria-hidden="true"
-            className="grid place-content-center text-current transition-none"
-            data-slot="checkbox-indicator"
-          >
-            <CheckIcon className="size-3" strokeWidth={3} />
-          </span>
-        ) : null}
+        <CheckboxBox checked={props.checked} />
       </button>
     </div>
   );

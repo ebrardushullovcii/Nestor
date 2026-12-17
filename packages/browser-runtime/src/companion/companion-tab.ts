@@ -6,7 +6,10 @@ import type {
   CompanionTempUploadFile,
   CompanionTransport,
 } from "./companion-transport";
-import { CompanionNetwork } from "./companion-network";
+import {
+  CompanionNetwork,
+  type CompanionSelectedFile,
+} from "./companion-network";
 
 interface FrameTree {
   frame: {
@@ -54,6 +57,7 @@ export interface CompanionTabOptions {
   tabId: number;
   prefix?: string;
   onDetach?: (event: CompanionTabDetachedEvent) => void;
+  onCommandTimeout?: (detail: string) => void;
 }
 
 const autoAttach = {
@@ -74,7 +78,7 @@ export class CompanionTab {
   readonly network = new CompanionNetwork();
   readonly messages: RawApplyPageMessage[] = [];
   readonly uploads = new Set<CompanionTempUploadFile>();
-  readonly selections = new Map<string, { name: string; size: number }>();
+  readonly selections = new Map<string, CompanionSelectedFile>();
   readonly worlds = new Map<string, FrameWorld>();
   readonly refs = new Map<string, FrameWorld>();
   readonly secretRefs = new Set<string>();
@@ -84,6 +88,9 @@ export class CompanionTab {
   >();
   private readonly unsubscribe: (() => void)[] = [];
   private readonly detached = new AbortController();
+  private preserveUploadsOnDetach = false;
+  private tabClosed = false;
+  private deferredUploadCloseOff: (() => void) | undefined;
   private nextWorld = 0;
   private focusEmulated = false;
   private mainFrameId: string | undefined;
@@ -94,13 +101,54 @@ export class CompanionTab {
   signal: AbortSignal | undefined;
   url = "";
   title = "";
-  constructor(readonly options: CompanionTabOptions) {}
+  constructor(readonly options: CompanionTabOptions) {
+    this.network.inspectRequestPostData = async (requestId, sessionId) => {
+      if (this.isDetached) return null;
+      const result = await this.options.transport
+        .sendCdp<{ postData?: string }>(
+          this.options.browserId,
+          this.options.tabId,
+          "Network.getRequestPostData",
+          { requestId },
+          sessionId,
+        )
+        .catch(() => null);
+      return typeof result?.postData === "string" ? result.postData : null;
+    };
+    this.network.inspectResponseBody = async (requestId, sessionId) => {
+      const read = () =>
+        this.options.transport
+          .sendCdp<{ body?: string; base64Encoded?: boolean }>(
+            this.options.browserId,
+            this.options.tabId,
+            "Network.getResponseBody",
+            { requestId },
+            sessionId,
+          )
+          .catch(() => null);
+      if (this.isDetached) return null;
+      let result = await read();
+      if (!result && !this.isDetached) {
+        // Network.responseReceived can arrive just before loadingFinished makes
+        // the body readable over CDP; allow one brief settle tick.
+        await delay(25).catch(() => undefined);
+        if (!this.isDetached) result = await read();
+      }
+      if (typeof result?.body !== "string") return null;
+      return result.base64Encoded
+        ? Buffer.from(result.body, "base64").toString("utf8")
+        : result.body;
+    };
+  }
 
   get id() {
     return this.options.tabId;
   }
   get isDetached() {
     return this.detached.signal.aborted;
+  }
+  get detachSignal() {
+    return this.detached.signal;
   }
   check() {
     this.detached.signal.throwIfAborted();
@@ -122,7 +170,11 @@ export class CompanionTab {
       method,
       params,
       sessionId,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof Error && error.name === "CompanionRpcTimeout")
+        this.options.onCommandTimeout?.(error.message);
+      throw error;
+    });
     this.check();
     return result;
   }
@@ -198,7 +250,11 @@ export class CompanionTab {
   async quiet() {
     this.check();
     const { transport, browserId, tabId } = this.options;
-    await transport.waitForNetworkQuiet(browserId, tabId);
+    await transport.waitForNetworkQuiet(browserId, tabId).catch((error: unknown) => {
+      if (error instanceof Error && error.name === "CompanionRpcTimeout")
+        this.options.onCommandTimeout?.(error.message);
+      throw error;
+    });
     this.check();
   }
   async attach() {
@@ -207,6 +263,18 @@ export class CompanionTab {
     this.unsubscribe.push(
       transport.onTabDetached(browserId, tabId, (event) => {
         if (event.tabId !== tabId) return;
+        const closed =
+          event.reason === "tab_closed" ||
+          event.reason === "browser_disconnected";
+        if (closed) {
+          this.tabClosed = true;
+          this.preserveUploadsOnDetach = false;
+        } else {
+          // The tab remains open in Chrome (e.g. user takeover or debugger bar
+          // canceled). Keep staged upload files intact until the tab closes so
+          // lazy disk-backed File objects are never clobbered mid-submission.
+          this.preserveUploadsOnDetach = true;
+        }
         this.detached.abort(
           new Error(event.detail ?? "The browser tab was detached."),
         );
@@ -325,26 +393,7 @@ export class CompanionTab {
       ).catch(() => undefined);
     }
   }
-  async dispose(close: boolean) {
-    const { transport, browserId, tabId } = this.options;
-    for (const off of this.unsubscribe.splice(0)) off();
-    if (!this.isDetached) {
-      if (this.focusEmulated) {
-        this.focusEmulated = false;
-        await transport
-          .sendCdp(browserId, tabId, "Emulation.setFocusEmulationEnabled", {
-            enabled: false,
-          })
-          .catch(() => undefined);
-      }
-      this.detached.abort();
-      await transport
-        .setPageStatus(browserId, tabId, null)
-        .catch(() => undefined);
-      await transport.detachDebugger(browserId, tabId).catch(() => undefined);
-      if (close)
-        await transport.closeTab(browserId, tabId).catch(() => undefined);
-    }
+  private async disposeUploads() {
     const files = [...this.uploads];
     this.uploads.clear();
     // A local cleanup error must not replace the application result or
@@ -360,6 +409,58 @@ export class CompanionTab {
         }
       }),
     );
+  }
+  async dispose(close: boolean) {
+    const { transport, browserId, tabId } = this.options;
+    for (const off of this.unsubscribe.splice(0)) off();
+    if (!this.isDetached) {
+      if (this.focusEmulated) {
+        this.focusEmulated = false;
+        await transport
+          .sendCdp(browserId, tabId, "Emulation.setFocusEmulationEnabled", {
+            enabled: false,
+          })
+          .catch(() => undefined);
+      }
+      this.detached.abort();
+      // Older Companion workers may wait for the closing page to reply.
+      // Dispatch the clear first, but let detach and close release the page.
+      void transport
+        .setPageStatus(browserId, tabId, null)
+        .catch(() => undefined);
+      await transport.detachDebugger(browserId, tabId).catch(() => undefined);
+      if (close)
+        await transport.closeTab(browserId, tabId).catch(() => undefined);
+    }
+    if (close) {
+      this.tabClosed = true;
+      this.preserveUploadsOnDetach = false;
+    }
+    if (this.preserveUploadsOnDetach && !this.tabClosed && this.uploads.size) {
+      if (!this.deferredUploadCloseOff) {
+        this.deferredUploadCloseOff = transport.onTabDetached(
+          browserId,
+          tabId,
+          (event) => {
+            if (
+              event.tabId !== tabId ||
+              (event.reason !== "tab_closed" &&
+                event.reason !== "browser_disconnected")
+            )
+              return;
+            this.tabClosed = true;
+            this.preserveUploadsOnDetach = false;
+            this.deferredUploadCloseOff?.();
+            this.deferredUploadCloseOff = undefined;
+            void this.disposeUploads();
+          },
+        );
+      }
+      return;
+    }
+    this.deferredUploadCloseOff?.();
+    this.deferredUploadCloseOff = undefined;
+    await this.disposeUploads();
   }
   async frameTree(sessionId?: string) {
     return (

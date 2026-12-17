@@ -3878,13 +3878,22 @@ it("restores an evicted Ready form by its exact attempt key with no preparation 
   const reopenApplicationPage = vi.fn<
     NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>
   >(() => Promise.resolve({ resultId, state: "open" as const, reason: null }));
+  const reopenedStep = {
+    saved: { index: 4, total: 4 },
+    current: { index: 1, total: 4 },
+  };
+  reopenApplicationPage.mockResolvedValueOnce({
+    resultId, state: "open", reason: null, reopenedStep,
+  });
   Object.assign(f.browser, { getApplicationPageState, reopenApplicationPage });
   f.browser.handApplicationPageToPerson.mockClear();
   const results = await Promise.all([
     f.service.open(row.id),
     f.service.open(row.id),
   ]);
-  expect(results).toEqual(Array(2).fill({ opened: true, retained: true }));
+  expect(results).toEqual(
+    Array(2).fill({ opened: true, retained: true, reopenedStep }),
+  );
   expect(getApplicationPageState).toHaveBeenCalledExactlyOnceWith(
     "target_site",
     resultId,
@@ -5715,6 +5724,7 @@ it.each([
     expect(task).toMatchObject({
       prompt: instructions,
       blockedUrl: `https://apply.replica.test${blockedPath}`,
+      pageUrl: `https://apply.replica.test${blockedPath}`,
     });
     await expect(f.service.checkAccess(task.id)).resolves.toBe(false);
     expect(f.execute).toHaveBeenCalledOnce();
@@ -5726,7 +5736,7 @@ it.each([
     expect(f.browser.openSession).toHaveBeenCalledExactlyOnceWith(
       "target_site",
       {
-        targetUrl: "https://apply.replica.test/verify",
+        targetUrl: `https://apply.replica.test${blockedPath}`,
       },
     );
   },
@@ -5959,7 +5969,11 @@ it.each([
       ...f.personPage,
       url: solvedForm,
     });
-    await f.service.checkAccess(taskId);
+    if (kind === "other" || kind === "sign_in" || kind === "captcha") {
+      f.service.continueBindings([key, key], "companion");
+    } else {
+      await f.service.checkAccess(taskId);
+    }
     await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
     expect(f.browser.reloadApplicationPageBinding).not.toHaveBeenCalled();
     expect(f.execute.mock.calls[1]![1].startingUrl).toBe(solvedForm);
@@ -5972,6 +5986,141 @@ it.each([
     expect(f.authorizeSending).not.toHaveBeenCalled();
   },
 );
+
+it("keeps a stalled Chrome application and reports the command failure outside Needs you", async () => {
+  const f = await setup(1);
+  Object.assign(f.browser, { hasApplicationPageBinding: () => Promise.resolve(true) });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const detail = "The paired browser did not respond. Page.navigate (request 12, tab 1, 30000 ms).";
+  const failed = ApplyExecutionResultSchema.parse({
+    ...ready(), state: "failed", companionBrowserId: "paired", companionCommandTimeout: detail, detail,
+  });
+  expect(f.execute.mock.calls[0]![1].shouldRetainFailedApplicationPage?.(failed)).toBe(true);
+  f.releases.shift()!(failed);
+  await vi.waitFor(() => expect(f.applications.listApplications().rows[0]?.state).toBe("failed"));
+  const row = f.applications.listApplications().rows[0]!;
+  expect(row.error).toContain(detail);
+  expect(f.applications.getWork(row.id)?.execution).toMatchObject({
+    companionBrowserId: "paired", companionCommandTimeout: detail,
+  });
+  expect(f.applications.needsYou.list().total).toBe(0);
+  expect(f.browser.releaseApplicationPageBinding).not.toHaveBeenCalled();
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("keeps a blocked paired Chrome tab for Open without showing RPC diagnostics as a personal step", async () => {
+  const f = await setup(1);
+  vi.useFakeTimers();
+  const url = "https://employer.replica.test/jobs/42/apply";
+  const instructions = "Finish the security check on the application page.";
+  const diagnostic = "Page.getFrameTree (request 166, tab 312, 30000 ms).";
+  preparation.finalUrl = url;
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: instructions,
+    detail: instructions,
+    nextActionLabel: "Open browser",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      companionBrowserId: "paired",
+      companionCommandTimeout: diagnostic,
+      replay: { lastUrl: url },
+    }),
+  );
+  await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(1));
+  const row = f.applications.listApplications().rows[0]!;
+  const task = f.applications.needsYou.list().rows[0]!;
+  expect(row.state).toBe("needs_you");
+  expect(task).toMatchObject({
+    kind: "captcha",
+    pageUrl: url,
+    prompt: instructions,
+  });
+  expect(task.blockedUrl).toBeNull();
+  expect(
+    f.applications.getWork(row.id)?.execution.companionCommandTimeout,
+  ).toBe(diagnostic);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.browser.readApplicationPageWithPerson).toHaveBeenCalledTimes(30);
+  for (const call of f.browser.readApplicationPageWithPerson.mock.calls)
+    expect(call).toEqual([
+      "target_site",
+      `application_${row.id}_attempt_${row.attempt}`,
+      { onlyIfSendPressed: true },
+    ]);
+  expect(f.browser.releaseApplicationPageBinding).not.toHaveBeenCalled();
+  expect(f.browser.focusRetainedApplicationPage).not.toHaveBeenCalled();
+  f.browser.focusRetainedApplicationPage.mockResolvedValueOnce(true);
+  expect(await f.service.open(row.id)).toEqual({
+    opened: true,
+    retained: true,
+  });
+  expect(f.browser.handApplicationPageToPerson).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    `application_${row.id}_attempt_${row.attempt}`,
+  );
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("announces a Chrome step in the background and reopens its own posting and profile on Open", async () => {
+  const f = await setup(1);
+  const present = vi.fn();
+  f.deps.presentAccessPage = present;
+  const openApplicationHandoff = vi.fn<NonNullable<BrowserSessionRuntime["openApplicationHandoff"]>>()
+    .mockResolvedValue(true);
+  Object.assign(f.browser, { openApplicationHandoff, isReopenedAccessPage: () => true });
+  const instructions = "Finish the consent step in Chrome.";
+  const url = "https://employer.replica.test/jobs/42/consent";
+  preparation.finalUrl = url;
+  preparation.blocker = {
+    code: "person_step_required", requiresPerson: true,
+    summary: instructions, detail: instructions, nextActionLabel: "Open browser",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!(ApplyExecutionResultSchema.parse({
+    ...ready(), state: "paused", companionBrowserId: "paired",
+  }));
+  await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(1));
+  const row = f.applications.listApplications().rows[0]!;
+  const key = `application_${row.id}_attempt_${row.attempt}`;
+  expect(f.browser.focusRetainedApplicationPage).not.toHaveBeenCalled();
+  expect(openApplicationHandoff).not.toHaveBeenCalled();
+  expect(await f.service.open(row.id)).toEqual({ opened: true, retained: false });
+  expect(openApplicationHandoff).toHaveBeenCalledExactlyOnceWith("target_site", key, {
+    url, detail: instructions, companionBrowserId: "paired",
+  });
+  f.browser.focusRetainedApplicationPage.mockResolvedValueOnce(true);
+  expect(await f.service.open(row.id)).toEqual({ opened: true, retained: true });
+  expect(openApplicationHandoff).toHaveBeenCalledOnce();
+  expect(present).not.toHaveBeenCalled();
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+  expect(f.execute).toHaveBeenCalledOnce();
+  preparation.blocker = null;
+  f.service.continueBindings([key], "companion");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.execute.mock.calls[1]?.[1]).toMatchObject({
+    companionBrowserId: "paired", startingUrl: url,
+  });
+  expect(f.execute.mock.calls[1]?.[1].instructions).toContain(
+    "The person reopened this step and handed this tab back. Inspect the current page for their changes. Earlier answers and uploads may be missing.",
+  );
+  expect(f.browser.reloadApplicationPageBinding).not.toHaveBeenCalled();
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+  f.releases.shift()!();
+});
 
 it("suppresses unattended BrowserPeek focus stealing for quietNeedsYou runs while preserving manual open()", async () => {
   const f = await setup(1);
@@ -6118,6 +6267,44 @@ it.each(["missing", "failed"] as const)(
   },
 );
 
+it("keeps a live CAPTCHA wizard and falls back to its public employer entry after tab loss", async () => {
+  const f = await setup(1);
+  const posting = "https://careers.replica.test/job?gh_jid=4965522101";
+  preparation.finalUrl = "https://careers.replica.test/job/apply/review?token=expired";
+  preparation.handoffEntryUrl = posting;
+  preparation.blocker = {
+    code: "security_challenge",
+    requiresPerson: true,
+    summary: "Complete verification on the form.",
+    detail: "Complete verification on the form.",
+    nextActionLabel: "Open browser",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!(ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }));
+  await vi.waitFor(() =>
+    expect(f.applications.needsYou.list().rows).toMatchObject([
+      { kind: "captcha", pageUrl: posting },
+    ]),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  const task = f.applications.needsYou.list().rows[0]!;
+  f.browser.focusRetainedApplicationPage.mockResolvedValueOnce(true);
+  await expect(f.service.open(row.id, task.id)).resolves.toEqual({
+    opened: true, retained: true,
+  });
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+  f.browser.focusRetainedApplicationPage.mockResolvedValue(false);
+  await expect(f.service.open(row.id, task.id)).resolves.toEqual({
+    opened: true, retained: false,
+  });
+  expect(f.browser.openSession).toHaveBeenCalledExactlyOnceWith("target_site", {
+    targetUrl: posting,
+  });
+  expect(f.execute).toHaveBeenCalledOnce();
+});
+
 it("persists the sanitized full employer form URL on in-Nestor CAPTCHA Needs you cards and reopens it if the retained tab is gone", async () => {
   const f = await setup(1, undefined, { onDisk: true });
   const rawFormUrl =
@@ -6158,6 +6345,9 @@ it("persists the sanitized full employer form URL on in-Nestor CAPTCHA Needs you
   expect(task?.blockedUrl).toBeFalsy();
 
   const row = f.applications.listApplications().rows[0]!;
+  const work = f.applications.getWork(row.id);
+  expect(work?.reviewCard?.pageUrl).toBe(expectedSanitizedUrl);
+  expect(work?.execution.replay.lastUrl).toBe(expectedSanitizedUrl);
   await expect(f.service.open(row.id)).resolves.toEqual({
     opened: true,
     retained: false,
@@ -6177,6 +6367,15 @@ it.each(["signIn", "createAccounts", "solveCaptchas"] as const)(
   "resumes %s after new permission/input, without repeating an unchanged unsuccessful step",
   async (permission) => {
     const f = await setup(1);
+    const allOff = {
+      solveCaptchas: false,
+      signIn: false,
+      googleSignIn: false,
+      createAccounts: false,
+    };
+    f.seed.settings.aiBehavior = AiBehaviorPreferenceSchema.parse({
+      browserPermissions: allOff,
+    });
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const captcha = permission === "solveCaptchas";
     const label = captcha ? "I am not a robot" : "Password";
@@ -6249,7 +6448,7 @@ it.each(["signIn", "createAccounts", "solveCaptchas"] as const)(
     const task = f.applications.needsYou.list().rows[0]!;
     await f.service.checkAccess(task.id);
     f.seed.settings.aiBehavior = AiBehaviorPreferenceSchema.parse({
-      browserPermissions: { [permission]: true },
+      browserPermissions: { ...allOff, [permission]: true },
     });
     if (!captcha) {
       await f.service.checkAccess(task.id);
@@ -6310,23 +6509,8 @@ function sendEnvelope(jobId: number, sha256: string) {
     version: 1 as const,
     answerPolicy: {
       approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-      unknownRequiredQuestion: "pause_for_user" as const,
-      unknownEligibility: "pause_for_user" as const,
-      unknownLegalRequirement: "pause_for_user" as const,
       preApprovedAttestationKinds: [],
       salaryDisclosure: "pause_for_user" as const,
-    },
-    stopConditions: {
-      unavailableCredentials: "pause_for_user" as const,
-      loginRequired: "pause_for_user" as const,
-      mfaRequired: "pause_for_user" as const,
-      captcha: "pause_for_user" as const,
-      antiBot: "pause_for_user" as const,
-      accountCreation: "pause_for_user" as const,
-      staleObservation: "pause_for_user" as const,
-      ambiguousFinalControl: "pause_for_user" as const,
-      originDrift: "pause_for_user" as const,
-      outcomeUncertain: "stop_no_retry" as const,
     },
   };
   return ApplicationAuthorityEnvelopeSchema.parse({
@@ -6337,7 +6521,6 @@ function sendEnvelope(jobId: number, sha256: string) {
     scope: { campaignId: null, jobIds: [String(jobId)] },
     maxApplicationsPerRun: 1,
     intermediateMutationsAuthorized: true,
-    accountCreationAuthorized: false,
     revokedAt: null,
     allowedResumeSha256: [sha256],
     allowedOrigins: ["https://replica.test"],
@@ -12051,7 +12234,7 @@ it("prefers the employer ATS auxiliary URL, origin, answers, and CV over the agg
     scope: { siteOrigin: "https://careers.employer.test" },
   });
   const work = f.applications.getWork(row.id);
-  expect(work?.reviewCard?.pageUrl).toBe(atsUrlWithChallenge);
+  expect(work?.reviewCard?.pageUrl).toBe(expectedAtsUrl);
   expect(work?.reviewCard?.answers.map((entry) => entry.question)).toEqual([
     "Full name",
     "Email",
@@ -15476,6 +15659,16 @@ it("canReclaimWaitingPage blocks reclamation on post-send verification, uncertai
   // Once durable work + snapshot are persisted, inactive ready form IS reclaimable.
   expect(readyCall.canReclaimWaitingPage?.(readyResult)).toBe(true);
 
+  // The answers alone cannot restore a local wizard past its first page.
+  const progress = vi.spyOn(f.applications, "getAttemptProgress").mockReturnValueOnce({
+    pageUrl: readyCall.job.canonicalUrl,
+    step: { label: "Review", index: 4, total: 4 },
+    filledFields: ["Full name"],
+    uploadedFiles: [],
+  });
+  expect(readyCall.canReclaimWaitingPage?.(readyResult)).toBe(false);
+  progress.mockRestore();
+
   // If the row transitions to uncertain (e.g. person pressed Send on the site),
   // live reclamation check immediately flips to false.
   const uncertainReceipt = SubmissionOutcomeRecordSchema.parse({
@@ -15583,6 +15776,102 @@ it("an eligibility choice alone parks in Needs you as a choice card and its wait
   expect(call.canReclaimWaitingPage?.(pausedResult)).toBe(true);
 });
 
+it.each(["closed", "retained", "failed"] as const)(
+  "refills a lost question for review on explicit request with a %s page, keeping mode and unanswered facts",
+  async (page) => {
+    const f = await setup(1);
+    const jobQuestion = f.ids[0]!;
+    await f.service.start();
+    preparation.notReadyToSend = true;
+    preparation.answers = [
+      {
+        question: "Full name",
+        answer: "Alex Synthetic",
+        source: "your profile",
+        written: false,
+        groundedIn: [],
+      },
+    ];
+    f.applications.applyJobs({ selection: { ids: [jobQuestion] } }, "autonomous_submit");
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    const questionRow = f.applications.forJobs([jobQuestion])[0]!;
+    const questionPausedResult = ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      blocker: {
+        code: "missing_candidate_answer",
+        summary: "Need salary expectation",
+        detail: "Need salary expectation",
+        questionIds: ["q_salary"],
+        sourceDebugEvidenceRefIds: [],
+        url: "https://replica.test/jobs/0/apply",
+      },
+      questions: [
+        {
+          id: "q_salary",
+          prompt: "Annual salary expectation",
+          kind: "salary_expectation",
+          isRequired: true,
+          status: "detected",
+          answerControlType: "text",
+          answerOptions: [],
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    f.releases.shift()!(questionPausedResult);
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(questionRow.id)?.state).toBe(
+        "needs_you",
+      ),
+    );
+    const { id } = questionRow;
+    let { attempt } = questionRow;
+    Object.assign(f.browser, {
+      hasApplicationPageBinding: () => Promise.resolve(page === "retained"),
+    });
+    if (page === "failed") {
+      // The browser stopped before writing any new work. The original answer
+      // record and question are still linked to the last completed attempt.
+      f.execute.mockRejectedValueOnce(new Error("The exact prepared application page is no longer open."));
+      expect(f.service.refillForReview(id, attempt)).toBe(true);
+      await vi.waitFor(() => expect(f.applications.getApplication(id)?.state).toBe("failed"));
+      expect(f.applications.getWork(id)?.attempt).toBe(attempt);
+      expect(f.service.refillForReview(id, attempt)).toBe(false);
+      ++attempt;
+    }
+    f.authorizeSending.mockClear();
+    f.browser.focusRetainedApplicationPage.mockResolvedValue(true);
+    expect(f.service.refillForReview(id, attempt + 1)).toBe(false);
+    expect(f.service.refillForReview(id, attempt)).toBe(true);
+    expect(f.service.refillForReview(id, attempt)).toBe(false);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(page === "failed" ? 3 : 2));
+    const refill = f.execute.mock.calls.at(-1)![1];
+    expect(refill.startingUrl).toBe(f.applications.getWork(id)?.reviewCard?.pageUrl);
+    expect(refill.reopenFromAddress ?? false).toBe(page !== "retained");
+    expect(refill).toMatchObject({
+      applyAutomationMode: "confirm_before_submit", mode: "prepare_only",
+      submitAuthorized: false,
+    });
+    expect(refill.instructions?.join(" ")).toContain("Refill for review");
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    f.releases.shift()!(questionPausedResult);
+    await vi.waitFor(() => expect(f.applications.getApplication(id)).toMatchObject({
+      state: "needs_you", mode: "autonomous_submit", attempt: attempt + 1,
+    }));
+    expect(preparation.replays.at(-1)).toMatchObject({
+      answers: [{ question: "Full name", answer: "Alex Synthetic" }],
+    });
+    expect(f.applications.isReviewRefill(id)).toBe(false);
+    expect(f.applications.getSubmissionReceipt(id)).toBeNull();
+    expect(f.browser.focusRetainedApplicationPage).toHaveBeenCalledWith(
+      "target_site", `application_${id}_attempt_${attempt + 1}`,
+    );
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    f.service.stop();
+  },
+);
+
 it("allows reclaiming question-only missing_candidate_answer pauses and closes own-browser and settled non-waiting uncertain tabs immediately", async () => {
   const f = await setup(3);
   const guards = createSendGuards(f.jobs);
@@ -15641,6 +15930,37 @@ it("allows reclaiming question-only missing_candidate_answer pauses and closes o
     ),
   );
   expect(questionCall.canReclaimWaitingPage?.(questionPausedResult)).toBe(true);
+
+  const resultId = questionCall.applicationPageBindingKey!;
+  const getApplicationPageState = vi.fn<
+    NonNullable<BrowserSessionRuntime["getApplicationPageState"]>
+  >(() => Promise.resolve({ resultId, state: "reopenable", reason: null } as const));
+  const reopenApplicationPage = vi.fn<
+    NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>
+  >(() => Promise.resolve({ resultId, state: "open", reason: null } as const));
+  Object.assign(f.browser, { getApplicationPageState, reopenApplicationPage });
+  await expect(f.service.open(questionRow.id)).resolves.toEqual({
+    opened: true, retained: true,
+  });
+  expect(reopenApplicationPage).toHaveBeenCalledExactlyOnceWith("target_site", resultId);
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+  expect(f.applications.getApplication(questionRow.id)).toMatchObject({
+    state: "needs_you", attempt: questionRow.attempt,
+  });
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+
+  // An unsupported, mixed page can still be visited. Never pretend that
+  // its saved answers or résumé were reinstated by visiting the address.
+  getApplicationPageState.mockResolvedValueOnce({
+    resultId, state: "needs_preparing", reason: "unsupported_form",
+  });
+  await expect(f.service.open(questionRow.id)).resolves.toEqual({
+    opened: true, retained: false,
+  });
+  expect(f.browser.openSession).toHaveBeenCalledOnce();
+  expect(reopenApplicationPage).toHaveBeenCalledOnce();
+  expect(f.execute).toHaveBeenCalledOnce();
 
   // 2) Own-browser handoff (blocker.code === "browser_blocked"): closes dead embedded tab immediately.
   f.browser.releaseApplicationPageBinding.mockClear();
@@ -17367,4 +17687,141 @@ describe("connectivity lost before any send", () => {
     ]);
     expect(f.authorizeSending).not.toHaveBeenCalled();
   });
+});
+
+it("reopens a Ready form held in the paired browser there once its tab is gone, never in the built-in browser", async () => {
+  const f = await setup(1);
+  const openApplicationHandoff = vi
+    .fn<NonNullable<BrowserSessionRuntime["openApplicationHandoff"]>>()
+    .mockResolvedValue(true);
+  const getApplicationPageState = vi
+    .fn<NonNullable<BrowserSessionRuntime["getApplicationPageState"]>>()
+    .mockResolvedValue({
+      resultId: "stale_built_in",
+      state: "needs_preparing",
+      reason: "unsupported_form",
+    });
+  const reopenApplicationPage = vi.fn<
+    NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>
+  >();
+  Object.assign(f.browser, {
+    openApplicationHandoff,
+    getApplicationPageState,
+    reopenApplicationPage,
+  });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  // Fill in for me finished in Chrome: Ready, with its owner kept.
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), companionBrowserId: "paired" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  expect(f.applications.getWork(row.id)?.execution.companionBrowserId).toBe(
+    "paired",
+  );
+  // The Chrome tab closed or Nestor restarted: no page is retained, and built-in
+  // native snapshot restoration must never intercept a paired-browser form.
+  expect(await f.service.open(row.id)).toEqual({
+    opened: true,
+    retained: false,
+  });
+  expect(getApplicationPageState).not.toHaveBeenCalled();
+  expect(reopenApplicationPage).not.toHaveBeenCalled();
+  expect(openApplicationHandoff).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    `application_${row.id}_attempt_${row.attempt}`,
+    expect.objectContaining({
+      companionBrowserId: "paired",
+      detail: expect.stringContaining("Finish and send it here") as unknown,
+    }),
+  );
+  expect(f.browser.openSession).not.toHaveBeenCalled();
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("a Ready form the built-in browser held still reopens by address there", async () => {
+  const f = await setup(1);
+  const openApplicationHandoff = vi
+    .fn<NonNullable<BrowserSessionRuntime["openApplicationHandoff"]>>()
+    .mockResolvedValue(true);
+  Object.assign(f.browser, { openApplicationHandoff });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  expect(await f.service.open(row.id)).toEqual({
+    opened: true,
+    retained: false,
+  });
+  expect(openApplicationHandoff).not.toHaveBeenCalled();
+  expect(f.browser.openSession).toHaveBeenCalledOnce();
+});
+
+it.each([
+  // A step name no list ever named still depends on the in-flight session.
+  {
+    finalUrl: "https://careers.replica.test/job/apply/additional-info?token=expired",
+    reopened: "https://careers.replica.test/job?gh_jid=4965522101",
+  },
+  {
+    finalUrl: "https://careers.replica.test/job/apply/step_3",
+    reopened: "https://careers.replica.test/job?gh_jid=4965522101",
+  },
+  // A board's public /apply/<posting id>/<title> or root /apply/<slug> page is a real entry.
+  {
+    finalUrl: "https://acme.applytojob.replica.test/apply/Pv8Zo3DJjCh/Platform-Engineer",
+    reopened: "https://acme.applytojob.replica.test/apply/Pv8Zo3DJjCh/Platform-Engineer",
+  },
+  {
+    finalUrl: "https://careers.replica.test/apply/senior-software-engineer",
+    reopened: "https://careers.replica.test/apply/senior-software-engineer",
+  },
+])(
+  "picks a CAPTCHA handoff entry from the address's shape, not a list of step names ($finalUrl)",
+  async ({ finalUrl, reopened }) => {
+    const f = await setup(1);
+    preparation.finalUrl = finalUrl;
+    preparation.handoffEntryUrl = "https://careers.replica.test/job?gh_jid=4965522101";
+    preparation.blocker = {
+      code: "security_challenge",
+      requiresPerson: true,
+      summary: "Complete verification on the form.",
+      detail: "Complete verification on the form.",
+      nextActionLabel: "Open browser",
+    };
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    f.releases.shift()!(
+      ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+    );
+    await vi.waitFor(() =>
+      expect(f.applications.needsYou.list().rows).toMatchObject([
+        { kind: "captcha", pageUrl: reopened },
+      ]),
+    );
+  },
+);
+
+it("lets the person's approved letter replace an earlier letter on a person-initiated Send", () => {
+  // The no-edit rule still stands for every other field.
+  expect(PERSON_SEND_INSTRUCTION).toContain(
+    "DO NOT tick, untick, fill, or edit ANY field or optional checkbox unless the site reports a blocking validation error",
+  );
+  expect(PERSON_SEND_INSTRUCTION).toContain(
+    "The one exception is the person's own letter: when this run has an Approved application letter, it is their latest edit and part of what they are sending",
+  );
+  expect(PERSON_SEND_INSTRUCTION).toContain('upload documentId "letter"');
+  expect(PERSON_SEND_INSTRUCTION).toContain(
+    "with the approved letter instead of any earlier letter, then send",
+  );
 });

@@ -110,6 +110,14 @@ function dual(mode: ExternalBrowserMode = "auto_switch_on_issue") {
   const state = pin();
   const builtIn = fakeHost();
   const companion = { ...fakeHost(), getPinnedState: () => state };
+  companion.executeApplicationFlow.mockImplementation((_, input) =>
+    input.prepareApplicationForm({
+      session: {} as ApplyPageSession,
+      currentUrl: input.startingUrl ?? url,
+      startedAt: new Date().toISOString(),
+      companion: { state: "active" },
+    }),
+  );
   const onAutoSwitch = vi.fn();
   const runtime = createDualHostBrowserRuntime({
     builtIn,
@@ -188,14 +196,14 @@ test.each([
   async (code) => {
     const { runtime, builtIn, companion, onAutoSwitch } = dual();
     builtIn.executeApplicationFlow.mockResolvedValue(result(code));
-    companion.executeApplicationFlow.mockImplementation(async () => {
+    const input = flow("current", async () => {
       await runtime.observeApplicationForm!(source, {
         pageBindingKey: "current",
       });
       return result(code);
     });
-    await runtime.executeApplicationFlow(source, flow("current"));
-    await runtime.executeApplicationFlow(source, flow("current"));
+    await runtime.executeApplicationFlow(source, input);
+    await runtime.executeApplicationFlow(source, input);
     expect(builtIn.executeApplicationFlow).toHaveBeenCalledOnce();
     expect(builtIn.releaseApplicationPageBinding).toHaveBeenCalledWith(
       source,
@@ -249,13 +257,17 @@ test("only a compatibility blocker can switch, and cancellation also stops a swi
   builtIn.releaseApplicationPageBinding.mockImplementation(() =>
     controller.abort(),
   );
-  await runtime.executeApplicationFlow(source, flow("c"), {
+  const prepare =
+    vi.fn<ExecuteApplicationFlowInput["prepareApplicationForm"]>();
+  await runtime.executeApplicationFlow(source, flow("c", prepare), {
     signal: controller.signal,
   });
-  await runtime.executeApplicationFlow(source, flow("d"), {
+  await runtime.executeApplicationFlow(source, flow("d", prepare), {
     signal: controller.signal,
   });
-  expect(companion.executeApplicationFlow).not.toHaveBeenCalled();
+  // Chrome may already have attached before the cancellation during cleanup.
+  expect(companion.executeApplicationFlow).toHaveBeenCalledOnce();
+  expect(prepare).not.toHaveBeenCalled();
 });
 test.each(["not_submitted", "outcome_uncertain", "submitted", "throw"])(
   "even a %s final hand permanently prevents replay for that binding and its successor",
@@ -361,6 +373,378 @@ function external() {
   const runtime = createCompanionBrowserRuntime({ transport, onPageContinue });
   return { runtime, transport, state, detached, proceed, onPageContinue };
 }
+test.each(["rejection", "blank verification page"])("an explicit continuation after a settled failure (%s) opens the employer entry without replaying the send", async (cause) => {
+  const { runtime, builtIn, companion } = dual();
+  const rejected = cause === "rejection"
+    ? result("browser_blocked")
+    : result("requires_manual_review", "captcha");
+  const entryUrl = "https://employer.invalid/jobs/42/apply";
+  builtIn.executeApplicationFlow.mockImplementationOnce((_, input) =>
+    input.prepareApplicationForm({
+      session: {} as ApplyPageSession,
+      currentUrl: url,
+      startedAt: new Date().toISOString(),
+    }),
+  );
+  builtIn.executeExactlyOneFinalAction.mockResolvedValueOnce({
+    outcome: "not_submitted",
+  });
+  const input = flow("form", async ({ companion: host, currentUrl }) => {
+    if (host?.state === "available") {
+      await runtime.executeExactlyOneFinalAction!(source, finalAction("form"));
+      host.requestContinuation({ entryUrl, afterFailedSend: true });
+      return rejected;
+    }
+    expect(currentUrl).toBe(entryUrl);
+    expect(host).toEqual({ state: "active", previous: rejected });
+    return result("requires_manual_review", "captcha");
+  });
+  input.startingUrl = "https://application.invalid/old/session";
+  const next = await runtime.executeApplicationFlow(source, input);
+  expect(next.blocker?.userActionKind).toBe("captcha");
+  expect(builtIn.executeExactlyOneFinalAction).toHaveBeenCalledOnce();
+  expect(companion.executeExactlyOneFinalAction).not.toHaveBeenCalled();
+  await runtime.focusApplicationPageBinding!(source, "form");
+  expect(companion.focusApplicationPageBinding).toHaveBeenCalledOnce();
+});
+
+test("a pending send from an earlier run keeps its verification page even without a press in this run", async () => {
+  const { runtime, builtIn, companion } = dual();
+  builtIn.executeApplicationFlow.mockImplementationOnce((_, input) =>
+    input.prepareApplicationForm({
+      session: {} as ApplyPageSession,
+      currentUrl: url,
+      startedAt: new Date().toISOString(),
+    }),
+  );
+  const blocked = result("requires_manual_review", "captcha");
+  const current = await runtime.executeApplicationFlow(
+    source,
+    flow("form", ({ companion }) => {
+      if (companion?.state === "available")
+        companion.requestContinuation("keep_page");
+      return Promise.resolve(blocked);
+    }),
+  );
+  expect(current).toBe(blocked);
+  expect(companion.executeApplicationFlow).not.toHaveBeenCalled();
+  expect(builtIn.releaseApplicationPageBinding).not.toHaveBeenCalled();
+});
+
+test("a failed Chrome attach preserves the embedded handoff and its live binding", async () => {
+  const { runtime, builtIn, companion, onAutoSwitch } = dual();
+  const blocked = result("requires_manual_review", "captcha");
+  builtIn.executeApplicationFlow.mockResolvedValueOnce(blocked);
+  companion.executeApplicationFlow.mockRejectedValueOnce(
+    new Error("attach failed"),
+  );
+  const next = await runtime.executeApplicationFlow(source, flow("form"));
+  expect(next.blocker?.userActionKind).toBe("captcha");
+  expect(next.detail).toContain("Companion could not open");
+  expect(builtIn.releaseApplicationPageBinding).not.toHaveBeenCalled();
+  expect(onAutoSwitch).not.toHaveBeenCalled();
+  await runtime.focusApplicationPageBinding!(source, "form");
+  expect(builtIn.focusApplicationPageBinding).toHaveBeenCalledOnce();
+});
+
+test("an attach timeout identifies the command but keeps the original handoff in the embedded tab", async () => {
+  const { runtime: companion, transport } = external();
+  const builtIn = fakeHost();
+  builtIn.executeApplicationFlow.mockResolvedValueOnce(result("site_login_required"));
+  const detail = "The paired browser did not respond. debugger.attach (request 2, tab 1, 30000 ms).";
+  transport.attachDebugger.mockRejectedValueOnce(Object.assign(new Error(detail), {
+    name: "CompanionRpcTimeout",
+  }));
+  const runtime = createDualHostBrowserRuntime({
+    builtIn, companion,
+    getPreference: () => ({
+      ...DEFAULT_EXTERNAL_BROWSER_PREFERENCE, mode: "auto_switch_on_issue", pinnedBrowserId: "pinned",
+    }),
+  });
+  const outcome = await runtime.executeApplicationFlow(source, flow("form"));
+  expect(outcome.companionCommandTimeout).toBe(detail);
+  expect(outcome.companionBrowserId).toBeUndefined();
+  expect(outcome.blocker?.code).toBe("site_login_required");
+  expect(builtIn.releaseApplicationPageBinding).not.toHaveBeenCalled();
+  expect(transport.closeTab).toHaveBeenCalledExactlyOnceWith("pinned", 1);
+  await runtime.focusApplicationPageBinding!(source, "form");
+  expect(builtIn.focusApplicationPageBinding).toHaveBeenCalledOnce();
+  await runtime.close();
+});
+
+test("a tab closed during Chrome attachment never becomes a live handoff", async () => {
+  const { runtime, transport, detached } = external();
+  transport.attachDebugger.mockImplementationOnce(() => {
+    const closeTab = detached.get(1);
+    if (!closeTab) throw new Error("Missing tab listener during attachment");
+    closeTab({ tabId: 1, reason: "tab_closed" });
+    return Promise.resolve();
+  });
+  await expect(
+    runtime.openApplicationHandoff!(source, "form", {
+      url,
+      detail: "Review the application.",
+      companionBrowserId: "pinned",
+    }),
+  ).rejects.toThrow();
+  expect(await runtime.hasApplicationPageBinding!(source, "form")).toBe(false);
+  expect(transport.focusTab).not.toHaveBeenCalled();
+  expect(detached.size).toBe(0);
+  await runtime.close();
+});
+
+test("Stop during application tab creation closes only the late tab", async () => {
+  const { runtime, transport } = external();
+  const controller = new AbortController();
+  let created!: (tab: { tabId: number; windowId: number }) => void;
+  transport.createTab.mockReturnValueOnce(
+    new Promise<{ tabId: number; windowId: number }>((resolve) => {
+      created = resolve;
+    }),
+  );
+  const pending = runtime.executeApplicationFlow(source, flow("form"), {
+    signal: controller.signal,
+  });
+  await vi.waitFor(() => expect(transport.createTab).toHaveBeenCalledOnce());
+  controller.abort();
+  expect((await pending).state).toBe("cancelled");
+  created({ tabId: 42, windowId: 1 });
+  await vi.waitFor(() =>
+    expect(transport.closeTab).toHaveBeenCalledExactlyOnceWith("pinned", 42),
+  );
+  expect(transport.attachDebugger).not.toHaveBeenCalled();
+  await runtime.close();
+});
+
+test("a failed waiting banner leaves the actual handoff and its tab intact", async () => {
+  const { runtime, transport } = external();
+  const blocked = result("requires_manual_review", "captcha");
+  const next = await runtime.executeApplicationFlow(
+    source,
+    flow("form", () => {
+      transport.setPageStatus.mockRejectedValueOnce(
+        new Error("Banner unavailable"),
+      );
+      return Promise.resolve(blocked);
+    }),
+  );
+  expect(next).toBe(blocked);
+  expect(await runtime.hasApplicationPageBinding!(source, "form")).toBe(true);
+  expect(transport.closeTab).not.toHaveBeenCalled();
+  await runtime.close();
+});
+
+test("a disconnect before the detach event retires the stale binding without closing the person's tab", async () => {
+  const { runtime, state, transport } = external();
+  const next = await runtime.executeApplicationFlow(
+    source,
+    flow("form", () => {
+      state.connected = false;
+      return Promise.reject(new Error("Disconnected"));
+    }),
+  );
+  expect(next.state).toBe("paused");
+  state.connected = true;
+  expect(await runtime.hasApplicationPageBinding!(source, "form")).toBe(false);
+  expect(transport.closeTab).not.toHaveBeenCalled();
+  await runtime.close();
+});
+
+test("a minute of manual-send checks never inspects a waiting Chrome tab or its frames", async () => {
+  const { runtime: companion, transport } = external();
+  const runtime = createDualHostBrowserRuntime({
+    builtIn: fakeHost(),
+    companion,
+    getPreference: () => ({
+      ...DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
+      mode: "always_external",
+      pinnedBrowserId: "pinned",
+    }),
+  });
+  try {
+    const paused = await runtime.executeApplicationFlow(
+      source,
+      flow("form", () => Promise.resolve(result("browser_blocked", "captcha"))),
+    );
+    expect(paused.state).toBe("paused");
+    const calls = vi.spyOn(transport, "sendCdp");
+    for (let i = 0; i < 30; i++) {
+      const observed = await runtime.readApplicationPageWithPerson!(source, "form", {
+        onlyIfSendPressed: true,
+      });
+      expect(observed).toBeNull();
+    }
+    expect(calls).not.toHaveBeenCalled();
+    expect(await runtime.hasApplicationPageBinding!(source, "form")).toBe(true);
+    expect(transport.focusTab).not.toHaveBeenCalled();
+    expect(transport.closeTab).not.toHaveBeenCalled();
+    // A request for actual form fields still reaches the owned page.
+    await runtime.readApplicationPageWithPerson!(source, "form").catch(() => null);
+    expect(calls.mock.calls.some((call) => call[2] === "Page.getFrameTree")).toBe(true);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("a timed-out Chrome command keeps the switched tab and records both hosts without a send", async () => {
+  const { runtime: companion, transport } = external();
+  const builtIn = fakeHost();
+  const first = result("browser_blocked");
+  first.checkpoints.push({
+    id: "embedded", label: "Access restricted", detail: first.detail,
+    at: new Date().toISOString(), state: "paused", visualEvidence: [],
+  });
+  builtIn.executeApplicationFlow.mockResolvedValueOnce(first);
+  const runtime = createDualHostBrowserRuntime({
+    builtIn, companion,
+    getPreference: () => ({
+      ...DEFAULT_EXTERNAL_BROWSER_PREFERENCE, mode: "auto_switch_on_issue", pinnedBrowserId: "pinned",
+    }),
+  });
+  const detail = "The paired browser did not respond. Page.navigate (request 12, tab 1, 30000 ms).";
+  const input = flow("form", async ({ session }) => {
+    const original = transport.sendCdp.bind(transport);
+    transport.sendCdp = <T>(...args: Parameters<CompanionTransport["sendCdp"]>) => {
+      if (args[2] === "Page.navigate")
+        return Promise.reject(Object.assign(new Error(detail), { name: "CompanionRpcTimeout" }));
+      return original<T>(...args);
+    };
+    expect(await session.navigate(url)).toMatchObject({ ok: false });
+    return { ...result(), state: "failed", detail: "The application could not be read." };
+  });
+  input.shouldRetainFailedApplicationPage = (execution) => !!execution.companionCommandTimeout;
+  const failed = await runtime.executeApplicationFlow(source, input);
+  expect(failed.companionBrowserId).toBe("pinned");
+  expect(failed.detail).toContain(detail);
+  expect(failed.checkpoints.map((step) => step.label)).toEqual([
+    "Access restricted", "Opened in the paired browser", "Browser command timed out",
+  ]);
+  expect(await runtime.hasApplicationPageBinding!(source, "form")).toBe(true);
+  expect(transport.closeTab).not.toHaveBeenCalled();
+  expect(transport.focusTab).not.toHaveBeenCalled();
+  expect(builtIn.executeExactlyOneFinalAction).not.toHaveBeenCalled();
+  await runtime.close();
+});
+
+test("a lost Chrome handoff reopens on its paired profile and transfers without rerunning the embedded browser", async () => {
+  const { runtime: companion, transport, proceed, onPageContinue } = external();
+  const builtIn = fakeHost();
+  const runtime = createDualHostBrowserRuntime({
+    builtIn, companion,
+    getPreference: () => ({
+      ...DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
+      mode: "auto_switch_on_issue",
+      pinnedBrowserId: "pinned",
+    }),
+  });
+  const handoff = { url, detail: "Complete the consent step.", companionBrowserId: "pinned" };
+  await expect(runtime.openApplicationHandoff!(source, "old", {
+    ...handoff, companionBrowserId: "different",
+  })).rejects.toThrow("profile");
+  expect(transport.createTab).not.toHaveBeenCalled();
+  const mismatch = await runtime.executeApplicationFlow(source, {
+    ...flow("missing"), companionBrowserId: "different",
+  });
+  expect(mismatch.companionBrowserId).toBe("different");
+  expect(transport.createTab).not.toHaveBeenCalled();
+  await runtime.openApplicationHandoff!(source, "old", handoff);
+  expect(transport.createTab).toHaveBeenCalledExactlyOnceWith({
+    browserId: "pinned", url, keepOpen: true,
+  });
+  expect(transport.focusTab).toHaveBeenCalledWith("pinned", 1);
+  proceed.get(1)!();
+  expect(onPageContinue).toHaveBeenCalledWith("old");
+  await runtime.transferApplicationPageBinding!(source, "old", "next");
+  expect(runtime.isReopenedAccessPage!(source, "next")).toBe(true);
+  const next = await runtime.executeApplicationFlow(source, {
+    ...flow("next", () => Promise.resolve(result("site_login_required"))), startingUrl: url,
+  });
+  expect(next.companionBrowserId).toBe("pinned");
+  expect(runtime.isReopenedAccessPage!(source, "next")).toBe(false);
+  expect(transport.createTab).toHaveBeenCalledOnce();
+  await runtime.releaseApplicationPageBinding!(source, "next");
+  await runtime.executeApplicationFlow(source, {
+    ...flow("fresh"), companionBrowserId: next.companionBrowserId!,
+  });
+  expect(transport.createTab).toHaveBeenCalledTimes(2);
+  expect(builtIn.executeApplicationFlow).not.toHaveBeenCalled();
+  expect(builtIn.executeExactlyOneFinalAction).not.toHaveBeenCalled();
+  await runtime.close();
+});
+
+test("a handoff keeps the active popup and follows its return to the opener", async () => {
+  const { runtime, transport, detached, proceed, onPageContinue } = external();
+  await runtime.executeApplicationFlow(
+    source,
+    flow("form", async ({ session }) => {
+      await session.openTab!(url);
+      await session.openTab!(url);
+      return result("site_login_required");
+    }),
+  );
+  await runtime.handApplicationPageToPerson!(source, "form");
+  expect(transport.focusTab).not.toHaveBeenCalled();
+  await runtime.focusRetainedApplicationPage!(source, "form");
+  expect(transport.focusTab).toHaveBeenCalledExactlyOnceWith("pinned", 3);
+  expect(transport.closeTab).toHaveBeenCalledExactlyOnceWith("pinned", 2);
+  expect(transport.setPageStatus).toHaveBeenCalledWith(
+    "pinned", 3, expect.objectContaining({ state: "waiting" }),
+  );
+  expect(proceed.has(1)).toBe(false);
+  await runtime.transferApplicationPageBinding!(source, "form", "continued");
+  proceed.get(3)!();
+  expect(onPageContinue).toHaveBeenCalledWith("continued");
+  detached.get(3)!({ tabId: 3, reason: "tab_closed" });
+  await vi.waitFor(() => expect(transport.setPageStatus).toHaveBeenCalledWith(
+    "pinned", 1, expect.objectContaining({ state: "waiting" }),
+  ));
+  expect(proceed.has(3)).toBe(false);
+  proceed.get(1)!();
+  expect(onPageContinue).toHaveBeenCalledTimes(2);
+  await runtime.close();
+});
+
+test("a nested sign-in popup returns Continue to the employer, not the job board", async () => {
+  const { runtime, transport, detached, proceed } = external();
+  let popup!: Parameters<NonNullable<CompanionTransport["onPopup"]>>[1];
+  transport.onPopup = (_browserId, listener) => {
+    popup = listener;
+    return () => undefined;
+  };
+  await runtime.executeApplicationFlow(source, flow("form", async ({ session }) => {
+    popup(1, 20, url);
+    await session.adoptOpenedTab!(0);
+    popup(20, 21, url);
+    await session.adoptOpenedTab!(1);
+    return result("site_login_required");
+  }));
+  expect(transport.closeTab).not.toHaveBeenCalled();
+  expect(proceed.has(21)).toBe(true);
+  detached.get(21)!({ tabId: 21, reason: "tab_closed" });
+  await runtime.focusRetainedApplicationPage!(source, "form");
+  expect(transport.focusTab).toHaveBeenCalledExactlyOnceWith("pinned", 20);
+  expect(proceed.has(20)).toBe(true);
+  expect(proceed.has(1)).toBe(false);
+  await runtime.close();
+});
+
+test("a sign-in popup closing independently leaves the primary application bound", async () => {
+  const { runtime, detached, transport } = external();
+  const next = await runtime.executeApplicationFlow(
+    source,
+    flow("form", async ({ session, signal }) => {
+      await session.openTab!(url);
+      detached.get(2)!({ tabId: 2, reason: "tab_closed" });
+      expect(signal?.aborted).toBe(false);
+      return result("requires_manual_review", "captcha");
+    }),
+  );
+  expect(next.blocker?.userActionKind).toBe("captcha");
+  await runtime.focusApplicationPageBinding!(source, "form");
+  expect(transport.focusTab).toHaveBeenCalledWith("pinned", 1);
+  await runtime.close();
+});
+
 test("the companion requires a live pin for both session and application tabs", async () => {
   const { runtime, state, transport } = external();
   for (const change of [
@@ -449,11 +833,14 @@ test("auxiliary tabs stay task-owned, waiting bindings survive source close, and
       expect(await session.switchTab!("1")).toEqual({ ok: true, url });
       expect(await session.closeTab!("2")).toEqual({ ok: true, url });
       await session.openTab!(url);
+      await session.switchTab!("1");
       return result("site_login_required");
     };
   await runtime.executeApplicationFlow(source, flow("first", callback));
   expect(transport.focusTab).not.toHaveBeenCalled();
-  expect(await runtime.focusApplicationPageBinding!(source, "first")).toBe(true);
+  expect(await runtime.focusApplicationPageBinding!(source, "first")).toBe(
+    true,
+  );
   expect(transport.focusTab).toHaveBeenCalledExactlyOnceWith("pinned", 1);
   expect(transport.closeTab).toHaveBeenCalledWith("pinned", 2);
   expect(transport.closeTab).toHaveBeenCalledWith("pinned", 3);
@@ -481,9 +868,12 @@ test("a send that starts while the embedded blocker is being cleaned up wins ove
   builtIn.releaseApplicationPageBinding.mockImplementation(() =>
     runtime.executeExactlyOneFinalAction!(source, finalAction("form")),
   );
-  await runtime.executeApplicationFlow(source, flow("form"));
+  const prepare =
+    vi.fn<ExecuteApplicationFlowInput["prepareApplicationForm"]>();
+  await runtime.executeApplicationFlow(source, flow("form", prepare));
   expect(builtIn.executeExactlyOneFinalAction).toHaveBeenCalledOnce();
-  expect(companion.executeApplicationFlow).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(companion.executeExactlyOneFinalAction).not.toHaveBeenCalled();
 });
 
 test("companion runtime auto-connects a closed pinned profile before failing closed, and fails closed if still offline or pin changes", async () => {
@@ -578,8 +968,6 @@ test.each([
       }
     ).ensurePinnedConnected = ensurePinnedConnected;
     builtIn.executeApplicationFlow.mockResolvedValue(result(code, kind));
-    companion.executeApplicationFlow.mockResolvedValue(result());
-
     const switched = await runtime.executeApplicationFlow(source, flow("open"));
     expect(switched.state).toBe("ready");
     expect(ensurePinnedConnected).toHaveBeenCalledOnce();
@@ -699,6 +1087,25 @@ test("readRenderedPage respects built_in_only and always_external modes with fai
   ext.builtIn.readRenderedPage.mockResolvedValueOnce(builtInPage);
   expect(await ext.runtime.readRenderedPage!(url)).toEqual(builtInPage);
   expect(ext.builtIn.readRenderedPage).toHaveBeenCalledOnce();
+});
+
+test("a 200 shell can switch on the reader's unmet readiness hint without replacing useful evidence with another shell", async () => {
+  const { runtime, builtIn, companion } = dual();
+  const shell = { html: "<main>Loading</main>", finalUrl: url };
+  const mounted = { html: "<main>Open roles</main>", finalUrl: url };
+  const ready = (html: string) => html.includes("Open roles");
+  builtIn.readRenderedPage.mockResolvedValue(shell);
+  companion.readRenderedPage
+    .mockResolvedValueOnce(mounted)
+    .mockResolvedValueOnce({
+      html: "<main>Still loading</main>",
+      finalUrl: url,
+    });
+  expect(await runtime.readRenderedPage!(url, { ready })).toBe(mounted);
+  expect(await runtime.readRenderedPage!(url, { ready })).toBe(shell);
+  builtIn.readRenderedPage.mockResolvedValueOnce(mounted);
+  expect(await runtime.readRenderedPage!(url, { ready })).toBe(mounted);
+  expect(companion.readRenderedPage).toHaveBeenCalledTimes(2);
 });
 
 test("auto_switch_on_issue switches readRenderedPage to companion on HTTP 403, navigation errors, or verification challenges, and falls back cleanly when offline", async () => {
@@ -872,6 +1279,39 @@ test.each([
     ).not.toHaveBeenCalled();
   },
 );
+test("the model can request a paired browser for a loaded but unreadable board without a CAPTCHA blocker", async () => {
+  const { runtime, builtIn, companion } = dual();
+  builtIn.runAgentDiscovery.mockImplementationOnce((_, options) => {
+    if (options.companion?.state === "available")
+      options.companion.requestContinuation();
+    return Promise.resolve(discovered());
+  });
+  const mounted = discovered();
+  mounted.jobs.push({
+    canonicalUrl: url,
+  } as DiscoveryRunResult["jobs"][number]);
+  companion.runAgentDiscovery.mockResolvedValueOnce(mounted);
+  const next = await runtime.runAgentDiscovery!(source, searchOptions());
+  expect(next.jobs).toEqual(mounted.jobs);
+  expect(companion.runAgentDiscovery).toHaveBeenCalledWith(
+    source,
+    expect.objectContaining({
+      companion: { state: "active", afterRenderedRead: false },
+    }),
+  );
+});
+
+test("a connected profile that cannot attach preserves the original parked search", async () => {
+  const { runtime, builtIn, companion } = dual();
+  const first = discovered("site_protection");
+  builtIn.runAgentDiscovery.mockResolvedValueOnce(first);
+  companion.runAgentDiscovery.mockRejectedValueOnce(
+    new Error("Could not attach"),
+  );
+  expect(await runtime.runAgentDiscovery!(source, searchOptions())).toBe(first);
+  expect(builtIn.closeParkedTab).not.toHaveBeenCalled();
+});
+
 test("interactive browser fallback preserves earlier postings, retires the old page and cannot cross a profile change", async () => {
   const { runtime, builtIn, companion, state } = dual();
   const first = discovered("site_protection");
@@ -991,4 +1431,86 @@ test("a Continue click before the source task is recorded is delivered once afte
   expect(transport.focusTab).not.toHaveBeenCalled();
   await runtime.close();
   expect(transport.closeTab).toHaveBeenCalledExactlyOnceWith("pinned", 1);
+});
+
+test("a form that reaches Ready in the paired browser keeps that browser through a restart, and a sent one needs none", async () => {
+  const first = dual();
+  // A Chrome-owned attempt that finishes filling: Ready, not paused.
+  const ready = await first.runtime.executeApplicationFlow(source, {
+    ...flow("application_9_attempt_1"),
+    companionBrowserId: "pinned",
+  });
+  expect(ready.state).toBe("ready");
+  expect(ready.companionBrowserId).toBe("pinned");
+  // A question-only pause keeps it too.
+  first.companion.executeApplicationFlow.mockResolvedValueOnce(
+    ApplyExecutionResultSchema.parse({
+      ...result(),
+      state: "paused",
+      blocker: { code: "missing_candidate_answer", summary: "One question" },
+    }),
+  );
+  const waiting = await first.runtime.executeApplicationFlow(source, {
+    ...flow("application_9_attempt_2"),
+    companionBrowserId: "pinned",
+  });
+  expect(waiting.companionBrowserId).toBe("pinned");
+  expect(first.builtIn.executeApplicationFlow).not.toHaveBeenCalled();
+
+  // After a restart nothing is bound in memory; the stored owner alone
+  // routes the next attempt back to the paired browser.
+  const restarted = dual();
+  await restarted.runtime.executeApplicationFlow(source, {
+    ...flow("application_9_attempt_3"),
+    companionBrowserId: ready.companionBrowserId!,
+  });
+  expect(restarted.companion.executeApplicationFlow).toHaveBeenCalledOnce();
+  expect(restarted.builtIn.executeApplicationFlow).not.toHaveBeenCalled();
+
+  restarted.companion.executeApplicationFlow.mockResolvedValueOnce(
+    ApplyExecutionResultSchema.parse({
+      ...result(),
+      state: "submitted",
+      submittedAt: new Date().toISOString(),
+    }),
+  );
+  const sent = await restarted.runtime.executeApplicationFlow(source, {
+    ...flow("application_9_attempt_4"),
+    companionBrowserId: "pinned",
+  });
+  expect(sent.companionBrowserId).toBeUndefined();
+});
+
+test("an explicit reopen of a Ready form after a restart opens it in the paired browser", async () => {
+  const { runtime, builtIn, companion } = dual();
+  const reopen = vi.fn().mockResolvedValue(true);
+  (companion as typeof companion & {
+    openApplicationHandoff: typeof reopen;
+  }).openApplicationHandoff = reopen;
+  const restarted = createDualHostBrowserRuntime({
+    builtIn,
+    companion: companion as typeof companion & { openApplicationHandoff: typeof reopen },
+    getPreference: () => ({
+      ...DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
+      mode: "auto_switch_on_issue",
+      pinnedBrowserId: "pinned",
+    }),
+  });
+  await runtime.close();
+  expect(
+    await restarted.openApplicationHandoff!(source, "application_9_attempt_1", {
+      url,
+      detail: "Finish and send it here.",
+      companionBrowserId: "pinned",
+    }),
+  ).toBe(true);
+  expect(reopen).toHaveBeenCalledExactlyOnceWith(
+    source,
+    "application_9_attempt_1",
+    expect.objectContaining({ url, companionBrowserId: "pinned" }),
+  );
+  // The reopened page is the paired browser's from then on.
+  await restarted.focusApplicationPageBinding!(source, "application_9_attempt_1");
+  expect(companion.focusApplicationPageBinding).toHaveBeenCalledOnce();
+  expect(builtIn.focusApplicationPageBinding).not.toHaveBeenCalled();
 });

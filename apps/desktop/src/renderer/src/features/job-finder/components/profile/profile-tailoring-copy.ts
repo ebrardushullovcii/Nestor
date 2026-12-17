@@ -20,7 +20,7 @@ import type { ResumeApplicationMode, TailoringMode } from "@nestor/contracts";
 export const RESUME_APPROACH_OPTIONS = [
   {
     description:
-      "Job Finder uses the exact file you imported. Nothing is rewritten and no tailored copy is made; you still review each job before any prepare-only application work.",
+      "Job Finder uses the exact file you imported. Nothing is rewritten and no tailored copy is made; applications still follow your Applying mode.",
     label: "Original: keep my resume as it is",
     value: "original_resume",
   },

@@ -9,6 +9,10 @@ import {
   ApplicationStoreDemoResultSchema,
   DEFAULT_APPLICATION_APPLY_MODE,
   ApplicationTargetSchema,
+  RefillApplicationInputSchema,
+  SaveApplicationLetterInputSchema,
+  SaveApplicationLetterResultSchema,
+  type ApplicationDetails,
   ApplicationRowSchema,
   ApplicationsForJobsInputSchema,
   ApplicationResumeActionResultSchema,
@@ -29,7 +33,9 @@ import {
   approveOriginalResumesForTests,
   seedTrackerDemo,
 } from "@nestor/db/job-store";
+import { applicationIdentity } from "@nestor/job-finder/application-identity";
 import { readApplicationRecord } from "./application-record";
+import { pendingLetterEdit } from "./application-letter-edit";
 import { shell, type IpcMain } from "electron";
 
 import { getApplicationStore } from "../services/job-finder/application-store";
@@ -40,6 +46,29 @@ import { isDesktopTestApiEnabled } from "../services/job-finder/test-api";
 const loadApplicationService = () =>
   import("../services/applications").then((m) => m.getApplicationService());
 const loadJobFinderRuntime = () => import("../services/job-finder/runtime");
+
+/** Adds the letter the next fill or send will use, read the way that run reads it. */
+async function withLetterEdit(
+  id: number,
+  details: ApplicationDetails,
+): Promise<ApplicationDetails> {
+  try {
+    const { getApplicationDocumentLibrary } = await import(
+      "../services/job-finder/application-document-library-instance"
+    );
+    const approved =
+      await getApplicationDocumentLibrary().getLatestApprovedCoverLetter(
+        String(details.application.jobId),
+        applicationIdentity(id, details.application.attempt)
+          .applicationRecordId,
+      );
+    const letterEdit = pendingLetterEdit(details, approved);
+    return letterEdit ? { ...details, letterEdit } : details;
+  } catch {
+    // An unreadable document index hides only the pending edit, never the record.
+    return details;
+  }
+}
 
 /** The registered Assistant actions and preload bridge execute the same commands. */
 export async function executeApplicationStoreCommand(
@@ -104,7 +133,7 @@ export async function executeApplicationStoreCommand(
       const { id } = ApplicationTargetSchema.parse(input);
       const record = await readApplicationRecord(store, id);
       if (actionId === "get-application-details")
-        return record?.details ?? null;
+        return record?.details ? withLetterEdit(id, record.details) : null;
       if (actionId === "preview-application-resume")
         return record?.pdfBytes ?? null;
       if (!record?.filePath)
@@ -140,6 +169,25 @@ export async function executeApplicationStoreCommand(
       return (await loadApplicationService()).sendPrepared(
         ApplicationTargetSchema.parse(input).id,
         instruction?.callId,
+      );
+    }
+    case "refill-application": {
+      const { id, attempt } = RefillApplicationInputSchema.parse(input);
+      const { noteExplicitUserStart, startJobFinderRuntime } =
+        await loadJobFinderRuntime();
+      await startJobFinderRuntime();
+      noteExplicitUserStart();
+      return ApplicationCommandResultSchema.parse(
+        (await loadApplicationService()).refillForReview(id, attempt),
+      );
+    }
+    case "save-application-letter": {
+      // Saving words starts no fill and no send; the next one uses them.
+      const { id, text } = SaveApplicationLetterInputSchema.parse(input);
+      const { startJobFinderRuntime } = await loadJobFinderRuntime();
+      await startJobFinderRuntime();
+      return SaveApplicationLetterResultSchema.parse(
+        await (await loadApplicationService()).saveLetterEdit(id, text),
       );
     }
     case "retry-application": {
@@ -353,6 +401,8 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "stop-application",
     "send-application",
     "retry-application",
+    "refill-application",
+    "save-application-letter",
     "open-application",
     "report-application-send",
     "resolve-uncertain-send",

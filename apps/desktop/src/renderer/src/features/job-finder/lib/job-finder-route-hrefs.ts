@@ -87,6 +87,10 @@ export function inferFileKindForQuestion(question: {
 export const SETTINGS_AI_BEHAVIOR_ANCHOR_ID = "settings-ai-behavior";
 export const JOB_FINDER_SETTINGS_AI_HREF = `${JOB_FINDER_ROUTE_PATHS.settings}#${SETTINGS_AI_BEHAVIOR_ANCHOR_ID}`;
 
+/** Settings › Resumes: the resume level, beside the template and font. */
+export const SETTINGS_RESUME_LEVEL_ANCHOR_ID = "settings-resume-level";
+export const JOB_FINDER_SETTINGS_RESUME_LEVEL_HREF = `${JOB_FINDER_ROUTE_PATHS.settings}#${SETTINGS_RESUME_LEVEL_ANCHOR_ID}`;
+
 /** The Settings group that owns how picky a search is (ADR 0025). */
 export const SETTINGS_AI_JOB_SEARCH_ANCHOR_ID = "settings-ai-job-search";
 export const JOB_FINDER_SETTINGS_JOB_SEARCH_HREF = `${JOB_FINDER_ROUTE_PATHS.settings}#${SETTINGS_AI_JOB_SEARCH_ANCHOR_ID}`;

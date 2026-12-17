@@ -1,7 +1,5 @@
 import type {
   EditableSourceInstructionArtifact,
-  ResumeApplicationMode,
-  ResumeApproach,
   SourceInstructionArtifact,
 } from "@nestor/contracts";
 import type { ReactNode } from "react";
@@ -12,6 +10,7 @@ import { ProfileExperienceTab } from "./profile-experience-tab";
 import { ProfileFilesTab } from "./profile-files-tab";
 import { ProfileAnswersTab } from "@renderer/features/needs-you/profile-answers-tab";
 import { ProfileJobSourcesTab } from "./profile-job-sources-tab";
+import type { SiteDebugActions } from "./profile-discovery-target-row";
 import { ProfilePreferencesTab } from "./profile-preferences-tab";
 import type {
   ProfileEditorValues,
@@ -59,12 +58,10 @@ interface ProfileActiveSectionContentProps {
     targetId: string,
     artifact: EditableSourceInstructionArtifact,
   ) => void;
+  onCheckSites?: SiteDebugActions["onCheckSites"];
+  isSiteCheckRunning?: boolean | undefined;
   preferencesForm: UseFormReturn<SearchPreferencesEditorValues>;
   profileForm: UseFormReturn<ProfileEditorValues>;
-  onResumeApproachChange?: (
-    approach: ResumeApproach,
-  ) => Promise<boolean | void> | void;
-  resumeApplicationMode?: ResumeApplicationMode | null | undefined;
   sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
 }
 
@@ -80,11 +77,11 @@ export function ProfileActiveSectionContent({
   isSourceInstructionPending,
   onRunSourceDebug,
   onSaveSourceInstructionArtifact,
-  onResumeApproachChange,
+  onCheckSites,
+  isSiteCheckRunning,
   preferencesForm,
   profileForm,
   requestedFileKind = null,
-  resumeApplicationMode,
   requestedSourceFilter = null,
   sourceInstructionArtifacts,
 }: ProfileActiveSectionContentProps) {
@@ -122,9 +119,6 @@ export function ProfileActiveSectionContent({
         limitedPermissionArray={backgroundArrays.limitedPermissionArray}
         preferencesForm={preferencesForm}
         profileForm={profileForm}
-        {...(onResumeApproachChange
-          ? { onResumeApproachChange, resumeApplicationMode }
-          : {})}
       />
     ),
     files: <ProfileFilesTab requestedKind={requestedFileKind ?? null} />,
@@ -161,6 +155,8 @@ export function ProfileActiveSectionContent({
         isSourceInstructionPending={isSourceInstructionPending}
         onRunSourceDebug={onRunSourceDebug}
         onSaveSourceInstructionArtifact={onSaveSourceInstructionArtifact}
+        {...(onCheckSites ? { onCheckSites } : {})}
+        isSiteCheckRunning={isSiteCheckRunning}
         sourceInstructionArtifacts={sourceInstructionArtifacts}
       />
     ),

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   createFreshStartCandidateProfile,
   JobSearchPreferencesSchema,
@@ -5,6 +8,7 @@ import {
   type ResumeImportFieldCandidate,
   type ResumeImportTextStage,
 } from "@nestor/contracts";
+import { createJobFinderRepository, openJobStore } from "@nestor/db/job-store";
 import { describe, expect, test } from "vitest";
 import { applyResolvedResumeImportCandidatesToWorkspace } from "./internal/resume-import-apply";
 import { extractLiteralCandidates } from "./internal/resume-import-literal-extraction";
@@ -530,5 +534,372 @@ describe("offline resume import", () => {
     expect(literal(text, "portfolioUrl")?.value).toBe(
       "https://portfolio.example.test/work",
     );
+  });
+
+  test("extracts a second distinct phone and secondary email offline while deduplicating repeats", () => {
+    const text = [
+      "Nadia Lindholm",
+      "Copenhagen, Denmark",
+      "nadia.lindholm@example.test | NADIA.LINDHOLM@EXAMPLE.TEST | nadia.alt@example.test",
+      "+45 31 55 01 42 | (+45) 31-55-01-42 | Backup: +49 170 555 0198",
+      "Experience",
+      "01.04.2020 - 31.08.2023",
+    ].join("\n");
+    expect(literal(text, "email")?.value).toBe("nadia.lindholm@example.test");
+    expect(literal(text, "secondaryEmail")?.value).toBe(
+      "nadia.alt@example.test",
+    );
+    expect(literal(text, "phone")?.value).toBe("+45 31 55 01 42");
+    expect(literal(text, "backupPhone")?.value).toBe("+49 170 555 0198");
+  });
+
+  test("does not propose an employer's contact information as a backup", () => {
+    const text = [
+      "Nadia Lindholm",
+      "Nadia@example.test | +45 31 55 01 42",
+      "Experience",
+      "Example Studio, support team",
+      "team@example.test | +49 170 555 0198",
+    ].join("\n");
+    expect(literal(text, "email")?.value).toBe("Nadia@example.test");
+    expect(literal(text, "secondaryEmail")).toBeUndefined();
+    expect(literal(text, "backupPhone")).toBeUndefined();
+  });
+
+  test("persists inferred timeZone, inferred EUR currency over first-run USD default, backupPhone, secondaryEmail, pay and location across SQLite restart", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-cv-import-restart-"));
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const store = openJobStore(dbPath);
+    try {
+      const seed = createSeed();
+      seed.profile = createFreshStartCandidateProfile();
+      seed.profileSetupState = ProfileSetupStateSchema.parse({});
+      seed.searchPreferences = JobSearchPreferencesSchema.parse({
+        workModes: [],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      });
+      const contactEmailLine =
+        "nadia.lindholm@example.test | nadia.alt@example.test";
+      const contactPhoneLine = "+45 31 55 01 42 | Backup: +49 170 555 0198";
+      const fullText = [
+        "Nadia Lindholm",
+        "Senior Backend Engineer",
+        "Copenhagen, Denmark",
+        "Address: Bredgade 45, Apt 2, 1260",
+        contactEmailLine,
+        contactPhoneLine,
+        "Minimum salary: EUR 85,000 per year",
+      ].join("\n");
+      const documentBundle = {
+        ...createTestBundle({ fullText, primaryParserKind: "pdfjs_text" }),
+        sourceFileKind: "pdf" as const,
+      };
+      const base = createAiClient();
+      const stageReadings: Partial<Record<ResumeImportTextStage, Reading[]>> = {
+        identity_summary: [
+          ["identity", "fullName", "Nadia Lindholm", "Nadia Lindholm"],
+          [
+            "identity",
+            "headline",
+            "Senior Backend Engineer",
+            "Senior Backend Engineer",
+          ],
+          [
+            "contact",
+            "email",
+            "nadia.lindholm@example.test",
+            contactEmailLine,
+          ],
+          [
+            "contact",
+            "secondaryEmail",
+            "nadia.alt@example.test",
+            contactEmailLine,
+          ],
+          ["contact", "phone", "+45 31 55 01 42", contactPhoneLine],
+          ["contact", "backupPhone", "+49 170 555 0198", contactPhoneLine],
+          [
+            "location",
+            "currentLocation",
+            "Copenhagen, Denmark",
+            "Copenhagen, Denmark",
+          ],
+          ["location", "currentCity", "Copenhagen", "Copenhagen, Denmark"],
+          ["location", "currentRegion", null, "Copenhagen, Denmark"],
+          ["location", "currentCountry", "Denmark", "Copenhagen, Denmark"],
+          [
+            "location",
+            "streetAddress",
+            "Bredgade 45, Apt 2",
+            "Address: Bredgade 45, Apt 2, 1260",
+          ],
+          ["location", "postalCode", "1260", "Address: Bredgade 45, Apt 2, 1260"],
+          [
+            "location",
+            "timeZone",
+            "Europe/Copenhagen",
+            "Copenhagen, Denmark",
+          ],
+          [
+            "search_preferences",
+            "compensation",
+            {
+              minimum: 85000,
+              maximum: null,
+              interval: "year",
+              currency: "EUR",
+              currencyStatus: "explicit",
+              basis: null,
+              taxBasis: null,
+            },
+            "Minimum salary: EUR 85,000 per year",
+          ],
+          [
+            "search_preferences",
+            "salaryCurrency",
+            "EUR",
+            "Minimum salary: EUR 85,000 per year",
+          ],
+        ],
+      };
+
+      const { profileWork } = createProfileServiceHarness({
+        seed,
+        store,
+        aiClient: {
+          ...base,
+          getStatus: () => ({ ...base.getStatus(), kind: "openai_compatible" }),
+          extractResumeImportStage: ({ stage, documentBundle: bundle }) =>
+            Promise.resolve({
+              stage,
+              analysisProviderKind: "openai_compatible",
+              analysisProviderLabel: "Synthetic model",
+              notes: [],
+              candidates: (stageReadings[stage] ?? []).map(
+                ([section, key, value, line]) =>
+                  createStageCandidate({
+                    target: { section, key, recordId: null },
+                    label: key,
+                    value,
+                    sourceBlockIds: bundle.blocks
+                      .filter((block) => block.text === line)
+                      .map((block) => block.id),
+                    confidence: 0.96,
+                    recommendation: "auto_apply",
+                  }),
+              ),
+            }),
+        },
+      });
+
+      await profileWork.runResumeImport({
+        baseResume: {
+          ...seed.profile.baseResume,
+          id: "nadia_pdf",
+          fileName: "nadia-lindholm-synthetic.pdf",
+          textContent: fullText,
+        },
+        documentBundle,
+      });
+      await profileWork.refreshProfileSetup();
+
+      // Simulate user review/save before restart.
+      const beforeRestart = await profileWork.read();
+      await profileWork.saveProfile(beforeRestart.profile);
+      await profileWork.saveSearchPreferences(beforeRestart.searchPreferences);
+      store.db.close();
+
+      const reopened = openJobStore(dbPath);
+      try {
+        const reopenedRepo = createJobFinderRepository(reopened);
+        const persistedProfile = await reopenedRepo.getProfile();
+        const persistedPrefs = await reopenedRepo.getSearchPreferences();
+
+        expect(persistedProfile).toMatchObject({
+          fullName: "Nadia Lindholm",
+          email: "nadia.lindholm@example.test",
+          secondaryEmail: "nadia.alt@example.test",
+          phone: "+45 31 55 01 42",
+          backupPhone: "+49 170 555 0198",
+          timeZone: "Europe/Copenhagen",
+          currentLocation: "Copenhagen, Denmark",
+          currentCity: "Copenhagen",
+          currentRegion: null,
+          currentCountry: "Denmark",
+          streetAddress: "Bredgade 45, Apt 2",
+          postalCode: "1260",
+        });
+        expect(persistedPrefs).toMatchObject({
+          salaryCurrency: "EUR",
+          minimumSalaryUsd: null,
+          targetSalaryUsd: null,
+          compensation: {
+            minimum: 85000,
+            maximum: null,
+            interval: "year",
+            currency: "EUR",
+            currencyStatus: "explicit",
+          },
+        });
+      } finally {
+        reopened.db.close();
+      }
+    } finally {
+      if (store.db.isOpen) store.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("applies inferred salaryCurrency and timeZone on a fresh profile without pay amounts, and preserves explicit prior choices on re-import", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-cv-inference-"));
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const store = openJobStore(dbPath);
+    try {
+      const seed = createSeed();
+      seed.profile = createFreshStartCandidateProfile();
+      seed.profileSetupState = ProfileSetupStateSchema.parse({});
+      seed.searchPreferences = JobSearchPreferencesSchema.parse({
+        workModes: [],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      });
+      // Confirm first-run schema default starts with salaryCurrency: "USD" and unset compensation.
+      expect(seed.searchPreferences.salaryCurrency).toBe("USD");
+      expect(seed.searchPreferences.compensation.currencyStatus).toBe("needs_clarification");
+
+      const emailLine = "marta.kovalenko@example.test | marta.work@example.test";
+      const phoneLine = "+49 30 5550 1842 | Backup: +48 500 555 014";
+      const fullText = [
+        "Marta Kovalenko",
+        "Berlin, Germany",
+        emailLine,
+        phoneLine,
+      ].join("\n");
+      const documentBundle = {
+        ...createTestBundle({ fullText, primaryParserKind: "pdfjs_text" }),
+        sourceFileKind: "pdf" as const,
+      };
+      const base = createAiClient();
+      const stageReadings: Partial<Record<ResumeImportTextStage, Reading[]>> = {
+        identity_summary: [
+          ["identity", "fullName", "Marta Kovalenko", "Marta Kovalenko"],
+          ["contact", "email", "marta.kovalenko@example.test", emailLine],
+          ["contact", "secondaryEmail", "marta.work@example.test", emailLine],
+          ["contact", "phone", "+49 30 5550 1842", phoneLine],
+          ["contact", "backupPhone", "+48 500 555 014", phoneLine],
+          ["location", "currentLocation", "Berlin, Germany", "Berlin, Germany"],
+          ["location", "currentCity", "Berlin", "Berlin, Germany"],
+          ["location", "currentRegion", null, "Berlin, Germany"],
+          ["location", "currentCountry", "Germany", "Berlin, Germany"],
+          ["location", "timeZone", "Europe/Berlin", "Berlin, Germany"],
+          ["search_preferences", "salaryCurrency", "EUR", "Berlin, Germany"],
+        ],
+      };
+
+      const { profileWork } = createProfileServiceHarness({
+        seed,
+        store,
+        aiClient: {
+          ...base,
+          getStatus: () => ({ ...base.getStatus(), kind: "openai_compatible" }),
+          extractResumeImportStage: ({ stage, documentBundle: bundle }) =>
+            Promise.resolve({
+              stage,
+              analysisProviderKind: "openai_compatible",
+              analysisProviderLabel: "Synthetic model",
+              notes: [],
+              candidates: (stageReadings[stage] ?? []).map(
+                ([section, key, value, line]) =>
+                  createStageCandidate({
+                    target: { section, key, recordId: null },
+                    label: key,
+                    value,
+                    sourceBlockIds: bundle.blocks
+                      .filter((block) => block.text === line)
+                      .map((block) => block.id),
+                    confidence: 0.94,
+                    recommendation:
+                      key === "timeZone" || key === "salaryCurrency"
+                        ? "needs_review"
+                        : "auto_apply",
+                  }),
+              ),
+            }),
+        },
+      });
+
+      const first = await profileWork.runResumeImport({
+        baseResume: {
+          ...seed.profile.baseResume,
+          id: "marta_pdf_1",
+          fileName: "marta-kovalenko-inference-synthetic.pdf",
+          textContent: fullText,
+        },
+        documentBundle,
+      });
+      expect(first.profile.timeZone).toBe("Europe/Berlin");
+      expect(first.profile.backupPhone).toBe("+48 500 555 014");
+      expect(first.profile.secondaryEmail).toBe("marta.work@example.test");
+      expect(first.searchPreferences.salaryCurrency).toBe("EUR");
+      expect(first.searchPreferences.compensation).toMatchObject({
+        minimum: null,
+        maximum: null,
+        currency: "EUR",
+        currencyStatus: "explicit",
+      });
+
+      // Save explicit prior user choices, then re-import: explicit choices stay intact.
+      await profileWork.saveProfile({
+        ...first.profile,
+        backupPhone: "+44 7700 900999",
+        timeZone: "UTC",
+      });
+      await profileWork.saveSearchPreferences(
+        JobSearchPreferencesSchema.parse({
+          ...first.searchPreferences,
+          salaryCurrency: "GBP",
+          compensation: {
+            ...first.searchPreferences.compensation,
+            currency: "GBP",
+            currencyStatus: "explicit",
+          },
+        }),
+      );
+
+      const second = await profileWork.runResumeImport({
+        baseResume: {
+          ...seed.profile.baseResume,
+          id: "marta_pdf_2",
+          fileName: "marta-kovalenko-inference-synthetic-v2.pdf",
+          textContent: `${fullText}\nUpdated`,
+        },
+        documentBundle: {
+          ...documentBundle,
+          id: "bundle_marta_2",
+          runId: "run_marta_2",
+        },
+      });
+      expect(second.profile.backupPhone).toBe("+44 7700 900999");
+      expect(second.profile.timeZone).toBe("UTC");
+      expect(second.searchPreferences.salaryCurrency).toBe("GBP");
+      expect(second.searchPreferences.compensation.currency).toBe("GBP");
+
+      store.db.close();
+      const reopened = openJobStore(dbPath);
+      try {
+        const repo = createJobFinderRepository(reopened);
+        expect((await repo.getProfile()).backupPhone).toBe("+44 7700 900999");
+        expect((await repo.getProfile()).timeZone).toBe("UTC");
+        expect((await repo.getSearchPreferences()).salaryCurrency).toBe("GBP");
+      } finally {
+        reopened.db.close();
+      }
+    } finally {
+      if (store.db.isOpen) store.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

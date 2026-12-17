@@ -16,6 +16,7 @@ import {
 
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { findSkillMentions, SkillRemovalDialog } from "./resume-skill-removal";
 import { cn } from "@renderer/lib/cn";
 
 import {
@@ -724,6 +725,37 @@ export function ResumeDiffPanel(props: {
   for (const item of trackedSkillProposals) {
     comparedFields.add(item.fieldId);
   }
+  const [removal, setRemoval] = useState<{
+    draft: ResumeDraft;
+    skill: string;
+    sectionId: string;
+    matches: ReturnType<typeof findSkillMentions>;
+  } | null>(null);
+  const removalProps = (skill: string) => {
+    const locked = draft.sections.some(
+      (section) =>
+        section.included &&
+        (section.kind === "skills" || section.kind === "keywords") &&
+        !isLanguageSkillsSection(section) &&
+        section.bullets.some(
+          (bullet) =>
+            bullet.included &&
+            (bullet.locked || section.locked) &&
+            bullet.text.trim().toLowerCase() === skill.trim().toLowerCase(),
+        ),
+    );
+    return {
+      disabled: disabled || locked,
+      title: locked
+        ? "Unlock this skill in Edit to remove it"
+        : "Remove skill and review mentions",
+    };
+  };
+  const removeSkill = (sectionId: string, skill: string) => {
+    const matches = findSkillMentions(draft, skill);
+    if (matches.length) setRemoval({ draft, skill, sectionId, matches });
+    else onChange(removeSkillFromDraft(draft, sectionId, skill));
+  };
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [highlightedFieldId, setHighlightedFieldId] = useState<string | null>(
     null,
@@ -799,6 +831,14 @@ export function ResumeDiffPanel(props: {
         }
       }}
     >
+      {removal?.draft === draft ? (
+        <SkillRemovalDialog
+          {...removal}
+          disabled={disabled || regenerating}
+          onChange={onChange}
+          onClose={() => setRemoval(null)}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--surface-panel-border) px-2.5 py-1.5">
         <div className="min-w-0">
           <h3 className="text-xs font-semibold tracking-tight text-foreground">
@@ -955,8 +995,7 @@ export function ResumeDiffPanel(props: {
                   {untrackedAddedSkills.join(", ")}
                 </span>
                 <p className="opacity-90">
-                  Manage skill chips in Skills below; removing a skill chip does
-                  not rewrite prose elsewhere.
+                  Manage these skills and review matching text in Skills below.
                 </p>
               </div>
             ) : null}
@@ -1482,8 +1521,7 @@ export function ResumeDiffPanel(props: {
                     Proposed skills (not in your Profile)
                   </span>
                   <p className="text-xs text-foreground-muted">
-                    Skills list only — removing a skill chip does not edit prose
-                    elsewhere.
+                    Select a skill to remove it and review mentions in your resume.
                   </p>
                 </div>
                 {groupedTrackedSkillProposals.map((group) => {
@@ -1518,22 +1556,13 @@ export function ResumeDiffPanel(props: {
                             aria-label={`Remove proposed skill ${item.text}`}
                             className="inline-flex items-center gap-1 rounded-full border border-(--warning-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
                             data-proposed-skill={item.fieldId}
-                            disabled={disabled}
+                            {...removalProps(item.text)}
                             key={item.fieldId}
                             onClick={() => {
                               const sectionId =
                                 item.sectionId ?? fallbackSkillsSectionId;
-                              if (sectionId) {
-                                onChange(
-                                  removeSkillFromDraft(
-                                    draft,
-                                    sectionId,
-                                    item.text,
-                                  ),
-                                );
-                              }
+                              if (sectionId) removeSkill(sectionId, item.text);
                             }}
-                            title="Remove from Skills list only"
                             type="button"
                           >
                             <span>+ {item.text}</span>
@@ -1598,18 +1627,11 @@ export function ResumeDiffPanel(props: {
                         <button
                           aria-label={`Remove proposed skill ${skill}`}
                           className="inline-flex items-center gap-1 rounded-full border border-(--warning-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
-                          disabled={disabled}
+                          {...removalProps(skill)}
                           key={`added:${skill}`}
                           onClick={() =>
-                            onChange(
-                              removeSkillFromDraft(
-                                draft,
-                                fallbackSkillsSectionId,
-                                skill,
-                              ),
-                            )
+                            removeSkill(fallbackSkillsSectionId, skill)
                           }
-                          title="Remove from Skills list only"
                           type="button"
                         >
                           <span>+ {skill}</span>
@@ -1634,18 +1656,11 @@ export function ResumeDiffPanel(props: {
                     <button
                       aria-label={`Remove skill ${skill}`}
                       className="inline-flex items-center gap-1 rounded-full border border-(--surface-panel-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
-                      disabled={disabled}
+                      {...removalProps(skill)}
                       key={`added:${skill}`}
                       onClick={() =>
-                        onChange(
-                          removeSkillFromDraft(
-                            draft,
-                            diff.skills!.sectionId,
-                            skill,
-                          ),
-                        )
+                        removeSkill(diff.skills!.sectionId, skill)
                       }
-                      title="Remove from Skills list only"
                       type="button"
                     >
                       <span>+ {skill}</span>

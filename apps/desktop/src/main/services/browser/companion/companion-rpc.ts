@@ -33,9 +33,11 @@ export class CompanionConnection {
         const operation = method === "debugger.sendCommand" && typeof params?.method === "string"
           ? params.method : method;
         const tab = typeof params?.tabId === "number" ? ", tab " + params.tabId : "";
-        reject(new Error(
+        const error = new Error(
           "The paired browser did not respond. " + operation + " (request " + id + tab + ", " + timeoutMs + " ms).",
-        ));
+        );
+        error.name = "CompanionRpcTimeout";
+        reject(error);
       }, timeoutMs);
       this.requests.set(id, { resolve, reject, timer });
       try {

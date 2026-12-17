@@ -33,21 +33,6 @@ const DECISION_POLICY_RULES = {
   revision: 1,
   answerPolicy: {
     approvedAnswerSnapshot: { revision: 1, digest: SHA_ANSWERS },
-    unknownRequiredQuestion: "pause_for_user" as const,
-    unknownEligibility: "pause_for_user" as const,
-    unknownLegalRequirement: "pause_for_user" as const,
-  },
-  stopConditions: {
-    unavailableCredentials: "pause_for_user" as const,
-    loginRequired: "pause_for_user" as const,
-    mfaRequired: "pause_for_user" as const,
-    captcha: "pause_for_user" as const,
-    antiBot: "pause_for_user" as const,
-    accountCreation: "pause_for_user" as const,
-    staleObservation: "pause_for_user" as const,
-    ambiguousFinalControl: "pause_for_user" as const,
-    originDrift: "pause_for_user" as const,
-    outcomeUncertain: "stop_no_retry" as const,
   },
 };
 const SHA_POLICY = createHash("sha256")
@@ -55,7 +40,6 @@ const SHA_POLICY = createHash("sha256")
     serializeApplicationAuthorityDecisionPolicyForDigest({
       version: DECISION_POLICY_RULES.version,
       answerPolicy: DECISION_POLICY_RULES.answerPolicy,
-      stopConditions: DECISION_POLICY_RULES.stopConditions,
     }),
     "utf8",
   )
@@ -73,7 +57,6 @@ function createEnvelope(mode: ApplicationAutomationMode = "autonomous_submit") {
     // The orchestrator exercises final-action authority, not the independent
     // bounded ATS autosave capability.
     intermediateMutationsAuthorized: false,
-    accountCreationAuthorized: false,
     allowedResumeSha256: mode === "prepare_only" ? [] : [SHA_RESUME],
     allowedOrigins: [ORIGIN],
     createdAt: NOW,

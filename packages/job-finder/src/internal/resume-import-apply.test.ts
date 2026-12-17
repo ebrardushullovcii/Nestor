@@ -377,3 +377,228 @@ test("accepted conditional permits preserve hours, dates and future sponsorship 
     "Germany",
   );
 });
+
+describe("contact secondary fields, compensation sanitization and explicit prior choices", () => {
+  test("applies backupPhone, secondaryEmail, timeZone and structured location without duplicating country into region", () => {
+    const seed = createSeed();
+    const candidates = [
+      ResumeImportFieldCandidateSchema.parse({
+        ...contactCandidate("email", "nadia.lindholm@example.test"),
+        id: "cand_email",
+      }),
+      ResumeImportFieldCandidateSchema.parse({
+        ...contactCandidate("email", "nadia.alt@example.test"),
+        id: "cand_secondary_email",
+        target: { section: "contact", key: "secondaryEmail", recordId: null },
+        label: "Secondary email",
+      }),
+      ResumeImportFieldCandidateSchema.parse({
+        ...contactCandidate("phone", "+45 31 55 01 42"),
+        id: "cand_phone",
+      }),
+      ResumeImportFieldCandidateSchema.parse({
+        ...contactCandidate("phone", "+49 170 555 0198"),
+        id: "cand_backup_phone",
+        target: { section: "contact", key: "backupPhone", recordId: null },
+        label: "Backup phone",
+      }),
+      ResumeImportFieldCandidateSchema.parse({
+        ...contactCandidate("email", "Europe/Copenhagen"),
+        id: "cand_tz",
+        target: { section: "location", key: "timeZone", recordId: null },
+        label: "Time zone",
+      }),
+      ResumeImportFieldCandidateSchema.parse({
+        ...contactCandidate("email", "Copenhagen"),
+        id: "cand_city",
+        target: { section: "location", key: "currentCity", recordId: null },
+        label: "City",
+      }),
+      ResumeImportFieldCandidateSchema.parse({
+        ...contactCandidate("email", "Denmark"),
+        id: "cand_country",
+        target: { section: "location", key: "currentCountry", recordId: null },
+        label: "Country",
+      }),
+    ];
+
+    const result = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: {
+        ...seed.profile,
+        currentLocation: null,
+        currentCity: null,
+        currentRegion: null,
+        currentCountry: null,
+        secondaryEmail: null,
+        backupPhone: null,
+        timeZone: null,
+      },
+      searchPreferences: seed.searchPreferences,
+      candidates,
+      analysisProviderKind: "openai_compatible",
+      analysisProviderLabel: "Synthetic model",
+      analysisWarnings: [],
+    });
+
+    expect(result.profile.email).toBe("nadia.lindholm@example.test");
+    expect(result.profile.secondaryEmail).toBe("nadia.alt@example.test");
+    expect(result.profile.phone).toBe("+45 31 55 01 42");
+    expect(result.profile.backupPhone).toBe("+49 170 555 0198");
+    expect(result.profile.timeZone).toBe("Europe/Copenhagen");
+    expect(result.profile.currentLocation).toBe("Copenhagen, Denmark");
+    expect(result.profile.currentCity).toBe("Copenhagen");
+    expect(result.profile.currentRegion).toBeNull();
+    expect(result.profile.currentCountry).toBe("Denmark");
+  });
+
+  test("preserves compensation with null optional fields and normalizes bare $ with explicit status to needs_clarification", () => {
+    const seed = createSeed();
+    const emptyPrefs = {
+      ...seed.searchPreferences,
+      minimumSalaryUsd: null,
+      targetSalaryUsd: null,
+      salaryCurrency: "USD",
+      compensation: {
+        minimum: null,
+        maximum: null,
+        interval: "year" as const,
+        currency: null,
+        currencyStatus: "needs_clarification" as const,
+      },
+    };
+
+    const eurWithNullOptionals = ResumeImportFieldCandidateSchema.parse({
+      ...contactCandidate("email", "EUR 85,000"),
+      id: "cand_eur_nulls",
+      target: {
+        section: "search_preferences",
+        key: "compensation",
+        recordId: null,
+      },
+      value: {
+        minimum: 85000,
+        maximum: null,
+        interval: null,
+        currency: "EUR",
+        currencyStatus: "explicit",
+        basis: null,
+        taxBasis: null,
+      },
+    });
+
+    const eurResult = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seed.profile,
+      searchPreferences: emptyPrefs,
+      candidates: [eurWithNullOptionals],
+      analysisProviderKind: "openai_compatible",
+      analysisProviderLabel: "Synthetic model",
+      analysisWarnings: [],
+    });
+    expect(eurResult.searchPreferences.compensation).toEqual({
+      minimum: 85000,
+      maximum: null,
+      interval: "year",
+      currency: "EUR",
+      currencyStatus: "explicit",
+    });
+    expect(eurResult.searchPreferences.salaryCurrency).toBe("EUR");
+    expect(eurResult.searchPreferences.minimumSalaryUsd).toBeNull();
+
+    const bareDollar = ResumeImportFieldCandidateSchema.parse({
+      ...contactCandidate("email", "$90,000"),
+      id: "cand_bare_dollar",
+      target: {
+        section: "search_preferences",
+        key: "compensation",
+        recordId: null,
+      },
+      value: {
+        minimum: 90000,
+        maximum: null,
+        interval: "year",
+        currency: "$",
+        currencyStatus: "explicit",
+      },
+    });
+    const dollarResult = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seed.profile,
+      searchPreferences: emptyPrefs,
+      candidates: [bareDollar],
+      analysisProviderKind: "openai_compatible",
+      analysisProviderLabel: "Synthetic model",
+      analysisWarnings: [],
+    });
+    expect(dollarResult.searchPreferences.compensation).toEqual({
+      minimum: 90000,
+      maximum: null,
+      interval: "year",
+      currency: null,
+      currencyStatus: "needs_clarification",
+    });
+    expect(dollarResult.searchPreferences.salaryCurrency).toBeNull();
+    expect(dollarResult.searchPreferences.minimumSalaryUsd).toBeNull();
+  });
+
+  test("applies inferred salaryCurrency over untouched first-run USD default but preserves explicit non-default currency", () => {
+    const seed = createSeed();
+    const eurCurrencyCandidate = ResumeImportFieldCandidateSchema.parse({
+      ...contactCandidate("email", "EUR"),
+      id: "cand_eur_currency",
+      target: {
+        section: "search_preferences",
+        key: "salaryCurrency",
+        recordId: null,
+      },
+      value: "EUR",
+    });
+
+    const firstRunResult = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seed.profile,
+      searchPreferences: {
+        ...seed.searchPreferences,
+        minimumSalaryUsd: null,
+        targetSalaryUsd: null,
+        salaryCurrency: "USD",
+        compensation: {
+          minimum: null,
+          maximum: null,
+          interval: "year",
+          currency: null,
+          currencyStatus: "needs_clarification",
+        },
+      },
+      candidates: [eurCurrencyCandidate],
+      analysisProviderKind: "openai_compatible",
+      analysisProviderLabel: "Synthetic model",
+      analysisWarnings: [],
+    });
+    expect(firstRunResult.searchPreferences.salaryCurrency).toBe("EUR");
+    expect(firstRunResult.searchPreferences.compensation.currency).toBe("EUR");
+    expect(firstRunResult.searchPreferences.compensation.currencyStatus).toBe(
+      "explicit",
+    );
+
+    const priorGbpResult = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seed.profile,
+      searchPreferences: {
+        ...seed.searchPreferences,
+        minimumSalaryUsd: null,
+        targetSalaryUsd: null,
+        salaryCurrency: "GBP",
+        compensation: {
+          minimum: null,
+          maximum: null,
+          interval: "year",
+          currency: null,
+          currencyStatus: "needs_clarification",
+        },
+      },
+      candidates: [eurCurrencyCandidate],
+      analysisProviderKind: "openai_compatible",
+      analysisProviderLabel: "Synthetic model",
+      analysisWarnings: [],
+    });
+    expect(priorGbpResult.searchPreferences.salaryCurrency).toBe("GBP");
+    expect(priorGbpResult.searchPreferences.compensation.currency).toBeNull();
+  });
+});

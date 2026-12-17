@@ -253,7 +253,7 @@ export function profileOperationOutcomeCases(): BuiltAppBatch[] {
           );
           beforeResumes = await existingResumes(page);
         },
-        request: `Set the default resume level in Profile Preferences to ${label}, for jobs I shortlist from now on. Leave existing jobs alone.`,
+        request: `Set the default resume level in Settings to ${label}, for jobs I shortlist from now on. Leave existing jobs alone.`,
         actions: [
           {
             actionId: `profile.approach_${id}`,

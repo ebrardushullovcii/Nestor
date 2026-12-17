@@ -2,7 +2,9 @@ import { useContext, useEffect, useRef, useState } from "react";
 import type { ContextType } from "react";
 import { UNSAFE_LocationContext as LocationContext } from "react-router-dom";
 import type {
+  JobSite,
   JobSiteListSort,
+  JobSitePage,
   JobSiteYieldMetrics,
   SourceInstructionArtifact,
 } from "@nestor/contracts";
@@ -86,6 +88,7 @@ function describeHealth(health: string): string {
 import {
   describeSiteVerification,
   ProfileDiscoveryTargetRow,
+  type SiteCheckTarget,
   type SiteDebugActions,
 } from "./profile-discovery-target-row";
 import { SiteIcon } from "../site-icon";
@@ -95,6 +98,39 @@ import {
   describeSiteProfile,
   siteSignedOutAt,
 } from "./profile-site-account-card";
+
+/**
+ * The sites a list selection names, read page by page for the same search
+ * and filter: an explicit pick can span pages, and "all" means every match
+ * but the ones unticked.
+ */
+export async function readSelectedSites(query: {
+  text: string;
+  filter: "all" | "enabled" | "disabled" | "needs_attention";
+  sort: JobSiteListSort;
+  selection: ListSelection;
+}): Promise<SiteCheckTarget[]> {
+  const targets: SiteCheckTarget[] = [];
+  const picked = (site: JobSite) =>
+    query.selection.all
+      ? !query.selection.ids.has(site.id)
+      : query.selection.ids.has(site.id);
+  let cursor: string | null = null;
+  for (;;) {
+    const page: JobSitePage = await window.nestor.jobs.run("list_sites", {
+      text: query.text,
+      filter: query.filter,
+      ...(query.sort !== "label" ? { sort: query.sort } : {}),
+      limit: 100,
+      cursor,
+    });
+    for (const site of page.rows)
+      if (picked(site)) targets.push({ id: String(site.id), label: site.label });
+    if (!page.nextCursor || page.rows.length === 0) break;
+    cursor = page.nextCursor;
+  }
+  return targets;
+}
 
 export function ProfileJobSourcesTab(
   props: SiteDebugActions & {
@@ -244,6 +280,28 @@ export function ProfileJobSourcesTab(
       setChanging(null);
     }
   };
+  const [readingSelection, setReadingSelection] = useState(false);
+  const onCheckSites = props.onCheckSites;
+  const checkSelected = async () => {
+    if (!onCheckSites) return;
+    setReadingSelection(true);
+    try {
+      const targets = await readSelectedSites({ text, filter, sort, selection });
+      if (targets.length === 0) return;
+      setSelection(NO_SELECTION);
+      onCheckSites(targets);
+    } catch (reason) {
+      showToast({
+        title:
+          reason instanceof Error
+            ? reason.message
+            : "Could not read the selected sites.",
+        tone: "warning",
+      });
+    } finally {
+      setReadingSelection(false);
+    }
+  };
   const findSitesPrompt = buildFindJobSitesStarterPrompt(
     props.assistantStarterContext,
   );
@@ -329,6 +387,27 @@ export function ProfileJobSourcesTab(
               }
               bulkActions={
                 <>
+                  {onCheckSites ? (
+                    <Button
+                      aria-label={`Check ${selectedCount.toLocaleString()} selected`}
+                      disabled={
+                        readingSelection || props.isSiteCheckRunning === true
+                      }
+                      pending={readingSelection}
+                      size="toolbar"
+                      title={
+                        props.isSiteCheckRunning
+                          ? "A site check is running. Stop it or wait for it to finish."
+                          : "Check how to search each selected site, one after another"
+                      }
+                      variant="outline"
+                      onClick={() => {
+                        void checkSelected();
+                      }}
+                    >
+                      Check selected
+                    </Button>
+                  ) : null}
                   <Button
                     aria-label={`Turn on ${selectedCount.toLocaleString()} selected`}
                     disabled={changing !== null}

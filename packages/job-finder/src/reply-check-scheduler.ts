@@ -17,11 +17,37 @@ export function createReplyCheckScheduler(deps: {
 }) {
   const schedule = createReplyScheduleStore(deps.store, deps.source);
   const control = createActivityControlStore(deps.store);
+  if (deps.source === "board") {
+    // Reconcile any stale in-progress board row left behind by a prior crash
+    // without launching the browser.
+    schedule.reconcileInterruptedBoards(Date.now(), REPLY_CHECK_INTERVAL_MS);
+    schedule.advanceAfterBoardActivity(Date.now());
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let current: AbortController | undefined;
   let closed = false;
   let suspended = false;
   let browserClosed = false;
+  let boardActivity = false;
+
+  function refreshBoardActivity() {
+    if (closed || current || !boardActivity) return;
+    boardActivity = false;
+    if (schedule.advanceAfterBoardActivity(Date.now())) {
+      if (!browserClosed) wake();
+      deps.onChange();
+    }
+  }
+
+  // Delivery and site changes can arrive in one transaction. Read its
+  // committed state once, after any in-flight sweep has saved its timing.
+  const unsubscribeBoards = deps.source === "board"
+    ? deps.store.onChange((change) => {
+        if (boardActivity || (change.cause !== "sites" && !change.deliveryChanged)) return;
+        boardActivity = true;
+        queueMicrotask(refreshBoardActivity);
+      })
+    : undefined;
 
   function state(): ReplyCheckSchedule {
     const saved = schedule.read();
@@ -57,6 +83,7 @@ export function createReplyCheckScheduler(deps: {
     browserClosed = false;
     let attempted = false;
     let success = false;
+    const beforeNextCheckAt = nextCheckAt;
     try {
       const stopped = await deps.isBrowserClosedByPerson();
       if (task.signal.aborted) return;
@@ -66,16 +93,35 @@ export function createReplyCheckScheduler(deps: {
       deps.onChange();
       if (!task.signal.aborted) success = await deps.check(task.signal);
     } catch {
+      if (!task.signal.aborted && !browserClosed) {
+        const stopped = await deps
+          .isBrowserClosedByPerson()
+          .catch(() => false);
+        if (stopped) {
+          browserClosed = true;
+          return;
+        }
+      }
       // Surface a failed attempt without persisting mail or provider errors.
       attempted = true;
     } finally {
+      if (!closed && attempted && !task.signal.aborted && !browserClosed) {
+        const at = Date.now();
+        const savedNext =
+          deps.source === "board" ? schedule.read().nextCheckAt : null;
+        const next =
+          deps.source === "board" &&
+          savedNext !== null &&
+          savedNext > at &&
+          savedNext !== beforeNextCheckAt
+            ? savedNext
+            : at + REPLY_CHECK_INTERVAL_MS;
+        schedule.finish(at, next, success);
+      }
       current = undefined;
       if (!closed) {
-        if (attempted && !task.signal.aborted) {
-          const at = Date.now();
-          schedule.finish(at, at + REPLY_CHECK_INTERVAL_MS, success);
-        }
-        if (!browserClosed || task.signal.aborted) wake();
+        refreshBoardActivity();
+        if (!browserClosed) wake();
         deps.onChange();
       }
     }
@@ -100,6 +146,21 @@ export function createReplyCheckScheduler(deps: {
       deps.onChange();
     },
     wake,
+    notifyBrowserClosed() {
+      if (closed) return;
+      browserClosed = true;
+      clearTimeout(timer);
+      current?.abort();
+      deps.onChange();
+    },
+    notifyBrowserReopened() {
+      if (closed) return;
+      // A check that is still unwinding after abort owns the timer until
+      // its finally block. It must see this reopen even if wake returns.
+      browserClosed = false;
+      wake();
+      deps.onChange();
+    },
     suspend() {
       suspended = true;
       clearTimeout(timer);
@@ -111,6 +172,7 @@ export function createReplyCheckScheduler(deps: {
     },
     shutdown() {
       closed = true;
+      unsubscribeBoards?.();
       unsubscribe();
       clearTimeout(timer);
       current?.abort();

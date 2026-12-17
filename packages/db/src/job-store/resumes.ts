@@ -21,6 +21,7 @@ import type { JobStore } from "./job-store";
 import type { Statements } from "./statements";
 import { toFilterSql } from "./job-list";
 import { FIT_LOCKED_JOB } from "./fit";
+import { invalidateEmployerFits } from "./confirmed-submission-details";
 import { RECEIPT_CHECK_PENDING } from "./application-schema";
 import { syncListingCardRecordFingerprint } from "./listing-card-evidence";
 import {
@@ -293,7 +294,7 @@ export interface ResumeStore {
   /** Puts a failed write back in the queue at its own level. True when it was failed. */
   requeueFailed(
     jobId: number,
-    options?: { recheckPosting?: boolean },
+    options?: { recheckPosting?: boolean; releaseDailyOwnership?: boolean },
   ): boolean;
   setProviderWaiting(jobId: number, waiting: boolean): void;
   /**
@@ -863,7 +864,36 @@ export function createResumeStore(store: JobStore): ResumeStore {
           jobId,
         );
         clearLease(jobId, lease);
-        if (Number(result.changes) > 0) changed(jobId);
+        if (Number(result.changes) > 0) {
+          changed(jobId);
+          const postingResult = options?.postingResult;
+          if (postingResult && !options?.recoverableRead) {
+            if (
+              postingResult.category === "place" ||
+              postingResult.category === "person_exclusion" ||
+              postingResult.category === "not_a_listing"
+            ) {
+              // Ensure returning this job to Found refreshes its stale fit score
+              // against the newly recorded pre-writer outcome.
+              sql(
+                "UPDATE jobs SET location_fit_pending = 1 WHERE id = ? AND location_fit_pending = 0",
+              ).run(jobId);
+            }
+            if (
+              postingResult.category === "place" ||
+              postingResult.category === "not_a_listing" ||
+              (postingResult.category === "person_exclusion" &&
+                postingResult.exclusionKind !== "duplicate")
+            ) {
+              const jobRow = sql("SELECT company FROM jobs WHERE id = ?").get(
+                jobId,
+              ) as { company: string } | undefined;
+              if (jobRow?.company) {
+                invalidateEmployerFits(store, jobRow.company);
+              }
+            }
+          }
+        }
       });
     },
 
@@ -900,6 +930,12 @@ export function createResumeStore(store: JobStore): ResumeStore {
            WHERE job_id = ? AND state = 'failed'`,
         ).run(keepVerified ? VERIFIED_LISTING_JSON : null, now, jobId);
         if (Number(result.changes) === 0) return false;
+        if (options?.releaseDailyOwnership) {
+          sql("DELETE FROM daily_run_shortlist WHERE job_id = ?").run(jobId);
+          sql(
+            "UPDATE applications SET daily_run_owned = 0 WHERE job_id = ? AND daily_run_owned = 1",
+          ).run(jobId);
+        }
         changed(jobId);
         return true;
       });
@@ -1225,15 +1261,43 @@ export function createResumeStore(store: JobStore): ResumeStore {
       ): {
         listingCardText: string | null;
         fullListingRead: boolean | null;
+        atsAvailabilityKey: string | null;
+        applyLinkRedirectKey: string | null;
+        activeFeedAbsentSourceId: string | null;
       } => {
-        if (!factsJson) return { listingCardText: null, fullListingRead: null };
+        const empty = {
+          listingCardText: null,
+          fullListingRead: null,
+          atsAvailabilityKey: null,
+          applyLinkRedirectKey: null,
+          activeFeedAbsentSourceId: null,
+        };
+        if (!factsJson) return empty;
         try {
           const parsed: unknown = JSON.parse(factsJson);
           if (parsed && typeof parsed === "object") {
             const record = parsed as {
               listingCardText?: unknown;
               fullListingRead?: unknown;
+              atsAvailabilityEvidence?: unknown;
+              applyLinkRedirectEvidence?: unknown;
+              activeFeedEvidence?: unknown;
             };
+            const ats =
+              record.atsAvailabilityEvidence &&
+              typeof record.atsAvailabilityEvidence === "object"
+                ? (record.atsAvailabilityEvidence as Record<string, unknown>)
+                : null;
+            const redirect =
+              record.applyLinkRedirectEvidence &&
+              typeof record.applyLinkRedirectEvidence === "object"
+                ? (record.applyLinkRedirectEvidence as Record<string, unknown>)
+                : null;
+            const feed =
+              record.activeFeedEvidence &&
+              typeof record.activeFeedEvidence === "object"
+                ? (record.activeFeedEvidence as Record<string, unknown>)
+                : null;
             return {
               listingCardText:
                 typeof record.listingCardText === "string"
@@ -1243,12 +1307,34 @@ export function createResumeStore(store: JobStore): ResumeStore {
                 typeof record.fullListingRead === "boolean"
                   ? record.fullListingRead
                   : null,
+              atsAvailabilityKey: ats
+                ? JSON.stringify({
+                    provider: ats.provider ?? null,
+                    requestedUrl: ats.requestedUrl ?? null,
+                    observedUrl: ats.observedUrl ?? null,
+                    reason: ats.reason ?? null,
+                    status: ats.status ?? null,
+                  })
+                : null,
+              applyLinkRedirectKey: redirect
+                ? JSON.stringify({
+                    requestedUrl: redirect.requestedUrl ?? null,
+                    landedUrl: redirect.landedUrl ?? null,
+                    differentHost: Boolean(redirect.differentHost),
+                    genericOrNonPosting: Boolean(redirect.genericOrNonPosting),
+                  })
+                : null,
+              activeFeedAbsentSourceId:
+                feed?.absentFromLatestCompleteRead === true &&
+                typeof feed.sourceId === "string"
+                  ? feed.sourceId
+                  : null,
             };
           }
         } catch {
-          return { listingCardText: null, fullListingRead: null };
+          return empty;
         }
-        return { listingCardText: null, fullListingRead: null };
+        return empty;
       };
       store.transaction(() => {
         const prior = sql(
@@ -1299,7 +1385,12 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const listingContentChanged =
           (updated?.description ?? null) !== prior.description ||
           updatedFacts.listingCardText !== priorFacts.listingCardText ||
-          updatedFacts.fullListingRead !== priorFacts.fullListingRead;
+          updatedFacts.fullListingRead !== priorFacts.fullListingRead ||
+          updatedFacts.atsAvailabilityKey !== priorFacts.atsAvailabilityKey ||
+          updatedFacts.applyLinkRedirectKey !==
+            priorFacts.applyLinkRedirectKey ||
+          updatedFacts.activeFeedAbsentSourceId !==
+            priorFacts.activeFeedAbsentSourceId;
         const nextFitStale =
           prior.hide_owner === "closed_listing" ||
           prior.fit_score < 0 ||

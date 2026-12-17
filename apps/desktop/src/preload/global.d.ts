@@ -8,6 +8,9 @@ import type {
   ApplicationListQuery,
   ApplicationRow,
   ApplicationTarget,
+  RefillApplicationInput,
+  SaveApplicationLetterInput,
+  SaveApplicationLetterResult,
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
@@ -209,6 +212,11 @@ declare global {
         ) => Promise<OpenApplicationResult>;
         sendApplication: (input: ApplicationTarget) => Promise<boolean>;
         retryApplication: (input: ApplicationTarget) => Promise<boolean>;
+        refillApplication: (input: RefillApplicationInput) => Promise<boolean>;
+        /** Saves the person's letter for an unsent application; starts no fill or send. */
+        saveApplicationLetter: (
+          input: SaveApplicationLetterInput,
+        ) => Promise<SaveApplicationLetterResult>;
         reportApplicationSend: (
           input: ReportApplicationSendInput,
         ) => Promise<boolean>;

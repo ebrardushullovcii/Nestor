@@ -303,7 +303,11 @@ describe("Changed from your base diff review & Regenerate with note", () => {
 
     // Removing an added skill hides it in the skills section.
     fireEvent.click(screen.getByRole("button", { name: "Remove skill Rust" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove from Skills only" }),
+    );
     const removedSkillDraft = onChange.mock.calls[3]![0] as ResumeDraft;
+    expect(removedSkillDraft.sections[0]?.text).toBe(draft.sections[0]?.text);
     expect(
       removedSkillDraft.sections[2]?.bullets.find(
         (bullet) => bullet.text === "Rust",
@@ -552,6 +556,8 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       redraw: vi.fn(),
       loadError: null,
       edit: vi.fn(),
+      undo: null,
+      redo: null,
       flush,
       latestUpdatedAt: () => storedResume.updatedAt,
       saveMyEdits: vi.fn(() => Promise.resolve()),

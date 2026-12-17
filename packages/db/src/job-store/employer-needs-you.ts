@@ -4,6 +4,11 @@ import {
   type EmployerNeedsYouSummary,
   type NeedsYouTask,
 } from "@nestor/contracts";
+import {
+  isSpecificApplyUrl,
+  normalizeUrl,
+  sameFormEmployer,
+} from "./found-jobs";
 import type { JobStore } from "./job-store";
 
 const UNSTATED_EMPLOYER_LABELS = new Set([
@@ -167,6 +172,64 @@ function tenantSlugsCompatible(
 }
 
 /**
+ * The specific posting or observed form destinations (normalized) both URL
+ * sets reached, excluding generic portals, login pages, and challenge
+ * interstitials. A shared form is evidence; whose form it is depends on
+ * `samePostingForEmployers`.
+ */
+export function sharedSpecificPostingTargets(
+  left: readonly (string | null | undefined)[],
+  right: readonly (string | null | undefined)[],
+): string[] {
+  const leftNorms = new Set<string>();
+  for (const raw of left) {
+    const trimmed = raw?.trim();
+    if (!trimmed || !isSpecificApplyUrl(trimmed)) continue;
+    leftNorms.add(normalizeUrl(trimmed));
+  }
+  const shared = new Set<string>();
+  if (!leftNorms.size) return [];
+  for (const raw of right) {
+    const trimmed = raw?.trim();
+    if (!trimmed || !isSpecificApplyUrl(trimmed)) continue;
+    const norm = normalizeUrl(trimmed);
+    if (leftNorms.has(norm)) shared.add(norm);
+  }
+  return [...shared];
+}
+
+/**
+ * Two applications are on one employer's posting through the exact form they
+ * share: a unique posting target, or a shared form whose employer names are
+ * compatible on both sides (`sameFormEmployer`). An agency or regional intake
+ * that both reached never makes Employer A's answers Employer B's.
+ */
+export function samePostingForEmployers(
+  left: {
+    urls: readonly (string | null | undefined)[];
+    strictKeys: Iterable<string | null>;
+  },
+  right: {
+    urls: readonly (string | null | undefined)[];
+    strictKeys: Iterable<string | null>;
+  },
+): boolean {
+  const shared = sharedSpecificPostingTargets(left.urls, right.urls);
+  if (!shared.length) return false;
+  const leftKeys = [...left.strictKeys];
+  const rightKeys = [...right.strictKeys];
+  const pairs = leftKeys.flatMap((a) => rightKeys.map((b) => [a, b] as const));
+  return shared.some(
+    (target) =>
+      // An unknown side gives an empty or null pair: only a unique
+      // posting target can still identify the form.
+      (pairs.length === 0 && sameFormEmployer(target, null, null)) ||
+      (pairs.length > 0 &&
+        pairs.every(([a, b]) => sameFormEmployer(target, a, b))),
+  );
+}
+
+/**
  * Checks whether a site-scoped `Needs you` question from an application can
  * safely share or reuse a task/answer owned by `target`.
  * - Same origin: rejects any conflicting strict employer key (or conflicting
@@ -176,6 +239,13 @@ function tenantSlugsCompatible(
  *   or namesake company label from leaking answers across sites).
  */
 export function employerIdentitiesCompatible(input: {
+  /** From `samePostingForEmployers`: both reached one employer's posting
+   * through the exact form they share. Earlier destinations count for exact
+   * matches only. A previous host can be a board, a shared application
+   * service, or an outdated address, and a form without a posting ID can
+   * serve many employers. Only the current listing and apply URLs
+   * corroborate a company's name. */
+  samePostingUrl: boolean;
   appStrictKey: string | null;
   appUrls: readonly (string | null | undefined)[];
   appSiteOrigin: string;
@@ -196,6 +266,12 @@ export function employerIdentitiesCompatible(input: {
   // Global candidate-wide questions (empty siteOrigin) are intentionally shared.
   if (!appSiteOrigin || !targetSiteOrigin) {
     return appSiteOrigin === targetSiteOrigin;
+  }
+  // Two applications on the same employer's posting through one exact form
+  // (even when boards spell the employer differently, e.g. "Helios" vs
+  // "Helios Operations Limited") are filling out the same form.
+  if (input.samePostingUrl) {
+    return true;
   }
 
   if (appSiteOrigin === targetSiteOrigin) {

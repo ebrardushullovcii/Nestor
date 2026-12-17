@@ -34,7 +34,9 @@ export function inferFieldSensitivity(
   if (
     target.key === "fullName" ||
     target.key === "email" ||
+    target.key === "secondaryEmail" ||
     target.key === "phone" ||
+    target.key === "backupPhone" ||
     target.key === "currentLocation" ||
     target.key === "linkedinUrl" ||
     target.key === "githubUrl" ||

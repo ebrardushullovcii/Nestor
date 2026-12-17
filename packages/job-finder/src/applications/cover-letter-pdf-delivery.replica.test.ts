@@ -271,6 +271,7 @@ const CONFIRMATION = "Application received";
 
 type Received = {
   path: string;
+  letterText: string | null;
   files: Record<string, { name: string; type: string; bytes: Buffer }>;
 };
 
@@ -311,8 +312,10 @@ function letterHtml(text: string, author: string): string {
 /** The desktop renderer's contract: exact bytes on disk plus their hash. */
 function createLetterRenderer() {
   const rendered: Array<Extract<RenderedLetterArtifact, { ok: true }>> = [];
+  const printed: string[] = [];
   return {
     rendered,
+    printed,
     async renderLetterArtifact(input: {
       text: string;
       profile: CandidateProfile;
@@ -327,6 +330,7 @@ function createLetterRenderer() {
       const bytes = await printPdf(
         letterHtml(input.text, input.profile.fullName ?? ""),
       );
+      printed.push(input.text);
       await writeFile(storagePath, bytes);
       const artifact = {
         ok: true as const,
@@ -341,12 +345,19 @@ function createLetterRenderer() {
   };
 }
 
-async function startEmployer() {
+async function startEmployer(alsoText: boolean) {
   const received: Received[] = [];
   const server = createServer((request, response) => {
     response.setHeader("content-type", "text/html; charset=utf-8");
     if (request.method !== "POST") {
-      response.end(FORM);
+      response.end(
+        alsoText
+          ? FORM.replace(
+              "<button>",
+              '<label for="letter_text">Cover letter text</label><textarea id="letter_text" name="letter_text" required>Earlier draft</textarea><button>',
+            )
+          : FORM,
+      );
       return;
     }
     void (async () => {
@@ -366,7 +377,12 @@ async function startEmployer() {
             type: value.type,
             bytes: Buffer.from(await value.arrayBuffer()),
           };
-      received.push({ path: request.url ?? "", files });
+      const text = data.get("letter_text");
+      received.push({
+        path: request.url ?? "",
+        letterText: typeof text === "string" ? text : null,
+        files,
+      });
       if (files.resume && files.cover_letter) {
         response.end(`<h1>${CONFIRMATION}</h1>`);
       } else {
@@ -392,7 +408,7 @@ async function startEmployer() {
 
 type WriterCall = { system: string; user: string };
 
-async function applyAs(persona: Persona) {
+async function applyAs(persona: Persona, approvedLetterText?: string) {
   const profile = profileFor(persona);
   const job = jobFor(persona);
   const seed = createSeed();
@@ -414,7 +430,7 @@ async function applyAs(persona: Persona) {
     loadBytes: () => Promise.resolve(new Uint8Array(resumeBytes)),
   };
 
-  const employer = await startEmployer();
+  const employer = await startEmployer(Boolean(approvedLetterText));
   const page = await browser.newPage();
   try {
     await page.goto(employer.url);
@@ -476,6 +492,11 @@ async function applyAs(persona: Persona) {
         .map((content) => /Use documentId (\S+) with upload/u.exec(content))
         .find(Boolean)?.[1];
 
+      if (approvedLetterText && decisions.length === 0) {
+        const textRef = /^- (\w+) \[\w+\] · Cover letter text/mu.exec(view)?.[1];
+        if (!textRef) throw new Error("The replica's cover letter text field was missing: " + view);
+        return call("type", { ref: textRef, text: "letter" });
+      }
       if (decisions.length === 0 && coverRef)
         return call("create_application_document", {
           purpose: "cover_letter",
@@ -485,8 +506,8 @@ async function applyAs(persona: Persona) {
         });
       if (decisions.length === 1 && resumeRef)
         return call("upload", { ref: resumeRef, documentId: resume.id });
-      if (decisions.length === 2 && coverRef && created)
-        return call("upload", { ref: coverRef, documentId: created });
+      if (decisions.length === 2 && coverRef && (created || approvedLetterText))
+        return call("upload", { ref: coverRef, documentId: approvedLetterText ? "letter" : created });
       if (decisions.length === 3 && submitRef)
         return call("submit_application", { ref: submitRef });
       if (decisions.length === 4 && view.includes(CONFIRMATION) && submitCallId)
@@ -541,6 +562,7 @@ async function applyAs(persona: Persona) {
           resumeText: null,
           reusableAnswers: [],
           documents: [resume],
+          ...(approvedLetterText ? { approvedLetterText } : {}),
         },
         letters: createApplicationLetterProvider({
           ...letterDependencies,
@@ -571,6 +593,7 @@ async function applyAs(persona: Persona) {
       toolResults,
       writerCalls,
       rendered: renderer.rendered,
+      printed: renderer.printed,
       received: employer.received,
       resume,
       resumeBytes,
@@ -583,6 +606,20 @@ async function applyAs(persona: Persona) {
 
 describe("cover letter PDF delivery across professions", () => {
   const runs = new Map<string, Awaited<ReturnType<typeof applyAs>>>();
+
+  test("the person's saved correction replaces old text and reaches the employer as the same PDF, without another writer call", async () => {
+    const text = "Dear hiring team,\n\nThis is my revised letter.\n\nAlex";
+    const run = await applyAs(PERSONAS[0]!, text);
+    expect(run.result.outcome).toBe("submitted");
+    expect(run.writerCalls).toHaveLength(0);
+    expect(run.printed).toEqual([text]);
+    expect(run.received).toHaveLength(1);
+    const sent = run.received[0]!;
+    expect(sent.letterText?.replaceAll("\r\n", "\n")).toBe(text);
+    expect(sha256(sent.files.cover_letter!.bytes)).toBe(run.rendered[0]?.sha256);
+    expect(sha256(sent.files.resume!.bytes)).toBe(run.resume.sha256);
+    expect(run.result.attachments.find((file) => file.fileName.endsWith("-cover-letter.pdf"))?.reviewText?.text).toBe(text);
+  });
 
   for (const persona of PERSONAS) {
     test(`${persona.key}: the resume and the written cover-letter PDF reach the employer byte for byte under clean names`, async () => {
@@ -693,6 +730,12 @@ describe("cover letter PDF delivery across professions", () => {
       expect(user).toContain(
         "Form request or revision: The form asks for a cover letter as a PDF upload.",
       );
+      // The apply model's note is labelled as a private brief, and the
+      // writer is told which field the letter is for.
+      expect(user).toContain(
+        "The next line is a private brief from the application assistant.",
+      );
+      expect(user).toContain("Form field this document answers");
       // Nothing from another applicant, nor from the seed fixture.
       for (const other of PERSONAS.filter((entry) => entry !== persona)) {
         expect(user).not.toContain(other.fullName);

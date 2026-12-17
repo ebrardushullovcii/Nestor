@@ -1,3 +1,4 @@
+import { openedApplicationMessage } from "./open-application";
 import { SentReview } from "./sent-review";
 import { unclearReceiptCheck } from "./receipt-basis";
 import { aiAccessWait } from "./ai-access-wait";
@@ -393,6 +394,7 @@ function ApplyActions(props: {
     | "open"
     | "stop"
     | "retry"
+    | "refill"
     | "send"
     | "sent"
     | "own_send"
@@ -446,6 +448,12 @@ function ApplyActions(props: {
   const canOpen =
     !unfilledDeclined &&
     (unconfirmed || ["ready", "needs_you"].includes(application.state));
+  const canRefill =
+    ((state === "needs_you" && waiting?.kind === "question" && waiting.input !== "file") ||
+      (state === "failed" && props.details.failedQuestionReview)) && !receipt &&
+    !application.receiptCheckPending && !!props.details.reviewCard &&
+    (props.details.reviewCard.answers.length > 0 ||
+      props.details.reviewCard.attachments.length > 0);
   const canStop = props.showStop && canStopApply(props.details);
   const paused =
     application.state === "failed" &&
@@ -568,6 +576,25 @@ function ApplyActions(props: {
     }
   };
 
+  const refill = async () => {
+    setBusy("refill");
+    try {
+      const queued = await window.nestor.jobFinder.refillApplication({ id, attempt });
+      showToast(queued ? {
+        title: "Refilling for review",
+        description: "Nestor will use the previous answers and files and leave Send to you.",
+      } : {
+        title: "This attempt can’t be refilled",
+        description: "Check the latest status and open the application.",
+        tone: "warning",
+      });
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const retry = async () => {
     setBusy("retry");
     try {
@@ -603,10 +630,8 @@ function ApplyActions(props: {
         done
           ? {
               title:
-                kind === "open"
-                  ? !opened?.retained
-                    ? "The earlier page is gone. Opened the application URL."
-                    : "Opened the application page"
+                opened
+                  ? openedApplicationMessage(opened)
                   : application.receiptCheckPending
                     ? "Receipt check stopped."
                     : "Application stopped.",
@@ -925,6 +950,30 @@ function ApplyActions(props: {
           </Button>
         ) : null}
       </div>
+      {canRefill ? (
+        <Disclosure
+          className="text-sm"
+          contentClassName="grid gap-2 pl-7.5"
+          summary={state === "failed" ? "Restore the previous draft" : "Did the form open blank?"}
+        >
+          <p className="text-xs text-foreground-soft">
+            Ask Nestor to use AI to fill this form again with the answers and
+            files from your last attempt. You can review it before sending.
+          </p>
+          <div>
+            <Button
+              disabled={busy !== null}
+              onClick={() => void refill()}
+              pending={busy === "refill"}
+              size="toolbar"
+              variant="outline"
+            >
+              <Sparkles aria-hidden />
+              Refill for review
+            </Button>
+          </div>
+        </Disclosure>
+      ) : null}
       {canReopen ? (
         <Disclosure
           className="text-sm"

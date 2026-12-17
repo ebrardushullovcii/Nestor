@@ -492,7 +492,7 @@ async function createJobFinderRuntime(
           () =>
             searchPreferencesStore.settings.read().externalBrowser ??
             DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
-          (owner) => activeApplicationService?.continueBindings([owner]),
+          (owner) => activeApplicationService?.continueBindings([owner], "companion"),
         )
       : builtIn;
   if (closing || isJobSearchShuttingDown()) {
@@ -750,6 +750,7 @@ async function createJobFinderRuntime(
     },
     usesEmbeddedBrowser ? getEmbeddedBrowser() : undefined,
   );
+  if (closing) throw new Error("Job Finder is closing.");
   const boardSchedule = startReplyCheckSchedule(
     store,
     (signal) =>
@@ -759,9 +760,16 @@ async function createJobFinderRuntime(
           repository,
           browser: browserRuntime,
           aiClient,
+          ...(usesEmbeddedBrowser
+            ? {
+                isBrowserClosedByPerson: () =>
+                  getEmbeddedBrowser().isClosedByPerson(),
+              }
+            : {}),
           ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
         },
         signal,
+        { trigger: "scheduled" },
       ),
     usesEmbeddedBrowser ? getEmbeddedBrowser() : undefined,
     "board",

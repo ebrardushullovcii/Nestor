@@ -2585,7 +2585,7 @@ it("renders multi-sentence CAPTCHA handoff instructions once and keeps Open in b
   const checkBtn = within(pane).getByRole("button", { name: "Check again" });
   expect(openBtn.parentElement).toBe(checkBtn.parentElement);
   expect(pane.textContent).toContain(
-    "Open the kept form in Nestor’s browser to complete the CAPTCHA, then press Check again.",
+    "Open the application in Nestor’s browser to complete the CAPTCHA, then press Check again.",
   );
   expect(pane.textContent?.toLowerCase()).not.toContain("answer sheet");
 });
@@ -3172,6 +3172,89 @@ it("shows an earlier one-role answer from the same employer and fills it in only
   expect(jobs.sql("SELECT answer_scope FROM needs_you WHERE id=?").get(earlier.id)).toEqual({
     answer_scope: null,
   });
+});
+
+it("shows one employer question for four paraphrases across twenty roles and saves only checked roles", async () => {
+  const formText = "Can you attend international team meetings several times each year?";
+  claimed = claimJobs(20, "Fictional");
+  const leads = new Map<number, number>();
+  for (const [i, row] of claimed.entries()) {
+    const group = i < 16 ? 0 : i < 18 ? 1 : i - 16;
+    const key = `meetings-${group}`;
+    const known = leads.get(group);
+    const task = request(i, {
+      key,
+      prompt: ["Can you travel for events?", "Can you attend team events?", "Can you join team meetings?", "Available for team travel?"][group]!,
+      input: "boolean",
+      options: ["Yes", "No"],
+      scope: { siteOrigin: "https://jobs.example.test" },
+      answerScope: "employer",
+      ...(known ? { existingQuestionId: known } : {}),
+    });
+    leads.set(group, task.id);
+    // Older attempts saved a different eligibility fingerprint for every
+    // field, even on the same travel question with no country or job scope.
+    if (group >= 2) {
+      jobs.sql("UPDATE application_needs_you SET question_context_json=NULL WHERE task_id=?").run(task.id);
+      jobs.sql("UPDATE needs_you SET ask_reason_json=? WHERE id=?").run(JSON.stringify({
+        kind: "no_source", detail: "Can the person commit to team travel?",
+        eligibilityContext: {
+          country: null, jobId: null, kind: "visa_sponsorship", fingerprint: String(group).repeat(64),
+        },
+      }), task.id);
+    }
+    jobs.sql(`INSERT INTO application_details
+      (application_id,attempt,resume_artifact_json,profile_digest,execution_json)
+      VALUES (?,?,'{}','test',?)`).run(row.id, row.attempt, JSON.stringify({
+        questions: [i >= 1 && i <= 3
+          ? { id: key, existingQuestionId: known, prompt: i === 2 ? formText + " — Select..." : formText }
+          : { id: key, description: formText }],
+      }));
+  }
+  const memory = applications.needsYou;
+  expect(memory.counts()).toMatchObject({ question: 4, cards: 1, blocked: 20 });
+  expect(memory.triage().relatedChoices).toEqual([
+    { formText, sharedCard: true, taskIds: [...leads.values()] },
+  ]);
+  const setScope = jobs.sql(`UPDATE needs_you SET ask_reason_json =
+    json_set(ask_reason_json, '$.eligibilityContext.country', ?, '$.eligibilityContext.jobId', ?)
+    WHERE id=?`);
+  const scopedId = leads.get(3)!;
+  setScope.run("FR", null, scopedId);
+  expect(memory.counts()).toMatchObject({ cards: 2, blocked: 20 });
+  setScope.run(null, claimed[19]!.jobId, scopedId);
+  expect(memory.counts()).toMatchObject({ cards: 2, blocked: 20 });
+  setScope.run(null, null, scopedId);
+  // A conflicting field inside one task leaves that task separate.
+  const conflict = claimed[9]!;
+  const setDescription = jobs.sql(
+    "UPDATE application_details SET execution_json=json_set(execution_json, '$.questions[0].description', ?) WHERE application_id=?",
+  );
+  setDescription.run("Can you relocate for work?", conflict.id);
+  expect(memory.counts()).toMatchObject({ cards: 2, blocked: 20 });
+  expect(memory.triage().relatedChoices?.[0]?.taskIds).not.toContain(leads.get(0));
+  setDescription.run(formText, conflict.id);
+  const last = claimed[19]!;
+  const update = jobs.sql("UPDATE application_details SET attempt=? WHERE application_id=?");
+  update.run(last.attempt + 1, last.id);
+  expect(memory.counts()).toMatchObject({ question: 4, cards: 2, blocked: 20 });
+  update.run(last.attempt, last.id);
+  show("/job-finder/actions");
+  const card = within(await screen.findByRole("article", { name: formText }));
+  fireEvent.click(card.getByRole("button", { name: "Review 20 roles" }));
+  const modal = within(await screen.findByRole("dialog"));
+  const roles = await modal.findAllByRole("checkbox");
+  expect(roles).toHaveLength(20);
+  fireEvent.click(roles[0]!);
+  fireEvent.click(modal.getByRole("button", { name: "Yes" }));
+  fireEvent.click(modal.getByRole("button", { name: "Save and continue (19)" }));
+  await waitFor(() => expect(memory.waitingQuestions()).toHaveLength(1));
+  expect(memory.counts()).toMatchObject({ question: 1, cards: 1, blocked: 1 });
+  expect(memory.listAnswers({}).total).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(memory.waitingQuestions()).toHaveLength(20));
+  expect(memory.counts()).toMatchObject({ question: 4, cards: 1, blocked: 20 });
+  expect(await screen.findByRole("button", { name: "Review 20 roles" })).toBeTruthy();
 });
 
 it("offers review from either paraphrase of the same employer field without widening the answer", async () => {
@@ -4706,6 +4789,35 @@ it("opens the chosen role and retries an imported attachment without a second fi
   expect(importCandidateAsset).toHaveBeenCalledOnce();
 });
 
+it("offers the recorded step and copyable answers for an in-app CAPTCHA without a new send action", async () => {
+  useWorkbench();
+  request(0, {
+    kind: "captcha",
+    key: "site_access",
+    fieldKey: "site_access",
+    prompt: "Complete the security check.",
+    scope: { siteOrigin: "https://jobs.example.test" },
+    pageUrl: "https://jobs.example.test/apply/0",
+  });
+  const getApplicationDetails = vi.fn().mockResolvedValue({
+    application: applications.getApplication(claimed[0]!.id),
+    handoffStep: { index: 4, total: 4 },
+    reviewCard: {
+      answers: [{ question: "Notice", answer: "Two weeks", source: "Profile" }],
+      attachments: [],
+    },
+  });
+  Object.assign(window.nestor, { jobFinder: { getApplicationDetails } });
+  show("/job-finder/actions");
+  const region = await screen.findByRole("region", { name: "Browser steps" });
+  fireEvent.click(within(region).getByText("Answer sheet and résumé"));
+  expect(await within(region).findByText("Two weeks")).toBeTruthy();
+  expect(within(region).getByText(/Apply reached step 4 of 4/)).toBeTruthy();
+  expect(within(region).getByRole("button", { name: /Copy answer sheet/ })).toBeTruthy();
+  expect(within(region).queryByRole("button", { name: "It went through" })).toBeNull();
+  expect(getApplicationDetails).toHaveBeenCalledExactlyOnceWith({ id: claimed[0]!.id });
+});
+
 it("opens a page step and checks it again from its card", async () => {
   useWorkbench();
   const captcha = request(0, {
@@ -5324,6 +5436,38 @@ it("renders eligibility-conflict counts, continues matching picks only, and supp
   );
   expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
   expect(applications.getApplication(claimed[2]!.id)?.state).toBe("needs_you");
+});
+
+it("explains a pending eligibility decision after Always apply is turned on", async () => {
+  const key = eligibilityConflictConfirmKey(claimed[0]!.id);
+  const task = request(0, {
+    key,
+    prompt: "Work permit required. Apply anyway?",
+    input: "choice",
+    options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+    answerScope: "employer",
+    reusePrompt: false,
+    askReason: {
+      kind: "no_source",
+      check: "eligibility_conflict_confirmation",
+      detail: "Work permit required.",
+      eligibilityConflict: {
+        kind: "work_authorization",
+        requirement: "Work permit required.",
+      },
+    },
+  });
+  createPreferencesStore(jobs).settings.patch({
+    fields: { "aiBehavior.applying.eligibilityConflictBehavior": "always_apply" },
+  });
+
+  show(itemDetailsRoute(task.id));
+  expect(
+    await screen.findByText(/“Ask for each job” was on when Nestor paused/u),
+  ).toBeTruthy();
+  expect(screen.queryByText(/your setting asks once/u)).toBeNull();
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
+  expect(applications.isEligibilityConflictConfirmed(claimed[0]!.id)).toBe(false);
 });
 
 it("continues both work permits in the list view with the displayed count", async () => {

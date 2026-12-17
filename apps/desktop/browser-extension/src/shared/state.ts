@@ -15,6 +15,8 @@ export const STORAGE = {
 export const SESSION = {
   attachedTabs: "nestorCompanion.attachedTabs",
   ownedTabs: "nestorCompanion.ownedTabs",
+  ownedGroups: "nestorCompanion.ownedGroups",
+  personalHandoffs: "nestorCompanion.personalHandoffs",
   agentWindow: "nestorCompanion.agentWindow",
 } as const
 

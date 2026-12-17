@@ -1,7 +1,10 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { sanitizeUploadPageUrl } from "./auxiliary-tab-attachments";
-import { buildAttachmentReceipt } from "./attachment-receipt";
+import {
+  buildAttachmentReceipt,
+  hasObservedFileInputForObservation,
+} from "./attachment-receipt";
 import type { TrackedAttemptedAttachment } from "./attachment-retention";
 import {
   promoteAuxiliaryAttachmentForEmployer,
@@ -184,9 +187,13 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
     observation: prePress,
     includeControl,
     redactText,
-    fileInputObserved:
-      tabState.fileInputObserved ||
-      prePress.controls.some((control) => control.kind === "file"),
+    fileInputObserved: hasObservedFileInputForObservation({
+      observation: prePress,
+      seenRoutes: tabState.fileInputRoutes,
+      uploadsAttempted: tabState.uploadsAttempted,
+      includeControl,
+      fallbackObserved: tabState.fileInputObserved,
+    }),
     uploadsAttempted: tabState.uploadsAttempted,
   });
   return {

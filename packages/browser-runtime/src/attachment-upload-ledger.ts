@@ -7,6 +7,7 @@ import {
   inspectPageMutationResponse,
   readPageMutationResponseText,
 } from "./mutation-response-body";
+import { uploadRequestGroup } from "./upload-request-group";
 import { mutationResponseSaysError } from "./mutation-response";
 
 /**
@@ -754,35 +755,11 @@ function attachmentUploadEvidence(
             record.identity.size === file.size &&
             (file.field === undefined || record.identity.field === file.field)))
       : record.names.includes(name);
-  const carriers = records.filter(
-    (record) => record.carriesFile && isThisFile(record),
-  );
-  const mentions = records.filter(
-    (record) =>
-      !record.carriesFile &&
-      name !== undefined &&
-      name.length > 3 &&
-      record.text.includes(name),
-  );
-  const tokens = [
-    ...new Set([...carriers, ...mentions].flatMap((record) => record.tokens)),
-  ];
-  const linked = records.filter(
-    (record) =>
-      !carriers.includes(record) &&
-      !mentions.includes(record) &&
-      tokens.some(
-        (token) => record.url.includes(token) || record.text.includes(token),
-      ),
-  );
-  // A carrier the presign pointed at carries this file too.
-  for (const record of linked)
-    if (record.carriesFile && (!record.identity || isThisFile(record)))
-      carriers.push(record);
-  // A held-back mention never reached the site and says nothing.
-  const group = [...new Set([...carriers, ...mentions, ...linked])].filter(
-    (record) =>
-      !record.blocked || carriers.includes(record) || linked.includes(record),
+  const { carriers, group } = uploadRequestGroup(
+    records,
+    name,
+    isThisFile,
+    (record) => !record.identity || isThisFile(record),
   );
   if (!group.length) return undefined;
   const requests = group.map((record) => {

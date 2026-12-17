@@ -1,6 +1,8 @@
 // Seeds a job store with a synthetic hunt of a given size for `perf`:
 // a finished guided setup, N jobs across every stage with fits, M job sites,
 // searches, approved resumes and tracked applications. Invented names only.
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import {
   JobFinderSettingsSchema,
   JobSearchPreferencesSchema,
@@ -73,8 +75,12 @@ export async function seedPerfWorkspace(input: {
           ? {
               baseResume: {
                 ...fresh.baseResume,
+                id: "resume_perf_original",
                 fileName: "riley-okafor-resume.pdf",
                 storagePath: input.resumeFile,
+                sha256: createHash("sha256")
+                  .update(await readFile(input.resumeFile))
+                  .digest("hex"),
                 uploadedAt: "2026-10-01T09:00:00.000Z",
                 textContent:
                   "Riley Okafor\nFrontend engineer\nBuilds calm tools for busy teams.",

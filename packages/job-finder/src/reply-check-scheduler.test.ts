@@ -1,5 +1,6 @@
 import {
   createActivityControlStore,
+  createReplyScheduleStore,
   openJobStore,
   resetJobStore,
   type JobStore,
@@ -280,5 +281,173 @@ it("keeps board consent and cadence independent of the mailbox, including after 
     store = openJobStore(":memory:");
     start();
     rmSync(dir,{force:true,recursive:true});
+  }
+});
+
+it("aborts a mid-run check when the person closes the browser without recording failure or spinning", async () => {
+  let rejectCheck!: (error: Error) => void;
+  check.mockImplementationOnce(
+    (signal) =>
+      new Promise<boolean>((_resolve, reject) => {
+        rejectCheck = reject;
+        signal.addEventListener("abort", () =>
+          reject(new Error("Browser closed by person.")),
+        );
+      }),
+  );
+  session.setEnabled(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(session.state().checking).toBe(true);
+
+  closed.mockResolvedValue(true);
+  session.notifyBrowserClosed();
+  expect(check.mock.calls[0]![0].aborted).toBe(true);
+  rejectCheck(new Error("Browser closed by person."));
+  await vi.advanceTimersByTimeAsync(interval * 3);
+
+  expect(session.state()).toMatchObject({
+    browserClosed: true,
+    checking: false,
+    lastFailedAt: null,
+    lastCheckedAt: null,
+  });
+  expect(check).toHaveBeenCalledTimes(1);
+
+  closed.mockResolvedValue(false);
+  session.wake();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(session.state()).toMatchObject({
+    browserClosed: false,
+    lastCheckedAt: Date.now(),
+  });
+});
+
+it("remembers a browser reopen while an aborted sweep is still cleaning up", async () => {
+  let finish!: (value: boolean) => void;
+  check.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve; }));
+  session.setEnabled(true);
+  await vi.advanceTimersByTimeAsync(0);
+  session.notifyBrowserClosed();
+  session.notifyBrowserReopened();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(check.mock.calls[0]![0].aborted).toBe(true);
+  finish(false);
+  await vi.advanceTimersByTimeAsync(5);
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(session.state()).toMatchObject({
+    browserClosed: false,
+    checking: false,
+    lastFailedAt: null,
+  });
+  await vi.advanceTimersByTimeAsync(interval - 10);
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("preserves a board check's durable next_check_at and prevents reentrant overlap from onChange", async () => {
+  const boardsStore = createReplyScheduleStore(store, "board");
+  const read = vi.fn(() => {
+    const now = Date.now();
+    // Simulate a board check advancing next_check_at to a 24h signed-out cadence.
+    boardsStore.finish(now, now + 4 * interval, false);
+    return Promise.resolve(false);
+  });
+  const boards = createReplyCheckScheduler({
+    store,
+    source: "board",
+    isBrowserClosedByPerson: closed,
+    check: read,
+    onChange: () => {
+      // Reentrant wake from an onChange subscriber must not start a duplicate run.
+      boards.wake();
+    },
+  });
+  try {
+    boards.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    const expectedNext = Date.now() + 4 * interval;
+    expect(boards.state()).toMatchObject({
+      nextCheckAt: expectedNext,
+      lastFailedAt: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(interval * 3);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    boards.shutdown();
+  }
+});
+
+it("reconciles a crashed in-progress board row on boot without burning another startup check", async () => {
+  const boardsStore = createReplyScheduleStore(store, "board");
+  const now = Date.now();
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        title: "Engineer",
+        company: "Acme",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://crashed.example.test/jobs/1",
+        applyUrl: null,
+        sourceId: "crashed",
+        sourceLabel: "Crashed Board",
+        sourceJobId: "1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Engineer role",
+      },
+    ],
+  });
+  store
+    .sql(
+      "INSERT INTO job_sites(label,url,enabled,lane,sign_in_state) VALUES('Crashed Board','https://crashed.example.test/jobs',1,'browser','signed_in')",
+    )
+    .run();
+  store
+    .sql(
+      "INSERT INTO tracker(job_id,status,status_source,status_at) SELECT id,'applied','apply',? FROM jobs",
+    )
+    .run(now - 60_000);
+  boardsStore.setEnabled(true, now - 60_000);
+  // Leave a stale checking_started_at as if the previous process crashed mid-board.
+  boardsStore.beginBoardCheck(
+    "crashed.example.test",
+    "https://crashed.example.test/jobs",
+    now - 30_000,
+  );
+
+  const read = vi.fn().mockResolvedValue(true);
+  const boards = createReplyCheckScheduler({
+    store,
+    source: "board",
+    isBrowserClosedByPerson: closed,
+    check: read,
+    onChange: notify,
+  });
+  try {
+    boards.wake();
+    await vi.advanceTimersByTimeAsync(interval - 1);
+    expect(read).not.toHaveBeenCalled();
+    expect(boardsStore.getBoard("crashed.example.test")).toMatchObject({
+      status: "failed",
+      checkingStartedAt: null,
+      nextCheckAt: now + interval,
+    });
+    expect(boards.state().nextCheckAt).toBe(now + interval);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    boards.shutdown();
   }
 });

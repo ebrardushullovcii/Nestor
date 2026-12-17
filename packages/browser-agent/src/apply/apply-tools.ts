@@ -112,13 +112,13 @@ const NEEDS_YOU_FACT_LINK_PROPERTIES = {
     maxLength: 200,
     pattern: "\\S",
     description:
-      "Optional canonical snake_case key (e.g. notice_period, salary_expectation_eur_gross_year, requires_sponsorship_us, office_lisbon_3_days_per_week). Include the conditions one answer must cover (pay currency, period and tax basis, permit country, legal time window) so only equivalent questions group under Answer once.",
+      "Optional canonical snake_case key (e.g. notice_period, salary_expectation_eur_gross_year, requires_sponsorship_us, office_lisbon_3_days_per_week). Include the conditions one answer must cover (pay currency, period and tax basis, permit country, legal time window) so only equivalent questions group under Answer once. State a duration in months whatever unit the form uses (data_retention_consent_24_months for 2 years or 730 days), so equal periods share one key and different periods do not. Reuse the factKey of an open question asking the same fact.",
   },
   sameAsTaskId: {
     type: "integer",
     minimum: 1,
     description:
-      "Optional ID from openNeedsYouQuestions asking for the exact same fact, even when input format or choices differ (match hiring country for work authorization/sponsorship).",
+      "Optional ID from openNeedsYouQuestions asking for the exact same fact, even when input format or choices differ (match hiring country for work authorization/sponsorship). Nestor shows this question on that card so the person answers once; this form then rereads their answer and fits it to its own field. A different currency, pay period, tax basis, country or time window is a different fact: give it its own factKey and no link.",
   },
 } as const;
 
@@ -514,6 +514,11 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               },
               required: ["outcome", "evidence"],
               additionalProperties: false,
+            },
+            continueInCompanion: {
+              type: "boolean",
+              description:
+                "When Companion is available, choose true with onPage: own_browser for a genuine browser rejection or onPage: captcha when a verification page fails to render. Include instructions in case the switch fails. After a send this requires a recorded failure. Leave pending or unclear sends on their original page. A fresh tab opens without repeating any action.",
             },
             stuck: { type: "boolean" },
             applicationClosed: {
@@ -1073,6 +1078,9 @@ function parseProposalArguments(
             ? { eligibilityConflictConfirmation: eligibilityConflict.data }
             : {}),
           reason,
+          ...(args.continueInCompanion === true
+            ? { continueInCompanion: true }
+            : {}),
           stuck: args.stuck === true,
           applicationClosed: args.applicationClosed === true,
           ...(typeof duplicate === "number"

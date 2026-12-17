@@ -11,6 +11,7 @@ import {
 } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
 import {
+  createReplyScheduleStore,
   createResumeStore,
   createSendGuards,
   openJobStore,
@@ -23,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as ApplicationPreparation from "../internal/agent-application-preparation";
 import { createSeed } from "../test-fixtures";
 import {
+  LATE_RECEIPT_CHECK_DELAY_MS,
   createApplicationService,
   type ApplicationServiceDeps,
 } from "./application-service";
@@ -216,23 +218,8 @@ async function createHarness(options?: {
       version: 1 as const,
       answerPolicy: {
         approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-        unknownRequiredQuestion: "pause_for_user" as const,
-        unknownEligibility: "pause_for_user" as const,
-        unknownLegalRequirement: "pause_for_user" as const,
         preApprovedAttestationKinds: [],
         salaryDisclosure: "pause_for_user" as const,
-      },
-      stopConditions: {
-        unavailableCredentials: "pause_for_user" as const,
-        loginRequired: "pause_for_user" as const,
-        mfaRequired: "pause_for_user" as const,
-        captcha: "pause_for_user" as const,
-        antiBot: "pause_for_user" as const,
-        accountCreation: "pause_for_user" as const,
-        staleObservation: "pause_for_user" as const,
-        ambiguousFinalControl: "pause_for_user" as const,
-        originDrift: "pause_for_user" as const,
-        outcomeUncertain: "stop_no_retry" as const,
       },
     };
     const envelope = ApplicationAuthorityEnvelopeSchema.parse({
@@ -243,7 +230,6 @@ async function createHarness(options?: {
       scope: { campaignId: null, jobIds: [jobId] },
       maxApplicationsPerRun: 1,
       intermediateMutationsAuthorized: true,
-      accountCreationAuthorized: false,
       revokedAt: null,
       allowedResumeSha256: [authInput?.artifact?.sha256 ?? pdfSha256],
       allowedOrigins: [
@@ -853,6 +839,73 @@ describe("model-scheduled automatic receipt checks", () => {
     await delay(150);
     expect(h.applications.hasPendingReceiptCheck()).toBe(false);
     expect(h.applications.forJobs(h.ids)[0]?.receiptCheckPending).toBeUndefined();
+    expect(h.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("with mailbox checks on, plans one late verification-only check for an uncertain send", async () => {
+    const pageUrl = "https://replica-1.example.test/jobs/1";
+    const h = await createHarness({
+      handler: async (_input, prep) => {
+        const submitted = await prep.submitApplication?.({
+          actionRef: "a0",
+          actionLabel: "Send application",
+        });
+        await prep.recordSendOutcome?.({
+          sendCallId: submitted?.sendCallId ?? "",
+          outcome: "uncertain",
+          evidence: "An optional upsell covered the page after Send; no confirmation shown.",
+          pageUrl,
+        });
+        return readyResult(pageUrl, "Uncertain behind an upsell");
+      },
+    });
+    createReplyScheduleStore(h.jobs, "mailbox").setEnabled(true, Date.now());
+
+    const before = Date.now();
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } }, "autonomous_submit");
+    await vi.waitFor(() =>
+      expect(h.applications.forJobs(h.ids)[0]?.receiptCheckPending).toBe(true),
+    );
+    const row = h.applications.forJobs(h.ids)[0]!;
+    expect(row.state).toBe("uncertain");
+    const checkAt = Date.parse(row.receiptCheckAt!);
+    expect(checkAt).toBeGreaterThanOrEqual(before + LATE_RECEIPT_CHECK_DELAY_MS);
+    expect(checkAt).toBeLessThanOrEqual(Date.now() + LATE_RECEIPT_CHECK_DELAY_MS);
+    await delay(150);
+    // Not due yet, and the send is never replayed.
+    expect(h.execute).toHaveBeenCalledTimes(1);
+    expect(h.executeExactlyOneFinalAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("with mailbox checks on, keeps the check time the model chose", async () => {
+    const pageUrl = "https://replica-1.example.test/jobs/1";
+    const chosen = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+    const h = await createHarness({
+      handler: async (_input, prep) => {
+        const submitted = await prep.submitApplication?.({
+          actionRef: "a0",
+          actionLabel: "Send application",
+        });
+        await prep.recordSendOutcome?.({
+          sendCallId: submitted?.sendCallId ?? "",
+          outcome: "uncertain",
+          evidence: "Application scheduled to send in 3 hours.",
+          pageUrl,
+          receiptCheck: { checkAt: chosen, reason: "Scheduled release" },
+        });
+        return readyResult(pageUrl, "Scheduled");
+      },
+    });
+    createReplyScheduleStore(h.jobs, "mailbox").setEnabled(true, Date.now());
+
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } }, "autonomous_submit");
+    await vi.waitFor(() =>
+      expect(h.applications.forJobs(h.ids)[0]?.state).toBe("uncertain"),
+    );
+    await delay(150);
+    expect(h.applications.forJobs(h.ids)[0]?.receiptCheckAt).toBe(chosen);
     expect(h.execute).toHaveBeenCalledTimes(1);
   });
 

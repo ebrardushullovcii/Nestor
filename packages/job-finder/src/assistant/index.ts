@@ -42,6 +42,7 @@ export {
   followApplications,
   followApplicationBatch,
   followResumePrepBatch,
+  followResumeWrites,
   followStartedSearch,
 } from "./run-watch";
 export { trackerReadReceipts } from "./tracker-read-receipts";

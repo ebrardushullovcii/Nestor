@@ -4133,9 +4133,9 @@ test("validated cards record successful access, while later auth evidence wins",
       ...numberedCards(target.id, 5, "Backend Engineer"),
       ...numberedCards(target.id, 250, "Nurse", 5),
     ]);
+    // Health stays non-healthy until collection and detail reads settle cleanly.
     expect(sites.get(1)).toMatchObject({
-      health: "healthy",
-      staleReason: null,
+      health: "failed",
       instructionStatus: "draft",
       draftInstructionId: "draft-1",
     });
@@ -7744,4 +7744,127 @@ test("raising browserPages mid-search starts queued browser sites immediately wi
 
   for (const gate of gates.values()) gate.resolve();
   await finished(runner);
+});
+
+test("partial collection and partial detail reads record failed site health instead of healthy while preserving blocked", async () => {
+  const { runner, engine, store, context } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://incomplete-collection.example/jobs" });
+  sites.add({ text: "https://partial-details.example/jobs" });
+  sites.add({ text: "https://blocked-partial.example/jobs" });
+  // Seed all three as previously healthy so we verify partial runs demote them.
+  for (const id of [1, 2, 3]) {
+    sites.record(id, { health: "healthy", lane: "http", signInState: "not_required" });
+  }
+  context.sources = sites.enabled().map(jobSiteTarget);
+
+  engine.collectSource.mockImplementation(async ({ target, onCards }) => {
+    const id = Number(target.id);
+    if (id === 1) {
+      await onCards?.(numberedCards(target.id, 2, "Backend Engineer"));
+      return {
+        cards: [],
+        complete: false,
+        pagesRead: 1,
+        notes: ["Pagination stopped mid-way."],
+      };
+    }
+    if (id === 2) {
+      await onCards?.(numberedCards(target.id, 2, "Backend Engineer"));
+      return { cards: [], complete: true, pagesRead: 1, notes: [] };
+    }
+    await onCards?.(numberedCards(target.id, 1, "Backend Engineer"));
+    return {
+      cards: [],
+      complete: false,
+      blockedBy: "security_check",
+      pagesRead: 1,
+      notes: ["Bot challenge interrupted collection."],
+    };
+  });
+
+  engine.readListings.mockImplementation(({ cards }) => {
+    if (cards[0]?.sourceId === "2") {
+      return Promise.resolve({
+        jobs: [found(cards[0])],
+        failures: cards.slice(1).map((c) => ({
+          url: c.url,
+          reason: "HTTP 502 while reading detail page.",
+        })),
+      });
+    }
+    return Promise.resolve({ jobs: cards.map(found), failures: [] });
+  });
+
+  await runner.start({ postedWithin: "any" });
+  await finished(runner);
+
+  expect(sites.get(1)?.health).toBe("failed");
+  expect(sites.get(2)?.health).toBe("failed");
+  expect(sites.get(3)?.health).toBe("blocked");
+  const rows = createSearchSourcesStore(store).list({}).rows;
+  expect(rows.find((r) => r.sourceId === "1")?.state).toBe("partial");
+  expect(rows.find((r) => r.sourceId === "2")?.state).toBe("partial");
+  expect(rows.find((r) => r.sourceId === "3")?.state).toBe("partial");
+});
+
+test("unconfirmed zero-result sites do not record healthy or resolve sign-in, while confirmed-empty and outside-window sites stay healthy", async () => {
+  const { runner, engine, store, context } = setup();
+  const sites = createJobSitesStore(store);
+  const access = createSourceAccessStore(store);
+  sites.add({ text: "https://zero-unconfirmed.example/jobs" });
+  sites.add({ text: "https://zero-empty-confirmed.example/jobs" });
+  sites.add({ text: "https://zero-outside-window.example/jobs" });
+  sites.add({ text: "https://zero-signin-pending.example/jobs" });
+  for (const id of [1, 2, 3]) {
+    sites.record(id, { health: "healthy", lane: "http", signInState: "not_required" });
+  }
+  sites.record(4, { health: "needs_sign_in", lane: "browser", signInState: "required" });
+  access.request(4, "Sign in required");
+  context.sources = sites.enabled().map(jobSiteTarget);
+
+  engine.collectSource.mockImplementation(({ target }) => {
+    const id = Number(target.id);
+    if (id === 1) {
+      return Promise.resolve({
+        cards: [],
+        complete: true,
+        pagesRead: 1,
+        notes: ["Finished with no cards and no empty confirmation."],
+      });
+    }
+    if (id === 2) {
+      return Promise.resolve({
+        cards: [],
+        complete: true,
+        emptyConfirmed: true,
+        pagesRead: 1,
+        notes: ["The site explicitly reports no open positions."],
+      });
+    }
+    if (id === 3) {
+      return Promise.resolve({
+        cards: [],
+        complete: true,
+        outsideWindowCount: 4,
+        pagesRead: 1,
+        notes: ["All listings were older than the active date filter."],
+      });
+    }
+    return Promise.resolve({
+      cards: [],
+      complete: true,
+      pagesRead: 1,
+      notes: ["Unconfirmed empty read while sign-in ticket is open."],
+    });
+  });
+
+  await runner.start({ postedWithin: "any" });
+  await finished(runner);
+
+  expect(sites.get(1)?.health).toBe("failed");
+  expect(sites.get(2)?.health).toBe("healthy");
+  expect(sites.get(3)?.health).toBe("healthy");
+  expect(sites.get(4)?.health).toBe("needs_sign_in");
+  expect(access.pending(4)).toBe(true);
 });

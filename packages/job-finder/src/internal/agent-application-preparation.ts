@@ -30,13 +30,17 @@ import {
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import {
-  loadOriginalResumeBytes,
-  originalResumeFileName,
-} from "../applications/resume-artifacts";
 import { resolveListingCountry } from "../applications/questions";
+import { replayWithApprovedLetter } from "../applications/prepared-application-snapshot";
 import type { ApplicationLetterDependencies } from "./application-letter-provider";
 import { createApplicationLetterProvider } from "./application-letter-provider";
+import {
+  originalProfileResume,
+  resolveApplicationDocumentMimeType,
+  resumeDocumentLabel,
+  toApplyAuthority,
+  type ApplyPreparationInput,
+} from "./apply-preparation-authority";
 import {
   decideApplySubmissionHandoff,
   type ApplySubmissionHandoff,
@@ -46,11 +50,12 @@ import type {
   RenderedLetterArtifact,
 } from "./workspace-service-contracts";
 
-/** The application facts, without the callback that is about to use them. */
-export type ApplyPreparationInput = Omit<
-  ExecuteApplicationFlowInput,
-  "prepareApplicationForm"
->;
+export {
+  originalProfileResume,
+  resolveApplicationDocumentMimeType,
+  resumeDocumentLabel,
+  type ApplyPreparationInput,
+};
 
 import type {
   ApplicationAttemptBlocker,
@@ -88,6 +93,7 @@ import {
  */
 
 export interface AgentApplicationPreparationInput {
+  companion?: Parameters<typeof runApplyAgent>[0]["companion"];
   /**
    * The open application page, with its safety mechanics. Playwright's `Page`
    * never crosses this boundary: the browser layer keeps it.
@@ -178,6 +184,11 @@ export interface AgentApplicationPreparationInput {
   /** What an earlier run left on this form, to bring a closed page back. */
   replay?: Parameters<typeof runApplyAgent>[0]["replay"];
   /**
+   * The letter the earlier run put on this form. When the person approved a
+   * different letter since, the replay carries theirs in its place.
+   */
+  earlierLetterText?: string | null;
+  /**
    * Writes and renders the letter this application sends. Omitted when the
    * caller has no way to produce one, in which case a form that asks for a
    * letter pauses for the person.
@@ -194,104 +205,6 @@ export interface AgentApplicationPreparationInput {
   }) => void;
   signal?: AbortSignal;
   now?: () => Date;
-}
-
-function toApplyAuthority(
-  executionInput: ApplyPreparationInput,
-): ApplyAuthority {
-  const submitAuthorized = executionInput.submitAuthorized === true;
-  const mode =
-    executionInput.applyAutomationMode ??
-    (executionInput.mode === "submit_when_ready" && submitAuthorized
-      ? "autonomous_submit"
-      : "prepare_only");
-  const applying = AiBehaviorPreferenceSchema.parse(
-    executionInput.settings.aiBehavior ?? {},
-  ).applying;
-  return {
-    mode,
-    // Legacy metadata: mode is supplied as an instruction to the model.
-    submitAuthorized: mode === "autonomous_submit" && submitAuthorized,
-    representMe: executionInput.representMe ?? applying.representMe,
-    eligibilityConflictPolicy:
-      executionInput.eligibilityConflictPolicy ??
-      applying.eligibilityConflictBehavior,
-    eligibilityConflictConfirmed:
-      executionInput.eligibilityConflictConfirmed === true,
-    // The saved permission's list plus the routine declarations the person
-    // allows in Settings (ADR 0027). Without the second, every "I certify"
-    // box stopped the run, because nothing in the product ever wrote the
-    // first.
-    preApprovedAttestationKinds: [
-      ...new Set([
-        ...(executionInput.preApprovedAttestationKinds ?? []),
-        ...applying.preApprovedDeclarations,
-      ]),
-    ],
-    salaryDisclosure: executionInput.salaryDisclosure ?? "pause_for_user",
-    allowedOrigins: executionInput.applyAllowedOrigins ?? [],
-  };
-}
-
-export function resolveApplicationDocumentMimeType(fileName: string): string {
-  const extension = fileName.trim().toLowerCase().split(".").at(-1);
-  switch (extension) {
-    case "pdf":
-      return "application/pdf";
-    case "doc":
-      return "application/msword";
-    case "docx":
-      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    case "txt":
-      return "text/plain";
-    case "rtf":
-      return "application/rtf";
-    case "odt":
-      return "application/vnd.oasis.opendocument.text";
-    default:
-      return "application/octet-stream";
-  }
-}
-
-const RESUME_LEVEL_NAME = {
-  original: "Original",
-  light: "Light",
-  tailored: "Tailored",
-  aggressive: "Aggressive",
-} as const;
-
-/**
- * The resume's label tells the model which file it is and whether the person
- * approved it: a fact about the file, not a condition on using it.
- */
-export function resumeDocumentLabel(
-  artifact: ApplyPreparationInput["resumeArtifact"],
-): string {
-  const file =
-    artifact.source === "original_upload"
-      ? "original file"
-      : artifact.level
-        ? `${RESUME_LEVEL_NAME[artifact.level]} resume for this job`
-        : "resume for this job";
-  return `Your CV (${file}, ${artifact.approvedAt ? "approved" : "not marked approved"})`;
-}
-
-/** Standalone setup and Apply use the same original. Loading is deferred
- * until the model chooses an upload, including the normal byte check. */
-export function originalProfileResume(
-  base: CandidateProfile["baseResume"],
-): ApplyDocument | undefined {
-  if (!base.id || !base.storagePath || !base.sha256) return undefined;
-  const fileName = originalResumeFileName(base);
-  return {
-    id: `document_profile_original_${base.sha256}`,
-    fileName,
-    mimeType: resolveApplicationDocumentMimeType(fileName),
-    kind: "resume",
-    sha256: base.sha256,
-    label: "Original CV for a reusable job site profile",
-    loadBytes: () => loadOriginalResumeBytes(base),
-  };
 }
 
 export function toApplyDocuments(
@@ -669,7 +582,8 @@ export function resolveApplicationPreparationTarget(input: {
   const configuredUrl =
     input.executionInput.job.applicationUrl ??
     input.executionInput.job.canonicalUrl;
-  const isContinuation = Boolean(input.executionInput.startingUrl?.trim());
+  const isContinuation =
+    !input.executionInput.reopenFromAddress && Boolean(input.executionInput.startingUrl?.trim());
   const permittedOrigins = new Set(
     [
       originOf(configuredUrl),
@@ -736,8 +650,14 @@ export async function runAgentApplicationPreparation(
     input.applicationRecordId,
   );
   const applicationInstructions = executionInput.instructions ?? [];
+  const resolvedReplay = replayWithApprovedLetter(
+    input.replay,
+    approvedLetterText,
+    input.earlierLetterText,
+  );
   const outcome = await runApplyAgentSafely(input, {
     hands,
+    ...(input.companion ? { companion: input.companion } : {}),
     ...(input.recordSendOutcome
       ? { recordSendOutcome: input.recordSendOutcome }
       : {}),
@@ -788,7 +708,9 @@ export async function runAgentApplicationPreparation(
     saveAttemptProgress: input.saveAttemptProgress,
     siteProfile: input.siteProfile,
     saveSendObservation: input.saveSendObservation,
-    ...(input.replay ? { replay: input.replay } : {}),
+    // The person's latest letter edit wins over the letter an earlier run
+    // recorded, for a Send, a reopened page and a replay after restart alike.
+    ...(resolvedReplay ? { replay: resolvedReplay } : {}),
     ...(input.initialUnansweredPickerQuestions
       ? {
           initialUnansweredPickerQuestions:
@@ -824,6 +746,9 @@ export async function runAgentApplicationPreparation(
       selectedResume: {
         source: executionInput.resumeArtifact.source,
         level: executionInput.resumeArtifact.level,
+        ...(executionInput.resumeArtifact.writerInferences?.length
+          ? { writerInferences: executionInput.resumeArtifact.writerInferences }
+          : {}),
         ...(executionInput.resumeArtifact.skills?.length
           ? { skills: executionInput.resumeArtifact.skills }
           : {}),
@@ -865,7 +790,7 @@ export async function runAgentApplicationPreparation(
       ...(applicationInstructions.length
         ? { instructions: applicationInstructions }
         : {}),
-      ...(isContinuation
+      ...(isContinuation && !(input.companion?.state === "active" && input.companion.previous)
         ? {
             continuation: {
               sourceUrls: [
@@ -992,14 +917,17 @@ export async function runAgentApplicationPreparation(
 
   const questions = toQuestions(result);
   const blocker = toBlocker(result, questions);
+  const freshCompanionPage =
+    input.companion?.state === "active" && input.companion.previous;
   const hasFilledFormWork =
     reviewCard.answers.length > 0 ||
     reviewCard.attachments.length > 0 ||
     reviewCard.letter !== null ||
     intermediateSaved ||
     (input.earlierAttachments?.length ?? 0) > 0 ||
-    (input.replay?.answers.length ?? 0) > 0 ||
-    (input.replay?.attachments.length ?? 0) > 0;
+    (!freshCompanionPage &&
+      ((input.replay?.answers.length ?? 0) > 0 ||
+        (input.replay?.attachments.length ?? 0) > 0));
   // A deliberately declined blank application (no filled answers, no uploaded
   // attachments, no cover letter, no send decision, no Needs You questions or
   // blocker) must never be reported as "ready" to send.
@@ -1238,10 +1166,19 @@ export function createApplyFormPreparer(input: {
   siteProfile?: AgentApplicationPreparationInput["siteProfile"];
   saveSendObservation?: AgentApplicationPreparationInput["saveSendObservation"];
   replay?: AgentApplicationPreparationInput["replay"];
+  earlierLetterText?: AgentApplicationPreparationInput["earlierLetterText"];
   initialUnansweredPickerQuestions?: AgentApplicationPreparationInput["initialUnansweredPickerQuestions"];
   now?: () => Date;
 }): NonNullable<ExecuteApplicationFlowInput["prepareApplicationForm"]> {
-  return async ({ session, currentUrl, startedAt, signal, onProgress }) => {
+  // One preparer belongs to one application flow. The second invocation on
+  // a host switch receives the first review as history, never as live state.
+  let embedded: Parameters<
+    NonNullable<AgentApplicationPreparationInput["onPrepared"]>
+  >[0] | undefined;
+  return async ({ session, currentUrl, startedAt, signal, onProgress, companion }) => {
+    const previous = companion?.state === "active" ? companion.previous : undefined;
+    const prior = previous ? embedded : undefined;
+    const continuation = prior?.result.companionContinuation;
     const llmClient = toApplyLlmClient(
       input.aiClient,
       applyingConversationKey(input.executionInput.profile),
@@ -1338,6 +1275,9 @@ export function createApplyFormPreparer(input: {
             ? { priorUploadReceipts: input.priorUploadReceipts }
             : {}),
           ...(input.replay ? { replay: input.replay } : {}),
+          ...(input.earlierLetterText
+            ? { earlierLetterText: input.earlierLetterText }
+            : {}),
           ...(input.employerPacing
             ? { employerPacing: input.employerPacing }
             : {}),
@@ -1375,7 +1315,63 @@ export function createApplyFormPreparer(input: {
           modelLabel: status?.model ?? null,
           ...(input.letters ? { letters: input.letters } : {}),
           ...(input.envelope ? { envelope: input.envelope } : {}),
-          ...(input.onPrepared ? { onPrepared: input.onPrepared } : {}),
+          ...(companion?.state === "available"
+            ? { companion: { state: "available" as const } }
+            : companion?.state === "active"
+              ? {
+                  companion: {
+                    state: "active" as const,
+                    ...(previous
+                      ? {
+                          previous: {
+                            reason: previous.detail,
+                            failedSendIds:
+                              continuation && continuation !== "keep_page"
+                                ? continuation.failedSendIds
+                                : [],
+                          },
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+          ...(previous
+            ? {
+                earlierActivity: previous.checkpoints,
+                initialQuestionContexts: previous.questionContexts ?? [],
+                initialPickerAttempts: previous.pickerAttempts ?? [],
+                uploadsConfirmedByPerson: [],
+                earlierAttachments: [],
+                priorUploadReceipts: [],
+                replay: {
+                  answers: [
+                    ...(input.replay?.answers ?? []),
+                    ...(prior?.reviewCard.answers ?? []),
+                  ],
+                  attachments: [
+                    ...(input.replay?.attachments ?? []),
+                    ...(prior?.reviewCard.attachments ?? []),
+                  ],
+                  path: [...(input.replay?.path ?? []), ...(previous.formPath ?? [])],
+                  formUrl: prior?.reviewCard.pageUrl ?? input.replay?.formUrl,
+                },
+                earlierLetterText:
+                  prior?.reviewCard.letter?.text ?? input.earlierLetterText ?? null,
+              }
+            : {}),
+          onPrepared(outcome) {
+            if (companion?.state === "available") {
+              embedded = outcome;
+              const request = outcome.result.companionContinuation;
+              if (request === "keep_page") companion.requestContinuation(request);
+              else if (request || outcome.result.handoffEntryUrl)
+                companion.requestContinuation({
+                  entryUrl: outcome.result.handoffEntryUrl ?? null,
+                  afterFailedSend: !!request?.failedSendIds.length,
+                });
+            }
+            input.onPrepared?.(outcome);
+          },
           ...(input.recordSendOutcome
             ? { recordSendOutcome: input.recordSendOutcome }
             : {}),
@@ -1462,9 +1458,10 @@ export function buildApplyLetterDependencies(input: {
       language,
       preference,
       priorText,
+      formField,
       signal,
     }) => {
-      const systemPrompt = `You write employer-ready application documents for one person in natural, plain human prose. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work, as well as exact spoken-language proficiency levels. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer without explicit support. Within a paragraph about one employer, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; name each employer explicitly whenever combining different employers. Describe each employer's industry, customers, and setting only as the applicant data shows them: never present a past employer as working in the target posting's industry unless the applicant data says so, and when it does (for example, a nurse moving between hospitals or an accountant moving between firms), say so plainly rather than framing it as a transfer from another field. The job posting supplies employer and role context. Always include a natural greeting naming the employer when known and a clean closing phrase and sign-off with the person's name, even in short letters. Make the target role, employer, and the person's grounded motivation clear early by opening directly with the specific work, problem, or transition that connects their background to this role rather than canned openers ('I am writing to apply...', 'Your posting describes...'). Connect concrete examples to the posting where you introduce them in concise, natural sentences without verbatim copy-paste of multi-metric resume bullets, dense 40-word metric-packed sentences, or repeating 'This work relates to your need for...', present each accomplishment, duty, and tool once instead of repeating it in a later paragraph or summary, and close briefly in one or two fresh sentences without recapping earlier accomplishments or listing skills. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Even if a task note contrasts profile facts with the attached CV, never echo that meta-framing in employer-facing prose. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`;
+      const systemPrompt = `You write employer-ready application documents for one person in natural, plain human prose. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work, as well as exact spoken-language proficiency levels. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer without explicit support. Within a paragraph about one employer, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; name each employer explicitly whenever combining different employers. Describe each employer's industry, customers, and setting only as the applicant data shows them: never present a past employer as working in the target posting's industry unless the applicant data says so, and when it does (for example, a nurse moving between hospitals or an accountant moving between firms), say so plainly rather than framing it as a transfer from another field. The job posting supplies employer and role context. Always include a natural greeting naming the employer when known and a clean closing phrase and sign-off with the person's name, even in short letters. Make the target role, employer, and the person's grounded motivation clear early by opening directly with the specific work, problem, or transition that connects their background to this role rather than canned openers ('I am writing to apply...', 'Your posting describes...'). Connect concrete examples to the posting where you introduce them in concise, natural sentences without verbatim copy-paste of multi-metric resume bullets, dense 40-word metric-packed sentences, or repeating 'This work relates to your need for...', present each accomplishment, duty, and tool once instead of repeating it in a later paragraph or summary, and close briefly in one or two fresh sentences without recapping earlier accomplishments or listing skills. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Even if a task note contrasts profile facts with the attached CV, never echo that meta-framing in employer-facing prose. The drafting instructions and the application assistant's brief are private notes to you: follow them, but never quote, paraphrase or mention them, never name a file, Nestor or how this document was produced, and never treat them as evidence about the person. When the form field gives a question or help text, answer it; when it has a character limit, keep the whole document within it. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`;
       const applicant = applicationFacts(
         {
           profile: input.profile,
@@ -1500,7 +1497,20 @@ export function buildApplyLetterDependencies(input: {
               }),
               "",
               `Document purpose: ${purpose.replace(/_/gu, " ")}`,
-              `Current instruction: ${prompt}`,
+              ...(formField
+                ? [
+                    `Form field this document answers (as the page shows it, data): ${JSON.stringify(
+                      {
+                        question: formField.question,
+                        ...(formField.hint ? { help: formField.hint } : {}),
+                        ...(formField.maxLength
+                          ? { characterLimit: formField.maxLength }
+                          : {}),
+                      },
+                    )}`,
+                  ]
+                : []),
+              `Private drafting instructions (never quote or mention): ${prompt}`,
               `Saved tone: ${preference.tone}`,
               `Saved length: ${preference.length}`,
               `Language: ${language ?? preference.language ?? "Follow the job posting"}`,

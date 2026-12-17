@@ -61,6 +61,7 @@ import { normalizeResumeDraftEntryOrdering } from "../internal/resume-entry-orde
 import { buildResumeRenderDocument } from "../internal/resume-workspace-helpers";
 import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
 import { hasActiveApplyWork } from "../job-search/fit-queue";
+import { hasExpiredPostingDeadline } from "../job-search/fit-input";
 import {
   resolveProfileResumeLevel,
   toResumeJob,
@@ -239,7 +240,9 @@ export function createResumeService(deps: ResumeServiceDeps) {
             resolveEligibilityConflictPolicy: (job, settings) => {
               const isDailyRun = Boolean(
                 store
-                  .sql("SELECT 1 FROM daily_run_shortlist WHERE job_id = ?")
+                  .sql(
+                    "SELECT 1 FROM daily_run_shortlist WHERE job_id = ? AND cycle_id IS NOT NULL",
+                  )
                   .get(job.id),
               );
               if (isDailyRun) return "skip";
@@ -782,10 +785,16 @@ export function createResumeService(deps: ResumeServiceDeps) {
       let settled = false;
       try {
         let job = requireJob(jobId);
+        const hasStaleAvailabilitySignal =
+          Boolean(job.facts.atsAvailabilityEvidence) ||
+          Boolean(job.facts.applyLinkRedirectEvidence?.genericOrNonPosting) ||
+          Boolean(job.facts.activeFeedEvidence?.absentFromLatestCompleteRead) ||
+          hasExpiredPostingDeadline(job);
         const canReuseVerifiedListing =
           listingVerified &&
           hasPostingText(job, job.description) &&
-          !job.stageNote?.startsWith("Closed:");
+          !job.stageNote?.startsWith("Closed:") &&
+          !hasStaleAvailabilitySignal;
         if (lease.level !== "original" && !canReuseVerifiedListing) {
           activeStage = "verify";
           if (usesBrowserVerification && !releaseVerify) {
@@ -1563,7 +1572,12 @@ export function createResumeService(deps: ResumeServiceDeps) {
       }
       if (current.state === "failed") {
         rejectedRequests.delete(jobId);
-        if (resumes.requeueFailed(jobId)) {
+        if (
+          resumes.requeueFailed(jobId, {
+            recheckPosting: Boolean(current.postingResult),
+            releaseDailyOwnership: true,
+          })
+        ) {
           pump(jobId);
           return resumes.get(jobId);
         }

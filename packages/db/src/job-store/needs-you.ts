@@ -51,6 +51,7 @@ import {
   type RequestNeedsYouResult,
 } from "@nestor/contracts";
 
+import { sanitizeReopenUrl } from "@nestor/core/run-trace";
 import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import {
@@ -58,10 +59,19 @@ import {
   openNeedsYouTaskIdsForCompanyText,
   openNeedsYouTaskIdsForEmployer,
   readOpenEmployerNeedsYouRows,
+  samePostingForEmployers,
   strictEmployerKey,
   summarizeEmployerNeedsYouRows,
 } from "./employer-needs-you";
-import { ensureFactsSnapshot } from "./answer-recheck";
+import {
+  extractObservedApplicationTargetUrls,
+  indexedApplyTargetUrlsForJob,
+  recordObservedUrlsForJob,
+} from "./observed-apply-urls";
+import {
+  ensureFactsSnapshot,
+  NOT_ELIGIBILITY_CONFLICT_CONFIRM,
+} from "./answer-recheck";
 import {
   EFFECTIVE_ANSWER,
   EFFECTIVE_EMPLOYER_SCOPE,
@@ -434,6 +444,44 @@ function splitLegacyApplicationAccess(store: JobStore): void {
         row.id,
       );
     }
+
+    // Old own-browser cards only had blocked_url. Earlier in-app cards (and
+    // split site cards above) may have neither address. Recover only from
+    // this task's current posting, never from a sibling on the same host.
+    const missing = sql(`SELECT t.id, t.blocked_url, t.site_origin,
+        json_extract(d.review_json, '$.pageUrl') AS form_url,
+        j.apply_url, j.url
+      FROM needs_you t JOIN application_needs_you n ON n.task_id=t.id
+      JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
+      JOIN jobs j ON j.id=a.job_id
+      LEFT JOIN application_details d ON d.application_id=a.id AND d.attempt=a.attempt
+      WHERE t.resolved_at IS NULL AND t.kind='captcha' AND t.page_url IS NULL
+      GROUP BY t.id HAVING count(DISTINCT a.id)=1`).all() as Array<{
+      id: number;
+      blocked_url: string | null;
+      site_origin: string;
+      form_url: string | null;
+      apply_url: string | null;
+      url: string;
+    }>;
+    for (const row of missing) {
+      const form = sanitizeReopenUrl(row.form_url);
+      const parsed = URL.parse(form ?? "");
+      const apply = sanitizeReopenUrl(row.apply_url);
+      const pageUrl =
+        sanitizeReopenUrl(row.blocked_url) ??
+        (URL.parse(apply ?? "")?.origin === row.site_origin ? apply : null) ??
+        (parsed?.origin === row.site_origin &&
+        (parsed.pathname !== "/" || parsed.search)
+          ? form
+          : null) ??
+        apply ??
+        sanitizeReopenUrl(row.url);
+      if (pageUrl)
+        sql(`UPDATE needs_you SET page_url=?,
+          blocked_url=CASE WHEN blocked_url IS NOT NULL THEN ? END WHERE id=?`)
+          .run(pageUrl, pageUrl, row.id);
+    }
   });
 }
 
@@ -704,6 +752,21 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         JSON.stringify(queued.map((row) => row.id)),
       );
     }
+    // If an application still waits on other open questions after this one was
+    // resolved, and facts or permissions already changed since that form last
+    // ran, reconsider ONLY this application against those unseen changes now
+    // that the resolved question no longer blocks it.
+    if (task.kind === "question") {
+      sql(`UPDATE applications
+        SET facts_triaged = facts_revision
+        WHERE id IN (
+          SELECT n.application_id FROM application_needs_you n
+          JOIN applications a ON a.id = n.application_id
+          WHERE n.task_id = ? AND n.attempt = a.attempt AND a.state = 'needs_you'
+            AND a.posting_closed = 0 AND a.disposition IS NULL AND a.submitted_at IS NULL
+        )
+        AND facts_triaged > facts_revision`).run(task.id);
+    }
     sql("DELETE FROM needs_you_drafts WHERE task_id = ?").run(task.id);
     changed();
     return queued.length;
@@ -921,10 +984,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     answer: string,
     answerId: number | undefined,
     exactKeyOnly = false,
-    sourceEmployer?: {
-      strictKey: string;
-      urls: readonly (string | null | undefined)[];
-    } | null,
+    sourceEmployer?: ApplicationEmployerIdentity | null,
     resolveMatch = resolve,
   ): number {
     // Application-model handoffs carry an ask reason and opt out of legacy
@@ -971,75 +1031,110 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       return queued + resolveMatch(task, fitted, "reuse", answerId);
     }, 0);
   }
-  interface ApplicationEmployerIdentity {
-    strictKey: string | null;
+  interface EmployerAddresses {
     urls: string[];
+    observedUrls: string[];
   }
-  interface TaskEmployerIdentity {
+  interface ApplicationEmployerIdentity extends EmployerAddresses {
+    strictKey: string | null;
+  }
+  interface TaskEmployerIdentity extends EmployerAddresses {
     strictKeys: Set<string>;
-    urls: string[];
   }
   function employerIdentityForApplication(
     applicationId: number,
   ): ApplicationEmployerIdentity {
     const row = sql(
-      `SELECT j.company, j.url, j.apply_url FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.id = ?`,
+      `SELECT a.job_id, j.company, j.url, j.apply_url, a.submission_outcome_json,
+              d.execution_json, d.review_json
+       FROM applications a
+       JOIN jobs j ON j.id = a.job_id
+       LEFT JOIN application_details d ON d.application_id = a.id
+       WHERE a.id = ?`,
     ).get(applicationId) as
-      | { company: string; url: string; apply_url: string | null }
+      | {
+          job_id: number;
+          company: string;
+          url: string;
+          apply_url: string | null;
+          submission_outcome_json: string | null;
+          execution_json: string | null;
+          review_json: string | null;
+        }
       | undefined;
-    if (!row) return { strictKey: null, urls: [] };
+    if (!row) return { strictKey: null, urls: [], observedUrls: [] };
+    const observed = extractObservedApplicationTargetUrls({
+      executionJson: row.execution_json,
+      reviewJson: row.review_json,
+      outcomeJson: row.submission_outcome_json,
+    });
     return {
       strictKey: strictEmployerKey(row.company),
       urls: [row.apply_url, row.url].filter((u): u is string => Boolean(u)),
+      observedUrls: [
+        ...observed,
+        ...indexedApplyTargetUrlsForJob(sql, row.job_id),
+      ],
     };
   }
 
   function employerIdentityForTask(taskId: number): TaskEmployerIdentity {
     const rows = sql(
-      `SELECT DISTINCT j.company, j.url, j.apply_url
+      `SELECT DISTINCT a.job_id, j.company, j.url, j.apply_url, a.submission_outcome_json,
+              d.execution_json, d.review_json
        FROM application_needs_you n
        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
        JOIN jobs j ON j.id = a.job_id
+       LEFT JOIN application_details d ON d.application_id = a.id
        WHERE n.task_id = ?
          AND a.posting_closed = 0
          AND (a.disposition IS NULL OR a.disposition = 'blocked')
          AND a.submitted_at IS NULL`,
     ).all(taskId) as Array<{
+      job_id: number;
       company: string;
       url: string;
       apply_url: string | null;
+      submission_outcome_json: string | null;
+      execution_json: string | null;
+      review_json: string | null;
     }>;
     const strictKeys = new Set<string>();
     const urls: string[] = [];
+    const observedUrls: string[] = [];
     for (const row of rows) {
       const key = strictEmployerKey(row.company);
       if (key) strictKeys.add(key);
       if (row.apply_url) urls.push(row.apply_url);
       if (row.url) urls.push(row.url);
+      observedUrls.push(
+        ...extractObservedApplicationTargetUrls({
+          executionJson: row.execution_json,
+          reviewJson: row.review_json,
+          outcomeJson: row.submission_outcome_json,
+        }),
+        ...indexedApplyTargetUrlsForJob(sql, row.job_id),
+      );
     }
-    return { strictKeys, urls };
+    return { strictKeys, urls, observedUrls };
   }
 
   /**
    * Returns the single verified strict employer identity waiting on `taskId`,
    * or null when no active employer is linked or multiple distinct employers share the task.
    */
-  function soleEmployerIdentityForTask(taskId: number): {
-    strictKey: string;
-    urls: string[];
-  } | null {
+  function soleEmployerIdentityForTask(taskId: number): ApplicationEmployerIdentity | null {
     const identity = employerIdentityForTask(taskId);
     if (identity.strictKeys.size !== 1) return null;
     const [strictKey] = [...identity.strictKeys];
-    return strictKey ? { strictKey, urls: identity.urls } : null;
+    return strictKey
+      ? { strictKey, urls: identity.urls, observedUrls: identity.observedUrls }
+      : null;
   }
 
   function taskEmployerCompatible(
     candidate: Pick<Task, "id" | "site_origin">,
-    appIdentity: {
-      strictKey: string | null;
-      urls: readonly (string | null | undefined)[];
-    },
+    appIdentity: ApplicationEmployerIdentity,
     appSiteOrigin: string,
     requireSameEmployer = false,
   ): boolean {
@@ -1048,6 +1143,16 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     }
     const target = employerIdentityForTask(candidate.id);
     return employerIdentitiesCompatible({
+      samePostingUrl: samePostingForEmployers(
+        {
+          urls: [...appIdentity.urls, ...appIdentity.observedUrls],
+          strictKeys: [appIdentity.strictKey],
+        },
+        {
+          urls: [...target.urls, ...target.observedUrls],
+          strictKeys: target.strictKeys,
+        },
+      ),
       appStrictKey: appIdentity.strictKey,
       appUrls: appIdentity.urls,
       appSiteOrigin,
@@ -1064,7 +1169,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
   function resolveSameEmployerExactPrompt(
     task: Task,
-    sourceEmployer: { strictKey: string; urls: readonly string[] },
+    sourceEmployer: ApplicationEmployerIdentity,
     answer: string,
     resolveMatch: typeof resolve,
   ): number {
@@ -1164,11 +1269,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS field_answer_key,
           COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS field_origin,
           COALESCE(json_extract(n.question_context_json, '$.country'), t.country) AS field_country,
-          CASE WHEN n.question_context_json IS NULL THEN t.ask_reason_json
-            ELSE json_extract(n.question_context_json, '$.askReasonJson') END AS field_ask_reason_json
+          COALESCE(
+            json_extract(n.question_context_json, '$.askReasonJson'),
+            t.ask_reason_json
+          ) AS field_ask_reason_json
         FROM application_needs_you n
         JOIN needs_you t ON t.id=n.task_id WHERE n.application_id=?
         AND t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
+        AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
         GROUP BY t.id, CASE WHEN n.question_context_json IS NOT NULL THEN n.field_key END
         ORDER BY t.id, n.field_key`).all(applicationId) as (Task & {
           field_key: string;
@@ -1194,7 +1302,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     openQuestions() {
       const tasks = (
         sql(
-          "SELECT * FROM needs_you WHERE kind='question' AND input<>'file' AND resolved_at IS NULL ORDER BY id",
+          `SELECT * FROM needs_you t
+           WHERE t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
+             AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
+           ORDER BY t.id`,
         ).all() as Task[]
       ).map((row) => {
         const {
@@ -1239,6 +1350,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         FROM needs_you t JOIN application_needs_you n ON n.task_id=t.id
         JOIN applications a ON a.id=n.application_id JOIN jobs j ON j.id=a.job_id
         WHERE t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
+          AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
         ORDER BY t.id, a.id`).all() as Array<{
           taskId: number;
           id: number;
@@ -1250,6 +1362,32 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       for (const { taskId, ...application } of links)
         byId.get(taskId)?.applications.push(application);
       return tasks;
+    },
+    /** Removes stale prior-attempt eligibility confirmation cards superseded by a new attempt. */
+    clearPriorEligibilityConflictConfirm(
+      applicationId: number,
+      attempt: number,
+    ) {
+      store.transaction(() => {
+        const removed = sql(`DELETE FROM application_needs_you
+          WHERE application_id=? AND attempt<? AND task_id IN (
+            SELECT t.id FROM needs_you t
+            WHERE t.kind='question' AND t.resolved_at IS NULL
+              AND NOT (${NOT_ELIGIBILITY_CONFLICT_CONFIRM})
+          )
+          AND EXISTS (SELECT 1 FROM applications a WHERE a.id=application_needs_you.application_id
+            AND a.attempt=? AND a.state='running')
+          RETURNING task_id`).all(applicationId, attempt, attempt) as {
+          task_id: number;
+        }[];
+        for (const { task_id } of removed)
+          sql(`DELETE FROM needs_you_drafts WHERE task_id=? AND EXISTS (
+            SELECT 1 FROM needs_you WHERE id=? AND resolved_at IS NOT NULL)`).run(
+            task_id,
+            task_id,
+          );
+        if (removed.length) changed();
+      });
     },
     /** The model decided these earlier cards no longer need the person. */
     settleFactQuestions(applicationId: number, attempt: number, ids: number[]) {
@@ -1279,8 +1417,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     retainOpenFactQuestions(applicationId: number, attempt: number) {
       store.transaction(() => {
         const result = sql(`UPDATE application_needs_you SET attempt=?
-          WHERE application_id=? AND attempt<? AND task_id IN (SELECT id FROM needs_you
-            WHERE kind='question' AND input<>'file' AND resolved_at IS NULL)
+          WHERE application_id=? AND attempt<? AND task_id IN (SELECT t.id FROM needs_you t
+            WHERE t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
+              AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM})
           AND NOT EXISTS (SELECT 1 FROM application_needs_you current
             WHERE current.application_id=application_needs_you.application_id
             AND current.task_id=application_needs_you.task_id AND current.attempt=?)
@@ -1934,9 +2073,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         );
       return store.transaction(() => {
         const application = sql(
-          "SELECT state, attempt FROM applications WHERE id = ?",
+          "SELECT state, attempt, job_id FROM applications WHERE id = ?",
         ).get(value.applicationId) as
-          | { state: string; attempt: number }
+          | { state: string; attempt: number; job_id: number }
           | undefined;
         if (
           !application ||
@@ -1944,6 +2083,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           !["running", "needs_you", "ready"].includes(application.state)
         )
           return { status: "stale" };
+        if (value.pageUrl || value.blockedUrl) {
+          recordObservedUrlsForJob(sql, application.job_id, [
+            value.pageUrl,
+            value.blockedUrl,
+          ]);
+        }
 
         if (
           value.kind === "question" &&
@@ -2110,10 +2255,22 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           throw new Error(
             "The surviving Needs you question must be open and use a compatible answer format.",
           );
-        const appEmployer =
+        const baseEmployer =
           value.kind === "question"
             ? employerIdentityForApplication(value.applicationId)
-            : { strictKey: null, urls: [] };
+            : { strictKey: null, urls: [], observedUrls: [] };
+        const appEmployer =
+          value.kind === "question" && (value.pageUrl || value.blockedUrl)
+            ? {
+                ...baseEmployer,
+                observedUrls: [
+                  ...baseEmployer.observedUrls,
+                  ...[value.pageUrl, value.blockedUrl].filter(
+                    (u): u is string => Boolean(u),
+                  ),
+                ],
+              }
+            : baseEmployer;
         let effectiveTaskKey = taskKey;
         let task =
           explicit ??
@@ -2131,6 +2288,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                 value.scope.country,
                 value.scope.siteOrigin,
               )) as Task | undefined);
+        // Employer-scoped questions must never merge across distinct employers,
+        // even on a generic board or shared agency intake URL whose listing
+        // URLs do not name either company.
+        const needsSameEmployer = (candidate: Pick<Task, "answer_scope">) =>
+          value.answerScope === "employer" ||
+          candidate.answer_scope === "employer";
         // Never merge two different employers on a shared ATS host (e.g.
         // boards.greenhouse.io) even when both forms emit the same answer_key.
         if (
@@ -2138,7 +2301,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           !explicit &&
           value.kind === "question" &&
           value.scope.siteOrigin &&
-          !taskEmployerCompatible(task, appEmployer, value.scope.siteOrigin)
+          !taskEmployerCompatible(
+            task,
+            appEmployer,
+            value.scope.siteOrigin,
+            needsSameEmployer(task),
+          )
         ) {
           if (appEmployer.strictKey) {
             effectiveTaskKey = `${value.key}:emp:${employerKeyDigest(appEmployer.strictKey)}`;
@@ -2157,6 +2325,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                 employerTask,
                 appEmployer,
                 value.scope.siteOrigin,
+                needsSameEmployer(employerTask),
               )
                 ? employerTask
                 : undefined;
@@ -2196,6 +2365,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                   candidate,
                   appEmployer,
                   value.scope.siteOrigin,
+                  needsSameEmployer(candidate),
                 )) &&
               sameFormat(candidate, value) &&
               (options.reuseAnswers === false
@@ -2219,6 +2389,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                   candidate,
                   appEmployer,
                   value.scope.siteOrigin,
+                  needsSameEmployer(candidate),
                 )) &&
               compatibleYesNoQuestion(candidate, value),
           );
@@ -2229,7 +2400,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           value.kind === "question" &&
           value.reusePrompt &&
           value.scope.siteOrigin &&
-          appEmployer.strictKey
+          (appEmployer.strictKey || appEmployer.urls.length > 0 || appEmployer.observedUrls.length > 0)
         ) {
           const normalizedPrompt = normalizeFormQuestionPrompt(value.prompt);
           if (normalizedPrompt) {
@@ -2258,6 +2429,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                   candidate,
                   appEmployer,
                   value.scope.siteOrigin,
+                  needsSameEmployer(candidate),
                 ),
             );
           }
@@ -2302,6 +2474,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                   disambiguated,
                   appEmployer,
                   value.scope.siteOrigin,
+                  needsSameEmployer(disambiguated),
                 )) &&
               (sameFormat(disambiguated, value) ||
                 compatibleYesNoFormat(disambiguated, value))
@@ -2695,12 +2868,13 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
      * Reading history never resolves a question or grants a new permission. */
     earlierEmployerAnswers(applicationId: number, siteOrigin: string) {
       const current = employerIdentityForApplication(applicationId);
-      if (!current.strictKey) return [];
+      if (!current.strictKey && !current.urls.length) return [];
       // The model's employer question, unless the person narrowed or
       // withdrew it, and any answer the person widened to the employer
       // (its company is compared below like every other row).
       const rows = sql(
         `SELECT DISTINCT t.id AS task_id, j.company, j.title, j.url, j.apply_url,
+           a.submission_outcome_json, d.execution_json, d.review_json,
            t.resolved_at, ${EFFECTIVE_ANSWER} AS answer, t.answer AS given,
            e.updated_at AS edited_at, n.field_key, t.answer_key,
            COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
@@ -2709,20 +2883,22 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
            COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json
          FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
          JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
+         LEFT JOIN application_details d ON d.application_id = a.id
          ${EMPLOYER_ANSWER_EDIT_JOIN}
-         WHERE (t.question_employer_key = ? OR t.id IN (
-             SELECT task_id FROM employer_answer_edits WHERE scope = 'employer'))
-           AND ${EFFECTIVE_EMPLOYER_SCOPE} = 'employer'
+         WHERE ${EFFECTIVE_EMPLOYER_SCOPE} = 'employer'
            AND n.application_id <> ?
            AND t.kind = 'question' AND t.input <> 'file'
            AND t.answer_scope = 'employer' AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
          ORDER BY t.resolved_at, n.application_id`,
-      ).all(current.strictKey, applicationId) as Array<{
+      ).all(applicationId) as Array<{
         task_id: number;
         company: string;
         title: string;
         url: string;
         apply_url: string | null;
+        submission_outcome_json: string | null;
+        execution_json: string | null;
+        review_json: string | null;
         resolved_at: number;
         answer: string;
         given: string;
@@ -2734,15 +2910,34 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         country: string;
         options_json: string;
       }>;
-      const keys = new Set([current.strictKey]);
+      const keys = new Set(current.strictKey ? [current.strictKey] : []);
       return rows.flatMap((row) => {
         const key = strictEmployerKey(row.company);
+        const rowUrls = [
+          row.apply_url,
+          row.url,
+          ...extractObservedApplicationTargetUrls({
+            executionJson: row.execution_json,
+            reviewJson: row.review_json,
+            outcomeJson: row.submission_outcome_json,
+          }),
+        ];
+        // The exact form both reached is evidence of the same posting only
+        // for one employer: a shared intake never carries Employer A's
+        // answer to Employer B.
+        const samePostingUrl = samePostingForEmployers(
+          { urls: rowUrls, strictKeys: [key] },
+          {
+            urls: [...current.urls, ...current.observedUrls],
+            strictKeys: [current.strictKey],
+          },
+        );
         if (
-          !key ||
-          !keys.has(key) ||
+          (!samePostingUrl && (!key || !keys.has(key))) ||
           isEligibilityConflictConfirmKey(row.field_key) ||
           isEligibilityConflictConfirmKey(row.answer_key) ||
           !employerIdentitiesCompatible({
+            samePostingUrl,
             appStrictKey: key,
             appUrls: [row.apply_url, row.url],
             appSiteOrigin: row.site_origin,
@@ -2751,7 +2946,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             targetSiteOrigin: siteOrigin,
             requireSameEmployer: true,
           })
-        ) return [];
+        )
+          return [];
         return [{
           priorRole: { company: row.company, title: row.title },
           // Named as the source when Apply uses it, so the person's list of

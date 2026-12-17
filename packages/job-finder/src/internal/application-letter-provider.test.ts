@@ -4,7 +4,10 @@ import {
 } from "@nestor/contracts";
 import { describe, expect, test, vi } from "vitest";
 
-import { createApplicationLetterProvider } from "./application-letter-provider";
+import {
+  createApplicationLetterProvider,
+  type ApplicationLetterDependencies,
+} from "./application-letter-provider";
 
 /**
  * One application, one letter.
@@ -28,10 +31,7 @@ const REQUEST = {
 
 function provider(
   overrides: {
-    writeLetter?: (input: {
-      prompt: string;
-      priorText: string | null;
-    }) => Promise<string | null>;
+    writeLetter?: ApplicationLetterDependencies["writeLetter"];
     renderLetter?: ReturnType<typeof vi.fn>;
   } = {},
 ) {
@@ -324,4 +324,32 @@ test("renders the person's approved letter word for word without writing or chec
   );
   // Named as the person's letter, not "v1" of this run.
   expect(result.document.label).toBe("Cover letter you approved");
+});
+
+test("the writer is told which form field the letter answers, as the page shows it", async () => {
+  const writeLetter = vi.fn((input: { formField?: unknown }) => {
+    void input;
+    return Promise.resolve("Dear team, I build platforms.");
+  });
+  const letters = provider({ writeLetter });
+  await letters.provide({
+    ...REQUEST,
+    formControl: {
+      ref: "f7",
+      question: "Why do you want to join us?",
+      hint: "Plain text only",
+      maxLength: 1500,
+    },
+    delivery: "text",
+    fileType: null,
+  });
+  expect(writeLetter).toHaveBeenCalledWith(
+    expect.objectContaining({
+      formField: {
+        question: "Why do you want to join us?",
+        hint: "Plain text only",
+        maxLength: 1500,
+      },
+    }),
+  );
 });

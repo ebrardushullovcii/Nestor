@@ -117,7 +117,36 @@ const FIXTURES: Record<string, string> = {
 /** Fields removed from a schema on purpose; stored rows still carry them. */
 const RETIRED_FIELDS: Record<string, readonly string[]> = {
   ResumeDraftSchema: ["claimConfirmations"],
+  ApplicationAuthorityEnvelopeSchema: [
+    "accountCreationAuthorized",
+    "decisionPolicy.stopConditions",
+    "decisionPolicy.answerPolicy.unknownRequiredQuestion",
+    "decisionPolicy.answerPolicy.unknownEligibility",
+    "decisionPolicy.answerPolicy.unknownLegalRequirement",
+  ],
 };
+
+function omitRetiredPaths(
+  value: Record<string, unknown>,
+  retired: readonly string[],
+): Record<string, unknown> {
+  const clone = structuredClone(value);
+  for (const field of retired) {
+    const parts = field.split(".");
+    let cursor: unknown = clone;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      if (cursor === null || typeof cursor !== "object") {
+        cursor = null;
+        break;
+      }
+      cursor = (cursor as Record<string, unknown>)[parts[i]!];
+    }
+    if (cursor !== null && typeof cursor === "object") {
+      delete (cursor as Record<string, unknown>)[parts.at(-1)!];
+    }
+  }
+  return clone;
+}
 
 const fixtureDir = path.join(__dirname, "stored-json");
 
@@ -160,9 +189,7 @@ describe("JSON the job store keeps", () => {
           if (row !== null && typeof row === "object") {
             const retired = RETIRED_FIELDS[name] ?? [];
             expect(result.data).toMatchObject(
-              Object.fromEntries(
-                Object.entries(row).filter(([key]) => !retired.includes(key)),
-              ),
+              omitRetiredPaths(row as Record<string, unknown>, retired),
             );
             for (const field of retired)
               expect(result.data).not.toHaveProperty(field);

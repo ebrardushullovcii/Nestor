@@ -761,6 +761,9 @@ describe("resume import review regressions", () => {
     ["USD70,000 minimum", "USD"],
     ["USD 70,000 minimum", "USD"],
     ["Minimum salary: USD 70,000", "USD"],
+    ["Minimum salary: EUR 70,000 per year", "EUR"],
+    ["Minimum pay: 70,000 GBP annually", "GBP"],
+    ["Minimum pay: $70,000 per year", null],
     ["Minimum: 70,000 EUR", "EUR"],
     ["$70,000 minimum", null],
   ])(

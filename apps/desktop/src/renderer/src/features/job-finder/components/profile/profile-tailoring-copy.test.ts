@@ -37,4 +37,16 @@ describe("aggressive tailoring user copy", () => {
       expect(source, relative).not.toMatch(FORBIDDEN_MORALIZING);
     }
   });
+
+  it("describes the Original resume option accurately without stale prepare-only copy", () => {
+    const original = RESUME_APPROACH_OPTIONS.find(
+      (option) => option.value === "original_resume",
+    );
+    expect(original).toBeTruthy();
+    expect(original?.description).not.toMatch(/prepare-only/i);
+    expect(original?.description).toMatch(/Applying mode/i);
+    for (const option of RESUME_APPROACH_OPTIONS) {
+      expect(option.description).not.toMatch(/prepare-only/i);
+    }
+  });
 });

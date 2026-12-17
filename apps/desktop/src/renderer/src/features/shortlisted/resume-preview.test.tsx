@@ -91,6 +91,27 @@ describe("resume zoom", () => {
     expect(zoom()).toBe("1");
   });
 
+  it("keeps the scrolled desk and zoom while the next document loads", () => {
+    const { rerender } = render(
+      <ResumePaper html="<p>Old</p>" pageCount={2} />,
+    );
+    const desk = screen.getByRole("region");
+    desk.scrollTop = 1100;
+    fireEvent.keyDown(desk, { key: "1" });
+    fireEvent.scroll(desk);
+    rerender(<ResumePaper html="<p>New</p>" pageCount={2} />);
+    const [old, next] = document.querySelectorAll("iframe");
+    expect(old?.style.visibility).toBe("visible");
+    expect(next?.style.visibility).toBe("hidden");
+    fireEvent.load(next!);
+    expect(document.querySelector("iframe")).toBe(next);
+    expect(next?.style.visibility).toBe("visible");
+    expect(screen.getByRole("region")).toBe(desk);
+    expect(desk.scrollTop).toBe(1100);
+    expect(zoom()).toBe("1");
+    expect(screen.getByText("Page 2 of 2")).toBeTruthy();
+  });
+
   it("fits the full archived page into a narrow application record", () => {
     deskWidth = 350;
     render(

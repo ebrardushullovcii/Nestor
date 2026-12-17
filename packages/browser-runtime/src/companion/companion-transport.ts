@@ -60,6 +60,14 @@ export interface CompanionTransport {
   focusTab(browserId: string, tabId: number): Promise<void>;
   attachDebugger(browserId: string, tabId: number): Promise<void>;
   detachDebugger(browserId: string, tabId: number): Promise<void>;
+  /** Convert compositor pixels to CSS pixels, cropping locally in the host.
+   * Never give the page a copy of an image containing other origins. */
+  formatViewportPng?(
+    this: void,
+    png: string,
+    viewport: { width: number; height: number },
+    clip?: { x: number; y: number; width: number; height: number },
+  ): Promise<string>;
   sendCdp<T = Record<string, unknown>>(
     browserId: string,
     tabId: number,

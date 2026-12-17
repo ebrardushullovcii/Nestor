@@ -38,21 +38,6 @@ const POLICY_RULES = {
   version: 1 as const,
   answerPolicy: {
     approvedAnswerSnapshot: { revision: 1, digest: ANSWER_SHA256 },
-    unknownRequiredQuestion: "pause_for_user" as const,
-    unknownEligibility: "pause_for_user" as const,
-    unknownLegalRequirement: "pause_for_user" as const,
-  },
-  stopConditions: {
-    unavailableCredentials: "pause_for_user" as const,
-    loginRequired: "pause_for_user" as const,
-    mfaRequired: "pause_for_user" as const,
-    captcha: "pause_for_user" as const,
-    antiBot: "pause_for_user" as const,
-    accountCreation: "pause_for_user" as const,
-    staleObservation: "pause_for_user" as const,
-    ambiguousFinalControl: "pause_for_user" as const,
-    originDrift: "pause_for_user" as const,
-    outcomeUncertain: "stop_no_retry" as const,
   },
 };
 const POLICY_IDENTITY = {
@@ -218,7 +203,6 @@ describe("desktop main application submission composition", () => {
         scope: { campaignId: null, jobIds: [lineage.jobId] },
         maxApplicationsPerRun: 1,
         intermediateMutationsAuthorized: false,
-        accountCreationAuthorized: false,
         allowedResumeSha256: [RESUME_SHA256],
         allowedOrigins: [origin],
         createdAt: NOW,

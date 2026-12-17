@@ -18,10 +18,12 @@ import {
 } from "./employer-answer-edits";
 import {
   employerIdentitiesCompatible,
+  samePostingForEmployers,
   strictEmployerKey,
 } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
+import { extractObservedApplicationTargetUrls } from "./observed-apply-urls";
 
 type OneRoleRow = {
   task_id: number;
@@ -30,6 +32,9 @@ type OneRoleRow = {
   title: string;
   url: string;
   apply_url: string | null;
+  submission_outcome_json: string | null;
+  execution_json: string | null;
+  review_json: string | null;
   answer_key: string;
   prompt_key: string;
   fact_key: string;
@@ -69,6 +74,7 @@ export function createPriorRoleDecisions(store: JobStore) {
   function oneRoleAnswers(): OneRoleRow[] {
     return sql(
       `SELECT t.id AS task_id, n.application_id, j.company, j.title, j.url, j.apply_url,
+         a.submission_outcome_json, d.execution_json, d.review_json,
          t.answer_key, t.prompt_key, COALESCE(t.fact_key, '') AS fact_key,
          t.input, COALESCE(t.multiple, 0) AS multiple, t.resolved_at,
          ${EFFECTIVE_ANSWER} AS answer, t.answer AS given, e.updated_at AS edited_at,
@@ -78,6 +84,7 @@ export function createPriorRoleDecisions(store: JobStore) {
          COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json
        FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
        JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
+       LEFT JOIN application_details d ON d.application_id = a.id
        ${EMPLOYER_ANSWER_EDIT_JOIN}
        WHERE t.kind = 'question' AND t.input <> 'file'
          AND NOT EXISTS (SELECT 1 FROM forgotten_form_answer_sources w WHERE w.task_id=t.id)
@@ -111,13 +118,34 @@ export function createPriorRoleDecisions(store: JobStore) {
      */
     forApplication(applicationId: number, siteOrigin: string) {
       const row = sql(
-        `SELECT j.company, j.url, j.apply_url FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.id = ?`,
+        `SELECT j.company, j.url, j.apply_url, a.submission_outcome_json,
+                d.execution_json, d.review_json
+         FROM applications a
+         JOIN jobs j ON j.id = a.job_id
+         LEFT JOIN application_details d ON d.application_id = a.id
+         WHERE a.id = ?`,
       ).get(applicationId) as
-        | { company: string; url: string; apply_url: string | null }
+        | {
+            company: string;
+            url: string;
+            apply_url: string | null;
+            submission_outcome_json: string | null;
+            execution_json: string | null;
+            review_json: string | null;
+          }
         | undefined;
-      const strictKey = row ? strictEmployerKey(row.company) : null;
-      if (!row || !strictKey) return [];
-      const urls = [row.apply_url, row.url];
+      if (!row) return [];
+      const strictKey = strictEmployerKey(row.company);
+      const urls = [
+        row.apply_url,
+        row.url,
+        ...extractObservedApplicationTargetUrls({
+          executionJson: row.execution_json,
+          reviewJson: row.review_json,
+          outcomeJson: row.submission_outcome_json,
+        }),
+      ];
+      if (!strictKey && !urls.filter(Boolean).length) return [];
       const own = new Set(
         (
           sql(`SELECT task_id FROM application_needs_you WHERE application_id = ?`).all(
@@ -126,20 +154,38 @@ export function createPriorRoleDecisions(store: JobStore) {
         ).map((link) => link.task_id),
       );
       const seen = new Set<string>();
+      const targetStrictKeys = new Set(strictKey ? [strictKey] : []);
       return oneRoleAnswers()
         .filter((answer) => {
           if (own.has(answer.task_id)) return false;
           const key = strictEmployerKey(answer.company);
-          if (key !== strictKey) return false;
+          const answerUrls = [
+            answer.apply_url,
+            answer.url,
+            ...extractObservedApplicationTargetUrls({
+              executionJson: answer.execution_json,
+              reviewJson: answer.review_json,
+              outcomeJson: answer.submission_outcome_json,
+            }),
+          ];
+          // A shared form shows the same posting only for one employer: an
+          // agency or regional intake never carries another company's
+          // decision here.
+          const samePostingUrl = samePostingForEmployers(
+            { urls: answerUrls, strictKeys: [key] },
+            { urls, strictKeys: [strictKey] },
+          );
+          if (!samePostingUrl && (!strictKey || key !== strictKey)) return false;
           const role = JSON.stringify([answer.task_id, answer.company, answer.title]);
           if (seen.has(role)) return false;
           seen.add(role);
           return employerIdentitiesCompatible({
+            samePostingUrl,
             appStrictKey: key,
             appUrls: [answer.apply_url, answer.url],
             appSiteOrigin: answer.site_origin,
-            targetStrictKeys: new Set([strictKey]),
-            targetUrls: urls,
+            targetStrictKeys,
+            targetUrls: [row.apply_url, row.url],
             targetSiteOrigin: siteOrigin,
             requireSameEmployer: true,
           });

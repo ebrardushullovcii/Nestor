@@ -1154,4 +1154,52 @@ describe("resume vision provider", () => {
       model: "deepseek-v4.1-flash",
     });
   });
+
+  test("vision extraction target contract exposes backupPhone, secondaryEmail, structured location parts, timeZone and search_preferences pay/currency", async () => {
+    const provider = createOpenAiCompatibleResumeVisionProvider({
+      apiKey: "test-key",
+      baseUrl: "https://vision.example.test/v1",
+      model: "gpt-vision-test",
+      apiMode: "chat_completions",
+    });
+    let capturedBody = "";
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      capturedBody = typeof init?.body === "string" ? init.body : "";
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({ candidates: [], notes: [] }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    await provider.extractResumeVision({
+      existingProfile: createProfile(),
+      existingSearchPreferences: createPreferences(),
+      documentBundle: createResumeImportFixtureBundle({
+        id: "vision_contact_fields",
+        pageTexts: [""],
+        blocks: [],
+      }),
+      visionArtifact: createVisionArtifactFixture(),
+    });
+
+    expect(capturedBody).toContain("backupPhone");
+    expect(capturedBody).toContain("secondaryEmail");
+    expect(capturedBody).toContain("currentCity");
+    expect(capturedBody).toContain("currentRegion");
+    expect(capturedBody).toContain("currentCountry");
+    expect(capturedBody).toContain("timeZone");
+    expect(capturedBody).toContain("search_preferences");
+    expect(capturedBody).toContain("salaryCurrency");
+    expect(capturedBody).toContain("compensation");
+  });
 });

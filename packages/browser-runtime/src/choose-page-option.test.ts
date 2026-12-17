@@ -586,7 +586,8 @@ const floatingAjaxCatalogHtml = `
       i === 4321 ? "Riinvest College" : "Institution " + String(i + 1).padStart(4, "0"),
     );
     window.pagesLoaded = 0;
-    window.lastQuery = "";
+    window.scrollPagesLoaded = 0;
+    window.searchQueries = [];
     const trigger = document.getElementById("catalogTrigger");
     let sheet = null;
     let search = null;
@@ -661,6 +662,7 @@ const floatingAjaxCatalogHtml = `
       trigger.setAttribute("aria-expanded", "true");
       currentQuery = "";
       window.pagesLoaded = 0;
+      window.scrollPagesLoaded = 0;
       renderPage(true);
       search.focus();
 
@@ -669,7 +671,7 @@ const floatingAjaxCatalogHtml = `
       });
       search.addEventListener("input", () => {
         currentQuery = search.value;
-        window.lastQuery = currentQuery;
+        if (currentQuery) window.searchQueries.push(currentQuery);
         if (searchTimer) clearTimeout(searchTimer);
         if (pageTimer) clearTimeout(pageTimer);
         loadingMore = false;
@@ -694,6 +696,7 @@ const floatingAjaxCatalogHtml = `
           pageTimer = setTimeout(() => {
             loading.remove();
             loadingMore = false;
+            window.scrollPagesLoaded++;
             renderPage(false);
           }, 80);
         }
@@ -707,35 +710,35 @@ const floatingAjaxCatalogHtml = `
   </script>
 `;
 
-test("floating AJAX-paginated 5,000-item catalog: query filters fast and unfiltered scan stops at remote pagination", async () => {
+test("floating AJAX-paginated 5,000-item catalog: query filters directly and unfiltered scan stops at remote pagination", async () => {
   await withPage(floatingAjaxCatalogHtml, async (page) => {
     const trigger = page.locator("#catalogTrigger");
 
-    // (a) Queried inspection searches the floating auto-focused input directly.
-    const tQueryStart = Date.now();
+    // (a) Queried inspection searches the floating auto-focused input directly without paginating.
     const queried = await inspectPagePicker(page, trigger, {
       query: "Riinvest",
     });
-    const queryMs = Date.now() - tQueryStart;
     expect(queried).toEqual({
       options: ["Riinvest College"],
       searchable: true,
       totalCount: null,
     });
-    expect(queryMs).toBeLessThan(2_000);
+    // Inspection restores the empty field before closing the popup.
+    expect(await page.evaluate("window.searchQueries")).toContain("Riinvest");
+    expect(await page.evaluate("window.scrollPagesLoaded")).toBe(0);
     expect(await page.locator(".catalog-sheet").count()).toBe(0);
 
     // (b) Unfiltered inspection detects remote pagination instead of chasing 250 pages.
-    const tUnfilteredStart = Date.now();
     const unfiltered = await inspectPagePicker(page, trigger);
-    const unfilteredMs = Date.now() - tUnfilteredStart;
     expect(unfiltered.searchable).toBe(true);
     expect(unfiltered.totalCount).toBeNull();
     expect(unfiltered.options.length).toBeGreaterThanOrEqual(20);
     expect(unfiltered.options.length).toBeLessThanOrEqual(40);
     expect(unfiltered.options[0]).toBe("Institution 0001");
-    expect(unfilteredMs).toBeLessThan(3_000);
     expect(await page.evaluate("window.pagesLoaded")).toBeLessThanOrEqual(2);
+    expect(
+      await page.evaluate("window.scrollPagesLoaded"),
+    ).toBeLessThanOrEqual(1);
     expect(await page.locator(".catalog-sheet").count()).toBe(0);
 
     // Selecting via choosePageOption also uses the floating search input.
@@ -748,7 +751,7 @@ test("floating AJAX-paginated 5,000-item catalog: query filters fast and unfilte
   });
 }, 30_000);
 
-test("inline-input multi-select searchable combobox with 244 options scans and filters in < 2s", async () => {
+test("inline-input multi-select searchable combobox with 244 options filters directly and scans linearly under highlight churn", async () => {
   await withPage(
     `
     <style>
@@ -798,8 +801,11 @@ test("inline-input multi-select searchable combobox with 244 options scans and f
       const pills = document.getElementById("pills");
       const search = document.getElementById("countrySearch");
       const list = document.getElementById("countryList");
+      window.scrollEvents = 0;
+      window.renderCalls = 0;
 
       function render(filter) {
+        window.renderCalls++;
         const q = filter.trim().toLowerCase();
         list.replaceChildren();
         const matches = q
@@ -845,6 +851,7 @@ test("inline-input multi-select searchable combobox with 244 options scans and f
       });
       // Simulate highlight/active-descendant churn on every scroll step (previously caused O(N^2)).
       list.addEventListener("scroll", () => {
+        window.scrollEvents++;
         const rows = list.querySelectorAll("li[role='option']");
         const idx = Math.min(rows.length - 1, Math.floor(list.scrollTop / 28));
         list.querySelector(".highlighted")?.classList.remove("highlighted");
@@ -855,30 +862,31 @@ test("inline-input multi-select searchable combobox with 244 options scans and f
     `,
     async (page) => {
       const combo = page.locator("#countryCombo");
-      const isCi = Boolean(
-        process.env.CI && process.env.CI !== "false" && process.env.CI !== "0",
-      );
-      const maxMs = isCi ? 6_000 : 2_000;
 
-      const tQueryStart = Date.now();
       const queried = await inspectPagePicker(page, combo, { query: "Kosovo" });
-      const queryMs = Date.now() - tQueryStart;
       expect(queried).toEqual({
         options: ["Kosovo"],
         searchable: true,
         totalCount: null,
       });
-      expect(queryMs).toBeLessThan(maxMs);
       expect(await page.locator("#countrySearch").inputValue()).toBe("");
+      expect(await page.evaluate("window.scrollEvents")).toBe(0);
+      expect(await page.locator("#countryList").isHidden()).toBe(true);
 
-      const tFullStart = Date.now();
+      await page.evaluate("window.scrollEvents = 0; window.renderCalls = 0;");
+
       const full = await inspectPagePicker(page, combo);
-      const fullMs = Date.now() - tFullStart;
       expect(full.searchable).toBe(true);
       expect(full.totalCount).toBe(244);
       expect(full.options).toHaveLength(244);
+      expect(full.options).toContain("Country 001");
       expect(full.options).toContain("Kosovo");
-      expect(fullMs).toBeLessThan(maxMs);
+      expect(full.options).toContain("Country 244");
+      expect(await page.evaluate("window.renderCalls")).toBe(1);
+      const scrollEvents = await page.evaluate<number>("window.scrollEvents");
+      expect(scrollEvents).toBeGreaterThan(0);
+      expect(scrollEvents).toBeLessThanOrEqual(120);
+      expect(await page.locator("#countryList").isHidden()).toBe(true);
 
       const chosen = await choosePageOption(page, combo, "Kosovo");
       expect(chosen).toMatchObject({
@@ -905,6 +913,7 @@ test("AbortSignal cleanly aborts an in-flight readWholeList and leaves the page 
           li.textContent = "Row " + count;
           list.appendChild(li);
         }
+        window.__onInfiniteBatch?.(count);
       }
       appendBatch();
       list.addEventListener("scroll", () => {
@@ -916,35 +925,38 @@ test("AbortSignal cleanly aborts an in-flight readWholeList and leaves the page 
     `,
     async (page) => {
       const controller = new AbortController();
-      const timer = setTimeout(
-        () => controller.abort(new Error("cancelled")),
-        250,
-      );
-      const started = Date.now();
-      try {
-        await expect(
-          readWholeList(page.locator("#infiniteList"), "Never Matches", {
-            allowRemotePagination: true,
-            signal: controller.signal,
-          }),
-        ).rejects.toThrow("cancelled");
-      } finally {
-        clearTimeout(timer);
-      }
-      expect(Date.now() - started).toBeLessThan(2_000);
+      await page.exposeFunction("__onInfiniteBatch", (count: number) => {
+        if (count >= 60 && !controller.signal.aborted) {
+          controller.abort(new Error("cancelled"));
+        }
+      });
 
-      // Verify the page is still immediately responsive and no cancel globals leaked.
+      await expect(
+        readWholeList(page.locator("#infiniteList"), "Never Matches", {
+          allowRemotePagination: true,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow("cancelled");
+      expect(controller.signal.aborted).toBe(true);
+
+      // Verify the page is still immediately responsive, no cancel globals leaked,
+      // and the scroll loop stopped appending new rows after abort.
       const leakedKeys = await page.evaluate(() =>
         Object.keys(globalThis).filter((key) =>
           key.startsWith("__nestorReadListCancel_"),
         ),
       );
       expect(leakedKeys).toEqual([]);
+      const rowsAfterAbort = await page.evaluate(
+        () => document.querySelectorAll("#infiniteList li").length,
+      );
+      expect(rowsAfterAbort).toBeGreaterThanOrEqual(60);
+      await page.waitForTimeout(100);
       expect(
         await page.evaluate(
           () => document.querySelectorAll("#infiniteList li").length,
         ),
-      ).toBeGreaterThan(20);
+      ).toBe(rowsAfterAbort);
     },
   );
 }, 30_000);
@@ -1527,7 +1539,7 @@ test("readWholeList recovers 100% of rows with honest complete:true on a 150ms d
   );
 }, 30_000);
 
-test("mid-settle AbortSignal exits promptly with AbortError and cleans up listeners/globals", async () => {
+test("mid-settle AbortSignal exits with AbortError and cleans up listeners/globals", async () => {
   await withPage(
     `
     <button id="slowTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="slowList">
@@ -1539,9 +1551,14 @@ test("mid-settle AbortSignal exits promptly with AbortError and cleans up listen
     <script>
       const trigger = document.getElementById("slowTrigger");
       const list = document.getElementById("slowList");
+      window.openCount = 0;
       trigger.onclick = () => {
+        window.openCount++;
         list.hidden = false;
         trigger.setAttribute("aria-expanded", "true");
+        if (list.getAttribute("aria-busy") === "true") {
+          setTimeout(() => window.__onSlowListSettling?.(), 50);
+        }
       };
       trigger.onkeydown = (e) => {
         if (e.key === "Escape") {
@@ -1553,11 +1570,14 @@ test("mid-settle AbortSignal exits promptly with AbortError and cleans up listen
     `,
     async (page) => {
       const trigger = page.locator("#slowTrigger");
+      let onSettling: (() => void) | null = null;
+      await page.exposeFunction("__onSlowListSettling", () => {
+        onSettling?.();
+      });
 
       // (1) Abort during inspectPagePicker -> settle()
       const inspectController = new AbortController();
-      const inspectTimer = setTimeout(() => inspectController.abort(), 180);
-      const inspectStarted = Date.now();
+      onSettling = () => inspectController.abort();
       let inspectErr: unknown;
       try {
         await inspectPagePicker(page, trigger, {
@@ -1566,16 +1586,18 @@ test("mid-settle AbortSignal exits promptly with AbortError and cleans up listen
       } catch (err) {
         inspectErr = err;
       } finally {
-        clearTimeout(inspectTimer);
+        onSettling = null;
       }
       expect(inspectErr).toBeInstanceOf(Error);
       expect((inspectErr as Error).name).toBe("AbortError");
-      expect(Date.now() - inspectStarted).toBeLessThan(1_500);
+      expect(inspectController.signal.aborted).toBe(true);
+      expect(await page.evaluate("window.openCount")).toBe(1);
+      expect(await page.locator("#slowList").isHidden()).toBe(true);
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false");
 
       // (2) Abort during choosePageOption -> settle()
       const chooseController = new AbortController();
-      const chooseTimer = setTimeout(() => chooseController.abort(), 180);
-      const chooseStarted = Date.now();
+      onSettling = () => chooseController.abort();
       let chooseErr: unknown;
       try {
         await choosePageOption(page, trigger, "Never Arrives", {
@@ -1584,11 +1606,12 @@ test("mid-settle AbortSignal exits promptly with AbortError and cleans up listen
       } catch (err) {
         chooseErr = err;
       } finally {
-        clearTimeout(chooseTimer);
+        onSettling = null;
       }
       expect(chooseErr).toBeInstanceOf(Error);
       expect((chooseErr as Error).name).toBe("AbortError");
-      expect(Date.now() - chooseStarted).toBeLessThan(1_500);
+      expect(chooseController.signal.aborted).toBe(true);
+      expect(await page.evaluate("window.openCount")).toBe(2);
 
       // Page stays usable and clean.
       const leakedKeys = await page.evaluate(() =>
@@ -1598,6 +1621,29 @@ test("mid-settle AbortSignal exits promptly with AbortError and cleans up listen
       );
       expect(leakedKeys).toEqual([]);
       expect(await page.locator("#slowList").isHidden()).toBe(true);
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+
+      await page.evaluate(() => {
+        const list = document.getElementById("slowList")!;
+        const button = document.getElementById("slowTrigger")!;
+        list.removeAttribute("aria-busy");
+        list.replaceChildren();
+        const row = document.createElement("li");
+        row.setAttribute("role", "option");
+        row.textContent = "Ready Option";
+        row.onclick = () => {
+          button.textContent = "Ready Option";
+          list.hidden = true;
+          button.setAttribute("aria-expanded", "false");
+        };
+        list.appendChild(row);
+      });
+      expect(
+        await choosePageOption(page, trigger, "Ready Option"),
+      ).toMatchObject({
+        ok: true,
+        observedValue: "Ready Option",
+      });
     },
   );
 }, 30_000);
@@ -1854,12 +1900,16 @@ test("mid-operation AbortSignal cleanup never hangs when requestAnimationFrame i
     </ul>
     <script>
       // Simulate a background/throttled tab where requestAnimationFrame never fires.
+      window.rafCallbacksRun = 0;
+      window.openCount = 0;
       window.requestAnimationFrame = () => 0;
       const trigger = document.getElementById("rafTrigger");
       const list = document.getElementById("rafList");
       trigger.onclick = () => {
+        window.openCount++;
         list.hidden = false;
         trigger.setAttribute("aria-expanded", "true");
+        setTimeout(() => window.__onRafListSettling?.(), 50);
       };
       trigger.onkeydown = (e) => {
         if (e.key === "Escape") {
@@ -1872,20 +1922,28 @@ test("mid-operation AbortSignal cleanup never hangs when requestAnimationFrame i
     async (page) => {
       const trigger = page.locator("#rafTrigger");
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 150);
-      const started = Date.now();
+      await page.exposeFunction("__onRafListSettling", () => {
+        controller.abort();
+      });
       let err: unknown;
       try {
         await inspectPagePicker(page, trigger, { signal: controller.signal });
       } catch (caught) {
         err = caught;
-      } finally {
-        clearTimeout(timer);
       }
       expect(err).toBeInstanceOf(Error);
       expect((err as Error).name).toBe("AbortError");
-      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(controller.signal.aborted).toBe(true);
+      expect(await page.evaluate("window.openCount")).toBe(1);
+      expect(await page.evaluate("window.rafCallbacksRun")).toBe(0);
       expect(await page.locator("#rafList").isHidden()).toBe(true);
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+      const leakedKeys = await page.evaluate(() =>
+        Object.keys(globalThis).filter((key) =>
+          key.startsWith("__nestorReadListCancel_"),
+        ),
+      );
+      expect(leakedKeys).toEqual([]);
     },
   );
 }, 30_000);

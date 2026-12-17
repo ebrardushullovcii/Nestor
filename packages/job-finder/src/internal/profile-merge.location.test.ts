@@ -24,6 +24,22 @@ describe("parseLocationParts", () => {
   );
 
   test.each([
+    ["Copenhagen, Denmark", "Copenhagen", null, "Denmark"],
+    ["Łódź, Poland", "Łódź", null, "Poland"],
+    ["Dublin, Ireland", "Dublin", null, "Ireland"],
+    ["São Paulo, Brazil", "São Paulo", null, "Brazil"],
+  ])(
+    "recognizes an explicitly written country name without dumping it into region: %s",
+    (location, currentCity, currentRegion, currentCountry) => {
+      expect(parseLocationParts(location)).toEqual({
+        currentCity,
+        currentRegion,
+        currentCountry,
+      });
+    },
+  );
+
+  test.each([
     ["Tbilisi, Georgia", "Tbilisi", "Georgia"],
     ["Portland", "Portland", null],
     ["Springfield, Central", "Springfield", "Central"],

@@ -3,11 +3,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiscoveryPageReadError } from "@nestor/contracts";
+import { ApplyExecutionResultSchema, DiscoveryPageReadError } from "@nestor/contracts";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { observeApplicationForm } from "../application-submission-browser-hands";
 import { createCompanionBrowserRuntime } from "./companion-browser-runtime";
+import { readCompositorFrame } from "./companion-frame";
 import {
   createCompanionCdpPage,
   type CompanionCdpPage,
@@ -37,9 +38,22 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
 });
+const detachListeners = new Set<
+  (event: {
+    tabId: number;
+    reason:
+      | "user_takeover"
+      | "debugger_bar_canceled"
+      | "tab_closed"
+      | "browser_disconnected"
+      | "other";
+    detail?: string;
+  }) => void
+>();
 afterEach(async () => {
   await session?.dispose();
   await page?.context().close();
+  detachListeners.clear();
   expect(files.size).toBe(0);
   calls.length = 0;
 });
@@ -77,9 +91,12 @@ async function fixture(
   const listeners = new Set<(event: CompanionCdpEvent) => void>();
   for (const method of [
     "Page.fileChooserOpened",
+    "Page.screencastFrame",
     "Page.javascriptDialogOpening",
     "Network.requestWillBeSent",
+    "Network.requestWillBeSentExtraInfo",
     "Network.responseReceived",
+    "Network.loadingFinished",
     "Network.loadingFailed",
   ] as const) {
     cdp.on(method, (params) => {
@@ -110,7 +127,10 @@ async function fixture(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    onTabDetached: () => () => undefined,
+    onTabDetached: (_id, _tab, listener) => {
+      detachListeners.add(listener);
+      return () => detachListeners.delete(listener);
+    },
     onPageContinue: () => () => undefined,
     waitForNetworkQuiet: () => page.waitForLoadState("networkidle"),
     async sendCdp<T>(
@@ -288,6 +308,110 @@ test.each(["input", "chooser"] as const)(
     expect(files.size).toBe(0);
   },
 );
+
+test("single-frame screenshots follow each new paint and release Chrome for the next read", async () => {
+  const hands = await fixture("<div>Background application</div>");
+  for (const rgb of [
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+  ]) {
+    await page.evaluate((color) => {
+      document.body.style.background = "rgb(" + color.join(",") + ")";
+    }, rgb);
+    const image = await hands.screenshot();
+    const pixel = await page.evaluate(async (src) => {
+      const bitmap = await createImageBitmap(await (await fetch(src)).blob());
+      const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+    }, image.dataUrl);
+    expect(pixel).toEqual(rgb);
+    expect(await hands.readLinkedText()).toContain("Background application");
+  }
+  expect(
+    calls
+      .map((c) => c.method)
+      .filter((name) => /Screencast|captureScreenshot/u.test(name)),
+  ).toEqual(
+    Array.from({ length: 3 }, () => [
+      "Page.startScreencast",
+      "Page.stopScreencast",
+    ]).flat(),
+  );
+});
+
+test("reads one top-level frame, even when Chrome delivers it before the command reply", async () => {
+  const hands = await fixture("<b>Employer</b>");
+  const tab = hands.active;
+  const off = vi.fn();
+  let emit!: (event: CompanionCdpEvent) => void;
+  const transport = tab.options.transport;
+  transport.onCdpEvent = (_id, _tab, listener) => {
+    emit = listener;
+    return off;
+  };
+  const methods: string[] = [];
+  transport.sendCdp = <T,>(
+    _browser: string,
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>,
+  ) => {
+    methods.push(method);
+    if (method === "Page.startScreencast") {
+      expect(params).toMatchObject({ format: "png", maxFramesInFlight: 1 });
+      const frame = {
+        tabId,
+        method: "Page.screencastFrame",
+        params: { data: "other" },
+      };
+      emit({ ...frame, tabId: tabId + 1 });
+      emit({ ...frame, sessionId: "child" });
+      emit({ ...frame, params: { data: "top" } });
+      emit(frame);
+    }
+    return Promise.resolve({} as T);
+  };
+  await expect(readCompositorFrame(tab)).resolves.toBe("top");
+  expect(methods).toEqual(["Page.startScreencast", "Page.stopScreencast"]);
+  expect(off).toHaveBeenCalledOnce();
+});
+
+test("a stopped screenshot removes its listener and stops only its own stream", async () => {
+  const hands = await fixture("<b>Employer</b>");
+  const tab = hands.active;
+  const off = vi.fn();
+  const controller = new AbortController();
+  hands.setSignal(controller.signal);
+  const transport = tab.options.transport;
+  transport.onCdpEvent = () => off;
+  const methods: string[] = [];
+  let occupied = true;
+  transport.sendCdp = <T,>(
+    _browser: string,
+    _tabId: number,
+    method: string,
+  ) => {
+    methods.push(method);
+    if (occupied)
+      return Promise.reject(new Error("Screencast is already active"));
+    if (method === "Page.startScreencast") controller.abort();
+    return Promise.resolve({} as T);
+  };
+  await expect(readCompositorFrame(tab)).rejects.toThrow("already active");
+  expect(methods).toEqual(["Page.startScreencast"]);
+  occupied = false;
+  await expect(readCompositorFrame(tab)).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(methods).toEqual([
+    "Page.startScreencast",
+    "Page.startScreencast",
+    "Page.stopScreencast",
+  ]);
+  expect(off).toHaveBeenCalledTimes(2);
+});
 
 test("picker, toggle, screenshot, action and linked text use the same bound tab", async () => {
   const hands = await fixture(
@@ -1140,7 +1264,10 @@ test("companion runtime readRenderedPage reads local loopback HTML, linked visib
         if (!set.size) listenersByTab.delete(tabId);
       };
     },
-    onTabDetached: () => () => undefined,
+    onTabDetached: (_id, _tab, listener) => {
+      detachListeners.add(listener);
+      return () => detachListeners.delete(listener);
+    },
     onPageContinue: () => () => undefined,
     async sendCdp<T>(
       _browserId: string,
@@ -1434,3 +1561,400 @@ test.each([
     ).toBe(expected ? "true" : "Press");
   },
 );
+
+test("async multipart upload confirmation reports accepted or rejected while native form upload avoids false unconfirmed", async () => {
+  const bytes = Buffer.from("%PDF-1.4 synthetic resume");
+  // Case 1: SmartRecruiters-like async multipart POST after clearing input -> accepted
+  const hands = await fixture(`<section><h2>Resume *</h2>
+    <input type=file id="resume">
+    <button type=button onclick="document.getElementById('resume').click()">Choose</button>
+    <script>
+      document.getElementById("resume").onchange = async (event) => {
+        const file = event.target.files[0];
+        const data = new FormData();
+        data.append("file", file);
+        event.target.value = "";
+        await fetch("/attachment/resume", { method: "POST", body: data });
+      };
+    </script></section>`);
+  const before = await hands.readPage();
+  const buttonRef = before.actions[0]!.ref!;
+  const inputRef = before.controls[0]!.ref!;
+  const uploadResult = await hands.uploadFile(buttonRef, {
+    name: "candidate-resume.pdf",
+    bytes,
+    mimeType: "application/pdf",
+    method: "chooser",
+  });
+  expect(uploadResult).toMatchObject({
+    ok: true,
+    attachedControlRef: inputRef,
+  });
+  const afterAccepted = await hands.readPage();
+  expect(afterAccepted.uploads).toEqual([
+    { fileName: "candidate-resume.pdf", network: "accepted" },
+  ]);
+  expect(afterAccepted.controls[0]?.upload).toMatchObject({
+    selectedFileName: "candidate-resume.pdf",
+    selectedFileSize: bytes.length,
+    network: "accepted",
+    requests: [
+      expect.objectContaining({
+        endpoint: "127.0.0.1:45982/attachment/resume",
+        status: 201,
+        blocked: false,
+      }),
+    ],
+  });
+  await hands.dispose(true);
+  await page.context().close();
+
+  // Case 2: Rejected async multipart POST (HTTP 422) -> rejected
+  const rejectedHands = await fixture(`<input type=file id="resume"><script>
+    document.getElementById("resume").onchange = async (event) => {
+      const file = event.target.files[0];
+      const data = new FormData();
+      data.append("file", file);
+      event.target.value = "";
+      await fetch("/attachment/reject", { method: "POST", body: data });
+    };
+  </script>`);
+  await page.route(origin + "/attachment/reject", (route) =>
+    route.fulfill({
+      status: 422,
+      contentType: "application/json",
+      body: '{"error":"Invalid file"}',
+    }),
+  );
+  const rejBefore = await rejectedHands.readPage();
+  expect(
+    await rejectedHands.uploadFile(rejBefore.controls[0]!.ref!, {
+      name: "candidate-resume.pdf",
+      bytes,
+      mimeType: "application/pdf",
+    }),
+  ).toMatchObject({ ok: true });
+  const afterRejected = await rejectedHands.readPage();
+  expect(afterRejected.uploads).toEqual([
+    { fileName: "candidate-resume.pdf", network: "rejected" },
+  ]);
+  expect(afterRejected.controls[0]?.upload?.network).toBe("rejected");
+  await rejectedHands.dispose(true);
+  await page.context().close();
+
+  // Case 3: Native submitting <form> holding the exact file omits synthetic unconfirmed
+  const nativeHands = await fixture(
+    `<form method="post" enctype="multipart/form-data"><input type=file name="cv"><button type=submit>Submit</button></form>`,
+  );
+  const nativeBefore = await nativeHands.readPage();
+  expect(
+    await nativeHands.uploadFile(nativeBefore.controls[0]!.ref!, {
+      name: "candidate-resume.pdf",
+      bytes,
+      mimeType: "application/pdf",
+    }),
+  ).toMatchObject({ ok: true });
+  const afterNative = await nativeHands.readPage();
+  expect(afterNative.uploads).toBeUndefined();
+  expect(afterNative.controls[0]?.upload).toMatchObject({
+    formSubmits: true,
+    fileName: "candidate-resume.pdf",
+    selectedFileName: "candidate-resume.pdf",
+    selectedFileSize: bytes.length,
+  });
+  expect(afterNative.controls[0]?.upload?.network).toBeUndefined();
+});
+
+test("detaching and closing do not depend on an older Companion replying to pageStatus.clear", async () => {
+  const hands = await fixture("<p>Paused</p>");
+  const transport = hands.primary.options.transport;
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const clear = vi.spyOn(transport, "setPageStatus").mockReturnValue(stalled);
+  const detach = vi.spyOn(transport, "detachDebugger");
+  const close = vi.spyOn(transport, "closeTab");
+  const disposed = hands.dispose(true);
+  try {
+    // Focus restoration and debugger detach both use the real CDP session.
+    // The close must arrive while the extension's clear is still unresolved.
+    await vi.waitFor(() => expect(close).toHaveBeenCalledWith("p", 7));
+    expect(clear).toHaveBeenCalledWith("p", 7, null);
+    expect(detach).toHaveBeenCalledWith("p", 7);
+  } finally {
+    release();
+    await disposed;
+  }
+});
+
+test("user takeover preserves staged upload files while the tab stays open and cleans up on tab_closed", async () => {
+  const hands = await fixture(
+    `<form method="post" enctype="multipart/form-data"><input type=file name="cv"></form>`,
+  );
+  const raw = await hands.readPage();
+  const bytes = Buffer.from("keep until user submits");
+  expect(
+    await hands.uploadFile(raw.controls[0]!.ref!, {
+      name: "handoff.pdf",
+      bytes,
+      mimeType: "application/pdf",
+    }),
+  ).toMatchObject({ ok: true });
+  expect(files.size).toBe(1);
+
+  for (const listener of [...detachListeners]) {
+    listener({ tabId: 7, reason: "user_takeover" });
+  }
+  await hands.dispose(false);
+  // File must remain on disk while Chrome tab is still open with the user.
+  expect(files.size).toBe(1);
+  expect(
+    await page.evaluate(() =>
+      document.querySelector("input")!.files![0]!.text(),
+    ),
+  ).toBe(bytes.toString());
+
+  for (const listener of [...detachListeners]) {
+    listener({ tabId: 7, reason: "tab_closed" });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(files.size).toBe(0);
+});
+
+test("post-send cleanup failure in companion runtime never replaces a submitted result", async () => {
+  const noop = () => Promise.resolve();
+  let closeCalls = 0;
+  let submitted = false;
+  const runtime = createCompanionBrowserRuntime({
+    transport: {
+      getPinnedState: () => ({
+        browserName: "Chromium",
+        pinnedBrowserId: "p",
+        connected: true,
+        profileLabel: null,
+      }),
+      createTab: () => Promise.resolve({ tabId: 42, windowId: 1 }),
+      closeTab: () => {
+        closeCalls += 1;
+        return Promise.reject(new Error("EBUSY close cleanup failure"));
+      },
+      focusTab: noop,
+      attachDebugger: noop,
+      detachDebugger: noop,
+      sendCdp: <T>(_id: string, _tab: number, method: string) => {
+        if (method === "Page.getFrameTree") {
+          return Promise.resolve({
+            frameTree: {
+              frame: { id: "main", loaderId: "l1", url: "https://example.test/apply" },
+            },
+          } as T);
+        }
+        return Promise.resolve({} as T);
+      },
+      setPageStatus: (_id, _tab, value) => {
+        if (submitted || value === null)
+          return Promise.reject(new Error("status cleanup failure"));
+        return Promise.resolve();
+      },
+      waitForNetworkQuiet: noop,
+      writeVerifiedTempUploadFile: vi.fn(),
+      onCdpEvent: () => () => undefined,
+      onTabDetached: () => () => undefined,
+      onPageContinue: () => () => undefined,
+    },
+  });
+  const outcome = await runtime.executeApplicationFlow(
+    "target_site",
+    {
+      mode: "submit_when_ready",
+      applicationPageBindingKey: "app-cleanup-safe",
+      job: { applicationUrl: "https://example.test/apply" },
+      prepareApplicationForm: ({ currentUrl }) => {
+        expect(currentUrl).toBe("https://example.test/apply");
+        submitted = true;
+        return Promise.resolve(ApplyExecutionResultSchema.parse({
+          state: "submitted",
+          summary: "Submitted",
+          detail: "Application submitted.",
+          submittedAt: new Date().toISOString(),
+          outcome: null,
+          nextActionLabel: "Done",
+          blocker: null,
+        }));
+      },
+    } as Parameters<typeof runtime.executeApplicationFlow>[1],
+  );
+  expect(outcome.state).toBe("submitted");
+  expect(closeCalls).toBe(1);
+});
+
+test("closed-shadow chooser clears input and confirms real multipart upload while unrelated traffic never falsely confirms", async () => {
+  const bytes = Buffer.from("%PDF-1.4 synthetic smartrecruiters resume");
+
+  // Case 1: Closed shadow root input cleared synchronously + unrelated beacon/FormData + real multipart POST -> accepted
+  const hands = await fixture(`<section><h2>Resume *</h2>
+    <div id="host"></div>
+    <script>
+      const root = document.getElementById("host").attachShadow({ mode: "closed" });
+      root.innerHTML = '<input type=file id="resume"><button type=button id="btn">Browse files</button>';
+      const input = root.getElementById("resume");
+      root.getElementById("btn").onclick = () => input.click();
+      input.addEventListener("input", async () => {
+        const file = input.files[0];
+        if (!file) return;
+        input.value = "";
+        await fetch("/telemetry", { method: "POST", body: new Uint8Array([1, 2, 3]) });
+        const draft = new FormData();
+        draft.append("step", "1");
+        await fetch("/autosave", { method: "POST", body: draft });
+        const data = new FormData();
+        data.append("file", file);
+        await fetch("/attachment/resume", { method: "POST", body: data });
+      });
+    </script></section>`);
+  await page.route(origin + "/attachment/resume", (route) =>
+    route.fulfill({
+      status: 201,
+      contentType: "application/json",
+      body: JSON.stringify({ id: "att_closed_1", fileName: "candidate-resume.pdf" }),
+    }),
+  );
+  const before = await hands.readPage();
+  const buttonRef = before.actions[0]!.ref!;
+  const inputRef = before.controls[0]!.ref!;
+  const res = await hands.uploadFile(buttonRef, {
+    name: "candidate-resume.pdf",
+    bytes,
+    mimeType: "application/pdf",
+    method: "chooser",
+  });
+  expect(res).toMatchObject({ ok: true, attachedControlRef: inputRef });
+  const after = await hands.readPage();
+  expect(after.uploads).toEqual([
+    { fileName: "candidate-resume.pdf", network: "accepted" },
+  ]);
+  expect(after.controls[0]?.upload?.requests).toEqual([
+    expect.objectContaining({
+      endpoint: "127.0.0.1:45982/attachment/resume",
+      status: 201,
+      blocked: false,
+    }),
+  ]);
+  await hands.dispose(true);
+  await page.context().close();
+
+  // Case 2: Cleared input + ONLY unrelated binary/text-only-FormData/JSON-mention traffic -> stays unconfirmed
+  const falseConfirmHands = await fixture(`<section><h2>Resume *</h2>
+    <input type=file id="resume">
+    <script>
+      document.getElementById("resume").onchange = async (event) => {
+        event.target.value = "";
+        await fetch("/telemetry", {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: new Uint8Array([9, 8, 7]),
+        });
+        const draft = new FormData();
+        draft.append("step", "1");
+        await fetch("/autosave", { method: "POST", body: draft });
+        await fetch("/draft-json", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ note: "candidate-resume.pdf" }),
+        });
+      };
+    </script></section>`);
+  const beforeFalse = await falseConfirmHands.readPage();
+  expect(
+    await falseConfirmHands.uploadFile(beforeFalse.controls[0]!.ref!, {
+      name: "candidate-resume.pdf",
+      bytes,
+      mimeType: "application/pdf",
+    }),
+  ).toMatchObject({ ok: true });
+  const afterFalse = await falseConfirmHands.readPage();
+  expect(afterFalse.uploads).toEqual([
+    { fileName: "candidate-resume.pdf", network: "unconfirmed" },
+  ]);
+  expect(afterFalse.controls[0]?.upload?.network).toBeUndefined();
+  await falseConfirmHands.dispose(true);
+  await page.context().close();
+
+  // Case 3: Dynamically mounted chooser input cleared after async multipart upload -> binds attachedControlRef & accepted
+  const dynamicHands = await fixture(`<section><h2>Resume *</h2>
+    <div id="slot"></div>
+    <button type=button id="trigger">Upload CV</button>
+    <script>
+      document.getElementById("trigger").onclick = () => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.id = "dynamic-resume";
+        document.getElementById("slot").append(input);
+        input.onchange = async () => {
+          const file = input.files[0];
+          const data = new FormData();
+          data.append("file", file);
+          input.value = "";
+          await fetch("/attachment/dynamic", { method: "POST", body: data });
+        };
+        input.click();
+      };
+    </script></section>`);
+  await page.route(origin + "/attachment/dynamic", (route) =>
+    route.fulfill({
+      status: 201,
+      contentType: "application/json",
+      body: JSON.stringify({ id: "att_dyn_1" }),
+    }),
+  );
+  const beforeDyn = await dynamicHands.readPage();
+  const dynUpload = await dynamicHands.uploadFile(beforeDyn.actions[0]!.ref!, {
+    name: "candidate-resume.pdf",
+    bytes,
+    mimeType: "application/pdf",
+    method: "chooser",
+  });
+  expect(dynUpload.ok).toBe(true);
+  if (!dynUpload.ok) throw new Error(dynUpload.error);
+  expect(dynUpload.attachedControlRef).toBeTruthy();
+  const afterDyn = await dynamicHands.readPage();
+  expect(afterDyn.controls[0]?.ref).toBe(dynUpload.attachedControlRef);
+  expect(afterDyn.controls[0]?.upload?.network).toBe("accepted");
+  expect(afterDyn.uploads).toEqual([
+    { fileName: "candidate-resume.pdf", network: "accepted" },
+  ]);
+  await dynamicHands.dispose(true);
+  await page.context().close();
+
+  // Case 4: HTTP 200 JSON refusal body -> rejected (not accepted)
+  const jsonRejectHands = await fixture(`<input type=file id="resume"><script>
+    document.getElementById("resume").onchange = async (event) => {
+      const file = event.target.files[0];
+      const data = new FormData();
+      data.append("file", file);
+      event.target.value = "";
+      await fetch("/attachment/json-error", { method: "POST", body: data });
+    };
+  </script>`);
+  await page.route(origin + "/attachment/json-error", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: false, error: "File format not allowed" }),
+    }),
+  );
+  const beforeJsonReject = await jsonRejectHands.readPage();
+  expect(
+    await jsonRejectHands.uploadFile(beforeJsonReject.controls[0]!.ref!, {
+      name: "candidate-resume.pdf",
+      bytes,
+      mimeType: "application/pdf",
+    }),
+  ).toMatchObject({ ok: true });
+  const afterJsonReject = await jsonRejectHands.readPage();
+  expect(afterJsonReject.uploads).toEqual([
+    { fileName: "candidate-resume.pdf", network: "rejected" },
+  ]);
+  expect(afterJsonReject.controls[0]?.upload?.network).toBe("rejected");
+});

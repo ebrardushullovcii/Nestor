@@ -84,6 +84,7 @@ export const ApplicationDocumentEvidenceRefSchema = z.object({
     "project",
     "proof_bank",
     "skill",
+    "user_edit",
   ]),
   label: NonEmptyStringSchema.max(240),
   text: NonEmptyStringSchema.max(2_000),

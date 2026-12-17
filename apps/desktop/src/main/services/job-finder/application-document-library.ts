@@ -24,7 +24,8 @@ interface ApplicationDocumentIndex {
 export interface ApplicationDocumentGrounding {
   profile: CandidateProfile;
   job: SavedJob;
-  applicationRecord: ApplicationRecord;
+  /** Only the record's identity is kept with the document. */
+  applicationRecord: Pick<ApplicationRecord, "id" | "jobId">;
   question: ApplicationQuestionRecord | null;
 }
 
@@ -58,6 +59,33 @@ export class ApplicationDocumentLibraryError extends Error {
 
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function documentJob(
+  job: SavedJob,
+  applicationRecord: ApplicationDocumentGrounding["applicationRecord"],
+): ApplicationDocumentRevision["job"] {
+  if (applicationRecord.jobId !== job.id) {
+    throw new ApplicationDocumentLibraryError(
+      "The application record does not belong to the selected job.",
+    );
+  }
+  return {
+    jobId: job.id,
+    applicationRecordId: applicationRecord.id,
+    sourceJobId: job.sourceJobId,
+    canonicalUrl: job.canonicalUrl,
+    title: job.title,
+    company: job.company,
+    jobDigest: digest({
+      id: job.id,
+      sourceJobId: job.sourceJobId,
+      canonicalUrl: job.canonicalUrl,
+      title: job.title,
+      company: job.company,
+      description: job.description,
+    }),
+  };
 }
 
 function parseIndex(value: unknown): ApplicationDocumentIndex {
@@ -503,11 +531,7 @@ export class ApplicationDocumentLibrary {
       }
 
       const { profile, job, applicationRecord, question } = input.grounding;
-      if (applicationRecord.jobId !== job.id) {
-        throw new ApplicationDocumentLibraryError(
-          "The application record does not belong to the selected job.",
-        );
-      }
+      const lineage = documentJob(job, applicationRecord);
       const hasWrittenContent = Boolean(input.writtenContent?.trim());
       const evidence = selectRelevantEvidence({
         evidence: collectGroundedEvidence(profile),
@@ -531,22 +555,7 @@ export class ApplicationDocumentLibrary {
         status: "proposed",
         createdAt: latest?.createdAt ?? timestamp,
         updatedAt: timestamp,
-        job: {
-          jobId: job.id,
-          applicationRecordId: applicationRecord.id,
-          sourceJobId: job.sourceJobId,
-          canonicalUrl: job.canonicalUrl,
-          title: job.title,
-          company: job.company,
-          jobDigest: digest({
-            id: job.id,
-            sourceJobId: job.sourceJobId,
-            canonicalUrl: job.canonicalUrl,
-            title: job.title,
-            company: job.company,
-            description: job.description,
-          }),
-        },
+        job: lineage,
         question: questionLineage,
         content:
           input.writtenContent?.trim() ||
@@ -611,60 +620,110 @@ export class ApplicationDocumentLibrary {
       if (document.status !== "proposed") {
         return document;
       }
-      // The saved file keeps a name a person can read in Profile › Files and
-      // an employer sees on upload: what it is, for which job, which version.
-      const temporaryDirectory = path.join(
-        this.rootDirectory,
-        `${document.id}-r${document.revision}`,
+      return this.storeApproved(index, document);
+    });
+  }
+
+  /** Save the person's exact revision directly. No profile-based generation
+   * runs here, and a failed file import must not leave a generated draft. */
+  saveEditedCoverLetter(input: {
+    job: SavedJob;
+    applicationRecord: ApplicationDocumentGrounding["applicationRecord"];
+    text: string;
+  }): Promise<ApplicationDocumentRevision> {
+    return this.runExclusive(async () => {
+      const job = documentJob(input.job, input.applicationRecord);
+      const index = await this.readIndex();
+      const previous = index.revisions.findLast(
+        (entry) =>
+          entry.kind === "cover_letter" &&
+          entry.job.jobId === job.jobId &&
+          entry.job.applicationRecordId === job.applicationRecordId,
       );
-      const temporaryPath = path.join(
-        temporaryDirectory,
-        approvedDocumentFileName(document),
-      );
-      await mkdir(temporaryDirectory, { recursive: true, mode: 0o700 });
-      await writeFile(temporaryPath, document.content, {
-        flag: "wx",
-        mode: 0o600,
+      const content = input.text.trim();
+      const timestamp = this.now().toISOString();
+      const evidence: ApplicationDocumentRevision["evidence"] = [{
+        id: `user_edit.${digest(content)}`,
+        source: "user_edit",
+        label: "Your edit in Applications",
+        text: "You saved this wording for this application.",
+      }];
+      const document = ApplicationDocumentRevisionSchema.parse({
+        id: previous?.id ?? `application_document_${randomUUID()}`,
+        revision: (previous?.revision ?? 0) + 1,
+        kind: "cover_letter",
+        status: "proposed",
+        createdAt: previous?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        job,
+        question: previous?.question ?? null,
+        content,
+        evidence,
+        evidenceDigest: digest(evidence),
+        authorship: "user_edited",
       });
-      try {
-        const imported = await this.candidateAssets.importFromSourcePath(
-          temporaryPath,
-          {
-            kind:
-              document.kind === "cover_letter"
-                ? "cover_letter"
-                : "application_response",
-            sensitivity: "sensitive",
-            consentScope: "job_application_attachment",
-            retention: "until_deleted",
-            forJob: {
-              jobId: document.job.jobId,
-              title: document.job.title.slice(0, 300),
-              company: document.job.company.slice(0, 300),
-            },
+      index.revisions.push(document);
+      return this.storeApproved(index, document);
+    });
+  }
+
+  private async storeApproved(
+    index: ApplicationDocumentIndex,
+    document: ApplicationDocumentRevision,
+  ): Promise<ApplicationDocumentRevision> {
+    // The saved file keeps a name a person can read in Profile › Files and
+    // an employer sees on upload: what it is, for which job, which version.
+    const temporaryDirectory = path.join(
+      this.rootDirectory,
+      `${document.id}-r${document.revision}`,
+    );
+    const temporaryPath = path.join(
+      temporaryDirectory,
+      approvedDocumentFileName(document),
+    );
+    await mkdir(temporaryDirectory, { recursive: true, mode: 0o700 });
+    await writeFile(temporaryPath, document.content, {
+      flag: "wx",
+      mode: 0o600,
+    });
+    try {
+      const imported = await this.candidateAssets.importFromSourcePath(
+        temporaryPath,
+        {
+          kind:
+            document.kind === "cover_letter"
+              ? "cover_letter"
+              : "application_response",
+          sensitivity: "sensitive",
+          consentScope: "job_application_attachment",
+          retention: "until_deleted",
+          forJob: {
+            jobId: document.job.jobId,
+            title: document.job.title.slice(0, 300),
+            company: document.job.company.slice(0, 300),
           },
-        );
-        if (imported.status !== "imported") {
-          throw new ApplicationDocumentLibraryError(
-            "The approved document could not be added to candidate assets.",
-          );
-        }
-        const approved = ApplicationDocumentRevisionSchema.parse({
-          ...document,
-          status: "approved",
-          updatedAt: this.now().toISOString(),
-          approvedAt: this.now().toISOString(),
-          outputAsset: imported.asset,
-        });
-        this.replaceRevision(index, approved);
-        await this.writeIndex(index);
-        return approved;
-      } finally {
-        await rm(temporaryDirectory, { recursive: true, force: true }).catch(
-          () => undefined,
+        },
+      );
+      if (imported.status !== "imported") {
+        throw new ApplicationDocumentLibraryError(
+          "The approved document could not be added to candidate assets.",
         );
       }
-    });
+      const approved = ApplicationDocumentRevisionSchema.parse({
+        ...document,
+        status: "approved",
+        updatedAt: this.now().toISOString(),
+        approvedAt: this.now().toISOString(),
+        outputAsset: imported.asset,
+      });
+      this.replaceRevision(index, approved);
+      await this.writeIndex(index);
+      return approved;
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
   }
 
   async getApproved(documentId: string, expectedRevision: number) {

@@ -440,3 +440,19 @@ test("cover letter prompt enforces a unified candidate voice and avoids meta-tai
   expect(request.prompt).toContain("verbatim copy-paste of multi-metric resume bullets");
   expect(request.prompt).toContain("40-word metric-packed sentences");
 });
+
+test("the letter request never asks the writer to leave notes for the person in the letter", () => {
+  const request = buildCoverLetterRequest({
+    sources: sources("Own the internal platform. Full-time, on site in Berlin."),
+    preference: {
+      tone: "plain_professional",
+      length: "standard",
+      language: null,
+      sample: null,
+    },
+  });
+  expect(request.prompt).not.toContain("flag it for the person");
+  expect(request.prompt).toContain(
+    "the letter goes to the employer, so it never contains notes, flags or questions for the person",
+  );
+});

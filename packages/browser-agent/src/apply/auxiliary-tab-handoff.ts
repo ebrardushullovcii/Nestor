@@ -243,6 +243,7 @@ export interface AuxiliaryTabFormState extends ReviewFormBucket {
   postSendSupersededControlLabels: Set<string>;
   postSendSupersededDocumentIds: Set<string>;
   fileInputObserved: boolean;
+  fileInputRoutes?: Set<string | null>;
   uploadsAttempted: number;
   hasFormWork: boolean;
   lastWorkOrder: number;
@@ -289,6 +290,7 @@ export function createAuxiliaryTabFormState(
     postSendSupersededControlLabels: new Set(),
     postSendSupersededDocumentIds: new Set(),
     fileInputObserved: false,
+    fileInputRoutes: new Set(),
     uploadsAttempted: 0,
     hasFormWork: false,
     lastWorkOrder: 0,
@@ -325,6 +327,7 @@ export function resetAuxiliaryTabFormForRouteChange(
     tabState.postSendSupersededControlLabels.clear();
     tabState.postSendSupersededDocumentIds.clear();
     tabState.fileInputObserved = false;
+    tabState.fileInputRoutes?.clear();
     tabState.uploadsAttempted = 0;
     tabState.entryUrl = null;
     tabState.hasFormWork = false;
@@ -1005,6 +1008,7 @@ export function collectOwnBrowserAuxiliaryAttachments(input: {
 }
 
 export function captureOwnBrowserAuxiliaryHandoff(input: {
+  activeHandoff?: boolean;
   forPerson: readonly ApplyPersonRequest[] | undefined;
   before: ApplyFormObservation;
   isPrivateTab: (observation: ApplyFormObservation, tabId: string) => boolean;
@@ -1029,7 +1033,7 @@ export function captureOwnBrowserAuxiliaryHandoff(input: {
         item.onPage === "own_browser",
     ),
   );
-  if (!hasOwnBrowser) return null;
+  if (!hasOwnBrowser && !input.activeHandoff) return null;
   const selected = selectOwnBrowserAuxiliaryTab({
     before: input.before,
     isPrivateTab: input.isPrivateTab,

@@ -6,6 +6,7 @@ import type {
   BrowserPageImage,
   BrowserPointerInput,
 } from "@nestor/contracts";
+import { readCompositorFrame } from "./companion-frame";
 import type { CompanionTab } from "./companion-tab";
 
 export async function dispatchPointer(
@@ -102,14 +103,22 @@ export async function captureImage(
 ): Promise<BrowserPageImage> {
   const [main, ...children] = await tab.refreshFrames();
   if (!main) throw new Error("The page has closed.");
-  const view = await tab.call<{
-    width: number;
-    height: number;
-    scrollX: number;
-    scrollY: number;
-  }>(
+  // The first available frame can still contain the previous DOM paint.
+  // Wait across a paint when possible. Minimized windows can suspend rAF.
+  const view = await tab.call<{ width: number; height: number }>(
     main,
-    "function(){return {width:innerWidth,height:innerHeight,scrollX,scrollY}}",
+    `function(){
+      return new Promise(resolve => {
+        const ready = () => {
+          clearTimeout(timer);
+          resolve({width:innerWidth,height:innerHeight});
+        };
+        const timer = setTimeout(ready, 250);
+        if (typeof requestAnimationFrame === "function")
+          requestAnimationFrame(() => requestAnimationFrame(ready));
+        else ready();
+      });
+    }`,
   );
   const viewport = { width: view.width, height: view.height };
   const frames = await Promise.all(
@@ -134,30 +143,25 @@ export async function captureImage(
     const box = matches.length === 1 ? matches[0]?.bounds : null;
     if (!box)
       throw new Error("Frame missing or ambiguous. Take another screenshot.");
-    const x = Math.max(0, box.x),
-      y = Math.max(0, box.y);
+    const x = Math.max(0, Math.floor(box.x)),
+      y = Math.max(0, Math.floor(box.y));
     bounds = {
       x,
       y,
-      width: Math.min(view.width, box.x + box.width) - x,
-      height: Math.min(view.height, box.y + box.height) - y,
+      width: Math.min(view.width, Math.ceil(box.x + box.width)) - x,
+      height: Math.min(view.height, Math.ceil(box.y + box.height)) - y,
     };
     if (bounds.width <= 0 || bounds.height <= 0)
       throw new Error("Frame is outside the viewport.");
   }
-  const { data } = await tab.send<{ data: string }>("Page.captureScreenshot", {
-    format: "png",
-    ...(name && name !== "main"
-      ? {
-          clip: {
-            ...bounds,
-            x: bounds.x + view.scrollX,
-            y: bounds.y + view.scrollY,
-            scale: 1,
-          },
-        }
-      : {}),
-  });
+  const frame = await readCompositorFrame(tab);
+  const clip = name && name !== "main" ? bounds : undefined;
+  const { formatViewportPng } = tab.options.transport;
+  if (clip && !formatViewportPng) throw new Error("This browser cannot crop a frame.");
+  const data = formatViewportPng
+    ? await formatViewportPng(frame, viewport, clip)
+    : frame;
+  tab.check();
   return {
     dataUrl: "data:image/png;base64," + data,
     bounds,
@@ -229,23 +233,41 @@ export async function upload(
   try {
     if (file.method === "drop" && !direct) {
       const { x, y } = await tab.point(ref);
+      const tracked = tab.network.rememberSelection(
+        file.name,
+        file.bytes.byteLength,
+        file.mimeType,
+      );
       tab.uploads.add(temp);
-      for (const type of ["dragEnter", "dragOver", "drop"])
-        await tab.send("Input.dispatchDragEvent", {
-          type,
-          x,
-          y,
-          data: { items: [], files: [temp.path], dragOperationsMask: 1 },
-        });
+      try {
+        for (const type of ["dragEnter", "dragOver", "drop"])
+          await tab.send("Input.dispatchDragEvent", {
+            type,
+            x,
+            y,
+            data: { items: [], files: [temp.path], dragOperationsMask: 1 },
+          });
+      } catch (error) {
+        tab.network.forgetSelection(tracked);
+        throw error;
+      }
+      tab.selections.set(ref, tracked);
+      await tab.network.waitForUploadSettle(tracked, {
+        startWaitMs: 250,
+        maxWaitMs: 1_500,
+        signal: tab.signal,
+      });
       return {
         ok: true,
         observedValue: "File dropped. Check the page for its response.",
       };
     }
     objectId = direct ? await tab.elementId(ref) : await chooseFile(tab, ref);
-    // Some sites start reading the file and clear the input synchronously.
-    // Observe the native selection in our isolated world, without claiming
-    // that a selection proves successful delivery to the employer.
+    // Some sites start reading the file and clear the input synchronously,
+    // including inputs inside closed shadow roots whose composedPath stops at
+    // the shadow host on window. Capture on window, input.getRootNode() (the
+    // document or closed shadow root), and input itself without claiming that
+    // a selection proves successful delivery to the employer.
     await tab.call(
       world,
       `function(name, size, input) {
@@ -254,10 +276,13 @@ export async function upload(
         const matches = () => Array.from(input.files ?? []).some(f => f.name === name && f.size === size);
         const state = { matches, selected: false, controller: new AbortController() };
         const observe = event => {
-          if (event.isTrusted && event.composedPath().includes(input) && matches()) state.selected = true;
+          if (event.isTrusted && (event.target === input || event.composedPath().includes(input)) && matches()) state.selected = true;
         };
         this.fileSelections.set(input, state);
-        for (const target of [window, input]) {
+        const root = typeof input.getRootNode === "function" ? input.getRootNode() : null;
+        const targets = new Set([window, input]);
+        if (root && typeof root.addEventListener === "function") targets.add(root);
+        for (const target of targets) {
           for (const type of ["input", "change"])
             target.addEventListener(type, observe, { capture: true, signal: state.controller.signal });
         }
@@ -267,8 +292,13 @@ export async function upload(
     );
     // Chrome can hold the file open after the input has already reset.
     // Keep the verified bytes available for later reads through tab disposal.
+    const tracked = tab.network.rememberSelection(
+      file.name,
+      file.bytes.byteLength,
+      file.mimeType,
+    );
     tab.uploads.add(temp);
-    let selection: { held: boolean; selected: boolean };
+    let selection: { held: boolean; selected: boolean; inputRef: string | null };
     try {
       await tab.send(
         "DOM.setFileInputFiles",
@@ -277,17 +307,32 @@ export async function upload(
       );
       selection = await tab.call(
         world,
-        `function(input) {
+        `function(prefix, input) {
           const state = this.fileSelections.get(input);
-          const result = { held: state.matches(), selected: state.selected };
+          let inputRef = this.ids?.get(input)?.c ?? null;
+          if (!inputRef && input.isConnected && this.ids && this.nodes && this.counts) {
+            const ids = this.ids.get(input) ?? {};
+            this.ids.set(input, ids);
+            const ordinal = this.counts.c ?? 0;
+            inputRef = prefix + "c" + ordinal;
+            this.counts.c = ordinal + 1;
+            ids.c = inputRef;
+            this.nodes.set(inputRef, new WeakRef(input));
+          }
+          const result = {
+            held: state.matches(),
+            selected: state.selected,
+            inputRef,
+          };
           state.controller.abort();
           this.fileSelections.delete(input);
           return result;
         }`,
-        [],
+        [world.prefix],
         [objectId],
       );
     } catch (error) {
+      tab.network.forgetSelection(tracked);
       await tab
         .call(
           world,
@@ -298,21 +343,48 @@ export async function upload(
         .catch(() => undefined);
       throw error;
     }
-    if (!selection.held && !selection.selected)
-      throw new Error(
-        "The file input did not show a selection matching the expected name and size.",
-      );
-    tab.selections.set(ref, { name: file.name, size: file.bytes.byteLength });
+    let settled = false;
+    if (!selection.held && !selection.selected) {
+      // A detached programmatic input created on click can clear itself in its
+      // own oninput handler before our target-phase listener runs; confirm via
+      // a correlated HTTP carrier before rejecting the selection.
+      await tab.network.waitForUploadSettle(tracked, {
+        startWaitMs: 250,
+        maxWaitMs: 1_500,
+        signal: tab.signal,
+      });
+      settled = true;
+      if (!tab.network.uploadEvidence(tracked)) {
+        tab.network.forgetSelection(tracked);
+        throw new Error(
+          "The file input did not show a selection matching the expected name and size.",
+        );
+      }
+    }
+    if (selection.inputRef && !tab.refs.has(selection.inputRef)) {
+      tab.refs.set(selection.inputRef, world);
+    }
+    const attachedRef = direct ? ref : (selection.inputRef ?? undefined);
+    tab.selections.set(attachedRef ?? ref, tracked);
+    if (!settled) {
+      await tab.network.waitForUploadSettle(tracked, {
+        startWaitMs: selection.held ? 120 : 250,
+        maxWaitMs: 1_500,
+        signal: tab.signal,
+      });
+    }
     return {
       ok: true,
       observedValue: selection.held
         ? file.name
         : file.name +
           " was selected, then the page cleared the input. Check the site's upload response.",
-      ...(direct ? { attachedControlRef: ref } : {}),
+      ...(attachedRef ? { attachedControlRef: attachedRef } : {}),
     };
   } finally {
     if (objectId) await tab.release(world, objectId);
-    if (!tab.uploads.has(temp)) await temp.dispose();
+    // Never let a transient Windows file-lock cleanup error overwrite an
+    // upload error or surface as a failed operation.
+    if (!tab.uploads.has(temp)) await temp.dispose().catch(() => undefined);
   }
 }

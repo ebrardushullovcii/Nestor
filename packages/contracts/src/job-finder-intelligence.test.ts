@@ -331,19 +331,24 @@ describe("conservative company entities", () => {
     expect(isListableCompanyName("   ")).toBe(false);
   });
 
-  it("excludes job titles mis-read as employers from listable companies", () => {
+  it("does not apply role-noun or age-token regex classifiers to company names (ADR 0079)", () => {
     for (const name of [
-      "Senior DevOps Engineer",
-      "Customer Service Representative",
-      "Power Platform Solutions Architect",
-      "Staff Accountant",
-      "Registered Nurse (Nights)",
+      "Shaw Industries",
+      "Acme Logistics",
+      "Lead Bank",
+      "Nordic Architects",
+      "Beacon Associates",
+      "24h Media",
     ]) {
-      expect(isListableCompanyName(name)).toBe(false);
-    }
-    for (const name of ["Shaw Industries", "Acme Logistics", "Lead Bank"]) {
       expect(isListableCompanyName(name)).toBe(true);
     }
+    expect(sanitizeEmployerLabel("Beacon Associates")).toBe(
+      "Beacon Associates",
+    );
+    expect(sanitizeObservedEmployerLabel("Beacon Associates")).toBe(
+      "Beacon Associates",
+    );
+    expect(normalizeEmployerKey("Beacon Associates")).toBe("beacon associates");
   });
 
   it("excludes privacy-policy and site chrome shells from listable companies", () => {

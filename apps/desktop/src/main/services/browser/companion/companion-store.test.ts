@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -85,4 +86,60 @@ describe("Main-only companion storage", () => {
     await file.dispose();
     expect(await readdir(join(userData, "companion-uploads"))).toEqual([]);
   });
+
+  it(
+    "defers Windows EBUSY locked upload cleanup instead of failing and removes it once unlocked",
+    async () => {
+      const bytes = Buffer.from("%PDF-1.4 locked upload");
+      const input = {
+        bytes,
+        fileName: "resume.pdf",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+      const file = await writeVerifiedTempUploadFile(userData, input);
+      if (process.platform !== "win32") {
+        await expect(file.dispose()).resolves.toBeUndefined();
+        expect(await readdir(join(userData, "companion-uploads"))).toEqual([]);
+        return;
+      }
+      const escaped = file.path.replace(/'/g, "''");
+      const holder = spawn(
+        "powershell",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-Command",
+          `$fs = [System.IO.File]::Open('${escaped}', 'Open', 'Read', 'Read'); Write-Output 'LOCKED'; [Console]::In.ReadLine() | Out-Null; $fs.Close()`,
+        ],
+        { stdio: ["pipe", "pipe", "pipe"] },
+      );
+      try {
+        await new Promise<void>((resolve, reject) => {
+          holder.once("error", reject);
+          holder.stdout.once("data", () => resolve());
+        });
+        // Real Windows FileShare.Read handle triggers EBUSY on unlink/rm;
+        // dispose() must defer removal rather than throwing EBUSY or leaking paths.
+        await expect(file.dispose()).resolves.toBeUndefined();
+        expect(
+          (await readdir(join(userData, "companion-uploads"))).length,
+        ).toBe(1);
+      } finally {
+        holder.stdin.write("\n");
+        holder.stdin.end();
+        await new Promise<void>((resolve) =>
+          holder.once("exit", () => resolve()),
+        );
+      }
+      // Deferred retry cleans up the staging directory once the handle closes.
+      const deadline = Date.now() + 8_000;
+      while (Date.now() < deadline) {
+        if ((await readdir(join(userData, "companion-uploads"))).length === 0)
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(await readdir(join(userData, "companion-uploads"))).toEqual([]);
+    },
+    15_000,
+  );
 });

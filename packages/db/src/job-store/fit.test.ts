@@ -1378,3 +1378,279 @@ test("rescoring an ineligible_listing job restores it to Found when no longer bl
   });
   expect(store.stageCounts()).toMatchObject({ found: 1, hidden: 2 });
 });
+
+const staleOf = (id: number) =>
+  (store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(id) as { fit_stale: number })
+    .fit_stale;
+
+test("availability, redirect, and active-feed absence facts invalidate cached fit, and a fresh live employer snapshot clears stale unavailability", () => {
+  const [absentJob, notFoundJob] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(10),
+        sourceId: "active-feed-src",
+        sourceLabel: "Active Feed",
+        url: "https://employer.example.test/jobs/10",
+      },
+      {
+        ...job(11),
+        sourceId: "board-src",
+        sourceLabel: "Board",
+        url: "https://board.example.test/jobs/11",
+        applyUrl: "https://employer.example.test/jobs/11",
+      },
+    ],
+  }).added as [number, number];
+
+  store.setFit([
+    { id: absentJob, score: 88, summary: "Strong fit.", reasons: [], gaps: [] },
+    { id: notFoundJob, score: 86, summary: "Strong fit.", reasons: [], gaps: [] },
+  ]);
+  expect(staleOf(absentJob)).toBe(0);
+  expect(staleOf(notFoundJob)).toBe(0);
+
+  // Presence on an active feed must NOT churn fit_stale.
+  const fitEvents: { cause: string; ids: number[] | null }[] = [];
+  const stop = store.onChange((c) => {
+    if (c.cause === "fit") fitEvents.push({ cause: c.cause, ids: c.ids });
+  });
+  const firstRead = store.recordActiveFeedRead({
+    sourceId: "active-feed-src",
+    liveUrls: ["https://employer.example.test/jobs/10"],
+    observedAt: Date.parse("2026-12-10T10:00:00.000Z"),
+  });
+  expect(firstRead.changedJobIds).toEqual([]);
+  expect(staleOf(absentJob)).toBe(0);
+  expect(fitEvents).toHaveLength(0);
+
+  // Disappearing from a complete active-feed read sets fit_stale = 1, reports changedJobIds and notifies fit.
+  const secondRead = store.recordActiveFeedRead({
+    sourceId: "active-feed-src",
+    liveUrls: [],
+    observedAt: Date.parse("2026-12-11T10:00:00.000Z"),
+  });
+  expect(secondRead.changedJobIds).toEqual([absentJob]);
+  expect(staleOf(absentJob)).toBe(1);
+  expect(fitEvents).toContainEqual({ cause: "fit", ids: [absentJob] });
+  stop();
+
+  // Persisting atsAvailabilityEvidence on a previously high-fit job marks fit_stale = 1.
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(11),
+        sourceId: "board-src",
+        sourceLabel: "Board",
+        url: "https://board.example.test/jobs/11",
+        applyUrl: "https://employer.example.test/jobs/11",
+        facts: {
+          fullListingRead: true,
+          atsAvailabilityEvidence: {
+            provider: "employer_page",
+            requestedUrl: "https://employer.example.test/jobs/11",
+            observedUrl: "https://employer.example.test/jobs/11",
+            observedAt: "2026-12-11T10:00:00.000Z",
+            reason: "http_not_found",
+            status: 404,
+            detail: "HTTP 404",
+          },
+        },
+      },
+    ],
+  });
+  expect(staleOf(notFoundJob)).toBe(1);
+  expect(store.getJob(notFoundJob)?.facts.atsAvailabilityEvidence?.status).toBe(404);
+
+  // A subsequent live employerPosting snapshot clears stale atsAvailabilityEvidence.
+  store.setFit([
+    { id: notFoundJob, score: 10, summary: "Unavailable.", reasons: [], gaps: [] },
+  ]);
+  expect(staleOf(notFoundJob)).toBe(0);
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(11),
+        sourceId: "board-src",
+        sourceLabel: "Board",
+        url: "https://board.example.test/jobs/11",
+        applyUrl: "https://employer.example.test/jobs/11",
+        facts: {
+          fullListingRead: true,
+          employerPosting: {
+            pageUrl: "https://employer.example.test/jobs/11",
+            title: "Role 11",
+            jobLocations: ["Remote - Europe"],
+          },
+        },
+      },
+    ],
+  });
+  expect(store.getJob(notFoundJob)?.facts.atsAvailabilityEvidence).toBeUndefined();
+  expect(staleOf(notFoundJob)).toBe(1);
+});
+
+test("setFit respects an explicit user Show again restore of an ineligible_listing job instead of re-hiding it", () => {
+  const [restoredId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [job(20)],
+  }).added as [number];
+
+  const blockedFit = {
+    id: restoredId,
+    score: 12,
+    summary: "US work authorization required.",
+    reasons: [],
+    gaps: ["US work authorization"],
+    eligibility: {
+      assessment: "blocked" as const,
+      explanation: "Requires US work authorization.",
+      quote: "US authorized only",
+      kind: "country_remote" as const,
+      countries: ["US"],
+    },
+  };
+  store.setFit([blockedFit]);
+  expect(store.getJob(restoredId)).toMatchObject({
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+  });
+
+  // User explicitly restores the job to Found ("Show again").
+  const move = store.moveJobs({
+    selection: { ids: [restoredId] },
+    to: "found",
+  });
+  expect(move.moved).toBe(1);
+  expect(store.getJob(restoredId)?.stage).toBe("found");
+
+  // A subsequent rescore that still reports blocked must keep the job in Found.
+  store.setFit([{ ...blockedFit, score: 15 }]);
+  expect(store.getJob(restoredId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+    fitScore: 15,
+  });
+  expect(store.getJob(restoredId)?.hideOwner).toBeUndefined();
+});
+
+test("previewSavedJobsRescore uses exact published paid rates for muse-ember-1.1 on OpenCode Go and direct providers", () => {
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [job(21)],
+  });
+
+  const goPaid = store.previewSavedJobsRescore("found", {
+    model: "muse-ember-1.1",
+    provider: "https://opencode.ai/zen/go/v1",
+  });
+  const directPaid = store.previewSavedJobsRescore("found", {
+    model: "meta/muse-ember-1.1",
+    provider: "https://api.meta.com/v1",
+  });
+  const flashGo = store.previewSavedJobsRescore("found", {
+    model: "deepseek-v4.1-flash",
+    provider: "https://opencode.ai/zen/go/v1",
+  });
+
+  expect(goPaid.usesBaselinePricing).toBe(false);
+  expect(goPaid.estimatedListCostUsd).toBeGreaterThan(0);
+  expect(goPaid.estimatedListCostUsd).toBeLessThan(
+    flashGo.estimatedListCostUsd,
+  );
+  expect(goPaid.estimatedAllowanceUsd).toBeLessThan(
+    goPaid.estimatedListCostUsd,
+  );
+  expect(goPaid.pricingAssumption).toContain("Muse Ember 1.1 paid rates");
+  expect(goPaid.pricingAssumption).toContain("0.6× allowance");
+
+  expect(directPaid.usesBaselinePricing).toBe(false);
+  expect(directPaid.estimatedListCostUsd).toBe(goPaid.estimatedListCostUsd);
+  expect(directPaid.estimatedAllowanceUsd).toBe(
+    directPaid.estimatedListCostUsd,
+  );
+  expect(directPaid.pricingAssumption).toContain("published Muse Ember 1.1");
+});
+
+test("changed applyUrl or fresh open employer read clears stale 404/redirect evidence and marks fit_stale", () => {
+  const [boardJobId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(22),
+        url: "https://board.example.test/jobs/22",
+        applyUrl: "https://old-ats.example.test/jobs/22",
+        facts: {
+          fullListingRead: true,
+          atsAvailabilityEvidence: {
+            provider: "employer_page",
+            requestedUrl: "https://old-ats.example.test/jobs/22",
+            observedUrl: "https://old-ats.example.test/jobs/22",
+            observedAt: "2026-12-10T00:00:00.000Z",
+            reason: "http_not_found",
+            status: 404,
+            detail: "HTTP 404",
+          },
+          applyLinkRedirectEvidence: {
+            requestedUrl: "https://old-ats.example.test/jobs/22",
+            landedUrl: "https://old-ats.example.test/careers",
+            observedAt: "2026-12-10T00:00:00.000Z",
+            differentHost: false,
+            genericOrNonPosting: true,
+          },
+        },
+      },
+    ],
+  }).added as [number];
+
+  store.setFit([
+    {
+      id: boardJobId,
+      score: 40,
+      summary: "Old 404 observation",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  expect(staleOf(boardJobId)).toBe(0);
+
+  // Repeat read with the SAME applyUrl must preserve existing 404/redirect evidence.
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(22),
+        url: "https://board.example.test/jobs/22",
+        applyUrl: "https://old-ats.example.test/jobs/22",
+        facts: { fullListingRead: true },
+      },
+    ],
+  });
+  expect(store.getJob(boardJobId)?.facts.atsAvailabilityEvidence?.status).toBe(
+    404,
+  );
+  expect(
+    store.getJob(boardJobId)?.facts.applyLinkRedirectEvidence
+      ?.genericOrNonPosting,
+  ).toBe(true);
+
+  // Updating applyUrl to a new destination clears stale 404/redirect evidence and marks fit_stale=1.
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(22),
+        url: "https://board.example.test/jobs/22",
+        applyUrl: "https://new-ats.example.test/jobs/22-v2",
+        facts: { fullListingRead: true },
+      },
+    ],
+  });
+  expect(store.getJob(boardJobId)?.facts.atsAvailabilityEvidence).toBeUndefined();
+  expect(
+    store.getJob(boardJobId)?.facts.applyLinkRedirectEvidence,
+  ).toBeUndefined();
+  expect(staleOf(boardJobId)).toBe(1);
+});

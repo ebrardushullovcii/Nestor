@@ -41,6 +41,7 @@ export interface ResumeRenderDocument {
   location: string | null;
   contactItems: Array<{ field: ResumePreviewIdentityField; text: string }>;
   includePreviewAnchors?: boolean;
+  sectionOrder?: "manual";
   sections: ResumeRenderSection[];
 }
 

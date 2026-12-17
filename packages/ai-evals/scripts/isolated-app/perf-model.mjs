@@ -62,6 +62,11 @@ function answerJson(messages) {
           seniority: null,
           salaryText: null,
           closed: false,
+          // The replica serves the full vacancy in its detail page. Without
+          // this field the browser retries every read as unfinished.
+          fullListingRead: Boolean(
+            listing.pageText?.length || listing.description?.length,
+          ),
         })),
       }),
     };

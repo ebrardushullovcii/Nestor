@@ -105,6 +105,8 @@ it("repeats edit after the person chooses Resume on the kept job, consumes reque
     redraw: vi.fn(),
     loadError: null,
     edit: vi.fn(),
+    undo: vi.fn(),
+    redo: vi.fn(),
     flush: vi.fn(() => Promise.resolve()),
     latestUpdatedAt: () => resume.updatedAt,
     saveMyEdits: vi.fn(() => Promise.resolve()),
@@ -172,6 +174,10 @@ it("repeats edit after the person chooses Resume on the kept job, consumes reque
     </MemoryRouter>,
   );
   const pane = () => document.querySelector('[data-job-detail-id="7"]')!;
+  fireEvent.keyDown(pane(), { key: "z", metaKey: true });
+  fireEvent.keyDown(pane(), { key: "z", ctrlKey: true, shiftKey: true });
+  expect(view.undo).toHaveBeenCalledOnce();
+  expect(view.redo).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "Request edit" }));
   await waitFor(() =>
     expect(pane().getAttribute("data-resume-mode")).toBe("edit"),
@@ -188,6 +194,8 @@ it("repeats edit after the person chooses Resume on the kept job, consumes reque
   fireEvent.click(screen.getByRole("button", { name: /^Changes/ }));
   const note = screen.getByRole("textbox", { name: "Rewrite note" });
   fireEvent.change(note, { target: { value: "Shorten the summary" } });
+  fireEvent.keyDown(note, { key: "z", ctrlKey: true });
+  expect(view.undo).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "Expand review" }));
   expect(screen.getByRole("button", { name: "Collapse review" })
     .getAttribute("aria-expanded")).toBe("true");
@@ -281,6 +289,8 @@ it("says Saving… on the title line, so autosave never reflows the toolbar row"
       redraw: vi.fn(),
       loadError: null,
       edit: vi.fn(),
+      undo: null,
+      redo: null,
       flush: vi.fn(() => Promise.resolve()),
       latestUpdatedAt: () => undefined,
       saveMyEdits: vi.fn(() => Promise.resolve()),

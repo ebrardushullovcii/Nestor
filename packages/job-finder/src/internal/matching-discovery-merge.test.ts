@@ -362,28 +362,26 @@ describe("mergeDiscoveredPostings detail-quality monotonicity", () => {
     expect(result.mergedJobs[0]?.title).toBe("Data Engineer, Meadow Pipelines");
   });
 
-  test("never persists pagination or an empty non-detail site section", () => {
+  test("skips structurally invalid postings without keyword-vetoing valid ones", () => {
     const result = mergeWithExisting(
       [],
       [
+        // Simulate malformed provider data at the merge boundary.
+        { ...createRecrawl(), sourceJobId: "" },
+        { ...createRecrawl(), canonicalUrl: "not-a-valid-url" },
         createRecrawl({
-          sourceJobId: "page_1000",
-          canonicalUrl: "https://example.com/jobs?page=1000",
-          title: "Go to page 1000",
-          company: "Employer not listed",
-          description: "Go to page 1000",
-        }),
-        createRecrawl({
-          sourceJobId: "content_descriptions",
-          canonicalUrl: "https://example.com/content/descriptions",
-          title: "Content Descriptions",
-          company: "Employer not listed",
-          description: "Content Descriptions",
+          sourceJobId: "support_role_1234",
+          canonicalUrl: "https://example.com/support/1234",
+          title: "Pricing Specialist",
+          company: "Acme",
+          description: "Manage enterprise pricing models.",
         }),
       ],
     );
 
-    expect(result.mergedJobs).toEqual([]);
+    expect(result.mergedJobs.map((job) => job.sourceJobId)).toEqual([
+      "support_role_1234",
+    ]);
     expect(result.invalidSkipped).toBe(2);
   });
 });

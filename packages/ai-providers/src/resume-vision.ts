@@ -601,7 +601,9 @@ export function createOpenAiCompatibleResumeVisionProvider(
                       ],
                       contact: [
                         "email",
+                        "secondaryEmail (second distinct email if printed)",
                         "phone",
+                        "backupPhone (second/backup/alternate phone if printed)",
                         "linkedinUrl",
                         "portfolioUrl",
                         "githubUrl",
@@ -609,9 +611,20 @@ export function createOpenAiCompatibleResumeVisionProvider(
                       ],
                       location: [
                         "currentLocation",
+                        "currentCity",
+                        "currentRegion (null when absent; a country is not a region)",
+                        "currentCountry (English name when stated)",
                         "streetAddress",
                         "postalCode",
-                        "timeZone",
+                        "timeZone (as written, or unambiguous IANA zone from stated city/single-zone country)",
+                      ],
+                      search_preferences: [
+                        "targetRoles (array of explicitly sought roles)",
+                        "locations (array of preferred work locations)",
+                        "workModes (array of remote, hybrid, onsite, flexible)",
+                        "employmentTypes (array of Full-time, Part-time, Contract, Temporary, Internship)",
+                        "compensation ({ minimum, maximum, interval, currency, currencyStatus } when a pay floor or acceptable range is stated; never convert currencies; bare '$' is currency: null with currencyStatus: 'needs_clarification')",
+                        "salaryCurrency (three-letter ISO code when stated or clearly supported by stated country/city; do not resolve an ambiguous bare '$' pay amount)",
                       ],
                       // Stated availability: "no notice period" is 0 days;
                       // "Available now" is the start date as written.

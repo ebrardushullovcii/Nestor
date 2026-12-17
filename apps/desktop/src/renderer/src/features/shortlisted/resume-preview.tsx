@@ -297,15 +297,10 @@ export function ResumePaper(
           }}
         >
           {"html" in props ? (
-            <iframe
-              className="pointer-events-none origin-top-left border-0 bg-white"
-              srcDoc={withPaperBackdrop(props.html)}
-              style={{
-                height,
-                transform: `scale(${scale})`,
-                width: PAGE_WIDTH,
-              }}
-              tabIndex={-1}
+            <PreviewFrames
+              html={props.html}
+              height={height}
+              scale={scale}
               title={props.label ?? "Resume preview"}
             />
           ) : (
@@ -313,6 +308,40 @@ export function ResumePaper(
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// Replacing srcDoc navigates the frame and can briefly show a blank page.
+// Keep the visible frame until its replacement loads, then promote that
+// same DOM node without a second navigation or touching the scroll region.
+function PreviewFrames(props: {
+  html: string;
+  height: number;
+  scale: number;
+  title: string;
+}) {
+  const [visible, setVisible] = useState(props.html);
+  const pages = visible === props.html ? [visible] : [visible, props.html];
+  return (
+    <div className="relative h-full w-full">
+      {pages.map((html) => (
+        <iframe
+          key={html}
+          aria-hidden={html !== visible}
+          className="pointer-events-none absolute left-0 top-0 origin-top-left border-0 bg-white"
+          onLoad={html === visible ? undefined : () => setVisible(html)}
+          srcDoc={withPaperBackdrop(html)}
+          style={{
+            height: props.height,
+            transform: `scale(${props.scale})`,
+            width: PAGE_WIDTH,
+            visibility: html === visible ? "visible" : "hidden",
+          }}
+          tabIndex={-1}
+          title={props.title}
+        />
+      ))}
     </div>
   );
 }

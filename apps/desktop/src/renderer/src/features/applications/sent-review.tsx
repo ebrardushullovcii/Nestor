@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
 import type {
+  ApplicationAfterPressObservation,
   ApplicationAttachmentReceipt,
   ApplicationDetails,
   ApplicationReviewAttachment,
@@ -9,6 +10,7 @@ import type {
   JobDetail,
 } from "@nestor/contracts";
 import {
+  Download,
   ExternalLink,
   FileText,
   FolderOpen,
@@ -22,6 +24,7 @@ import { useJobFinderOverlayOwnership } from "@renderer/features/job-finder/lib/
 import { JobPosting } from "./job-posting";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Input } from "@renderer/components/ui/input";
+import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
 import {
   CopyButton,
@@ -445,34 +448,18 @@ function ResumeFile(props: {
   );
 }
 
-/** The letter, a few lines first: the whole of it is one press away. */
-function CoverLetter(props: { text: string }) {
+/** Letter text, a few lines first: the whole of it is one press away. */
+function LetterText(props: { text: string; marker?: string }) {
   const [full, setFull] = useState(false);
   const long = props.text.length > 420 || props.text.split("\n").length > 6;
   return (
-    <section
-      aria-label="Cover letter"
-      className="grid min-w-0 gap-1.5"
-      data-record-section="letter"
-    >
-      <Subheading
-        aside={
-          <CopyButton
-            label="Copy letter"
-            size="toolbar"
-            text={props.text}
-            variant="ghost"
-          />
-        }
-      >
-        Cover letter
-      </Subheading>
+    <>
       <p
         className={cn(
           "max-w-prose whitespace-pre-wrap break-words text-foreground",
           long && !full && "line-clamp-6",
         )}
-        data-cover-letter
+        data-cover-letter={props.marker ?? ""}
       >
         {props.text}
       </p>
@@ -486,6 +473,384 @@ function CoverLetter(props: { text: string }) {
         >
           {full ? "Show less" : "Show the whole letter"}
         </Button>
+      ) : null}
+    </>
+  );
+}
+
+/** Each field the run put the letter in: typed into a box, or a file it attached. */
+export function letterPlacements(
+  letter: NonNullable<ApplicationReviewCard["letter"]>,
+  files: readonly ApplicationReviewAttachment[],
+): string[] {
+  return [...new Set(letter.fields ?? [])].map((field) => {
+    const file = files.find((entry) => entry.field === field);
+    return file
+      ? `Attached as ${file.fileName} to “${field}”`
+      : `Typed into “${field}”`;
+  });
+}
+
+const WIN_ANSI_EXTRAS: Readonly<Record<string, number>> = {
+  "\u20AC": 0x80,
+  "\u2026": 0x85,
+  "\u2018": 0x91,
+  "\u2019": 0x92,
+  "\u201C": 0x93,
+  "\u201D": 0x94,
+  "\u2022": 0x95,
+  "\u2013": 0x96,
+  "\u2014": 0x97,
+};
+
+function escapePdfWinAnsi(line: string): string {
+  let out = "";
+  for (const ch of line) {
+    if (ch === "\\" || ch === "(" || ch === ")") {
+      out += `\\${ch}`;
+      continue;
+    }
+    const code = ch.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) {
+      out += ch;
+      continue;
+    }
+    if (code === 0xa0) {
+      out += " ";
+      continue;
+    }
+    const extra = WIN_ANSI_EXTRAS[ch];
+    if (extra !== undefined) {
+      out += `\\${extra.toString(8).padStart(3, "0")}`;
+      continue;
+    }
+    if (code >= 0xa1 && code <= 0xff) {
+      out += `\\${code.toString(8).padStart(3, "0")}`;
+      continue;
+    }
+    const ascii = ch.normalize("NFKD").replace(/[^\x20-\x7e]/gu, "");
+    if (ascii) {
+      for (const fallback of ascii) {
+        out +=
+          fallback === "\\" || fallback === "(" || fallback === ")"
+            ? `\\${fallback}`
+            : fallback;
+      }
+    }
+  }
+  return out;
+}
+
+function wrapCoverLetterLines(text: string, maxChars = 82): string[] {
+  const lines: string[] = [];
+  for (const rawParagraph of text.replace(/\r\n?/gu, "\n").split("\n")) {
+    const paragraph = rawParagraph.trimEnd();
+    if (!paragraph.trim()) {
+      lines.push("");
+      continue;
+    }
+    const words = paragraph.split(/\s+/u).filter(Boolean);
+    let current = "";
+    for (const word of words) {
+      if (!current) {
+        if (word.length <= maxChars) {
+          current = word;
+        } else {
+          for (let i = 0; i < word.length; i += maxChars) {
+            const slice = word.slice(i, i + maxChars);
+            if (i + maxChars < word.length) lines.push(slice);
+            else current = slice;
+          }
+        }
+      } else if (current.length + 1 + word.length <= maxChars) {
+        current = `${current} ${word}`;
+      } else {
+        lines.push(current);
+        if (word.length <= maxChars) {
+          current = word;
+        } else {
+          current = "";
+          for (let i = 0; i < word.length; i += maxChars) {
+            const slice = word.slice(i, i + maxChars);
+            if (i + maxChars < word.length) lines.push(slice);
+            else current = slice;
+          }
+        }
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines.length > 0 ? lines : [""];
+}
+
+/**
+ * Pure client-side PDF 1.4 generator for cover letters: US Letter pages,
+ * WinAnsi-encoded Type1 Helvetica, word-wrapped paragraphs, and exact xref
+ * byte offsets. Never requires Node or Electron primitives in the renderer.
+ */
+export function buildCoverLetterPdfBytes(text: string): Uint8Array<ArrayBuffer> {
+  const linesPerPage = 44;
+  const wrapped = wrapCoverLetterLines(text);
+  const pages: string[][] = [];
+  for (let offset = 0; offset < wrapped.length; offset += linesPerPage) {
+    pages.push(wrapped.slice(offset, offset + linesPerPage));
+  }
+  const pageObjectIds = pages.map((_, index) => 4 + index * 2);
+  const objects: string[] = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${pageObjectIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+  ];
+  pages.forEach((pageLines, index) => {
+    const contentId = 5 + index * 2;
+    const ops = [
+      "BT",
+      "/F1 11 Tf",
+      "15.5 TL",
+      "60 732 Td",
+      ...pageLines.map((line, lineIndex) =>
+        lineIndex === 0
+          ? `(${escapePdfWinAnsi(line)}) Tj`
+          : `T* (${escapePdfWinAnsi(line)}) Tj`,
+      ),
+      "ET",
+    ].join("\n");
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`,
+    );
+    objects.push(`<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`);
+  });
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  objects.forEach((object, index) => {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) {
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  const buffer = new ArrayBuffer(pdf.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < pdf.length; i += 1) {
+    bytes[i] = pdf.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function coverLetterPdfFileName(
+  details: ApplicationDetails,
+  files: readonly ApplicationReviewAttachment[],
+  letter: ApplicationReviewCard["letter"],
+): string {
+  const fields = new Set(letter?.fields ?? []);
+  const attachedPdf = files.find(
+    (file) => fields.has(file.field) && /\.pdf$/iu.test(file.fileName),
+  );
+  if (attachedPdf?.fileName.trim()) {
+    return attachedPdf.fileName.trim().replace(/[/\\]/gu, "-");
+  }
+  const slug = (details.application.company || "application")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  return `${slug || "application"}-cover-letter.pdf`;
+}
+
+/**
+ * The letter this application asked for, as the run recorded it on the form:
+ * where it went, what it was written from, and, before sending, the person's
+ * own correction. A saved correction goes on the form at the next fill or
+ * send; until then the record keeps showing what is on the form.
+ */
+function CoverLetter(props: {
+  letter: ApplicationReviewCard["letter"];
+  files: readonly ApplicationReviewAttachment[];
+  details: ApplicationDetails;
+  sent: boolean;
+  editable?: boolean;
+}) {
+  const { letter, details } = props;
+  const { showToast } = useToast();
+  const [savedHere, setSavedHere] = useState<{
+    text: string;
+    savedAt: string;
+  } | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const recorded = letter?.text ?? null;
+  const savedEdit = props.sent ? null : (savedHere ?? details.letterEdit ?? null);
+  const pending =
+    savedEdit && savedEdit.text.trim() !== recorded?.trim() ? savedEdit : null;
+  const current = pending?.text ?? recorded;
+  if (!current) return null;
+  const placements = letter ? letterPlacements(letter, props.files) : [];
+  const groundedIn = formatReviewGrounding(
+    letter?.groundedIn,
+    "the letter written for this application",
+    details,
+  );
+  async function save(text: string) {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await window.nestor.jobFinder.saveApplicationLetter({
+        id: details.application.id,
+        text,
+      });
+      if (!result.saved) {
+        setError(result.reason ?? "The letter wasn’t saved.");
+        return;
+      }
+      setSavedHere({ text: text.trim(), savedAt: new Date().toISOString() });
+      setDraft(null);
+      showToast({ title: "Letter saved for this application." });
+    } catch {
+      setError("The letter wasn’t saved. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  function downloadPdf(letterText: string) {
+    try {
+      const bytes = buildCoverLetterPdfBytes(letterText);
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = coverLetterPdfFileName(details, props.files, letter);
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      }
+    } catch {
+      showToast({
+        title: "Couldn’t export the cover letter PDF.",
+        tone: "warning",
+      });
+    }
+  }
+  return (
+    <section
+      aria-label="Cover letter"
+      className="grid min-w-0 gap-1.5"
+      data-record-section="letter"
+      data-letter-edit-pending={pending ? true : undefined}
+    >
+      <Subheading
+        aside={
+          <div className="flex flex-wrap items-center gap-1">
+            <CopyButton
+              label="Copy letter"
+              size="toolbar"
+              text={current}
+              variant="ghost"
+            />
+            <Button
+              onClick={() => downloadPdf(current)}
+              size="toolbar"
+              type="button"
+              variant="ghost"
+            >
+              <Download aria-hidden />
+              Download PDF
+            </Button>
+          </div>
+        }
+      >
+        Cover letter
+      </Subheading>
+      {letter?.reviewReason ? (
+        <p className="text-xs text-foreground-soft">{letter.reviewReason}</p>
+      ) : null}
+      {draft !== null ? (
+        <div className="grid min-w-0 gap-2" data-letter-editor>
+          <Textarea
+            aria-label="Edit cover letter"
+            className="min-h-64 max-w-prose resize-y"
+            maxLength={12_000}
+            onChange={(event) => setDraft(event.target.value)}
+            value={draft}
+          />
+          {error ? (
+            <p className="text-xs text-(--warning-text)" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={saving || !draft.trim()}
+              onClick={() => void save(draft)}
+              size="compact"
+            >
+              {saving ? "Saving…" : "Save letter"}
+            </Button>
+            <Button
+              disabled={saving}
+              onClick={() => {
+                setDraft(null);
+                setError(null);
+              }}
+              size="compact"
+              variant="ghost"
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {pending ? (
+            <p className="text-xs text-foreground-soft" data-letter-edit-note>
+              Your edit, saved {formatWhen(pending.savedAt)}. Apply puts it on
+              the form in place of the earlier letter when it next fills or
+              sends this application.
+            </p>
+          ) : null}
+          <LetterText marker={pending ? "edit" : "recorded"} text={current} />
+          {props.editable ? (
+            <Button
+              className="justify-self-start"
+              onClick={() => setDraft(current)}
+              size="compact"
+              variant="outline"
+            >
+              Edit letter
+            </Button>
+          ) : null}
+        </>
+      )}
+      {pending && recorded ? (
+        <Disclosure className="text-xs" summary="Letter on the form now">
+          <LetterText marker="on-form" text={recorded} />
+        </Disclosure>
+      ) : null}
+      {placements.length ? (
+        <ul className="grid gap-0.5 text-xs text-foreground-soft" data-letter-fields>
+          {placements.map((placement) => (
+            <li key={placement}>
+              {props.sent ? "Sent · " : ""}
+              {placement}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {groundedIn.length ? (
+        <Disclosure className="text-xs" summary="What the letter was written from">
+          <ul className="grid gap-1" data-letter-grounding>
+            {groundedIn.map((entry) => (
+              <li className="break-words" key={entry}>
+                {entry}
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
       ) : null}
     </section>
   );
@@ -551,14 +916,14 @@ function AnswerRow(props: {
   return (
     <div
       className={cn(
-        "group/copy grid min-w-0 gap-0.5 pr-8",
+        "group/copy grid min-w-0 gap-0.5",
         props.sent && "py-2.5 first:pt-0 last:pb-0",
       )}
       data-answer={props.profileOnly ? undefined : true}
       data-profile-detail={props.profileOnly || undefined}
     >
-      <dt className="text-foreground-soft">{question}</dt>
-      <dd className="relative whitespace-pre-wrap break-words text-foreground">
+      <dt className="pr-8 text-foreground-soft">{question}</dt>
+      <dd className="relative min-w-0 pr-8 whitespace-pre-wrap break-words text-foreground">
         {text}
         {/* Profile details to copy are introduced as coming from the profile.
             Real spaces keep the value and its source apart when read aloud. */}
@@ -582,7 +947,7 @@ function AnswerRow(props: {
         {/* Beside the answer it copies, in the row's right gutter. */}
         <CopyIconButton
           accessibleName={`answer to “${question}”`}
-          className="absolute -top-0.5 -right-7"
+          className="absolute -top-0.5 right-1"
           text={text}
         />
       </dd>
@@ -803,6 +1168,163 @@ function extractReopenUserNote(
     return null;
   }
   return trimmed ? { text: trimmed, typedByPerson: false } : null;
+}
+
+export interface PostSendPageEvidenceItem {
+  pageText: string;
+  title: string | null;
+  pageUrl: string | null;
+  observedAt: string | null;
+  headings: readonly string[];
+}
+
+type ApplicationDetailsWithPostSendEvidence = ApplicationDetails & {
+  postSendPages?: readonly ApplicationAfterPressObservation[] | undefined;
+  postSendEvidence?: readonly ApplicationAfterPressObservation[] | undefined;
+  afterPress?: readonly ApplicationAfterPressObservation[] | undefined;
+  confirmationPageText?: string | null | undefined;
+  pageText?: string | null | undefined;
+};
+
+/**
+ * Extracts persisted post-send employer pageText evidence from application
+ * details (post-press page observations, receipt evidence pageText, or raw
+ * post-submit page detail not already shown verbatim in evidence summaries).
+ */
+export function extractPostSendPageEvidence(
+  details: ApplicationDetails,
+): PostSendPageEvidenceItem[] {
+  const extended = details as ApplicationDetailsWithPostSendEvidence;
+  const items: PostSendPageEvidenceItem[] = [];
+  const seen = new Set<string>();
+  const add = (item: PostSendPageEvidenceItem) => {
+    const text = item.pageText.trim();
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    items.push({ ...item, pageText: text });
+  };
+
+  const observationLists = [
+    extended.postSendPages,
+    extended.postSendEvidence,
+    extended.afterPress,
+  ];
+  for (const list of observationLists) {
+    if (!list) continue;
+    for (const obs of list) {
+      if (obs && typeof obs.pageText === "string" && obs.pageText.trim()) {
+        add({
+          pageText: obs.pageText,
+          title: obs.title?.trim() || null,
+          pageUrl: obs.pageUrl?.trim() || null,
+          observedAt: obs.observedAt?.trim() || null,
+          headings: obs.headings ?? [],
+        });
+      }
+    }
+  }
+
+  for (const direct of [extended.confirmationPageText, extended.pageText]) {
+    if (typeof direct === "string" && direct.trim()) {
+      add({
+        pageText: direct,
+        title: null,
+        pageUrl: null,
+        observedAt: details.receipt?.verifiedAt ?? details.receipt?.attemptedAt ?? null,
+        headings: [],
+      });
+    }
+  }
+
+  const receipts = [
+    ...(details.receipt ? [details.receipt] : []),
+    ...(details.otherSendReceipts ?? []),
+  ];
+  for (const receipt of receipts) {
+    const shownSummaries = new Set(
+      receipt.evidence.map((entry) => entry.summary.trim()),
+    );
+    for (const entry of receipt.evidence) {
+      const record = entry as Record<string, unknown>;
+      if (typeof record.pageText === "string" && record.pageText.trim()) {
+        add({
+          pageText: record.pageText,
+          title: null,
+          pageUrl: evidenceDestination(entry),
+          observedAt: entry.observedAt,
+          headings: [],
+        });
+      }
+    }
+    const detailText = receipt.browserAction?.detail?.trim();
+    if (detailText && !shownSummaries.has(detailText)) {
+      add({
+        pageText: detailText,
+        title: null,
+        pageUrl: receipt.evidence[0]
+          ? evidenceDestination(receipt.evidence[0])
+          : null,
+        observedAt: receipt.verifiedAt ?? receipt.attemptedAt,
+        headings: [],
+      });
+    }
+  }
+
+  return items;
+}
+
+function PostSendPageEvidence({ details }: { details: ApplicationDetails }) {
+  const items = extractPostSendPageEvidence(details);
+  if (items.length === 0) return null;
+  return (
+    <Disclosure
+      className="text-xs"
+      contentClassName="grid gap-2.5 pt-1"
+      summary={
+        items.length === 1
+          ? "Employer confirmation page"
+          : `Employer confirmation page (${items.length})`
+      }
+      summaryClassName="-ml-2"
+    >
+      <div className="grid gap-2.5" data-post-send-evidence>
+        {items.map((item, index) => {
+          const meta = [
+            item.title,
+            item.pageUrl ? (pageHost(item.pageUrl) ?? item.pageUrl) : null,
+            item.observedAt ? formatWhen(item.observedAt) : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return (
+            <div
+              className="grid min-w-0 gap-1.5 rounded-(--radius-field) bg-(--surface-well) p-3"
+              key={`${item.observedAt ?? ""}:${index}`}
+            >
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 break-words text-xs text-foreground-muted">
+                  {meta || "Saved employer page text"}
+                </span>
+                <CopyButton
+                  accessibleName="employer confirmation page text"
+                  label="Copy text"
+                  size="toolbar"
+                  text={item.pageText}
+                  variant="ghost"
+                />
+              </div>
+              <div
+                className="max-h-64 overflow-auto overscroll-contain whitespace-pre-wrap break-words text-(length:--text-small) leading-5 text-foreground-soft"
+                data-post-send-page-text
+              >
+                {item.pageText}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Disclosure>
+  );
 }
 
 function SendReceipt({
@@ -1258,6 +1780,7 @@ export function EvidenceReview({
                     : "The site did not confirm delivery. Check before retrying."}
                 </p>
               )}
+              <PostSendPageEvidence details={details} />
             </div>
             <JobPosting
               job={job}
@@ -1275,7 +1798,14 @@ export function EvidenceReview({
                 No form answers were recorded.
               </p>
             )}
-            {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
+            {card?.letter ? (
+              <CoverLetter
+                details={details}
+                files={card.attachments}
+                letter={card.letter}
+                sent={!!record?.sent}
+              />
+            ) : null}
           </div>
         </div>
       </Dialog>
@@ -1304,7 +1834,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
   const record = describeRecord(props.details);
   if (!record) return null;
   const { sent, card, profileDetails, hasFormContent } = record;
-  const { receipt } = props.details;
+  const { receipt, mailboxReceipt } = props.details;
   const files = card?.attachments ?? [];
   const resume = props.details.sentResume;
   // Only the main process verifies the archive. If multiple fields share
@@ -1458,6 +1988,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
         {receiptBlock}
         {choiceNote}
         <SendHistory details={props.details} />
+        <PostSendPageEvidence details={props.details} />
         {filledLine}
         {otherFilesList}
         {profileDetails.length && props.details.resumeFileName ? (
@@ -1470,7 +2001,18 @@ export function SentReview(props: { details: ApplicationDetails }) {
           <AttachmentNote receipt={card?.attachmentReceipt} />
         ) : null}
         {waiting}
-        {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
+        {card?.letter || props.details.letterEdit ? (
+          <CoverLetter
+            details={props.details}
+            editable={
+              props.details.application.state !== "running" &&
+              props.details.application.state !== "submitting"
+            }
+            files={card?.attachments ?? []}
+            letter={card?.letter ?? null}
+            sent={false}
+          />
+        ) : null}
         {visibleAnswers.length ? (
           <RecordedAnswers
             answers={visibleAnswers}
@@ -1519,7 +2061,17 @@ export function SentReview(props: { details: ApplicationDetails }) {
         {receiptBlock}
         {choiceNote}
         <SendHistory details={props.details} />
-        {!receipt ? (
+        <PostSendPageEvidence details={props.details} />
+        {mailboxReceipt ? (
+          <p className="text-sm text-foreground-muted" data-mailbox-receipt={mailboxReceipt.result}>
+            {mailboxReceipt.result === "receipt_observed"
+              ? mailboxReceipt.receivedAt
+                ? <>Email confirmed receipt on <time dateTime={mailboxReceipt.receivedAt}>{formatWhen(mailboxReceipt.receivedAt)}</time>.</>
+                : <>Email confirmed receipt. Checked <time dateTime={mailboxReceipt.checkedAt}>{formatWhen(mailboxReceipt.checkedAt)}</time>.</>
+              : <>No confirmation email found as of <time dateTime={mailboxReceipt.checkedAt}>{formatWhen(mailboxReceipt.checkedAt)}</time>. Some employers don’t send one.</>}
+          </p>
+        ) : null}
+        {!receipt && mailboxReceipt?.result !== "receipt_observed" ? (
           <p className="text-xs text-foreground-soft">
             Marked as submitted. No submission receipt was recorded.
           </p>
@@ -1550,7 +2102,14 @@ export function SentReview(props: { details: ApplicationDetails }) {
         </div>
       ) : null}
       {waiting}
-      {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
+      {card?.letter ? (
+        <CoverLetter
+          details={props.details}
+          files={card.attachments}
+          letter={card.letter}
+          sent
+        />
+      ) : null}
       {visibleAnswers.length ? (
         <RecordedAnswers
           answers={visibleAnswers}

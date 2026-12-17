@@ -385,6 +385,15 @@ export const AiApplyingBehaviorSchema = z
      */
     representMe: z.boolean().default(false),
     /**
+     * Optional standing instruction the owner approved (Dec 16, 2026): "My CV
+     * history is complete — answer No for unlisted employers". When true,
+     * Apply is told the original resume and Profile list every employer the
+     * person has worked for, so prior-employment questions about an employer
+     * absent there are answered No without asking. An instruction to the
+     * model only; no code applies or checks it. Default false.
+     */
+    workHistoryComplete: z.boolean().default(false),
+    /**
      * What Apply does when the person explicitly selects a job with a hard
      * eligibility conflict (residence, work permit, or required spoken
      * language) and the form accepts honest, accurate answers. Daily run
@@ -422,7 +431,8 @@ export const AiBehaviorPreferenceSchema = z
     applying: AiApplyingBehaviorSchema.default({}),
     /**
      * What the agent may do on its own in the in-app browser. A new profile
-     * stores all on; an absent value (an older workspace) reads as off.
+     * stores all on, and an absent value (an older workspace) reads as the
+     * same defaults; only an explicit off is off.
      */
     browserPermissions: BrowserAgentPermissionsSchema.default({}),
   })
@@ -453,6 +463,14 @@ export const JobFinderSettingsSchema = z.object({
   /** Fill and leave for the person's click, or send for them. */
   applicationAutomationMode: ApplicationApplyModeSchema.optional(),
   salaryDisclosure: ApplicationSalaryDisclosureRuleSchema.optional(),
+  /**
+   * Convert the person's saved pay into the currency (and period) a form
+   * asks for, at a current exchange rate, and carry on (the owner, Dec 2026:
+   * "for me personally id want it to convert and go on"). Off asks once
+   * instead. An instruction to Apply only. Absent means on: read it through
+   * `convertsSalaryCurrency`.
+   */
+  convertSalaryCurrency: z.boolean().optional(),
   resumeApplicationMode: ResumeApplicationModeSchema.optional(),
   applicationCrm: ApplicationCrmSettingsSchema.default({}).optional(),
   // Optional so a workspace saved before letters existed still loads; every
@@ -470,6 +488,16 @@ export function writesResumesOnShortlist(
   settings: Pick<JobFinderSettings, "writeResumesOnShortlist">,
 ): boolean {
   return settings.writeResumesOnShortlist !== false;
+}
+
+/** On unless the person turned it off: pay is converted, never a blocker. */
+export function convertsSalaryCurrency(
+  settings:
+    | Pick<JobFinderSettings, "convertSalaryCurrency">
+    | null
+    | undefined,
+): boolean {
+  return settings?.convertSalaryCurrency !== false;
 }
 
 export { collapsesSideMenuWithAssistant } from "./plain-values";
@@ -502,6 +530,8 @@ export const UpdateApplicationDefaultsInputSchema = z.object({
   coverLetter: CoverLetterPreferenceSchema.optional(),
   applicationAutomationMode: ApplicationApplyModeSchema.optional(),
   salaryDisclosure: ApplicationSalaryDisclosureRuleSchema.optional(),
+  /** Convert saved pay into a form's currency and carry on (default on). */
+  convertSalaryCurrency: z.boolean().optional(),
 });
 export type UpdateApplicationDefaultsInput = z.infer<
   typeof UpdateApplicationDefaultsInputSchema

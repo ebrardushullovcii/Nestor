@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   FoundJob,
   ListingCard,
@@ -10,6 +11,7 @@ import type { createFitQueue } from "./fit-queue";
 import { createCardWaves } from "./card-waves";
 import { abortable, concurrency } from "./async";
 import {
+  filterUnchangedBrowserRefreshUrls,
   lookupKnownPostingsInStore,
   postingNumberKnownCards,
   partitionBrowserReadCards,
@@ -28,6 +30,19 @@ const QUICK_REVIEW_INTERVAL = 100;
 /** One deferred requeue pass in the same run after unrelated hosts advance. */
 const MAX_RATE_LIMIT_REQUEUE_PASSES = 1;
 const DEFAULT_RATE_LIMIT_CONTINUATION_MS = 60_000;
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function deletePrefixedEntries(
+  collection: Map<string, unknown> | Set<string>,
+  prefix: string,
+): void {
+  for (const key of collection.keys()) {
+    if (key.startsWith(prefix)) collection.delete(key);
+  }
+}
 
 function formatRetryWait(ms: number): string {
   const seconds = Math.max(1, Math.ceil(ms / 1_000));
@@ -423,6 +438,7 @@ export function createSearchPipeline(input: {
           .map((card) => `${card.sourceId}\n${card.url}`),
       );
       const closed = new Set(result.closed ?? []);
+      const consumedLateUpdates = new Set<string>();
       for (const rawJob of result.jobs) {
         const urls = new Set([
           rawJob.url,
@@ -504,6 +520,7 @@ export function createSearchPipeline(input: {
         currentJobs.push(job);
         for (const url of urls) {
           const key = `${job.sourceId}\n${url}`;
+          if (lateCardUpdates.has(key)) consumedLateUpdates.add(key);
           if (!markedClosed) savedInRunKeys.add(key);
           if (job.facts?.fullListingRead === true) details.set(key, true);
           else if (
@@ -514,6 +531,7 @@ export function createSearchPipeline(input: {
             details.set(key, false);
         }
       }
+      for (const key of consumedLateUpdates) lateCardUpdates.delete(key);
       if (currentJobs.length) save(currentJobs);
       const quality = (card: ListingCard) =>
         details.get(`${card.sourceId}\n${card.url}`);
@@ -690,6 +708,48 @@ export function createSearchPipeline(input: {
       settledFailures,
     };
   };
+  const maxConcurrentSourceReads = concurrency(deps.concurrency?.sources, 12);
+  let activeSourceReads = 0;
+  const waitingSourceReads: Array<() => void> = [];
+  const acquireSourceReadSlot = () =>
+    new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      if (activeSourceReads < maxConcurrentSourceReads) {
+        activeSourceReads++;
+        resolve();
+        return;
+      }
+      const onAbort = () => {
+        const index = waitingSourceReads.indexOf(grant);
+        if (index >= 0) waitingSourceReads.splice(index, 1);
+        reject(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+      };
+      const grant = () => {
+        signal.removeEventListener("abort", onAbort);
+        activeSourceReads++;
+        resolve();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      waitingSourceReads.push(grant);
+    });
+  const releaseSourceReadSlot = () => {
+    activeSourceReads = Math.max(0, activeSourceReads - 1);
+    const next = waitingSourceReads.shift();
+    if (next) next();
+  };
+  const runWithReadSlot = async (fn: () => Promise<void>) => {
+    await acquireSourceReadSlot();
+    try {
+      signal.throwIfAborted();
+      if (readError) return;
+      await fn();
+    } finally {
+      releaseSourceReadSlot();
+    }
+  };
   const queueReads = (
     cards: readonly ListingCard[],
     read: (cards: readonly ListingCard[]) => Promise<void>,
@@ -706,7 +766,7 @@ export function createSearchPipeline(input: {
         .then(() => {
           signal.throwIfAborted();
           if (readError) return;
-          return read(group);
+          return runWithReadSlot(() => read(group));
         })
         .catch((reason: unknown) => {
           if (signal.aborted) return;
@@ -731,8 +791,11 @@ export function createSearchPipeline(input: {
     if (skipped.length === 0) return read;
     let lockedCount = 0;
     let unchangedV3Count = 0;
+    let unchangedBrowserCardCount = 0;
     for (const item of skipped) {
       if (item.reason === "locked_stage_or_application") lockedCount += 1;
+      else if (item.reason === "unchanged_browser_card")
+        unchangedBrowserCardCount += 1;
       else unchangedV3Count += 1;
     }
     deps.store.transaction(() => {
@@ -759,6 +822,7 @@ export function createSearchPipeline(input: {
       count: skipped.length,
       lockedCount,
       unchangedV3Count,
+      unchangedBrowserCardCount,
       urls: skipped.slice(0, 10).map((item) => item.card.url),
     });
     return read;
@@ -1067,7 +1131,11 @@ export function createSearchPipeline(input: {
         }
       }
       if (!cards.length) return;
-      const { refreshUrls } = prepared;
+      const refreshUrls = filterUnchangedBrowserRefreshUrls(
+        deps.store,
+        cards,
+        prepared.refreshUrls,
+      );
       const touched = new Set(cards.map((card) => card.sourceId));
       for (const id of touched) {
         const source = sources.get(id);
@@ -1413,20 +1481,23 @@ export function createSearchPipeline(input: {
     rejected: Boolean(card.searchRejection),
     enriched: Boolean(card.providerFacts || card.listingText),
     textLen: (card.listingText ?? card.text).length,
-    // Feeds may stream and then return the same bodies. Compare those
-    // strings directly instead of serializing a second copy of each one.
-    listingText: card.listingText ?? null,
-    factsSig: JSON.stringify(
-      [
-        card.title,
-        card.locationHint,
-        card.postedAt ?? null,
-        card.postedAtText ?? null,
-        card.searchRejection ?? null,
-        card.providerFacts ?? null,
-      ],
-      // A repeated observation of the same quote adds no new listing facts.
-      (key, value: unknown) => (key === "observedAt" ? undefined : value),
+    // Hash large feed bodies and serialized provider facts instead of pinning
+    // multi-KB copies in memory across every source in a search.
+    listingTextHash:
+      card.listingText !== undefined ? sha256(card.listingText) : null,
+    factsSigHash: sha256(
+      JSON.stringify(
+        [
+          card.title,
+          card.locationHint,
+          card.postedAt ?? null,
+          card.postedAtText ?? null,
+          card.searchRejection ?? null,
+          card.providerFacts ?? null,
+        ],
+        // A repeated observation of the same quote adds no new listing facts.
+        (key, value: unknown) => (key === "observedAt" ? undefined : value),
+      ),
     ),
   });
   const acceptedCardEvidence = new Map<
@@ -1494,8 +1565,8 @@ export function createSearchPipeline(input: {
         const factsChanged =
           prevSnap !== undefined &&
           (nextSnap.evidence.text !== prevSnap.evidence.text ||
-            nextSnap.listingText !== prevSnap.listingText ||
-            nextSnap.factsSig !== prevSnap.factsSig);
+            nextSnap.listingTextHash !== prevSnap.listingTextHash ||
+            nextSnap.factsSigHash !== prevSnap.factsSigHash);
         const rejectionChanged =
           prevSnap !== undefined && nextSnap.rejected !== prevSnap.rejected;
         if (
@@ -1637,7 +1708,17 @@ export function createSearchPipeline(input: {
     // Only a completed site clears its durable URLs. Partial sites need the
     // previous evidence when Keep reading revisits a saved or pending URL.
     releaseCardEvidence(source: SourceWork) {
-      acceptedCardEvidence.delete(source.target.id);
+      const id = source.target.id;
+      const prefix = `${id}\n`;
+      acceptedCardEvidence.delete(id);
+      deletePrefixedEntries(lateCardUpdates, prefix);
+      deletePrefixedEntries(lateClosedKeys, prefix);
+      deletePrefixedEntries(lateRejectedKeys, prefix);
+      deletePrefixedEntries(savedInRunKeys, prefix);
+      deletePrefixedEntries(savedInRunIds, prefix);
+      deletePrefixedEntries(savedInRunAddedIds, prefix);
+      deletePrefixedEntries(nested, prefix);
+      deletePrefixedEntries(rateLimitRequeueAttempts, prefix);
     },
     hasPendingDirectories: (source: SourceWork) =>
       Boolean(pendingDirectories.get(source)),
@@ -1744,10 +1825,21 @@ export function createSearchPipeline(input: {
     ) {
       const id = source.target.id;
       if (live && options?.listsOnlyActiveOpenings) {
-        deps.store.recordActiveFeedRead({
+        const feedRead = deps.store.recordActiveFeedRead({
           sourceId: id,
           liveUrls: live,
         });
+        if (feedRead.changedJobIds.length) {
+          const toFit = feedRead.changedJobIds.filter((jobId) => {
+            const job = deps.store.getJobForFit(jobId);
+            return Boolean(
+              job &&
+                job.stage === "found" &&
+                !job.stageNote?.startsWith("Closed:"),
+            );
+          });
+          if (toFit.length) input.fits.enqueue(toFit);
+        }
       }
       const urls = restored.get(id);
       if (!urls) return;

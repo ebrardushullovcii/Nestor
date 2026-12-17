@@ -54,7 +54,7 @@ const COMMON_TOOLS = [
 // Keep orientation and the current screen's small actions available. Large
 // edit schemas load by exact name once the person's request needs them.
 const SCREEN_TOOLS: Partial<Record<AssistantScreen, string[]>> = {
-  home: ["get_workspace_summary"],
+  home: ["get_workspace_summary", "follow_work"],
   profile: [
     "read_profile",
     "get_profile",
@@ -74,14 +74,16 @@ const SCREEN_TOOLS: Partial<Record<AssistantScreen, string[]>> = {
     "list_source_leads",
     "save_source_openings",
     "search_status",
+    "follow_work",
   ],
-  review_queue: ["get_resume"],
+  review_queue: ["get_resume", "follow_work"],
   resume_studio: ["get_resume"],
   applications: [
     "list_applications",
     "list_application_work",
     "applications_for_jobs",
     "send_application",
+    "follow_work",
   ],
   actions: [
     "get_need",

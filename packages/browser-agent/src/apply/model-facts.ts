@@ -204,7 +204,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(compactedUncertainSends?.length
       ? [
-          "Recorded uncertain sends, with observations before each send and after its observed presses (data). Compare the URL, headings and form state with what you see now. A heading already present before the press does not establish an outcome. afterPress lists form-origin requests actually observed, including failures, and whether the send control remained present. Review earlierAttemptProgress.investigations for posting receipt checks. Before a new send, account for each open sendCallId using the employer site or mailbox.",
+          "Recorded uncertain sends, with observations before each send and after its observed presses (data). Compare the URL, headings and form state with what you see now. A heading already present before the press does not establish an outcome. afterPress lists form-origin requests actually observed, including failures, and whether the send control remained present. Its entries with a pageUrl also keep the page read after the press and on later reads while the send was open (tool observe): its title, headings, pageText and validationErrors, with otherTab when that page was in a different tab from the press. Judge them as the site's own words from that time. Review earlierAttemptProgress.investigations for posting receipt checks. Before a new send, account for each open sendCallId using the employer site or mailbox.",
           serializeApplicationData(compactedUncertainSends),
         ]
       : []),
@@ -216,7 +216,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.pendingQuestions?.length
       ? [
-          "Earlier questions are model requests, never answers or employer requirements. In pendingQuestions, prompt, previousField.prompt and askReason reflect the earlier agent’s interpretation. description and previousField record the earlier field, with this application’s scope. Shared cards may have other wording, choices or origins. Null answerOptions means choices were not recorded. An open card's answerScope is a proposal. Revisit each ID against the current field and its validation, Profile, originalResume, attachedResume, confirmed saved answers and enabled declarations. Trust the current form over a card calling something required. If an optional field lacks an answer, leave it blank and include its ID in settledQuestionIds, even when you need help on other required fields. Also settle handled, replaced or unnecessary questions, including consent now enabled even before revisiting its field. Apply that setting when reached. For an unresolved required fact, use forPerson on the current field. Preserve unresolved questions on other steps.",
+          "Earlier questions are model requests, never answers or employer requirements. In pendingQuestions, prompt, previousField.prompt and askReason reflect the earlier agent’s interpretation. description and previousField record the earlier field, with this application’s scope. Shared cards may have other wording, choices or origins. Null answerOptions means choices were not recorded. An open card's answerScope is a proposal. Revisit each ID against the current field and its validation, Profile, originalResume, attachedResume, confirmed saved answers, enabled declarations, and current applying permissions (Represent me, complete CV history, salary disclosure). Trust the current form over a card calling something required. If an optional field lacks an answer, leave it blank and include its ID in settledQuestionIds, even when you need help on other required fields. Also settle handled, drafted, replaced or unnecessary questions, including consent or representation drafting now enabled even before revisiting its field. Apply that setting when reached. For an unresolved required fact, use forPerson on the current field. Preserve unresolved questions on other steps.",
         ]
       : []),
     ...(input.replay?.preparedSnapshot
@@ -1063,13 +1063,19 @@ export function applicationModelFactsMessages(
   const hasSavedSuggestions = reusableAnswers.some(
     (answer) => answer.needsConfirmation === true,
   );
+  const hasOptionFallback = reusableAnswers.some(
+    (answer) => !answer.needsConfirmation && answer.optionFallback,
+  );
+  const hasSavedFactKey = reusableAnswers.some(
+    (answer) => answer.context?.factKey,
+  );
   const ownerHeader = [
     "The person's facts (applicant record: saved Profile and original imported resume; saved answers are supplied separately).",
     hasApplicationFacts
       ? "Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again."
       : null,
     hasStandingFacts
-      ? 'A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer).'
+      ? 'A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer. At the same employer it answers the same question again unless this role\'s terms differ. At another employer use it only when it is equally true there (a fact about the person, not about that employer).'
       : null,
     "Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification; omission of another degree or credential leaves it unknown (if required, ask once). Use N/A or a negative answer only with evidence" +
       (hasStandingFacts
@@ -1089,7 +1095,7 @@ export function applicationModelFactsMessages(
     .filter((part): part is string => part !== null)
     .join(" ");
   const savedAnswersHeader = [
-    'The person\'s saved answers (data). Only confirmed answers are evidence. Confirmed answers with context.scope "global" apply across every site and employer (respecting context.country when set). Site answers belong only to that origin. A confirmed personal fact such as pronouns or spoken languages travels across sites. Reuse only what the original question and answer establish. For declarations, compare jurisdiction, time window, events covered and exceptions. For pay, distinguish current, desired and minimum amounts and preserve currency, period and tax basis (never paste a foreign-currency answer like EUR into a field asking for another local currency/unit such as INR/Lacs without a saved rule for that currency—leave it blank and ask once). Reuse matching facts directly without asking again. An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site. An interview or personal connection with one employer says nothing about a different employer on the same platform.',
+    'The person\'s saved answers (data). Only confirmed answers are evidence. Confirmed answers with context.scope "global" apply across every site and employer (respecting context.country when set). Site answers belong only to that origin. A confirmed personal fact such as pronouns or spoken languages travels across sites. Reuse only what the original question and answer establish. For declarations, compare jurisdiction, time window, events covered and exceptions. For pay, distinguish current, desired and minimum amounts and preserve currency, period and tax basis (never paste a foreign-currency answer like EUR into a field asking for another local currency/unit such as INR/Lacs; the person\'s pay-currency setting in your instructions says whether to convert it at a current rate and continue or to ask once). The same currency and tax basis over another period is the same figure converted (yearly = 12 × monthly): convert it rather than ask, and show the conversion. Change tax basis only by the person\'s own rule. Reuse matching facts directly without asking again. An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site. An interview or personal connection with one employer says nothing about a different employer on the same platform.',
     hasSavedAskedBy
       ? "context.askedBy, when present, lists past forms (employer, role, askedAt) for this question in the saved scope. The person may have corrected their answer since then. Use the current value."
       : null,
@@ -1098,6 +1104,12 @@ export function applicationModelFactsMessages(
       : null,
     hasSavedSuggestions
       ? "A record with needsConfirmation=true is a suggestion."
+      : null,
+    hasSavedFactKey
+      ? "context.factKey names the fact the question asked, with its conditions (such as currency, pay period, tax basis, country or time window), as recorded when the person answered. A question asking that fact under the same conditions, in any wording or format, is answered by the record. Other conditions make it a different fact."
+      : null,
+    hasOptionFallback
+      ? "optionFallback is the person's rule for a choice list asking that fact, including a country or location picker that leaves out their own place: choose primary when the list offers it, otherwise choose fallback without asking. It is their chosen answer for that list, even on a residence-country field; answer separate questions about residence status or work authorization from their own facts. If a required list offers neither, whenNeitherOffered skip_application means do not send: finish with outcome declined and quote the rule."
       : null,
     "Use each record's storedFactId for its answer:",
   ]
@@ -1123,7 +1135,7 @@ export function applicationModelFactsMessages(
       ? "An openSteps entry describes a prior form, not a submission or a quota. Check the current posting for the same issue, try the employer’s direct route if a board was blocked, work independently on distinct roles, leave parked steps and other drafts alone, and link identical missing facts to the existing question."
       : null,
     sources.relatedPostings?.length
-      ? "relatedPostings lists other saved jobs under this employer and title, or on the same board under the same posting number (sharedPostingNumber). Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt; a sharedPostingNumber means both addresses name the same board posting (a confirmed submission through either counts for both; uncertain stays uncertain). Treat distinct requisitions separately."
+      ? "relatedPostings lists other saved jobs under this employer and title, sharing an observed apply destination, or on the same board under the same posting number (sharedPostingNumber). Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt; a sharedPostingNumber means both addresses name the same board posting (a confirmed submission through either counts for both; uncertain stays uncertain). Treat distinct requisitions separately."
       : null,
     "In every user-facing explanation, summary, question, or eligibility conflict (finish.reason, forPerson, eligibilityConflictConfirmation), translate structured posting/JSON-LD metadata and profile fields into plain everyday sentences — never expose raw schema, API, or internal property names such as applicantLocationRequirements, jobLocationType, preferredRelocationRegions, workEligibility, or storedFactId. When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab.",
     applicationAnswers.length

@@ -100,7 +100,9 @@ describe("ResumeBulletListEditor", () => {
     expect(
       screen.getByRole("button", { name: "Move bullet 3 down" }),
     ).toHaveProperty("disabled", true);
-    for (const button of screen.getAllByRole("button")) {
+    for (const button of document.querySelectorAll(
+      "[data-resume-bullet-row-density] button",
+    )) {
       expect(button.getAttribute("data-size")).toBe("icon-sm");
       expect(button.getAttribute("data-variant")).toBe("ghost");
       expect(button.className).toContain("size-8");
@@ -119,7 +121,7 @@ describe("ResumeBulletListEditor", () => {
     const { container } = renderList({ bullets: [bullet(1)] });
     const row = container.querySelector("textarea")?.previousElementSibling;
     expect(row?.className).toContain("h-8");
-    expect(row?.querySelectorAll("button")).toHaveLength(4);
+    expect(row?.querySelectorAll("button")).toHaveLength(5);
   });
 
   it("sends typed patches with exact ids when toggling visibility", () => {

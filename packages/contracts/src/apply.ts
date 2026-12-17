@@ -74,6 +74,15 @@ export const ApplicationResumeArtifactSchema = z.object({
   textContent: z.string().nullable().optional(),
   /** Skills listed on the selected resume document, when extracted from structured sections. */
   skills: z.array(NonEmptyStringSchema).optional(),
+  /** Historical wording and assumptions marked by this version's resume writer. */
+  writerInferences: z
+    .array(
+      z.object({
+        writtenText: NonEmptyStringSchema,
+        assumption: NonEmptyStringSchema.nullable().optional(),
+      }),
+    )
+    .optional(),
   sha256: ApplicationResumeSha256Schema.nullable().optional(),
   /**
    * Companion Word (.docx) copy representing the exact same resume version as

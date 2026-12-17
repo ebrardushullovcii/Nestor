@@ -5,6 +5,9 @@ import {
   EyeOff,
   Lock,
   LockOpen,
+  MoveUp,
+  MoveDown,
+  Trash2,
 } from "lucide-react";
 import type { ResumeDraftSection } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -12,11 +15,18 @@ import { cn } from "@renderer/lib/cn";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import { createResumeDraftPatch } from "./resume-section-editor-helpers";
 
+export interface SectionMoves {
+  up: (() => void) | null;
+  down: (() => void) | null;
+}
+
 interface ResumeSectionHeaderActionsProps {
+  move?: SectionMoves | undefined;
   bodyId: string;
   disabled: boolean;
   isExpanded: boolean;
   section: ResumeDraftSection;
+  onDelete?: (() => void) | undefined;
   onPatch: (
     patch: ReturnType<typeof createResumeDraftPatch>,
     revisionReason?: string | null,
@@ -24,12 +34,8 @@ interface ResumeSectionHeaderActionsProps {
   onToggleExpanded: () => void;
 }
 
-// Section actions appear once per section, not once per row, so they can
-// afford their visible names: a row of bare glyphs made the section header
-// unreadable while the per-bullet rows stay icon-only for density.
-// Quiet, small, one line: the section list repeats this toolbar ten times, so
-// each button carries a one-word visible label and the full verb in its
-// accessible name and tooltip.
+// Hide and lock keep visible labels. The directional controls share
+// the same icons as entry and bullet moves.
 const sectionActionClassName = "text-foreground-soft";
 
 /**
@@ -56,6 +62,14 @@ export function ResumeSectionHeaderActions(
   const hasEntries = section.entries.length > 0;
   const isManualOrder = section.entryOrderMode === "manual";
   const resetOrderDisabled = disabled || section.locked || !isManualOrder;
+  const hasLockedContent =
+    section.locked ||
+    section.bullets.some((bullet) => bullet.locked) ||
+    section.entries.some(
+      (entry) =>
+        entry.locked || entry.bullets.some((bullet) => bullet.locked),
+    );
+  const deleteLabel = `Delete ${section.label} section`;
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-2">
@@ -96,6 +110,28 @@ export function ResumeSectionHeaderActions(
         ) : null}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1">
+        {props.move &&
+          (["up", "down"] as const).map((direction) => {
+            const label = `Move ${section.label} section ${direction}`;
+            const Icon = direction === "up" ? MoveUp : MoveDown;
+            return (
+              <Button
+                aria-label={label}
+                className={sectionActionClassName}
+                disabled={
+                  disabled || section.locked || !props.move?.[direction]
+                }
+                key={direction}
+                onClick={() => props.move?.[direction]?.()}
+                size="icon-xs"
+                title={label}
+                type="button"
+                variant="ghost"
+              >
+                <Icon aria-hidden />
+              </Button>
+            );
+          })}
         <Button
           aria-label={includeLabel}
           className={sectionActionClassName}
@@ -155,6 +191,24 @@ export function ResumeSectionHeaderActions(
           )}
           {section.locked ? "Unlock" : "Lock"}
         </Button>
+        {props.onDelete ? (
+          <Button
+            aria-label={deleteLabel}
+            className={sectionActionClassName}
+            disabled={disabled || hasLockedContent}
+            onClick={() => props.onDelete?.()}
+            size="icon-xs"
+            title={
+              hasLockedContent
+                ? "Unlock this section and its items before deleting it"
+                : deleteLabel
+            }
+            type="button"
+            variant="ghost"
+          >
+            <Trash2 aria-hidden />
+          </Button>
+        ) : null}
         {/* The per-section "Rewrite" was one of three unlabelled-blast-radius
             AI entry points on this screen. Every AI action now belongs to the
             single Assistant, which states what it replaces before it runs. */}

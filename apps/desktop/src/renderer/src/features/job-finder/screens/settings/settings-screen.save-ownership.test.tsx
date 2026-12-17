@@ -171,7 +171,7 @@ describe("Settings save ownership", () => {
   it("shows no save button in a section with nothing to save", () => {
     renderScreen(parseSettings(), createCallbacks());
 
-    for (const label of ["App & device", "AI behavior", "Resume look"]) {
+    for (const label of ["App & device", "AI behavior", "Resumes"]) {
       const region = screen.getByRole("region", { name: label });
       expect(region.querySelector("[data-settings-save-state]")).toBeNull();
       expect(

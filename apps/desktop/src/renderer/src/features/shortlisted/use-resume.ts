@@ -14,6 +14,14 @@ const SAVE_DELAY_MS = 800;
 /** How long after the last edit the preview renders again. */
 const PREVIEW_DELAY_MS = 250;
 
+function emptyHistory() {
+  return {
+    past: [] as ResumeDraft[],
+    future: [] as ResumeDraft[],
+    typing: null as { field: string; at: number } | null,
+  };
+}
+
 export type SaveStatus = "saved" | "saving" | "failed";
 
 export function describeError(error: unknown): string {
@@ -51,6 +59,7 @@ export function useResume(jobId: number | null) {
   // line, and the page (and any typing) stays.
   const [loadError, setLoadError] = useState<string | null>(null);
   const latest = useRef({ jobId, resume, draft, dirty });
+  const history = useRef(emptyHistory());
   const saving = useRef(new Map<number, Promise<boolean>>());
   const loadSequence = useRef(0);
   const conflicted = useRef(false);
@@ -145,15 +154,23 @@ export function useResume(jobId: number | null) {
     } else {
       setResume(view.resume);
       const nextDraft = view.resume?.draft ?? null;
-      // Store events also arrive for unrelated changes to the same job.
-      // Keep the same paper, zoom and scroll when the draft didn't change.
-      setDraft((shown) =>
+      // A store notification can echo our own save (including normalized
+      // whitespace and dates). Keep the exact text being edited and its history.
+      const shown = latest.current.draft;
+      if (
         shown &&
         nextDraft &&
-        JSON.stringify(shown) === JSON.stringify(nextDraft)
-          ? shown
-          : nextDraft,
-      );
+        (JSON.stringify(shown) === JSON.stringify(nextDraft) ||
+          ((history.current.past.length > 0 ||
+            history.current.future.length > 0) &&
+            view.resume?.updatedAt === latest.current.resume?.updatedAt &&
+            JSON.stringify(latest.current.resume?.draft) ===
+              JSON.stringify(nextDraft)))
+      )
+        return;
+      history.current = emptyHistory();
+      setDrawing(null);
+      setDraft(nextDraft);
     }
   }, []);
 
@@ -221,6 +238,7 @@ export function useResume(jobId: number | null) {
       else saveInBackground(left);
     }
     latest.current = { jobId, resume: null, draft: null, dirty: false };
+    history.current = emptyHistory();
     setJob(null);
     setResume(null);
     setDraft(null);
@@ -365,7 +383,7 @@ export function useResume(jobId: number | null) {
     };
   }, [jobId, draft, previewRequest]);
 
-  const edit = useCallback(
+  const commitEdit = useCallback(
     (next: ResumeDraft) => {
       if (latest.current.jobId !== null && latest.current.resume)
         unsaved.current.set(latest.current.jobId, {
@@ -379,6 +397,41 @@ export function useResume(jobId: number | null) {
     },
     [syncCloseProtection],
   );
+
+  // Autosave updates the stored revision, not the undo boundary. A burst
+  // of typing in one field is one edit. Buttons and review edits stand alone.
+  const edit = useCallback(
+    (next: ResumeDraft, field?: string) => {
+      const current = latest.current.draft;
+      if (!current || next === current) return;
+      const stack = history.current;
+      const at = Date.now();
+      if (
+        !field ||
+        !stack.typing ||
+        stack.typing.field !== field ||
+        at - stack.typing.at >= SAVE_DELAY_MS
+      ) {
+        stack.past.push(current);
+        if (stack.past.length > 100) stack.past.shift();
+      }
+      stack.typing = field ? { field, at } : null;
+      stack.future = [];
+      commitEdit(next);
+    },
+    [commitEdit],
+  );
+
+  const stepHistory = (direction: "past" | "future") => {
+    const current = latest.current.draft;
+    if (!current) return;
+    const stack = history.current;
+    const next = stack[direction].pop();
+    if (!next) return;
+    stack[direction === "past" ? "future" : "past"].push(current);
+    stack.typing = null;
+    commitEdit(next);
+  };
 
   /** Apply can include an edited job the person has already left. Match
    * only pending drafts, so another job's conflict never blocks this one. */
@@ -443,6 +496,9 @@ export function useResume(jobId: number | null) {
       unsaved.current.delete(latest.current.jobId);
       conflictedJobs.current.delete(latest.current.jobId);
     }
+    history.current = emptyHistory();
+    // An explicit discard must also replace unsaved text when the remote
+    // revision is identical to the last one we read.
     latest.current = { ...latest.current, dirty: false };
     conflicted.current = false;
     setDirty(false);
@@ -454,7 +510,9 @@ export function useResume(jobId: number | null) {
 
   const latestUpdatedAt = useCallback(
     (id: number): string | undefined =>
-      latest.current.jobId === id ? latest.current.resume?.updatedAt : undefined,
+      latest.current.jobId === id
+        ? latest.current.resume?.updatedAt
+        : undefined,
     [],
   );
 
@@ -466,8 +524,9 @@ export function useResume(jobId: number | null) {
     dirty,
     saveStatus,
     saveError,
-    preview:
-      drawing?.jobId === jobId && drawing.draft === draft ? drawing.page : null,
+    // Local edits leave the last successful paper mounted until the new
+    // drawing arrives. Loads of a different draft clear it above.
+    preview: drawing?.jobId === jobId && draft ? drawing.page : null,
     previewError:
       drawing?.jobId === jobId && drawing.draft === draft
         ? drawing.error
@@ -478,6 +537,8 @@ export function useResume(jobId: number | null) {
     },
     loadError,
     edit,
+    undo: history.current.past.length ? () => stepHistory("past") : null,
+    redo: history.current.future.length ? () => stepHistory("future") : null,
     flush,
     latestUpdatedAt,
     saveMyEdits,

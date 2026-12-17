@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Lock, LockOpen, MoveDown, MoveUp } from "lucide-react";
+import { Lock, LockOpen, MoveDown, MoveUp, Trash2 } from "lucide-react";
 import type {
   ResumeDraftEntry,
   ResumeDraftSection,
@@ -25,6 +25,7 @@ interface ResumeEntryEditorCardProps {
   disabled: boolean;
   entry: ResumeDraftEntry;
   entryIndex: number;
+  focusTitle?: boolean;
   isSelected: boolean;
   section: ResumeDraftSection;
   showGeneratedMarkers: boolean;
@@ -115,6 +116,7 @@ export function ResumeEntryEditorCard(props: ResumeEntryEditorCardProps) {
             Title
           </FieldLabel>
           <Input
+            autoFocus={props.focusTitle}
             data-resume-editor-target={getResumeEntryFieldTargetId(
               section.id,
               entry.id,
@@ -253,6 +255,30 @@ export function ResumeEntryEditorCard(props: ResumeEntryEditorCardProps) {
               variant="secondary"
             >
               <MoveDown className="size-4" />
+            </Button>
+            <Button
+              aria-label={`Delete entry ${entry.title ?? entryIndex + 1}`}
+              disabled={
+                fieldDisabled || entry.bullets.some((bullet) => bullet.locked)
+              }
+              onClick={() =>
+                onChange({
+                  ...section,
+                  entries: section.entries
+                    .filter((item) => item.id !== entry.id)
+                    .map((item, sortOrder) => ({ ...item, sortOrder })),
+                })
+              }
+              size="icon-sm"
+              title={
+                entry.bullets.some((bullet) => bullet.locked)
+                  ? "Unlock the bullets before deleting this entry"
+                  : "Delete entry and its bullets"
+              }
+              type="button"
+              variant="ghost"
+            >
+              <Trash2 aria-hidden />
             </Button>
           </div>
         </div>
@@ -473,7 +499,7 @@ export function ResumeEntryEditorCard(props: ResumeEntryEditorCardProps) {
             className="text-(length:--text-body) leading-6 text-foreground-soft"
             data-resume-entry-bullet-actions-legend
           >
-            Each row: show or hide, lock, move up, move down.
+            Each row: show or hide, lock, move up, move down, delete.
           </p>
         ) : null}
         <ResumeBulletListEditor

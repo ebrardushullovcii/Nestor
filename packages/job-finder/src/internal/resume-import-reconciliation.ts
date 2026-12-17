@@ -8,6 +8,7 @@ import {
   normalizePublicLinkUrl,
   type CandidateExperience,
   type CandidateProfile,
+  savedCurrencyForResumeImport,
   type JobSearchPreferences,
   type ResumeDocumentBundle,
   type ResumeImportConflictChoice,
@@ -149,8 +150,12 @@ function existingScalarValueForCandidate(
       return profile.citizenshipCountries;
     case "contact.email":
       return profile.email;
+    case "contact.secondaryEmail":
+      return profile.secondaryEmail;
     case "contact.phone":
       return profile.phone;
+    case "contact.backupPhone":
+      return profile.backupPhone;
     case "contact.portfolioUrl":
       return profile.portfolioUrl;
     case "contact.linkedinUrl":
@@ -184,17 +189,7 @@ function existingScalarValueForCandidate(
         ? null
         : searchPreferences.compensation;
     case "search_preferences.salaryCurrency":
-      if (
-        searchPreferences.compensation.currencyStatus ===
-          "needs_clarification" &&
-        !searchPreferences.compensation.currency
-      ) {
-        return null;
-      }
-      return (
-        searchPreferences.compensation.currency ??
-        searchPreferences.salaryCurrency
-      );
+      return savedCurrencyForResumeImport(searchPreferences);
     case "work_eligibility.authorizedWorkCountries":
       return profile.workEligibility.authorizedWorkCountries;
     case "work_eligibility.requiresVisaSponsorship":
@@ -383,6 +378,7 @@ function scalarValueConflictsWithWorkspace(
     }
     if (
       candidate.target.key === "phone" ||
+      candidate.target.key === "backupPhone" ||
       candidate.target.key === "preferredPhone"
     ) {
       const currentDigits = normalizePhoneDigits(currentValue);
@@ -515,6 +511,7 @@ export function scalarValueMatchesCandidate(
     }
     if (
       candidate.target.key === "phone" ||
+      candidate.target.key === "backupPhone" ||
       candidate.target.key === "preferredPhone"
     ) {
       const currentDigits = normalizePhoneDigits(currentValue);
@@ -1521,10 +1518,24 @@ export function isUntouchedFreshStartProfile(
   const hasOwnName =
     hasOwnText(profile.fullName) &&
     !hasProfileSetupPlaceholderValue("fullName", profile.fullName);
+  const hasOwnLocation =
+    hasOwnText(profile.currentLocation) &&
+    !hasProfileSetupPlaceholderValue(
+      "currentLocation",
+      profile.currentLocation,
+    );
   return !(
     hasOwnName ||
+    hasOwnLocation ||
     hasOwnText(profile.email) ||
+    hasOwnText(profile.secondaryEmail) ||
     hasOwnText(profile.phone) ||
+    hasOwnText(profile.backupPhone) ||
+    hasOwnText(profile.timeZone) ||
+    hasOwnText(profile.streetAddress) ||
+    hasOwnText(profile.postalCode) ||
+    hasOwnText(profile.dateOfBirth) ||
+    profile.citizenshipCountries.length > 0 ||
     profile.experiences.length > 0 ||
     profile.education.length > 0 ||
     profile.certifications.length > 0 ||
@@ -1701,6 +1712,14 @@ function promoteImportCandidatesIntoEmptyProfile(
     if (
       !eligible ||
       existingPayNeedsCurrencyClarification ||
+      (!isRecord &&
+        !isListTarget(candidate) &&
+        !existingIsEmpty &&
+        scalarValueConflictsWithWorkspace(
+          profile,
+          searchPreferences,
+          candidate,
+        )) ||
       ([
         "employmentTypes",
         "compensation",
@@ -1878,7 +1897,9 @@ function isAutoApplyLiteralField(
     "lastName",
     "fullName",
     "email",
+    "secondaryEmail",
     "phone",
+    "backupPhone",
     "linkedinUrl",
     "githubUrl",
     "portfolioUrl",
@@ -2069,11 +2090,13 @@ function isLikelyLocationValue(value: string): boolean {
   }
 
   return (
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Za-z][A-Za-z\s.'-]+$/.test(cleaned) ||
-    /^[A-Za-z][A-Za-z\s.'-]+,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?$/.test(
+    /^\p{L}[\p{L}\p{M}\s.'-]+,\s*\p{L}[\p{L}\p{M}\s.'-]+(?:,\s*\p{L}[\p{L}\p{M}\s.'-]+)?$/u.test(
       cleaned,
     ) ||
-    /^[A-Za-z][A-Za-z\s.'-]+\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?$/.test(cleaned)
+    /^\p{L}[\p{L}\p{M}\s.'-]+,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?$/u.test(
+      cleaned,
+    ) ||
+    /^\p{L}[\p{L}\p{M}\s.'-]+\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?$/u.test(cleaned)
   );
 }
 
@@ -3550,7 +3573,8 @@ export function reconcileCandidates(
 
     if (
       !options.readByModel &&
-      candidate.target.key === "phone" &&
+      (candidate.target.key === "phone" ||
+        candidate.target.key === "backupPhone") &&
       isClearlyResumeDateRange(candidate.value)
     ) {
       resolved.push(

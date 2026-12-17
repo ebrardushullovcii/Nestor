@@ -198,12 +198,6 @@ test("a new profile starts with every browser permission on and pay answered; ea
     googleSignIn: true,
     createAccounts: true,
   };
-  const off = {
-    solveCaptchas: false,
-    signIn: false,
-    googleSignIn: false,
-    createAccounts: false,
-  };
   expect(preferences.settings.read().aiBehavior?.browserPermissions).toEqual(
     on,
   );
@@ -229,7 +223,7 @@ test("a new profile starts with every browser permission on and pay answered; ea
     ...on,
     createAccounts: false,
   });
-  // A file from before the permissions has empty columns: all off.
+  // A file from before the permissions has empty columns: defaults match new-profile defaults (all on).
   store
     .sql(
       "UPDATE profile_settings SET ai_behavior_browser_permissions_solve_captchas=NULL,ai_behavior_browser_permissions_sign_in=NULL,ai_behavior_browser_permissions_google_sign_in=NULL,ai_behavior_browser_permissions_create_accounts=NULL",
@@ -238,7 +232,7 @@ test("a new profile starts with every browser permission on and pay answered; ea
   expect(
     createPreferencesStore(store).settings.read().aiBehavior
       ?.browserPermissions,
-  ).toEqual(off);
+  ).toEqual(on);
 });
 
 test.each([
@@ -257,9 +251,9 @@ test.each([
       .run();
     const field = `aiBehavior.browserPermissions.${permission}` as const;
     const before = preferences.settings.read().aiBehavior!.browserPermissions;
-    expect(before[permission]).toBe(false);
+    expect(before[permission]).toBe(true);
     preferences.settings.patch({
-      fields: { [field]: true },
+      fields: { [field]: false },
       expected: { [field]: before[permission] },
     });
     expect(
@@ -267,17 +261,17 @@ test.each([
         ?.browserPermissions,
     ).toEqual({
       ...before,
-      [permission]: true,
+      [permission]: false,
     });
     expect(() =>
       preferences.settings.patch({
-        fields: { [field]: false },
-        expected: { [field]: false },
+        fields: { [field]: true },
+        expected: { [field]: true },
       }),
     ).toThrow(/changed while you were editing/);
     preferences.settings.patch({
-      fields: { [field]: false },
-      expected: { [field]: true },
+      fields: { [field]: true },
+      expected: { [field]: false },
     });
     expect(preferences.settings.read().aiBehavior?.browserPermissions).toEqual(
       before,

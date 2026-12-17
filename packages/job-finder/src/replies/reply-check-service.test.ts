@@ -1,4 +1,5 @@
 import {
+  AiProviderNotConfiguredError,
   createDeterministicJobFinderAiClient,
   getModelUsageContext,
 } from "@nestor/ai-providers";
@@ -19,7 +20,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTrackerCommandRunner } from "../tracker-commands";
-import { checkApplicationBoards } from "./board-check-service";
+import { createReplyCheckScheduler } from "../reply-check-scheduler";
+import {
+  BOARD_CHECK_INTERVAL_MS,
+  BOARD_SIGNED_OUT_RECHECK_INTERVAL_MS,
+  checkApplicationBoards,
+  type BoardCheckServiceDeps,
+} from "./board-check-service";
 import { createReplyCheckService } from "./reply-check-service";
 
 const stores: JobStore[] = [];
@@ -192,6 +199,517 @@ describe("signed-in board history", () => {
     expect(createReplyScheduleStore(store).read().enabled).toBe(false);
     store.sql("UPDATE job_sites SET enabled=0").run();
     expect(boardCheckTargets(store)).toEqual([]);
+  });
+
+  it("deduplicates concurrent sweeps, resumes from durable per-board state after abort, and advances next_check_at", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const repository = createJobFinderRepository(store);
+    let clock = Date.UTC(2026, 11, 14, 12, 0, 0);
+
+    const sites = [
+      { label: "Alpha", url: "https://alpha.example.test/jobs", history: "https://alpha.example.test/applications" },
+      { label: "Beta", url: "https://beta.example.test/jobs", history: "https://beta.example.test/applications" },
+      { label: "Gamma", url: "https://gamma.example.test/jobs", history: "https://gamma.example.test/applications" },
+    ];
+    const jobs: FoundJob[] = sites.map((site, index) => ({
+      ...makeJob(index + 1, `Company ${site.label}`),
+      url: `${site.url}/${index + 1}`,
+      sourceId: site.label.toLowerCase(),
+      sourceLabel: site.label,
+    }));
+    const { added } = store.saveFoundJobs({ searchId: null, jobs });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    for (let i = 0; i < sites.length; i += 1) {
+      store
+        .sql(
+          "INSERT INTO job_sites(label,url,enabled,lane,sign_in_state) VALUES(?,?,1,'browser','signed_in')",
+        )
+        .run(sites[i]!.label, sites[i]!.url);
+      store
+        .sql(
+          "UPDATE applications SET state='submitted', submitted_at=?, updated_at=? WHERE job_id=?",
+        )
+        .run(clock - 86_400_000, clock - 86_400_000, added[i]!);
+    }
+
+    const boards = createReplyScheduleStore(store, "board");
+    boards.setEnabled(true, clock);
+
+    const openedUrls: string[] = [];
+    const seenFacts: Array<Record<string, unknown>> = [];
+    const abortOnGamma = new AbortController();
+    let shouldAbortGamma = true;
+    let releaseFirstBoard!: () => void;
+    let pauseFirstBoard = false;
+
+    const makeDeps = (): BoardCheckServiceDeps => ({
+      store,
+      repository,
+      now: () => clock,
+      browser: {
+        withTaskPage: async (options, run) => {
+          openedUrls.push(options.url);
+          if (pauseFirstBoard && openedUrls.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstBoard = resolve;
+            });
+          }
+          if (shouldAbortGamma && options.url.includes("gamma.example.test")) {
+            abortOnGamma.abort(new Error("paused mid-sweep"));
+            options.signal.throwIfAborted();
+          }
+          const outcome = await run(fakeMechanics(options.url), options.signal);
+          return { value: outcome.value, tabId: null };
+        },
+      },
+      aiClient: {
+        getStatus: () => ({
+          ...createDeterministicJobFinderAiClient().getStatus(),
+          ready: true,
+          model: "test-model",
+          modelContextWindowTokens: 128_000,
+        }),
+        chatWithTools: vi.fn<
+          NonNullable<BoardCheckServiceDeps["aiClient"]["chatWithTools"]>
+        >((messages) => {
+          const factsMsg = messages.find(
+            (message) =>
+              message.role === "user" &&
+              typeof message.content === "string" &&
+              message.content.includes("trackedApplications"),
+          );
+          const parsed =
+            factsMsg && typeof factsMsg.content === "string"
+              ? (JSON.parse(factsMsg.content) as Record<string, unknown>)
+              : {};
+          seenFacts.push(parsed);
+          const boardUrl = typeof parsed.boardUrl === "string" ? parsed.boardUrl : "";
+          const matchedSite = sites.find((site) => site.url === boardUrl);
+          const apps = Array.isArray(parsed.trackedApplications)
+            ? (parsed.trackedApplications as Array<{ jobId: number }>)
+            : [];
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: "finish",
+                type: "function" as const,
+                function: {
+                  name: "finish_board_check",
+                  arguments: JSON.stringify({
+                    boardStatus: "available",
+                    historyUrl: matchedSite ? boardUrl : null,
+                    matchedJobIds: apps.map((app) => app.jobId),
+                    ambiguousCount: 0,
+                    findings: [],
+                  }),
+                },
+              },
+            ],
+          });
+        }),
+      },
+    });
+
+    // Sweep 1 aborts on Gamma after Alpha and Beta finish durably.
+    await expect(
+      checkApplicationBoards(makeDeps(), abortOnGamma.signal, {
+        trigger: "scheduled",
+      }),
+    ).rejects.toThrow("paused mid-sweep");
+    expect(openedUrls).toEqual([
+      "https://alpha.example.test/jobs",
+      "https://beta.example.test/jobs",
+      "https://gamma.example.test/jobs",
+    ]);
+    expect(boards.getBoard("alpha.example.test")?.nextCheckAt).toBe(
+      clock + BOARD_CHECK_INTERVAL_MS,
+    );
+    expect(boards.getBoard("beta.example.test")?.nextCheckAt).toBe(
+      clock + BOARD_CHECK_INTERVAL_MS,
+    );
+    // Clean abort removes Gamma's temporary checking row without marking it failed.
+    expect(boards.getBoard("gamma.example.test")).toBeNull();
+    // Overall schedule stays due until Gamma finishes.
+    expect(boards.read().nextCheckAt).toBe(clock);
+
+    // Resuming 5 minutes later skips Alpha and Beta and checks ONLY Gamma.
+    shouldAbortGamma = false;
+    openedUrls.length = 0;
+    clock += 5 * 60 * 1_000;
+    expect(
+      await checkApplicationBoards(makeDeps(), new AbortController().signal, {
+        trigger: "scheduled",
+      }),
+    ).toBe(true);
+    expect(openedUrls).toEqual(["https://gamma.example.test/jobs"]);
+    // Combined summary preserves Alpha & Beta alongside Gamma, and next_check_at advances.
+    expect(boards.read().boardSummary).toContain("alpha.example.test · 1 matched, 0 changes");
+    expect(boards.read().boardSummary).toContain("beta.example.test · 1 matched, 0 changes");
+    expect(boards.read().boardSummary).toContain("gamma.example.test · 1 matched, 0 changes");
+    expect(boards.read().nextCheckAt).toBe(
+      clock - 5 * 60 * 1_000 + BOARD_CHECK_INTERVAL_MS,
+    );
+
+    // Another scheduled call right after does zero browser work.
+    openedUrls.length = 0;
+    expect(
+      await checkApplicationBoards(makeDeps(), new AbortController().signal, {
+        trigger: "scheduled",
+      }),
+    ).toBe(true);
+    expect(openedUrls).toEqual([]);
+
+    // Concurrent calls on the same JobStore share one in-flight sweep.
+    clock += BOARD_CHECK_INTERVAL_MS;
+    pauseFirstBoard = true;
+    const firstCall = checkApplicationBoards(
+      makeDeps(),
+      new AbortController().signal,
+      { trigger: "scheduled" },
+    );
+    const secondCall = checkApplicationBoards(
+      makeDeps(),
+      new AbortController().signal,
+      { trigger: "scheduled" },
+    );
+    await vi.waitFor(() => expect(openedUrls).toHaveLength(1));
+    releaseFirstBoard();
+    const [r1, r2] = await Promise.all([firstCall, secondCall]);
+    expect(r1).toBe(true);
+    expect(r2).toBe(true);
+    expect(openedUrls).toHaveLength(3);
+    // Informative facts on the second sweep include previousCheck and siteSignInState.
+    expect(seenFacts.at(-1)).toMatchObject({
+      siteSignInState: "signed_in",
+      previousCheck: { status: "available" },
+    });
+  });
+
+  it("backs off signed-out boards for 24h while reusing saved historyUrl and wakes immediately on fresh sign-in", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const repository = createJobFinderRepository(store);
+    let clock = Date.UTC(2026, 11, 14, 12, 0, 0);
+
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...makeJob(1, "SignedInCo"),
+          url: "https://good.example.test/jobs/1",
+          sourceId: "good",
+          sourceLabel: "Good",
+        },
+        {
+          ...makeJob(2, "SignedOutCo"),
+          url: "https://out.example.test/jobs/2",
+          sourceId: "out",
+          sourceLabel: "Out",
+        },
+        {
+          ...makeJob(3, "RequiredOnlyCo"),
+          url: "https://req.example.test/jobs/3",
+          sourceId: "req",
+          sourceLabel: "Req",
+        },
+      ],
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    for (const id of added) {
+      store
+        .sql(
+          "UPDATE applications SET state='submitted', submitted_at=?, updated_at=? WHERE job_id=?",
+        )
+        .run(clock - 86_400_000, clock - 86_400_000, id);
+    }
+    store
+      .sql(
+        "INSERT INTO job_sites(label,url,enabled,lane,sign_in_state) VALUES('Good','https://good.example.test/jobs',1,'browser','signed_in')",
+      )
+      .run();
+    store
+      .sql(
+        "INSERT INTO job_sites(label,url,enabled,lane,sign_in_state) VALUES('Out','https://out.example.test/jobs',1,'browser','signed_in')",
+      )
+      .run();
+    // Stale site_profile_json must not treat a sign_in_state='required' board without native applies as signed in.
+    store
+      .sql(
+        "INSERT INTO job_sites(label,url,enabled,lane,sign_in_state,site_profile_json) VALUES('Req','https://req.example.test/jobs',1,'browser','required',?)",
+      )
+      .run(JSON.stringify({ report: { account: "signed_in" } }));
+    expect(boardCheckTargets(store).map((target) => target.host)).toEqual([
+      "good.example.test",
+      "out.example.test",
+    ]);
+
+    const boards = createReplyScheduleStore(store, "board");
+    boards.setEnabled(true, clock);
+
+    let outSignedIn = false;
+    const openedUrls: string[] = [];
+    const runScheduled = () =>
+      checkApplicationBoards(
+        {
+          store,
+          repository,
+          now: () => clock,
+          browser: {
+            withTaskPage: async (options, run) => {
+              openedUrls.push(options.url);
+              const mechanics = fakeMechanics(options.url);
+              // Allow navigating to a clean history URL on good.example.test.
+              if (options.url === "https://good.example.test/jobs") {
+                mechanics.readPage = vi.fn(() =>
+                  Promise.resolve({
+                    url: "https://good.example.test/my/applications",
+                    title: "Applications",
+                    headings: [{ level: 1, text: "Applications" }],
+                    controls: [],
+                    actions: [],
+                    links: [],
+                    clickables: [],
+                    openedTabs: [],
+                    validationErrors: [],
+                    stepLabel: null,
+                    loading: false,
+                    bodyText: "Applications",
+                  }),
+                );
+              }
+              const outcome = await run(mechanics, options.signal);
+              return { value: outcome.value, tabId: null };
+            },
+          },
+          aiClient: {
+            getStatus: () => ({
+              ...createDeterministicJobFinderAiClient().getStatus(),
+              ready: true,
+              model: "test-model",
+              modelContextWindowTokens: 128_000,
+            }),
+            chatWithTools: vi.fn<
+              NonNullable<BoardCheckServiceDeps["aiClient"]["chatWithTools"]>
+            >((messages) => {
+              const factsMsg = messages.find(
+                (message) =>
+                  message.role === "user" &&
+                  typeof message.content === "string" &&
+                  message.content.includes("trackedApplications"),
+              );
+              const facts = JSON.parse(
+                typeof factsMsg?.content === "string" ? factsMsg.content : "{}",
+              ) as { boardUrl: string };
+              const isOut = facts.boardUrl.includes("out.example.test");
+              const available = !isOut || outSignedIn;
+              return Promise.resolve({
+                content: "",
+                toolCalls: [
+                  {
+                    id: "finish",
+                    type: "function" as const,
+                    function: {
+                      name: "finish_board_check",
+                      arguments: JSON.stringify({
+                        boardStatus: available ? "available" : "signed_out",
+                        historyUrl: available
+                          ? isOut
+                            ? "https://out.example.test/jobs"
+                            : "https://good.example.test/my/applications"
+                          : null,
+                        matchedJobIds: [],
+                        ambiguousCount: 0,
+                        findings: [],
+                      }),
+                    },
+                  },
+                ],
+              });
+            }),
+          },
+        },
+        new AbortController().signal,
+        { trigger: "scheduled" },
+      );
+
+    expect(await runScheduled()).toBe(false);
+    expect(openedUrls).toEqual([
+      "https://good.example.test/jobs",
+      "https://out.example.test/jobs",
+    ]);
+    expect(boards.getBoard("good.example.test")).toMatchObject({
+      historyUrl: "https://good.example.test/my/applications",
+      nextCheckAt: clock + BOARD_CHECK_INTERVAL_MS,
+    });
+    expect(boards.getBoard("out.example.test")).toMatchObject({
+      status: "signed_out",
+      signedOutAt: clock,
+      nextCheckAt: clock + BOARD_SIGNED_OUT_RECHECK_INTERVAL_MS,
+    });
+    expect(boards.read().nextCheckAt).toBe(clock + BOARD_CHECK_INTERVAL_MS);
+
+    // At +6h: good.example.test opens its saved historyUrl directly; signed-out board is skipped yet stays in summary.
+    openedUrls.length = 0;
+    clock += BOARD_CHECK_INTERVAL_MS;
+    expect(await runScheduled()).toBe(false);
+    expect(openedUrls).toEqual(["https://good.example.test/my/applications"]);
+    expect(boards.read().boardSummary).toContain("out.example.test · signed out");
+
+    // When the person signs back into out.example.test, fresh last_verified_at makes it due immediately.
+    openedUrls.length = 0;
+    outSignedIn = true;
+    clock += 60_000;
+    vi.useFakeTimers({ now: clock });
+    const check = vi.fn(runScheduled);
+    const schedule = createReplyCheckScheduler({
+      store, source: "board", check,
+      isBrowserClosedByPerson: () => Promise.resolve(false),
+      onChange: () => {},
+    });
+    try {
+      schedule.wake();
+      const notifySites = () =>
+        store.notify({ cause: "sites", ids: [], stages: [], searchId: null });
+      notifySites();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(check).not.toHaveBeenCalled();
+      store
+        .sql("UPDATE job_sites SET sign_in_state='signed_in', last_verified_at=? WHERE label='Out'")
+        .run(new Date(clock).toISOString());
+      notifySites();
+      notifySites();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(schedule.state().checking).toBe(false);
+      expect(schedule.state().nextCheckAt).toBeGreaterThan(clock);
+    } finally {
+      schedule.shutdown();
+      vi.useRealTimers();
+    }
+    expect(openedUrls).toEqual(["https://out.example.test/jobs"]);
+    expect(boards.getBoard("out.example.test")?.status).toBe("available");
+    expect(boards.read().boardSummary).not.toContain("signed out");
+  });
+
+  it("stops the sweep immediately on AI provider access failure or mid-run browser close instead of hammering remaining boards", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const repository = createJobFinderRepository(store);
+    const clock = Date.UTC(2026, 11, 14, 12, 0, 0);
+
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...makeJob(1, "OneCo"),
+          url: "https://one.example.test/jobs/1",
+          sourceId: "one",
+          sourceLabel: "One",
+        },
+        {
+          ...makeJob(2, "TwoCo"),
+          url: "https://two.example.test/jobs/2",
+          sourceId: "two",
+          sourceLabel: "Two",
+        },
+      ],
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    for (const id of added) {
+      store
+        .sql(
+          "UPDATE applications SET state='submitted', submitted_at=?, updated_at=? WHERE job_id=?",
+        )
+        .run(clock - 86_400_000, clock - 86_400_000, id);
+    }
+    store
+      .sql(
+        "INSERT INTO job_sites(label,url,enabled,lane,sign_in_state) VALUES('One','https://one.example.test/jobs',1,'browser','signed_in')",
+      )
+      .run();
+    store
+      .sql(
+        "INSERT INTO job_sites(label,url,enabled,lane,sign_in_state) VALUES('Two','https://two.example.test/jobs',1,'browser','signed_in')",
+      )
+      .run();
+
+    const boards = createReplyScheduleStore(store, "board");
+    boards.setEnabled(true, clock);
+
+    let browserClosed = false;
+    const openedUrls: string[] = [];
+    await expect(
+      checkApplicationBoards(
+        {
+          store,
+          repository,
+          now: () => clock,
+          isBrowserClosedByPerson: () => browserClosed,
+          browser: {
+            withTaskPage: (options) => {
+              openedUrls.push(options.url);
+              browserClosed = true;
+              return Promise.reject(new Error("You closed the Job Finder browser."));
+            },
+          },
+          aiClient: {
+            getStatus: () => ({
+              ...createDeterministicJobFinderAiClient().getStatus(),
+              ready: true,
+              model: "test-model",
+              modelContextWindowTokens: 128_000,
+            }),
+            chatWithTools: vi.fn(),
+          },
+        },
+        new AbortController().signal,
+        { trigger: "scheduled" },
+      ),
+    ).rejects.toThrow("Browser closed by person.");
+    expect(openedUrls).toEqual(["https://one.example.test/jobs"]);
+    expect(boards.getBoard("one.example.test")).toBeNull();
+    expect(boards.getBoard("two.example.test")).toBeNull();
+
+    // AI provider access failure also stops after the first board instead of burning calls on Two.
+    openedUrls.length = 0;
+    browserClosed = false;
+    const aiResult = await checkApplicationBoards(
+      {
+        store,
+        repository,
+        now: () => clock,
+        browser: {
+          withTaskPage: async (options, run) => {
+            openedUrls.push(options.url);
+            const outcome = await run(fakeMechanics(options.url), options.signal);
+            return { value: outcome.value, tabId: null };
+          },
+        },
+        aiClient: {
+          getStatus: () => ({
+            ...createDeterministicJobFinderAiClient().getStatus(),
+            ready: true,
+            model: "test-model",
+            modelContextWindowTokens: 128_000,
+          }),
+          chatWithTools: vi.fn(() =>
+            Promise.reject(new AiProviderNotConfiguredError()),
+          ),
+        },
+      },
+      new AbortController().signal,
+      { trigger: "scheduled" },
+    );
+    expect(aiResult).toBe(false);
+    expect(openedUrls).toEqual(["https://one.example.test/jobs"]);
+    expect(boards.getBoard("one.example.test")).toBeNull();
+    expect(boards.getBoard("two.example.test")).toBeNull();
+    expect(boards.read().boardSummary).toContain("AI access was refused");
   });
 });
 
@@ -747,5 +1265,87 @@ describe("createReplyCheckService", () => {
       "https://mail.proton.me/",
     ]);
     expect(createTrackerStore(store).replyCheckMemory().mailboxUrl).toBe("https://mail.proton.me/");
+  });
+});
+
+describe("receipts for sent applications", () => {
+  it("records the receipts a mailbox check found and keeps looking for the rest", async () => {
+    const { store, repository, tracker, ids, now } = createFixture(2);
+    const [first, second] = ids as [number, number];
+    const mailboxUrl = "http://127.0.0.1:47950/reply-mailbox/service/inbox";
+    const facts: unknown[][][] = [];
+    const results: unknown[] = [
+      {
+        mailboxStatus: "available",
+        findings: [],
+        ambiguous: [],
+        receipts: [
+          {
+            jobId: first,
+            result: "receipt_observed",
+            receivedAt: new Date(now - 86_400_000 + 900_000).toISOString(),
+          },
+        ],
+      },
+      { mailboxStatus: "available", findings: [], ambiguous: [] },
+    ];
+    const chatWithTools = vi.fn((messages: { content?: unknown }[]) => {
+      facts.push(
+        (JSON.parse(String(messages[1]?.content)) as { trackedApplications: unknown[][] })
+          .trackedApplications,
+      );
+      return Promise.resolve({
+        content: "",
+        toolCalls: [{
+          id: "finish",
+          type: "function" as const,
+          function: { name: "finish_reply_check", arguments: JSON.stringify(results.shift()) },
+        }],
+      });
+    });
+    const service = createReplyCheckService({
+      store,
+      repository,
+      browser: {
+        withTaskPage: async (options, run) => {
+          const outcome = await run(fakeMechanics(mailboxUrl), options.signal);
+          return { value: outcome.value, tabId: null };
+        },
+      },
+      aiClient: {
+        getStatus: () => ({
+          ...createDeterministicJobFinderAiClient().getStatus(),
+          ready: true,
+          model: "test-model",
+          modelContextWindowTokens: 128_000,
+        }),
+        chatWithTools,
+      },
+      resolveMailboxUrl: () => mailboxUrl,
+      now: () => now,
+    });
+
+    const found = await service.checkReplies({ trigger: "scheduled" });
+    expect(found).toMatchObject({ status: "completed", updatedApplications: 0 });
+    expect(found.summary).toBe(
+      "No new employer replies found. Found receipts for 1 sent application.",
+    );
+    const receiptState = () =>
+      Object.fromEntries(
+        tracker.eligibleApplicationsForReplyCheck().map((app) => [app.jobId, app.mailboxReceipt]),
+      );
+    expect(receiptState()).toEqual({ [first]: "receipt_observed", [second]: "awaiting" });
+    // A receipt is not a reply: the tracker stage stays where it was.
+    expect(tracker.getRow(first)?.status).toBe("applied");
+
+    // The next check is told which receipt is still to look for.
+    await service.checkReplies({ trigger: "scheduled" });
+    const receiptColumn = (rows: unknown[][]) =>
+      Object.fromEntries(rows.map((row) => [Number(row[0]), row.at(-1)] as const));
+    expect(receiptColumn(facts.at(-1)!)).toEqual({
+      [first]: "receipt_observed",
+      [second]: "awaiting",
+    });
+    expect(receiptState()[second]).toBe("awaiting");
   });
 });

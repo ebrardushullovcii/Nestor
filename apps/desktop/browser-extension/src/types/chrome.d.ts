@@ -125,6 +125,7 @@ declare namespace chrome {
       readonly collapsed: boolean
       readonly color: Color
     }
+    const onRemoved: ChromeEvent<(group: TabGroup) => void>
     function get(groupId: number): Promise<TabGroup>
     function move(groupId: number, properties: { index: number }): Promise<TabGroup>
     function query(info: { windowId?: number; title?: string }): Promise<TabGroup[]>

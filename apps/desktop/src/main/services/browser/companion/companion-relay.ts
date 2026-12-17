@@ -582,6 +582,7 @@ export class CompanionRelay {
         url,
         keepOpen: true,
         muted: false,
+        personalHandoff: true,
         group: false,
         separateWindow: false,
       }).then(({ tabId }) => {

@@ -33,11 +33,26 @@ export type ApplicationPrePressObservation = z.infer<
   typeof ApplicationPrePressObservationSchema
 >;
 
-const ApplicationAfterPressObservationSchema = z.object({
-  tool: z.enum(["submit_application", "click"]),
+export const ApplicationAfterPressObservationSchema = z.object({
+  /**
+   * The press that produced this read, or `observe` for a later read of the
+   * employer page while that send was still uncertain (a delayed transition,
+   * a follow-up interstitial, or a tab the press opened).
+   */
+  tool: z.enum(["submit_application", "click", "observe"]),
   requests: z.array(SubmissionActionRequestSchema),
   headings: z.array(z.string()).nullable(),
   sendControlPresent: z.boolean().nullable(),
+  /** When the page was read. Absent on older rows and request-only rows. */
+  observedAt: z.string().optional(),
+  /** The page read, without query or fragment. */
+  pageUrl: z.string().optional(),
+  title: z.string().optional(),
+  /** What the page said, as read for the model, with codes and secrets omitted. */
+  pageText: z.string().optional(),
+  validationErrors: z.array(z.string()).optional(),
+  /** True when the page was in a different tab from the press. */
+  otherTab: z.boolean().optional(),
 });
 export type ApplicationAfterPressObservation = z.infer<
   typeof ApplicationAfterPressObservationSchema

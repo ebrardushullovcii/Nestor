@@ -1448,4 +1448,109 @@ it("resolves review scroll targets to the live Basics and Pay field IDs", () => 
   expect(
     getReviewItemScrollTargetId(makeItem("search_preferences", "compensation")),
   ).toBe("profile-setup-field-search-preferences-compensation");
+  expect(
+    getReviewItemScrollTargetId(makeItem("identity", "backupPhone")),
+  ).toBe("profile-setup-field-identity-backup-phone");
+  expect(
+    getReviewItemScrollTargetId(makeItem("identity", "secondaryEmail")),
+  ).toBe("profile-setup-field-identity-secondary-email");
+  expect(getReviewItemScrollTargetId(makeItem("identity", "timeZone"))).toBe(
+    "profile-setup-field-identity-time-zone",
+  );
+  expect(
+    getReviewItemScrollTargetId(makeItem("identity", "streetAddress")),
+  ).toBe("profile-setup-field-identity-street-address");
+  expect(getReviewItemScrollTargetId(makeItem("identity", "postalCode"))).toBe(
+    "profile-setup-field-identity-postal-code",
+  );
+  expect(
+    getReviewItemScrollTargetId(makeItem("identity", "currentCountry")),
+  ).toBe("profile-setup-field-identity-country");
+});
+
+it("applies backupPhone, secondaryEmail, timeZone and structured location review candidates without clobbering saved country on setup save", () => {
+  const emptyProfile = createLocationProfile({
+    currentLocation: null,
+    currentCity: null,
+    currentRegion: null,
+    currentCountry: null,
+    streetAddress: null,
+    postalCode: null,
+    backupPhone: null,
+    secondaryEmail: null,
+    timeZone: null,
+  });
+
+  const values = createProfileEditorValues(emptyProfile, [
+    {
+      id: "cand_backup_phone",
+      target: { section: "contact", key: "backupPhone", recordId: null },
+      value: "+49 170 555 0198",
+      resolution: "needs_review",
+    },
+    {
+      id: "cand_secondary_email",
+      target: { section: "contact", key: "secondaryEmail", recordId: null },
+      value: "nadia.alt@example.test",
+      resolution: "needs_review",
+    },
+    {
+      id: "cand_tz",
+      target: { section: "location", key: "timeZone", recordId: null },
+      value: "Europe/Copenhagen",
+      resolution: "needs_review",
+    },
+    {
+      id: "cand_loc",
+      target: { section: "location", key: "currentLocation", recordId: null },
+      value: "Copenhagen, Denmark",
+      resolution: "needs_review",
+    },
+    {
+      id: "cand_city",
+      target: { section: "location", key: "currentCity", recordId: null },
+      value: "Copenhagen",
+      resolution: "needs_review",
+    },
+    {
+      id: "cand_country",
+      target: { section: "location", key: "currentCountry", recordId: null },
+      value: "Denmark",
+      resolution: "needs_review",
+    },
+    {
+      id: "cand_street",
+      target: { section: "location", key: "streetAddress", recordId: null },
+      value: "Bredgade 45, Apt 2",
+      resolution: "needs_review",
+    },
+    {
+      id: "cand_postal",
+      target: { section: "location", key: "postalCode", recordId: null },
+      value: "1260",
+      resolution: "needs_review",
+    },
+  ] as unknown as Parameters<typeof createProfileEditorValues>[1]);
+
+  expect(values.identity.backupPhone).toBe("+49 170 555 0198");
+  expect(values.identity.secondaryEmail).toBe("nadia.alt@example.test");
+  expect(values.identity.timeZone).toBe("Europe/Copenhagen");
+  expect(values.identity.currentCity).toBe("Copenhagen");
+  expect(values.identity.currentRegion).toBe("");
+  expect(values.identity.currentCountry).toBe("Denmark");
+  expect(values.identity.streetAddress).toBe("Bredgade 45, Apt 2");
+  expect(values.identity.postalCode).toBe("1260");
+
+  const payload = buildProfileSetupPayload(emptyProfile, values).payload;
+  expect(payload).toMatchObject({
+    backupPhone: "+49 170 555 0198",
+    secondaryEmail: "nadia.alt@example.test",
+    timeZone: "Europe/Copenhagen",
+    currentLocation: "Copenhagen, Denmark",
+    currentCity: "Copenhagen",
+    currentRegion: null,
+    currentCountry: "Denmark",
+    streetAddress: "Bredgade 45, Apt 2",
+    postalCode: "1260",
+  });
 });

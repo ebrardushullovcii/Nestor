@@ -1,0 +1,62 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 1853 >>
+stream
+BT
+/F1 11 Tf
+1 0 0 1 48 750 Tm (Nadia Lindholm) Tj
+1 0 0 1 48 734 Tm (Senior Backend Engineer) Tj
+1 0 0 1 48 718 Tm (Copenhagen, Denmark) Tj
+1 0 0 1 48 702 Tm (Address: Bredgade 45, Apt 2, 1260) Tj
+1 0 0 1 48 686 Tm (nadia.lindholm@example.test | Secondary email: nadia.alt@example.test) Tj
+1 0 0 1 48 670 Tm (+45 31 55 01 42 | Backup phone: +49 170 555 0198) Tj
+1 0 0 1 48 654 Tm (https://github.com/nadia-lindholm-synthetic | https://linkedin.com/in/nadia-lindholm-synthetic) Tj
+1 0 0 1 48 622 Tm (SUMMARY) Tj
+1 0 0 1 48 606 Tm (Backend engineer with 8 years of experience building payment and ledger systems in Go and TypeScript.) Tj
+1 0 0 1 48 574 Tm (WORK PREFERENCES) Tj
+1 0 0 1 48 558 Tm (Target roles: Senior Backend Engineer, Staff Platform Engineer) Tj
+1 0 0 1 48 542 Tm (Work modes: Hybrid or Remote) Tj
+1 0 0 1 48 526 Tm (Employment type: Full-time) Tj
+1 0 0 1 48 510 Tm (Minimum salary: EUR 85,000 per year) Tj
+1 0 0 1 48 478 Tm (EXPERIENCE) Tj
+1 0 0 1 48 462 Tm (Nordic Ledger Labs - Senior Backend Engineer) Tj
+1 0 0 1 48 446 Tm (2022-03 - Present | Copenhagen, Denmark) Tj
+1 0 0 1 48 430 Tm (- Designed idempotent SEPA settlement workers processing 1.2M daily transfers.) Tj
+1 0 0 1 48 414 Tm (- Led PostgreSQL partitioning migration reducing p99 query latency by 44 percent.) Tj
+1 0 0 1 48 382 Tm (Baltic Cloud Systems - Backend Engineer) Tj
+1 0 0 1 48 366 Tm (2018-06 - 2022-02 | Copenhagen, Denmark) Tj
+1 0 0 1 48 350 Tm (- Built TypeScript and Go API gateways for real-time merchant webhooks.) Tj
+1 0 0 1 48 318 Tm (EDUCATION) Tj
+1 0 0 1 48 302 Tm (Technical University of Denmark - MSc Computer Science, 2018) Tj
+1 0 0 1 48 270 Tm (SKILLS) Tj
+1 0 0 1 48 254 Tm (Go, TypeScript, PostgreSQL, Docker, Kubernetes, Kafka) Tj
+1 0 0 1 48 222 Tm (LANGUAGES) Tj
+1 0 0 1 48 206 Tm (Danish \(Native\), English \(Fluent\), German \(B2\)) Tj
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000311 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+2215
+%%EOF

@@ -1849,15 +1849,20 @@ export function collectApplyDocumentSnapshot(
     ];
     const formsByRoot = new Map<Node, Element[]>();
     const groupsByRoot = new Map<Node, Element[]>();
+    // A rich-text editor or ARIA control belongs to the surrounding form.
+    // Keep scope and numeric ownership consistent when taking the send
+    // snapshot. Native controls can explicitly belong to a different form.
+    const formFor = (element: Element) =>
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLTextAreaElement ||
+      element instanceof HTMLSelectElement ||
+      element instanceof HTMLButtonElement
+        ? element.form
+        : element.closest("form");
     const scopeKeyFor = (element: Element): string => {
       const root = element.getRootNode();
       const rootIndex = roots.indexOf(root);
-      const form =
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLTextAreaElement ||
-        element instanceof HTMLSelectElement
-          ? element.form
-          : element.closest("form");
+      const form = formFor(element);
       let forms = formsByRoot.get(root);
       if (!forms) {
         forms =
@@ -2617,8 +2622,7 @@ export function collectApplyDocumentSnapshot(
           : null;
       const listboxTrigger = element.matches(selectors.listboxTriggers);
       const button = element instanceof HTMLButtonElement ? element : null;
-      const owner =
-        input?.form ?? textarea?.form ?? select?.form ?? button?.form;
+      const owner = formFor(element);
       const triggerText = listboxTrigger
         ? (input?.value ?? shownText(html))
         : undefined;

@@ -140,6 +140,12 @@ export function StoredSettingsScreen() {
           return ok;
         }}
         onUpdateApplicationDefaults={store.updateApplicationDefaults}
+        onUpdateResumeApproach={async (approach) => {
+          const ok = await store.updateResumeApproach(approach);
+          if (ok)
+            showToast({ title: "Resume level saved", tone: "success" });
+          return ok;
+        }}
         onUpdateWorkspaceBehavior={store.updateWorkspaceBehavior}
       />
     </>

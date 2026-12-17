@@ -400,6 +400,24 @@ async function provideApplicationLetter(
   };
 }
 
+/** What the page says about the field a letter answers: its question, help text and limit. */
+export function letterFormControl(control: ApplyFormControl): {
+  ref: string;
+  question: string;
+  hint?: string;
+  maxLength?: number;
+} {
+  const hint = control.hint?.trim();
+  return {
+    ref: control.ref,
+    question: questionPrompt(control),
+    ...(hint ? { hint } : {}),
+    ...(control.maxLength && control.maxLength > 0
+      ? { maxLength: control.maxLength }
+      : {}),
+  };
+}
+
 /** The same local draft request is used while filling and at the guarded write. */
 export function applicationLetterRequest(
   config: ApplyAgentConfig,
@@ -412,7 +430,7 @@ export function applicationLetterRequest(
       preference: config.letters!.preference,
     }),
     purpose: "cover_letter",
-    formControl: { ref: control.ref, question: questionPrompt(control) },
+    formControl: letterFormControl(control),
     delivery: coverLetterDeliveryFor(control),
     fileType: requiredLetterFileType(control),
     ...(config.signal ? { signal: config.signal } : {}),

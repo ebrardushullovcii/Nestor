@@ -15,6 +15,7 @@ export { traceSafe };
 export {
   isOpaqueUrlSecretValue,
   sanitizeRecordedUrl,
+  sanitizeReopenUrl,
   stripUrlCredentials,
 } from "./url-sanitization";
 import {

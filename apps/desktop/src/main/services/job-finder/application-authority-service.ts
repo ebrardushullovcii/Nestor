@@ -207,16 +207,11 @@ function summarizeApprovedSnapshot(
 /**
  * Builds the immutable decision document an authority carries.
  *
- * Every fail-closed rule in it is fixed: unknown questions, missing
- * credentials, sign-in walls, security checks, account creation, a stale page,
- * an ambiguous send button, and origin drift all stop for the person, and an
- * uncertain outcome is never retried. The only parts the person chooses are
- * which declarations they approve in advance and what to do about pay.
- *
  * Sending applications, and letting a site save fields as they are filled,
  * both require the person's saved answers to be approved and current: the
  * authority is bound to that exact snapshot, so answers cannot drift out from
- * under a running authority.
+ * under a running authority. The document also records which declarations the
+ * person approved in advance and their pay-disclosure setting.
  */
 async function buildDecisionPolicy(input: {
   repository: AuthorityRecords;
@@ -266,23 +261,8 @@ async function buildDecisionPolicy(input: {
         revision: approvedSnapshot.revision,
         digest: approvedSnapshot.digest,
       },
-      unknownRequiredQuestion: "pause_for_user" as const,
-      unknownEligibility: "pause_for_user" as const,
-      unknownLegalRequirement: "pause_for_user" as const,
       preApprovedAttestationKinds: [...input.preApprovedAttestationKinds],
       salaryDisclosure: input.salaryDisclosure,
-    },
-    stopConditions: {
-      unavailableCredentials: "pause_for_user" as const,
-      loginRequired: "pause_for_user" as const,
-      mfaRequired: "pause_for_user" as const,
-      captcha: "pause_for_user" as const,
-      antiBot: "pause_for_user" as const,
-      accountCreation: "pause_for_user" as const,
-      staleObservation: "pause_for_user" as const,
-      ambiguousFinalControl: "pause_for_user" as const,
-      originDrift: "pause_for_user" as const,
-      outcomeUncertain: "stop_no_retry" as const,
     },
   };
   return ApplicationAuthorityDecisionPolicySchema.parse({
@@ -583,7 +563,6 @@ export function createJobFinderApplicationAuthorityService(
           id: `authority_${idFactory()}`,
           status: "active",
           revision: 1,
-          accountCreationAuthorized: false,
           createdAt,
           revokedAt: null,
           decisionPolicy,
@@ -637,7 +616,6 @@ export function createJobFinderApplicationAuthorityService(
           maxApplicationsPerRun: parsedInput.maxApplicationsPerRun,
           intermediateMutationsAuthorized:
             parsedInput.intermediateMutationsAuthorized,
-          accountCreationAuthorized: false,
           allowedResumeSha256: parsedInput.allowedResumeSha256,
           allowedOrigins: parsedInput.allowedOrigins,
           expiresAt: parsedInput.expiresAt,
@@ -694,7 +672,6 @@ export function createJobFinderApplicationAuthorityService(
           maxApplicationsPerRun: parsedInput.maxApplicationsPerRun,
           intermediateMutationsAuthorized:
             parsedInput.intermediateMutationsAuthorized,
-          accountCreationAuthorized: false,
           allowedResumeSha256: parsedInput.allowedResumeSha256,
           allowedOrigins: parsedInput.allowedOrigins,
           expiresAt: parsedInput.expiresAt,

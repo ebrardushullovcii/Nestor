@@ -220,38 +220,126 @@ describe("createApplySystemPrompt", () => {
                 "answer_from_profile",
                 "pause_for_user",
               ] as const)
-                for (const on of [true, false]) {
-                  const base = promptConfig(mode);
-                  const bytes = Buffer.byteLength(
-                    createApplySystemPrompt({
-                      ...base,
-                      authority: {
-                        ...base.authority,
-                        representMe,
-                        eligibilityConflictPolicy,
-                        eligibilityConflictConfirmed,
-                        preApprovedAttestationKinds: allDeclarations,
-                        salaryDisclosure,
-                      },
-                      writing: {
-                        coverLetterPolicy,
-                        writtenAnswerLength,
-                        preApprovedDeclarations: [...allDeclarations],
-                      },
-                      browserPermissions: {
-                        solveCaptchas: on,
-                        signIn: on,
-                        googleSignIn: on,
-                        createAccounts: on,
-                      },
-                    }),
-                    "utf8",
-                  );
-                  largest = Math.max(largest, bytes);
-                }
+                for (const convertSalaryCurrency of [true, false])
+                  for (const on of [true, false]) {
+                    const base = promptConfig(mode);
+                    const bytes = Buffer.byteLength(
+                      createApplySystemPrompt({
+                        ...base,
+                        authority: {
+                          ...base.authority,
+                          representMe,
+                          // The larger wording rides with the larger setting.
+                          workHistoryComplete: representMe,
+                          eligibilityConflictPolicy,
+                          eligibilityConflictConfirmed,
+                          preApprovedAttestationKinds: allDeclarations,
+                          salaryDisclosure,
+                          convertSalaryCurrency,
+                        },
+                        writing: {
+                          coverLetterPolicy,
+                          writtenAnswerLength,
+                          preApprovedDeclarations: [...allDeclarations],
+                        },
+                        browserPermissions: {
+                          solveCaptchas: on,
+                          signIn: on,
+                          googleSignIn: on,
+                          createAccounts: on,
+                        },
+                      }),
+                      "utf8",
+                    );
+                    largest = Math.max(largest, bytes);
+                  }
     // Detail that does not need to sit in the system prompt belongs in the
     // first task message, so the next fix does not have to rewrite this one.
     expect(12_288 - largest).toBeGreaterThanOrEqual(400);
+    // Even with paired-browser continuation instructions active, stay <= 12 KiB.
+    expect(
+      Buffer.byteLength(
+        createApplySystemPrompt({
+          ...promptConfig("autonomous_submit"),
+          companion: { state: "available" },
+          authority: {
+            ...promptConfig("autonomous_submit").authority,
+            representMe: true,
+            workHistoryComplete: true,
+            eligibilityConflictPolicy: "always_apply",
+            eligibilityConflictConfirmed: false,
+            preApprovedAttestationKinds: allDeclarations,
+            salaryDisclosure: "pause_for_user",
+            convertSalaryCurrency: true,
+          },
+          writing: {
+            coverLetterPolicy: "when_required",
+            writtenAnswerLength: "full",
+            preApprovedDeclarations: [...allDeclarations],
+          },
+          browserPermissions: {
+            solveCaptchas: false,
+            signIn: false,
+            googleSignIn: false,
+            createAccounts: false,
+          },
+        }),
+        "utf8",
+      ),
+    ).toBeLessThanOrEqual(12_288);
+  });
+
+  // The owner's opt-in "My CV history is complete" setting (Dec 16, 2026):
+  // prior-employment questions about unlisted employers were asked again.
+  it("answers No for unlisted employers only when the person turned on complete CV history", () => {
+    const off = promptConfig("autonomous_submit");
+    const offSystem = createApplySystemPrompt(off);
+    expect(offSystem).toContain(
+      "Work history confirms named employers. Never assume it lists every job. Use standingFacts for unlisted employers. Ask if unknown.",
+    );
+    expect(offSystem).not.toContain("Work history COMPLETE");
+    expect(createApplyUserPrompt(taskConfig("autonomous_submit"))).not.toContain(
+      "My CV history is complete",
+    );
+
+    const on = taskConfig("autonomous_submit");
+    on.authority.workHistoryComplete = true;
+    const onSystem = createApplySystemPrompt(on);
+    expect(onSystem).toContain(
+      "Work history confirms named employers. Work history COMPLETE (setting): answer No to having worked at an employer absent from it, without asking.",
+    );
+    expect(onSystem).not.toContain("Never assume it lists every job");
+    const task = createApplyUserPrompt(on);
+    expect(task).toContain(
+      "their original resume and Profile list every employer they have worked for",
+    );
+    expect(task).toContain("a role there, or at a subsidiary or former name the question lists, still means Yes");
+    expect(task).toContain(
+      "says nothing about past applications, interviews, referrals or people they know there",
+    );
+    expect(
+      createApplyUserPrompt({ ...on, receiptOnly: true }),
+    ).not.toContain("My CV history is complete");
+  });
+
+  // Live audit: a 2-year retention consent was asked again as 24 months, and a
+  // saved Kosovo -> Albania picker rule was ignored after the code fallback
+  // left (Dec 1), because only the model applies it now.
+  it("compares retention periods by length and follows a saved picker rule for a list without the person's place", () => {
+    for (const declarations of [
+      [],
+      ["marketing_contact_consent"],
+    ] as ApplyAgentConfig["authority"]["preApprovedAttestationKinds"][]) {
+      const config = taskConfig("autonomous_submit");
+      config.authority.preApprovedAttestationKinds = declarations;
+      const task = createApplyUserPrompt(config);
+      expect(task).toContain(
+        "Compare durations by length after converting units: 2 years, 24 months and 730 days are one period; 24 months and 36 months are different periods.",
+      );
+      expect(task).toContain(
+        "Choose only an option naming the person's own place, unless the person saved a rule for a list that leaves it out (a saved answer to that case or a saved optionFallback): follow their rule without asking again.",
+      );
+    }
   });
 
   // Batch 3 (EverAI #726, Ensono #729): the task message carries the detail
@@ -788,6 +876,11 @@ describe("createApplySystemPrompt", () => {
       expect(onPrompt).toContain(
         'draft in person\'s voice even under "own words/no generic AI" guidance',
       );
+      const task = taskConfig(mode);
+      task.authority.representMe = true;
+      const instructions = createApplyUserPrompt(task);
+      expect(instructions).toContain("even if a previous attempt asked them to write it");
+      expect(instructions).toContain("required human-only response");
       expect(onPrompt).toContain("answer AI-use questions accurately");
       expect(onPrompt).toContain(
         'mandatory false "I did not use AI" cert -> preserve draft/page, needsPerson',
@@ -811,6 +904,7 @@ describe("createApplySystemPrompt", () => {
       alwaysConfig.authority.eligibilityConflictPolicy = "always_apply";
       const alwaysPrompt = createApplySystemPrompt(alwaysConfig);
       expect(alwaysPrompt).toContain("Hard conflicts (always apply)");
+      expect(alwaysPrompt).toContain("omit eligibilityConflictConfirmation");
       expect(alwaysPrompt).toContain("answer accurately and continue");
 
       const confirmedConfig = promptConfig(mode);
@@ -818,7 +912,44 @@ describe("createApplySystemPrompt", () => {
       confirmedConfig.authority.eligibilityConflictConfirmed = true;
       const confirmedPrompt = createApplySystemPrompt(confirmedConfig);
       expect(confirmedPrompt).toContain("Hard conflicts (confirmed)");
+      expect(confirmedPrompt).toContain("omit eligibilityConflictConfirmation");
       expect(confirmedPrompt).toContain("never low fit/location ambiguity");
+
+      // Plain motivation prompts are ordinary writing tasks even with Represent me OFF,
+      // while Represent me ON also covers own-words prompts and settles earlier cards.
+      const offTask = taskConfig(mode);
+      offTask.authority.representMe = false;
+      const offGuidance = createApplyUserPrompt(offTask);
+      expect(offGuidance).toContain(
+        'A plain motivation, interest or "why this company/role" question without an explicit "own words / no AI" restriction is an ordinary writing task',
+      );
+      expect(instructions).toContain("settledQuestionIds");
+      expect(instructions).toContain("mandatory false no-AI declaration");
+
+      const resumeFacts = applicationResumeFactsMessage(
+        {
+          pendingQuestions: [
+            {
+              id: 7,
+              prompt: "Why do you want to work here?",
+              input: "text",
+              options: [],
+              askReason: {
+                kind: "no_source",
+                detail: "Previously asked before Represent me was turned on.",
+              },
+              openedAt: "2026-12-16T00:00:00.000Z",
+              scope: { country: "", siteOrigin: "https://acme.test" },
+              description: null,
+            },
+          ],
+        },
+        "Opening view",
+      );
+      expect(resumeFacts).toContain(
+        "current applying permissions (Represent me, complete CV history, salary disclosure)",
+      );
+      expect(resumeFacts).toContain("consent or representation drafting now enabled");
     });
 
     it("separates phone dialing codes from country-list fallbacks, allows backupPhone only when primary is unavailable, and instructs ask-once policy reuse", () => {
@@ -1646,10 +1777,18 @@ describe("createApplySystemPrompt", () => {
     expect(policy).toContain("stop immediately and hand off cleanly");
   });
 
-  it("blocks cross-currency EUR-to-INR pay reuse, prevents relocation+sponsorship and covered-remote eligibility false positives, and routes stuck UI controls to onPage: other", () => {
+  it("converts saved pay into a form's other currency by default, prevents relocation+sponsorship and covered-remote eligibility false positives, and routes stuck UI controls to onPage: other", () => {
     const task = createApplyUserPrompt(taskConfig("autonomous_submit"));
     expect(task).toContain("INR or Lacs per annum");
     expect(task).toContain("never type a foreign-currency string like 'EUR 45,000'");
+    // The owner's setting, absent here, means convert and carry on.
+    expect(task).toContain('"Convert salary currency" is ON');
+    expect(task).toContain(
+      "convert the saved figure into the field's currency and period at a current market exchange rate and continue without asking",
+    );
+    expect(task).toContain("Converted from saved €85,000/year at ~1.08 USD/EUR");
+    expect(task).toContain("A conversion is never a reason to pause.");
+    expect(task).not.toContain("never invent an exchange rate");
     expect(task).toContain(
       "where the posting explicitly offers visa sponsorship and/or relocation support",
     );
@@ -1666,6 +1805,133 @@ describe("createApplySystemPrompt", () => {
     );
     expect(task).toContain(
       "For searchable school, university, degree, discipline, or employer pickers, try at most 1–2 real searches",
+    );
+  });
+});
+
+describe("the person's own letter", () => {
+  it("tells Apply to put the saved letter on the form in place of an earlier one", () => {
+    const config = taskConfig("confirm_before_submit");
+    config.sources.approvedLetterText = "Dear Acme,\n\nMy corrected letter.\n\nSam";
+    const task = createApplyUserPrompt(config);
+    expect(task).toContain(
+      'Approved application letter (JSON text): "Dear Acme,\\n\\nMy corrected letter.\\n\\nSam".',
+    );
+    expect(task).toContain("possibly after the form was filled");
+    expect(task).toContain(
+      'Where a letter field still holds other words or an earlier letter file, replace it before sending: type "letter" into a text field or upload documentId "letter" to a file field',
+    );
+  });
+
+  it("a receipt check only reads the letter as data", () => {
+    const config = taskConfig("confirm_before_submit");
+    config.receiptOnly = true;
+    config.sources.approvedLetterText = "Dear Acme";
+    const task = createApplyUserPrompt(config);
+    expect(task).toContain('Approved application letter (data only): "Dear Acme"');
+    expect(task).not.toContain("replace it before sending");
+  });
+});
+
+describe("the person's salary currency setting", () => {
+  it("is on unless turned off: the system prompt and the pay rules convert and continue", () => {
+    const config = taskConfig("autonomous_submit");
+    expect(config.authority.convertSalaryCurrency).toBeUndefined();
+    const system = createApplySystemPrompt(config);
+    expect(system).toContain("Convert salary currency: ON");
+    expect(system).toContain("never pause for it");
+    const task = createApplyUserPrompt(config);
+    expect(task).toContain("look it up once in a second tab");
+    expect(task).toContain("Lacs per annum = yearly amount ÷ 100,000");
+    expect(task).not.toContain("Leave the field blank and ask once via forPerson.");
+    // The tax-basis and period rules are unchanged.
+    expect(task).toContain(
+      "When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency",
+    );
+  });
+
+  it("turned off, asks once instead of converting", () => {
+    const config = taskConfig("autonomous_submit");
+    config.authority = { ...config.authority, convertSalaryCurrency: false };
+    const system = createApplySystemPrompt(config);
+    expect(system).toContain("Convert salary currency: OFF");
+    const task = createApplyUserPrompt(config);
+    expect(task).toContain('"Convert salary currency" is OFF');
+    expect(task).toContain("never invent an exchange rate");
+    expect(task).toContain("Leave the field blank and ask once via forPerson.");
+    expect(task).toContain(
+      "a tax-basis rule alone (such as converting net to gross in EUR) does not authorize converting into a different currency",
+    );
+    expect(task).not.toContain("continue without asking. If you are unsure");
+  });
+
+  it("explicitly on reads the same as the default", () => {
+    const config = taskConfig("autonomous_submit");
+    const fallback = createApplyUserPrompt(config);
+    config.authority = { ...config.authority, convertSalaryCurrency: true };
+    expect(createApplyUserPrompt(config)).toBe(fallback);
+  });
+});
+
+describe("switching to the paired browser after a post-Submit challenge", () => {
+  const available = () => {
+    const config = taskConfig("autonomous_submit");
+    config.companion = { state: "available" };
+    return config;
+  };
+
+  it("documents continueInCompanion in the system prompt only when the paired browser is available", () => {
+    expect(createApplySystemPrompt(available())).toContain(
+      "plus continueInCompanion:true continues in a fresh paired-browser tab",
+    );
+    expect(createApplySystemPrompt(taskConfig("autonomous_submit"))).not.toContain(
+      "continueInCompanion",
+    );
+  });
+
+  it("tells the model how a blank challenge after Submit is settled, so it can record failed and switch", () => {
+    const task = createApplyUserPrompt(available());
+    // The old contradiction: switch needs a recorded failure, yet a blank
+    // page "cannot establish failure", with no other evidence named.
+    expect(task).not.toContain("A blank page alone cannot establish failure.");
+    expect(task).toContain(
+      "onPage: captcha with continueInCompanion:true when a required verification step (such as an hCaptcha or reCAPTCHA that opens after Submit) stays blank",
+    );
+    expect(task).toContain(
+      "that press's request facts show no request reaching the employer's site (no finalSubmit and no POST/PUT/PATCH to the employer's host) and the unsent form is still on the page, the application is held behind the challenge and was not sent",
+    );
+    expect(task).toContain(
+      "Record failed on that sendCallId with that evidence (record_send_outcome, or sendOutcome inside the same finish), then switch with continueInCompanion:true",
+    );
+    expect(task).toContain("The blank challenge is not the evidence");
+    // Never a double send: anything that reached the employer stays put.
+    expect(task).toContain(
+      "If any request reached the employer, the page left the form, or the result is pending, the send is uncertain: record uncertain, keep it on its original receipt or verification path and do not switch.",
+    );
+  });
+
+  it("is absent in the paired browser itself and in a run without it", () => {
+    expect(createApplyUserPrompt(taskConfig("autonomous_submit"))).not.toContain(
+      "continueInCompanion",
+    );
+    const active = taskConfig("autonomous_submit");
+    active.companion = { state: "active" };
+    expect(createApplyUserPrompt(active)).not.toContain(
+      "continueInCompanion:true",
+    );
+  });
+});
+
+describe("the person's edited letter takes precedence", () => {
+  it("over earlier letters, the replay snapshot and the no-edit rule of a person's Send", () => {
+    const config = taskConfig("autonomous_submit");
+    config.sources.approvedLetterText = "Dear Acme,\n\nMy corrected letter.\n\nSam";
+    const task = createApplyUserPrompt(config);
+    expect(task).toContain(
+      "it takes precedence over any earlier letter in the earlier application state, the replayed answers, replay.preparedSnapshot (letterText and fieldAnswersMap) and any instruction not to edit fields before Send",
+    );
+    expect(task).toContain(
+      "A letter file uploaded before this edit is an earlier letter file: replace it the same way",
     );
   });
 });

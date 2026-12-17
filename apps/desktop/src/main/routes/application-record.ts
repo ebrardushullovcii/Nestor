@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   ApplicationBlockerCodeSchema,
   ApplicationDetailsSchema,
+  PreparedFormStepSchema,
   ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
   ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER,
   eligibilityConflictConfirmKey,
@@ -440,6 +441,7 @@ export async function readApplicationRecord(
   if (!application) return null;
   const work = store.getWork(id);
   const receipt = store.getSubmissionReceipt(id);
+  const mailboxReceipt = store.getMailboxReceipt?.(id);
   const review = store.getSendReview?.(id);
   // Revised sends keep each earlier record (a reopened confirmation and its
   // settlement), so the detail can show the original evidence beside it.
@@ -502,10 +504,28 @@ export async function readApplicationRecord(
           : undefined;
     }
   }
+  const handoff =
+    application.state === "needs_you" || application.state === "blocked";
+  const step = handoff
+    ? (attempt === application.attempt ? progress : null)?.step ??
+      store.getAttemptProgress(id, application.attempt)?.step
+    : null;
+  const finalStep =
+    handoff && work?.attempt === application.attempt
+      ? work.execution.stepReceipts?.findLast((entry) => entry.kind === "final")
+      : undefined;
+  const handoffStep = PreparedFormStepSchema.safeParse(
+    step?.index && step.total
+      ? { index: step.index, total: step.total }
+      : { index: finalStep?.stepIndex, total: finalStep?.stepTotal },
+  );
   const sendSnapshot = progress?.sends?.find(
     (s) => s.sendCallId === receipt?.idempotencyKey,
   );
   const sendReview = sendSnapshot?.review;
+  const postSendPages = (sendSnapshot?.afterPress ?? []).filter(
+    (entry) => typeof entry.pageText === "string" && entry.pageText.trim().length > 0,
+  );
   // An earlier application may have a dated confirmation but no saved
   // instruction. A later choice must never explain an earlier send.
   const eligibilityChoice = (() => {
@@ -544,10 +564,14 @@ export async function readApplicationRecord(
       ? findEarlierPdfUpload(store, id, attempt, receipt, progress)
       : undefined;
   // The draft on disk can belong to a later attempt or a different upload.
+  // A rejected press can also leave the person finishing in Chrome. In
+  // that case offer the actual upload from this attempt, verified below.
+  const rejectedHandoff =
+    handoff && receipt?.outcome === "not_submitted" && Boolean(sendReview);
   const resume =
-    sent || sendReview || attempt !== application.attempt
+    sent || (sendReview && !rejectedHandoff) || attempt !== application.attempt
       ? null
-      : store.getResumeArtifact(id);
+      : store.getResumeArtifact(id, application.attempt);
   const resumeDocx = readArtifactDocx(resume);
   const resumePdfHash = resume?.sha256?.toLowerCase();
   // A filename can refer to several different versions. A file already on the
@@ -560,7 +584,7 @@ export async function readApplicationRecord(
             ? Boolean(resumePdfHash) &&
               file.savedSha256.toLowerCase() === resumePdfHash &&
               isPdfResumeAttachment(file)
-            : !file.retained &&
+            : !rejectedHandoff && !file.retained &&
               file.documentId === RESUME_DOCUMENT_PREFIX + resume.id &&
               file.fileName === resume.fileName;
           return matches ? [index] : [];
@@ -572,7 +596,7 @@ export async function readApplicationRecord(
           const matches = file.savedSha256
             ? file.savedSha256.toLowerCase() === resumeDocx.sha256 &&
               isDocxResumeAttachment(file, id => id === resume.id)
-            : !file.retained &&
+            : !rejectedHandoff && !file.retained &&
               file.documentId === `document_asset_${resume.id}_docx` &&
               file.fileName === resumeDocx.fileName;
           return matches ? [index] : [];
@@ -583,22 +607,40 @@ export async function readApplicationRecord(
     pdfAttachmentIndexes.includes(index) || docxAttachmentIndexes.includes(index),
   ))[0];
   const useDocxForPreparedForm = matched && docxAttachmentIndexes.includes(preparedFiles.indexOf(matched));
-  const resumeAttachmentIndexes = useDocxForPreparedForm
+  const matchedIndexes = useDocxForPreparedForm
     ? docxAttachmentIndexes
     : pdfAttachmentIndexes;
-  const preparedResumeFileName = useDocxForPreparedForm
+  const preparedName = useDocxForPreparedForm
     ? (resumeDocx?.fileName ?? null)
     : (resume?.fileName ?? null);
-  const preparedResumeFilePath = useDocxForPreparedForm
+  let preparedResumeFilePath = useDocxForPreparedForm
     ? (resumeDocx?.filePath ?? null)
     : (resume?.filePath ?? null);
+  if (rejectedHandoff) {
+    const verify = useDocxForPreparedForm ? verifiedDocx : verifiedPdf;
+    const upload = matched?.savedSha256 && preparedResumeFilePath
+      ? await verify([preparedResumeFilePath], matched.savedSha256.toLowerCase())
+      : null;
+    preparedResumeFilePath = upload?.path ?? null;
+  }
+  const preparedResumeFileName =
+    rejectedHandoff && !preparedResumeFilePath ? null : preparedName;
+  const resumeAttachmentIndexes = preparedResumeFileName ? matchedIndexes : [];
   return {
     filePath: sentResume?.file?.path ?? null,
     pdfBytes: sentResume?.file?.kind === "pdf" ? sentResume.file.bytes : null,
     details: ApplicationDetailsSchema.parse({
       application,
       reviewCard,
+      ...(application.state === "failed" && !receipt && reviewCard &&
+        store.hasFailedQuestionReview(id, application.attempt) &&
+        !store.waitsOnFile(id) && !store.needsYou.accessForApplication(id).length
+        ? { failedQuestionReview: true }
+        : {}),
+      ...(handoffStep.success ? { handoffStep: handoffStep.data } : {}),
       receipt,
+      ...(postSendPages.length ? { postSendPages } : {}),
+      ...(mailboxReceipt ? { mailboxReceipt } : {}),
       ...(eligibilityChoice ? { eligibilityChoice } : {}),
       ...(review?.others.length ? { otherSendReceipts: review.others } : {}),
       ...(sendHistory ? { sendHistory } : {}),

@@ -200,24 +200,43 @@ export type ApplicationSalaryDisclosureRule = z.infer<
   typeof ApplicationSalaryDisclosureRuleSchema
 >;
 
+function stripRetiredKeys(
+  value: unknown,
+  retiredKeys: readonly string[],
+): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  let changed = false;
+  for (const key of retiredKeys) {
+    if (Object.hasOwn(record, key)) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) {
+    return value;
+  }
+  const copy = { ...record };
+  for (const key of retiredKeys) {
+    delete copy[key];
+  }
+  return copy;
+}
+
 /**
  * Explicit answer decisions for an elevated authority envelope.
  *
- * Every stop value is a literal rather than a configurable string. This keeps
- * guessing, skipping, silent continuation, and invented answers
- * structurally unrepresentable. The snapshot binds the authority to the
- * exact user-approved answer set; raw answers never cross this contract.
- *
- * `preApprovedAttestationKinds` is the one list the person can widen, and it
- * is an allowlist of exact kinds, never a blanket permission. An empty list
- * (the default) means every declaration pauses for the person.
+ * The snapshot binds the authority to the exact user-approved answer set; raw
+ * answers never cross this contract. `preApprovedAttestationKinds` and
+ * `salaryDisclosure` carry the person's saved declaration and pay settings.
+ * Legacy stored rows carrying retired ADR 0012 `pause_for_user` literals
+ * still parse with those fields dropped.
  */
-export const ApplicationAuthorityAnswerPolicySchema = z
+const ApplicationAuthorityAnswerPolicyObjectSchema = z
   .object({
     approvedAnswerSnapshot: SubmissionAnswerSnapshotIdentitySchema,
-    unknownRequiredQuestion: z.literal("pause_for_user"),
-    unknownEligibility: z.literal("pause_for_user"),
-    unknownLegalRequirement: z.literal("pause_for_user"),
     preApprovedAttestationKinds: z
       .array(ApplicationAttestationKindSchema)
       .max(applicationAttestationKindValues.length)
@@ -230,34 +249,18 @@ export const ApplicationAuthorityAnswerPolicySchema = z
       ApplicationSalaryDisclosureRuleSchema.default("pause_for_user"),
   })
   .strict();
+
+export const ApplicationAuthorityAnswerPolicySchema = z.preprocess(
+  (value) =>
+    stripRetiredKeys(value, [
+      "unknownRequiredQuestion",
+      "unknownEligibility",
+      "unknownLegalRequirement",
+    ]),
+  ApplicationAuthorityAnswerPolicyObjectSchema,
+);
 export type ApplicationAuthorityAnswerPolicy = z.infer<
   typeof ApplicationAuthorityAnswerPolicySchema
->;
-
-/**
- * Explicit technical and outcome stops for elevated authority.
- *
- * These are intentionally fixed fail-closed actions. In particular,
- * credentials, authentication challenges, account creation, stale or
- * ambiguous controls, and origin drift always pause for a person. An
- * uncertain final outcome is permanently non-retryable.
- */
-export const ApplicationAuthorityStopConditionsSchema = z
-  .object({
-    unavailableCredentials: z.literal("pause_for_user"),
-    loginRequired: z.literal("pause_for_user"),
-    mfaRequired: z.literal("pause_for_user"),
-    captcha: z.literal("pause_for_user"),
-    antiBot: z.literal("pause_for_user"),
-    accountCreation: z.literal("pause_for_user"),
-    staleObservation: z.literal("pause_for_user"),
-    ambiguousFinalControl: z.literal("pause_for_user"),
-    originDrift: z.literal("pause_for_user"),
-    outcomeUncertain: z.literal("stop_no_retry"),
-  })
-  .strict();
-export type ApplicationAuthorityStopConditions = z.infer<
-  typeof ApplicationAuthorityStopConditionsSchema
 >;
 
 /** Schema version for the exact decision-policy document in force. */
@@ -278,15 +281,19 @@ export type ApplicationAuthorityDecisionPolicyIdentity = z.infer<
 >;
 
 /** The complete immutable decision-policy document when authority is elevated. */
-export const ApplicationAuthorityDecisionPolicySchema = z
+const ApplicationAuthorityDecisionPolicyObjectSchema = z
   .object({
     version: ApplicationAuthorityDecisionPolicyVersionSchema,
     revision: z.number().int().positive(),
     digest: Sha256HexSchema,
     answerPolicy: ApplicationAuthorityAnswerPolicySchema,
-    stopConditions: ApplicationAuthorityStopConditionsSchema,
   })
   .strict();
+
+export const ApplicationAuthorityDecisionPolicySchema = z.preprocess(
+  (value) => stripRetiredKeys(value, ["stopConditions"]),
+  ApplicationAuthorityDecisionPolicyObjectSchema,
+);
 export type ApplicationAuthorityDecisionPolicy = z.infer<
   typeof ApplicationAuthorityDecisionPolicySchema
 >;
@@ -295,33 +302,36 @@ export type ApplicationAuthorityDecisionPolicy = z.infer<
  * Canonical privacy-safe bytes for the decision-policy digest.
  *
  * Revision and digest are identity metadata and are deliberately excluded.
- * The payload contains only the schema version, approved answer-snapshot
- * identity, and fixed fail-closed actions; it never contains raw answers,
- * credentials, page content, or DOM data. Callers hash this exact UTF-8 string
- * with SHA-256 at the trusted persistence boundary.
+ * The payload contains only the schema version and answer-policy bindings; it
+ * never contains raw answers, credentials, page content, or DOM data. Callers
+ * hash this exact UTF-8 string with SHA-256 at the trusted persistence boundary.
  */
-const ApplicationAuthorityDecisionPolicyDigestPayloadSchema =
-  ApplicationAuthorityDecisionPolicySchema.pick({
-    version: true,
-    answerPolicy: true,
-    stopConditions: true,
-  });
+const ApplicationAuthorityDecisionPolicyDigestPayloadSchema = z.preprocess(
+  (value) => stripRetiredKeys(value, ["stopConditions"]),
+  z
+    .object({
+      version: ApplicationAuthorityDecisionPolicyVersionSchema,
+      answerPolicy: ApplicationAuthorityAnswerPolicySchema,
+    })
+    .strict(),
+);
 
-export function serializeApplicationAuthorityDecisionPolicyForDigest(
-  policy: z.input<typeof ApplicationAuthorityDecisionPolicyDigestPayloadSchema>,
-): string {
+export function serializeApplicationAuthorityDecisionPolicyForDigest(policy: {
+  version: ApplicationAuthorityDecisionPolicyVersion;
+  answerPolicy: z.input<typeof ApplicationAuthorityAnswerPolicyObjectSchema>;
+}): string {
   const parsed =
     ApplicationAuthorityDecisionPolicyDigestPayloadSchema.parse(policy);
   return JSON.stringify(parsed);
 }
 
 /**
- * Explicit, inspectable, revocable, scoped authority envelope (ADR 0012).
+ * Explicit, inspectable, revocable, scoped authority envelope (ADR 0012 / ADR 0079).
  *
- * Every field is required and explicit — there are no hidden product defaults
- * beyond the v1-pinned false account-creation capability. Model output can
- * never mint or widen this envelope; only the saved document, checked against
- * its exact revision, grants authority.
+ * Model output can never mint or widen this envelope; only the saved document,
+ * checked against its exact revision, grants authority. Legacy stored rows
+ * carrying the retired `accountCreationAuthorized` field still parse with it
+ * dropped.
  *
  * Fail-closed invariants (superRefine):
  * - revoked status and revokedAt always appear together, never separately
@@ -334,7 +344,7 @@ export function serializeApplicationAuthorityDecisionPolicyForDigest(
  * An envelope whose status is not `active` parses as data but must fail
  * closed at every use site; see `isActiveApplicationAuthorityEnvelope`.
  */
-export const ApplicationAuthorityEnvelopeSchema = z
+const ApplicationAuthorityEnvelopeObjectSchema = z
   .object({
     id: NonEmptyStringSchema,
     mode: ApplicationAutomationModeSchema,
@@ -343,9 +353,6 @@ export const ApplicationAuthorityEnvelopeSchema = z
     scope: ApplicationAuthorityScopeSchema,
     maxApplicationsPerRun: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     intermediateMutationsAuthorized: z.boolean(),
-    // Pinned false for v1: autonomous authority never includes creating
-    // employer accounts. Widening this requires an explicit contract change.
-    accountCreationAuthorized: z.literal(false),
     allowedResumeSha256: z
       .array(Sha256HexSchema)
       .max(applicationAuthorityMaxResumeDigests),
@@ -507,12 +514,16 @@ export const ApplicationAuthorityEnvelopeSchema = z
       });
     }
   });
+export const ApplicationAuthorityEnvelopeSchema = z.preprocess(
+  (value) => stripRetiredKeys(value, ["accountCreationAuthorized"]),
+  ApplicationAuthorityEnvelopeObjectSchema,
+);
 export type ApplicationAuthorityEnvelope = z.infer<
   typeof ApplicationAuthorityEnvelopeSchema
 >;
 
 export type ApplicationAuthorityEnvelopeInput = z.input<
-  typeof ApplicationAuthorityEnvelopeSchema
+  typeof ApplicationAuthorityEnvelopeObjectSchema
 >;
 
 /**

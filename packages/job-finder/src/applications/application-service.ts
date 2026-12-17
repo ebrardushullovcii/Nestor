@@ -17,6 +17,7 @@ import {
   applicationIdentity,
   applicationPostingKeys,
 } from "./application-identity";
+import { saveApplicationLetterEdit } from "./application-letter-edit";
 import {
   buildConfirmedSubmissionDetails,
   parseReceiptAttemptNumber,
@@ -55,6 +56,7 @@ import {
 import {
   buildApplyFormObservation,
   compactAfterPressObservations,
+  retainAfterPressObservations,
   compactResponseText,
   fileUploadProblems,
   isSameEmployer,
@@ -133,6 +135,7 @@ import {
   createActivityControlStore,
   createActivityStore,
   createJobSitesStore,
+  createReplyScheduleStore,
   createResumeStore,
   selectEffectiveSendOutcomes,
   submissionOutcomeOrder,
@@ -144,10 +147,10 @@ import {
 import {
   sanitizeDurableMailboxEvidence,
   sanitizeRecordedUrl,
+  sanitizeReopenUrl,
   snapshotObservedMailboxTexts,
   traceApplyLifecycle,
   traceEvent,
-  traceSafe,
   withTraceScope,
 } from "@nestor/core/run-trace";
 import { createHash, randomUUID } from "node:crypto";
@@ -183,6 +186,7 @@ import {
   unpressedSendNote,
 } from "./send-attempt-facts";
 import { recordReportedSend } from "../internal/record-reported-send";
+import { openSavedApplicationForm } from "./open-saved-application-form";
 import { REOPENED_FOR_CHECK_REASON } from "./reopen-confirmed-send";
 import { decideFactsRecheck } from "./facts-recheck";
 import { currentSendOutcomes } from "../internal/current-send-outcomes";
@@ -345,6 +349,8 @@ import {
 const WATCH_CLOSE_MS = 2_000;
 const WATCH_CLOSE_FOR_MS = 120_000;
 const APPLICATION_FACTS_QUIET_MS = 10_000;
+/** How long after an uncertain send its mailbox-enabled receipt check runs. */
+export const LATE_RECEIPT_CHECK_DELAY_MS = 20 * 60_000;
 
 export { applicationIdentity };
 
@@ -440,6 +446,99 @@ function compactPriorSendEvidence(value: string): string {
     .replace(/\s+\S*$/u, "")
     .trimEnd();
   return `${trimmed || collapsed.slice(0, cutoff).trimEnd()}…`;
+}
+
+/** Pick a fresh entry for this posting, never a different application or
+ * an expired step in a wizard. The live tab is always preferred to this URL. */
+function handoffEntryUrl(
+  target: string,
+  candidates: Array<string | null | undefined>,
+  listing: string,
+): string | null {
+  const safeTarget = sanitizeReopenUrl(target);
+  const posting = URL.parse(safeTarget ?? "");
+  const isPublicEntry = (url: string): boolean => {
+    const candidate = URL.parse(url);
+
+    if (!candidate || (candidate.pathname === "/" && !candidate.search))
+      return false;
+    if (
+      posting?.search &&
+      posting.origin === candidate.origin &&
+      posting.pathname === candidate.pathname &&
+      !candidate.search
+    )
+      return false;
+    // A named step inside an apply flow (/<job>/apply/cv, /<job>/apply/additional-info,
+    // /<job>/apply/step-2) or a verification endpoint depends on an in-flight tab
+    // session and fails when opened in a fresh browser; prefer the posting's
+    // public entry URL instead. This reads the address's shape rather than a
+    // list of step names, so an unlisted step is never handed out, while a
+    // root /apply/<posting-slug> or /apply/<id>/<title> entry stays intact.
+    const segments = candidate.pathname.split("/").filter(Boolean);
+    const apply = segments.findIndex(
+      (segment) => segment.toLowerCase() === "apply",
+    );
+    const step = apply >= 0 ? segments[apply + 1] : undefined;
+    if (
+      (step !== undefined &&
+        ((apply > 0 &&
+          /^[a-z]+(?:[-_][a-z]+)*(?:[-_]?\d{1,2})?$/iu.test(step)) ||
+          /^step[-_]?\d+$/iu.test(step))) ||
+      segments.at(-1)?.toLowerCase() === "verify"
+    ) {
+      return false;
+    }
+    // When staying on the same origin as the posting URL, reject redirected
+    // session/application paths whose numeric ID disagrees with the posting
+    // ID (e.g. .../16934380/apply/cv vs posting .../16981876-...).
+    if (posting && candidate.origin === posting.origin) {
+      const postingIds: string[] = posting.pathname.match(/\d{4,}/gu) ?? [];
+      const candidateIds: string[] =
+        candidate.pathname.match(/\d{4,}/gu) ?? [];
+      if (
+        postingIds.length > 0 &&
+        candidateIds.length > 0 &&
+        !postingIds.some((id) => candidateIds.includes(id))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  for (const raw of candidates) {
+    const url = sanitizeReopenUrl(raw);
+    if (url && isPublicEntry(url)) return url;
+  }
+  return safeTarget ?? sanitizeReopenUrl(listing);
+}
+
+function accessEntryUrl(
+  task: NeedsYouTask,
+  work: ReturnType<ApplicationStore["getWork"]>,
+  target: string,
+  listing: string,
+): string | null {
+  const recorded = [
+    task.blockedUrl,
+    task.pageUrl,
+    work?.reviewCard?.pageUrl,
+    work?.execution.replay.lastUrl,
+    work?.execution.blocker?.url,
+  ];
+  if (task.kind === "other") {
+    // A manual page action can itself be on a specific wizard step.
+    return (
+      recorded.map(sanitizeReopenUrl).find(Boolean) ??
+      sanitizeReopenUrl(target) ??
+      sanitizeReopenUrl(listing)
+    );
+  }
+  return handoffEntryUrl(
+    target,
+    task.kind === "captcha" ? recorded : [],
+    listing,
+  );
 }
 
 function isSpecificPriorSendUrl(url: string): boolean {
@@ -1039,6 +1138,10 @@ export async function followRecordedSends(
   return healed;
 }
 
+/** Shown on a form reopened in the paired browser without a site step. */
+const REOPENED_IN_PAIRED_BROWSER =
+  "Nestor reopened this application here because its filled page is no longer open. Finish and send it here, or use Refill for review in Nestor to fill it again.";
+
 /** Store rows own admission and progress; the existing engine owns the form and send guards. */
 /**
  * What the run started by the person's Send is told. Their press is the
@@ -1046,7 +1149,7 @@ export async function followRecordedSends(
  * page as it is now, restoring what they reviewed if the page lost it.
  */
 export const PERSON_SEND_INSTRUCTION =
-  "The person reviewed this filled application in Job Finder and pressed Send. Send the exact form the person reviewed as it stands — DO NOT tick, untick, fill, or edit ANY field or optional checkbox unless the site reports a blocking validation error or requests a post-send verification code. Send it now, once, with submit_application on the form's own final send control as it is on the page. If the page was reloaded, closed or lost answers, first restore only the exact answers and files from the earlier application state (they are what the person reviewed), then send. Read the send ledger facts first: a send to this posting that is already confirmed or uncertain is not sent again without checking the site.";
+  "The person reviewed this filled application in Job Finder and pressed Send. Send the exact form the person reviewed as it stands — DO NOT tick, untick, fill, or edit ANY field or optional checkbox unless the site reports a blocking validation error or requests a post-send verification code. The one exception is the person's own letter: when this run has an Approved application letter, it is their latest edit and part of what they are sending, so first put it in place of any letter text or earlier letter file still on the form (type \"letter\" or upload documentId \"letter\"), and touch nothing else. Send it now, once, with submit_application on the form's own final send control as it is on the page. If the page was reloaded, closed or lost answers, first restore only the exact answers and files from the earlier application state (they are what the person reviewed), with the approved letter instead of any earlier letter, then send. Read the send ledger facts first: a send to this posting that is already confirmed or uncertain is not sent again without checking the site.";
 
 /**
  * Instructions for a verification-only AI check on an uncertain send (ADR 0079).
@@ -1234,6 +1337,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const activeWriteLeases = new Map<number, ResumeWriteLease>();
   const personSends = new Map<number, Set<AbortController>>();
   const waiting = new Map<number, number>();
+  // Chrome can show Continue before the run has persisted its Needs you item.
+  const pendingAccessReturns = new Set<string>();
+  function continueAccess(row: ApplicationRow) {
+    if (row.state !== "needs_you") return;
+    if (!applications.needsYou.accessForApplication(row.id).some((task) => !task.blockedUrl))
+      return;
+    watchClosely(row.id);
+    applications.retryAccessForPerson(row.id, row.attempt);
+  }
   const activityControl = createActivityControlStore(jobs);
   const activityListeners = new Set<(active: boolean) => void>();
   let lastKnownPaused = false;
@@ -1287,6 +1399,27 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       Math.min(2_147_483_647, Math.max(1, nextCheckAt - Date.now())),
     );
     receiptCheckWakeTimer.unref?.();
+  };
+  /**
+   * With mailbox checks on, a send this run left uncertain and that has no
+   * check planned gets the existing verification-only receipt check. The
+   * scheduled mailbox check reads mail only for confirmed sends. The check
+   * waits a little because receipts can arrive late: Wellfound's comes 10–15
+   * minutes after the send while its upsell is open. The send is never replayed.
+   */
+  const planLateReceiptCheck = (row: ApplicationRow): void => {
+    if (!createReplyScheduleStore(jobs, "mailbox").read().enabled) return;
+    const latest = applications.getApplication(row.id);
+    if (
+      latest?.attempt !== row.attempt ||
+      latest.state !== "uncertain" ||
+      latest.receiptCheckPending ||
+      latest.receiptCheckInterruption
+    )
+      return;
+    applications.scheduleReceiptCheck(row.id, row.attempt, {
+      checkAt: Date.now() + LATE_RECEIPT_CHECK_DELAY_MS,
+    });
   };
   const occupiedSiteKeys = (): Set<string> => {
     const keys = new Set<string>();
@@ -1367,13 +1500,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   let factsReviewRetryAt = 0;
   const reviewWaitingForms = async (): Promise<void> => {
     if (stopped || reviewingFacts || Date.now() < factsReviewRetryAt) return;
-    if (lastKnownPaused || access().status() === "blocked") return;
-    const review = applications.factsRecheck.review(
-      Date.now() - APPLICATION_FACTS_QUIET_MS,
-    );
-    if (!review) return;
+    if (access().status() === "blocked") return;
     reviewingFacts = true;
     try {
+      if (stopped || (await readPaused()) || access().status() === "blocked")
+        return;
+      const review = applications.factsRecheck.review(
+        Date.now() - APPLICATION_FACTS_QUIET_MS,
+      );
+      if (!review) return;
+      if (review.applications.length > 0 && offline()) return;
       const reopen = !review.applications.length
         ? []
         : deps.aiClient.chatWithTools
@@ -1383,14 +1519,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           : // No model to judge: every form with something new reads it.
             review.applications.map((form) => form.applicationId);
       if (stopped) return;
-      if (
-        applications.factsRecheck.record(
-          review.revision,
-          review.considered,
-          reopen,
-        ).length
-      )
-        wake();
+      const reopened = applications.factsRecheck.record(
+        review.revision,
+        review.considered,
+        reopen,
+      );
+      if (reopened.length && !(await readPaused())) wake();
     } catch (error) {
       factsReviewRetryAt = Date.now() + 60_000;
       if (!stopped) onError(error);
@@ -2240,8 +2374,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             error: error.message,
           });
           return;
-        }
-        if (error instanceof PostingIneligibleError) {
+        } else if (error instanceof PostingIneligibleError) {
           signal.throwIfAborted();
           if (!current(row)) return;
           const isConfirmableConflict =
@@ -2249,6 +2382,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             (error.postingResult.category === "person_exclusion" &&
               error.exclusionKind === "language");
           if (
+            isConfirmableConflict &&
+            !isDailyRun &&
+            eligibilityConflictPolicy === "always_apply"
+          ) {
+            // The person already authorized applying with honest answers on
+            // this selection; keep the saved listing so Apply can open the
+            // live form rather than skipping on a pre-writer place/language
+            // verdict.
+          } else if (
             isConfirmableConflict &&
             !isDailyRun &&
             eligibilityConflictPolicy === "ask_once"
@@ -2290,20 +2432,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               waiting.set(row.id, row.attempt);
             }
             return;
+          } else {
+            if (
+              !applications.skip(row.id, row.attempt, error.message) &&
+              current(row)
+            )
+              applications.finishPreparation({
+                id: row.id,
+                attempt: row.attempt,
+                state: "failed",
+                error: error.message,
+              });
+            return;
           }
-          if (
-            !applications.skip(row.id, row.attempt, error.message) &&
-            current(row)
-          )
-            applications.finishPreparation({
-              id: row.id,
-              attempt: row.attempt,
-              state: "failed",
-              error: error.message,
-            });
-          return;
-        }
-        if (error instanceof PostingMismatchError) {
+        } else if (error instanceof PostingMismatchError) {
           signal.throwIfAborted();
           if (!current(row)) return;
           applications.finishPreparation({
@@ -2313,8 +2455,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             error: error.message,
           });
           return;
+        } else {
+          throw error;
         }
-        throw error;
       }
       const freshInputs = await deps.readInputs();
       signal.throwIfAborted();
@@ -2468,6 +2611,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         "This job's resume is being written again. Apply again once it is ready.",
       );
     let previous = applications.getWork(row.id);
+    // The paired browser that holds this application's latest attempt. Kept
+    // apart from `previous`, which a transferred older tab can clear, so
+    // Ready, waiting and restarted forms keep running in that browser.
+    const companionOwner = previous?.execution.companionBrowserId;
     const preparedSnapshot = personSendEarly
       ? readPreparedApplicationSnapshot(previous, job)
       : null;
@@ -2575,7 +2722,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
     // Persist the declaration and apply-policy settings this attempt actually saw so an older
     // card gets revisited once, including after a restart.
-    const profileDigest = `${profileFactsDigest(savedProfile)}:${declarationDigest(behavior.preApprovedDeclarations)}:${behavior.representMe ? "rep1" : "rep0"}:${eligibilityConflictPolicy}`;
+    const profileDigest = `${profileFactsDigest(savedProfile)}:${declarationDigest(behavior.preApprovedDeclarations)}:${behavior.representMe ? "rep1" : "rep0"}:${eligibilityConflictPolicy}${behavior.workHistoryComplete ? ":cv1" : ""}`;
     const describeForRun = (question: FormQuestion) => {
       return describeFormQuestion(question, job, profile);
     };
@@ -2596,9 +2743,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // The person's own Send on the form they reviewed is their instruction
     // to send it: that run works as Send for me, on the retained page.
     const personSend = applications.isPersonSend(row.id);
-    const mode = personSend ? "autonomous_submit" : await modeFor(row);
-    if (!mode)
+    const reviewRefill = applications.isReviewRefill(row.id);
+    const requestedMode = personSend ? "autonomous_submit" : await modeFor(row);
+    if (!requestedMode)
       throw new Error("The instruction for this application was withdrawn.");
+    // Refill is an explicit Fill in for me request for this run alone. Keep
+    // the original preference on the application for a later continuation.
+    const mode = reviewRefill ? "confirm_before_submit" : requestedMode;
     const sends = mode === "autonomous_submit";
     let envelope = sends
       ? await deps.authorizeSending({
@@ -2622,6 +2773,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const fitFacts = jobFitFactsInstruction(job);
     if (fitFacts) instructions.push(fitFacts);
     if (personSend) instructions.push(PERSON_SEND_INSTRUCTION);
+    if (reviewRefill) {
+      instructions.push(
+        "The person chose Refill for review. Restore this unsent draft for them to inspect. Do not submit. Use the earlier attempt’s answers and attachment records, check what this page has kept, and put back the same answers and files where missing. Return to the previous step if possible. Leave missing personal facts for the person, keep their outstanding questions and finish with the form open for review.",
+      );
+    }
     const siteStep = previous?.accessRecheck
       ? applications.needsYou
           .accessForApplication(row.id)
@@ -2631,15 +2787,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // points. Use the posting for a fresh visit, preserving recorded form steps.
     let startingUrl =
       siteStep && (siteStep.kind === "other" || siteStep.kind === "captcha")
-        ? (siteStep.pageUrl ??
-          previous?.execution.replay.lastUrl ??
-          previous?.execution.blocker?.url ??
-          previous?.reviewCard?.pageUrl ??
-          target)
-        : undefined;
+        ? (accessEntryUrl(siteStep, previous, target, job.url) ?? undefined)
+        : reviewRefill
+          ? sanitizeRecordedUrl(previous?.reviewCard?.pageUrl) ?? undefined
+          : undefined;
     let reopenFromAddress = false;
     // A continue keeps the page, and with it the files already attached.
     let keptPage = false;
+    let reopenedAccessPage = false;
     let transferredPage: Awaited<
       ReturnType<
         NonNullable<BrowserSessionRuntime["readApplicationPageBinding"]>
@@ -2792,15 +2947,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       }
       // The person may already have advanced past verification and edited
       // the form. A GET here would discard that document before observation.
-      keptPage = Boolean(transferred);
-      if (keptPage && siteStep) startingUrl ??= target;
+      reopenedAccessPage = Boolean(transferred &&
+        browser.isReopenedAccessPage?.("target_site", identity.resultId));
+      keptPage = Boolean(transferred) && !reopenedAccessPage;
+      if (transferred && siteStep) startingUrl ??= target;
       break;
     }
+    // The address recorded on a review card survives the browser process.
+    // Only an actual binding transfer makes this a continuation of a live tab.
+    if (reviewRefill && !keptPage && startingUrl) reopenFromAddress = true;
     if (siteStep && !keptPage && !personSend) {
       // A task reopened by the person can carry their completed challenge,
       // but never proves earlier files and answers survived. A recorded
       // address alone is a fresh visit and has no page binding to require.
-      const claimed = await deps.claimReopenedAccessPage?.(
+      const claimed = reopenedAccessPage || await deps.claimReopenedAccessPage?.(
         row,
         siteStep.id,
         identity.resultId,
@@ -3046,6 +3206,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       // from it only when durable recoverable state exists and no post-send
       // verification or uncertain send is active.
       restorableByRefill: !priorWaitingSend && earlierSend.length === 0,
+      ...(companionOwner ? { companionBrowserId: companionOwner } : {}),
       idempotencyKey: identity.resultId,
       ...(startingUrl ? { startingUrl } : {}),
       ...(reopenFromAddress ? { reopenFromAddress: true } : {}),
@@ -3232,6 +3393,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       });
       commitInMemoryProgressState(committed);
     };
+    const handoffReview = (card: ApplicationReviewCard | null) =>
+      card?.pageUrl ? { ...card, pageUrl: sanitizeReopenUrl(card.pageUrl) } : card;
     const persistReviewUploadReceipts = (
       card: ApplicationReviewCard | null,
     ) => {
@@ -3294,6 +3457,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       execution: ApplyExecutionResult,
     ): boolean => {
       const technical = agent;
+      if (execution.state === "failed" && execution.companionCommandTimeout)
+        return (
+          current(row) &&
+          !signal.aborted &&
+          execution.blocker?.code !== "application_closed" &&
+          !execution.submittedAt &&
+          execution.outcome === null &&
+          !["submitted", "outcome_uncertain"].includes(
+            applications.getSubmissionReceipt(row.id)?.outcome ?? "",
+          )
+        );
       return (
         current(row) &&
         !signal.aborted &&
@@ -3326,8 +3500,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     ): boolean => {
       // Never reclaim a tab holding a post-send verification step, an
       // uncertain/submitted send, or a live site blocker / upload repair.
-      // A question-only Needs-you pause (`missing_candidate_answer`) has
-      // durable saved work and refills on resume, so it remains reclaimable.
+      // A question-only pause can be refilled on resume unless doing so
+      // would lose a later step in a wizard.
       if (
         sentDuringPreparation !== null ||
         preparationSends.size > 0 ||
@@ -3363,6 +3537,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const savedWork = applications.getWork(row.id);
       if (!savedWork || savedWork.attempt !== row.attempt) return false;
       if (hasLiveSiteBlocker(savedWork.execution.blocker)) return false;
+      // Keep a local wizard open past its first step. The saved answers
+      // can be refilled, but its in-memory position cannot be recreated.
+      const progress = applications.getAttemptProgress(row.id, row.attempt);
+      const position = progress?.step.index ??
+        savedWork.execution.stepReceipts?.findLast(
+          (receipt) => receipt.kind === "final",
+        )?.stepIndex;
+      if (position && position > 1) return false;
       if (liveRow.state === "ready") {
         return Boolean(
           savedWork.reviewCard ||
@@ -3904,10 +4086,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 sendSnapshots.get(sendCallId) ??
                 (previousSnapshot ? { ...previousSnapshot } : undefined);
               if (!snapshot || !attemptProgress) return;
-              snapshot.afterPress = [
+              snapshot.afterPress = retainAfterPressObservations([
                 ...(snapshot.afterPress ?? []),
                 observation,
-              ];
+              ]);
               sendSnapshots.set(sendCallId, snapshot);
               saveProgress(attemptProgress);
             },
@@ -3954,12 +4136,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         }
                       : {}),
                   },
+                  // The letter that replay recorded; a letter the person
+                  // approved since replaces it (replayWithApprovedLetter).
+                  earlierLetterText:
+                    previous?.reviewCard?.letter?.text ??
+                    preparedSnapshot?.letterText ??
+                    null,
                 }
               : {}),
             readReusableAnswers: () =>
               Promise.resolve([
                 ...answerDependencies.includeContext(
-                  readSavedApplicationAnswers(jobs),
+                  readSavedApplicationAnswers(jobs, undefined, origin),
                 ),
                 ...readLinkedAnswers().localAnswers,
               ]),
@@ -4512,7 +4700,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     attemptProgress?.invalidatedUploadReceipts,
                     attemptProgress?.pageUrl,
                   );
-              persistReviewUploadReceipts(review ?? outcome.reviewCard);
+              const card = review ?? outcome.reviewCard;
+              persistReviewUploadReceipts(
+                outcome.result.pauses.some((pause) => accessKind(pause.blocker))
+                  ? handoffReview(card)
+                  : card,
+              );
             },
           }),
         },
@@ -4657,6 +4850,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         pageUrl: review?.pageUrl ?? prepared?.finalUrl ?? target,
       });
     }
+    const accessHandoff = prepared?.pauses.some((pause) =>
+      accessKind(pause.blocker),
+    );
+    if (accessHandoff) review = handoffReview(review);
     const settled = new Set(prepared?.settledQuestionIds);
     const settledIds = openQuestions
       .map(({ task }) => task.id)
@@ -4706,6 +4903,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const sanitizedBlocker = result.blocker
       ? {
           ...result.blocker,
+          ...(accessHandoff ? { url: sanitizeReopenUrl(result.blocker.url) } : {}),
           summary: sanitizeDurableMailboxEvidence(
             result.blocker.summary,
             evidenceOptions,
@@ -4721,6 +4919,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       : result.blocker;
     const sanitizedResult = {
       ...result,
+      ...(accessHandoff
+        ? {
+            replay: {
+              ...result.replay,
+              lastUrl: sanitizeReopenUrl(result.replay.lastUrl),
+            },
+          }
+        : {}),
       ...(sanitizedAlreadyApplied !== undefined
         ? { alreadyApplied: sanitizedAlreadyApplied }
         : {}),
@@ -4941,6 +5147,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           row.attempt,
           settledIds,
         );
+        applications.needsYou.clearPriorEligibilityConflictConfirm(
+          row.id,
+          row.attempt,
+        );
         if (prepared?.employerPageLocation)
           recordEmployerPageLocation(
             jobs,
@@ -5039,6 +5249,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         effectiveUnsettledNonWaiting,
         sendFailureReason,
       );
+      planLateReceiptCheck(row);
       await closeAllPages(row.id, row.attempt);
       return;
     }
@@ -5104,6 +5315,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           recordedSend,
           sendFailureReason,
         );
+        if (recordedSend.outcome === "outcome_uncertain")
+          planLateReceiptCheck(row);
       }
       return;
     }
@@ -5120,6 +5333,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         .catch(() => false);
       // A grounding failure says which answer it could not confirm (council D4).
       // Assigned by the preparer callback, so read it without narrowing.
+      if (result.companionCommandTimeout) {
+        if (current(row) && !signal.aborted)
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "failed",
+            error: [
+              sanitizedResult.detail,
+              retained ? "The application tab is still open. Try again." : "Try again in the paired browser.",
+            ].join(" "),
+          });
+        return;
+      }
       const technical = agent;
       const grounding =
         technical?.technicalFailure?.code === "answer_grounding_unavailable"
@@ -5206,9 +5432,30 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       await closePage(row.id, row.attempt);
       return;
     }
+    let switchedToAlwaysApplyMidRun = false;
     if (prepared?.eligibilityConflictConfirmation) {
       const conflict = prepared.eligibilityConflictConfirmation;
-      if (!isDailyRun && eligibilityConflictPolicy === "ask_once") {
+      let effectiveEligibilityConflictPolicy = eligibilityConflictPolicy;
+      if (!isDailyRun && effectiveEligibilityConflictPolicy === "ask_once") {
+        try {
+          const latestInputs = await deps.readInputs();
+          const latestBehavior = AiBehaviorPreferenceSchema.parse(
+            latestInputs.settings.aiBehavior ?? {},
+          ).applying.eligibilityConflictBehavior;
+          if (
+            latestBehavior === "always_apply" ||
+            applications.isEligibilityConflictConfirmed(row.id)
+          ) {
+            effectiveEligibilityConflictPolicy = "always_apply";
+            switchedToAlwaysApplyMidRun = true;
+          } else if (latestBehavior === "skip") {
+            effectiveEligibilityConflictPolicy = "skip";
+          }
+        } catch {
+          // Keep the policy captured at attempt start when settings cannot be reread.
+        }
+      }
+      if (!isDailyRun && effectiveEligibilityConflictPolicy === "ask_once") {
         const confirmKey = eligibilityConflictConfirmKey(row.id);
         const rawConfirmOrigin =
           URL.parse(prepared.finalUrl ?? target)?.origin ?? origin;
@@ -5245,7 +5492,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           },
           { reuseAnswers: false, degradeOnConflict: true },
         );
-      } else if (isDailyRun || eligibilityConflictPolicy === "skip") {
+      } else if (isDailyRun || effectiveEligibilityConflictPolicy === "skip") {
         const conflictSkipReason = [
           isDailyRun
             ? "Daily skipped this job because of an eligibility requirement."
@@ -5414,7 +5661,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             {
               kind,
               instructions: pause.summary,
-              ownBrowser: pause.blocker?.code === "browser_blocked",
+              // A blocked embedded tab needs an external handoff. Companion
+              // is already in the person's browser, on the exact form.
+              // Keep its tab, current step and Continue binding together.
+              ownBrowser:
+                pause.blocker?.code === "browser_blocked" &&
+                !result.companionBrowserId,
             },
           ]
         : [];
@@ -5422,74 +5674,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const ownBrowser = steps.find((step) => step.ownBrowser);
     const step = ownBrowser ?? steps[0];
     if (step) {
-      // Query strings and fragments can carry OAuth or other one-use secrets.
-      const safePageUrl = (url: string | null | undefined) => {
-        const parsed = URL.parse(url ?? "");
-        return parsed && isWebPageUrl(url)
-          ? parsed.origin + parsed.pathname
-          : null;
-      };
-      // Preserve non-secret job-identifying query params (e.g. ?gh_jid=...) on
-      // own-browser handoff URLs while stripping credentials, challenge params,
-      // fragments, and mailbox addresses.
-      const sanitizeOwnBrowserUrl = (
-        url: string | null | undefined,
-      ): string | null => {
-        const cleaned = sanitizeRecordedUrl(url);
-        if (!cleaned) return null;
-        const parsed = URL.parse(cleaned);
-        if (!parsed) return null;
-        parsed.hash = "";
-        return parsed.toString();
-      };
       const observedUrl = prepared?.finalUrl ?? result.replay.lastUrl ?? target;
-      const pageUrl = safePageUrl(observedUrl);
-      const captchaObservedUrl =
-        prepared?.finalUrl && prepared.finalUrl !== target
-          ? prepared.finalUrl
-          : (result.replay.lastUrl ?? prepared?.finalUrl ?? target);
-      const captchaPageUrl =
-        step.kind === "captcha" && !ownBrowser
-          ? (sanitizeOwnBrowserUrl(captchaObservedUrl) ??
-            sanitizeOwnBrowserUrl(review?.pageUrl) ??
-            sanitizeOwnBrowserUrl(target) ??
-            pageUrl)
-          : null;
-      const isPublicEntryApplyUrl = (url: string): boolean => {
-        if (traceSafe(url) !== url) return false;
-        const candidate = URL.parse(url);
-        const posting = URL.parse(target);
-        if (!candidate) return false;
-        // Internal wizard sub-steps (e.g. /apply/cv) and verification endpoints
-        // depend on an in-flight tab session and fail when opened in a fresh
-        // browser; prefer the posting's public entry URL instead.
-        if (
-          /\/apply\/(?:cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm|verify|submit|step(?:[-_/]?\d+)?)(?:\/|$)/iu.test(
-            candidate.pathname,
-          ) ||
-          /\/verify\/?$/iu.test(candidate.pathname)
-        ) {
-          return false;
-        }
-        // When staying on the same origin as the posting URL, reject redirected
-        // session/application paths whose numeric ID disagrees with the posting
-        // ID (e.g. .../16934380/apply/cv vs posting .../16981876-...).
-        if (posting && candidate.origin === posting.origin) {
-          const postingIds: string[] = posting.pathname.match(/\d{4,}/gu) ?? [];
-          const candidateIds: string[] =
-            candidate.pathname.match(/\d{4,}/gu) ?? [];
-          if (
-            postingIds.length > 0 &&
-            candidateIds.length > 0 &&
-            !postingIds.some((id) => candidateIds.includes(id))
-          ) {
-            return false;
-          }
-        }
-        return true;
-      };
-      const safeTargetPath = safePageUrl(target);
-      const targetHasQuery = Boolean(URL.parse(target)?.search);
       const rawFinalUrl = prepared?.finalUrl ?? result.replay.lastUrl;
       const rawEntryUrl = prepared?.handoffEntryUrl ?? null;
       const targetOrigin = URL.parse(target)?.origin ?? null;
@@ -5505,17 +5690,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const ownBrowserUrlCandidates = preferEmployerCandidates
         ? [rawFinalUrl, rawEntryUrl, snapshot?.observation.pageUrl]
         : [snapshot?.observation.pageUrl, rawFinalUrl, rawEntryUrl];
-      const publicApplyUrl = ownBrowser
-        ? ownBrowserUrlCandidates
-            .map(sanitizeOwnBrowserUrl)
-            .find((url): url is string =>
-              Boolean(
-                url &&
-                !(targetHasQuery && url === safeTargetPath) &&
-                isPublicEntryApplyUrl(url),
-              ),
-            )
-        : null;
+      const formUrl =
+        prepared?.finalUrl && prepared.finalUrl !== target
+          ? prepared.finalUrl
+          : (result.replay.lastUrl ?? observedUrl);
+      const pageUrl = step.kind === "captcha"
+        ? handoffEntryUrl(
+            target,
+            ownBrowser
+              ? ownBrowserUrlCandidates
+              : [formUrl, rawEntryUrl, review?.pageUrl],
+            job.url,
+          )
+        : step.kind === "other"
+          ? sanitizeReopenUrl(observedUrl) ?? sanitizeReopenUrl(target)
+          : null;
       jobs.transaction(() => {
         applications.needsYou.request({
           applicationId: row.id,
@@ -5525,27 +5714,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           key: "site_access",
           scope: {
             siteOrigin: new URL(
-              (ownBrowser ? publicApplyUrl : captchaPageUrl) ??
-                pageUrl ??
-                target,
+              pageUrl ?? sanitizeReopenUrl(observedUrl) ?? target,
             ).origin,
           },
-          prompt:
-            ownBrowser?.instructions ??
+          // Request and tab IDs belong in command history, not in the
+          // instructions the person sees on a site handoff.
+          prompt: ownBrowser?.instructions ??
             steps.map((entry) => entry.instructions).join("\n\n"),
           input: "text",
           options: [],
-          ...(ownBrowser
-            ? {
-                blockedUrl:
-                  publicApplyUrl ?? sanitizeOwnBrowserUrl(target) ?? target,
-              }
-            : {}),
-          ...(step.kind === "other"
-            ? { pageUrl }
-            : captchaPageUrl
-              ? { pageUrl: captchaPageUrl }
-              : {}),
+          ...(ownBrowser && pageUrl ? { blockedUrl: pageUrl } : {}),
+          ...(pageUrl ? { pageUrl } : {}),
         });
         if (ownBrowser)
           applications.block(row.id, row.attempt, ownBrowser.instructions);
@@ -5562,14 +5741,36 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     if (applications.getApplication(row.id)?.state === "needs_you") {
       waiting.set(row.id, row.attempt);
       if (
-        applications.needsYou.accessForApplication(row.id).length &&
-        !applications.isQuietNeedsYou(row.id)
+        reviewRefill ||
+        // Companion already posted a waiting card. Only a person's Open
+        // action should bring a background Chrome window to the foreground.
+        (!result.companionBrowserId &&
+          applications.needsYou.accessForApplication(row.id).length &&
+          !applications.isQuietNeedsYou(row.id))
       ) {
         await showAccessPage(row);
       }
       return;
     }
     if (result.state !== "ready") {
+      if (switchedToAlwaysApplyMidRun && result.state === "paused") {
+        // The person switched to Always apply (or confirmed this job) while
+        // this attempt was in flight under ask_once, and nothing else blocks
+        // it: queue one fresh attempt under always_apply instead of failing or
+        // asking for confirmation.
+        jobs.transaction(() => {
+          applications.confirmEligibilityConflict(row.id);
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "stopped",
+          });
+          applications.retryPreparation(row.id, row.attempt, {
+            automatic: true,
+          });
+        });
+        return;
+      }
       const nextState =
         result.blocker?.code === "application_closed"
           ? "closed"
@@ -5664,6 +5865,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           ? `The model finished without sending: ${sanitizedResult.detail}`
           : undefined,
       );
+      if (reviewRefill && applications.getApplication(row.id)?.state === "ready")
+        await browser.focusRetainedApplicationPage?.("target_site", identity.resultId)
+          .catch(onError);
     }
   }
 
@@ -5754,6 +5958,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               if (!isWaitingSendOutcome(outcome.outcome) && offline()) {
                 applications.scheduleReceiptCheck(row.id, row.attempt);
               }
+              if (!isWaitingSendOutcome(outcome.outcome))
+                planLateReceiptCheck(row);
               waiting.delete(row.id);
               if (!isWaitingSendOutcome(outcome.outcome))
                 await closePage(row.id, row.attempt);
@@ -5929,7 +6135,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   ): Promise<boolean> {
     const identity = applicationIdentity(row.id, attempt);
     const page = await browser
-      .readApplicationPageWithPerson?.("target_site", identity.resultId)
+      .readApplicationPageWithPerson?.("target_site", identity.resultId, {
+        onlyIfSendPressed: true,
+      })
       .catch(() => null);
     const pressedAt = page?.sendPressedAt;
     return (
@@ -6051,8 +6259,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           waiting.delete(id);
           continue;
         }
-        // A page the person holds is read every cycle. A page nobody holds
-        // is read only when due.
+        // Check for a personal send every cycle. Only an outstanding upload
+        // repair needs the page's controls, and unheld pages are read when due.
         const now = Date.now();
         const plan = watchPlan.get(id);
         const due = !plan || now >= plan.next;
@@ -6321,6 +6529,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             applications.scheduleReceiptCheck(row.id, row.attempt);
           }
           active.delete(row.id);
+          const key = applicationIdentity(row.id, row.attempt).resultId;
+          if (pendingAccessReturns.delete(key) && !stopped && !controller.signal.aborted) {
+            const latest = applications.getApplication(row.id);
+            if (latest?.attempt === row.attempt) continueAccess(latest);
+          }
           activeRunState.delete(row.id);
           lostNetwork.delete(row.id);
         }
@@ -6367,6 +6580,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           ) {
             applications.scheduleReceiptCheck(row.id, row.attempt);
           }
+          if (
+            !stopped &&
+            !signal.aborted &&
+            nonWaitingUncertain &&
+            sent.resultId === applicationIdentity(row.id, row.attempt).resultId
+          )
+            planLateReceiptCheck(row);
           if (nonWaitingUncertain)
             await closePage(row.id, row.attempt).catch(onError);
         }
@@ -6574,6 +6794,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const startupAccess = access().status();
       checkAccessOnStart = startupAccess === "unknown";
       if (startupAccess === "available") retryRefusedApplications();
+      await readPaused();
       wake();
     },
     stop() {
@@ -6690,10 +6911,40 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       });
     },
     reportSendByPerson,
+    /** The person's correction to an unsent letter; the next fill or send uses it. */
+    saveLetterEdit(id: number, text: string) {
+      const row = applications.getApplication(id);
+      return saveApplicationLetterEdit({
+        row,
+        job: row ? jobs.getJob(row.jobId) : null,
+        receipt: row ? applications.getSubmissionReceipt(id) : null,
+        text,
+        save: deps.documentManager.saveApprovedApplicationLetter?.bind(
+          deps.documentManager,
+        ),
+      });
+    },
     retryPreparation(id: number): boolean {
       const row = applications.getApplication(id);
       if (!row || !isResumeApplyReady(row.jobId)) return false;
       const queued = applications.retryPreparation(id, row.attempt);
+      if (queued) wake();
+      return queued;
+    },
+    refillForReview(id: number, attempt: number): boolean {
+      const row = applications.getApplication(id);
+      const work = applications.getWork(id);
+      // A failed restart can leave the last recorded review one or more
+      // attempts behind. The open question must still belong to that review.
+      if (
+        !row || row.attempt !== attempt || !work?.reviewCard ||
+        !((row.state === "needs_you" && work.attempt === attempt) ||
+          applications.hasFailedQuestionReview(id, attempt)) ||
+        applications.getSubmissionReceipt(id) || applications.isPersonSend(id) ||
+        applications.needsYou.accessForApplication(id).length ||
+        applications.waitsOnFile(id) || !isResumeApplyReady(row.jobId)
+      ) return false;
+      const queued = applications.reprepareForReview(id, attempt);
       if (queued) wake();
       return queued;
     },
@@ -6760,13 +7011,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       await closeAllPages(id, row.attempt);
       return true;
     },
-    continueBindings(owners: readonly string[]): void {
+    continueBindings(owners: readonly string[], source?: "companion"): void {
       for (const owner of owners) {
         const match = /^application_(\d+)_attempt_(\d+)$/u.exec(owner);
         if (!match) continue;
         const row = applications.getApplication(Number(match[1]));
-        if (row?.attempt === Number(match[2]) && row.state === "running")
+        if (!row || row.attempt !== Number(match[2])) continue;
+        if (source === "companion") {
+          if (active.has(row.id)) pendingAccessReturns.add(owner);
+          else continueAccess(row);
+        } else if (row.state === "running") {
           applications.continuePreparation(row.id, row.attempt);
+        }
       }
       wake();
     },
@@ -6787,10 +7043,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const row = applications.getApplication(id);
     if (!row) return { opened: false, retained: false };
     const unavailable = { opened: false, retained: false };
-    const stillReady = () => {
+    const stillWaiting = () => {
       const latest = applications.getApplication(id);
-      return latest?.state === "ready" && latest.attempt === row.attempt;
+      return latest?.state === row.state && latest.attempt === row.attempt;
     };
+    let reopenedStep: OpenApplicationResult["reopenedStep"];
     let retainedAttempt = row.attempt;
     let key = applicationIdentity(id, retainedAttempt).resultId;
     // Prefer the exact live page, including a person-held earlier attempt.
@@ -6821,53 +7078,30 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
       }
     }
-    if (row.state === "ready" && !stillReady()) return unavailable;
-    if (
-      !retained &&
-      row.state === "ready" &&
-      browser.getApplicationPageState &&
-      browser.reopenApplicationPage
-    ) {
-      // ADR 0055: the browser can reconstruct a verified native form and
-      // its files without the model. A plain URL would lose all that work.
-      let page = await browser.getApplicationPageState("target_site", key);
-      if (!stillReady() || page.resultId !== key) return unavailable;
-      const hadForm = page.state !== "needs_preparing";
-      if (hadForm) {
-        page = await browser.reopenApplicationPage("target_site", key);
-        if (!stillReady() || page.resultId !== key) return unavailable;
-      }
-      retained = page.state === "open" && !page.reason;
-      if (page.reason === "application_finished") return unavailable;
-      if (page.reason === "attachment_unavailable")
-        throw new Error(
-          "The saved attachment is unavailable. Prepare the application again.",
-        );
-      if (page.reason === "form_changed")
-        throw new Error(
-          "The employer’s form changed. Prepare the application again.",
-        );
-      if (
-        page.reason === "reopen_failed" ||
-        (!retained && page.state !== "needs_preparing")
-      )
-        throw new Error(
-          "Could not reopen the saved form. Try opening it again.",
-        );
-      // A legacy application without a snapshot can still open its URL.
-      // Never substitute that URL for a form lost during restoration.
-      if (!retained && (hadForm || page.reason !== "no_snapshot"))
-        throw new Error(
-          "This form could not be restored. Prepare the application again.",
-        );
-    }
     const access =
       row.state === "needs_you" || row.state === "blocked"
-        ? applications.needsYou
-            .accessForApplication(id)
-            .filter((task) => taskId === undefined || task.id === taskId)
+        ? applications.needsYou.accessForApplication(id)
         : [];
-    const task = access.find((item) => !item.blockedUrl);
+    const questionOnly =
+      row.state === "needs_you" &&
+      access.length === 0 &&
+      !applications.waitsOnFile(id) &&
+      !applications.getSubmissionReceipt(id);
+    const recoverable = row.state === "ready" || questionOnly;
+    if (recoverable && !stillWaiting()) return unavailable;
+    const companionOwner = applications.getWork(id)?.execution.companionBrowserId;
+    // Built-in native snapshot restoration never applies to a form held by
+    // the paired browser; after a restart those reopen in the paired browser.
+    if (!retained && recoverable && !companionOwner) {
+      const restored = await openSavedApplicationForm(browser, key, stillWaiting, questionOnly);
+      if (!restored || !stillWaiting()) return unavailable;
+      retained = restored.retained;
+      reopenedStep = restored.reopenedStep;
+    }
+    const requestedAccess = access.filter(
+      (item) => taskId === undefined || item.id === taskId,
+    );
+    const task = requestedAccess.find((item) => !item.blockedUrl);
     if (retained) {
       if (["ready", "needs_you"].includes(row.state)) {
         const handoff = await browser.handApplicationPageToPerson?.(
@@ -6880,8 +7114,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           );
         const live = applications.getApplication(id);
         if (
-          row.state === "ready" &&
-          (live?.attempt !== row.attempt || live.state !== "ready")
+          recoverable &&
+          (live?.attempt !== row.attempt || live.state !== row.state)
         )
           return unavailable;
         if (
@@ -6889,30 +7123,50 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           live.attempt === row.attempt &&
           ["ready", "needs_you"].includes(live.state)
         ) {
-          if (task)
+          if (task && !applications.getWork(id)?.execution.companionBrowserId)
             deps.presentAccessPage?.({ application: live, pageKey: key, task });
           waiting.set(id, retainedAttempt);
           watchClosely(id);
         }
       }
-      return { opened: true, retained: true };
+      return {
+        opened: true,
+        retained: true,
+        ...(reopenedStep ? { reopenedStep } : {}),
+      };
     }
     const job = jobs.getJob(row.jobId);
     const work = applications.getWork(id);
-    const accessPage = access.length
-      ? (access.find(
-          (task) =>
-            (task.kind === "other" || task.kind === "captcha") &&
-            Boolean(task.pageUrl),
-        )?.pageUrl ??
-        work?.execution.replay.lastUrl ??
-        work?.execution.blocker?.url)
-      : null;
-    const url =
-      accessPage ??
-      work?.reviewCard?.pageUrl ??
-      (job ? applicationPageUrl(job) : null);
+    const step = task ?? requestedAccess[0];
+    const target = job ? applicationPageUrl(job) : "";
+    const url = step
+      ? accessEntryUrl(step, work, target, job?.url ?? "")
+      : (sanitizeRecordedUrl(work?.reviewCard?.pageUrl) ??
+        sanitizeRecordedUrl(target) ??
+        sanitizeRecordedUrl(job?.url));
     if (!url) return { opened: false, retained: false };
+    // A form the paired browser holds reopens there, with or without a site
+    // step: Ready and question-only forms too, including after a restart.
+    const companionBrowserId = work?.execution.companionBrowserId;
+    const companionForm =
+      !!companionBrowserId && ["ready", "needs_you"].includes(row.state);
+    if ((task || companionForm) && !stillWaiting()) return unavailable;
+    if ((task || companionForm) && browser.openApplicationHandoff) {
+      const opened = await browser.openApplicationHandoff("target_site", key, {
+        url,
+        detail: task?.prompt ?? REOPENED_IN_PAIRED_BROWSER,
+        ...(companionBrowserId ? { companionBrowserId } : {}),
+      });
+      if (!stillWaiting()) {
+        if (opened) await browser.releaseApplicationPageBinding?.("target_site", key);
+        return unavailable;
+      }
+      if (opened) {
+        waiting.set(id, row.attempt);
+        watchClosely(id);
+        return { opened: true, retained: false };
+      }
+    }
     if (task && deps.presentAccessPage)
       deps.presentAccessPage({
         application: row,

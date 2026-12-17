@@ -228,13 +228,15 @@ describe("withEmbeddedBrowserActivity", () => {
   // as it can be reclaimed; Ready forms and live site steps are not.
   test.each([
     { state: "paused", blocker: "missing_candidate_answer", questionOnly: true },
+    { state: "paused", blocker: "missing_candidate_answer", questionOnly: false, saved: true },
     { state: "paused", blocker: null, questionOnly: true },
     { state: "paused", blocker: "requires_manual_review", questionOnly: false },
     { state: "paused", blocker: "site_login_required", questionOnly: false },
     { state: "ready", blocker: null, questionOnly: false },
   ] as const)(
     "a $state page with blocker $blocker is marked question-only: $questionOnly",
-    async ({ state, blocker, questionOnly }) => {
+    async (scenario) => {
+      const { state, blocker, questionOnly } = scenario;
       const base = createStubBrowserSessionRuntime({
         sessions: [],
         catalog: [],
@@ -291,6 +293,7 @@ describe("withEmbeddedBrowserActivity", () => {
       const wrapped = withEmbeddedBrowserActivity(
         {
           ...base,
+          hasSavedApplicationForm: () => "saved" in scenario && scenario.saved,
           executeApplicationFlow: () => Promise.resolve(result),
         },
         browser as EmbeddedBrowser,
@@ -1079,6 +1082,32 @@ describe("withEmbeddedBrowserActivity", () => {
       ),
     ).toBe("tab_second");
   });
+});
+
+test("a manual-send check on a held native tab needs no page read until a press", async () => {
+  const base = createStubBrowserSessionRuntime({ sessions: [], catalog: [] });
+  const pressed = { sendPressedAt: new Date().toISOString(), controls: [] };
+  const read = vi.fn(() => Promise.resolve(pressed));
+  const fallback = vi.fn(() => Promise.resolve(null));
+  const evidence = vi.fn(() => false);
+  const wrapped = withEmbeddedBrowserActivity(
+    { ...base, readApplicationPageWithPerson: fallback },
+    {
+      applicationPageWithPerson: (key: string) => key === "waiting",
+      ownerHasSendEvidence: evidence,
+      readApplicationPageWithPerson: read,
+    } as unknown as EmbeddedBrowser,
+  );
+  const poll = () => wrapped.readApplicationPageWithPerson!(
+    "target_site", "waiting", { onlyIfSendPressed: true },
+  );
+  expect(await poll()).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+  expect(evidence).toHaveBeenCalledWith("waiting");
+  evidence.mockReturnValue(true);
+  expect(await poll()).toBe(pressed);
+  expect(read).toHaveBeenCalledExactlyOnceWith("waiting");
+  expect(fallback).not.toHaveBeenCalled();
 });
 
 test("reads the exact native person-owned application even when CDP released its page", async () => {

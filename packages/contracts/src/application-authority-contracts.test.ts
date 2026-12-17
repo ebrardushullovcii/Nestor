@@ -7,7 +7,6 @@ import {
   ApplicationAuthorityAnswerPolicySchema,
   ApplicationAuthorityDecisionPolicySchema,
   ApplicationAuthorityEnvelopeSchema,
-  ApplicationAuthorityStopConditionsSchema,
   ApplicationPacketSchema,
   ApplicationPrivacyReceiptSchema,
   ApplyRunModeSchema,
@@ -32,24 +31,8 @@ const validAnswerPolicy = {
     revision: 2,
     digest: VALID_SHA,
   },
-  unknownRequiredQuestion: "pause_for_user" as const,
-  unknownEligibility: "pause_for_user" as const,
-  unknownLegalRequirement: "pause_for_user" as const,
   preApprovedAttestationKinds: [] as ApplicationAttestationKind[],
   salaryDisclosure: "pause_for_user" as const,
-};
-
-const validStopConditions = {
-  unavailableCredentials: "pause_for_user" as const,
-  loginRequired: "pause_for_user" as const,
-  mfaRequired: "pause_for_user" as const,
-  captcha: "pause_for_user" as const,
-  antiBot: "pause_for_user" as const,
-  accountCreation: "pause_for_user" as const,
-  staleObservation: "pause_for_user" as const,
-  ambiguousFinalControl: "pause_for_user" as const,
-  originDrift: "pause_for_user" as const,
-  outcomeUncertain: "stop_no_retry" as const,
 };
 
 const validDecisionPolicy = {
@@ -57,7 +40,6 @@ const validDecisionPolicy = {
   revision: 4,
   digest: "b".repeat(64),
   answerPolicy: validAnswerPolicy,
-  stopConditions: validStopConditions,
 };
 
 const validEnvelopeInput = {
@@ -71,7 +53,6 @@ const validEnvelopeInput = {
   },
   maxApplicationsPerRun: 10,
   intermediateMutationsAuthorized: false,
-  accountCreationAuthorized: false,
   allowedResumeSha256: [VALID_SHA],
   allowedOrigins: [ORIGIN],
   createdAt: CREATED_AT,
@@ -278,7 +259,43 @@ describe("application authority envelope contracts", () => {
     const envelope =
       ApplicationAuthorityEnvelopeSchema.parse(validEnvelopeInput);
     expect(envelope.mode).toBe("prepare_only");
-    expect(envelope.accountCreationAuthorized).toBe(false);
+    expect("accountCreationAuthorized" in envelope).toBe(false);
+  });
+
+  it("drops retired ADR 0012 fields when reading legacy stored envelopes", () => {
+    const parsed = ApplicationAuthorityEnvelopeSchema.parse({
+      ...validEnvelopeInput,
+      accountCreationAuthorized: false,
+      decisionPolicy: {
+        ...validDecisionPolicy,
+        answerPolicy: {
+          ...validAnswerPolicy,
+          unknownRequiredQuestion: "pause_for_user",
+          unknownEligibility: "pause_for_user",
+          unknownLegalRequirement: "pause_for_user",
+        },
+        stopConditions: {
+          unavailableCredentials: "pause_for_user",
+          loginRequired: "pause_for_user",
+          mfaRequired: "pause_for_user",
+          captcha: "pause_for_user",
+          antiBot: "pause_for_user",
+          accountCreation: "pause_for_user",
+          staleObservation: "pause_for_user",
+          ambiguousFinalControl: "pause_for_user",
+          originDrift: "pause_for_user",
+          outcomeUncertain: "stop_no_retry",
+        },
+      },
+    });
+    expect(parsed).toEqual(
+      ApplicationAuthorityEnvelopeSchema.parse(validEnvelopeInput),
+    );
+    expect("accountCreationAuthorized" in parsed).toBe(false);
+    expect("stopConditions" in (parsed.decisionPolicy ?? {})).toBe(false);
+    expect(
+      "unknownRequiredQuestion" in (parsed.decisionPolicy?.answerPolicy ?? {}),
+    ).toBe(false);
   });
 
   it("keeps omitted decision policy null for legacy prepare-only envelopes", () => {
@@ -289,7 +306,7 @@ describe("application authority envelope contracts", () => {
     expect(envelope.decisionPolicy).toBeNull();
   });
 
-  it("binds an approved answer snapshot and fixed fail-closed stops", () => {
+  it("binds an approved answer snapshot and saved answer settings", () => {
     const envelope = ApplicationAuthorityEnvelopeSchema.parse({
       ...validEnvelopeInput,
       mode: "autonomous_submit",
@@ -313,9 +330,6 @@ describe("application authority envelope contracts", () => {
     expect(policy.answerPolicy).toEqual(
       ApplicationAuthorityAnswerPolicySchema.parse(validAnswerPolicy),
     );
-    expect(policy.stopConditions).toEqual(
-      ApplicationAuthorityStopConditionsSchema.parse(validStopConditions),
-    );
     expect(
       isApprovedApplicationAnswerSnapshot(envelope, {
         revision: 2,
@@ -332,7 +346,6 @@ describe("application authority envelope contracts", () => {
 
   it("serializes only canonical policy rules for trusted SHA-256 generation", () => {
     const serialized = serializeApplicationAuthorityDecisionPolicyForDigest({
-      stopConditions: validStopConditions,
       answerPolicy: validAnswerPolicy,
       version: 1,
     });
@@ -340,12 +353,12 @@ describe("application authority envelope contracts", () => {
       JSON.stringify({
         version: 1,
         answerPolicy: validAnswerPolicy,
-        stopConditions: validStopConditions,
       }),
     );
     const payload = JSON.parse(serialized) as Record<string, unknown>;
     expect(Object.hasOwn(payload, "revision")).toBe(false);
     expect(Object.hasOwn(payload, "digest")).toBe(false);
+    expect(Object.hasOwn(payload, "stopConditions")).toBe(false);
   });
 
   it("rejects partial or unsafe decision policies", () => {
@@ -356,15 +369,14 @@ describe("application authority envelope contracts", () => {
         ...validDecisionPolicy,
         answerPolicy: {
           ...validAnswerPolicy,
-          unknownRequiredQuestion: "guess",
+          salaryDisclosure: "invent",
         },
       },
       {
         ...validDecisionPolicy,
-        answerPolicy: validAnswerPolicy,
-        stopConditions: {
-          ...validStopConditions,
-          outcomeUncertain: "pause_for_user",
+        answerPolicy: {
+          ...validAnswerPolicy,
+          unexpectedRule: "allow",
         },
       },
     ]) {
@@ -723,7 +735,10 @@ describe("application authority envelope contracts", () => {
     expect(
       ApplicationAuthorityEnvelopeSchema.safeParse({
         ...validEnvelopeInput,
-        accountCreationAuthorized: true,
+        decisionPolicy: {
+          ...validDecisionPolicy,
+          uncontractedFlag: true,
+        },
       }).success,
     ).toBe(false);
   });

@@ -335,16 +335,19 @@ export function createOpenAiCompatibleJobFinderAiClient(
   // Give the provider one completed request to write its prompt cache before
   // parallel fan-out requests with the same prefix run (matches #563).
   // Bounded so a retrying or stalled lead never stalls followers indefinitely,
-  // and emits provider_wait so caller idle timers never time out while queued.
-  const WARM_CACHE_MAX_WAIT_MS = 10_000;
-  const extractionCacheWaves = new Map<
-    string,
-    { ready: Promise<void>; active: number }
-  >();
+  // while covering normal 15–35s extraction/resume lead turns, and emits
+  // provider_wait so caller idle timers never time out while queued.
+  const WARM_CACHE_MAX_WAIT_MS = 45_000;
+  type ExtractionCacheWave = {
+    ready: Promise<void>;
+    active: number;
+    warmedInnerKeys: Set<string>;
+  };
+  const extractionCacheWaves = new Map<string, ExtractionCacheWave>();
   async function withWarmExtractionCache<T>(
     key: string,
     signal: AbortSignal | undefined,
-    send: () => Promise<T>,
+    send: (wave: ExtractionCacheWave, timedOut: boolean) => Promise<T>,
     options?: {
       onStreamEvent?: ChatWithToolsOptions["onStreamEvent"];
       maxWaitMs?: number;
@@ -353,11 +356,12 @@ export function createOpenAiCompatibleJobFinderAiClient(
     signal?.throwIfAborted();
     const first = extractionCacheWaves.get(key);
     let release: (() => void) | undefined;
-    const wave = first ?? {
+    const wave: ExtractionCacheWave = first ?? {
       ready: new Promise<void>((resolve) => {
         release = resolve;
       }),
       active: 0,
+      warmedInnerKeys: new Set(),
     };
     if (!first) extractionCacheWaves.set(key, wave);
     wave.active++;
@@ -367,11 +371,15 @@ export function createOpenAiCompatibleJobFinderAiClient(
         options?.onStreamEvent?.({ type: "provider_wait", delayMs: waitMs });
         let waitTimer: ReturnType<typeof setTimeout> | undefined;
         let onAbort: (() => void) | undefined;
+        let timedOut = false;
         try {
           const racers: Array<Promise<void>> = [
             wave.ready,
             new Promise<void>((resolve) => {
-              waitTimer = setTimeout(resolve, waitMs);
+              waitTimer = setTimeout(() => {
+                timedOut = true;
+                resolve();
+              }, waitMs);
               waitTimer.unref?.();
             }),
           ];
@@ -395,9 +403,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
         }
         signal?.throwIfAborted();
         options?.onStreamEvent?.({ type: "attempt_started", attempt: 0 });
-        return await send();
+        return await send(wave, timedOut);
       }
-      return await send();
+      return await send(wave, false);
     } finally {
       release?.();
       if (--wave.active === 0) extractionCacheWaves.delete(key);
@@ -417,7 +425,11 @@ export function createOpenAiCompatibleJobFinderAiClient(
       /** Overrides the client's effort for this one request. */
       reasoningEffort?: ModelReasoningEffort | undefined;
       jsonSchema?: { name: string; schema: Record<string, unknown> };
-      promptCache?: { stableSystem?: string; stableLead?: string };
+      promptCache?: {
+        stableSystem?: string;
+        stableLead?: string;
+        stableLeadEnd?: string;
+      };
       preserveFullPayload?: boolean;
     },
   ): Promise<unknown> {
@@ -962,10 +974,11 @@ export function createOpenAiCompatibleJobFinderAiClient(
       const excludedUrls = input.excludedCanonicalUrls?.length
         ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
         : {};
-      // Keep the entire system prompt and the shared selection prefix
-      // ahead of the page, requested count and presentation details.
+      // Keep the entire unified system prompt and the shared selection prefix
+      // ahead of pageType, the page, requested count and presentation details.
       const pageEvidence = {
         ...selectionEvidence,
+        pageType: input.pageType,
         ...(input.pageType === "search_results"
           ? { maxJobs: effectiveMaxJobs }
           : {}),
@@ -979,6 +992,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
           : undefined;
       const numberedEvidence = lines && {
         ...selectionEvidence,
+        pageType: input.pageType,
         pageTextHasLineNumbers: true,
         pageUrl: input.pageUrl,
         pageText: lines
@@ -997,6 +1011,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
           userPayload: numberedEvidence,
         });
       const userPayload = useLineReferences ? numberedEvidence : pageEvidence;
+      const serializedUserPayload = JSON.stringify(userPayload);
       const candidateStableLead = preparedSelection.wholeContextStable
         ? JSON.stringify(selectionEvidence).slice(0, -1)
         : preparedSelection.stablePrefix
@@ -1006,13 +1021,23 @@ export function createOpenAiCompatibleJobFinderAiClient(
           : undefined;
       const stableLead =
         candidateStableLead &&
-        JSON.stringify(userPayload).startsWith(candidateStableLead)
+        serializedUserPayload.startsWith(candidateStableLead)
           ? candidateStableLead
           : undefined;
+      const candidateSharedLead = preparedSelection.wholeContextShared
+        ? stableLead
+        : preparedSelection.sharedPrefix
+          ? JSON.stringify({
+              selectionContext: preparedSelection.sharedPrefix,
+            }).slice(0, -2)
+          : undefined;
+      const sharedLead =
+        candidateSharedLead &&
+        serializedUserPayload.startsWith(candidateSharedLead)
+          ? candidateSharedLead
+          : undefined;
 
-      const conversationKey = modelConversationKeys.jobPageExtraction(
-        input.pageType,
-      );
+      const conversationKey = modelConversationKeys.jobPageExtraction();
       // Plan 2B (ADR 0079 2026-12-02 amendment): live DeepSeek V4.1 Flash
       // matched benchmarks (including selectionContext rejection cases) showed
       // extractJobsFromPage gets 1.48x avg / 2.65x p95 speedup with 39/39
@@ -1020,6 +1045,17 @@ export function createOpenAiCompatibleJobFinderAiClient(
       // page_read ("low" default, overridable via
       // NESTOR_AI_PAGE_READ_REASONING_EFFORT).
       const extractionReasoningEffort = reasoningEffortFor("page_read");
+      // When search-wide shared context is substantial (enough to earn its own
+      // explicit cache breakpoint on Anthropic Messages / OpenAI Responses) and
+      // distinct from site-scoped fields, place breakpoints at both boundaries
+      // so multi-site runs reuse sharedLead and same-site pages reuse stableLead.
+      const MIN_SHARED_LEAD_BREAKPOINT_CHARS = 1_024;
+      const splitSharedLead =
+        sharedLead !== undefined &&
+        stableLead !== undefined &&
+        stableLead.length > sharedLead.length &&
+        stableLead.startsWith(sharedLead) &&
+        sharedLead.length >= MIN_SHARED_LEAD_BREAKPOINT_CHARS;
       const sendExtraction = () =>
         fetchModelJson("extractJobsFromPage", systemPrompt, userPayload, {
           timeoutMs,
@@ -1027,7 +1063,14 @@ export function createOpenAiCompatibleJobFinderAiClient(
           conversationKey,
           promptCache: {
             stableSystem: systemPrompt,
-            ...(stableLead ? { stableLead } : {}),
+            ...(splitSharedLead
+              ? {
+                  stableLead: sharedLead,
+                  stableLeadEnd: stableLead.slice(sharedLead.length),
+                }
+              : stableLead
+                ? { stableLead }
+                : {}),
           },
           ...(input.pageType === "search_results"
             ? { preserveFullPayload: true }
@@ -1038,32 +1081,46 @@ export function createOpenAiCompatibleJobFinderAiClient(
           reasoningEffort: extractionReasoningEffort,
         });
       const systemWaveKey = JSON.stringify([conversationKey, systemPrompt]);
+      const sharedWaveKey = sharedLead
+        ? JSON.stringify([conversationKey, systemPrompt, sharedLead])
+        : undefined;
       const leadWaveKey = stableLead
         ? JSON.stringify([conversationKey, systemPrompt, stableLead])
         : undefined;
       const warmOptions = input.onStreamEvent
         ? { onStreamEvent: input.onStreamEvent }
         : undefined;
-      // Result-page parts share the same selection lead. Coordinate that
-      // prefix once so slow requests do not incur two cache waits in series.
-      const sendWithStableLead = () =>
-        leadWaveKey
-          ? withWarmExtractionCache(
-              leadWaveKey,
-              input.signal,
-              sendExtraction,
-              warmOptions,
-            )
-          : sendExtraction();
-      const payload =
-        input.pageType === "search_results" && leadWaveKey
-          ? await sendWithStableLead()
-          : await withWarmExtractionCache(
-              systemWaveKey,
-              input.signal,
-              sendWithStableLead,
-              warmOptions,
-            );
+      // Coordinate search-wide shared prefix (system + shared selectionContext)
+      // before parallel multi-site calls fan out, and site-scoped prefix (when
+      // distinct) for parallel parts/pages of the same site. Record inner keys
+      // warmed by the outer leader so same-site followers fan out in one wave
+      // instead of serializing a second round-trip behind a new inner leader.
+      const outerWaveKey = sharedWaveKey ?? systemWaveKey;
+      const payload = await withWarmExtractionCache(
+        outerWaveKey,
+        input.signal,
+        async (outerWave, timedOut) => {
+          if (
+            !leadWaveKey ||
+            leadWaveKey === outerWaveKey ||
+            timedOut ||
+            outerWave.warmedInnerKeys.has(leadWaveKey)
+          ) {
+            return await sendExtraction();
+          }
+          return await withWarmExtractionCache(
+            leadWaveKey,
+            input.signal,
+            async () => {
+              const result = await sendExtraction();
+              outerWave.warmedInnerKeys.add(leadWaveKey);
+              return result;
+            },
+            warmOptions,
+          );
+        },
+        warmOptions,
+      );
 
       return normalizeExtractedJobs({
         payload,

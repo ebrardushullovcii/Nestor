@@ -134,8 +134,13 @@ export const modelConversationKeys = {
   jobFit(job: { source: string; sourceJobId: string }): string {
     return `job-fit:${job.source}:${job.sourceJobId}`;
   },
-  jobPageExtraction(pageType: "search_results" | "job_detail"): string {
-    return `job-page-extraction:${pageType}`;
+  /**
+   * Page extraction for both search results and job details. Both prompts lead
+   * with the same shared evidenceInstructions prefix, so sharing one session
+   * lets automatic prefix caches carry that prefix across page types.
+   */
+  jobPageExtraction(): string {
+    return "job-page-extraction";
   },
   pageExtraction(pageUrl: string): string {
     try {

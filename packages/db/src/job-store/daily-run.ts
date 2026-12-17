@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 
 import type { JobStore } from "./job-store";
 import { createDailyPreparation } from "./daily-run-preparation";
-import { READY_FOR_FIT } from "./fit";
+import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
 import { toIso } from "./job-list";
 import {
   findMatchingSiteQuotaCooldown,
@@ -36,6 +36,7 @@ import {
   readActiveSiteQuotaCooldowns,
   readEmployerPacingUsageMap,
 } from "./pacing-and-quota";
+import { readResumePostingResult } from "./resumes";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
 
 const HELD_RANK: Record<keyof DailyRunHeldSlots, number> = {
@@ -855,6 +856,11 @@ export function createDailyRunStore(store: JobStore) {
       });
     },
 
+    fitContextFingerprint(): string | null {
+      const row = sql("SELECT fingerprint FROM fit_context WHERE id=1").get();
+      return typeof row?.fingerprint === "string" ? row.fingerprint : null;
+    },
+
     waveResumeWork(cycleId: string, ids: readonly number[]) {
       const rows = sql(
         `SELECT d.job_id, r.state, r.error FROM daily_run_shortlist d
@@ -875,6 +881,90 @@ export function createDailyRunStore(store: JobStore) {
           rejected.add(row.job_id);
       }
       return { pending: rows.length - rejected.size, rejected };
+    },
+
+    /**
+     * Promotes specific unlocked `found` jobs whose cached fit is factually
+     * stale (e.g., expired posting deadline, scorer/timezone context upgrade,
+     * or newly observed availability/feed evidence) into the immediate fit
+     * queue without waking the unseen backlog.
+     */
+    requestStaleFits(ids: readonly number[]): number[] {
+      if (!ids.length) return [];
+      const promoted = store.transaction(() =>
+        (
+          sql(
+            `UPDATE jobs AS j SET fit_stale = 1
+             WHERE j.stage = 'found'
+               AND j.fit_stale = 0
+               AND NOT ${FIT_LOCKED_JOB}
+               AND j.hide_owner IS NOT 'closed_listing'
+               AND j.id IN (SELECT value FROM json_each(?))
+             RETURNING id`,
+          ).all(JSON.stringify(ids)) as { id: number }[]
+        ).map((row) => row.id),
+      );
+      if (promoted.length) {
+        store.notify({
+          cause: "fit",
+          stages: ["found"],
+          ids: promoted,
+          searchId: null,
+        });
+      }
+      return promoted;
+    },
+
+    /**
+     * Retires owned wave jobs whose pre-writer verification already failed
+     * with a non-recoverable posting verdict (closed, place, not_a_listing,
+     * person_exclusion, mismatch). Records their outcome in
+     * `daily_run_preparations` and clears Daily ownership (`cycle_id = NULL`)
+     * so they neither consume remaining wave cap slots nor get re-picked on
+     * subsequent Daily cycles while keeping the failed job visible for explicit
+     * human review or Rewrite.
+     */
+    retireFailedWavePreparations(
+      cycleId: string,
+      ids: readonly number[],
+    ): number[] {
+      if (!ids.length) return [];
+      return store.transaction(() => {
+        const rows = sql(
+          `SELECT d.job_id, r.posting_result_json, r.error
+           FROM daily_run_shortlist d
+           JOIN resumes r ON r.job_id = d.job_id
+           WHERE d.cycle_id = ?
+             AND d.job_id IN (SELECT value FROM json_each(?))
+             AND r.state = 'failed'
+             AND r.recoverable_read = 0`,
+        ).all(cycleId, JSON.stringify(ids)) as Array<{
+          job_id: number;
+          posting_result_json: string | null;
+          error: string | null;
+        }>;
+        const retired: number[] = [];
+        for (const row of rows) {
+          const posting = readResumePostingResult(
+            row.posting_result_json,
+            row.error,
+          );
+          if (!posting) continue;
+          sql(
+            `INSERT INTO daily_run_preparations (cycle_id, job_id, reason, detail)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (cycle_id, job_id) DO UPDATE SET
+               reason = COALESCE(daily_run_preparations.reason, excluded.reason),
+               detail = COALESCE(daily_run_preparations.detail, excluded.detail)`,
+          ).run(cycleId, row.job_id, posting.category, posting.reason);
+          sql(
+            `UPDATE daily_run_shortlist SET cycle_id = NULL
+             WHERE job_id = ? AND cycle_id = ?`,
+          ).run(row.job_id, cycleId);
+          retired.push(row.job_id);
+        }
+        return retired;
+      });
     },
 
     getActiveCycle(): DailyRunCycle | null {
@@ -1165,12 +1255,16 @@ export function createDailyRunStore(store: JobStore) {
       input: DailyRunEligibleFoundJobsInput,
     ): DailyRunEligibleJobCandidate[] {
       const rows = sql(
-        `SELECT j.id, j.company, j.url, j.apply_url, j.posted_at, j.fit_score, d.fit_json,
+        `SELECT j.id, j.stage, j.company, j.url, j.apply_url, j.posted_at, j.fit_score,
+                d.fit_json, d.facts_json,
+                r.state AS resume_state, r.recoverable_read AS resume_recoverable_read,
+                r.posting_result_json AS resume_posting_result_json, r.error AS resume_error,
                 (j.stage = 'found' AND j.fit_stale = 4 AND
                   (j.found_by = ? OR j.last_seen_by = ?)) AS rediscovered
          FROM jobs j
          JOIN job_details d ON d.job_id = j.id
          LEFT JOIN daily_run_shortlist own ON own.job_id = j.id
+         LEFT JOIN resumes r ON r.job_id = j.id
          WHERE ${DAILY_INTAKE}
            ${input.wave ? "AND own.cycle_id = ? AND j.id IN (SELECT value FROM json_each(?))" : ""}
            AND j.hide_owner IS NOT 'closed_listing'
@@ -1178,7 +1272,7 @@ export function createDailyRunStore(store: JobStore) {
            AND (rediscovered OR ? IS NULL OR j.fit_score >= ?)
            AND j.fit_stale IN (0, 4)
            AND j.fit_score >= 0
-         ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC`,
+         ORDER BY j.fit_score DESC, CASE WHEN j.posted_at > 0 THEN j.posted_at ELSE j.found_at END DESC, j.found_at DESC, j.id DESC`,
       ).all(
         input.searchId ?? null,
         input.searchId ?? null,
@@ -1189,6 +1283,7 @@ export function createDailyRunStore(store: JobStore) {
         input.minFit,
       ) as Array<{
         id: number;
+        stage: string;
         company: string;
         url: string;
         apply_url: string | null;
@@ -1196,6 +1291,11 @@ export function createDailyRunStore(store: JobStore) {
         rediscovered: number | null;
         fit_score: number;
         fit_json: string | null;
+        facts_json: string | null;
+        resume_state: string | null;
+        resume_recoverable_read: number | null;
+        resume_posting_result_json: string | null;
+        resume_error: string | null;
       }>;
 
       const postedAfterMs =
@@ -1230,30 +1330,61 @@ export function createDailyRunStore(store: JobStore) {
       const { sentOrUnsettled } = readLedger();
       const eligible: DailyRunEligibleJobCandidate[] = [];
       for (const row of rows) {
+        if (
+          !input.wave &&
+          row.stage === "shortlisted" &&
+          row.resume_state === "failed" &&
+          row.resume_recoverable_read === 0 &&
+          readResumePostingResult(
+            row.resume_posting_result_json,
+            row.resume_error,
+          )
+        ) {
+          continue;
+        }
+        let fitClosed = false;
         let eligibilityLimited = false;
         if (row.fit_json) {
           try {
             const parsed = JSON.parse(row.fit_json) as {
+              closed?: boolean;
               limit?: { kind?: string };
+              eligibility?: { assessment?: string };
             };
-            eligibilityLimited = parsed.limit?.kind === "eligibility";
+            fitClosed = parsed.closed === true;
+            eligibilityLimited =
+              parsed.limit?.kind === "eligibility" ||
+              parsed.eligibility?.assessment === "blocked";
           } catch {
             // Keep when fit_json is unreadable; score already passed.
           }
         }
-        if (!row.rediscovered && eligibilityLimited) continue;
+        if (!row.rediscovered && (fitClosed || eligibilityLimited)) continue;
+        let absentFromActiveFeed = false;
+        if (row.facts_json) {
+          try {
+            const facts = JSON.parse(row.facts_json) as {
+              activeFeedEvidence?: { absentFromLatestCompleteRead?: boolean };
+            };
+            absentFromActiveFeed =
+              facts.activeFeedEvidence?.absentFromLatestCompleteRead === true;
+          } catch {
+            // Ignore malformed facts_json here.
+          }
+        }
         if (
           postedAfterMs !== null &&
           row.posted_at > 0 &&
           row.posted_at < postedAfterMs
         ) {
-          const isActiveOpenings = input.isActiveOpeningsJob
-            ? input.isActiveOpeningsJob({
-                url: row.url,
-                applyUrl: row.apply_url,
-                ...readJobCatalogUrls(row.id),
-              })
-            : false;
+          const isActiveOpenings =
+            !absentFromActiveFeed && input.isActiveOpeningsJob
+              ? input.isActiveOpeningsJob({
+                  url: row.url,
+                  applyUrl: row.apply_url,
+                  ...readJobCatalogUrls(row.id),
+                })
+              : false;
           if (!isActiveOpenings) continue;
         }
         if (sentOrUnsettled.has(String(row.id))) continue;
@@ -1263,7 +1394,8 @@ export function createDailyRunStore(store: JobStore) {
           url: row.url,
           applyUrl: row.apply_url,
           ...(row.rediscovered &&
-          (eligibilityLimited ||
+          (fitClosed ||
+            eligibilityLimited ||
             (input.minFit !== null && row.fit_score < input.minFit))
             ? { refreshOnly: true }
             : {}),
