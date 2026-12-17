@@ -43,3 +43,5 @@ export {
   type PreparedTabLivenessProbe,
   type VerifiedResumeArtifactCheck,
 } from "./prepared-application-snapshot";
+// The job's own letter in Shortlisted, by the writer Apply's letters use.
+export { writeJobCoverLetter } from "../internal/agent-application-preparation";

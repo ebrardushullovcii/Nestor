@@ -1,4 +1,7 @@
 import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { WebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -6,6 +9,7 @@ import {
   CompanionStatusSchema,
   DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
   NESTOR_COMPANION_PORT_RANGE,
+  type CompanionBuildInfo,
   type ExternalBrowserPreference,
 } from "@nestor/contracts";
 import { createCompanionBrowserRuntime } from "@nestor/browser-runtime";
@@ -23,6 +27,7 @@ import type {
   LaunchBrowserProfileOptions,
   ProfileDescriptor,
 } from "./companion-profiles";
+import { readCompanionBuildInfoFromCandidates } from "./companion-build-info";
 import { CompanionRelay } from "./companion-relay";
 import { CompanionStore } from "./companion-store";
 import { createCompanionTransport } from "./companion-transport-adapter";
@@ -1047,6 +1052,261 @@ describe("Auto-launch ensurePinnedConnected fail-closed behavior", () => {
       await close(reconnected.socket);
     } finally {
       await localRelay.close();
+    }
+  });
+});
+
+describe("Companion extension build-ID staleness and capability detection", () => {
+  async function handshakeToPort(options: {
+    targetPort: number;
+    credential: HandshakeCredential;
+    extensionBuildId?: string | undefined;
+    capabilities?: readonly string[] | undefined;
+  }) {
+    const client = createHandshake({
+      port: options.targetPort,
+      credential: options.credential,
+      identity: {
+        browserName: "Google Chrome",
+        browserFamily: "chrome",
+        profileLabel: "Personal",
+      },
+      extensionVersion: "0.3.0",
+      extensionBuildId: options.extensionBuildId,
+      capabilities: options.capabilities,
+    });
+    const socket = new WebSocket(relaySocketUrl(options.targetPort), {
+      origin: "chrome-extension://" + "a".repeat(32),
+    });
+    await once(socket, "open");
+    const step = await client.receive(
+      await exchange(socket, await client.start()),
+    );
+    if (step.kind !== "send")
+      throw new Error("Expected challenge, got " + step.kind);
+    const ready = await client.receive(await exchange(socket, step.frame));
+    if (ready.kind !== "ready")
+      throw new Error("Expected ready, got " + ready.kind);
+    return { socket, browserId: ready.browserId, token: ready.token };
+  }
+
+  it("flags updateRequired when buildId is missing or mismatched, and clears it after reload with matching buildId", async () => {
+    let localPref: ExternalBrowserPreference = {
+      ...DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
+    };
+    const expected: CompanionBuildInfo = {
+      buildId: "1122334455667788",
+      extensionVersion: "0.3.0",
+      capabilities: ["personSend.watch"],
+    };
+    const localRelay = await new CompanionRelay({
+      store: new CompanionStore(),
+      preference: () => localPref,
+      savePreference: (next) => {
+        localPref = next;
+      },
+      expectedBuildInfo: () => expected,
+    }).start();
+    const localPort = localRelay.status().relayPort!;
+    const sockets: WebSocket[] = [];
+    try {
+      // 1. Old extension without extensionBuildId or capabilities still connects,
+      //    but status loudly surfaces updateRequired: true.
+      const { pairing } = await localRelay.startPairing();
+      const stale = await handshakeToPort({
+        targetPort: localPort,
+        credential: {
+          kind: "pair",
+          code: normalizePairingCode(pairing!.code)!,
+        },
+        extensionBuildId: undefined,
+        capabilities: [],
+      });
+      sockets.push(stale.socket);
+
+      const staleStatus = CompanionStatusSchema.parse(localRelay.status());
+      expect(staleStatus.expectedExtensionBuildId).toBe(expected.buildId);
+      expect(staleStatus.pairedBrowsers[0]).toMatchObject({
+        id: stale.browserId,
+        connected: true,
+        protocolCompatible: true,
+        extensionBuildId: null,
+        capabilities: [],
+        updateRequired: true,
+      });
+
+      // Disconnected browser does not stay falsely marked as needing update while offline.
+      await close(stale.socket);
+      await vi.waitFor(() =>
+        expect(localRelay.status().pairedBrowsers[0]?.connected).toBe(false),
+      );
+      expect(localRelay.status().pairedBrowsers[0]?.updateRequired).toBe(false);
+
+      // 2. Reconnect with capabilities but outdated buildId -> still updateRequired: true.
+      const wrongBuild = await handshakeToPort({
+        targetPort: localPort,
+        credential: {
+          kind: "token",
+          browserId: stale.browserId,
+          token: stale.token,
+        },
+        extensionBuildId: "deadbeefcafebabe",
+        capabilities: ["personSend.watch"],
+      });
+      sockets.push(wrongBuild.socket);
+      expect(localRelay.status().pairedBrowsers[0]).toMatchObject({
+        connected: true,
+        extensionBuildId: "deadbeefcafebabe",
+        capabilities: ["personSend.watch"],
+        updateRequired: true,
+      });
+
+      // 3. Reload extension with matching buildId & capabilities -> updateRequired becomes false.
+      const reloaded = await handshakeToPort({
+        targetPort: localPort,
+        credential: {
+          kind: "token",
+          browserId: stale.browserId,
+          token: stale.token,
+        },
+        extensionBuildId: expected.buildId,
+        capabilities: ["personSend.watch"],
+      });
+      sockets.push(reloaded.socket);
+      expect(localRelay.status().pairedBrowsers[0]).toMatchObject({
+        connected: true,
+        extensionBuildId: expected.buildId,
+        capabilities: ["personSend.watch"],
+        updateRequired: false,
+        updateReason: null,
+      });
+    } finally {
+      for (const s of sockets) s.close();
+      await localRelay.close();
+    }
+  });
+
+  it("flags updateRequired when personSend.watch is missing from capabilities or fails at runtime with Unknown method", async () => {
+    let localPref: ExternalBrowserPreference = {
+      ...DEFAULT_EXTERNAL_BROWSER_PREFERENCE,
+    };
+    const localRelay = await new CompanionRelay({
+      store: new CompanionStore(),
+      preference: () => localPref,
+      savePreference: (next) => {
+        localPref = next;
+      },
+      // No build-info.json present (e.g., degraded dev/test environment).
+      expectedBuildInfo: () => null,
+    }).start();
+    const localPort = localRelay.status().relayPort!;
+    const sockets: WebSocket[] = [];
+    try {
+      // Missing capability alone triggers updateRequired even without build-info.json.
+      const firstPair = await localRelay.startPairing();
+      const missingCap = await handshakeToPort({
+        targetPort: localPort,
+        credential: {
+          kind: "pair",
+          code: normalizePairingCode(firstPair.pairing!.code)!,
+        },
+        capabilities: [],
+      });
+      sockets.push(missingCap.socket);
+      expect(localRelay.status().pairedBrowsers[0]?.updateRequired).toBe(true);
+      await close(missingCap.socket);
+      await vi.waitFor(() =>
+        expect(localRelay.status().pairedBrowsers[0]?.connected).toBe(false),
+      );
+
+      // Even if capabilities were advertised, a runtime Unknown method reply immediately
+      // flags updateRequired: true and notifies status listeners.
+      const advertised = await handshakeToPort({
+        targetPort: localPort,
+        credential: {
+          kind: "token",
+          browserId: missingCap.browserId,
+          token: missingCap.token,
+        },
+        capabilities: ["personSend.watch"],
+      });
+      sockets.push(advertised.socket);
+      expect(localRelay.status().pairedBrowsers[0]?.updateRequired).toBe(false);
+
+      const statusChanges = vi.fn<(status: ReturnType<CompanionRelay["status"]>) => void>();
+      const offStatus = localRelay.onStatusChanged(statusChanges);
+      const transport = createCompanionTransport(localRelay, "unused");
+
+      const watchReq = receive(advertised.socket);
+      const watchCall = transport.watchPersonSend!(
+        missingCap.browserId,
+        12,
+        true,
+      );
+      const rpc = await watchReq;
+      advertised.socket.send(
+        JSON.stringify({
+          type: "rpc_result",
+          id: rpc.id,
+          error: {
+            message: "Unknown method personSend.watch",
+            code: "unknown_method",
+          },
+        }),
+      );
+      await expect(watchCall).rejects.toThrow(/Unknown method personSend\.watch/);
+
+      expect(localRelay.status().pairedBrowsers[0]).toMatchObject({
+        connected: true,
+        updateRequired: true,
+      });
+      await vi.waitFor(() =>
+        expect(statusChanges).toHaveBeenCalledWith(
+          expect.objectContaining({
+            pairedBrowsers: [
+              expect.objectContaining({
+                id: missingCap.browserId,
+                updateRequired: true,
+              }),
+            ],
+          }),
+        ),
+      );
+      offStatus();
+    } finally {
+      for (const s of sockets) s.close();
+      await localRelay.close();
+    }
+  });
+
+  it("reads bundled build-info.json across candidate paths and degrades gracefully when absent or malformed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "nestor-build-info-"));
+    try {
+      const missing = join(dir, "missing-build-info.json");
+      const malformed = join(dir, "malformed-build-info.json");
+      const valid = join(dir, "valid-build-info.json");
+
+      await writeFile(malformed, "{not-json", "utf8");
+      await writeFile(
+        valid,
+        JSON.stringify({
+          buildId: "abcdef0123456789",
+          extensionVersion: "0.3.0",
+          capabilities: ["personSend.watch"],
+        }),
+        "utf8",
+      );
+
+      expect(readCompanionBuildInfoFromCandidates([missing, malformed])).toBeNull();
+      expect(
+        readCompanionBuildInfoFromCandidates([missing, malformed, valid]),
+      ).toEqual({
+        buildId: "abcdef0123456789",
+        extensionVersion: "0.3.0",
+        capabilities: ["personSend.watch"],
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

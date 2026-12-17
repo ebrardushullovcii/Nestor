@@ -56,7 +56,12 @@ export type ApplicationDocumentStatus = z.infer<
 
 export const ApplicationDocumentJobLineageSchema = z.object({
   jobId: NonEmptyStringSchema,
-  applicationRecordId: NonEmptyStringSchema,
+  /**
+   * Null for the job's own letter, saved in Shortlisted before any
+   * application exists. Apply uses it for this job unless the application
+   * has its own edit.
+   */
+  applicationRecordId: NonEmptyStringSchema.nullable(),
   sourceJobId: NonEmptyStringSchema,
   canonicalUrl: z.string().url(),
   title: NonEmptyStringSchema,
@@ -217,6 +222,76 @@ export const ApplicationDocumentExportResultSchema = z.discriminatedUnion(
 );
 export type ApplicationDocumentExportResult = z.infer<
   typeof ApplicationDocumentExportResultSchema
+>;
+
+/**
+ * The job's own cover letter, read, written or saved in Shortlisted before
+ * Apply runs. It is the letter Apply puts on the form for this job unless the
+ * application has its own later edit; only with neither does Apply write one.
+ */
+export const JobCoverLetterSchema = z
+  .object({
+    text: NonEmptyStringSchema.max(12_000),
+    savedAt: IsoDateTimeSchema,
+    /** `system_grounded`: Job Finder's draft. `user_edited`: the person's words. */
+    authorship: z.enum(["system_grounded", "user_edited"]),
+    revision: z.number().int().positive(),
+  })
+  .strict();
+export type JobCoverLetter = z.infer<typeof JobCoverLetterSchema>;
+
+const JobCoverLetterTargetSchema = z
+  .object({ jobId: z.number().int().positive() })
+  .strict();
+
+export const GetJobCoverLetterInputSchema = JobCoverLetterTargetSchema;
+export type GetJobCoverLetterInput = z.infer<
+  typeof GetJobCoverLetterInputSchema
+>;
+/** Null until a letter is written or saved for the job. */
+export const JobCoverLetterStateSchema = JobCoverLetterSchema.nullable();
+export type JobCoverLetterState = z.infer<typeof JobCoverLetterStateSchema>;
+
+export const SaveJobCoverLetterInputSchema = JobCoverLetterTargetSchema.extend({
+  text: z
+    .string()
+    .trim()
+    .min(1, "The letter cannot be empty.")
+    .max(12_000, "The letter cannot exceed 12,000 characters."),
+}).strict();
+export type SaveJobCoverLetterInput = z.infer<
+  typeof SaveJobCoverLetterInputSchema
+>;
+export const SaveJobCoverLetterResultSchema = z.discriminatedUnion("saved", [
+  z.object({ saved: z.literal(true), letter: JobCoverLetterSchema }).strict(),
+  z
+    .object({
+      saved: z.literal(false),
+      /** Why nothing was saved, in words for the person. */
+      reason: NonEmptyStringSchema,
+    })
+    .strict(),
+]);
+export type SaveJobCoverLetterResult = z.infer<
+  typeof SaveJobCoverLetterResultSchema
+>;
+
+export const DraftJobCoverLetterInputSchema = JobCoverLetterTargetSchema;
+export type DraftJobCoverLetterInput = z.infer<
+  typeof DraftJobCoverLetterInputSchema
+>;
+export const DraftJobCoverLetterResultSchema = z.discriminatedUnion("drafted", [
+  z.object({ drafted: z.literal(true), letter: JobCoverLetterSchema }).strict(),
+  z
+    .object({
+      drafted: z.literal(false),
+      /** Why no letter was written, in words for the person. */
+      reason: NonEmptyStringSchema,
+    })
+    .strict(),
+]);
+export type DraftJobCoverLetterResult = z.infer<
+  typeof DraftJobCoverLetterResultSchema
 >;
 
 /** Names for the original resume and its byte-identical Markdown text copy. */

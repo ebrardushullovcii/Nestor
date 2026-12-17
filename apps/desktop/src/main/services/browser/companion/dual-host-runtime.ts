@@ -77,6 +77,12 @@ export async function withCompanionBrowser(
         if (!relay) throw new Error("The paired browser is offline.");
         return relay.onEvent(...args);
       },
+      reportExtensionMethodUnsupported(browserId, method) {
+        getLoadedCompanionRelay()?.reportExtensionMethodUnsupported(
+          browserId,
+          method,
+        );
+      },
     },
     userData,
   );

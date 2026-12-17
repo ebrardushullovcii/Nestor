@@ -11,7 +11,10 @@ import {
   openJobStore,
   type JobStore,
 } from "./job-store";
-import { createPreferencesStore } from "./preferences-store";
+import {
+  createPreferencesStore,
+  readApplyingPermissions,
+} from "./preferences-store";
 import { createProfileStore } from "./profile-store";
 
 const stores: JobStore[] = [];
@@ -196,4 +199,131 @@ it("withdraws a reopening when the facts its review saw are no longer on record"
       .sql("SELECT answer_recheck_at FROM applications WHERE id = ?")
       .get(app.id),
   ).toEqual({ answer_recheck_at: null });
+});
+
+it("turning pay conversion on reopens waiting forms for review, and turning it off withdraws only the reopenings it caused", () => {
+  const jobs = openJobStore(":memory:");
+  stores.push(jobs);
+  const preferences = createPreferencesStore(jobs);
+  const applications = createApplicationStore(jobs);
+  // Unset reads as on, as Apply reads it.
+  expect(readApplyingPermissions(jobs).convertSalaryCurrency).toBe(true);
+  preferences.settings.patch({ fields: { convertSalaryCurrency: false } });
+  expect(readApplyingPermissions(jobs).convertSalaryCurrency).toBe(false);
+
+  const { added } = jobs.saveFoundJobs({
+    searchId: "search",
+    jobs: ["Euro Pay Co", "Notice Co"].map(listing),
+  });
+  approveOriginalResumesForTests(jobs, added);
+  applications.applyJobs({ selection: { ids: added } });
+  const ask = (app: { id: number; attempt: number }, key: string) => {
+    const result = applications.needsYou.request({
+      applicationId: app.id,
+      attempt: app.attempt,
+      fieldKey: key,
+      kind: "question",
+      key,
+      scope: { siteOrigin: ORIGIN },
+      prompt: `Question ${key}?`,
+      input: "text",
+      options: [],
+    });
+    if (result.status !== "needs_you") throw new Error(result.status);
+  };
+  const revision = () =>
+    (
+      jobs
+        .sql("SELECT revision FROM application_facts_revision WHERE id = 1")
+        .get() as { revision: number }
+    ).revision;
+  const recheck = (id: number) =>
+    jobs
+      .sql(
+        "SELECT answer_recheck_at IS NOT NULL AS due, answer_recheck_revision AS revision FROM applications WHERE id = ?",
+      )
+      .get(id) as { due: number; revision: number | null };
+
+  // Euro Pay Co pauses on a salary in another currency while conversion is off.
+  const euro = applications.claimNext()!;
+  ask(euro, "salary_eur");
+  const before = revision();
+  preferences.settings.patch({ fields: { convertSalaryCurrency: true } });
+  expect(revision()).toBe(before + 1);
+  const onReview = applications.factsRecheck.review(settled())!;
+  expect(onReview.considered).toEqual([euro.id]);
+  expect(onReview.changes[onReview.applications[0]!.changesSince]).toEqual([
+    { fact: "permissions.convertSalaryCurrency", before: false, after: true },
+  ]);
+  expect(onReview.currentFacts.permissions.convertSalaryCurrency).toBe(true);
+  applications.factsRecheck.record(onReview.revision, onReview.considered, [
+    euro.id,
+  ]);
+
+  // Notice Co reads its facts with conversion on and is reopened for a
+  // Profile fact.
+  const notice = applications.claimNext()!;
+  expect(notice.id).not.toBe(euro.id);
+  ask(notice, "notice");
+  createProfileStore(jobs).patch({
+    fields: { "applicationFacts.noticePeriod": "4 weeks" },
+  });
+  const noticeReview = applications.factsRecheck.review(settled())!;
+  expect(noticeReview.considered).toEqual([notice.id]);
+  applications.factsRecheck.record(
+    noticeReview.revision,
+    noticeReview.considered,
+    [notice.id],
+  );
+  expect(recheck(euro.id)).toEqual({ due: 1, revision: onReview.revision });
+
+  // Conversion off again: Euro Pay Co's unstarted reopening is withdrawn,
+  // Notice Co keeps its place.
+  preferences.settings.patch({ fields: { convertSalaryCurrency: false } });
+  expect(recheck(euro.id)).toEqual({ due: 0, revision: null });
+  expect(recheck(notice.id)).toEqual({
+    due: 1,
+    revision: noticeReview.revision,
+  });
+});
+
+it("a record of facts saved before pay conversion was recorded compares unchanged while conversion is on", () => {
+  const jobs = openJobStore(":memory:");
+  stores.push(jobs);
+  createPreferencesStore(jobs);
+  const applications = createApplicationStore(jobs);
+  const { added } = jobs.saveFoundJobs({
+    searchId: "search",
+    jobs: [listing("Older Co", 0)],
+  });
+  approveOriginalResumesForTests(jobs, added);
+  applications.applyJobs({ selection: { ids: added } });
+  const app = applications.claimNext()!;
+  const result = applications.needsYou.request({
+    applicationId: app.id,
+    attempt: app.attempt,
+    fieldKey: "notice",
+    kind: "question",
+    key: "notice",
+    scope: { siteOrigin: ORIGIN },
+    prompt: "What is your notice period?",
+    input: "text",
+    options: [],
+  });
+  expect(result.status).toBe("needs_you");
+  // Records written before the field existed.
+  jobs
+    .sql(
+      "UPDATE application_facts_snapshot SET permissions_json = json_remove(permissions_json, '$.convertSalaryCurrency') WHERE permissions_json IS NOT NULL",
+    )
+    .run();
+  createProfileStore(jobs).patch({
+    fields: { "applicationFacts.noticePeriod": "4 weeks" },
+  });
+  const review = applications.factsRecheck.review(settled())!;
+  expect(review.considered).toEqual([app.id]);
+  const changes = review.changes[review.applications[0]!.changesSince]!;
+  expect(changes.some((change) => change.fact.startsWith("permissions"))).toBe(
+    false,
+  );
 });

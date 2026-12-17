@@ -44,6 +44,7 @@ export function SettingsExternalBrowserSection({
   const [profileKey, setProfileKey] = useState<string>("");
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedExtensionsUrl, setCopiedExtensionsUrl] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, Feedback>>({});
   const pairingStartedRef = useRef<{
@@ -236,22 +237,42 @@ export function SettingsExternalBrowserSection({
     }
   };
 
-  const copyCode = async (code: string) => {
+  const writeClipboard = async (text: string) => {
     try {
       const bridgeCopy = window.nestor?.jobFinder?.writeClipboardText;
       if (typeof bridgeCopy === "function") {
-        await bridgeCopy(code);
+        await bridgeCopy(text);
       } else {
-        await navigator.clipboard.writeText(code);
+        await navigator.clipboard.writeText(text);
       }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const copyCode = async (code: string) => {
+    if (await writeClipboard(code)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setFeedback({
-        tone: "danger",
-        text: "Couldn't copy the code. Select it and copy it yourself.",
-      });
+      return;
     }
+    setFeedback({
+      tone: "danger",
+      text: "Couldn't copy the code. Select it and copy it yourself.",
+    });
+  };
+
+  const copyExtensionsUrl = async () => {
+    if (await writeClipboard("chrome://extensions")) {
+      setCopiedExtensionsUrl(true);
+      window.setTimeout(() => setCopiedExtensionsUrl(false), 2000);
+      return;
+    }
+    setFeedback({
+      tone: "danger",
+      text: "Couldn't copy chrome://extensions. Type it into your browser address bar.",
+    });
   };
 
   const testBrowser = async (browser: CompanionPairedBrowser) => {
@@ -295,6 +316,9 @@ export function SettingsExternalBrowserSection({
   };
 
   const pinnedOnline = Boolean(pinned && status?.pinnedBrowserOnline);
+  const anyUpdateRequired = paired.some(
+    (browser) => browser.updateRequired || !browser.protocolCompatible,
+  );
   const statusPill = pinned ? (
     pinnedOnline ? (
       <Pill tone="positive">Connected · {pinned.name}</Pill>
@@ -354,6 +378,9 @@ export function SettingsExternalBrowserSection({
           <div className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) py-3 last:pb-0">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {statusPill}
+              {anyUpdateRequired ? (
+                <Pill tone="warning">Reload extension</Pill>
+              ) : null}
               {pinnedOffline && pinned ? (
                 <Button
                   disabled={busy !== null}
@@ -429,10 +456,32 @@ export function SettingsExternalBrowserSection({
                 {paired.map((browser) => (
                   <PairedBrowserRow
                     browser={browser}
+                    copiedExtensionsUrl={copiedExtensionsUrl}
                     disabled={busy !== null}
                     isPinned={browser.id === pinnedId}
                     key={browser.id}
+                    onCopyExtensionsUrl={() => void copyExtensionsUrl()}
+                    onOpenExtensions={() =>
+                      void launch(
+                        `launch-extensions:${browser.id}`,
+                        () =>
+                          companion.launchProfile({
+                            browserId: browser.id,
+                            openExtensionsPage: true,
+                          }),
+                        "Opened your browser's extensions page.",
+                        "Couldn't open your browser. Open it yourself and go to its extensions page.",
+                      )
+                    }
                     onPin={() => void pin(browser)}
+                    onRevealFolder={() =>
+                      void launch(
+                        "reveal",
+                        () => companion.revealExtensionFolder(),
+                        "Opened the Nestor extension folder.",
+                        "Couldn't open the extension folder. Try again.",
+                      )
+                    }
                     onTest={() => void testBrowser(browser)}
                     onUnpair={() => void unpair(browser)}
                     testFeedback={tests[browser.id] ?? null}

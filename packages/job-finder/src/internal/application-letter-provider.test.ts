@@ -353,3 +353,123 @@ test("the writer is told which form field the letter answers, as the page shows 
     }),
   );
 });
+
+describe("the letter saved in Shortlisted before Apply", () => {
+  const SHORTLISTED =
+    "Dear Cedar team,\n\nThe letter I wrote in Shortlisted.\n\nAlex";
+  const renderAsText = () =>
+    vi.fn(({ text }: { text: string }) =>
+      Promise.resolve({
+        ok: true as const,
+        fileName: "alex-cover-letter.pdf",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(new TextEncoder().encode(text)),
+      }),
+    );
+  function shortlisted(
+    writeLetter: ApplicationLetterDependencies["writeLetter"],
+    renderLetter: ReturnType<typeof renderAsText>,
+  ) {
+    return createApplicationLetterProvider({
+      preference: PREFERENCE,
+      application: { jobId: "job_test", applicationId: "application_test" },
+      // What getApprovedText returned for this run: no application edit, so
+      // the job's own letter from Shortlisted.
+      approvedText: SHORTLISTED,
+      writeLetter,
+      renderLetter,
+    });
+  }
+
+  test("is the letter in the box and the file, even when the request names no field, and nothing new is written", async () => {
+    const writeLetter = vi
+      .fn()
+      .mockRejectedValue(new Error("Must not write over the saved letter"));
+    const renderLetter = renderAsText();
+    const letters = shortlisted(writeLetter, renderLetter);
+
+    const typed = await letters.provide({
+      ...REQUEST,
+      delivery: "text",
+      fileType: null,
+    });
+    const attached = await letters.provide({
+      ...REQUEST,
+      purpose: "motivation_letter",
+      delivery: "file",
+      fileType: "docx",
+    });
+
+    expect(writeLetter).not.toHaveBeenCalled();
+    expect(typed).toEqual({ ok: true, text: SHORTLISTED, document: null });
+    if (!attached.ok || !attached.document)
+      throw new Error("Expected the saved letter as a file");
+    expect(attached.text).toBe(SHORTLISTED);
+    expect(renderLetter).toHaveBeenCalledWith(
+      expect.objectContaining({ text: SHORTLISTED, fileType: "docx" }),
+    );
+    expect(
+      new TextDecoder().decode(await attached.document.loadBytes()),
+    ).toBe(SHORTLISTED);
+    expect(attached.document.label).toBe("Motivation letter you approved");
+  });
+
+  test("yields to the application's own later edit the request carries", async () => {
+    const writeLetter = vi.fn();
+    const renderLetter = renderAsText();
+    const letters = shortlisted(writeLetter, renderLetter);
+    const applicationEdit = "Dear Cedar team,\n\nMy correction in Applications.\n\nAlex";
+
+    const result = await letters.provide({
+      ...REQUEST,
+      approvedText: applicationEdit,
+      delivery: "file",
+      fileType: "pdf",
+    });
+
+    expect(writeLetter).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, text: applicationEdit });
+    expect(renderLetter).toHaveBeenCalledWith(
+      expect.objectContaining({ text: applicationEdit }),
+    );
+  });
+
+  test("a supporting statement still answers its own questions", async () => {
+    const writeLetter = vi.fn(() =>
+      Promise.resolve("I meet each selection criterion as follows."),
+    );
+    const letters = shortlisted(writeLetter, renderAsText());
+
+    const result = await letters.provide({
+      ...REQUEST,
+      purpose: "supporting_statement",
+      delivery: "text",
+      fileType: null,
+    });
+
+    expect(writeLetter).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      ok: true,
+      text: "I meet each selection criterion as follows.",
+    });
+  });
+
+  test("without a saved letter, Apply writes one as before", async () => {
+    const writeLetter = vi.fn(() => Promise.resolve("Dear team, a new letter."));
+    const letters = createApplicationLetterProvider({
+      preference: PREFERENCE,
+      application: { jobId: "job_test", applicationId: "application_test" },
+      approvedText: null,
+      writeLetter,
+    });
+
+    const result = await letters.provide({
+      ...REQUEST,
+      delivery: "text",
+      fileType: null,
+    });
+
+    expect(writeLetter).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok: true, text: "Dear team, a new letter." });
+  });
+});

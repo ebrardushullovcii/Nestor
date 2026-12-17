@@ -1093,6 +1093,7 @@ it("keeps initial, legacy and new profile defaults explicit and preserves new-pr
     representMe: false,
     preApprovedDeclarations: [...defaultPreApprovedDeclarations].sort(),
     salaryDisclosure: "answer_from_profile",
+    convertSalaryCurrency: true,
   });
 
   // Choosing "Always apply" on an eligibility conflict card on an initial DB must seed
@@ -1237,5 +1238,6 @@ it("keeps initial, legacy and new profile defaults explicit and preserves new-pr
     representMe: false,
     preApprovedDeclarations: [...defaultPreApprovedDeclarations].sort(),
     salaryDisclosure: "pause_for_user",
+    convertSalaryCurrency: true,
   });
 });

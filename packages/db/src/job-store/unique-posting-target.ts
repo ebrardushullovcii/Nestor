@@ -26,6 +26,30 @@ const POSTING_CONTAINER_SEGMENTS = new Set([
   "v",
 ]);
 
+/**
+ * Generic form and intake containers. An agency or recruiter can send many
+ * employers' candidates through one `/forms/<UUID>` or `/intake/<UUID>`, so
+ * a UUID directly under one names the form, not an employer's opening.
+ */
+const GENERIC_FORM_CONTAINER_SEGMENTS = new Set([
+  "form",
+  "forms",
+  "intake",
+  "intakes",
+  "survey",
+  "surveys",
+  "questionnaire",
+  "questionnaires",
+  "apply",
+  "application",
+  "applications",
+  "submit",
+  "submission",
+  "submissions",
+  "portal",
+  "portals",
+]);
+
 const UNIQUE_POSTING_ID_PARAMS = new Set([
   "ashby_jid",
   "gh_jid",
@@ -67,12 +91,25 @@ function isStrongPostingIdSegment(segment: string): boolean {
   return false;
 }
 
+/** An earlier path segment names a requisition (`/jobs/7776635/forms/...`). */
+function hasRequisitionContext(segments: readonly string[]): boolean {
+  return segments.some(
+    (segment, index) =>
+      EXPLICIT_REQUISITION_CODE_RE.test(segment) ||
+      (index > 0 &&
+        POSTING_CONTAINER_SEGMENTS.has(segments[index - 1]!.toLowerCase()) &&
+        isStrongPostingIdSegment(segment)),
+  );
+}
+
 /**
  * True when a normalized destination URL structurally carries a unique
  * requisition/posting identifier (UUID leaf, posting container + strong ID
  * leaf such as `/jobs/7776635`, `/p/<hex-id>-slug`, Workday `_JR102884`, or an
  * explicit unique posting-ID query parameter). Shared or regional portals such
- * as `/apply/europe` or `/intake/shared-42` return false.
+ * as `/apply/europe` or `/intake/shared-42` return false, and so does a UUID
+ * directly under a generic form container (`/forms/<UUID>`, `/intake/<UUID>`)
+ * unless the path or query also names a requisition.
  */
 export function hasUniquePostingTargetWithCheck(
   target: string,
@@ -83,7 +120,12 @@ export function hasUniquePostingTargetWithCheck(
   const segments = parsed.pathname.split("/").filter(Boolean);
   const leaf = segments.at(-1);
   if (leaf && segments.length >= 2) {
-    if (UUID_SEGMENT.test(leaf)) return true;
+    if (
+      UUID_SEGMENT.test(leaf) &&
+      (!GENERIC_FORM_CONTAINER_SEGMENTS.has(segments.at(-2)!.toLowerCase()) ||
+        hasRequisitionContext(segments.slice(0, -2)))
+    )
+      return true;
     if (EXPLICIT_REQUISITION_CODE_RE.test(leaf)) return true;
     if (isStrongPostingIdSegment(leaf)) {
       const parent = segments.at(-2)?.toLowerCase();

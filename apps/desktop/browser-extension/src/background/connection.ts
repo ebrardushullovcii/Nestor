@@ -7,7 +7,9 @@ import { createCommandDispatch } from "./command-dispatch"
 import { createHandshake, type Handshake, type HandshakeCredential } from "../shared/handshake"
 import { normalizePairingCode } from "../shared/pairing"
 import {
+  COMPANION_CAPABILITIES,
   CONNECT_TIMEOUT_MS,
+  currentExtensionBuildId,
   decodeFrame,
   isJsonObject,
   decodeRpcRequest,
@@ -141,6 +143,8 @@ async function openConnection(): Promise<void> {
     port: relay.port,
     credential,
     extensionVersion: chrome.runtime.getManifest().version,
+    extensionBuildId: currentExtensionBuildId(),
+    capabilities: COMPANION_CAPABILITIES,
     identity: await browserIdentity(),
   })
   openSocket(relay.port, handshake)

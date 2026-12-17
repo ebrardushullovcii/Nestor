@@ -39,6 +39,7 @@ import {
   type ResumeDraft,
   type ResumeFailureAccessReason,
   type ResumeLevel,
+  type ResumeRenderDocument,
   type SpeedLevel,
 } from "@nestor/contracts";
 import { createAdaptiveConcurrencyLimiter } from "@nestor/core";
@@ -180,6 +181,11 @@ export interface ResumeServiceDeps extends ResumeWriterDeps {
   isApplyActive?: () => boolean;
   /** Optional Apply activity push hook so waiting stages wake immediately when Apply drains. */
   onApplyActivityChange?: (listener: (active: boolean) => void) => () => void;
+  /** Optional Word (.docx) writer for exporting a prepared resume document. */
+  writeResumeDocx?: (
+    renderDocument: ResumeRenderDocument,
+    targetPath: string,
+  ) => Promise<string>;
 }
 
 export type ResumeView = ResumeCommandOutputs["get_resume"];
@@ -1639,6 +1645,24 @@ export function createResumeService(deps: ResumeServiceDeps) {
       const draft = resumes.get(jobId)?.draft;
       if (!draft) throw new Error("This job sends your imported resume file.");
       return (await renderPdf(jobId, draft, targetPath)).path;
+    },
+
+    async exportDocx(jobId: number, targetPath: string) {
+      const draft = resumes.get(jobId)?.draft;
+      if (!draft) throw new Error("This job sends your imported resume file.");
+      if (!deps.writeResumeDocx) {
+        throw new Error("Word document export is not configured.");
+      }
+      requireJob(jobId);
+      const inputs = await deps.readInputs();
+      const writtenPath = await deps.writeResumeDocx(
+        buildResumeRenderDocument(inputs.profile, draft),
+        targetPath,
+      );
+      if (!writtenPath) {
+        throw new Error("The Word document could not be written.");
+      }
+      return writtenPath;
     },
 
     async preview(jobId: number, draft: ResumeDraft, signal?: AbortSignal) {

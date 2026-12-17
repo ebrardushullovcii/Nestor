@@ -1871,6 +1871,52 @@ describe("the person's salary currency setting", () => {
     config.authority = { ...config.authority, convertSalaryCurrency: true };
     expect(createApplyUserPrompt(config)).toBe(fallback);
   });
+
+  it("with pay paused, conversion on never tells Apply to convert and fill pay", () => {
+    const config = taskConfig("autonomous_submit");
+    // Unset (the default) and explicitly on read the same.
+    expect(config.authority.convertSalaryCurrency).toBeUndefined();
+    for (const convertSalaryCurrency of [true, undefined]) {
+      const system = createApplySystemPrompt({
+        ...config,
+        authority: {
+          ...config.authority,
+          salaryDisclosure: "pause_for_user",
+          ...(convertSalaryCurrency === undefined
+            ? {}
+            : { convertSalaryCurrency }),
+        },
+      });
+      expect(system).toContain(
+        "Pay: Pause (leave pay fields unless answered).",
+      );
+      expect(system).toContain(
+        "Convert salary currency: ON (used only when Pay is ON).",
+      );
+      expect(system).not.toContain("never pause for it");
+      expect(system).not.toContain("ON—convert");
+    }
+    // Pay answered from Profile keeps converting and carrying on.
+    const onSystem = createApplySystemPrompt({
+      ...config,
+      authority: { ...config.authority, salaryDisclosure: "answer_from_profile" },
+    });
+    expect(onSystem).toContain("Pay: ON (expected only, not current/history).");
+    expect(onSystem).toContain(
+      "Convert salary currency: ON—convert; never pause for it.",
+    );
+    // Off asks once whichever way pay is set.
+    const offPaused = createApplySystemPrompt({
+      ...config,
+      authority: {
+        ...config.authority,
+        salaryDisclosure: "pause_for_user",
+        convertSalaryCurrency: false,
+      },
+    });
+    expect(offPaused).toContain("Convert salary currency: OFF—ask once.");
+    expect(offPaused).not.toContain("used only when Pay is ON");
+  });
 });
 
 describe("switching to the paired browser after a post-Submit challenge", () => {

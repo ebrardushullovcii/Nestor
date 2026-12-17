@@ -1,8 +1,9 @@
 import { createServer, type Server } from "node:http";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page, type Request } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
 import { inspectPagePicker } from "./choose-page-option";
+import { watchControlRequests } from "./control-requests";
 
 let browser: Browser;
 let server: Server;
@@ -71,6 +72,21 @@ const traffic = (background: Background) =>
   })[background];
 const backgroundPath = { stream: "/events", poll: "/poll", held: "/held" };
 
+/**
+ * Whether a request to `url` has finished or failed since this call. The
+ * stream and held fixtures never finish theirs, so `false` after an action
+ * returns proves the action did not wait for them, on any machine speed.
+ */
+function requestEnded(page: Page, url: string): () => boolean {
+  let ended = false;
+  const end = (request: Request) => {
+    if (request.url() === url) ended = true;
+  };
+  page.on("requestfinished", end);
+  page.on("requestfailed", end);
+  return () => ended;
+}
+
 async function withPage(html: string, use: (page: Page) => Promise<void>) {
   const page = await browser.newPage();
   try {
@@ -116,10 +132,9 @@ test.each(
   "%s settles with same-frame %s traffic",
   async (action, background) => {
     await withPage(startFieldTraffic(background), async (page) => {
-      const requested = page.waitForRequest(
-        origin + backgroundPath[background],
-      );
-      const started = Date.now();
+      const url = origin + backgroundPath[background];
+      const requested = page.waitForRequest(url);
+      const ended = requestEnded(page, url);
       const result = await runFieldAction(page, action);
       await requested;
       expect(result).toMatchObject({
@@ -127,30 +142,59 @@ test.each(
         controlState: { present: true },
         optionList: { open: true, busy: false, options: [] },
       });
-      expect(Date.now() - started).toBeLessThan(
-        background === "stream" ? 3_000 : 7_000,
-      );
+      // A stream or held request never ends: the field settled without it.
+      // Polls keep coming, so settling at all shows they did not hold it.
+      if (background !== "poll") expect(ended()).toBe(false);
     });
   },
   12_000,
 );
+
+test("an event stream on the field's frame never holds its lookup open, unlike a held fetch", async () => {
+  await withPage(field, async (page) => {
+    const requests = watchControlRequests(page, page.locator("#city"));
+    try {
+      expect(await requests.bound).not.toBeNull();
+      const streamed = page.waitForResponse(`${origin}/events`);
+      await page.evaluate(() => {
+        void fetch("/events");
+      });
+      await streamed;
+      // Its headers say the body never ends, so the lookup settles on the
+      // quiet window instead of waiting out the idle limit.
+      expect(requests.activity().pending).toBe(false);
+      const held = page.waitForResponse(`${origin}/held`);
+      await page.evaluate(() => {
+        void fetch("/held");
+      });
+      await held;
+      expect(requests.activity().pending).toBe(true);
+    } finally {
+      requests.stop();
+    }
+  });
+}, 5_000);
 
 test.each(["Enter", "typeKeys"] as const)(
   "%s returns a page-closed error when the page closes during lookup",
   async (action) => {
     await withPage(startFieldTraffic("held"), async (page) => {
       const requested = page.waitForRequest(`${origin}/held`);
-      const result = runFieldAction(page, action);
+      let settled = false;
+      const result = runFieldAction(page, action).finally(() => {
+        settled = true;
+      });
       await requested;
       await page.evaluate(
         () => new Promise((resolve) => setTimeout(resolve, 250)),
       );
-      const closing = Date.now();
+      // The held lookup never answers, so the action is still waiting here
+      // and only the close can end it.
+      expect(settled).toBe(false);
       await page.close();
       const outcome = await result;
       expect(outcome.ok).toBe(false);
       expect(outcome.ok ? undefined : outcome.error).toMatch(/page closed/iu);
-      expect(Date.now() - closing).toBeLessThan(2_000);
     });
   },
 );

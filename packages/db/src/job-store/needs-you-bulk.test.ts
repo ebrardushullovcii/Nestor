@@ -2291,6 +2291,70 @@ it("skip skips applications with outcome not_submitted while still protecting su
   }
 });
 
+it("skip never stops a newer attempt through a resolved or earlier-attempt item, and still skips a current open question on a not-submitted form", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme, globex, initech] = running(store, ["Acme", "Globex", "Initech"]);
+  // Acme, attempt 1: a question the person answered long ago.
+  const answered = ask(applications, acme!, { key: "notice" });
+  applications.needsYou.answerGroup({
+    taskIds: [answered.id],
+    answer: "Four weeks",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  expect(
+    jobs
+      .sql("SELECT resolved_at IS NOT NULL AS resolved FROM needs_you WHERE id = ?")
+      .get(answered.id),
+  ).toEqual({ resolved: 1 });
+  // Globex, attempt 1: a question still open, but a later attempt moved on
+  // without asking it again.
+  const superseded = ask(applications, globex!, {
+    key: "why-g",
+    prompt: "Why Globex?",
+  });
+  // Both applications are now on attempt 4, which failed without sending.
+  const notSent = `{"id":"o4","outcome":"not_submitted"}`;
+  for (const app of [acme!, globex!])
+    jobs
+      .sql(
+        "UPDATE applications SET attempt = 4, state = 'failed', submission_outcome_json = ? WHERE id = ?",
+      )
+      .run(notSent, app.id);
+
+  const stale = applications.needsYou.skip({
+    taskIds: [answered.id, superseded.id],
+  });
+  expect(stale).toMatchObject({ skipped: 0, closedItems: 0, kept: 0 });
+  for (const app of [acme!, globex!]) {
+    expect(state(jobs, app.id)).toEqual({ state: "failed", disposition: null });
+    expect(
+      jobs.sql("SELECT attempt FROM applications WHERE id = ?").get(app.id),
+    ).toEqual({ attempt: 4 });
+  }
+
+  // Initech's current attempt failed without sending, and its question is
+  // open on that attempt: skipping it stops the form and closes the item.
+  const current = ask(applications, initech!, {
+    key: "why-i",
+    prompt: "Why Initech?",
+  });
+  jobs
+    .sql(
+      "UPDATE applications SET state = 'failed', submission_outcome_json = ? WHERE id = ?",
+    )
+    .run(notSent, initech!.id);
+  const skipped = applications.needsYou.skip({ taskIds: [current.id] });
+  expect(skipped).toMatchObject({ skipped: 1, closedItems: 1, kept: 0 });
+  expect(state(jobs, initech!.id)).toEqual({
+    state: "stopped",
+    disposition: "skipped",
+  });
+  for (const app of [acme!, globex!])
+    expect(state(jobs, app.id)).toEqual({ state: "failed", disposition: null });
+});
+
 it("undo leaves an application that moved on since the skip, and does not tie it back to the item", () => {
   const store = open();
   const { jobs, applications } = store;

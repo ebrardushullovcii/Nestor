@@ -52,10 +52,21 @@ export interface ApplicationLetterDependencies {
   renderLetter?: (
     input: ApplicationLetterRenderRequest,
   ) => Promise<ApplicationLetterRenderResult>;
+  /**
+   * The letter this application sends, in the order the next fill or send
+   * reads it: the application's own edit, else the job's own letter saved in
+   * Shortlisted. Null means Apply writes one.
+   */
   getApprovedText?: (
     jobId: string,
     applicationRecordId?: string,
   ) => Promise<string | null>;
+  /**
+   * What `getApprovedText` returned for this run. A letter or motivation
+   * letter the form asks for is these words even when the request does not
+   * name the field, so the person's letter is never replaced by a new one.
+   */
+  approvedText?: string | null;
   preference: CoverLetterPreference;
   application: { jobId: string; applicationId: string };
   signal?: AbortSignal;
@@ -85,13 +96,21 @@ export function createApplicationLetterProvider(
           : (request.signal ?? dependencies.signal);
       signal?.throwIfAborted();
       const purpose = request.purpose ?? "cover_letter";
-      const requestKey = `${purpose}\n${request.prompt.trim()}\n${request.approvedText ?? ""}`;
+      // A supporting statement answers other questions; a letter is the
+      // person's letter whether or not the request named its field.
+      const approvedText =
+        request.approvedText ??
+        (purpose !== "supporting_statement" &&
+        dependencies.approvedText?.trim()
+          ? dependencies.approvedText
+          : undefined);
+      const requestKey = `${purpose}\n${request.prompt.trim()}\n${approvedText ?? ""}`;
       let writtenVersion = versionsByRequest.get(requestKey) ?? null;
       if (!writtenVersion) {
         let written: string | null;
         try {
           written =
-            request.approvedText ??
+            approvedText ??
             (await dependencies.writeLetter({
               prompt: request.prompt,
               purpose,
@@ -134,7 +153,7 @@ export function createApplicationLetterProvider(
         writtenVersion = {
           purpose,
           version,
-          text: request.approvedText ?? written.trim(),
+          text: approvedText ?? written.trim(),
           renderedByType: new Map(),
         };
         versionsByRequest.set(requestKey, writtenVersion);
@@ -179,7 +198,7 @@ export function createApplicationLetterProvider(
         // A version number counts letters written in this run; the letter
         // the person approved is named as theirs, never "v1" again.
         label: `${purposeLabel.charAt(0).toUpperCase()}${purposeLabel.slice(1)}${
-          request.approvedText !== undefined
+          approvedText !== undefined
             ? " you approved"
             : ` v${writtenVersion.version}`
         }`,

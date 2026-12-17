@@ -54,6 +54,21 @@ describe("Main-only companion storage", () => {
     reopened.remove("paired");
     expect(new CompanionStore(userData, encryption).list()).toEqual([]);
   });
+  it("preserves build-ID and capabilities metadata across store reopens while staying compatible with legacy records", () => {
+    const withBuildInfo = {
+      ...record,
+      browser: {
+        ...record.browser,
+        extensionBuildId: "a1b2c3d4e5f60718",
+        capabilities: ["personSend.watch"],
+      },
+    };
+    new CompanionStore(userData, encryption).save(withBuildInfo);
+    const reopened = new CompanionStore(userData, encryption);
+    expect(reopened.list()).toEqual([
+      { ...withBuildInfo.browser, connected: false, activeTabCount: 0 },
+    ]);
+  });
   it("never writes a plaintext fallback", async () => {
     const store = new CompanionStore(userData, {
       ...encryption,

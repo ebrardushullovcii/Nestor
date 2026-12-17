@@ -9,6 +9,7 @@ import type {
 import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
+import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
 import { SETTINGS_MEASURE_CLASS, SettingsRow } from "./settings-row";
 
 export type Tone = "positive" | "warning" | "neutral" | "danger";
@@ -190,11 +191,18 @@ export function PairedBrowserRow(props: {
   disabled: boolean;
   testing: boolean;
   testFeedback: Feedback;
+  copiedExtensionsUrl: boolean;
   onPin: () => void;
   onTest: () => void;
   onUnpair: () => void;
+  onOpenExtensions: () => void;
+  onCopyExtensionsUrl: () => void;
+  onRevealFolder: () => void;
 }) {
   const { browser } = props;
+  const needsUpdate = Boolean(
+    browser.updateRequired || !browser.protocolCompatible,
+  );
   return (
     <li className="grid min-w-0 gap-1.5 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -212,6 +220,7 @@ export function PairedBrowserRow(props: {
           {browser.connected ? "Open" : "Closed"}
         </span>
         {props.isPinned ? <Pill tone="positive">In use</Pill> : null}
+        {needsUpdate ? <Pill tone="warning">Reload needed</Pill> : null}
         <span className="ml-auto flex flex-wrap gap-1.5">
           {props.isPinned ? null : (
             <Button
@@ -244,12 +253,16 @@ export function PairedBrowserRow(props: {
           </Button>
         </span>
       </div>
-      {browser.protocolCompatible ? null : (
-        <p className="text-(length:--text-small) leading-5 text-(--warning-text)">
-          The Nestor extension in this browser is out of date. Reload it from
-          your browser's extensions page.
-        </p>
-      )}
+      {needsUpdate ? (
+        <CompanionUpdateCallout
+          browserId={browser.id}
+          copiedExtensionsUrl={props.copiedExtensionsUrl}
+          disabled={props.disabled}
+          onCopyExtensionsUrl={props.onCopyExtensionsUrl}
+          onOpenExtensions={props.onOpenExtensions}
+          onRevealFolder={props.onRevealFolder}
+        />
+      ) : null}
       <FeedbackLine
         feedback={props.testFeedback}
         testId={`external-browser-test-${browser.id}`}

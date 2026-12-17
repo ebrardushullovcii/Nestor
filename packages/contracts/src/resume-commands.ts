@@ -177,6 +177,12 @@ export const RESUME_COMMANDS = {
       "Exports the job's saved resume as a PDF using the app's Save dialog. The person chooses the file location; cancellation writes nothing. Does not save unsaved typing, approve the resume or apply to the job.",
     input: z.object({ jobId: JobIdSchema }).strict(),
   },
+  export_resume_docx: {
+    effect: "local_write",
+    description:
+      "Exports the job's saved resume as a Word (.docx) document using the app's Save dialog. The person chooses the file location; cancellation writes nothing. Does not save unsaved typing, approve the resume or apply to the job.",
+    input: z.object({ jobId: JobIdSchema }).strict(),
+  },
   undo_resume_change: {
     effect: "local_write",
     description:
@@ -226,6 +232,7 @@ export interface ResumeCommandOutputs {
   rewrite_resume: StoredResume | null;
   approve_resume: ResumeChangeResult;
   export_resume_pdf: ResumePdfExportResult;
+  export_resume_docx: ResumeDocxExportResult;
   undo_resume_change: StoredResume;
 }
 
@@ -242,6 +249,12 @@ export const ResumePreviewInputSchema = z
   .strict();
 export const ResumePdfExportInputSchema = z
   .object({ jobId: JobIdSchema })
+  .strict();
+export const ResumeDocxExportInputSchema = z
+  .object({ jobId: JobIdSchema })
+  .strict();
+export const ResumeDocxExportResultSchema = z
+  .object({ outputPath: z.string().nullable() })
   .strict();
 
 export {
@@ -260,3 +273,8 @@ export interface ResumePreviewResult {
 export interface ResumePdfExportResult {
   outputPath: string | null;
 }
+
+/** What Export Word (.docx) did: the file it wrote, or null when cancelled. */
+export type ResumeDocxExportResult = z.infer<
+  typeof ResumeDocxExportResultSchema
+>;

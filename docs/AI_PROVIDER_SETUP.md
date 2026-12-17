@@ -1,6 +1,6 @@
 # AI provider setup
 
-The owner-selected default for all product inference is `muse-ember-1.1-free`
+The owner-selected default for all product inference is `muse-ember-1.1`
 on OpenCode Go through the Responses API (`high` reasoning effort). Text, tools,
 assistant, resume vision and browser vision use this route unless an explicit
 existing role override or Settings > AI stage route is configured. There is no
@@ -19,7 +19,7 @@ route. Keep credentials in ignored local configuration, never in evidence.
 ```dotenv
 NESTOR_AI_API_KEY=your-opencode-go-key
 NESTOR_AI_BASE_URL=https://opencode.ai/zen/go/v1
-NESTOR_AI_MODEL=muse-ember-1.1-free
+NESTOR_AI_MODEL=muse-ember-1.1
 NESTOR_AI_API_MODE=responses
 NESTOR_AI_REASONING_EFFORT=high
 # On Muse Ember 1.1 every Job Finder task inherits NESTOR_AI_REASONING_EFFORT
@@ -28,18 +28,18 @@ NESTOR_AI_REASONING_EFFORT=high
 # NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT=
 # NESTOR_AI_SEARCH_REASONING_EFFORT=
 # NESTOR_AI_PAGE_READ_REASONING_EFFORT=
-NESTOR_AI_AGGRESSIVE_MODEL=muse-ember-1.1-free
+NESTOR_AI_AGGRESSIVE_MODEL=muse-ember-1.1
 NESTOR_AI_AGGRESSIVE_API_MODE=responses
 NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=high
-NESTOR_AI_VISION_MODEL=muse-ember-1.1-free
+NESTOR_AI_VISION_MODEL=muse-ember-1.1
 NESTOR_AI_VISION_API_MODE=responses
 NESTOR_AI_VISION_REASONING_EFFORT=high
 # Narrow overrides, if set, must also name the intended route:
-# NESTOR_RESUME_VISION_MODEL=muse-ember-1.1-free
+# NESTOR_RESUME_VISION_MODEL=muse-ember-1.1
 # NESTOR_RESUME_VISION_API_MODE=responses
-# NESTOR_BROWSER_VISION_MODEL=muse-ember-1.1-free
+# NESTOR_BROWSER_VISION_MODEL=muse-ember-1.1
 # NESTOR_BROWSER_VISION_API_MODE=responses
-# NESTOR_AI_ASSISTANT_MODEL=muse-ember-1.1-free
+# NESTOR_AI_ASSISTANT_MODEL=muse-ember-1.1
 # NESTOR_AI_ASSISTANT_API_MODE=responses
 ```
 
@@ -55,7 +55,7 @@ cancels it. A later Search also picks up unfinished fits while reusing unchanged
 listings, and never asks again about a listing whose request is still out or
 whose stored answer is for the same inputs.
 
-`muse-ember-1.1-free` on OpenCode Go advertises a `1,048,576`-token input
+`muse-ember-1.1` on OpenCode Go advertises a `1,048,576`-token input
 context window and a `270,000`-token output ceiling (`packages/ai-providers/src/model-output-limit.ts`),
 with native text, tool-calling, structured output, and image input over the
 Responses API. Keep Muse Ember 1.1 on **`high`** reasoning effort rather than
@@ -211,12 +211,13 @@ and the code defaults apply. For env-file setup, keep exactly one of the blocks
 below uncommented, put that provider's key in its `NESTOR_AI_API_KEY`, and
 restart Nestor. Never put keys in docs or evidence.
 
-### If `muse-ember-1.1-free` is retired
+### If the configured model is retired
 
-A free model can be withdrawn. When the provider answers HTTP 404 for the
-model, Nestor pauses AI work with a message pointing at Settings > AI and keeps
-every queue; it does not retry in a loop or add a Needs you item. Choose the
-paid `muse-ember-1.1` (same route, Responses API) or `deepseek-v4.1-flash`
+A model can be withdrawn, a free variant such as `muse-ember-1.1-free` most
+of all. When the provider answers HTTP 404 for the model, Nestor pauses AI
+work with a message pointing at Settings > AI and keeps every queue; it does
+not retry in a loop or add a Needs you item. Choose the default
+`muse-ember-1.1` (same route, Responses API) or `deepseek-v4.1-flash`
 (Chat Completions) in Settings > AI, or set `NESTOR_AI_MODEL` and
 `NESTOR_AI_API_MODE` accordingly, and the paused work continues once a call
 goes through.
@@ -433,7 +434,7 @@ With a configured OpenCode Go key:
 
 1. confirm `GET https://opencode.ai/zen/go/v1/models` is reachable;
 2. run `pnpm validate:package ai-providers`;
-3. check the resolved route against the selected `muse-ember-1.1-free` default
+3. check the resolved route against the selected `muse-ember-1.1` default
    (or an explicit environment/Settings override);
 4. use synthetic candidate data for the first resume, vision, and tool-loop
    smoke checks.

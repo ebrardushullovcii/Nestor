@@ -31,7 +31,9 @@ import type {
 } from "./companion-transport";
 
 export interface CompanionBrowserRuntimeOptions {
-  transport: CompanionTransport;
+  transport: CompanionTransport & {
+    reportExtensionMethodUnsupported?(browserId: string, method: string): void;
+  };
   onPageContinue?: (pageBindingKey: string) => void | Promise<void>;
 }
 export interface CompanionBrowserRuntime extends BrowserSessionRuntime {
@@ -186,6 +188,18 @@ async function installPersonSendObserver(
         .catch(() => undefined),
     ),
   );
+}
+
+function isUnknownExtensionMethodError(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "unknown_method"
+  )
+    return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /\bunknown method\b/iu.test(message);
 }
 
 /** What the application service needs when the page itself cannot be read. */
@@ -414,12 +428,42 @@ export function createCompanionBrowserRuntime({
     watch.pressedOrigin = null;
     watch.reported = null;
     const installing = watch;
+    installing.extWatching = false;
     let extWatch: Promise<void> = Promise.resolve();
     if (transport.watchPersonSend) {
-      installing.extWatching = true;
       extWatch = transport
         .watchPersonSend(binding.browserId, tab.id, true)
-        .catch(() => undefined);
+        .then(
+          () => {
+            if (
+              binding.person &&
+              !binding.working &&
+              !binding.controller.signal.aborted &&
+              binding.personSends === installing
+            ) {
+              installing.extWatching = true;
+              return;
+            }
+            installing.extWatching = false;
+            void transport
+              .watchPersonSend?.(binding.browserId, tab.id, false)
+              .catch(() => undefined);
+          },
+          (error: unknown) => {
+            installing.extWatching = false;
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            console.warn(
+              `[CompanionBrowserRuntime] Failed to arm personSend.watch on browser ${binding.browserId} tab ${tab.id}: ${detail}`,
+            );
+            if (isUnknownExtensionMethodError(error)) {
+              transport.reportExtensionMethodUnsupported?.(
+                binding.browserId,
+                "personSend.watch",
+              );
+            }
+          },
+        );
     }
     const cdpInstall = alreadyExclusive
       ? installPersonSendObserver(installing).catch(() => undefined)

@@ -30,6 +30,7 @@ export function buildResumeExportDefaultPath(
   documentLabel: string,
   jobTitle: string,
   company: string,
+  extension: "pdf" | "docx" = "pdf",
 ): string {
   const titleSegment = sanitizeFileNameSegment(jobTitle) || "Resume";
   const companySegment = sanitizeFileNameSegment(company);
@@ -38,7 +39,7 @@ export function buildResumeExportDefaultPath(
     .filter((segment) => segment.length > 0)
     .join(" - ");
 
-  return path.join(app.getPath("documents"), `${fileName}.pdf`);
+  return path.join(app.getPath("documents"), `${fileName}.${extension}`);
 }
 /**
  * Where an export writes. A person picks the file in the save dialog; a
@@ -83,5 +84,17 @@ export function chooseResumeExportPath(
     name: "PDF",
     extension: "pdf",
     title: "Export resume PDF",
+  });
+}
+
+/** Export Word (.docx): the resume, named after the job. */
+export function chooseResumeDocxExportPath(
+  sender: WebContents | null,
+  defaultPath: string,
+): Promise<string | null> {
+  return chooseSavePath(sender, defaultPath, {
+    name: "Word Document",
+    extension: "docx",
+    title: "Export resume Word document",
   });
 }

@@ -154,9 +154,12 @@ export function createCompanionTransport(
   relay: Pick<
     CompanionRelay,
     "getPinnedState" | "ensurePinnedConnected" | "rpc" | "onEvent"
-  >,
+  > &
+    Partial<Pick<CompanionRelay, "reportExtensionMethodUnsupported">>,
   userData: string,
-): CompanionTransport {
+): CompanionTransport & {
+  reportExtensionMethodUnsupported: (browserId: string, method: string) => void;
+} {
   const run = async (
     browserId: string,
     method: string,
@@ -300,6 +303,9 @@ export function createCompanionTransport(
       }),
     watchPersonSend: (id, tabId, enabled) =>
       run(id, "personSend.watch", { tabId, enabled }),
+    reportExtensionMethodUnsupported: (id, method) => {
+      relay.reportExtensionMethodUnsupported?.(id, method);
+    },
     onPersonSendPressed: (id, tabId, listener) =>
       relay.onEvent(id, (event, data) => {
         if (

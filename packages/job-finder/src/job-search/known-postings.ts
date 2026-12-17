@@ -1,5 +1,6 @@
 import type { KnownJobUrlLookup, ListingCard } from "@nestor/contracts";
 import type { JobStore } from "@nestor/db/job-store";
+import { cardPayMatchesSavedSalary } from "./card-pay";
 
 export type KnownPostingStatus =
   | "applied"
@@ -485,6 +486,8 @@ interface StoredJobState {
   company: string;
   title: string;
   location: string;
+  /** Saved `jobs.work_modes` bitmask (remote 1, hybrid 2, onsite 4, flexible 8). */
+  workModes: number;
   salaryText: string | null;
   foundBy: string | null;
   status: KnownPostingStatus;
@@ -506,6 +509,7 @@ function loadJobState(
               j.company,
               j.title,
               j.location,
+              j.work_modes AS workModes,
               j.salary_text AS salaryText,
               j.found_by AS foundBy,
               coalesce(json_extract(d.facts_json, '$.fullListingRead'), 0) AS fullRead,
@@ -536,6 +540,7 @@ function loadJobState(
         company: string;
         title: string;
         location: string;
+        workModes: number | null;
         salaryText: string | null;
         foundBy: string | null;
         fullRead: number;
@@ -581,6 +586,7 @@ function loadJobState(
     company: row.company,
     title: row.title,
     location: row.location,
+    workModes: row.workModes ?? 0,
     salaryText: row.salaryText,
     foundBy: row.foundBy,
     status,
@@ -693,22 +699,32 @@ interface ParsedPlace {
   rawLast: string;
 }
 
+type StatedWorkMode = "remote" | "hybrid" | "onsite";
+
 interface ParsedLocation {
   places: ParsedPlace[];
   hasRemote: boolean;
   isBroadRemote: boolean;
   hasOnsiteOrHybrid: boolean;
+  /** Work modes the location text itself names. */
+  modes: Set<StatedWorkMode>;
 }
 
 function recordWorkModeToken(
   token: string,
-  state: Pick<ParsedLocation, "hasRemote" | "hasOnsiteOrHybrid">,
+  state: Pick<ParsedLocation, "hasRemote" | "hasOnsiteOrHybrid" | "modes">,
 ): void {
   if (/\b(?:remote|wfh|work\s+from\s+home|telecommute)\b/iu.test(token)) {
     state.hasRemote = true;
+    state.modes.add("remote");
   }
-  if (/\b(?:in[- ]?office|on[- ]?site|onsite|hybrid|office)\b/iu.test(token)) {
+  if (/\bhybrid\b/iu.test(token)) {
     state.hasOnsiteOrHybrid = true;
+    state.modes.add("hybrid");
+  }
+  if (/\b(?:in[- ]?office|on[- ]?site|onsite|office)\b/iu.test(token)) {
+    state.hasOnsiteOrHybrid = true;
+    state.modes.add("onsite");
   }
 }
 
@@ -718,6 +734,7 @@ function parseLocation(raw: string): ParsedLocation {
     hasRemote: false,
     isBroadRemote: false,
     hasOnsiteOrHybrid: false,
+    modes: new Set(),
   };
   if (isUnstatedLocation(raw)) return result;
 
@@ -757,6 +774,7 @@ function parseLocation(raw: string): ParsedLocation {
       if (BROAD_REMOTE_PLACE_RE.test(seg)) {
         result.isBroadRemote = true;
         result.hasRemote = true;
+        result.modes.add("remote");
         continue;
       }
       // Strip leading/trailing work-mode wrappers ("Remote Europe", "US Only", "Hybrid London").
@@ -785,6 +803,7 @@ function parseLocation(raw: string): ParsedLocation {
       if (BROAD_REMOTE_PLACE_RE.test(seg)) {
         result.isBroadRemote = true;
         result.hasRemote = true;
+        result.modes.add("remote");
         continue;
       }
       commaSegments.push(seg);
@@ -972,13 +991,37 @@ function placeMatches(card: ParsedPlace, stored: ParsedPlace): boolean {
   return false;
 }
 
+/**
+ * True when every work mode the card names is one the saved posting already
+ * had (from its saved location text or saved work modes). A place-only saved
+ * location with no saved mode reads as office-based, so a card that now says
+ * remote is a change, and so is a remote posting whose card now says on-site
+ * or hybrid.
+ */
+function browserCardWorkModesMatch(
+  card: ParsedLocation,
+  stored: ParsedLocation,
+  storedWorkModes: number,
+): boolean {
+  if (card.modes.size === 0) return true;
+  if (storedWorkModes & 8) return true;
+  const storedModes = new Set(stored.modes);
+  if (storedWorkModes & 1) storedModes.add("remote");
+  if (storedWorkModes & 2) storedModes.add("hybrid");
+  if (storedWorkModes & 4) storedModes.add("onsite");
+  if (storedModes.size === 0) return !card.modes.has("remote");
+  return [...card.modes].every((mode) => storedModes.has(mode));
+}
+
 function browserCardLocationMatches(
   cardLocation: string,
   storedLocation: string,
+  storedWorkModes: number,
 ): boolean {
   if (isUnstatedLocation(storedLocation)) return false;
   const card = parseLocation(cardLocation);
   const stored = parseLocation(storedLocation);
+  if (!browserCardWorkModesMatch(card, stored, storedWorkModes)) return false;
 
   if (card.places.length === 0) {
     if (card.isBroadRemote) {
@@ -1059,7 +1102,7 @@ function findEvidenceByKnownUrl(
  * True when an LLM-extracted browser-discovery card (whose free-form
  * `description` summary varies slightly across runs) matches an already
  * complete saved posting on every structured identity and material fact
- * (title, employer, location, pay presence, and open status).
+ * (title, employer, location and work mode, stated pay, and open status).
  */
 function browserCardMatchesCompleteStoredState(
   card: ListingCard,
@@ -1086,15 +1129,20 @@ function browserCardMatchesCompleteStoredState(
     return false;
   }
   if (card.locationHint && !isUnstatedLocation(card.locationHint)) {
-    if (!browserCardLocationMatches(card.locationHint, state.location)) {
+    if (
+      !browserCardLocationMatches(
+        card.locationHint,
+        state.location,
+        state.workModes,
+      )
+    ) {
       return false;
     }
   }
-  if (
-    !state.salaryText?.trim() &&
-    CARD_EXPLICIT_PAY_PATTERN.test(card.text)
-  ) {
-    return false;
+  if (CARD_EXPLICIT_PAY_PATTERN.test(card.text)) {
+    // Newly stated pay, or a different amount, currency or period.
+    const saved = state.salaryText?.trim();
+    if (!saved || !cardPayMatchesSavedSalary(card.text, saved)) return false;
   }
   return true;
 }

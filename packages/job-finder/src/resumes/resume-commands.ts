@@ -16,6 +16,7 @@ import {
   type ShortlistedPage,
   type ResumeCommandName,
   type ResumeCommandOutputs,
+  type ResumeDocxExportResult,
   type ResumePdfExportResult,
   type AssistantJobListPage,
   type JobListPage,
@@ -202,19 +203,23 @@ export function assistantJobListResult(
 }
 
 /**
- * Why this job has no saved resume to export as a PDF, or null when it has
- * one: the same precondition `ResumeService.exportPdf` holds, stated with the
- * job's real state so the screen and chat both hear the actual reason.
+ * Why this job has no saved resume to export, or null when it has one: the
+ * same precondition `ResumeService.exportPdf` and `exportDocx` hold, stated
+ * with the job's real state so the screen and chat both hear the actual reason.
  */
-function resumeExportMissingReason({
-  job,
-  resume,
-}: Pick<ResumeCommandOutputs["get_resume"], "job" | "resume">):
-  | string
-  | null {
+function resumeExportMissingReason(
+  {
+    job,
+    resume,
+  }: Pick<ResumeCommandOutputs["get_resume"], "job" | "resume">,
+  format: "pdf" | "docx" = "pdf",
+): string | null {
   if (resume?.draft) return null;
   const name = `${job.title} at ${job.company}`;
-  const nothing = "No PDF was exported and no file was written.";
+  const nothing =
+    format === "docx"
+      ? "No Word document was exported and no file was written."
+      : "No PDF was exported and no file was written.";
   if (!resume)
     return `${name} has no saved resume. ${nothing}${
       job.stage === "found" || job.stage === "hidden"
@@ -250,6 +255,10 @@ export function createResumeCommandRunner(
     resumes: ResumeService,
     jobId: number,
   ) => Promise<ResumePdfExportResult>,
+  exportDocx?: (
+    resumes: ResumeService,
+    jobId: number,
+  ) => Promise<ResumeDocxExportResult>,
 ): RunResumeCommand {
   const handlers: Handlers = {
     list_shortlisted: async (input) => (await read()).list(input),
@@ -274,11 +283,21 @@ export function createResumeCommandRunner(
       // Only a saved draft can become a PDF; say so before any Save dialog
       // opens, so nobody picks a location for a file that cannot be written.
       const resumes = await service();
-      const missing = resumeExportMissingReason(resumes.get(jobId));
+      const missing = resumeExportMissingReason(resumes.get(jobId), "pdf");
       if (missing) throw new Error(missing);
       if (!exportPdf)
         throw new Error("PDF export needs the app's file chooser.");
       return exportPdf(resumes, jobId);
+    },
+    export_resume_docx: async ({ jobId }) => {
+      // Only a saved draft can become a Word document; say so before any Save
+      // dialog opens, so nobody picks a location for a file that cannot be written.
+      const resumes = await service();
+      const missing = resumeExportMissingReason(resumes.get(jobId), "docx");
+      if (missing) throw new Error(missing);
+      if (!exportDocx)
+        throw new Error("Word document export needs the app's file chooser.");
+      return exportDocx(resumes, jobId);
     },
     undo_resume_change: async ({ jobId, changeId }) =>
       (await service()).undoChange(jobId, changeId),

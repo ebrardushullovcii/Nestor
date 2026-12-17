@@ -1,6 +1,7 @@
 import type { CompanionPinnedState } from "@nestor/browser-runtime";
 import {
   NESTOR_COMPANION_PROTOCOL_VERSION as protocolVersion,
+  type CompanionBuildInfo,
   type LiveTabCommand,
   type CompanionLaunchProfileInput,
   type CompanionLaunchResult,
@@ -12,6 +13,10 @@ import {
 } from "@nestor/contracts";
 import type { WebSocket } from "ws";
 import { CompanionAuth, identity, type Challenge } from "./companion-auth";
+import {
+  evaluateCompanionBrowserUpdate,
+  isUnknownCompanionMethodError,
+} from "./companion-build-info";
 import {
   launchBrowserProfile,
   type ProfileDescriptor,
@@ -43,6 +48,7 @@ interface RelayOptions {
   launchCooldownMs?: number;
   ensureTimeoutMs?: number;
   extensionAvailable?: () => boolean;
+  expectedBuildInfo?: () => CompanionBuildInfo | null;
   revealExtensionFolder?: () => Promise<CompanionLaunchResult>;
 }
 
@@ -50,6 +56,7 @@ export class CompanionRelay {
   private server: Awaited<ReturnType<typeof serveCompanion>> | null = null;
   private reconnecting?: { browserId: string; until: number } | undefined;
   private connections = new Map<string, CompanionConnection>();
+  private unsupportedMethods = new Map<string, Set<string>>();
   // Private media never enters Job Finder's browser-event fanout.
   private meeting:
     | {
@@ -150,6 +157,7 @@ export class CompanionRelay {
     this.auth.cancel();
     for (const id of this.connections.keys()) this.disconnect(id);
     this.listeners.clear();
+    this.unsupportedMethods.clear();
     this.ensureAttempts.clear();
     this.launchCooldownUntil.clear();
     this.notifyAllConnectionWaiters();
@@ -159,6 +167,7 @@ export class CompanionRelay {
     const connection = this.connections.get(id);
     if (!connection) return;
     this.connections.delete(id);
+    this.unsupportedMethods.delete(id);
     if (this.meeting?.connection === connection) this.meeting.end();
     connection.disconnect();
     this.emit(id, "browser.disconnected", {});
@@ -258,6 +267,7 @@ export class CompanionRelay {
         }
         id = browser.id;
         this.disconnect(id);
+        this.unsupportedMethods.delete(id);
         this.connections.set(id, new CompanionConnection(socket));
         if (this.reconnecting?.browserId === id) this.reconnecting = undefined;
         this.launchCooldownUntil.delete(id);
@@ -305,6 +315,7 @@ export class CompanionRelay {
   unpairBrowser(id: string) {
     if (this.options.preference().pinnedBrowserId === id) this.savePin(null);
     this.store.remove(id);
+    this.unsupportedMethods.delete(id);
     this.launchCooldownUntil.delete(id);
     this.disconnect(id);
     this.notifyConnectionWaiters(id);
@@ -405,12 +416,24 @@ export class CompanionRelay {
       }
     }
   }
+  reportExtensionMethodUnsupported(browserId: string, method: string) {
+    if (!this.connections.has(browserId)) return;
+    const trimmed = method.trim().slice(0, 80);
+    if (!trimmed) return;
+    const methods = this.unsupportedMethods.get(browserId) ?? new Set<string>();
+    const had = methods.has(trimmed);
+    methods.add(trimmed);
+    this.unsupportedMethods.set(browserId, methods);
+    if (!had) this.notify();
+  }
   status(): CompanionStatus {
     const { pinnedBrowserId, connected } = this.getPinnedState();
+    const expected = this.options.expectedBuildInfo?.() ?? null;
     return {
       relayRunning: !!this.server,
       relayPort: this.server?.port ?? null,
       extensionAvailable: this.options.extensionAvailable?.() ?? false,
+      expectedExtensionBuildId: expected?.buildId ?? null,
       pairing: this.auth.pairing,
       detectedProfiles: Array.from(
         this.profiles.values(),
@@ -418,11 +441,22 @@ export class CompanionRelay {
       ),
       pinnedBrowserId,
       pinnedBrowserOnline: connected,
-      pairedBrowsers: this.store.list().map((browser) => ({
-        ...browser,
-        connected: this.connections.has(browser.id),
-        activeTabCount: this.connections.get(browser.id)?.tabs.size ?? 0,
-      })),
+      pairedBrowsers: this.store.list().map((browser) => {
+        const isConnected = this.connections.has(browser.id);
+        const update = evaluateCompanionBrowserUpdate({
+          browser,
+          connected: isConnected,
+          expected,
+          unsupportedMethods: this.unsupportedMethods.get(browser.id),
+        });
+        return {
+          ...browser,
+          connected: isConnected,
+          activeTabCount: this.connections.get(browser.id)?.tabs.size ?? 0,
+          updateRequired: update.updateRequired,
+          updateReason: update.updateReason,
+        };
+      }),
     };
   }
   private async refreshProfiles() {
@@ -707,7 +741,15 @@ export class CompanionRelay {
     const conn = this.connections.get(id);
     if (!conn || id !== this.getPinnedState().pinnedBrowserId)
       throw new Error("The pinned browser is offline or has changed.");
-    const result = await conn.request(method, params, timeoutMs);
+    let result: Params;
+    try {
+      result = await conn.request(method, params, timeoutMs);
+    } catch (error) {
+      if (isUnknownCompanionMethodError(error)) {
+        this.reportExtensionMethodUnsupported(id, method);
+      }
+      throw error;
+    }
     if (method === "tabs.create" && typeof result.tabId === "number") {
       conn.tabs.add(result.tabId);
       this.notify();

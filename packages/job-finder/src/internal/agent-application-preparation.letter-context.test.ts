@@ -1,8 +1,12 @@
 import { buildCoverLetterRequest } from "@nestor/browser-agent";
-import { describe, expect, test } from "vitest";
+import { JobDetailSchema } from "@nestor/contracts";
+import { describe, expect, test, vi } from "vitest";
 
 import { createSeed } from "../test-fixtures";
-import { buildApplyLetterDependencies } from "./agent-application-preparation";
+import {
+  buildApplyLetterDependencies,
+  writeJobCoverLetter,
+} from "./agent-application-preparation";
 
 // These tests stub semantic judgment to inspect the letter boundary. The source
 // quote is the supplied synthetic context; answer-grounding tests check verdicts.
@@ -346,4 +350,110 @@ test("the writer gets the form field it answers and keeps the assistant's brief 
     priorText: null,
   });
   expect(captured[0]!.user).not.toContain("Form field this document answers");
+});
+
+describe("the job's own letter, written in Shortlisted before Apply", () => {
+  const seed = createSeed();
+  const posting = seed.savedJobs[0]!;
+  const job = JobDetailSchema.parse({
+    ...posting,
+    id: 42,
+    url: posting.canonicalUrl,
+    applyUrl: null,
+    workModes: posting.workMode,
+    stage: "shortlisted",
+    stageChangedAt: posting.discoveredAt,
+    stageNote: null,
+    fitScore: null,
+    fitSummary: null,
+    searchId: null,
+    sourceLabel: "Employer",
+    sourceCount: 1,
+    seenAt: posting.discoveredAt,
+    foundAt: posting.discoveredAt,
+    seniority: null,
+    employmentType: null,
+    salary: null,
+    facts: {},
+    fit: null,
+    sightings: [],
+  });
+
+  test("uses Apply's writer and letter request, with saved answers and no tailored prose", async () => {
+    const calls: Array<{ role: string; content: string }[]> = [];
+    const result = await writeJobCoverLetter({
+      aiClient: {
+        chatWithTools(messages) {
+          calls.push(messages as Array<{ role: string; content: string }>);
+          return Promise.resolve({ content: "  Dear hiring team,\n\nA letter.\n\nAlex  " });
+        },
+      },
+      job,
+      profile: seed.profile,
+      settings: seed.settings,
+      searchPreferences: seed.searchPreferences,
+      reusableAnswers: [
+        {
+          id: "why",
+          kind: "career_transition",
+          label: "Why this field",
+          question: "Why this field",
+          answer: "SAVED_ANSWER_SENTINEL",
+          roleFamilies: [],
+          proofEntryIds: [],
+        },
+      ],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      text: "Dear hiring team,\n\nA letter.\n\nAlex",
+    });
+    expect(calls).toHaveLength(1);
+    const [system, user] = calls[0]!;
+    expect(system?.content).toContain(
+      "the saved Profile, original imported resume, and saved answers",
+    );
+    // The same request Apply builds for a form's letter field.
+    expect(user?.content).toContain(
+      `Write a cover letter for ${posting.title} at ${posting.company}.`,
+    );
+    expect(user?.content).toContain("Document purpose: cover letter");
+    expect(JSON.stringify(calls)).toContain("SAVED_ANSWER_SENTINEL");
+  });
+
+  test("says why when no letter came back", async () => {
+    const base = {
+      job,
+      profile: seed.profile,
+      settings: seed.settings,
+    };
+    await expect(
+      writeJobCoverLetter({ ...base, aiClient: {} }),
+    ).resolves.toEqual({
+      ok: false,
+      reason:
+        "Job Finder’s writing assistant isn’t available right now. Try again shortly.",
+    });
+    await expect(
+      writeJobCoverLetter({
+        ...base,
+        aiClient: {
+          chatWithTools: vi.fn(() => Promise.reject(new Error("socket hang up"))),
+        },
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "Job Finder couldn’t write the letter right now. Try again.",
+    });
+    await expect(
+      writeJobCoverLetter({
+        ...base,
+        aiClient: { chatWithTools: () => Promise.resolve({ content: "  " }) },
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "Job Finder’s writing assistant returned no letter. Try again.",
+    });
+  });
 });

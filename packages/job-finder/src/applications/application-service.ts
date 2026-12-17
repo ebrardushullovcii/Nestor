@@ -6161,7 +6161,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       url: new URL(pageUrl),
     });
     if (!applications.recordSubmission(row.id, attempt, receipt)) return false;
+    // As after Apply's own uncertain send: check now when offline, and
+    // schedule the delayed mailbox check either way.
     if (offline()) applications.scheduleReceiptCheck(row.id, attempt);
+    planLateReceiptCheck({ ...row, attempt });
     waiting.delete(row.id);
     return true;
   }

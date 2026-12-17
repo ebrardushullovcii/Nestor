@@ -2,10 +2,20 @@
 // extension and Nestor's desktop relay. Every literal here is part of the contract with the relay and must stay
 // byte-for-byte identical to packages/contracts/src/external-browser.ts and the relay's handshake.
 
+declare const __NESTOR_COMPANION_BUILD_ID__: string | undefined
+
 export const COMPANION_NAME = "nestor-companion"
 export const PROTOCOL_VERSION = 1
 export const PAIRING_CONTEXT = "nestor-browser-pairing-v1"
+export const COMPANION_CAPABILITIES = ["personSend.watch"] as const
 export const EXTENSION_ROUTE = "/extension"
+
+/** Returns the build-time content hash injected by esbuild, or undefined when running unbundled in tests. */
+export function currentExtensionBuildId(): string | undefined {
+  return typeof __NESTOR_COMPANION_BUILD_ID__ === "string" && __NESTOR_COMPANION_BUILD_ID__.length > 0
+    ? __NESTOR_COMPANION_BUILD_ID__
+    : undefined
+}
 export const RELAY_HOST = "127.0.0.1"
 export const PROBE_HEADER = "x-nestor-install"
 export const PROBE_HEADER_VALUE = "probe"
@@ -75,21 +85,37 @@ export type HelloAuth =
   | { readonly mode: "token"; readonly browserId: string; readonly extensionNonce: string }
   | { readonly mode: "pair"; readonly extensionNonce: string; readonly extensionKey: string }
 
+export type HelloMetadata = {
+  readonly extensionBuildId?: string | undefined
+  readonly capabilities?: readonly string[] | undefined
+}
+
 export type HelloMessage = {
   readonly type: "hello"
   readonly protocolVersion: typeof PROTOCOL_VERSION
   readonly extensionVersion: string
+  readonly extensionBuildId?: string
+  readonly capabilities?: readonly string[]
   readonly browserName: string
   readonly browserFamily?: BrowserFamily
   readonly profileLabel?: string
   readonly auth: HelloAuth
 }
 
-export function helloMessage(extensionVersion: string, identity: BrowserIdentity, auth: HelloAuth): HelloMessage {
+export function helloMessage(
+  extensionVersion: string,
+  identity: BrowserIdentity,
+  auth: HelloAuth,
+  metadata?: HelloMetadata,
+): HelloMessage {
+  const extensionBuildId = metadata?.extensionBuildId?.trim()
+  const capabilities = metadata?.capabilities?.filter((entry) => entry.trim().length > 0)
   return {
     type: "hello",
     protocolVersion: PROTOCOL_VERSION,
     extensionVersion,
+    ...(extensionBuildId ? { extensionBuildId } : {}),
+    ...(capabilities && capabilities.length > 0 ? { capabilities: [...capabilities] } : {}),
     browserName: identity.browserName,
     ...(identity.browserFamily ? { browserFamily: identity.browserFamily } : {}),
     ...(identity.profileLabel ? { profileLabel: identity.profileLabel } : {}),

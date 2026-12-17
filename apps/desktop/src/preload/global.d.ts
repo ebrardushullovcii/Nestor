@@ -11,6 +11,12 @@ import type {
   RefillApplicationInput,
   SaveApplicationLetterInput,
   SaveApplicationLetterResult,
+  GetJobCoverLetterInput,
+  JobCoverLetterState,
+  SaveJobCoverLetterInput,
+  SaveJobCoverLetterResult,
+  DraftJobCoverLetterInput,
+  DraftJobCoverLetterResult,
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
@@ -144,6 +150,18 @@ declare global {
         saveApplicationLetter: (
           input: SaveApplicationLetterInput,
         ) => Promise<SaveApplicationLetterResult>;
+        /** The job's own letter from Shortlisted; null until one is saved. */
+        getJobCoverLetter: (
+          input: GetJobCoverLetterInput,
+        ) => Promise<JobCoverLetterState>;
+        /** Saves the person's words as the job's letter; starts no fill or send. */
+        saveJobCoverLetter: (
+          input: SaveJobCoverLetterInput,
+        ) => Promise<SaveJobCoverLetterResult>;
+        /** Has Job Finder write the job's letter and keeps it as the job's letter. */
+        draftJobCoverLetter: (
+          input: DraftJobCoverLetterInput,
+        ) => Promise<DraftJobCoverLetterResult>;
         reportApplicationSend: (
           input: ReportApplicationSendInput,
         ) => Promise<boolean>;

@@ -35,6 +35,14 @@ export function startResumeService(
       ]);
       return { profile, searchPreferences, settings };
     },
+    writeResumeDocx:
+      rest.writeResumeDocx ??
+      (async (renderDocument, targetPath) => {
+        const { writeResumeDocxFile } = await import(
+          "../shared/resume-docx-export"
+        );
+        return writeResumeDocxFile(renderDocument, targetPath);
+      }),
   });
   service.start();
   registerServiceStopper(stopResumeService);

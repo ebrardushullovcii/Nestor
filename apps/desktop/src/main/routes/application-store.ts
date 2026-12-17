@@ -35,7 +35,12 @@ import {
 } from "@nestor/db/job-store";
 import { applicationIdentity } from "@nestor/job-finder/application-identity";
 import { readApplicationRecord } from "./application-record";
-import { pendingLetterEdit } from "./application-letter-edit";
+import {
+  draftJobCoverLetter,
+  pendingLetterEdit,
+  readJobCoverLetter,
+  saveJobCoverLetter,
+} from "./application-letter-edit";
 import { shell, type IpcMain } from "electron";
 
 import { getApplicationStore } from "../services/job-finder/application-store";
@@ -190,6 +195,14 @@ export async function executeApplicationStoreCommand(
         await (await loadApplicationService()).saveLetterEdit(id, text),
       );
     }
+    // The job's own letter in Shortlisted, before any application exists.
+    // Reading and saving start no runtime; drafting starts it for the model.
+    case "get-job-cover-letter":
+      return readJobCoverLetter(input);
+    case "save-job-cover-letter":
+      return saveJobCoverLetter(input);
+    case "draft-job-cover-letter":
+      return draftJobCoverLetter(input);
     case "retry-application": {
       const { noteExplicitUserStart, startJobFinderRuntime } =
         await loadJobFinderRuntime();
@@ -403,6 +416,9 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "retry-application",
     "refill-application",
     "save-application-letter",
+    "get-job-cover-letter",
+    "save-job-cover-letter",
+    "draft-job-cover-letter",
     "open-application",
     "report-application-send",
     "resolve-uncertain-send",

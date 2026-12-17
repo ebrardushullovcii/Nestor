@@ -509,7 +509,13 @@ describe("Settings: where applications run", () => {
     installCompanion(
       companionStatus({
         pairing,
-        pairedBrowsers: [pairedBrowser({ protocolCompatible: false })],
+        pairedBrowsers: [
+          pairedBrowser({
+            protocolCompatible: false,
+            updateRequired: true,
+            updateReason: "The loaded Nestor Companion build is out of date.",
+          }),
+        ],
       }),
     );
     const { container } = render(
@@ -520,6 +526,84 @@ describe("Settings: where applications run", () => {
     );
     await screen.findByTestId("external-browser-pairing");
     expect(container.textContent ?? "").not.toMatch(JARGON);
+  });
+
+  it("shows an actionable Reload Nestor Companion warning when updateRequired is true and clears it once reloaded", async () => {
+    const outdated = pairedBrowser({
+      extensionBuildId: "deadbeefcafebabe",
+      updateRequired: true,
+      updateReason: "The loaded Nestor Companion build is out of date.",
+    });
+    const { companion, emit } = installCompanion(
+      companionStatus({
+        expectedExtensionBuildId: "0123456789abcdef",
+        pairedBrowsers: [outdated],
+        pinnedBrowserId: outdated.id,
+        pinnedBrowserOnline: true,
+      }),
+    );
+    renderSection();
+
+    const callout = await screen.findByTestId(
+      `external-browser-update-${outdated.id}`,
+    );
+    expect(callout.textContent).toContain(
+      "Nestor Companion in Chrome is out of date.",
+    );
+    expect(callout.textContent).toContain(
+      "Open chrome://extensions, find Nestor Companion, and click the Reload icon so manual submits and live handoffs work properly.",
+    );
+
+    fireEvent.click(
+      within(callout).getByRole("button", { name: "Open extensions page" }),
+    );
+    expect(companion.launchProfile).toHaveBeenCalledWith({
+      browserId: outdated.id,
+      openExtensionsPage: true,
+    });
+    expect(
+      await screen.findByText("Opened your browser's extensions page."),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(callout).getByRole("button", { name: "Copy chrome://extensions" }),
+    );
+    expect(writeText).toHaveBeenCalledWith("chrome://extensions");
+    expect(
+      await within(callout).findByRole("button", {
+        name: "Copied chrome://extensions",
+      }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(callout).getByRole("button", { name: "Open extension folder" }),
+    );
+    expect(companion.revealExtensionFolder).toHaveBeenCalled();
+    expect(
+      await screen.findByText("Opened the Nestor extension folder."),
+    ).toBeTruthy();
+
+    // Once the user reloads Nestor Companion, the live status update clears the warning.
+    emit(
+      companionStatus({
+        expectedExtensionBuildId: "0123456789abcdef",
+        pairedBrowsers: [
+          pairedBrowser({
+            extensionBuildId: "0123456789abcdef",
+            capabilities: ["personSend.watch"],
+            updateRequired: false,
+            updateReason: null,
+          }),
+        ],
+        pinnedBrowserId: outdated.id,
+        pinnedBrowserOnline: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId(`external-browser-update-${outdated.id}`),
+      ).toBeNull(),
+    );
   });
 
   it("renders inside App & device without the companion and never crashes", () => {
