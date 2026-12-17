@@ -1,0 +1,141 @@
+import type { LiveHotkeyAction, LiveHotkeyConflict } from "@nestor/contracts";
+import {
+  desktopPlatform,
+  type DesktopPlatform,
+} from "@renderer/components/workspace/platform";
+import type { LiveViewState } from "../state/apply-live-event";
+
+const aliases = new Map(
+  Object.entries({
+    command: "Cmd",
+    cmd: "Cmd",
+    control: "Ctrl",
+    ctrl: "Ctrl",
+    commandorcontrol: "CmdOrCtrl",
+    cmdorctrl: "CmdOrCtrl",
+    option: "Alt",
+    alt: "Alt",
+    shift: "Shift",
+    altgr: "AltGr",
+    win: "Super",
+    super: "Super",
+    meta: "Super",
+    enter: "Enter",
+    return: "Enter",
+    escape: "Esc",
+    esc: "Esc",
+    backspace: "Backspace",
+    delete: "Delete",
+    up: "Up",
+    down: "Down",
+    left: "Left",
+    right: "Right",
+    pageup: "PageUp",
+    pagedown: "PageDown",
+    tab: "Tab",
+    space: "Space",
+    plus: "Plus",
+    home: "Home",
+    end: "End",
+  }),
+);
+const macNames = new Map(
+  Object.entries({
+    Cmd: "Command",
+    Super: "Command",
+    Ctrl: "Control",
+    Alt: "Option",
+    Enter: "Return",
+  }),
+);
+const macSymbols = new Map(
+  Object.entries({
+    Command: "⌘",
+    Option: "⌥",
+    Shift: "⇧",
+    Control: "⌃",
+    Return: "↩",
+    Backspace: "⌫",
+    Delete: "⌦",
+  }),
+);
+const symbols = new Map(
+  Object.entries({ Up: "↑", Down: "↓", Left: "←", Right: "→" }),
+);
+const inputs = new Map(
+  [...macSymbols, ...symbols].map(([name, symbol]) => [symbol, name]),
+);
+
+function keyName(key: string, platform: DesktopPlatform) {
+  const mac = platform === "darwin";
+  if (key === "CmdOrCtrl") return mac ? "Command" : "Ctrl";
+  if (mac) return macNames.get(key) ?? key;
+  return key === "Super" && platform === "win32" ? "Win" : key;
+}
+
+// Accept the same names and symbols that appear in the guide. Electron gets
+// accelerator tokens, never presentation glyphs or platform-specific spacing.
+export function shortcutInput(text: string) {
+  return text
+    .split("+")
+    .flatMap((part) => {
+      const token = part.trim();
+      const name = inputs.get(token[0] ?? "");
+      // A copied tip can contain both the symbol and the word for one key.
+      if (name && token.slice(1).trim().toLowerCase() === name.toLowerCase())
+        return [name];
+      return token.split(/(?<=[⌘⌥⇧⌃])/u);
+    })
+    .map((part) => {
+      const trimmed = part.trim();
+      const key = inputs.get(trimmed) ?? trimmed;
+      return (
+        aliases.get(key.toLowerCase()) ??
+        (/^(?:[a-z]|f\d{1,2})$/iu.test(key) ? key.toUpperCase() : key)
+      );
+    })
+    .join("+");
+}
+
+export function shortcutKeys(
+  combo: string,
+  platform = desktopPlatform(),
+  style: "caps" | "names" | "hint" = "caps",
+) {
+  return shortcutInput(combo)
+    .split("+")
+    .map((key) => {
+      const name = keyName(key, platform);
+      if (style === "names") return name;
+      const symbol =
+        symbols.get(name) ??
+        (platform === "darwin" ? macSymbols.get(name) : undefined);
+      if (!symbol) return name;
+      return style === "hint" ? symbol + " " + name : symbol;
+    });
+}
+
+export function editableShortcut(combo: string) {
+  return shortcutKeys(combo, desktopPlatform(), "names").join("+");
+}
+
+export function shortcutHint(label: string, combo: string | null | undefined) {
+  return combo
+    ? label + " · " + shortcutKeys(combo, desktopPlatform(), "hint").join(" + ")
+    : label;
+}
+
+export function activeShortcut(
+  view: Pick<LiveViewState, "settings" | "status">,
+  action: LiveHotkeyAction,
+) {
+  return view.status.hotkeyConflicts.some((c) => c.action === action)
+    ? null
+    : view.settings.hotkeys[action];
+}
+
+export function shortcutConflict(reason: LiveHotkeyConflict["reason"]) {
+  if (reason === "duplicate") return "Already used by another action.";
+  if (reason === "in_use") return "Another app holds this shortcut.";
+  return "Invalid shortcut. Try " + editableShortcut("Alt+Shift+A") + ".";
+}

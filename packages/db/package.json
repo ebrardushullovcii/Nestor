@@ -18,6 +18,7 @@
   "dependencies": {
     "@nestor/contracts": "workspace:*",
     "@nestor/core": "workspace:*",
-    "@nestor/job-list-policy": "workspace:*"
+    "@nestor/job-list-policy": "workspace:*",
+    "zod": "^3.24.2"
   }
 }

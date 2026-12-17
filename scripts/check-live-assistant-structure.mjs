@@ -1,0 +1,241 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { liveAssistantEntries } from "../eslint.live-assistant.mjs";
+
+/**
+ * Live Assistant's structure rules (docs/plans/live-assistant-rebuild.md §12),
+ * the part ESLint can't see: where files live and what they're called, that
+ * nothing exports by default or exports what no one uses, and that the
+ * renderer feature neither reaches into nor is reached from other features.
+ */
+
+const AREAS = [
+  { root: "packages/contracts/src/live-assistant", folders: [] },
+  {
+    root: "packages/live-assistant/src",
+    folders: [
+      "session",
+      "transcription",
+      "answering",
+      "hotkeys",
+      "review",
+      "settings",
+    ],
+  },
+  { root: "packages/ai-providers/src/live-assistant", folders: [] },
+  { root: "packages/db/src/live-assistant", folders: [] },
+  { root: "apps/desktop/src/main/live-assistant", folders: [] },
+  {
+    root: "apps/desktop/src/renderer/src/features/live-assistant",
+    folders: [
+      "state",
+      "shell",
+      "session",
+      "history",
+      "settings",
+      "popup",
+      "capture",
+      "ask",
+    ],
+  },
+];
+const RETIRED = [
+  "apps/desktop/src/main/services/live-assistant",
+  "apps/desktop/src/main/routes/live-assistant.ts",
+  "apps/desktop/src/main/setup/register-live-assistant-routes.ts",
+  "packages/contracts/src/live-assistant.ts",
+  "packages/contracts/src/interview-chat.ts",
+  "packages/ai-providers/src/live-assistant.ts",
+  "packages/db/src/live-assistant-repository.ts",
+];
+const RENDERER_FEATURES = "apps/desktop/src/renderer/src/features/";
+const LIVE_RENDERER = `${RENDERER_FEATURES}live-assistant/`;
+const KEBAB_FILE = /^[a-z0-9]+(-[a-z0-9]+)*(\.test)?\.tsx?$/;
+const CONTRACT_NAME = /^(Live|LIVE_|DesktopLiveAssistant)/;
+const SOURCE = /\.(ts|tsx|mts|mjs)$/;
+
+const isTest = (file) => /\.test\.tsx?$/.test(file);
+
+function sourceFiles(rootDir) {
+  return execFileSync(
+    "git",
+    ["ls-files", "--cached", "--others", "--exclude-standard"],
+    { cwd: rootDir, encoding: "utf8" },
+  )
+    .split(/\r?\n/)
+    .filter(
+      (file) =>
+        SOURCE.test(file) &&
+        !file.includes("node_modules/") &&
+        existsSync(path.join(rootDir, file)),
+    );
+}
+
+function liveAssistantFiles(files) {
+  return files.filter(
+    (file) =>
+      liveAssistantEntries.includes(file) ||
+      AREAS.some((area) => file.startsWith(`${area.root}/`)),
+  );
+}
+
+function checkLayout(file) {
+  const area = AREAS.find((entry) => file.startsWith(`${entry.root}/`));
+  const parts = area
+    ? file.slice(area.root.length + 1).split("/")
+    : [path.basename(file)];
+  const problems = [];
+  if (!KEBAB_FILE.test(parts.at(-1)))
+    problems.push(`${file}: file names are kebab-case .ts/.tsx`);
+  if (
+    parts.length > 2 ||
+    (parts.length === 2 && !area.folders.includes(parts[0]))
+  )
+    problems.push(
+      `${file}: not in a declared folder (${area?.folders.join(", ") || "none"})`,
+    );
+  return problems;
+}
+
+/** Exported names declared in a file (re-exports from other files are not declarations). */
+function declaredExports(text) {
+  const names = [
+    ...text.matchAll(
+      /^export\s+(?:declare\s+)?(?:async\s+)?(?:const|let|function\*?|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/gm,
+    ),
+  ].map((match) => match[1]);
+  return names;
+}
+
+function importsOf(text) {
+  return [...text.matchAll(/(?:from\s+|import\s*\(\s*)["']([^"']+)["']/g)].map(
+    (match) => match[1],
+  );
+}
+
+function resolveRendererImport(file, specifier) {
+  if (specifier.startsWith("@renderer/"))
+    return `apps/desktop/src/renderer/src/${specifier.slice("@renderer/".length)}`;
+  if (specifier.startsWith("."))
+    return path.posix.normalize(
+      path.posix.join(path.posix.dirname(file), specifier),
+    );
+  return null;
+}
+
+function checkRendererBoundary(file, text) {
+  const problems = [];
+  const insideFeature = file.startsWith(LIVE_RENDERER);
+  for (const specifier of importsOf(text)) {
+    const target = resolveRendererImport(file, specifier);
+    if (!target?.startsWith(RENDERER_FEATURES)) continue;
+    const targetIsLive = target.startsWith(LIVE_RENDERER);
+    if (insideFeature && !targetIsLive)
+      problems.push(
+        `${file}: imports another feature (${specifier}); share it from components/ or lib/`,
+      );
+    if (!insideFeature && targetIsLive && file.includes("/features/"))
+      problems.push(`${file}: imports Live Assistant internals (${specifier})`);
+  }
+  return problems;
+}
+
+/** A file that only re-exports: naming a name there is not using it. */
+const isBarrel = (text) =>
+  text
+    .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")
+    .replace(/export[\s\S]*?from\s+["'][^"']+["'];?/g, "")
+    .trim() === "";
+
+/** Each production file's identifiers; tests and barrels don't count as users. */
+function identifierIndex(rootDir, files) {
+  return files
+    .filter((file) => !isTest(file))
+    .map((file) => ({
+      file,
+      text: readFileSync(path.join(rootDir, file), "utf8"),
+    }))
+    .filter((entry) => !isBarrel(entry.text))
+    .map((entry) => ({
+      file: entry.file,
+      words: new Set(entry.text.match(/[A-Za-z_$][\w$]*/g)),
+    }));
+}
+
+function checkExports(file, text, index) {
+  const problems = [];
+  if (/^export\s+default\b/m.test(text))
+    problems.push(`${file}: no default exports`);
+  if (isTest(file)) return problems;
+  for (const name of declaredExports(text)) {
+    if (file.startsWith("packages/contracts/") && !CONTRACT_NAME.test(name))
+      problems.push(
+        `${file}: contract export ${name} must start with Live, LIVE_ or DesktopLiveAssistant`,
+      );
+    if (!index.some((entry) => entry.file !== file && entry.words.has(name)))
+      problems.push(`${file}: ${name} is exported but nothing else uses it`);
+  }
+  return problems;
+}
+
+function checkRetired(rootDir, files) {
+  const problems = RETIRED.filter((entry) =>
+    existsSync(path.join(rootDir, entry)),
+  ).map((entry) => `${entry}: retired location`);
+  for (const file of files)
+    if (
+      /^(apps\/desktop\/src|packages\/[^/]+\/src)\//.test(file) &&
+      path.basename(file).startsWith("interview-")
+    )
+      problems.push(
+        `${file}: "interview-" names are retired; use live-assistant naming`,
+      );
+  return problems;
+}
+
+/** Every structure problem in Live Assistant code; empty when it conforms. */
+export function checkLiveAssistantStructure(rootDir) {
+  const files = sourceFiles(rootDir);
+  const index = identifierIndex(rootDir, files);
+  const problems = checkRetired(rootDir, files);
+  for (const file of liveAssistantFiles(files)) {
+    const text = readFileSync(path.join(rootDir, file), "utf8");
+    problems.push(...checkLayout(file), ...checkExports(file, text, index));
+  }
+  for (const file of files.filter((entry) =>
+    entry.startsWith(RENDERER_FEATURES),
+  ))
+    problems.push(
+      ...checkRendererBoundary(
+        file,
+        readFileSync(path.join(rootDir, file), "utf8"),
+      ),
+    );
+  return problems;
+}
+
+const invokedDirectly = (() => {
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) ===
+      realpathSync(process.argv[1] ?? "")
+    );
+  } catch {
+    return false;
+  }
+})();
+
+if (invokedDirectly) {
+  const problems = checkLiveAssistantStructure(
+    path.resolve(import.meta.dirname, ".."),
+  );
+  for (const problem of problems) console.error(`  - ${problem}`);
+  console.log(
+    problems.length === 0
+      ? "Live Assistant structure passed."
+      : `Live Assistant structure FAILED (${problems.length}).`,
+  );
+  process.exit(problems.length === 0 ? 0 : 1);
+}

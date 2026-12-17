@@ -61,10 +61,10 @@ Each line names the symbol or file to check before changing the behavior. If the
 
 - Image routes have their own default model, API mode, and reasoning setting and never inherit the text defaults (`DEFAULT_VISION_MODEL*` in `openai-compatible-transport.ts`).
 - A resume-import stage that fell back to the deterministic reader keeps `status: "completed"`; `fallbackKind` and `fallbackReason` are the only durable degradation record (`resume-import.ts`, `describeResumeImportStageFallback`).
-- Disclosure acceptance does not imply capture: `microphoneCapture`, `meetingAudioCapture`, and `screenshotCapture` are enforced separately (`InterviewSetupConsentSchema`).
-- Empty or non-speech audio results are ignored, not persisted as transcript segments (`NON_SPEECH_TRANSCRIPT_PATTERN`).
-- `InterviewCaptureProtectionStateSchema` is a six-state enum; never collapse it into a boolean.
-- Live Assistant writes back to Job Finder only through `JobFinderInterviewFollowUpInputSchema`.
+- Live Assistant contracts live in `packages/contracts/src/live-assistant/`. Values that come from a window or a file (settings, commands, attachments) have schemas; records main creates are plain types. Exports are named `Live*`, `LIVE_*` or `DesktopLiveAssistant*` (checked by `scripts/check-live-assistant-structure.mjs`).
+- Capture follows the `capture.microphone` and `capture.systemAudio` settings in both the renderer and main; the one-time disclosure is `acknowledgedAt`.
+- Empty or non-speech transcription results are dropped, not stored as lines (`cleanTranscript` in `packages/live-assistant`).
+- Live Assistant never writes to Job Finder.
 
 ## Validation Expectations
 

@@ -1,0 +1,206 @@
+import { LIVE_TAB_AUDIO } from "@nestor/contracts";
+import type {
+  LiveAudioApplication,
+  LiveAssistantSettings,
+} from "@nestor/contracts";
+import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { useEffect, useState } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { openMicrophone } from "../capture/audio-recorder";
+import { ChoiceSetting, type SaveSettings } from "./setting-fields";
+
+type Props = { capture: LiveAssistantSettings["capture"]; save: SaveSettings };
+const defaultDevice = "__default__";
+
+async function microphones() {
+  const all = await navigator.mediaDevices.enumerateDevices();
+  return all.filter(
+    (d) =>
+      d.kind === "audioinput" &&
+      d.deviceId &&
+      d.deviceId !== "default" &&
+      d.deviceId !== "communications",
+  );
+}
+
+export function Microphones({ capture, save }: Props) {
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [error, setError] = useState("");
+  async function refresh() {
+    try {
+      setDevices(await microphones());
+      setError("");
+    } catch {
+      setError("Cannot list microphones. Check microphone permission.");
+    }
+  }
+  useEffect(() => {
+    const media = navigator.mediaDevices;
+    if (!media) return;
+    const changed = () => void refresh();
+    changed();
+    media.addEventListener("devicechange", changed);
+    return () => media.removeEventListener("devicechange", changed);
+  }, []);
+  async function allow() {
+    try {
+      const stream = await openMicrophone();
+      stream.getTracks().forEach((track) => track.stop());
+      await refresh();
+    } catch {
+      setError("Allow microphone access in system settings, then retry.");
+    }
+  }
+  const options = devices.map((d, i) => ({
+    value: d.deviceId,
+    label: d.label || "Microphone " + (i + 1),
+  }));
+  const selected = capture.microphoneId;
+  const missing = selected && !options.some((o) => o.value === selected);
+  if (missing)
+    options.push({ value: selected, label: "Saved microphone unavailable" });
+  return (
+    <>
+      <ChoiceSetting
+        label="Input device"
+        hint={
+          missing
+            ? "Reconnect the saved microphone or choose another."
+            : "Choose a mic or follow system settings."
+        }
+        options={[
+          { value: defaultDevice, label: "System default" },
+          ...options,
+        ]}
+        value={selected ?? defaultDevice}
+        onChange={(id) =>
+          void save({
+            capture: { microphoneId: id === defaultDevice ? null : id },
+          })
+        }
+      />
+      {!devices.some((d) => d.label) ? (
+        <Button
+          variant="outline"
+          type="button"
+          size="sm"
+          onClick={() => void allow()}
+        >
+          Allow access to list microphones
+        </Button>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+export function CallApplications({ capture, save }: Props) {
+  const [apps, setApps] = useState<
+    (LiveAudioApplication & { suggestedFor?: string })[] | null
+  >(null);
+  const [error, setError] = useState("");
+  const selected = capture.application;
+  async function refresh() {
+    try {
+      setApps(await window.nestor.liveAssistant.listAudioApplications());
+      setError("");
+    } catch {
+      setError("Couldn’t load running apps. Reopen the menu to retry.");
+    }
+  }
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const options = (apps ?? []).map((app) => ({
+    value: app.id,
+    label: app.suggestedFor
+      ? app.label + " · " + app.suggestedFor + " detected"
+      : app.label,
+  }));
+  options.unshift({ value: LIVE_TAB_AUDIO.id, label: LIVE_TAB_AUDIO.label });
+  const missing = selected && !options.some((o) => o.value === selected.id);
+  if (missing)
+    options.push({
+      value: selected.id,
+      label: selected.label + " · unavailable",
+    });
+  return (
+    <>
+      <ChoiceSetting
+        label="Call source"
+        onOpen={() => void refresh()}
+        hint={
+          selected?.id === LIVE_TAB_AUDIO.id
+            ? "After starting the call, connect a tab in Quick settings. Other apps stay out of the transcript."
+            : applicationHint(!!missing)
+        }
+        options={[{ value: defaultDevice, label: "All apps" }, ...options]}
+        value={selected?.id ?? defaultDevice}
+        onChange={(id) => {
+          const application =
+            id === LIVE_TAB_AUDIO.id
+              ? LIVE_TAB_AUDIO
+              : apps?.find((app) => app.id === id);
+          if (application || id === defaultDevice)
+            void save({
+              capture: {
+                application: application
+                  ? { id: application.id, label: application.label }
+                  : null,
+              },
+            });
+        }}
+      />
+      <AudioSuggestions apps={apps} selected={selected?.id} save={save} />
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+function AudioSuggestions({
+  apps,
+  selected,
+  save,
+}: {
+  apps: (LiveAudioApplication & { suggestedFor?: string })[] | null;
+  selected: string | undefined;
+  save: SaveSettings;
+}) {
+  return (
+    <>
+      {apps
+        ?.filter((app) => app.suggestedFor && app.id !== selected)
+        .slice(0, 2)
+        .map(({ label, id, suggestedFor }) => (
+          <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            className="min-w-0 justify-start"
+            key={id}
+            onClick={() =>
+              void save({ capture: { application: { label, id } } })
+            }
+          >
+            <span className="truncate">
+              {suggestedFor} detected · Use {label} audio
+            </span>
+          </Button>
+        ))}
+    </>
+  );
+}
+function applicationHint(missing: boolean) {
+  if (missing) return "Open the saved app, then reopen this menu.";
+  return desktopPlatform() === "win32"
+    ? "Includes the selected app and its child processes, including browser tabs."
+    : "An app includes all its windows and tabs.";
+}

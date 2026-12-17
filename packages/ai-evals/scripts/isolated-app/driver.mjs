@@ -144,7 +144,6 @@ function buildEnv() {
       ...base,
       NESTOR_ENABLE_TEST_API: launch.testApi === false ? "0" : "1",
       NESTOR_TEST_API_USE_LIVE_AI: live,
-      NESTOR_INTERVIEW_TEST_USE_LIVE_AI: live,
       NESTOR_USER_DATA_DIR: launch.userDataDir,
       // Always the in-app browser: the external Chrome host runs outside the send guard.
       NESTOR_BROWSER_HOST: "embedded",

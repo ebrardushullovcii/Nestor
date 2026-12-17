@@ -1,0 +1,111 @@
+import { memo } from "react";
+import { InterviewJobs, type JobNavigation } from "./job-list";
+import {
+  Plus,
+  PanelLeft,
+  AudioLines,
+  Settings,
+  CirclePause,
+} from "lucide-react";
+import { Button } from "@renderer/components/ui/button";
+import { Dialog } from "@renderer/components/ui/dialog";
+import type { DesktopPlatform } from "@renderer/components/workspace/platform";
+import {
+  SidebarDestination,
+  WorkspaceSidebar,
+} from "@renderer/components/workspace/workspace-sidebar";
+import type { useWorkspaceSidebar } from "@renderer/components/workspace/use-workspace-sidebar";
+import { useWorkspaceShortcuts } from "@renderer/components/workspace/use-workspace-shortcuts";
+
+export type LiveTab = "interviews" | "prep" | "call" | "review" | "settings";
+
+export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
+  tab: LiveTab;
+  select: (tab: LiveTab) => void;
+  nav: JobNavigation;
+  platform: DesktopPlatform;
+  sidebar: ReturnType<typeof useWorkspaceSidebar>;
+  shortcuts: boolean;
+  openShortcuts: () => void;
+}) {
+  const { rail, narrow, toggle } = props.sidebar;
+  useWorkspaceShortcuts({
+    blocked: props.shortcuts,
+    onOpenShortcuts: props.openShortcuts,
+    onToggleSidebar: toggle,
+    canToggleSidebar: !narrow,
+  });
+  return (
+    <WorkspaceSidebar
+      activeModule="live-assistant"
+      platform={props.platform}
+      rail={rail}
+      narrow={narrow}
+      group="Calls"
+      onToggle={toggle}
+      onOpenShortcuts={props.openShortcuts}
+      aboveFooter={
+        !props.nav.active ? (
+          <Button
+            variant="outline"
+            className="mt-2 shrink-0 bg-(--surface-panel) text-xs"
+            title="New call"
+            aria-label="New call"
+            size={rail ? "icon-sm" : "sm"}
+            onClick={() => props.nav.open()}
+          >
+            <Plus />
+            {rail ? null : "New call"}
+          </Button>
+        ) : null
+      }
+      settings={
+        <SidebarDestination
+          rail={rail}
+          active={false}
+          icon={Settings}
+          label="Settings"
+          onSelect={() => props.select("settings")}
+        />
+      }
+    >
+      {rail && props.nav.active ? (
+        <SidebarDestination
+          rail
+          active={props.tab === "call"}
+          icon={
+            props.nav.session?.status === "paused" ? CirclePause : AudioLines
+          }
+          description={[props.nav.session?.title, props.nav.status].join(" · ")}
+          label="Current call"
+          onSelect={() => props.nav.open()}
+        />
+      ) : null}
+      <RoundList rail={rail} nav={props.nav} />
+    </WorkspaceSidebar>
+  );
+});
+
+function RoundList({ rail, nav }: { rail: boolean; nav: JobNavigation }) {
+  return rail ? (
+    <>
+      <SidebarDestination
+        rail
+        active={nav.drawer}
+        icon={PanelLeft}
+        label="Jobs and rounds"
+        onSelect={() => nav.showDrawer(true)}
+      />
+      <Dialog
+        className="fixed left-0 top-0 h-dvh max-w-xs rounded-none overflow-y-auto bg-(--sidebar-bg)"
+        open={nav.drawer}
+        title="Jobs and rounds"
+        onClose={() => nav.showDrawer(false)}
+      >
+        <InterviewJobs {...nav} />
+      </Dialog>
+    </>
+  ) : (
+    <InterviewJobs {...nav} />
+  );
+}

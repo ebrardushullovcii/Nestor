@@ -1,3 +1,4 @@
+import type { ModelApiMode } from "./openai-compatible-transport";
 import { createHash, randomUUID } from "node:crypto";
 
 /**
@@ -145,3 +146,14 @@ export const modelConversationKeys = {
     }
   },
 } as const;
+
+export function openAiPromptCacheKey(
+  url: string,
+  apiMode: ModelApiMode,
+  conversationKey: string,
+): string | undefined {
+  return apiMode !== "messages" &&
+    new URL(url).origin === "https://api.openai.com"
+    ? buildModelSessionId(conversationKey)
+    : undefined;
+}

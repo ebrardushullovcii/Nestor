@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' ws://localhost:* ws://127.0.0.1:* ws://[::1]:*"
+    />
+    <title>Pinned reference</title>
+  </head>
+  <body>
+    <main
+      id="root"
+      class="flex h-screen min-w-0 flex-col bg-(--surface-panel) text-foreground"
+    >
+      <header
+        class="flex shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3 py-2"
+      >
+        <div
+          style="-webkit-app-region: drag"
+          class="flex min-w-0 flex-1 items-center gap-2 py-1 text-xs font-medium text-primary"
+        >
+          <svg
+            aria-hidden="true"
+            class="size-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          >
+            <path d="M12 17v5M7 3h10v3h-2v5l4 4v2H5v-2l4-4V6H7z" />
+          </svg>
+          <span id="label">Pinned reference</span>
+        </div>
+        <button
+          aria-label="Close pinned window"
+          type="button"
+          class="focus-ring grid size-6 place-items-center rounded-(--radius-small) text-foreground-soft hover:bg-accent hover:text-foreground active:bg-pressed"
+        >
+          <svg
+            aria-hidden="true"
+            class="size-3"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          >
+            <path d="M6 6l12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </header>
+      <div id="notes" class="flex min-h-0 flex-1 flex-col overflow-auto"></div>
+      <template id="note">
+        <article class="flex min-h-0 flex-1 flex-col">
+          <header
+            class="flex items-center gap-1 px-2 pt-1 text-xs text-foreground-soft"
+          >
+            <button
+              type="button"
+              title="Drag to reorder or use the up and down arrow keys"
+              class="focus-ring flex flex-1 cursor-grab touch-none items-center gap-2 py-1.5 text-left active:cursor-grabbing"
+            >
+              <span aria-hidden="true">⠿</span><span></span>
+            </button>
+            <button
+              type="button"
+              title="Open in separate window"
+              aria-label="Open in separate window"
+              class="focus-ring rounded-md px-2 py-1 hover:bg-accent"
+            >
+              Detach ↗
+            </button>
+            <button
+              type="button"
+              title="Close note"
+              aria-label="Close note"
+              class="focus-ring size-6 rounded-md text-base hover:bg-accent"
+            >
+              ×
+            </button>
+          </header>
+          <section
+            class="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto m-1.5 p-2.5 text-sm [overflow-wrap:anywhere]"
+          ></section>
+        </article>
+      </template>
+    </main>
+    <script type="module" src="./src/pin.ts"></script>
+  </body>
+</html>

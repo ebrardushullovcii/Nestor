@@ -24,8 +24,9 @@ export type MainWindowState = Rectangle & {
   zoomFactor?: number;
 };
 
-export type RestoredMainWindowBounds = Pick<Rectangle, "width" | "height"> &
-  Partial<Pick<Rectangle, "x" | "y">>;
+export type RestoredMainWindowBounds =
+  | Pick<Rectangle, "width" | "height">
+  | Rectangle;
 
 const mainWindowStateFileName = "main-window-state.json";
 
@@ -62,18 +63,6 @@ function doRectanglesIntersect(first: Rectangle, second: Rectangle) {
     first.y < second.y + second.height &&
     first.y + first.height > second.y
   );
-}
-
-function clampBoundsToArea(bounds: Rectangle, area: Rectangle): Rectangle {
-  const width = Math.min(bounds.width, area.width);
-  const height = Math.min(bounds.height, area.height);
-
-  return {
-    x: Math.min(Math.max(bounds.x, area.x), area.x + area.width - width),
-    y: Math.min(Math.max(bounds.y, area.y), area.y + area.height - height),
-    width,
-    height,
-  };
 }
 
 export function parseMainWindowState(value: unknown): MainWindowState | null {
@@ -159,65 +148,107 @@ export function getMainWindowDisplayMode(
   return "normal";
 }
 
+type WindowDisplay = Pick<
+  Display,
+  "id" | "bounds" | "workArea" | "scaleFactor"
+>;
+
 export function resolveMainWindowBounds(
-  savedState: MainWindowState | null,
-  defaultBounds: Pick<Rectangle, "width" | "height">,
-  displays: Array<Pick<Display, "bounds"> & Partial<Pick<Display, "workArea">>>,
-  /**
-   * The primary display's usable area (without the menu bar and Dock). A
-   * first-launch or off-screen size is fitted to it: 1440x920 on a 13-inch
-   * laptop put the bottom of the window, the assistant's input among it,
-   * behind the Dock.
-   */
-  primaryWorkArea?: Pick<Rectangle, "width" | "height">,
-): RestoredMainWindowBounds {
-  const fitToPrimary = (size: Pick<Rectangle, "width" | "height">) =>
-    primaryWorkArea
-      ? {
-          width: Math.min(size.width, primaryWorkArea.width),
-          height: Math.min(size.height, primaryWorkArea.height),
-        }
-      : { width: size.width, height: size.height };
-
-  if (!savedState) {
-    return fitToPrimary(defaultBounds);
-  }
-
-  const savedBounds = {
-    x: savedState.x,
-    y: savedState.y,
-    width: savedState.width,
-    height: savedState.height,
-  };
-
-  const matchingDisplay = displays.find((display) =>
-    doRectanglesIntersect(savedBounds, display.bounds),
-  );
-
-  if (matchingDisplay) {
-    return clampBoundsToArea(
-      savedBounds,
-      matchingDisplay.workArea ?? matchingDisplay.bounds,
-    );
-  }
-
-  return fitToPrimary(savedState);
-}
-
-export function restoreMainWindowBounds(
-  defaultBounds: Pick<Rectangle, "width" | "height">,
-  savedState = loadMainWindowState(),
+  requested: RestoredMainWindowBounds,
+  primary: WindowDisplay,
+  matching: WindowDisplay | undefined,
+  platform = process.platform,
 ) {
+  // getDisplayMatching returns the nearest display even for a disconnected
+  // monitor. Center in the primary work area instead of reusing that position.
+  const positioned =
+    "x" in requested &&
+    matching &&
+    doRectanglesIntersect(requested, matching.bounds);
+  const display = positioned ? matching : primary;
+  const { workArea, scaleFactor } = display;
+  // At 125–200% scaling, Windows expanded frameless windows by up to
+  // six logical pixels on the right and three below the requested bounds.
+  const inset = platform === "win32" && scaleFactor > 1 ? 8 : 0;
+  const availableWidth = Math.max(1, workArea.width - 2 * inset);
+  const availableHeight = Math.max(1, workArea.height - 2 * inset);
+  const minWidth = Math.min(1024, availableWidth);
+  const minHeight = Math.min(720, availableHeight);
+  const width = Math.min(availableWidth, Math.max(requested.width, minWidth));
+  const height = Math.min(
+    availableHeight,
+    Math.max(requested.height, minHeight),
+  );
+  const left = workArea.x + inset;
+  const top = workArea.y + inset;
+  const dx = availableWidth - width;
+  const dy = availableHeight - height;
+  const x = positioned
+    ? Math.min(Math.max(requested.x, left), left + dx)
+    : left + Math.floor(dx / 2);
+  const y = positioned
+    ? Math.min(Math.max(requested.y, top), top + dy)
+    : top + Math.floor(dy / 2);
+  return { display, options: { width, height, minWidth, minHeight, x, y } };
+}
+
+export function mainWindowPlacement(requested: RestoredMainWindowBounds) {
   return resolveMainWindowBounds(
-    savedState,
-    defaultBounds,
-    screen.getAllDisplays(),
-    screen.getPrimaryDisplay().workArea,
+    requested,
+    screen.getPrimaryDisplay(),
+    "x" in requested ? screen.getDisplayMatching(requested) : undefined,
   );
 }
 
-export function bindMainWindowStatePersistence(window: BrowserWindow) {
-  let normalBounds = window.getBounds();
+export function bindMainWindowDisplay(
+  window: BrowserWindow,
+  initialDisplay: WindowDisplay,
+) {
+  let current = initialDisplay;
+  const refit = () => {
+    if (
+      window.isDestroyed() ||
+      window.isMinimized() ||
+      window.isFullScreen() ||
+      window.isMaximized()
+    )
+      return;
+    const bounds = window.getBounds();
+    const { display, options } = mainWindowPlacement(bounds);
+    const previous = current.workArea;
+    const area = display.workArea;
+    if (
+      display.id === current.id &&
+      display.scaleFactor === current.scaleFactor &&
+      previous.x === area.x &&
+      previous.y === area.y &&
+      previous.width === area.width &&
+      previous.height === area.height
+    )
+      return;
+    current = display;
+    const { minWidth, minHeight, ...next } = options;
+    window.setMinimumSize(minWidth, minHeight);
+    window.setBounds(next);
+  };
+  window.on("moved", refit);
+  window.on("restore", refit);
+  window.on("unmaximize", refit);
+  window.on("leave-full-screen", refit);
+  screen.on("display-metrics-changed", refit);
+  screen.on("display-removed", refit);
+  window.on("closed", () => {
+    screen.removeListener("display-metrics-changed", refit);
+    screen.removeListener("display-removed", refit);
+  });
+}
+
+export function bindMainWindowStatePersistence(
+  window: BrowserWindow,
+  requested?: Pick<Rectangle, "width" | "height">,
+) {
+  const initial = window.getBounds();
+  let normalBounds = initial;
 
   const updateNormalBounds = () => {
     if (!window.isMaximized() && !window.isFullScreen()) {
@@ -229,6 +260,16 @@ export function bindMainWindowStatePersistence(window: BrowserWindow) {
     updateNormalBounds();
     saveMainWindowState({
       ...normalBounds,
+      // Feeding Windows' rounded outer size back to the constructor on every
+      // launch grows the window. Keep each unchanged axis at its requested size.
+      width:
+        requested && normalBounds.width === initial.width
+          ? requested.width
+          : normalBounds.width,
+      height:
+        requested && normalBounds.height === initial.height
+          ? requested.height
+          : normalBounds.height,
       displayMode: getMainWindowDisplayMode(window),
       zoomFactor: window.webContents.getZoomFactor(),
     });

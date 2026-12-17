@@ -1,0 +1,126 @@
+import type { LiveInterview } from "./interview";
+import { z } from "zod";
+import { NonEmptyStringSchema } from "../base";
+
+/**
+ * What Live Assistant records. Main creates every one of these, so they are
+ * plain types; only values that cross in from a window or a file have schemas.
+ */
+
+/** One call, from start to end. `interrupted` means the app stopped mid-call. */
+export type LiveSessionStatus = "active" | "paused" | "ended" | "interrupted";
+
+export interface LiveJobLink {
+  readonly id: number;
+  readonly company: string;
+  readonly title: string;
+}
+
+export interface LiveSession {
+  /** Identifies the scheduled event so the completed call replaces its open row. */
+  readonly roundKey?: string;
+  readonly interview?: LiveInterview;
+  readonly job?: LiveJobLink;
+  readonly id: string;
+  readonly status: LiveSessionStatus;
+  readonly title: string;
+  /** What the person typed at start: role, company, anything to keep in mind. */
+  readonly context: string;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+  readonly lineCount: number;
+  readonly turnCount: number;
+}
+
+/** `me` is the person's microphone; `them` is system audio from the call. */
+export const LiveSpeakerSchema = z.enum(["me", "them"]);
+export type LiveSpeaker = z.infer<typeof LiveSpeakerSchema>;
+
+export interface LiveTranscriptLine {
+  readonly speakerName?: string;
+  /** Identifies the same stretch of call audio across chunks, edits and replies. */
+  readonly utteranceId?: string;
+  readonly id: string;
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly speaker: LiveSpeaker;
+  readonly text: string;
+  readonly startedAt: string;
+  readonly endedAt: string;
+  readonly engine: string;
+  /** How long the engine took for this chunk. */
+  readonly engineMs: number;
+}
+
+export type LiveTurnTrigger =
+  | "detected_question"
+  | "answer_now"
+  | "screenshot"
+  | "typed"
+  | "suggestion";
+/** `skipped`: the model judged what they said needed no answer. */
+export type LiveTurnStatus =
+  | "streaming"
+  | "done"
+  | "skipped"
+  | "cancelled"
+  | "failed";
+
+/**
+ * How the model says an automatic turn needs no answer: its reply starts with
+ * this, followed by a few words on why. Shown compactly, not as an answer.
+ */
+export const LIVE_NO_ANSWER_MARKER = "NO_ANSWER:";
+
+export const LIVE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
+
+/** What is kept about an image after its turn: never the bytes. */
+export const LiveAttachmentSchema = z.object({
+  kind: z.enum(["screenshot", "image"]),
+  name: NonEmptyStringSchema,
+  mimeType: NonEmptyStringSchema,
+  byteSize: z.number().int().positive(),
+});
+
+/** One question and its answer. */
+export interface LiveTurn {
+  /** Identifies the same stretch of call audio across chunks, edits and replies. */
+  readonly utteranceId?: string;
+  readonly id: string;
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly trigger: LiveTurnTrigger;
+  /** What was sent to the model. */
+  readonly question: string;
+  /** What they said, when the turn came from their speech. */
+  readonly heard: string | null;
+  /** For a sent suggestion: whether the person edited it first. */
+  readonly sentAs: "as_is" | "edited" | null;
+  readonly attachments: ReadonlyArray<z.infer<typeof LiveAttachmentSchema>>;
+  readonly answer: string;
+  readonly status: LiveTurnStatus;
+  readonly error: string | null;
+  readonly model: string;
+  readonly reasoningEffort: string;
+  readonly createdAt: string;
+  readonly firstTokenMs: number | null;
+  readonly totalMs: number | null;
+}
+
+export interface LiveNote {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly lineId: string | null;
+  readonly body: string;
+  readonly createdAt: string;
+}
+
+/** A whole session for review and export. */
+export interface LiveSessionRecord {
+  readonly reflection?: { goal: string; result: string };
+  readonly summary?: { text: string; error: string | null; pending: boolean };
+  readonly session: LiveSession;
+  readonly lines: readonly LiveTranscriptLine[];
+  readonly turns: readonly LiveTurn[];
+  readonly notes: readonly LiveNote[];
+}

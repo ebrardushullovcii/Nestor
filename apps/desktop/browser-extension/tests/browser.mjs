@@ -1,0 +1,436 @@
+/* global chrome, document, Image, AudioContext, innerWidth, innerHeight */
+import { checkParticipantAudio } from "./participant-audio.mjs";
+import { checkSources } from "./meeting-sources.mjs";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdtemp, rm, cp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { fileURLToPath, pathToFileURL, URL } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import { randomUUID } from "node:crypto";
+import process from "node:process";
+const require = createRequire(new URL("../../package.json", import.meta.url));
+const { chromium } = require("playwright");
+const { runnerImport } = await import(
+  pathToFileURL(require.resolve("vite")).href
+);
+async function desktopModule(file) {
+  const path = fileURLToPath(
+    new URL("../../src/main/live-assistant/" + file, import.meta.url),
+  );
+  return (await runnerImport(path, { ssr: { noExternal: [/^@nestor/] } }))
+    .module;
+}
+const { pairTab } = await desktopModule("tab-pairing.ts");
+const { meetingTab } = await desktopModule("meeting-tab.ts");
+const { CompanionRelay } = await desktopModule(
+  "../services/browser/companion/companion-relay.ts",
+);
+const { CompanionStore } = await desktopModule(
+  "../services/browser/companion/companion-store.ts",
+);
+let preference = { mode: "built_in_only", pinnedBrowserId: null };
+const relay = await new CompanionRelay({
+  store: new CompanionStore(),
+  preference: () => preference,
+  savePreference: (next) => {
+    preference = next;
+  },
+}).start();
+const profile = await mkdtemp(join(tmpdir(), "nestor-tab-test-"));
+const extension = join(profile, "extension");
+await cp(fileURLToPath(new URL("../dist", import.meta.url)), extension, {
+  recursive: true,
+});
+// Discover only our isolated test relay, even if a desktop build is open.
+const port = relay.status().relayPort;
+const bg = join(extension, "background.js");
+const source = await readFile(bg, "utf8");
+const scoped = source.replace(
+  /var RELAY_PORTS = \[.*?\];/s,
+  "var RELAY_PORTS = [" + port + "];",
+);
+assert.notEqual(scoped, source);
+await writeFile(bg, scoped);
+const { pairing } = await relay.startPairing();
+const context = await chromium
+  .launchPersistentContext(join(profile, "chrome"), {
+    headless: true,
+    // Tab capture uses the real compositor surface, not an emulated viewport.
+    viewport: null,
+    channel: "chromium",
+    executablePath: process.env.CHROMIUM_BIN || undefined,
+    ignoreDefaultArgs: ["--mute-audio"],
+    args: [
+      "--autoplay-policy=no-user-gesture-required",
+      "--enable-unsafe-extension-debugging",
+      "--disable-extensions-except=" + extension,
+      "--load-extension=" + extension,
+    ],
+  })
+  .catch(async (error) => {
+    await relay.close();
+    await rm(profile, { recursive: true, force: true });
+    throw error;
+  });
+const settings = {
+  paused: false,
+  speakerNames: true,
+  detectSharing: true,
+  captionNames: false,
+  visualSpeaker: false,
+};
+const packets = [];
+let client, bridge, cancel;
+let peak = 0,
+  chunks = 0,
+  disconnected = false;
+const observations = [];
+async function preparePairing(audio, app) {
+  disconnected = false;
+  const arm = pairTab(relay, audio, {
+    connected(link, title) {
+      assert.ok(title.startsWith(app + " · "));
+      client = link;
+      bridge = meetingTab(
+        {
+          ...link,
+          listen(receive) {
+            link.listen((data) => {
+              if (data.type !== "audio") packets.push(data);
+              receive(data);
+            });
+          },
+        },
+        {
+          read: (value) => observations.push(value),
+          audio: (samples) => {
+            chunks++;
+            peak = Math.max(peak, ...samples.map(Math.abs));
+          },
+          disconnected: () => {
+            disconnected = true;
+          },
+        },
+      );
+      bridge.configure(settings);
+    },
+    expired() {
+      disconnected = true;
+    },
+  });
+  cancel = arm.close;
+  await arm.ready;
+}
+const waitFor = async (fn, reason, ms = 5500) => {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    const result = await fn();
+    if (result) return result;
+    await sleep(80);
+  }
+  throw new Error(reason);
+};
+try {
+  // Never navigate to a real service. The synthetic meeting and decoy are isolated fixtures.
+  await context.route("**/*", (route) => {
+    const url = route.request().url();
+    if (
+      url.startsWith("chrome-extension:") ||
+      url.startsWith("http://127.0.0.1:" + port + "/")
+    )
+      return route.continue();
+    if (
+      ["meet.google.com", "teams.microsoft.com", "app.zoom.us"].includes(
+        new URL(url).hostname,
+      )
+    )
+      return route.fulfill({
+        contentType: "text/html",
+        body: '<body style="background:#108735"><button aria-label="Ria is speaking">Ria</button><button aria-label="Priya is sharing their screen">Share</button><div data-caption-speaker="Asha" hidden>fake caption words</div><span data-participant-id="1" data-participant-name="Jana" style="outline:4px solid blue">Jana</span><span data-participant-id="2" data-participant-name="Ivan">Ivan</span><p>private fixture</p></body>',
+      });
+    return route.abort();
+  });
+  const worker =
+    context.serviceWorkers()[0] ??
+    (await context.waitForEvent("serviceworker", { timeout: 5000 }));
+  const id = worker.url().split("/")[2];
+  const page = context.pages()[0];
+  const setup = await context.newCDPSession(page);
+  const { windowId, bounds } = await setup.send("Browser.getWindowForTarget");
+  const [width, height] = await page.evaluate(() => [innerWidth, innerHeight]);
+  await setup.send("Browser.setWindowBounds", {
+    windowId,
+    bounds: {
+      width: 1280 + bounds.width - width,
+      height: 720 + bounds.height - height,
+    },
+  });
+  await page.waitForFunction(
+    () => innerWidth === 1280 && innerHeight === 720,
+    undefined,
+    { timeout: 5000 },
+  );
+  await setup.detach();
+  const onboarding = await context.newPage();
+  await onboarding.goto("chrome-extension://" + id + "/onboarding.html");
+  await onboarding.locator("#pair-code").fill(pairing.code);
+  await onboarding.locator("#pair-button").click();
+  await onboarding
+    .locator("#done-section")
+    .waitFor({ state: "visible", timeout: 5000 });
+  assert.equal((await relay.testConnection()).ok, true);
+  const browserId = relay.getPinnedState().pinnedBrowserId;
+  const events = [];
+  relay.onEvent(browserId, (name) => events.push(name));
+  await page.bringToFront();
+  await page.goto("https://meet.google.com/abc-defg-hij");
+  const browserCDP = await context.browser().newBrowserCDPSession();
+  async function connect(audio = false, app = "Meet") {
+    await preparePairing(audio, app);
+    await clickToolbar();
+  }
+  async function clickToolbar() {
+    const { targetInfos } = await browserCDP.send("Target.getTargets", {
+      filter: [{ type: "tab" }],
+    });
+    const targetInfo = targetInfos.find((i) => i.url === page.url());
+    await browserCDP.send("Extensions.triggerAction", {
+      id,
+      targetId: targetInfo.targetId,
+    });
+  }
+  await connect();
+  const first = await waitFor(
+    () => packets.find((i) => i.type === "signals"),
+    "No meeting signals",
+  );
+  assert.deepEqual(first, {
+    type: "signals",
+    labels: ["Remote presenter is presenting", "Active speaker: Ria"],
+    presenter: "Priya",
+    shareId: 1,
+  });
+  const decoy = await context.newPage();
+  await decoy.setContent('<body style="background:red">Decoy</body>');
+  await decoy.bringToFront();
+  assert.equal(
+    await worker.evaluate(async () => {
+      const [meeting] = await chrome.tabCapture.getCapturedTabs();
+      return (await chrome.tabs.get(meeting.tabId)).active;
+    }),
+    false,
+  );
+  assert.deepEqual(observations[0], {
+    labels: first.labels,
+    presenter: "Priya",
+    shareId: 1,
+  });
+  const request = (value) => bridge.configure(value);
+  const capture = async () => (await bridge.capture()).toString("base64");
+  const shot = await capture();
+  assert.equal(packets.find((item) => item.type === "image").sample, undefined);
+  const frame = await bridge.capture(true);
+  const sample = bridge.sampleFor(frame);
+  assert.equal(sample.length, 160 * 96);
+  assert.ok(sample[48 * 160 + 80] > 0);
+  assert.equal(bridge.sampleFor(new Uint8Array()), undefined);
+
+  const pixelOf = (shot) =>
+    decoy.evaluate(async (jpeg) => {
+      const image = new Image();
+      image.src = "data:image/jpeg;base64," + jpeg;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, -image.width / 2, -image.height / 2);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    }, shot);
+  const pixel = await pixelOf(shot);
+  assert.ok(pixel[1] > pixel[0] && pixel[1] > pixel[2]);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<span aria-label="Ivan is speaking">Ivan</span>',
+    );
+  });
+  await waitFor(
+    () =>
+      observations.some(
+        (item) =>
+          item.mixed &&
+          !item.labels.some((s) => s.startsWith("Active speaker")),
+      ),
+    "Overlap was attributed to one participant",
+  );
+  await page.evaluate(() => {
+    document.querySelector('[aria-label="Ivan is speaking"]').remove();
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<span data-caption-speaker="">fake caption words</span>',
+    );
+    document.querySelector("[data-caption-speaker]").hidden = false;
+    document.querySelector("button").remove();
+  });
+  request({ ...settings, captionNames: true });
+  await waitFor(
+    () => packets.some((item) => item.captionName === "Asha"),
+    "No caption speaker",
+  );
+  request({ ...settings, visualSpeaker: true });
+  await waitFor(
+    () => packets.some((item) => item.borderName === "Jana"),
+    "No highlighted speaker",
+  );
+  request({ ...settings, paused: true });
+  await assert.rejects(bridge.capture());
+  const blocked = randomUUID();
+  client.send({ type: "capture", id: blocked, sample: false });
+  await waitFor(
+    () => packets.some((msg) => msg.id === blocked && msg.type === "failed"),
+    "Paused tab allowed a direct capture",
+  );
+  const count = packets.length;
+  await sleep(1150);
+  assert.equal(packets.length, count);
+  await page.evaluate(() => (document.body.style.background = "blue"));
+  request(settings);
+  const resumed = await capture();
+
+  const updated = await pixelOf(resumed);
+  assert.ok(
+    updated[2] > updated[0] && updated[2] > updated[1],
+    "Stale or blank image after resume",
+  );
+  assert.equal(
+    packets.some(
+      (packet) =>
+        packet.type === "signals" &&
+        /private fixture|google.com|fake caption words/.test(
+          JSON.stringify(packet),
+        ),
+    ),
+    false,
+  );
+  request({ ...settings, speakerNames: false, detectSharing: false });
+  const before = packets.length;
+  await sleep(1100);
+  assert.equal(packets.length, before);
+  assert.ok((await capture()).startsWith("/9j/"));
+  assert.equal(chunks, 0);
+  await page.goto("https://meet.google.com/xyz-abcd-xyz");
+  await waitFor(() => disconnected, "Navigation did not disconnect");
+  await waitFor(
+    async () => !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
+    "Offscreen document still running",
+  );
+  await checkParticipantAudio({
+    page,
+    connect,
+    settings,
+    waitFor,
+    packets,
+    request,
+    disconnected: () => disconnected,
+  });
+  await checkSources({
+    page,
+    connect,
+    settings,
+    waitFor,
+    packets,
+    request,
+    capture,
+    disconnected: () => disconnected,
+    discover: () =>
+      relay.rpc(browserId, "meeting.control", {
+        command: { type: "discover" },
+      }),
+    closed: async () =>
+      !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
+  });
+  await page.goto("https://meet.google.com/abc-defg-hij");
+  await page.bringToFront();
+  packets.length = 0;
+  // Isolate these measurements from the preceding participant audio call.
+  peak = chunks = 0;
+  await connect(true);
+  await waitFor(
+    () => packets.some((i) => i.type === "signals"),
+    "Reconnect failed",
+  );
+  // User-owned meeting stays outside the job tab registry. An independent
+  // Job Finder tab can be created and removed while meeting media is live.
+  const job = await relay.rpc(browserId, "tabs.create", {
+    group: false,
+    url: "about:blank",
+  });
+  await relay.rpc(browserId, "tabs.remove", { tabId: job.tabId });
+  const createTone = (frequency) => {
+    const ctx = new AudioContext();
+    const wave = ctx.createOscillator();
+    const gain = ctx.createGain();
+    wave.frequency.value = frequency;
+    gain.gain.value = 0.01;
+    wave.connect(gain).connect(ctx.destination);
+    wave.start();
+    wave.stop(ctx.currentTime + 1);
+  };
+  await waitFor(() => chunks > 0, "No tab audio packets");
+  await decoy.evaluate(createTone, 710);
+  const base = chunks;
+  await waitFor(() => chunks >= base + 12, "Silent tab stopped");
+  assert.ok(peak < 0.0001, "Unselected tab leaked audio");
+  await page.evaluate(createTone, 440);
+  await waitFor(() => peak > 0.002, "No generated tab audio");
+  request({ ...settings, paused: true });
+  await sleep(250);
+  const held = chunks;
+  await sleep(350);
+  assert.equal(chunks, held);
+  request(settings);
+  await waitFor(() => chunks > held, "No audio on resume");
+  assert.equal(
+    events.some((name) => name.startsWith("meeting")),
+    false,
+  );
+  assert.deepEqual(
+    await worker.evaluate(async () => {
+      const [meeting] = await chrome.tabCapture.getCapturedTabs();
+      const tab = await chrome.tabs.get(meeting.tabId);
+      return { muted: tab.mutedInfo.muted, group: tab.groupId };
+    }),
+    { muted: false, group: -1 },
+  );
+  await page.bringToFront();
+  await clickToolbar();
+  await waitFor(() => disconnected, "Toolbar click did not disconnect");
+  await waitFor(
+    async () => !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
+    "Offscreen did not close after toolbar disconnect",
+  );
+  packets.length = 0;
+  await connect();
+  await waitFor(
+    () => packets.some((i) => i.type === "signals"),
+    "Reconnect after toolbar disconnect failed",
+  );
+  relay.pinBrowser(null);
+  await waitFor(() => disconnected, "Unpin did not disconnect");
+  assert.equal(page.isClosed(), false);
+  await waitFor(
+    async () => !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
+    "Offscreen did not close after desktop disconnected",
+  );
+  process.stdout.write(
+    "PASS: selected inactive tab, role labels, captions, CSS borders, pause/resume, tab sound, Job Finder concurrency, unpin & cleanup\n",
+  );
+} finally {
+  bridge?.close();
+  cancel?.();
+  await context.close();
+  await relay.close();
+  await rm(profile, { recursive: true, force: true });
+}

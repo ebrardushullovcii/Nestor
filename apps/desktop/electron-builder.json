@@ -7,6 +7,12 @@
     "output": "release"
   },
   "files": ["out/**/*", "assets/**/*", "node_modules/**/*", "package.json"],
+  "asarUnpack": [
+    "**/node_modules/onnxruntime-node/bin/**/*",
+    "**/node_modules/sherpa-onnx-*/**/*",
+    "**/node_modules/@transcribe-cpp/**/*",
+    "**/node_modules/@koromix/koffi-*/**/*"
+  ],
   "extraResources": [
     { "from": "browser-extension/dist", "to": "browser-extension" },
     {
@@ -22,7 +28,14 @@
     }
   ],
   "win": {
+    "files": [
+      "!**/node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**/*"
+    ],
     "executableName": "Nestor",
+    "extraResources": [
+      { "from": "dist/call-audio.exe", "to": "call-audio.exe" },
+      { "from": "dist/meeting-window.exe", "to": "meeting-window.exe" }
+    ],
     "icon": "build/icon.ico",
     "target": [
       {
@@ -35,8 +48,26 @@
       }
     ]
   },
-  "mac": { "icon": "build/icon.icns" },
-  "linux": { "icon": "build/icons" },
+  "mac": {
+    "files": [
+      "!**/node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**/*"
+    ],
+    "icon": "build/icon.icns",
+    "extraResources": [
+      { "from": "dist/call-audio", "to": "call-audio" },
+      { "from": "dist/meeting-window", "to": "meeting-window" }
+    ],
+    "extendInfo": {
+      "NSMicrophoneUsageDescription": "Transcribe your voice when you enable the microphone in Live Assistant.",
+      "NSAudioCaptureUsageDescription": "Transcribe call audio from the source you choose in Live Assistant."
+    }
+  },
+  "linux": {
+    "files": [
+      "!**/node_modules/onnxruntime-node/bin/napi-v6/{win32,darwin}/**/*"
+    ],
+    "icon": "build/icons"
+  },
   "nsis": {
     "oneClick": false,
     "perMachine": false,

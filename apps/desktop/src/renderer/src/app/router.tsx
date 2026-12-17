@@ -1,5 +1,5 @@
 import { Navigate, createHashRouter } from "react-router-dom";
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import {
   createSharedRouteLoader,
   lazyScreen,
@@ -12,7 +12,11 @@ import {
   JobFinderRouteErrorBoundary,
   JobFinderSettingsRoute,
 } from "../pages/job-finder-page";
-import { JobFinderHomeRoute } from "../pages/job-finder-page-routes";
+import {
+  JobFinderHomeRoute,
+  profileScreenLoaders,
+  JobDefaults,
+} from "../pages/job-finder-page-routes";
 
 // Home is in the startup bundle; the other store screens are their own
 // chunks, fetched once the window is idle or on the first visit.
@@ -32,42 +36,45 @@ const loadApplicationsScreen = createSharedRouteLoader(async () => ({
   default: (await import("../features/applications/applications-screen"))
     .ApplicationsScreen,
 }));
-preloadWhenIdle([
-  loadFindJobsScreen,
-  loadShortlistedScreen,
-  loadApplicationsScreen,
-  loadNeedsYouScreen,
-]);
+
+function JobFinderWorkspace() {
+  useEffect(
+    () =>
+      preloadWhenIdle([
+        loadFindJobsScreen,
+        loadShortlistedScreen,
+        loadApplicationsScreen,
+        loadNeedsYouScreen,
+        ...profileScreenLoaders,
+      ]),
+    [],
+  );
+  return <JobFinderPage />;
+}
+
 const FindJobsScreen = lazyScreen(loadFindJobsScreen);
 const ShortlistedScreen = lazyScreen(loadShortlistedScreen);
 const NeedsYouScreen = lazyScreen(loadNeedsYouScreen);
 const ApplicationsScreen = lazyScreen(loadApplicationsScreen);
 
-const loadLiveAssistantRoutes = () =>
+const loadLiveAssistantPage = () =>
   import("../features/live-assistant/live-assistant-page");
 const LiveAssistantPage = lazy(async () => ({
-  default: (await loadLiveAssistantRoutes()).LiveAssistantPage,
-}));
-const InterviewAnswerOverlayRoute = lazy(async () => ({
-  default: (await loadLiveAssistantRoutes()).InterviewAnswerOverlayRoute,
-}));
-const InterviewTranscriptOverlayRoute = lazy(async () => ({
-  default: (await loadLiveAssistantRoutes()).InterviewTranscriptOverlayRoute,
+  default: (await loadLiveAssistantPage()).LiveAssistantPage,
 }));
 
-function InterviewRouteFallback() {
+function withLiveAssistantFallback(element: ReactNode) {
   return (
-    <main className="grid min-h-full place-items-center bg-canvas px-6 py-10">
-      <div role="status">
-        <h1>Loading Live Assistant</h1>
-        <p>Opening your interview workspace.</p>
-      </div>
-    </main>
+    <Suspense
+      fallback={
+        <main className="grid min-h-full place-items-center" role="status">
+          Loading Live Assistant
+        </main>
+      }
+    >
+      {element}
+    </Suspense>
   );
-}
-
-function withInterviewFallback(element: ReactNode) {
-  return <Suspense fallback={<InterviewRouteFallback />}>{element}</Suspense>;
 }
 
 export const appRouter = createHashRouter([
@@ -80,20 +87,14 @@ export const appRouter = createHashRouter([
   },
   {
     path: "/live-assistant",
-    element: withInterviewFallback(<LiveAssistantPage />),
-  },
-  {
-    path: "/live-assistant/overlay/answer",
-    element: withInterviewFallback(<InterviewAnswerOverlayRoute />),
-  },
-  {
-    path: "/live-assistant/overlay/transcript",
-    element: withInterviewFallback(<InterviewTranscriptOverlayRoute />),
+    element: withLiveAssistantFallback(
+      <LiveAssistantPage jobSettings={<JobDefaults />} />,
+    ),
   },
   {
     path: "/job-finder",
     errorElement: <JobFinderRouteErrorBoundary scope="app" />,
-    element: <JobFinderPage />,
+    element: <JobFinderWorkspace />,
     children: [
       {
         index: true,

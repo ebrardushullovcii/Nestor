@@ -113,24 +113,13 @@ import {
 } from "./ai-provider-access-failure";
 import {
   buildModelRequestHeaders,
-  buildModelSessionId,
+  openAiPromptCacheKey,
   createInstanceConversationKey,
   isOpenCodeBaseUrl,
   modelConversationKeys,
 } from "./model-request-identity";
 
 const SEARCH_RESULTS_MAX_MODEL_JOBS = 60;
-
-function openAiPromptCacheKey(
-  url: string,
-  apiMode: ModelApiMode,
-  conversationKey: string,
-): string | undefined {
-  return apiMode !== "messages" &&
-    new URL(url).origin === "https://api.openai.com"
-    ? buildModelSessionId(conversationKey)
-    : undefined;
-}
 
 /** Sampling support was verified on this route, not on arbitrary models. */
 function isStableFitRoute(route: {

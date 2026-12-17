@@ -39,8 +39,8 @@ export function lazyScreen<P extends object>(
 }
 
 /**
- * Fetches screens' code once the window is idle, so the first click on any
- * of them renders at once instead of waiting on its chunk.
+ * Fetch screens in the background only while their workspace is mounted.
+ * Return the cleanup for the workspace effect.
  */
 export function preloadWhenIdle(
   loaders: ReadonlyArray<() => Promise<unknown>>,
@@ -49,7 +49,20 @@ export function preloadWhenIdle(
   const preload = () => {
     for (const load of loaders) void load().catch(() => undefined);
   };
-  if (typeof window.requestIdleCallback === "function")
-    window.requestIdleCallback(preload, { timeout: 4000 });
-  else window.setTimeout(preload, 2000);
+  // An idle frame often arrives before the user can switch modules.
+  // Give them the first two seconds of startup. Visiting a route still
+  // invokes its loader directly, and later mounts can preload immediately.
+  let idle: number | undefined;
+  const timer = window.setTimeout(
+    () => {
+      if (typeof window.requestIdleCallback === "function")
+        idle = window.requestIdleCallback(preload, { timeout: 2000 });
+      else preload();
+    },
+    Math.max(0, 2000 - performance.now()),
+  );
+  return () => {
+    window.clearTimeout(timer);
+    if (idle !== undefined) window.cancelIdleCallback(idle);
+  };
 }

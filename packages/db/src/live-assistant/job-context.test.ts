@@ -1,0 +1,61 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, test } from "vitest";
+import { createLiveAssistantStore } from "./live-assistant-store";
+
+test("live context only reads bounded saved data for this exact job", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-test-memory-"));
+  const store = createLiveAssistantStore({
+    filePath: path.join(folder, "test.sqlite"),
+  });
+  const job = { id: 7, company: "Example", title: "Engineer" };
+  try {
+    const jobs = [
+      ...Array.from({ length: 7 }, () => job),
+      { ...job, company: "Another" },
+      { ...job, title: "Director" },
+      { ...job, id: 8 },
+    ];
+    for (const [i, role] of jobs.entries()) {
+      const id = String(i),
+        at = new Date(1000 * i).toISOString();
+      store.insertSession({
+        id,
+        job: role,
+        title: "Round",
+        status: "ended",
+        startedAt: at,
+        endedAt: at,
+        context: "secret",
+        lineCount: 0,
+        turnCount: 0,
+      });
+      store.saveSummary(id, "Summary " + id, null);
+      store.prepChat.append(role, { question: "Q" + id, answer: id });
+    }
+    expect(store.previousSummaries(job).map((row) => row.summary)).toEqual([
+      "Summary 4",
+      "Summary 5",
+      "Summary 6",
+    ]);
+    expect(store.prepChat.recent(job).map((row) => row.answer)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+    ]);
+    store.linkJob("6", undefined);
+    expect(store.previousSummaries(job).map((row) => row.summary)).toEqual([
+      "Summary 3",
+      "Summary 4",
+      "Summary 5",
+    ]);
+    expect(store.prepChat.list(job)).toHaveLength(7);
+  } finally {
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

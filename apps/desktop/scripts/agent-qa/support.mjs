@@ -314,17 +314,11 @@ export async function sessionEnvironment(provider, overrides = {}) {
   // Test APIs otherwise force deterministic providers despite valid credentials.
   // The selected mode wins over ambient flags from another QA session.
   env.NESTOR_TEST_API_USE_LIVE_AI = provider === "configured" ? "1" : "0";
-  env.NESTOR_INTERVIEW_TEST_USE_LIVE_AI = provider === "configured" ? "1" : "0";
   if (provider === "deterministic") {
     for (const key of Object.keys(env)) {
       if (/(?:API_KEY|TOKEN|SECRET|PASSWORD)$/.test(key)) env[key] = "";
     }
-    for (const key of [
-      "NESTOR_AI_API_KEY",
-      "NESTOR_AI_VISION_API_KEY",
-      "NESTOR_INTERVIEW_AI_API_KEY",
-      "NESTOR_INTERVIEW_VISION_API_KEY",
-    ])
+    for (const key of ["NESTOR_AI_API_KEY", "NESTOR_AI_VISION_API_KEY"])
       env[key] = "";
   }
   return env;

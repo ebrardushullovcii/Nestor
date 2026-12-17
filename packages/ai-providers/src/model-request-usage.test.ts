@@ -87,3 +87,30 @@ describe("createModelRequestUsage", () => {
     expect(event.estimated?.outputTokens).toBe(4);
   });
 });
+
+test("vision estimates match serialized bytes for inline images, Unicode and escaped text", () => {
+  const url = "data:image/png;base64," + "A+/=".repeat(10000);
+  const messages = [
+    {
+      role: "user",
+      content: [
+        { image_url: { url } },
+        { image_url: url },
+        { text: '🎙️ "Résumé"' },
+        { url: 'https://example.test/\n"é' },
+      ],
+    },
+  ];
+  const tracker = createModelRequestUsage(
+    {
+      url: "https://example.test",
+      apiMode: "chat_completions",
+      purpose: "live_assistant_answer",
+      body: { messages },
+    },
+    0,
+  );
+  expect(tracker.finish("completed").event.estimated?.inputTokens).toBe(
+    Math.ceil(Buffer.byteLength(JSON.stringify({ messages })) / 4),
+  );
+});

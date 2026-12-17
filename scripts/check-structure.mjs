@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { checkLiveAssistantStructure } from "./check-live-assistant-structure.mjs";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 
@@ -612,6 +613,14 @@ async function main() {
       console.log("");
     }
   }
+
+  const liveAssistantProblems = checkLiveAssistantStructure(rootDir);
+  if (liveAssistantProblems.length > 0) {
+    console.error("Live Assistant structure FAILED:");
+    for (const problem of liveAssistantProblems) console.error(`  - ${problem}`);
+    process.exit(1);
+  }
+  console.log("Live Assistant structure passed.");
 
   const ratchet = runMonolithRatchet(rootDir);
   if (ratchet.error) {
