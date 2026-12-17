@@ -12,7 +12,11 @@ import {
 } from "@nestor/contracts";
 import type { Page } from "playwright";
 import { watchPagePress } from "./page-press-facts";
-import { armPressReceipt, describePressReceipt } from "./press-receipt";
+import {
+  armPressReceipt,
+  describePressReceipt,
+  type PressReceipt,
+} from "./press-receipt";
 import { clickPresent, evaluatePresent } from "./present-control";
 import { readVisibleText } from "./visible-page-text";
 import {
@@ -760,18 +764,6 @@ export async function executeExactlyOneFinalAction(
     const pressed = targeted
       ? actionLocator(page, control.identity.ref)
       : page.locator(APPLICATION_FINAL_CONTROL_SELECTOR).nth(control.ordinal);
-    // Listening starts before the press and changes nothing it does.
-    const readReceipt =
-      pressed && !input.signal?.aborted ? await armPressReceipt(pressed) : null;
-    if (input.signal?.aborted) {
-      await readReceipt?.();
-      return blockedResult({
-        reason: "aborted",
-        observation,
-        control,
-        facts: initialFacts,
-      });
-    }
     const finalObservation = observation,
       finalControl = control;
     const pageBefore = initialPage;
@@ -783,9 +775,17 @@ export async function executeExactlyOneFinalAction(
       closing = page.close().catch(() => undefined);
     };
     input.signal?.addEventListener("abort", stopAction, { once: true });
+    let readReceipt: (() => Promise<PressReceipt | null>) | null = null;
     let actionCompleted = false,
       actionError: unknown = null;
     try {
+      // Listening starts before the press and changes nothing it does.
+      if (pressed && !input.signal?.aborted) {
+        readReceipt = await armPressReceipt(pressed);
+      }
+      if (input.signal?.aborted) {
+        throw new Error("Aborted");
+      }
       if (targeted) {
         const result = await createPlaywrightApplyPageMechanics(
           page,
