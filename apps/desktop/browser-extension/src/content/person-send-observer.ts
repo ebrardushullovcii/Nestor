@@ -23,8 +23,10 @@ const GENERIC_SEND_LABEL =
 const EXPLICIT_APPLICATION_LABEL =
   /(?:^|[^\p{L}\p{N}])(?:application|bewerbung|jetzt bewerben|candidature|aplikim(?:in)?|apliko|solicitud|candidatura|postularme|sollicitatie|solliciteren)(?:$|[^\p{L}\p{N}])/iu
 
+// Step, navigation and review buttons: a native type="submit" "Review" or "Preview" moves to the
+// next step of a multi-step form, it does not send the application.
 const NON_SUBMIT_LABEL =
-  /(?:^|[^\p{L}\p{N}])(?:next|continue|back|previous|cancel|save(?:\s+(?:as|a))?\s+draft|save\s*(?:&|and)\s*continue|search|filter|filters|apply\s+filters?|log\s*in|login|sign\s*in|sign\s*up|register|weiter|zur[uü]ck|abbrechen|suchen|entwurf\s+speichern|suivant|pr[eé]c[eé]dent|annuler|rechercher|siguiente|anterior|cancelar|buscar|avanti|indietro|annulla|cerca|volgende|vorige|annuleren|zoeken|vazhdo|k[eë]rko|kthehu|anulo)(?:$|[^\p{L}\p{N}])/iu
+  /(?:^|[^\p{L}\p{N}])(?:next|continue|back|previous|cancel|review|preview|save(?:\s+(?:as|a))?\s+draft|save\s*(?:&|and)\s*continue|search|filter|filters|apply\s+filters?|log\s*in|login|sign\s*in|sign\s*up|register|weiter|zur[uü]ck|abbrechen|suchen|entwurf\s+speichern|(?:[uü]ber)?pr[uü]fen|(?:ueber)?pruefen|suivant|pr[eé]c[eé]dent|annuler|rechercher|v[eé]rifier|siguiente|anterior|cancelar|buscar|revisar|avanti|indietro|annulla|cerca|rivedi|volgende|vorige|annuleren|zoeken|controleren|vazhdo|k[eë]rko|kthehu|anulo|shqyrto)(?:$|[^\p{L}\p{N}])/iu
 
 const APPLICATION_FIELD_HINT =
   /(?:^|[^\p{L}\p{N}])(?:name|first[_-]?name|last[_-]?name|given[-_]?name|family[-_]?name|full[-_]?name|resume|cv|cover[_-]?letter|vorname|nachname|lebenslauf|anschreiben|bewerbung|pr[eé]nom|nom|candidature|emri|mbiemri|aplikim|nombre|apellido|solicitud|candidatura|curr[ií]cul[ou]m?|cognome|voornaam|achternaam|sollicitatie)(?:$|[^\p{L}\p{N}])/iu
@@ -125,6 +127,22 @@ function isNativeSubmitControl(
     return declaredType === "submit" || (isSubmitEvent && control.type === "submit")
   }
   return false
+}
+
+/**
+ * The browser's own constraint validation will stop this press from submitting: a native submit
+ * of a validating form that holds an invalid field. Reads `validity` instead of calling
+ * `checkValidity()`, which would fire `invalid` events at the page.
+ */
+function nativeValidationBlocks(control: Element, form: HTMLFormElement | null): boolean {
+  if (!form || form.hasAttribute("novalidate")) return false
+  if (!(control instanceof HTMLButtonElement || control instanceof HTMLInputElement)) return false
+  if (control.type !== "submit" && control.type !== "image") return false
+  if (control.hasAttribute("formnovalidate")) return false
+  return [...form.elements].some((field) => {
+    const candidate = field as Element & { willValidate?: boolean; validity?: ValidityState }
+    return candidate.willValidate === true && candidate.validity?.valid === false
+  })
 }
 
 function isFinalControl(
@@ -239,8 +257,23 @@ export function installPersonSendObserver(options: PersonSendObserverOptions): (
       if (intent.reported) return
     }
     if (!isFinalControl(doc, control, form, isSubmit)) return
-    intent = { form, control, at: now, reported: true }
-    options.onPressed({ pressedAt: now, origin: doc.defaultView?.location.origin ?? "" })
+    const report = () => {
+      intent = { form, control, at: now, reported: true }
+      options.onPressed({ pressedAt: now, origin: doc.defaultView?.location.origin ?? "" })
+    }
+    if (!isSubmit && nativeValidationBlocks(control, form)) {
+      // The browser will refuse this submission and show its validation message, unless the
+      // page's own click handler takes the press over (cancels the default and sends by script).
+      // Nothing navigates before then, so the decision can wait for the click to finish.
+      intent = { form, control, at: now, reported: false }
+      const view = doc.defaultView ?? globalThis
+      view.setTimeout(() => {
+        if (event.defaultPrevented && options.isActive() && intent?.control === control && !intent.reported)
+          report()
+      }, 0)
+      return
+    }
+    report()
   }
 
   doc.addEventListener("keydown", onKeydown, true)

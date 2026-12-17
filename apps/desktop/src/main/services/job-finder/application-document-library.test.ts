@@ -5,10 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApplicationQuestionRecordSchema,
   ApplicationRecordSchema,
+  type JobCoverLetter,
 } from "@nestor/contracts";
 import { createDocumentTestSeed } from "../../adapters/document-test-seed.test-support";
 import { CandidateAssetLibrary } from "./candidate-asset-library";
-import { ApplicationDocumentLibrary } from "./application-document-library";
+import {
+  ApplicationDocumentLibrary,
+  JOB_COVER_LETTER_EDIT_KEPT,
+} from "./application-document-library";
 
 describe("ApplicationDocumentLibrary", () => {
   let temporaryDirectory: string;
@@ -409,6 +413,159 @@ describe("ApplicationDocumentLibrary", () => {
       const stored = await library.getJobCoverLetter(job.id);
       expect(stored?.text).toBe("Drafted from long experience.");
     });
+
+    /** A library whose clock moves on with every reading, as real saves do. */
+    function libraryWithClock() {
+      let second = 0;
+      return new ApplicationDocumentLibrary(
+        path.join(temporaryDirectory, "documents"),
+        new CandidateAssetLibrary(path.join(temporaryDirectory, "assets")),
+        () => new Date(Date.UTC(2026, 7, 10, 10, 0, second++)),
+      );
+    }
+
+    it("keeps the letter the person saves while a draft is still being written", async () => {
+      const { job, profile } = createGrounding();
+      let saved: JobCoverLetter | undefined;
+      const drafted = await library.draftJobCoverLetter({
+        job,
+        profile,
+        write: async () => {
+          // The person saves their own words while the model still writes.
+          saved = await library.saveJobCoverLetter({ job, text: SHORTLISTED });
+          return { ok: true as const, text: "A draft that never saw the edit." };
+        },
+      });
+      expect(drafted).toEqual({ ok: false, reason: JOB_COVER_LETTER_EDIT_KEPT });
+      expect(saved).toMatchObject({ text: SHORTLISTED, authorship: "user_edited" });
+      expect(await library.getJobCoverLetter(job.id)).toEqual(saved);
+      expect(
+        await library.getLatestApprovedCoverLetter(job.id, "application_1"),
+      ).toMatchObject({ content: SHORTLISTED, authorship: "user_edited" });
+
+      // A draft asked for after that save is the person's later choice.
+      const redrafted = await library.draftJobCoverLetter({
+        job,
+        profile,
+        write: () => Promise.resolve({ ok: true, text: "A fresh draft." }),
+      });
+      expect(redrafted).toMatchObject({
+        ok: true,
+        letter: { text: "A fresh draft.", authorship: "system_grounded", revision: 2 },
+      });
+    });
+
+    it("still stores a draft when only another draft landed while it was written", async () => {
+      const { job, profile } = createGrounding();
+      const drafted = await library.draftJobCoverLetter({
+        job,
+        profile,
+        write: async () => {
+          await library.draftJobCoverLetter({
+            job,
+            profile,
+            write: () => Promise.resolve({ ok: true, text: "An earlier draft." }),
+          });
+          return { ok: true as const, text: "The draft that finished last." };
+        },
+      });
+      expect(drafted).toMatchObject({
+        ok: true,
+        letter: { text: "The draft that finished last.", revision: 2 },
+      });
+    });
+
+    it("uses whichever letter the person saved last, in Shortlisted or for this application", async () => {
+      const clocked = libraryWithClock();
+      const { job, applicationRecord } = createGrounding();
+      await clocked.saveEditedCoverLetter({
+        job,
+        applicationRecord,
+        text: "The letter I corrected in Applications.",
+      });
+      // Shortlisted says its saved letter is used: a later save there wins
+      // over the application's older edit.
+      await clocked.saveJobCoverLetter({ job, text: SHORTLISTED });
+      expect(
+        await clocked.getLatestApprovedCoverLetter(job.id, applicationRecord.id),
+      ).toMatchObject({
+        content: SHORTLISTED,
+        job: { applicationRecordId: null },
+      });
+      // And the other way round: a later edit for the application wins.
+      const laterOwnEdit = await clocked.saveEditedCoverLetter({
+        job,
+        applicationRecord,
+        text: "Corrected again for this application.",
+      });
+      expect(
+        await clocked.getLatestApprovedCoverLetter(job.id, applicationRecord.id),
+      ).toEqual(laterOwnEdit);
+      // An application with no edit of its own reads the Shortlisted letter.
+      expect(
+        await clocked.getLatestApprovedCoverLetter(job.id, "application_2"),
+      ).toMatchObject({ content: SHORTLISTED });
+    });
+
+    it("keeps the person's edit over a draft written later in the other place", async () => {
+      const clocked = libraryWithClock();
+      const grounding = createGrounding();
+      const { job, applicationRecord, profile } = grounding;
+      await clocked.saveJobCoverLetter({ job, text: SHORTLISTED });
+      const proposed = await clocked.propose({
+        kind: "cover_letter",
+        grounding,
+        writtenContent: "The letter the run wrote for this application.",
+      });
+      await clocked.approve(proposed.id, proposed.revision);
+      expect(
+        await clocked.getLatestApprovedCoverLetter(job.id, applicationRecord.id),
+      ).toMatchObject({ content: SHORTLISTED });
+
+      const ownEdit = await clocked.saveEditedCoverLetter({
+        job,
+        applicationRecord,
+        text: "My letter for this application.",
+      });
+      await clocked.draftJobCoverLetter({
+        job,
+        profile,
+        write: () => Promise.resolve({ ok: true, text: "A later Shortlisted draft." }),
+      });
+      expect(
+        await clocked.getLatestApprovedCoverLetter(job.id, applicationRecord.id),
+      ).toEqual(ownEdit);
+      // With no edit anywhere for it, an application reads the job's draft.
+      expect(
+        await clocked.getLatestApprovedCoverLetter(job.id, "application_2"),
+      ).toMatchObject({ content: "A later Shortlisted draft." });
+    });
+  });
+
+  it("keeps a long application question with its document, clipped only past 20,000 characters", async () => {
+    const base = createGrounding();
+    const longPrompt =
+      "Describe a cross-team project you led, what you owned, and the measurable result. "
+        .repeat(60)
+        .trim();
+    expect(longPrompt.length).toBeGreaterThan(2_000);
+    const proposed = await library.propose({
+      kind: "short_response",
+      grounding: { ...base, question: { ...base.question, prompt: longPrompt } },
+      writtenContent: "My answer.",
+    });
+    expect(proposed.question?.prompt).toBe(longPrompt);
+
+    const clipped = await library.propose({
+      kind: "short_response",
+      grounding: {
+        ...base,
+        question: { ...base.question, prompt: "x".repeat(25_000) },
+      },
+      writtenContent: "My answer.",
+    });
+    expect(clipped.question?.prompt).toHaveLength(20_000);
+    expect(clipped.question?.prompt.endsWith("…")).toBe(true);
   });
 
   it("proposes only profile-backed text with exact job and question lineage", async () => {

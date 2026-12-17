@@ -117,32 +117,37 @@ export function hasUniquePostingTargetWithCheck(
 ): boolean {
   const parsed = NodeURL.parse(`https://${target}`);
   if (!parsed || isNonPostingApplyParsed(parsed)) return false;
-  const segments = parsed.pathname.split("/").filter(Boolean);
-  const leaf = segments.at(-1);
-  if (leaf && segments.length >= 2) {
-    if (
-      UUID_SEGMENT.test(leaf) &&
-      (!GENERIC_FORM_CONTAINER_SEGMENTS.has(segments.at(-2)!.toLowerCase()) ||
-        hasRequisitionContext(segments.slice(0, -2)))
-    )
-      return true;
-    if (EXPLICIT_REQUISITION_CODE_RE.test(leaf)) return true;
-    if (isStrongPostingIdSegment(leaf)) {
-      const parent = segments.at(-2)?.toLowerCase();
-      const grandParent = segments.at(-3)?.toLowerCase();
-      if (
-        (parent && POSTING_CONTAINER_SEGMENTS.has(parent)) ||
-        (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
-      ) {
-        return true;
-      }
-    }
-  }
   if (parsed.search) {
     for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
       if (!UNIQUE_POSTING_ID_PARAMS.has(rawKey.toLowerCase())) continue;
       const value = rawValue.trim();
       if (value && isStrongPostingIdSegment(value)) return true;
+    }
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  const leaf = segments.at(-1);
+  if (leaf && segments.length >= 2) {
+    const parent = segments.at(-2)!.toLowerCase();
+    if (GENERIC_FORM_CONTAINER_SEGMENTS.has(parent)) {
+      if (
+        UUID_SEGMENT.test(leaf) &&
+        hasRequisitionContext(segments.slice(0, -2))
+      ) {
+        return true;
+      }
+      if (EXPLICIT_REQUISITION_CODE_RE.test(leaf)) return true;
+      return false;
+    }
+    if (UUID_SEGMENT.test(leaf)) return true;
+    if (EXPLICIT_REQUISITION_CODE_RE.test(leaf)) return true;
+    if (isStrongPostingIdSegment(leaf)) {
+      const grandParent = segments.at(-3)?.toLowerCase();
+      if (
+        POSTING_CONTAINER_SEGMENTS.has(parent) ||
+        (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
+      ) {
+        return true;
+      }
     }
   }
   return false;

@@ -394,6 +394,36 @@ it("freezes every To review job with a ready resume through the shortlisted filt
   ).toEqual([ids[0], ids[1]].sort());
 });
 
+it("follows every job still writing its resume, past the first 200, so the chat continues for all of them", async () => {
+  const ids = add(205);
+  for (const id of ids) unapprove(id, "writing");
+  const { ctx } = context(ids);
+  const { watchRun } = ctx.session as unknown as {
+    watchRun: ReturnType<typeof vi.fn>;
+  };
+  await record(ctx, { ids });
+  const result = await assistantApplicationCommands()
+    .find((t) => t.name === "apply_to_jobs")!
+    .execute({ selection: { ids } }, ctx);
+  expect(result.data).toMatchObject({
+    queued: 0,
+    notReady: 205,
+    resumePrepBatchId: "result_set_1",
+  });
+  expect(result.data).not.toHaveProperty("resumePrepBatchIds");
+  expect(result.summary).toContain("205 jobs are still writing resumes");
+  expect(watchRun).toHaveBeenCalledTimes(1);
+  const [ref, what] = watchRun.mock.calls[0] as [
+    { kind: string; id: string; jobIds: string[] },
+    string,
+  ];
+  expect(ref).toMatchObject({ kind: "apply_queue", id: "result_set_1" });
+  expect([...ref.jobIds].sort()).toEqual(ids.map(String).sort());
+  expect(what).toBe(
+    "Resumes finishing for the Apply request the person started",
+  );
+});
+
 /** The job back in To review with its resume not approved (or still writing). */
 function unapprove(id: number, state: "ready" | "writing" = "ready") {
   jobs

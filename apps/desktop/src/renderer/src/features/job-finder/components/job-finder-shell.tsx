@@ -100,6 +100,9 @@ const StartupResetRecoveryBanner = lazy(async () => ({
   default: (await import("./startup-reset-recovery-banner"))
     .StartupResetRecoveryBanner,
 }));
+const CompanionUpdateBanner = lazy(async () => ({
+  default: (await import("./companion-update-banner")).CompanionUpdateBanner,
+}));
 
 interface JobFinderShellProps {
   children: ReactNode;
@@ -1489,6 +1492,7 @@ export function JobFinderShell({
                 the kept lists, so the container itself is not keyed. */}
             <Suspense fallback={null}>
               <StartupResetRecoveryBanner key={location.pathname} />
+              <CompanionUpdateBanner />
               <AiServicePausedLine />
             </Suspense>
             {children}

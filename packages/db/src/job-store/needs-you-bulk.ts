@@ -2794,7 +2794,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       sql(`UPDATE needs_you SET resolved_at = ? WHERE id IN (SELECT value FROM json_each(?))
         AND resolved_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM application_needs_you n JOIN applications a ON a.id = n.application_id
-          WHERE n.task_id = needs_you.id AND n.attempt <= a.attempt
+          WHERE n.task_id = needs_you.id AND n.attempt = a.attempt
             AND a.state IN ('queued', 'running', 'submitting', 'needs_you', 'failed'))
         AND NOT EXISTS (SELECT 1 FROM source_needs_you s WHERE s.task_id = needs_you.id)`).run(
         now,

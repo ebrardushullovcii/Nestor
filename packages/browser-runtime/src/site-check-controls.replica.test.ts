@@ -29,7 +29,8 @@ beforeAll(async () => {
     if (request.url === "/application-changing") {
       response.end(`<!doctype html><h1>Processing</h1><script>
         let count = 0;
-        setInterval(() => document.querySelector('h1').textContent = 'Processing ' + ++count, 40);
+        const timer = setInterval(() => document.querySelector('h1').textContent = 'Processing ' + ++count, 40);
+        addEventListener('stop-changing', () => clearInterval(timer));
       </script>`);
       return;
     }
@@ -81,24 +82,83 @@ test("apply wait returns after the success document commits and becomes quiet", 
   }
 });
 
-test.each(["/application-changing", "/application-pending"])(
-  "apply wait uses the full requested time on %s",
-  async (path) => {
-    const page = await browser.newPage();
-    try {
-      await page.goto(`${origin}${path}`);
-      const hands = createApplyPageHands(
-        createPlaywrightApplyPageMechanics(page),
+test("apply wait stays pending while the page keeps changing, then returns once mutations stop", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${origin}/application-changing`);
+    const hands = createApplyPageHands(
+      createPlaywrightApplyPageMechanics(page),
+    );
+    let settled = false;
+    // Ask for far longer than this test may run: only an erroneous early settle
+    // can end the wait while mutations continue, and only the post-stop quiet
+    // window can end it afterwards.
+    const waited = hands.wait(10 * 60_000).then(() => {
+      settled = true;
+    });
+    const startCount = await page.evaluate(() => {
+      const match = /\d+/u.exec(
+        document.querySelector("h1")?.textContent ?? "",
       );
-      const started = performance.now();
-      await hands.wait(650);
-      expect(performance.now() - started).toBeGreaterThanOrEqual(649);
-      expect(page.url()).toBe(`${origin}${path}`);
-    } finally {
-      await page.close();
-    }
-  },
-);
+      return match ? Number(match[0]) : 0;
+    });
+    await page.waitForFunction(
+      (target) => {
+        const match = /\d+/u.exec(
+          document.querySelector("h1")?.textContent ?? "",
+        );
+        return match !== null && Number(match[0]) >= target;
+      },
+      startCount + 10,
+    );
+    await page.evaluate(() => true);
+    expect(settled).toBe(false);
+    expect(page.url()).toBe(`${origin}/application-changing`);
+
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("stop-changing"));
+    });
+    await waited;
+    expect(settled).toBe(true);
+    expect(page.url()).toBe(`${origin}/application-changing`);
+  } finally {
+    await page.close();
+  }
+});
+
+test("apply wait stays pending on an idle page with no observed progress, and finishes once progress settles or a finite wait elapses", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${origin}/application-pending`);
+    const hands = createApplyPageHands(
+      createPlaywrightApplyPageMechanics(page),
+    );
+    let settled = false;
+    const waited = hands.wait(10 * 60_000).then(() => {
+      settled = true;
+    });
+    // Let the page's own timer queue advance past the 240 ms quiet window with
+    // no DOM mutation or navigation; wait() must not settle early on an idle page.
+    await page.evaluate(
+      () => new Promise<void>((resolve) => setTimeout(resolve, 400)),
+    );
+    await page.evaluate(() => true);
+    expect(settled).toBe(false);
+    expect(page.url()).toBe(`${origin}/application-pending`);
+
+    await page.evaluate(() => {
+      document.body.dataset.ready = "true";
+    });
+    await waited;
+    expect(settled).toBe(true);
+
+    // A short finite wait on an idle page still completes on its own.
+    await hands.wait(50);
+    expect(page.url()).toBe(`${origin}/application-pending`);
+  } finally {
+    await page.close();
+  }
+});
 
 test.each(["click", "set_checkbox"] as const)(
   "%s on a closed-root checkbox in a cross-origin iframe is trusted and enables Submit",
