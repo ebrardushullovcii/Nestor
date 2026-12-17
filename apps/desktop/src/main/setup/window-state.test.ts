@@ -57,99 +57,132 @@ describe("main window state", () => {
     ).toBeNull();
   });
 
-  test("reuses a saved position when it still intersects an attached display", () => {
-    expect(
-      resolveMainWindowBounds(
-        {
-          x: 2100,
-          y: 80,
-          width: 1400,
-          height: 900,
-          displayMode: "normal",
-        },
-        { width: 1440, height: 920 },
-        [
-          {
-            bounds: { x: 0, y: 0, width: 1920, height: 1080 },
-          },
-          {
-            bounds: { x: 1920, y: 0, width: 2560, height: 1440 },
-          },
-        ],
-      ),
-    ).toEqual({
-      x: 2100,
-      y: 80,
-      width: 1400,
-      height: 900,
+  const primary = {
+    id: 1,
+    scaleFactor: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+  };
+
+  test("reuses a saved position on an attached secondary display", () => {
+    const area = { x: 1920, y: 0, width: 2560, height: 1440 };
+    const second = { ...primary, id: 2, bounds: area, workArea: area };
+    const saved = { x: 2100, y: 80, width: 1400, height: 900 };
+    expect(resolveMainWindowBounds(saved, primary, second)).toEqual({
+      display: second,
+      options: { ...saved, minWidth: 1024, minHeight: 720 },
     });
   });
 
   test("moves partially off-screen restored bounds back into the display work area", () => {
+    const saved = { x: 230, y: -43, width: 1440, height: 920 };
     expect(
-      resolveMainWindowBounds(
-        {
-          x: 230,
-          y: -43,
-          width: 1440,
-          height: 920,
-          displayMode: "normal",
-        },
-        { width: 1440, height: 920 },
-        [
-          {
-            bounds: { x: 0, y: 0, width: 1920, height: 1080 },
-            workArea: { x: 0, y: 0, width: 1920, height: 1040 },
-          },
-        ],
-      ),
-    ).toEqual({
-      x: 230,
-      y: 0,
-      width: 1440,
-      height: 920,
-    });
+      resolveMainWindowBounds(saved, primary, primary).options,
+    ).toMatchObject({ ...saved, y: 0 });
   });
+
   test("drops an off-screen position while keeping the saved size", () => {
-    expect(
-      resolveMainWindowBounds(
-        {
-          x: 4000,
-          y: 100,
-          width: 1400,
-          height: 900,
-          displayMode: "normal",
-        },
-        { width: 1440, height: 920 },
-        [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }],
-      ),
-    ).toEqual({
+    const saved = { x: 4000, y: 100, width: 1400, height: 900 };
+    expect(resolveMainWindowBounds(saved, primary, primary).options).toEqual({
+      x: 260,
+      y: 70,
       width: 1400,
       height: 900,
+      minWidth: 1024,
+      minHeight: 720,
     });
   });
 
+  const laptop = {
+    ...primary,
+    bounds: { x: 0, y: 0, width: 1470, height: 956 },
+    workArea: { x: 0, y: 0, width: 1470, height: 860 },
+  };
   test("fits a first-launch window to a small laptop screen", () => {
-    // A 13-inch MacBook with the Dock showing: 1470 wide, about 860 usable.
     expect(
-      resolveMainWindowBounds(
-        null,
-        { width: 1440, height: 920 },
-        [{ bounds: { x: 0, y: 0, width: 1470, height: 956 } }],
-        { width: 1470, height: 860 },
-      ),
-    ).toEqual({ width: 1440, height: 860 });
+      resolveMainWindowBounds({ width: 1440, height: 920 }, laptop, undefined)
+        .options,
+    ).toMatchObject({ width: 1440, height: 860 });
   });
 
   test("fits a size saved on a display that is no longer attached", () => {
     expect(
       resolveMainWindowBounds(
-        { x: 4000, y: 100, width: 2200, height: 1300, displayMode: "normal" },
-        { width: 1440, height: 920 },
-        [{ bounds: { x: 0, y: 0, width: 1470, height: 956 } }],
-        { width: 1470, height: 860 },
-      ),
-    ).toEqual({ width: 1470, height: 860 });
+        { x: 4000, y: 100, width: 2200, height: 1300 },
+        laptop,
+        laptop,
+      ).options,
+    ).toEqual({
+      x: 0,
+      y: 0,
+      width: 1470,
+      height: 860,
+      minWidth: 1024,
+      minHeight: 720,
+    });
+  });
+
+  test("uses the restored monitor's usable area, including a top taskbar and negative origin", () => {
+    const second = {
+      id: 2,
+      scaleFactor: 2,
+      bounds: { x: -960, y: 0, width: 960, height: 540 },
+      workArea: { x: -960, y: 24, width: 960, height: 516 },
+    };
+    const saved = { x: -860, y: 40, width: 1440, height: 920 };
+    expect(
+      resolveMainWindowBounds(saved, primary, second, "win32").options,
+    ).toEqual({
+      ...second.workArea,
+      minWidth: 960,
+      minHeight: 516,
+    });
+  });
+
+  test.each([
+    [1.25, 1536, 826],
+    [1.5, 1280, 688],
+  ])(
+    "leaves room for native rounding at %sx on Windows",
+    (scaleFactor, width, height) => {
+      const display = {
+        ...primary,
+        scaleFactor,
+        workArea: { x: 0, y: 0, width, height },
+      };
+      const saved = { x: 0, y: 0, width, height };
+      const { options } = resolveMainWindowBounds(
+        saved,
+        display,
+        display,
+        "win32",
+      );
+      expect(options).toMatchObject({
+        x: 4,
+        y: 4,
+        width: width - 8,
+        height: height - 8,
+      });
+      expect(options.minHeight).toBeLessThanOrEqual(options.height);
+      expect(
+        resolveMainWindowBounds(saved, display, display, "darwin").options,
+      ).toMatchObject(saved);
+    },
+  );
+
+  test("grows a saved small window inward when the normal minimum applies again", () => {
+    expect(
+      resolveMainWindowBounds(
+        { x: 960, y: 524, width: 960, height: 516 },
+        primary,
+        primary,
+      ).options,
+    ).toMatchObject({
+      x: 896,
+      y: 320,
+      width: 1024,
+      height: 720,
+    });
   });
 
   test("round-trips the persisted state through the desktop user data directory", () => {

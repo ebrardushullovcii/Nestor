@@ -12,9 +12,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DesktopWindowControlsState } from "@nestor/contracts";
 import {
+  bindMainWindowDisplay,
   bindMainWindowStatePersistence,
   loadMainWindowState,
-  restoreMainWindowBounds,
+  mainWindowPlacement,
   type RestoredMainWindowBounds,
 } from "./window-state";
 import {
@@ -489,23 +490,15 @@ export function createMainWindow(currentDir: string) {
   const isMac = process.platform === "darwin";
   const isWindows = process.platform === "win32";
   const savedState = loadMainWindowState();
-  const restoredBounds = restoreMainWindowBounds(
-    defaultMainWindowBounds,
-    savedState,
+  const requested = resolveStartupWindowSize(
+    startupGeometry,
+    savedState ?? defaultMainWindowBounds,
+    screen.getPrimaryDisplay().workArea,
   );
+  const { display, options } = mainWindowPlacement(requested);
   const brandIcons = !isMac ? resolveBrandIconPaths(app.getAppPath()) : null;
   const mainWindow = new BrowserWindow({
-    // Only an explicit geometry request consults the primary display work
-    // area; without one, the existing bounds path is preserved untouched.
-    ...(startupGeometry
-      ? resolveStartupWindowSize(
-          startupGeometry,
-          restoredBounds,
-          screen.getPrimaryDisplay().workArea,
-        )
-      : restoredBounds),
-    minWidth: 1024,
-    minHeight: 720,
+    ...options,
     show: true,
     title: "Nestor",
     ...(brandIcons ? { icon: brandIcons.appIcon } : {}),
@@ -521,6 +514,7 @@ export function createMainWindow(currentDir: string) {
     },
   });
 
+  bindMainWindowDisplay(mainWindow, display);
   bindWindowControlsState(mainWindow);
   if (startupGeometry?.zoomFactor !== undefined) {
     bindStartupWindowZoom(mainWindow, startupGeometry.zoomFactor);
