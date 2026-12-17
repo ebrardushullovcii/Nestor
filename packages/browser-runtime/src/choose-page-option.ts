@@ -62,9 +62,18 @@ const POLL_MS = 25;
 /** Names a list found beside its control, so later reads find the same one. */
 const LIST_MARK = "data-nestor-option-list";
 
-/** Spelling only: spacing, case and Unicode forms do not make a different choice. */
+/**
+ * The state a screen reader hears after a row's name: Workday's prompt rows
+ * read "Kosovo (+383) not checked", a chosen pill "Kosovo (+383), press
+ * delete to clear value.". It is not part of the choice.
+ */
+const ANNOUNCED_STATE =
+  /^(.*?\S)(?:,?\s+not\s+checked|,?\s*press\s+delete\s+to\s+clear\s+value)\.?\s*$/iu;
+
+/** Spelling only: spacing, case, Unicode forms and announced state do not make a different choice. */
 export function normalizeOptionLabel(value: string): string {
-  return value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
+  const name = ANNOUNCED_STATE.exec(value)?.[1] ?? value;
+  return name.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
 }
 
 // "Select…", "-- Choose one --" or a blank row holds the place of a choice.
@@ -80,7 +89,11 @@ const NO_RESULTS_ROW =
 const NO_RESULTS =
   /\bno\s+(?:matching\s+)?(?:options?|results?|matches|items?)(?:\s+(?:found|available|to\s+(?:display|show)|returned))?\b|\bnothing\s+found\b|\b0\s+(?:results?|options?|matches|items?)\b/iu;
 
-const missing = (label: string, offeredOptions: string[]): ApplyWriteResult => {
+const missing = (
+  label: string,
+  offeredOptions: string[],
+  note = "",
+): ApplyWriteResult => {
   const wanted = normalizeOptionLabel(label);
   const matching = wanted
     ? offeredOptions
@@ -99,7 +112,7 @@ const missing = (label: string, offeredOptions: string[]): ApplyWriteResult => {
     ok: false,
     reason: "option_not_offered",
     offeredOptions,
-    error: `The list did not offer "${label}".${hint}`,
+    error: `The list did not offer "${label}".${note}${hint}`,
   };
 };
 
@@ -517,14 +530,22 @@ export async function inspectPagePicker(
     withListboxReader(
       (element, input: { checkPicker: boolean; mark: string }, readFacts) => {
         const checkPicker = input.checkPicker;
+        // A prompt's own box: a search box inside it (Workday's source and
+        // phone-code prompts name no list on the input) is its picker.
+        const pickerBox =
+          "[role='combobox'], [data-prompt], [data-automation-id*='multiSelect' i], [data-automation-id*='selectWidget' i]";
         if (checkPicker) {
           const isPicker =
             !element.matches(
               "input[type='checkbox'], input[type='radio'], input[type='file'], [role='checkbox'], [role='radio'], [role='switch']",
             ) &&
-            element.matches(
+            (element.matches(
               "select, [role='combobox'], [aria-haspopup='listbox' i], [aria-autocomplete='list' i], [aria-autocomplete='both' i], [aria-controls], [aria-owns]",
-            );
+            ) ||
+              (element.matches(
+                "input:not([type]), input[type='text' i], input[type='search' i]",
+              ) &&
+                element.parentElement?.closest(pickerBox) != null));
           if (!isPicker) return { kind: "not_picker" as const };
         }
         if (element instanceof HTMLSelectElement) {
@@ -549,9 +570,7 @@ export async function inspectPagePicker(
           };
         }
         const ariaExpanded = element.getAttribute("aria-expanded");
-        const wrapper = element.closest(
-          "[role='combobox'], [data-prompt], [data-automation-id*='multiSelect' i], [data-automation-id*='selectWidget' i]",
-        );
+        const wrapper = element.closest(pickerBox);
         const alreadyExpanded =
           ariaExpanded === "true" ||
           Boolean(
@@ -1493,20 +1512,47 @@ function optionRowLabels(
 ): Map<Element, string> {
   const labels = new Map<Element, string>();
   const first = new Map<string, Element>();
+  // A row's name without the state only a screen reader hears after it
+  // (Workday: "Kosovo (+383) not checked", a pill's "…, press delete to
+  // clear value."). State words the row shows on screen stay in its name.
+  const announced =
+    /^(.*?\S)(?:,?\s+(?:not\s+)?checked|,?\s*press\s+delete\s+to\s+clear\s+value)\.?\s*$/iu;
+  const seen = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+    if (
+      !(node instanceof Element) ||
+      node.getAttribute("aria-hidden") === "true"
+    )
+      return "";
+    const style = getComputedStyle(node);
+    return style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.clip === "rect(0px, 0px, 0px, 0px)" ||
+      style.clipPath === "inset(50%)"
+      ? ""
+      : Array.from(node.childNodes).map(seen).join(" ");
+  };
+  const named = (row: Element, value: string) => {
+    const stated = announced.exec(value);
+    if (!stated?.[1] || stated[1].trim().toLowerCase() === "not") return value;
+    return announced.test(seen(row).replace(/\s+/gu, " ").trim())
+      ? value
+      : stated[1];
+  };
   for (const row of rows) {
     let text = cache.get(row);
     if (text === undefined) {
       const useDisplay = row.matches(
         "[role='option']:is([aria-selected],[aria-checked]):not([aria-label],[aria-labelledby])",
       );
-      text = name(row, label, useDisplay) || name(row, label);
+      text = named(row, name(row, label, useDisplay) || name(row, label));
       cache.set(row, text);
     }
     const key = text.normalize("NFKC").toLowerCase();
     const previous = first.get(key);
     if (previous) {
-      labels.set(previous, name(previous, label));
-      labels.set(row, name(row, label));
+      labels.set(previous, named(previous, name(previous, label)));
+      labels.set(row, named(row, name(row, label)));
     } else {
       first.set(key, row);
       labels.set(row, text);
@@ -3989,6 +4035,12 @@ async function chooseFromList(
         if (!offered.has(normalizeOptionLabel(option)))
           offered.set(normalizeOptionLabel(option), option);
     };
+    // The list's own search answered the whole label with its empty-state
+    // row: that covers nested rows the top level does not show.
+    const searchedNone =
+      hasSearch && first.kind === "settled" && first.state.noResults
+        ? ` The list's own search for "${label}" showed no matches.`
+        : "";
     if (first.kind === "settled") {
       if (first.state.hasExpandableBranches) {
         await expandCollapsedBranches(first.list, wanted, signal);
@@ -4193,12 +4245,12 @@ async function chooseFromList(
         offered.size > 0
           ? [...new Set([...whole.options, ...offered.values()])]
           : whole.options;
-      outcome = missing(label, merged);
+      outcome = missing(label, merged, searchedNone);
       return outcome;
     }
     outcome =
       offered.size > 0
-        ? missing(label, [...offered.values()])
+        ? missing(label, [...offered.values()], searchedNone)
         : uncertain(
             "The list offered no selectable choices after searching, so its choices could not be confirmed.",
           );

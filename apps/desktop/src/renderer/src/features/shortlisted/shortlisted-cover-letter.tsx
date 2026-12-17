@@ -117,6 +117,9 @@ function JobLetter(props: {
         setEditing(null);
       } else {
         setError(aiAccessWait(result.reason)?.cause ?? result.reason);
+        // Read the saved letter again: the person may have saved their own
+        // here or elsewhere while this draft was written, and it was kept.
+        setLoadAttempt((attempt) => attempt + 1);
       }
     } catch {
       if (alive.current) setError(WRITE_FAILED);

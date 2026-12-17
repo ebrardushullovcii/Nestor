@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Request } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { CandidateProfileSchema } from "@nestor/contracts";
 import {
@@ -117,10 +117,24 @@ test("type_keys and type return the city lookup's answer, including when it offe
       (c) => c.id === "city",
     )!.ref!;
 
-    const started = Date.now();
+    let geocodeFinished = false;
+    let geocodeQuery: string | null = null;
+    const onGeocodeFinished = (request: Request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/city-lookup/geocode") {
+        geocodeFinished = true;
+        geocodeQuery = url.searchParams.get("text");
+      }
+    };
+    page.on("requestfinished", onGeocodeFinished);
     const unknown = await raw.typeKeys!(ref, "Prishtina");
-    // The debounce and the geocoder's answer both came before the return.
-    expect(Date.now() - started).toBeGreaterThanOrEqual(1_200);
+    page.off("requestfinished", onGeocodeFinished);
+    // The debounced geocoder response finished and rendered "No options" before typeKeys returned.
+    expect(geocodeFinished).toBe(true);
+    expect(geocodeQuery).toBe("Prishtina");
+    expect(await page.locator("#city-listbox").textContent()).toBe(
+      "No options",
+    );
     expect(unknown).toMatchObject({
       ok: true,
       optionList: { open: true, busy: false, options: [] },

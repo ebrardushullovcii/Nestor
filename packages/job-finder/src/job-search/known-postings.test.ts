@@ -1207,3 +1207,208 @@ test("a changed card with stored v3 evidence is read, not skipped by the browser
     store.close();
   }
 });
+
+test("repeat browser cards refresh on ISO-code salary changes and card-text-only work-mode changes while skipping identical repeats", () => {
+  const store = openStore();
+  try {
+    const cases: Array<{
+      id: string;
+      company?: string;
+      location: string;
+      workModes: FoundJob["workModes"];
+      salaryText?: string | null;
+      cardLocation?: string;
+      cardBody: string;
+      changed: boolean;
+    }> = [
+      // ISO currency codes (previously bypassed by symbol-only regex gate).
+      {
+        id: "iso-eur-changed",
+        location: "Remote",
+        workModes: ["remote"],
+        salaryText: "EUR 60,000",
+        cardLocation: "Remote",
+        cardBody: "EUR 90,000",
+        changed: true,
+      },
+      {
+        id: "iso-chf-changed",
+        location: "Zurich, Switzerland",
+        workModes: ["hybrid"],
+        salaryText: "CHF 120,000",
+        cardLocation: "Zurich, Switzerland",
+        cardBody: "CHF 150,000",
+        changed: true,
+      },
+      {
+        id: "iso-trailing-usd-changed",
+        location: "Remote",
+        workModes: ["remote"],
+        salaryText: "120,000 USD",
+        cardLocation: "Remote",
+        cardBody: "140,000 USD",
+        changed: true,
+      },
+      {
+        id: "iso-newly-disclosed",
+        location: "Berlin, Germany",
+        workModes: ["hybrid"],
+        salaryText: null,
+        cardLocation: "Berlin, Germany",
+        cardBody: "EUR 95,000 / year",
+        changed: true,
+      },
+      {
+        id: "iso-usd-to-cad-same-symbol",
+        location: "Remote",
+        workModes: ["remote"],
+        salaryText: "$150k - $190k USD",
+        cardLocation: "Remote",
+        cardBody: "$150k - $190k CAD",
+        changed: true,
+      },
+      // Card-text-only work-mode changes (locationHint stays a bare place).
+      {
+        id: "text-onsite-to-remote",
+        location: "London, UK",
+        workModes: ["onsite"],
+        cardLocation: "London, UK",
+        cardBody: "Remote",
+        changed: true,
+      },
+      {
+        id: "text-onsite-to-hybrid",
+        location: "London, UK",
+        workModes: ["onsite"],
+        cardLocation: "London, UK",
+        cardBody: "Hybrid • Full-time",
+        changed: true,
+      },
+      {
+        id: "text-remote-to-onsite",
+        location: "London, UK",
+        workModes: ["remote"],
+        cardLocation: "London, UK",
+        cardBody: "Work mode: On-site",
+        changed: true,
+      },
+      {
+        id: "text-place-only-to-hybrid",
+        location: "London, UK",
+        workModes: [],
+        cardLocation: "London, UK",
+        cardBody: "Hybrid London",
+        changed: true,
+      },
+      {
+        id: "text-no-hint-now-remote",
+        location: "Berlin, Germany",
+        workModes: ["onsite"],
+        cardBody: "Fully remote role",
+        changed: true,
+      },
+      // Identical repeats and non-pay/non-mode prose must stay skipped.
+      {
+        id: "iso-eur-same",
+        location: "Remote",
+        workModes: ["remote"],
+        salaryText: "EUR 90,000",
+        cardLocation: "Remote",
+        cardBody: "EUR 90,000 / year",
+        changed: false,
+      },
+      {
+        id: "iso-chf-same",
+        location: "Zurich, Switzerland",
+        workModes: ["hybrid"],
+        salaryText: "CHF 130,000",
+        cardLocation: "Zurich, Switzerland",
+        cardBody: "CHF 130,000\nHybrid (2 days in office)",
+        changed: false,
+      },
+      {
+        id: "iso-trailing-usd-same",
+        location: "Remote",
+        workModes: ["remote"],
+        salaryText: "120,000 USD",
+        cardLocation: "Remote",
+        cardBody: "120,000 USD annually",
+        changed: false,
+      },
+      {
+        id: "prose-not-pay-or-mode",
+        location: "Remote",
+        workModes: ["remote"],
+        salaryText: null,
+        cardLocation: "Remote",
+        cardBody:
+          "Posted 2026\nEUR team building back-office hybrid cloud tools and CAD 3D viewers. Raised EUR 15M Series A.",
+        changed: false,
+      },
+      {
+        id: "company-named-remote-stays-onsite",
+        company: "Remote",
+        location: "London, UK",
+        workModes: ["onsite"],
+        salaryText: null,
+        cardLocation: "London, UK",
+        cardBody: "Not remote. On-site engineering team.",
+        changed: false,
+      },
+    ];
+
+    const saved = store.saveFoundJobs({
+      searchId: "s-iso-mode",
+      jobs: cases.map((entry) =>
+        baseJob({
+          title: `Engineer ${entry.id}`,
+          company: entry.company ?? "Acme Labs",
+          location: entry.location,
+          workModes: entry.workModes,
+          salaryText: entry.salaryText ?? null,
+          url: `https://board.example.test/jobs/${entry.id}`,
+          sourceJobId: entry.id,
+        }),
+      ),
+    });
+    expect(saved.added).toHaveLength(cases.length);
+
+    const cards = cases.map((entry) =>
+      markBrowserExtractedCard(
+        baseCard({
+          url: `https://board.example.test/jobs/${entry.id}`,
+          title: `Engineer ${entry.id}`,
+          companyHint: entry.company ?? "Acme Labs",
+          ...(entry.cardLocation ? { locationHint: entry.cardLocation } : {}),
+          text: [
+            `Engineer ${entry.id}`,
+            entry.company ?? "Acme Labs",
+            ...(entry.cardLocation ? [entry.cardLocation] : []),
+            entry.cardBody,
+          ].join("\n"),
+          sourceJobId: entry.id,
+        }),
+      ),
+    );
+    const changedUrls = cards
+      .filter((_, index) => cases[index]!.changed)
+      .map((card) => card.url);
+
+    expect(
+      filterUnchangedBrowserRefreshUrls(
+        store,
+        cards,
+        cards.map((card) => card.url),
+      ),
+    ).toEqual(changedUrls);
+    const { read, skipped } = partitionBrowserReadCards(store, cards);
+    expect(read.map((card) => card.url)).toEqual(changedUrls);
+    expect(skipped.map((item) => item.reason)).toEqual(
+      cases
+        .filter((entry) => !entry.changed)
+        .map(() => "unchanged_browser_card"),
+    );
+  } finally {
+    store.close();
+  }
+});

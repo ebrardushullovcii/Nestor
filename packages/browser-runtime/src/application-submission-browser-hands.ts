@@ -12,6 +12,11 @@ import {
 } from "@nestor/contracts";
 import type { Page } from "playwright";
 import { watchPagePress } from "./page-press-facts";
+import {
+  armPressReceipt,
+  describePressReceipt,
+  type PressReceipt,
+} from "./press-receipt";
 import { clickPresent, evaluatePresent } from "./present-control";
 import { readVisibleText } from "./visible-page-text";
 import {
@@ -755,6 +760,10 @@ export async function executeExactlyOneFinalAction(
         control,
         facts: initialFacts,
       });
+    const targeted = Boolean(finalActionTargets.get(page)?.targets.length);
+    const pressed = targeted
+      ? actionLocator(page, control.identity.ref)
+      : page.locator(APPLICATION_FINAL_CONTROL_SELECTOR).nth(control.ordinal);
     const finalObservation = observation,
       finalControl = control;
     const pageBefore = initialPage;
@@ -766,10 +775,18 @@ export async function executeExactlyOneFinalAction(
       closing = page.close().catch(() => undefined);
     };
     input.signal?.addEventListener("abort", stopAction, { once: true });
+    let readReceipt: (() => Promise<PressReceipt | null>) | null = null;
     let actionCompleted = false,
       actionError: unknown = null;
     try {
-      if (finalActionTargets.get(page)?.targets.length) {
+      // Listening starts before the press and changes nothing it does.
+      if (pressed && !input.signal?.aborted) {
+        readReceipt = await armPressReceipt(pressed);
+      }
+      if (input.signal?.aborted) {
+        throw new Error("Aborted");
+      }
+      if (targeted) {
         const result = await createPlaywrightApplyPageMechanics(
           page,
           input.signal,
@@ -815,9 +832,22 @@ export async function executeExactlyOneFinalAction(
         return closing;
       });
     const pageAfter = readSafePageUrl(page.url());
-    if (actionError && !privatePage)
+    // Whether the click reached the control, and what an embedded form's own
+    // frame shows now: the top page's text alone cannot say.
+    const receipt = readReceipt
+      ? await withBrowserReadLiveness(page, readReceipt, input.signal).catch(
+          () => null,
+        )
+      : null;
+    if (!privatePage)
       siteMessage = [
-        describeBrowserError(actionError, "The control could not be pressed."),
+        actionError
+          ? describeBrowserError(
+              actionError,
+              "The control could not be pressed.",
+            )
+          : "",
+        describePressReceipt(receipt, control.label),
         siteMessage,
       ]
         .filter(Boolean)

@@ -75,7 +75,8 @@ export type ApplicationDocumentJobLineage = z.infer<
 export const ApplicationDocumentQuestionLineageSchema = z.object({
   runId: NonEmptyStringSchema,
   questionId: NonEmptyStringSchema,
-  prompt: NonEmptyStringSchema.max(2_000),
+  /** Application questions can carry long instructions; the library clips to this. */
+  prompt: NonEmptyStringSchema.max(20_000),
 });
 export type ApplicationDocumentQuestionLineage = z.infer<
   typeof ApplicationDocumentQuestionLineageSchema

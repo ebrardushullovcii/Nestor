@@ -6494,3 +6494,267 @@ test("page_read warms shared textOnEveryPage (leadKey) across sibling batches ev
   releases[3].resolve();
   await boardBRun;
 });
+
+test("page_read labels JSON-LD baseSalary separately as jsonLdSalaryText and instructs preserving visible non-USD currency verbatim", async () => {
+  const requested: ListingCard = {
+    ...card("Senior Robotics Engineer", "robotics-eur"),
+    url: "https://board.example/companies/euro-robotics/jobs/robotics-eur",
+    text: "Senior Robotics Engineer\nEuro Robotics\nParis, France",
+  };
+  const html = `<!doctype html><html><head>
+    <script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "JobPosting",
+      title: "Senior Robotics Engineer",
+      hiringOrganization: { "@type": "Organization", name: "Euro Robotics" },
+      jobLocation: {
+        "@type": "Place",
+        address: {
+          "@type": "PostalAddress",
+          addressLocality: "Paris",
+          addressCountry: "FR",
+        },
+      },
+      baseSalary: {
+        "@type": "MonetaryAmount",
+        currency: "USD",
+        value: {
+          "@type": "QuantitativeValue",
+          unitText: "YEAR",
+          minValue: 70000,
+          maxValue: 90000,
+        },
+      },
+    })}</script>
+  </head><body><main>
+    <h1>Senior Robotics Engineer</h1>
+    <p>€70K - €90K EUR • Paris, France</p>
+    <p>Base salary: EUR 70,000 to 90,000 gross per year. Build autonomous flight controllers.</p>
+  </main></body></html>`;
+
+  let systemPrompt = "";
+  let sentListing:
+    | {
+        pageText: string;
+        published: Record<string, unknown> | null;
+      }
+    | undefined;
+  const result = await readListings({
+    cards: [requested],
+    readPage: () => Promise.resolve({ finalUrl: requested.url, html }),
+    client: {
+      chatWithTools: vi.fn<LLMClient["chatWithTools"]>((messages) => {
+        systemPrompt = String(messages[0]?.content ?? "");
+        const payload = JSON.parse(String(messages[1]?.content ?? "{}")) as {
+          listings: Array<{
+            pageText: string;
+            published: Record<string, unknown> | null;
+          }>;
+        };
+        sentListing = payload.listings[0];
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: [
+              {
+                id: 0,
+                title: "Senior Robotics Engineer",
+                company: "Euro Robotics",
+                location: "Paris, France",
+                workModes: ["onsite"],
+                sourceJobId: "robotics-eur",
+                employmentType: "Full-time",
+                seniority: "Senior",
+                salaryText: "€70K - €90K EUR",
+                canonicalUrl: requested.url,
+                applyUrl: null,
+                closed: false,
+                isListing: true,
+                index: false,
+                matchesRequestedListing: true,
+                fullListingRead: true,
+              },
+            ],
+          }),
+        });
+      }),
+    },
+  });
+
+  expect(systemPrompt).toContain("published.jsonLdSalaryText");
+  expect(systemPrompt).toContain(
+    "never convert currencies, assume $/USD, or let published.jsonLdSalaryText override a visible posting's currency or pay range",
+  );
+  expect(sentListing?.pageText).toContain("€70K - €90K EUR");
+  expect(sentListing?.pageText).toContain(
+    "Base salary: EUR 70,000 to 90,000 gross per year.",
+  );
+  expect(sentListing?.published).toMatchObject({
+    jsonLdSalaryText: "USD 70,000 – 90,000 / year",
+  });
+  expect(sentListing?.published).not.toHaveProperty("salaryText");
+  expect(result.failures).toEqual([]);
+  expect(result.jobs).toHaveLength(1);
+  expect(result.jobs[0]).toMatchObject({
+    company: "Euro Robotics",
+    salaryText: "€70K - €90K EUR",
+  });
+});
+
+test("a redirected posting that lands on another employer's closed vacancy never saves the unrelated body, URL, or structured metadata", async () => {
+  const requested: ListingCard = {
+    ...card(
+      "Principal Software Engineer, Design System",
+      "alpha-design-1137839",
+    ),
+    url: "https://board.example/remote-jobs/principal-design-system-alpha-1137839",
+    text: "Principal Software Engineer, Design System\nAlpha Corp\nWorldwide\nLead the cross-platform design system team.",
+    companyHint: "Alpha Corp",
+    locationHint: "Worldwide",
+    postedAt: "2026-12-10T00:00:00.000Z",
+  };
+  const redirectedUnrelatedUrl =
+    "https://board.example/remote-jobs/automotive-simulation-beta-engineering-1137839";
+  const unrelatedHtml = `<!doctype html><html><head>
+    <script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "JobPosting",
+      title: "Automotive Vehicle Simulation Engineer",
+      hiringOrganization: {
+        "@type": "Organization",
+        name: "Beta Digital Engineering",
+      },
+      datePosted: "2026-11-19",
+      jobLocation: {
+        "@type": "Place",
+        address: { "@type": "PostalAddress", addressCountry: "DE" },
+      },
+    })}</script>
+  </head><body><main>
+    <h1>Automotive Vehicle Simulation Engineer</h1>
+    <p>Beta Digital Engineering — Software Defined Vehicle Simulation and Development.</p>
+    <p>Looks like this career opportunity is no longer available.</p>
+    <a href="https://beta.example/apply/1137839">Apply now</a>
+  </main></body></html>`;
+
+  for (const explicitMatchFlag of [false, undefined] as const) {
+    let systemPrompt = "";
+    const result = await readListings({
+      cards: [requested],
+      readPage: () =>
+        Promise.resolve({
+          finalUrl: redirectedUnrelatedUrl,
+          html: unrelatedHtml,
+        }),
+      client: {
+        chatWithTools: vi.fn<LLMClient["chatWithTools"]>((messages) => {
+          systemPrompt = String(messages[0]?.content ?? "");
+          return Promise.resolve({
+            content: JSON.stringify({
+              jobs: [
+                {
+                  id: 0,
+                  title: requested.title,
+                  company: "Alpha Corp",
+                  location: "Worldwide",
+                  workModes: ["remote"],
+                  sourceJobId: "1137839",
+                  employmentType: null,
+                  seniority: "Principal",
+                  salaryText: null,
+                  canonicalUrl: redirectedUnrelatedUrl,
+                  applyUrl: "https://beta.example/apply/1137839",
+                  closed: true,
+                  isListing: true,
+                  index: false,
+                  ...(explicitMatchFlag !== undefined
+                    ? { matchesRequestedListing: explicitMatchFlag }
+                    : {}),
+                  fullListingRead: false,
+                  postedAtText: "28d ago",
+                  hiringPlaceEvidence: "Germany only",
+                  descriptionSupplement: "Beta Digital Engineering perks",
+                },
+              ],
+            }),
+          });
+        }),
+      },
+    });
+
+    expect(systemPrompt).toContain("matchesRequestedListing=false");
+    expect(result.failures).toEqual([]);
+    expect(result.jobs).toHaveLength(1);
+    const saved = result.jobs[0];
+    expect(saved).toMatchObject({
+      title: requested.title,
+      company: "Alpha Corp",
+      url: requested.url,
+      applyUrl: null,
+      postedAt: "2026-12-10T00:00:00.000Z",
+      hiddenReason: "Closed: this vacancy is no longer accepting applications.",
+      facts: {
+        fullListingRead: false,
+      },
+    });
+    expect(saved.alternateUrls).toBeUndefined();
+    expect(saved.description).toContain(
+      "Lead the cross-platform design system team.",
+    );
+    expect(saved.description).not.toContain("Beta Digital Engineering");
+    expect(saved.description).not.toContain("Vehicle Simulation");
+    expect(saved.facts?.listingCardText ?? "").not.toContain("Detail JobPosting");
+    expect(saved.facts?.listingCardText ?? "").not.toContain("Germany only");
+    expect(saved.facts?.postingDateEvidence?.detail).toBeUndefined();
+  }
+});
+
+test("matchesRequestedListing=false on an open unrelated listing rejects saving the wrong employer's body", async () => {
+  const requested: ListingCard = {
+    ...card("Principal Software Engineer", "alpha-open-redirect"),
+    url: "https://board.example/jobs/alpha-open-redirect",
+    text: "Principal Software Engineer\nAlpha Corp\nWorldwide",
+  };
+  const result = await readListings({
+    cards: [requested],
+    lane: "browser",
+    readPage: () =>
+      Promise.resolve({
+        finalUrl: "https://board.example/jobs/beta-other-role",
+        html: "<main><h1>Vehicle Simulation Engineer</h1><p>Beta Digital Engineering is hiring.</p></main>",
+      }),
+    client: {
+      chatWithTools: vi.fn<LLMClient["chatWithTools"]>(() =>
+        Promise.resolve({
+          content: JSON.stringify({
+            jobs: [
+              {
+                id: 0,
+                title: requested.title,
+                company: "Alpha Corp",
+                location: "Worldwide",
+                workModes: ["remote"],
+                sourceJobId: null,
+                employmentType: null,
+                seniority: null,
+                salaryText: null,
+                closed: false,
+                isListing: true,
+                index: false,
+                matchesRequestedListing: false,
+                fullListingRead: false,
+              },
+            ],
+          }),
+        }),
+      ),
+    },
+  });
+
+  expect(result.jobs).toEqual([]);
+  expect(result.failures).toEqual([
+    expect.objectContaining({
+      url: requested.url,
+      reason: "The landed page showed a different vacancy than the one requested.",
+    }),
+  ]);
+});

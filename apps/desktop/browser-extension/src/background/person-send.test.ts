@@ -162,6 +162,58 @@ test("personSend.watch injects into all frames and newly committed post-takeover
   expect(isWatchingPersonSend(tabId)).toBe(false)
 })
 
+test("personSend.watch fails honestly when no frame of the tab could take the observer", async () => {
+  const ext = setupExtension()
+  const tabId = 77
+  ext.executeScript.mockImplementationOnce(() =>
+    Promise.reject(new Error("Cannot access contents of the page. Extension manifest must request permission to access the respective host.")),
+  )
+  ext.sendMessage.mockImplementationOnce(() =>
+    Promise.reject(new Error("Could not establish connection. Receiving end does not exist.")),
+  )
+
+  await expect(ext.watch({ tabId, enabled: true })).rejects.toMatchObject({
+    name: "CompanionError",
+    code: "person_send_unavailable",
+    message: expect.stringContaining("Cannot access contents of the page"),
+  })
+  expect(isWatchingPersonSend(tabId)).toBe(false)
+
+  // The failed watch leaves no armed state behind: later frames of the tab are not injected.
+  ext.executeScript.mockClear()
+  ext.emitCommitted({ tabId, frameId: 3, url: "https://ats.example/iframe" })
+  expect(ext.executeScript).not.toHaveBeenCalled()
+})
+
+test("personSend.watch is armed when at least one frame took the observer", async () => {
+  const ext = setupExtension()
+
+  // Injected into the main frame; no frame answered the switch-on message.
+  ext.executeScript.mockImplementationOnce(() => Promise.resolve([{ frameId: 0, documentId: "doc-0", result: undefined }] as never))
+  ext.sendMessage.mockImplementationOnce(() => Promise.reject(new Error("The message port closed before a response was received.")))
+  await expect(ext.watch({ tabId: 81, enabled: true })).resolves.toEqual({ ok: true })
+  expect(isWatchingPersonSend(81)).toBe(true)
+
+  // Injection refused (the observer is already in the page from an earlier watch), but it accepted the switch-on.
+  ext.executeScript.mockImplementationOnce(() => Promise.reject(new Error("Frame with ID 0 is showing error page")))
+  ext.sendMessage.mockImplementationOnce(() => Promise.resolve())
+  await expect(ext.watch({ tabId: 82, enabled: true })).resolves.toEqual({ ok: true })
+  expect(isWatchingPersonSend(82)).toBe(true)
+})
+
+test("a frame that cannot take the observer after a navigation leaves the tab watched", async () => {
+  const ext = setupExtension()
+  const tabId = 90
+  await ext.watch({ tabId, enabled: true })
+  ext.executeScript.mockImplementationOnce(() => Promise.reject(new Error("Frame with ID 7 was removed.")))
+  ext.sendMessage.mockClear()
+  ext.emitCommitted({ tabId, frameId: 7, url: "about:blank" })
+  await vi.waitFor(() =>
+    expect(ext.sendMessage).toHaveBeenCalledWith(tabId, { action: "nestor.personSend.set", enabled: true }, { frameId: 7 }),
+  )
+  expect(isWatchingPersonSend(tabId)).toBe(true)
+})
+
 test("content person-send observer reports fast POST submit synchronously in capture phase and supports slotted Shadow DOM buttons", () => {
   const dom = new JSDOM(
     `<!doctype html>

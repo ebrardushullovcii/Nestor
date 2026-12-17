@@ -2326,7 +2326,12 @@ it("skip never stops a newer attempt through a resolved or earlier-attempt item,
   const stale = applications.needsYou.skip({
     taskIds: [answered.id, superseded.id],
   });
-  expect(stale).toMatchObject({ skipped: 0, closedItems: 0, kept: 0 });
+  expect(stale).toMatchObject({ skipped: 0, closedItems: 1, kept: 0 });
+  expect(
+    jobs
+      .sql("SELECT resolved_at IS NOT NULL AS resolved FROM needs_you WHERE id = ?")
+      .get(superseded.id),
+  ).toEqual({ resolved: 1 });
   for (const app of [acme!, globex!]) {
     expect(state(jobs, app.id)).toEqual({ state: "failed", disposition: null });
     expect(
@@ -2353,6 +2358,78 @@ it("skip never stops a newer attempt through a resolved or earlier-attempt item,
   });
   for (const app of [acme!, globex!])
     expect(state(jobs, app.id)).toEqual({ state: "failed", disposition: null });
+});
+
+it("skip closes a task whose remaining link is only a superseded attempt while keeping tasks waited on by a current attempt", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme, globex, initech, umbrella] = running(store, [
+    "Acme",
+    "Globex",
+    "Initech",
+    "Umbrella",
+  ]);
+  const sharedOrphanSpec = {
+    answerScope: "global" as const,
+    scope: {},
+    key: "superseded-orphan",
+    prompt: "What is your preferred start date?",
+  };
+  const orphanAfterSkip = ask(applications, acme!, sharedOrphanSpec);
+  expect(ask(applications, globex!, sharedOrphanSpec).id).toBe(
+    orphanAfterSkip.id,
+  );
+  // Acme moved on to attempt 3 (running) while Globex stays waiting on attempt 1.
+  jobs
+    .sql("UPDATE applications SET attempt = 3, state = 'running' WHERE id = ?")
+    .run(acme!.id);
+
+  const liveSharedSpec = {
+    answerScope: "global" as const,
+    scope: {},
+    key: "still-waited-on",
+    prompt: "Do you require sponsorship?",
+  };
+  const liveShared = ask(applications, initech!, liveSharedSpec);
+  expect(ask(applications, umbrella!, liveSharedSpec).id).toBe(liveShared.id);
+  // Initech moved on to attempt 3 (failed), while Umbrella is still running on attempt 1.
+  jobs
+    .sql("UPDATE applications SET attempt = 3, state = 'failed' WHERE id = ?")
+    .run(initech!.id);
+  jobs
+    .sql("UPDATE applications SET state = 'running' WHERE id = ?")
+    .run(umbrella!.id);
+
+  const result = applications.needsYou.skip({
+    taskIds: [orphanAfterSkip.id, liveShared.id],
+  });
+  // Globex (attempt 1) is skipped and orphanAfterSkip closes because Acme's
+  // link is only from superseded attempt 1. Umbrella (attempt 1, running) is
+  // kept, so liveShared stays open.
+  expect(result).toMatchObject({ skipped: 1, closedItems: 1, kept: 1 });
+  expect(state(jobs, globex!.id)).toEqual({
+    state: "stopped",
+    disposition: "skipped",
+  });
+  expect(state(jobs, acme!.id)).toEqual({ state: "running", disposition: null });
+  expect(state(jobs, initech!.id)).toEqual({
+    state: "failed",
+    disposition: null,
+  });
+  expect(state(jobs, umbrella!.id)).toEqual({
+    state: "running",
+    disposition: null,
+  });
+  expect(
+    jobs
+      .sql("SELECT resolved_at IS NOT NULL AS resolved FROM needs_you WHERE id = ?")
+      .get(orphanAfterSkip.id),
+  ).toEqual({ resolved: 1 });
+  expect(
+    jobs
+      .sql("SELECT resolved_at IS NOT NULL AS resolved FROM needs_you WHERE id = ?")
+      .get(liveShared.id),
+  ).toEqual({ resolved: 0 });
 });
 
 it("undo leaves an application that moved on since the skip, and does not tie it back to the item", () => {

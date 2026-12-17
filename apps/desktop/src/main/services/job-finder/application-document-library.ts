@@ -78,6 +78,10 @@ function toJobCoverLetter(document: ApplicationDocumentRevision): JobCoverLetter
   };
 }
 
+/** Why a draft that finished after the person saved their own letter was dropped. */
+export const JOB_COVER_LETTER_EDIT_KEPT =
+  "You saved your own cover letter while the draft was being written, so your letter was kept and the draft was not saved.";
+
 /** Latest first; revision breaks a tie within one document. */
 function byApprovedAtDescending(
   left: ApplicationDocumentRevision,
@@ -531,27 +535,40 @@ export class ApplicationDocumentLibrary {
   }
 
   /**
-   * The letter the next fill or send of this application puts on the form:
-   * the application's own edit first, then the job's own letter from
-   * Shortlisted, then the latest letter approved for another application of
-   * the same job. Null means Apply writes one.
+   * The letter the next fill or send of this application puts on the form.
+   * The person's own words win over any draft: whichever they saved last,
+   * an edit for this application or the job's letter in Shortlisted. With no
+   * edit of theirs, this application's draft comes first, then the job's
+   * draft from Shortlisted, then the latest letter approved for another
+   * application of the same job. Null means Apply writes one.
    */
   async getLatestApprovedCoverLetter(
     jobId: string,
     applicationRecordId?: string,
   ) {
     const approved = this.approvedCoverLetters(await this.readIndex(), jobId);
-    return (
-      (applicationRecordId === undefined
+    const own =
+      applicationRecordId === undefined
         ? undefined
         : approved.find(
             (document) =>
               document.job.applicationRecordId === applicationRecordId,
-          )) ??
-      approved.find((document) => document.job.applicationRecordId === null) ??
-      approved[0] ??
-      null
+          );
+    const jobLetter = approved.find(
+      (document) => document.job.applicationRecordId === null,
     );
+    // Each is its document's latest approved revision, so a later draft the
+    // person asked for in the same place still replaces their earlier edit.
+    // The sort is stable: on an exact tie the application's own edit wins.
+    const [latestEdit] = [own, jobLetter]
+      .filter(
+        (document): document is ApplicationDocumentRevision =>
+          document?.authorship === "user_edited",
+      )
+      .sort((left, right) =>
+        (right.approvedAt ?? "").localeCompare(left.approvedAt ?? ""),
+      );
+    return latestEdit ?? own ?? jobLetter ?? approved[0] ?? null;
   }
 
   /** The job's own letter from Shortlisted: its latest saved revision. */
@@ -603,17 +620,26 @@ export class ApplicationDocumentLibrary {
       question: null,
       maxEntries: 8,
     });
+    // The letter as it stood when writing began. Writing takes a while, and
+    // the person may save their own words meanwhile; the draft never saw
+    // them, so it must not replace them.
+    const startedAfterRevision = await this.runExclusive(
+      async () =>
+        this.latestJobCoverLetter(await this.readIndex(), input.job.id)
+          ?.revision ?? 0,
+    );
     const written = await input.write();
     if (!written.ok) return written;
-    return {
-      ok: true,
-      letter: await this.storeJobCoverLetter(
-        input.job,
-        written.text.trim(),
-        "system_grounded",
-        evidence,
-      ),
-    };
+    const letter = await this.storeJobCoverLetter(
+      input.job,
+      written.text.trim(),
+      "system_grounded",
+      evidence,
+      startedAfterRevision,
+    );
+    return letter
+      ? { ok: true, letter }
+      : { ok: false, reason: JOB_COVER_LETTER_EDIT_KEPT };
   }
 
   private approvedCoverLetters(
@@ -631,22 +657,53 @@ export class ApplicationDocumentLibrary {
       .sort(byApprovedAtDescending);
   }
 
-  /** One document per job holds its own letter; each save is a revision. */
+  /** The latest revision of the job's own letter, saved or not. */
+  private latestJobCoverLetter(index: ApplicationDocumentIndex, jobId: string) {
+    return index.revisions.findLast(
+      (entry) =>
+        entry.kind === "cover_letter" &&
+        entry.job.jobId === jobId &&
+        entry.job.applicationRecordId === null,
+    );
+  }
+
+  /**
+   * One document per job holds its own letter; each save is a revision.
+   * Given the revision a draft started from, a later edit of the person's
+   * stays the letter and nothing is stored (null).
+   */
   private storeJobCoverLetter(
     job: JobCoverLetterJob,
     content: string,
     authorship: ApplicationDocumentRevision["authorship"],
     evidence: ApplicationDocumentRevision["evidence"],
-  ): Promise<JobCoverLetter> {
+  ): Promise<JobCoverLetter>;
+  private storeJobCoverLetter(
+    job: JobCoverLetterJob,
+    content: string,
+    authorship: ApplicationDocumentRevision["authorship"],
+    evidence: ApplicationDocumentRevision["evidence"],
+    startedAfterRevision: number,
+  ): Promise<JobCoverLetter | null>;
+  private storeJobCoverLetter(
+    job: JobCoverLetterJob,
+    content: string,
+    authorship: ApplicationDocumentRevision["authorship"],
+    evidence: ApplicationDocumentRevision["evidence"],
+    startedAfterRevision?: number,
+  ): Promise<JobCoverLetter | null> {
     return this.runExclusive(async () => {
       const lineage = documentJob(job, null);
       const index = await this.readIndex();
-      const previous = index.revisions.findLast(
-        (entry) =>
-          entry.kind === "cover_letter" &&
-          entry.job.jobId === lineage.jobId &&
-          entry.job.applicationRecordId === null,
-      );
+      const previous = this.latestJobCoverLetter(index, lineage.jobId);
+      if (
+        startedAfterRevision !== undefined &&
+        previous &&
+        previous.revision > startedAfterRevision &&
+        previous.authorship === "user_edited"
+      ) {
+        return null;
+      }
       const timestamp = this.now().toISOString();
       const document = ApplicationDocumentRevisionSchema.parse({
         id: previous?.id ?? `application_document_${randomUUID()}`,
@@ -729,7 +786,8 @@ export class ApplicationDocumentLibrary {
           ? {
               runId: question.runId,
               questionId: question.id,
-              prompt: question.prompt,
+              // A question's prompt has no length limit of its own.
+              prompt: clipEvidenceField(question.prompt, 20_000),
             }
           : null;
       const document = ApplicationDocumentRevisionSchema.parse({

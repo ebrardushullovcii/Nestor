@@ -5,14 +5,14 @@
  * advertises the same figures, so a changed salary gets a fresh detail read.
  */
 
-interface PayCurrency {
+export interface PayCurrency {
   /** Symbol family (`$` covers USD, CAD, AUD, ...). */
   family: string;
   /** ISO code when the text names one. */
   code: string | null;
 }
 
-interface PayAmount {
+export interface PayAmount {
   value: number;
   currency: PayCurrency | null;
   period: string | null;
@@ -53,13 +53,13 @@ const PERIODS: Record<string, string> = {
 };
 
 const CUR = String.raw`(?:([$€£¥₹])|\b(${CURRENCY_CODES})\b)`;
-const NUM = String.raw`(\d[\d,.]*)(?![\d,.]*\d)\s*([kK](?![a-zA-Z]))?`;
-const NOT_FUNDING = String.raw`(?!\s*(?:[mMbB]\b|million\b|billion\b|mn\b|bn\b))`;
+const NUM = String.raw`(\d[\d,.]*)(?![\d,.]*\d)(?:[ \t]*([kK]))?(?![a-zA-Z])`;
+const NOT_FUNDING = String.raw`(?![ \t]*(?:[mMbB]\b|million\b|billion\b|mn\b|bn\b))`;
 const PAY_SPAN_RE = new RegExp(
-  String.raw`${CUR}?\s*${NUM}${NOT_FUNDING}` +
-    String.raw`(?:\s*(?:[-–—]|to)\s*${CUR}?\s*${NUM}${NOT_FUNDING})?` +
-    String.raw`(?:\s*\b(${CURRENCY_CODES})\b)?` +
-    String.raw`(?:\s*(?:\/|per|an?)\s*(year|yr|annum|hour|hr|month|mo|week|wk|day)\b|\s+(annually|annual|yearly|hourly|monthly|weekly|daily|pa)\b)?`,
+  String.raw`${CUR}?[ \t]*${NUM}${NOT_FUNDING}` +
+    String.raw`(?:[ \t]*(?:[-–—]|\b[tT]o\b)[ \t]*${CUR}?[ \t]*${NUM}${NOT_FUNDING})?` +
+    String.raw`(?:[ \t]*\b(${CURRENCY_CODES})\b)?` +
+    String.raw`(?:[ \t]*(?:\/|per|an?)[ \t]*(year|yr|annum|hour|hr|month|mo|week|wk|day)\b|[ \t]+(annually|annual|yearly|hourly|monthly|weekly|daily|pa)\b)?`,
   "gu",
 );
 
@@ -70,6 +70,22 @@ function currencyOf(symbol?: string, code?: string): PayCurrency | null {
   if (DOLLAR_CODES.has(upper)) return { family: "$", code: upper };
   if (YEN_CODES.has(upper)) return { family: "¥", code: upper };
   return { family: upper, code: upper };
+}
+
+function resolveSpanCurrency(
+  sym1?: string,
+  code1?: string,
+  sym2?: string,
+  code2?: string,
+  trailingCode?: string,
+): PayCurrency | null {
+  const leading = currencyOf(sym1, code1) ?? currencyOf(sym2, code2);
+  const trailing = currencyOf(undefined, trailingCode);
+  if (!leading) return trailing;
+  if (!leading.code && trailing && trailing.family === leading.family) {
+    return trailing;
+  }
+  return leading;
 }
 
 function parseFigure(raw: string): number | null {
@@ -86,8 +102,8 @@ function parseFigure(raw: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-/** Every pay amount the text states with a currency or a `k` range. */
-function statedPayAmounts(text: string): PayAmount[] {
+/** Every pay amount the text states with a currency (symbol or ISO code), a `k` range, or a `k`/period figure. */
+export function extractCardPay(text: string): PayAmount[] {
   const amounts: PayAmount[] = [];
   for (const match of text.matchAll(PAY_SPAN_RE)) {
     const [
@@ -104,18 +120,22 @@ function statedPayAmounts(text: string): PayAmount[] {
       period1,
       period2,
     ] = match;
-    const currency =
-      currencyOf(sym1, code1) ??
-      currencyOf(sym2, code2) ??
-      currencyOf(undefined, trailingCode);
+    const currency = resolveSpanCurrency(
+      sym1,
+      code1,
+      sym2,
+      code2,
+      trailingCode,
+    );
+    const periodWord = (period1 ?? period2)?.toLowerCase();
+    const period = periodWord ? (PERIODS[periodWord] ?? null) : null;
     const isKRange =
       num2 !== undefined && (k1 !== undefined || k2 !== undefined);
-    if (!currency && !isKRange) continue;
+    const isKWithPeriod = k1 !== undefined && period !== null;
+    if (!currency && !isKRange && !isKWithPeriod) continue;
     const first = parseFigure(num1 ?? "");
     const second = num2 !== undefined ? parseFigure(num2) : null;
     if (first === null) continue;
-    const periodWord = (period1 ?? period2)?.toLowerCase();
-    const period = periodWord ? (PERIODS[periodWord] ?? null) : null;
     // "120-150k" shares the second figure's thousands.
     const firstK =
       k1 !== undefined ||
@@ -144,11 +164,12 @@ function currenciesCompatible(
  * we can read, or a saved salary without figures, does not match.
  */
 export function cardPayMatchesSavedSalary(
-  cardText: string,
+  cardText: string | readonly PayAmount[],
   savedSalary: string,
 ): boolean {
-  const card = statedPayAmounts(cardText);
-  const saved = statedPayAmounts(savedSalary);
+  const card =
+    typeof cardText === "string" ? extractCardPay(cardText) : cardText;
+  const saved = extractCardPay(savedSalary);
   if (card.length === 0 || saved.length === 0) return false;
   return card.every((amount) =>
     saved.some(

@@ -301,6 +301,31 @@ describe("the job's cover letter in Shortlisted", () => {
     expect(within(region).queryByRole("alert")).toBeNull();
   });
 
+  it("says the person's letter was kept when they saved it while the draft was written, and shows it", async () => {
+    const kept =
+      "You saved your own cover letter while the draft was being written, so your letter was kept and the draft was not saved.";
+    getJobCoverLetter
+      .mockResolvedValueOnce(letter(DRAFTED, { authorship: "system_grounded" }))
+      .mockResolvedValueOnce(letter(SAVED, { revision: 2 }));
+    draftJobCoverLetter.mockResolvedValueOnce({ drafted: false, reason: kept });
+    show();
+    open();
+    const region = section();
+    fireEvent.click(
+      await within(region).findByRole("button", { name: "Regenerate draft" }),
+    );
+    expect((await within(region).findByRole("alert")).textContent).toBe(kept);
+    await waitFor(() =>
+      expect(region.querySelector("[data-letter-text]")?.textContent).toBe(
+        SAVED,
+      ),
+    );
+    expect(
+      region.querySelector("[data-letter-note]")?.textContent ?? "",
+    ).toMatch(/^Your letter, saved /u);
+    expect(getJobCoverLetter).toHaveBeenCalledTimes(2);
+  });
+
   it("regenerates a draft in place of the saved letter", async () => {
     getJobCoverLetter.mockResolvedValueOnce(letter(SAVED));
     show();

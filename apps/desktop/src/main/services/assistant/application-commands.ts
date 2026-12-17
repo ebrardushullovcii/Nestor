@@ -20,6 +20,9 @@ import { runApplicationCommand } from "../application-commands";
 import { getApplicationStore } from "../job-finder/application-store";
 import { startJobFinderRuntime } from "../job-finder/runtime";
 
+/** The most jobs one run watch can name (AssistantRunRef.jobIds). */
+const WATCH_JOB_LIMIT = 2000;
+
 async function savedMode() {
   const { repository } = await startJobFinderRuntime();
   if ((await repository.getActivityControl()).paused)
@@ -114,8 +117,8 @@ export function assistantApplicationCommands() {
           // durable batch watch that emits concise milestones and a completion
           // summary directly in chat without polling.
           const followed: number[] = [];
-          let batchId: string | null = null;
-          let resumePrepBatchId: string | null = null;
+          const batchIds: string[] = [];
+          const resumePrepBatchIds: string[] = [];
           let writingResumeCount = 0;
           const picked = [...groups.values()].flat();
           const activeRows = [];
@@ -148,14 +151,24 @@ export function assistantApplicationCommands() {
               activeRows.length > 0 &&
               typeof session.createResultSet === "function"
             ) {
-              const tracked = await followApplicationBatch({
-                jobIds: activeRows.map((row) => row.jobId),
-                session,
-                what: bulk
-                  ? "The filtered Apply batch the person started"
-                  : "The Apply batch the person started",
-              });
-              batchId = tracked?.batchId ?? null;
+              // One watch names at most WATCH_JOB_LIMIT jobs, so a larger
+              // batch is followed as several watches.
+              for (
+                let offset = 0;
+                offset < activeRows.length;
+                offset += WATCH_JOB_LIMIT
+              ) {
+                const tracked = await followApplicationBatch({
+                  jobIds: activeRows
+                    .slice(offset, offset + WATCH_JOB_LIMIT)
+                    .map((row) => row.jobId),
+                  session,
+                  what: bulk
+                    ? "The filtered Apply batch the person started"
+                    : "The Apply batch the person started",
+                });
+                if (tracked) batchIds.push(tracked.batchId);
+              }
             }
           }
           if (
@@ -163,10 +176,13 @@ export function assistantApplicationCommands() {
             typeof session.createResultSet === "function" &&
             typeof ports?.readCommand === "function"
           ) {
+            // Every job not yet applying is checked, 20 reads at a time, so
+            // a batch past the first 200 still continues by itself once its
+            // resumes finish.
             const writingJobIds: number[] = [];
-            const candidates = picked
-              .filter((jobId) => !activeJobIds.has(jobId))
-              .slice(0, 200);
+            const candidates = picked.filter(
+              (jobId) => !activeJobIds.has(jobId),
+            );
             for (let offset = 0; offset < candidates.length; offset += 20) {
               const checks = await Promise.all(
                 candidates.slice(offset, offset + 20).map((jobId) =>
@@ -186,16 +202,23 @@ export function assistantApplicationCommands() {
                 }
               }
             }
-            if (writingJobIds.length > 0) {
+            for (
+              let offset = 0;
+              offset < writingJobIds.length;
+              offset += WATCH_JOB_LIMIT
+            ) {
               const prep = await followResumePrepBatch({
-                jobIds: writingJobIds,
+                jobIds: writingJobIds.slice(offset, offset + WATCH_JOB_LIMIT),
                 session,
                 what: "Resumes finishing for the Apply request the person started",
               });
-              resumePrepBatchId = prep?.batchId ?? null;
-              writingResumeCount = prep?.trackedJobCount ?? 0;
+              if (!prep) continue;
+              resumePrepBatchIds.push(prep.batchId);
+              writingResumeCount += prep.trackedJobCount;
             }
           }
+          const [batchId] = batchIds;
+          const [resumePrepBatchId] = resumePrepBatchIds;
           const trackingNote = followed.length
             ? " This chat continues when each one is sent, fails or needs the person, so there is nothing to check until then."
             : batchId
@@ -212,7 +235,9 @@ export function assistantApplicationCommands() {
               refused: refused.length,
               followed,
               ...(batchId ? { batchId } : {}),
+              ...(batchIds.length > 1 ? { batchIds } : {}),
               ...(resumePrepBatchId ? { resumePrepBatchId } : {}),
+              ...(resumePrepBatchIds.length > 1 ? { resumePrepBatchIds } : {}),
             },
           };
         },

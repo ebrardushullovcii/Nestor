@@ -647,9 +647,9 @@ export async function runAgentApplicationPreparation(
         },
       }
     : rawHands;
-  // The application's own edit, else the job's letter saved in Shortlisted
-  // (getLatestApprovedCoverLetter keeps that order). Only with neither does
-  // Apply write a letter.
+  // Whichever explicit edit the person saved most recently (this application's
+  // edit or the job's Shortlisted letter), else drafts (getLatestApprovedCoverLetter
+  // keeps that order). Only with neither does Apply write a letter.
   const approvedLetterText = await input.letters?.getApprovedText?.(
     executionInput.job.id,
     input.applicationRecordId,

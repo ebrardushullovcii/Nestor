@@ -10,6 +10,21 @@ import { AssistantToolError, defineTool, json } from "../tool-kit";
 import { plural } from "./format";
 const Id = NonEmptyStringSchema.max(200);
 
+/** The most jobs one saved grant holds (AssistantInstructionGrant.jobIds). */
+const GRANT_JOB_LIMIT = 2000;
+/**
+ * An instruction covering more jobs is saved as several grants. Every part
+ * after the first has the first part's id plus this and its number, so any
+ * part's id names the whole instruction.
+ */
+const GRANT_PART_SEPARATOR = ".part-";
+
+/** The id of the instruction a saved grant belongs to. */
+function instructionIdOf(grantId: string): string {
+  const at = grantId.indexOf(GRANT_PART_SEPARATOR);
+  return at < 0 ? grantId : grantId.slice(0, at);
+}
+
 export const recordInstructionTool = defineTool({
   name: "record_instruction",
   group: "applications",
@@ -122,7 +137,7 @@ export const recordInstructionTool = defineTool({
       conversationId: session.conversationId,
       sourceMessageId: authorizing.id,
       action: input.action,
-      jobIds: check.accepted.slice(0, 2000),
+      jobIds: check.accepted.slice(0, GRANT_JOB_LIMIT),
       resumePolicy: input.resumePolicy ?? null,
       answerPolicy: input.answerPolicy ?? null,
       constraints: input.constraints,
@@ -137,18 +152,28 @@ export const recordInstructionTool = defineTool({
       createdAt: now,
       updatedAt: now,
     };
-    for (let offset = 0; offset < check.accepted.length; offset += 2000) {
+    const grantIds: string[] = [];
+    for (
+      let offset = 0, part = 1;
+      offset < check.accepted.length;
+      offset += GRANT_JOB_LIMIT, part += 1
+    ) {
       session.assertCurrent();
+      const id =
+        part === 1 ? grant.id : `${grant.id}${GRANT_PART_SEPARATOR}${part}`;
       await session.grants.save({
         ...grant,
-        id: offset ? session.createId("assistant_grant") : grant.id,
-        jobIds: check.accepted.slice(offset, offset + 2000),
+        id,
+        jobIds: check.accepted.slice(offset, offset + GRANT_JOB_LIMIT),
       });
+      grantIds.push(id);
     }
     return {
       summary: `Recorded: ${input.action.replaceAll("_", " ")} for ${plural(check.accepted.length, "job")}.${check.rejected.length ? ` Left out ${check.rejected.length} not named by the person.` : ""}`,
       data: {
+        // update_instruction with grantId changes every part of it.
         grantId: grant.id,
+        grantIds,
         count: check.accepted.length,
         jobIds: grant.jobIds.slice(0, 20),
         rejected: check.rejected,
@@ -161,7 +186,7 @@ export const updateInstructionTool = defineTool({
   name: "update_instruction",
   group: "applications",
   description:
-    "Narrows or withdraws a recorded instruction when the person corrects it ('skip the second one', 'don't send yet'): remove jobs, weaken the action to prepare, or revoke it. It never widens one; a wider instruction is a new record_instruction from a new message.",
+    "Narrows or withdraws a recorded instruction when the person corrects it ('skip the second one', 'don't send yet'): remove jobs, weaken the action to prepare, or revoke it. The change covers the whole instruction, every saved part of it. It never widens one; a wider instruction is a new record_instruction from a new message.",
   parameters: json.object(
     {
       grantId: json.string(),
@@ -189,27 +214,46 @@ export const updateInstructionTool = defineTool({
         "Only the person's own message can change an instruction.",
       );
     }
-    const grant = (await session.grants.list()).find(
-      (entry) => entry.id === input.grantId,
+    // An instruction over 2,000 jobs is saved in parts; all change together.
+    const instructionId = instructionIdOf(input.grantId);
+    const parts = (await session.grants.list()).filter(
+      (entry) => instructionIdOf(entry.id) === instructionId,
     );
-    if (!grant)
+    if (parts.length === 0)
       throw new AssistantToolError("not_found", "No instruction with that id.");
-    const next = narrowGrant(grant, {
-      removeJobIds: input.removeJobIds,
-      ...(input.action ? { action: input.action } : {}),
-      revoke: input.revoke,
-      messageId: message.id,
-      description: `"${input.quote.slice(0, 300)}"`,
-      at: session.now(),
-    });
-    await session.grants.save(next);
+    // A part already revoked or completed stays closed: narrowing never
+    // reopens it, even when none of its jobs are named this time.
+    const isOpen = (grant: AssistantInstructionGrant) =>
+      grant.status === "active" || grant.status === "narrowed";
+    const at = session.now();
+    const updated = parts.map((grant) =>
+      isOpen(grant)
+        ? narrowGrant(grant, {
+            removeJobIds: input.removeJobIds,
+            ...(input.action ? { action: input.action } : {}),
+            revoke: input.revoke,
+            messageId: message.id,
+            description: `"${input.quote.slice(0, 300)}"`,
+            at,
+          })
+        : grant,
+    );
+    // No turn check between parts: a correction never stops half applied.
+    for (const [position, next] of updated.entries())
+      if (isOpen(parts[position]!)) await session.grants.save(next);
+    const live = updated.filter(isOpen);
+    const shown = live.length > 0 ? live : updated;
+    const { status, action } = shown[0]!;
+    const jobIds = shown.flatMap((grant) => grant.jobIds);
     return {
-      summary: `Instruction ${next.status}: ${next.action.replaceAll("_", " ")} for ${plural(next.jobIds.length, "job")}.`,
+      summary: `Instruction ${status}: ${action.replaceAll("_", " ")} for ${plural(jobIds.length, "job")}.`,
       data: {
-        grantId: next.id,
-        status: next.status,
-        jobIds: next.jobIds,
-        action: next.action,
+        grantId: input.grantId,
+        grantIds: updated.map((grant) => grant.id),
+        status,
+        count: jobIds.length,
+        jobIds: jobIds.slice(0, GRANT_JOB_LIMIT),
+        action,
       },
     };
   },
@@ -230,6 +274,9 @@ export const listInstructionsTool = defineTool({
       summary: `${plural(grants.length, "instruction")}.`,
       data: grants.map((grant) => ({
         id: grant.id,
+        ...(instructionIdOf(grant.id) === grant.id
+          ? {}
+          : { partOf: instructionIdOf(grant.id) }),
         action: grant.action,
         status: grant.status,
         count: grant.jobIds.length,

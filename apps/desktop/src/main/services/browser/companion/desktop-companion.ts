@@ -9,18 +9,26 @@ import { createPreferencesStore } from "@nestor/db/job-store";
 import { resolveDesktopUserDataDirectory } from "../../../setup/user-data-directory";
 import { getJobStore } from "../../job-store";
 import { readCompanionBuildInfoFromCandidates } from "./companion-build-info";
+import { syncStableExtensionFolder } from "./companion-extension-sync";
 import { CompanionRelay } from "./companion-relay";
 import { CompanionStore } from "./companion-store";
 import { detectBrowserProfiles } from "./companion-profiles";
 
-function extensionFolder() {
+function bundledExtensionFolder() {
   return app.isPackaged
     ? join(process.resourcesPath, "browser-extension")
     : join(app.getAppPath(), "browser-extension/dist");
 }
 
+function stableExtensionFolder() {
+  return syncStableExtensionFolder(
+    bundledExtensionFolder(),
+    resolveDesktopUserDataDirectory(app),
+  ).directory;
+}
+
 function extensionAvailable() {
-  return existsSync(join(extensionFolder(), "manifest.json"));
+  return existsSync(join(bundledExtensionFolder(), "manifest.json"));
 }
 
 function expectedExtensionBuildInfo() {
@@ -42,7 +50,7 @@ export async function revealExtensionFolder(): Promise<CompanionLaunchResult> {
       detail: "The browser extension has not been built yet.",
     };
   try {
-    if (!(await shell.openPath(extensionFolder())))
+    if (!(await shell.openPath(stableExtensionFolder())))
       return { launched: true, detail: "Opened the Nestor Companion folder." };
   } catch {
     /* Shell errors can include local paths. */
@@ -54,6 +62,8 @@ export async function revealExtensionFolder(): Promise<CompanionLaunchResult> {
 }
 
 export async function startDesktopCompanion() {
+  const userDataDir = resolveDesktopUserDataDirectory(app);
+  syncStableExtensionFolder(bundledExtensionFolder(), userDataDir);
   const jobs = getJobStore();
   const { settings } = createPreferencesStore(jobs);
   const read = () =>
@@ -62,10 +72,7 @@ export async function startDesktopCompanion() {
     });
   let current = read();
   const relay = await new CompanionRelay({
-    store: new CompanionStore(
-      resolveDesktopUserDataDirectory(app),
-      safeStorage,
-    ),
+    store: new CompanionStore(userDataDir, safeStorage),
     preference: () => current,
     savePreference: (pref) => {
       settings.patch({

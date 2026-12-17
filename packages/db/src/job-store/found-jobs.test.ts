@@ -998,6 +998,36 @@ describe("posting facts cache soundness and linear cross-board merges", () => {
         ),
       ).toBe(false);
     }
+    for (const url of [
+      `https://agency.example.test/jobs/forms/${formUuid}`,
+      `https://agency.example.test/jobs/intake/${formUuid}`,
+      `https://agency.example.test/jobs/apply/${formUuid}`,
+      `https://agency.example.test/jobs/portal/${formUuid}`,
+      `https://agency.example.test/postings/forms/${formUuid}`,
+    ]) {
+      const nestedShared = target(url);
+      expect(isSpecificApplyUrl(`https://${nestedShared}`)).toBe(true);
+      expect(hasUniquePostingTarget(nestedShared)).toBe(false);
+      expect(sameFormEmployer(nestedShared, "Acme Corp", "Beta Labs")).toBe(
+        false,
+      );
+      expect(sameFormEmployer(nestedShared, "Acme", "Acme Inc.")).toBe(true);
+      expect(
+        sameApplyPosting(
+          {
+            company: "Acme Corp",
+            title: "Backend Engineer",
+            url: "https://board-a.example.test/jobs/1",
+          },
+          {
+            company: "Beta Labs",
+            title: "Data Engineer",
+            url: "https://board-b.example.test/jobs/2",
+          },
+          nestedShared,
+        ),
+      ).toBe(false);
+    }
     // Requisition ATS addresses keep identifying one opening.
     for (const url of [
       `https://boards.ats.example.test/jobs/${postingUuid}`,
@@ -1006,6 +1036,7 @@ describe("posting facts cache soundness and linear cross-board merges", () => {
       `https://jobs.ats.example.test/acme/${postingUuid}`,
       `https://agency.example.test/jobs/7776635/forms/${formUuid}`,
       `https://agency.example.test/forms/${formUuid}?job_id=7776635`,
+      `https://agency.example.test/jobs/forms/${formUuid}?job_id=7776635`,
     ]) {
       const unique = target(url);
       expect(hasUniquePostingTarget(unique)).toBe(true);

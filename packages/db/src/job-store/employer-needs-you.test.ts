@@ -25,6 +25,11 @@ describe("samePostingForEmployers", () => {
     `https://agency.example.test/survey/${FORM_UUID}`,
     `https://agency.example.test/questionnaire/${FORM_UUID}`,
     `https://agency.example.test/apply/${FORM_UUID}`,
+    `https://agency.example.test/jobs/forms/${FORM_UUID}`,
+    `https://agency.example.test/jobs/intake/${FORM_UUID}`,
+    `https://agency.example.test/jobs/apply/${FORM_UUID}`,
+    `https://agency.example.test/jobs/portal/${FORM_UUID}`,
+    `https://agency.example.test/postings/forms/${FORM_UUID}`,
   ])(
     "keeps different employers apart on the shared form %s, and one employer's spellings together",
     (form) => {

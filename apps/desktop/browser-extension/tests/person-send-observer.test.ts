@@ -78,7 +78,8 @@ function mountForm(html: string) {
     if (!target) throw new Error(`Missing test element: ${selector}`)
     simulateTrusted = trusted
     try {
-      target.dispatchEvent(new window.MouseEvent("click", { bubbles: true, composed: true }))
+      // A person's click is cancelable: the page's own handler may take it over.
+      target.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, composed: true }))
     } finally {
       simulateTrusted = false
     }
@@ -215,6 +216,18 @@ describe("person-send-observer multilingual & native submit detection", () => {
     "Volgende",
     "Vazhdo",
     "Kërko",
+    "Review",
+    "Review application",
+    "Preview",
+    "Prüfen",
+    "Pruefen",
+    "Bewerbung prüfen",
+    "Vérifier",
+    "Verifier",
+    "Revisar",
+    "Rivedi",
+    "Controleren",
+    "Shqyrto",
   ])("rejects non-submit navigation/search action %s even on native type='submit'", (label) => {
     const harness = mountForm(`
       <form method="post">
@@ -259,6 +272,122 @@ describe("person-send-observer multilingual & native submit detection", () => {
       expect(search.presses).toHaveLength(0)
     } finally {
       search.dispose()
+    }
+  })
+})
+
+describe("person-send-observer native HTML5 validation", () => {
+  const settle = (window: Pick<Window, "setTimeout">) =>
+    new Promise<void>((resolve) => window.setTimeout(resolve, 5))
+
+  it("does not report a native submit the browser's own validation blocks, and reports it once the form is valid", async () => {
+    const harness = mountForm(`
+      <form method="post">
+        <input name="full_name" value="Alice">
+        <input id="email" name="email" type="email" required value="">
+        <button id="send" type="submit">Submit application</button>
+      </form>
+    `)
+    try {
+      const form = harness.window.document.querySelector("form")!
+      expect(form.checkValidity()).toBe(false)
+      harness.click("#send")
+      await settle(harness.window)
+      expect(harness.presses).toHaveLength(0)
+
+      harness.window.document.querySelector<HTMLInputElement>("#email")!.value = "alice@example.test"
+      expect(form.checkValidity()).toBe(true)
+      harness.click("#send")
+      expect(harness.presses).toHaveLength(1)
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  it("never fires the page's invalid events while deciding", async () => {
+    const harness = mountForm(`
+      <form method="post">
+        <input name="full_name" value="Alice">
+        <input id="required" name="cv_note" required value="">
+        <button id="send" type="submit">Submit application</button>
+      </form>
+    `)
+    try {
+      const required = harness.window.document.querySelector("#required")!
+      const invalidEvents: string[] = []
+      required.addEventListener("invalid", () => invalidEvents.push("invalid"))
+      // Keep JSDOM's own requestSubmit validation out of the count: the page cancels the default.
+      harness.window.document.querySelector("#send")!.addEventListener("click", (event) => event.preventDefault())
+      harness.click("#send")
+      await settle(harness.window)
+      expect(invalidEvents).toEqual([])
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  it("reports a press on an invalid form when the page's own click handler takes it over (embedded Greenhouse pattern)", async () => {
+    // Every box of a required "select all that apply" group carries native `required`, so the form never
+    // passes checkValidity(); the page cancels the click's default and sends by script instead.
+    const harness = mountForm(`
+      <form method="get" action="/embed/job_app">
+        <input id="first_name" aria-label="First Name" value="Alice">
+        <fieldset class="checkbox">
+          <input type="checkbox" id="q1_a" name="q1[]" required>
+          <input type="checkbox" id="q1_b" name="q1[]" required checked>
+        </fieldset>
+        <button id="send" type="submit">Submit application</button>
+      </form>
+    `)
+    try {
+      expect(harness.window.document.querySelector("form")!.checkValidity()).toBe(false)
+      harness.window.document.querySelector("#send")!.addEventListener("click", (event) => event.preventDefault())
+      harness.click("#send")
+      expect(harness.presses).toHaveLength(0)
+      await settle(harness.window)
+      expect(harness.presses).toHaveLength(1)
+      expect(harness.presses[0]?.origin).toBe("https://jobs.employer.test")
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  it("reports synchronously when the form or the control opts out of native validation", () => {
+    const harness = mountForm(`
+      <form id="novalidate-form" method="post" novalidate>
+        <input name="full_name" value="Alice">
+        <input name="email" type="email" required value="">
+        <button id="send-novalidate" type="submit">Submit application</button>
+      </form>
+      <form method="post">
+        <input name="full_name" value="Alice">
+        <input name="email" type="email" required value="">
+        <button id="send-formnovalidate" type="submit" formnovalidate>Submit application</button>
+      </form>
+    `)
+    try {
+      harness.click("#send-novalidate")
+      expect(harness.presses).toHaveLength(1)
+      harness.click("#send-formnovalidate")
+      expect(harness.presses).toHaveLength(2)
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  it("leaves script-driven (non-native) send buttons to the page", () => {
+    const harness = mountForm(`
+      <form method="post">
+        <input name="full_name" value="Alice">
+        <input name="email" type="email" required value="">
+        <button id="send" type="button">Submit application</button>
+      </form>
+    `)
+    try {
+      harness.click("#send")
+      expect(harness.presses).toHaveLength(1)
+    } finally {
+      harness.dispose()
     }
   })
 })

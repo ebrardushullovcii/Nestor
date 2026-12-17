@@ -49,10 +49,17 @@
     ]
   },
   "mac": {
+    "category": "public.app-category.productivity",
     "files": [
       "!**/node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**/*"
     ],
     "icon": "build/icon.icns",
+    "target": [
+      {
+        "target": "dmg",
+        "arch": ["arm64"]
+      }
+    ],
     "extraResources": [
       { "from": "dist/call-audio", "to": "call-audio" },
       { "from": "dist/meeting-window", "to": "meeting-window" }
@@ -61,6 +68,13 @@
       "NSMicrophoneUsageDescription": "Transcribe your voice when you enable the microphone in Live Assistant.",
       "NSAudioCaptureUsageDescription": "Transcribe call audio from the source you choose in Live Assistant."
     }
+  },
+  "dmg": {
+    "title": "Nestor",
+    "contents": [
+      { "x": 130, "y": 220 },
+      { "x": 410, "y": 220, "type": "link", "path": "/Applications" }
+    ]
   },
   "linux": {
     "files": [
@@ -75,5 +89,8 @@
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "runAfterFinish": false
+  },
+  "portable": {
+    "artifactName": "${productName}-${version}-${arch}-portable.${ext}"
   }
 }
