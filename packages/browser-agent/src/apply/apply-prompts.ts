@@ -211,7 +211,7 @@ Call record_send_investigation while viewing each source, before switching to an
     config.authority.eligibilityConflictPolicy ?? "skip";
   const eligibilityConflictInstruction =
     eligibilityPolicy === "always_apply"
-      ? `Hard conflicts (${config.authority.eligibilityConflictConfirmed ? "confirmed" : "always apply"}): never decline/ask (omit eligibilityConflictConfirmation) if form takes honest answers—answer accurately and continue; decline if blocked.`
+      ? `Hard conflicts (${config.authority.eligibilityConflictConfirmed ? "confirmed" : "always apply"}): never decline/ask (omit eligibilityConflictConfirmation) just for posting text if form takes honest answers—answer accurately and continue; decline only if form blocks.`
       : eligibilityPolicy === "ask_once"
         ? `Hard conflicts (ask once): honest answer accepted -> finish.eligibilityConflictConfirmation {kind,requirement,applicantFact}. This creates the choice. Never repeat it in forPerson. Decline if blocked.`
         : `Hard conflicts (skip): decline genuine residence/permit/language conflicts (never low fit/location ambiguity).`;

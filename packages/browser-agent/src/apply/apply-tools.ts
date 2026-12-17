@@ -480,7 +480,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "finish",
         description:
-          "Finish. Before reporting a completed form, read the fresh page returned by fill_fields or observe, dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls, and check the final button on the returned page. When the person needs to answer a question or take a step on the site, use needsPerson: true with forPerson for missing facts and on-site steps. eligibilityConflictConfirmation creates its own question. Never repeat it in forPerson. Call finish when the form is complete, when only the person can go further, when you are genuinely stuck, or with outcome: declined when a known hard requirement makes this posting ineligible. The reason is your report to the person: which site and page you were on, what you tried, what the page did, and what they need to do. Pass stuck: true when you could not get there.",
+          "Finish. Before reporting a completed form, read the fresh page returned by fill_fields or observe, dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls, and check the final button on the returned page. When the person needs to answer a question or take a step on the site, use needsPerson: true with forPerson for missing facts and on-site steps. eligibilityConflictConfirmation creates its own question. Never repeat it in forPerson. Call finish when the form is complete, when only the person can go further, when you are genuinely stuck, or with outcome: declined only when allowed by the Eligibility conflicts setting (under always apply, decline only if the form itself blocks or rejects honest answers). The reason is your report to the person: which site and page you were on, what you tried, what the page did, and what they need to do. Pass stuck: true when you could not get there.",
         parameters: {
           type: "object",
           properties: {
@@ -493,7 +493,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               type: "string",
               enum: ["declined"],
               description:
-                "Use declined only when you observed a hard employer requirement on this posting that conflicts with known applicant facts (never for an unreadable Turnstile/anti-bot block or a different requisition; hand off anti-bot blocks with needsPerson: true and onPage: own_browser or captcha). Name the conflict in reason.",
+                "Use declined only when permitted by the Eligibility conflicts setting and you observed a hard employer requirement on this posting that conflicts with known applicant facts — under always apply / confirmed, NEVER decline merely for posting text when the form accepts truthful answers (decline only if the form itself blocks truthful answers), and never for an unreadable Turnstile/anti-bot block or a different requisition (hand off anti-bot blocks with needsPerson: true and onPage: own_browser or captcha). Name the conflict in reason.",
             },
             sendOutcome: {
               type: "object",
