@@ -66,13 +66,12 @@ test("apply wait returns after the success document commits and becomes quiet", 
     const hands = createApplyPageHands(
       createPlaywrightApplyPageMechanics(page),
     );
-    const started = performance.now();
+    // Ask for far longer than this test may run: only the success document
+    // settling can end the wait, so returning at all proves the early end.
     // Start the wait before sending, as the redirect can arrive immediately.
-    const waited = hands.wait(2_500);
+    const waited = hands.wait(10 * 60_000);
     await page.getByRole("button", { name: "Send application" }).click();
     await waited;
-    const elapsed = performance.now() - started;
-    expect(elapsed).toBeLessThan(2_200);
     expect(page.url()).toBe(`${origin}/application?success`);
     expect((await hands.observe()).bodyTextExcerpt).toContain(
       "Application received",

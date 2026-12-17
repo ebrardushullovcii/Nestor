@@ -180,15 +180,19 @@ Call record_send_investigation while viewing each source, before switching to an
       ? "Written answers: 4–6 grounded sentences (~70–90% limit)."
       : "Written answers: 1–2 direct sentences grounded in a recorded specific.";
 
-  const payInstruction =
-    config.authority.salaryDisclosure === "answer_from_profile"
-      ? "Pay: ON (expected only, not current/history)."
-      : "Pay: Pause (leave pay fields unless answered).";
-  // The person's currency choice; absent means convert and carry on.
+  const payFromProfile =
+    config.authority.salaryDisclosure === "answer_from_profile";
+  const payInstruction = payFromProfile
+    ? "Pay: ON (expected only, not current/history)."
+    : "Pay: Pause (leave pay fields unless answered).";
+  // The person's currency choice; absent means convert and carry on. It
+  // shapes only pay Apply may answer: paused pay stays the person's to give.
   const currencyInstruction =
-    config.authority.convertSalaryCurrency !== false
-      ? "Convert salary currency: ON—convert; never pause for it."
-      : "Convert salary currency: OFF—ask once.";
+    config.authority.convertSalaryCurrency === false
+      ? "Convert salary currency: OFF—ask once."
+      : payFromProfile
+        ? "Convert salary currency: ON—convert; never pause for it."
+        : "Convert salary currency: ON (used only when Pay is ON).";
 
   const representMe = config.authority.representMe === true;
   const declarations = config.authority.preApprovedAttestationKinds

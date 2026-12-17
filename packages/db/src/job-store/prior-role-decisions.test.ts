@@ -241,13 +241,23 @@ it("never lists an answer the person saved for reuse as a one-role decision", ()
   expect(memory.priorOneRoleAnswers(again!.id, ORIGIN)).toEqual([]);
 });
 
-it("isolates employer-scoped answers, tasks, and prior role decisions across different employers sharing an ambiguous intake URL while keeping observed URL evidence and compatible-employer sharing", () => {
+// A form service's own UUID names the form, not an employer's opening: an
+// agency can send every client's candidates through one `/forms/<UUID>`.
+const FORM_UUID = "5f0c2d1e-8a7b-4c3d-9e2f-1a2b3c4d5e6f";
+const POSTING_UUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+it.each([
+  ["/intake/shared-42", "/jobs/7776635"],
+  [`/forms/${FORM_UUID}`, `/jobs/${POSTING_UUID}`],
+  [`/intake/${FORM_UUID}`, `/postings/${POSTING_UUID}`],
+  [`/form/${FORM_UUID}`, `/positions/${POSTING_UUID}`],
+])("isolates employer-scoped answers, tasks, and prior role decisions across different employers sharing an ambiguous intake URL (%s) while keeping observed URL evidence, compatible-employer sharing and the unique posting %s", (sharedPath, uniquePath) => {
   const store = open();
   const { jobs, applications } = store;
   const memory = applications.needsYou;
   const agencyOrigin = "https://agency.example.test";
-  const sharedIntake = `${agencyOrigin}/intake/shared-42`;
-  const uniquePosting = "https://boards.ats.example.test/jobs/7776635";
+  const sharedIntake = `${agencyOrigin}${sharedPath}`;
+  const uniquePosting = `https://boards.ats.example.test${uniquePath}`;
 
   const [acme, globex, heliosShort, heliosLegal, agencyCopy, directCopy] =
     running(store, [

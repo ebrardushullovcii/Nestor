@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page, type Request } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
 
@@ -82,6 +82,21 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
+/**
+ * Whether a request to `url` has finished or failed since this call. The
+ * fixtures below never finish theirs, so `false` after an action returns
+ * proves the action did not wait for that request, on any machine speed.
+ */
+function requestEnded(page: Page, url: string): () => boolean {
+  let ended = false;
+  const end = (request: Request) => {
+    if (request.url() === url) ended = true;
+  };
+  page.on("requestfinished", end);
+  page.on("requestfailed", end);
+  return () => ended;
+}
+
 async function clickFixture(
   action: string,
   use: (page: Page, ref: string) => Promise<void>,
@@ -113,7 +128,7 @@ async function clickFixture(
 }
 
 test.each(["held", "stream", "beacon"])(
-  "pagination returns within three seconds alongside a %s POST, SSE and polling",
+  "pagination returns while a %s POST, SSE and polling are still open",
   async (kind) => {
     const action =
       kind === "beacon"
@@ -121,10 +136,11 @@ test.each(["held", "stream", "beacon"])(
         : `fetch("/${kind}", {method: "POST", body: "page=2"})`;
     await clickFixture(action, async (page, ref) => {
       const request = page.waitForRequest(origin + "/" + kind);
-      const started = performance.now();
+      const ended = requestEnded(page, origin + "/" + kind);
       const result =
         await createPlaywrightApplyPageMechanics(page).clickElement(ref);
-      expect(performance.now() - started).toBeLessThan(3_000);
+      // The server never finishes this POST: the click did not wait for it.
+      expect(ended()).toBe(false);
       expect((await request).method()).toBe("POST");
       expect(result).toMatchObject({ ok: true });
       expect(await page.locator("button").textContent()).toBe("Opened");
@@ -133,18 +149,19 @@ test.each(["held", "stream", "beacon"])(
   6_000,
 );
 
-test("send records a slow submit refusal alongside a streaming POST and continuing polls", async () => {
+test("send records a slow submit refusal without waiting for a streaming POST, while polls continue", async () => {
   await clickFixture(
     'fetch("/stream", {method: "POST", body: "updates"}); fetch("/submit", {method: "POST", body: "form"});',
     async (page, ref) => {
       const poll = page.waitForResponse(origin + "/poll");
-      const started = performance.now();
+      const streamEnded = requestEnded(page, origin + "/stream");
       const result = await createPlaywrightApplyPageMechanics(
         page,
       ).clickElement(ref, { applicationSend: true });
-      const elapsed = performance.now() - started;
-      expect(elapsed).toBeGreaterThanOrEqual(1_500);
-      expect(elapsed).toBeLessThan(4_500);
+      // The refusal's last words arrive 1.5 s after its headers, so the
+      // whole text below proves the send waited for them; the stream never
+      // ends, so it is still open.
+      expect(streamEnded()).toBe(false);
       await poll;
       expect(result.ok).toBe(true);
       expect(result.clickFacts?.requestsAfterClick).toEqual(
@@ -169,16 +186,26 @@ test("send records a slow submit refusal alongside a streaming POST and continui
 test("a click into a stalled document releases the caller while the new page polls and streams", async () => {
   await clickFixture('location.href = "/stalled"', async (page, ref) => {
     let polls = 0;
+    let scriptFinished = false;
     page.on("response", (response) => {
       if (response.url() === origin + "/poll") polls++;
     });
-    const started = performance.now();
+    page.on("requestfinished", (request) => {
+      if (request.url() === origin + "/blocking.js") scriptFinished = true;
+    });
+    const scriptAborted = page.waitForEvent(
+      "requestfailed",
+      (request) => request.url() === origin + "/blocking.js",
+    );
     const result =
       await createPlaywrightApplyPageMechanics(page).clickElement(ref);
     expect(page.url()).toBe(origin + "/stalled");
     expect(result.ok).toBe(false);
     expect(polls).toBeGreaterThan(8);
-    expect(performance.now() - started).toBeLessThan(19_000);
+    // The blocking script never finishes; releasing the stalled navigation
+    // stops it via window.stop() rather than waiting forever.
+    expect(scriptFinished).toBe(false);
+    expect((await scriptAborted).failure()?.errorText).toContain("ERR_ABORTED");
   });
 }, 21_000);
 

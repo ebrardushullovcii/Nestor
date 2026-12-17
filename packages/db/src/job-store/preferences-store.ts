@@ -18,6 +18,7 @@ import {
   ExternalBrowserPreferenceSchema,
   SpeedCustomLimitsSchema,
   defaultPreApprovedDeclarations,
+  convertsSalaryCurrency,
   type ApplicationAttestationKind,
   type ApplicationSalaryDisclosureRule,
   type JobSearchPreferences,
@@ -167,7 +168,29 @@ export type ApplyingPermissionsFact = {
   workHistoryComplete?: true;
   preApprovedDeclarations: ApplicationAttestationKind[];
   salaryDisclosure: ApplicationSalaryDisclosureRule;
+  /**
+   * Convert saved pay into the currency a form asks for. Always read;
+   * absent only in records of facts saved before it was, which read as on
+   * (its default) through `withApplyingPermissionDefaults`.
+   */
+  convertSalaryCurrency?: boolean;
 };
+
+/**
+ * A permissions record with the defaults of permissions it predates, so a
+ * record saved before `convertSalaryCurrency` existed compares unchanged
+ * with today's facts unless the person actually turned it off.
+ */
+export function withApplyingPermissionDefaults(permissions: unknown): unknown {
+  if (
+    !permissions ||
+    typeof permissions !== "object" ||
+    Array.isArray(permissions) ||
+    "convertSalaryCurrency" in permissions
+  )
+    return permissions;
+  return { ...permissions, convertSalaryCurrency: true };
+}
 
 /** What a permissions record allows, one name per grant. */
 function permissionGrants(
@@ -181,6 +204,10 @@ function permissionGrants(
       : []),
     ...(permissions.salaryDisclosure === "answer_from_profile"
       ? ["salaryDisclosure:answer_from_profile"]
+      : []),
+    // Absent in records that predate it: on, its default.
+    ...(permissions.convertSalaryCurrency !== false
+      ? ["convertSalaryCurrency"]
       : []),
     ...(Array.isArray(permissions.preApprovedDeclarations)
       ? permissions.preApprovedDeclarations.map(
@@ -279,7 +306,8 @@ export function readApplyingPermissions(
     .sql(
       `SELECT ai_behavior_applying_represent_me AS representMe,
               ai_behavior_applying_work_history_complete AS workHistoryComplete,
-              salary_disclosure AS salaryDisclosure
+              salary_disclosure AS salaryDisclosure,
+              convert_salary_currency AS convertSalaryCurrency
        FROM profile_settings WHERE id=1`,
     )
     .get() as
@@ -287,6 +315,7 @@ export function readApplyingPermissions(
         representMe: number | null;
         workHistoryComplete: number | null;
         salaryDisclosure: string | null;
+        convertSalaryCurrency: number | null;
       }
     | undefined;
   if (!row) {
@@ -294,6 +323,7 @@ export function readApplyingPermissions(
       representMe: false,
       preApprovedDeclarations: [...defaultPreApprovedDeclarations].sort(),
       salaryDisclosure: "answer_from_profile",
+      convertSalaryCurrency: true,
     };
   }
   const items = (
@@ -317,6 +347,12 @@ export function readApplyingPermissions(
       row.salaryDisclosure === "answer_from_profile"
         ? "answer_from_profile"
         : "pause_for_user",
+    // NULL (unset, older files) is on, as `convertsSalaryCurrency` reads it.
+    convertSalaryCurrency: convertsSalaryCurrency(
+      row.convertSalaryCurrency === null
+        ? null
+        : { convertSalaryCurrency: Boolean(row.convertSalaryCurrency) },
+    ),
   };
 }
 

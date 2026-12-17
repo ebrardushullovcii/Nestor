@@ -93,6 +93,7 @@ beforeEach(() => {
         preview: () =>
           Promise.resolve({ html: "<div>Resume preview</div>", pageCount: 1 }),
         exportPdf: () => Promise.resolve({ outputPath: null }),
+        exportDocx: () => Promise.resolve({ outputPath: null }),
       },
     },
   });

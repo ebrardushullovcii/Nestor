@@ -19,7 +19,7 @@ export const ResumeBatchProviderBlockSchema: z.ZodType<ResumeBatchProviderBlock>
     })
     .strict();
 
-export const resumeExportFormatValues = ["html", "pdf"] as const;
+export const resumeExportFormatValues = ["html", "pdf", "docx"] as const;
 
 export const ResumeExportFormatSchema = z.enum(resumeExportFormatValues);
 export type ResumeExportFormat = z.infer<typeof ResumeExportFormatSchema>;

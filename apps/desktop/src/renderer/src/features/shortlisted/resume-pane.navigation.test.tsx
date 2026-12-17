@@ -36,6 +36,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  delete (window as { nestor?: unknown }).nestor;
   vi.unstubAllGlobals();
 });
 
@@ -325,4 +326,153 @@ it("says Saving… on the title line, so autosave never reflows the toolbar row"
     name: "Resume level",
   }).parentElement!;
   expect(levelRow.textContent).not.toContain("Saving…");
+});
+
+it("exports Word (.docx) beside PDF, flushes edits, shows loading state and displays saved-file and cancel feedback", async () => {
+  const at = "2026-10-26T00:00:00.000Z";
+  const draft = ResumeDraftSchema.parse({
+    id: "synthetic-draft",
+    jobId: "7",
+    status: "draft",
+    templateId: "classic_ats",
+    createdAt: at,
+    updatedAt: at,
+  });
+  const job = JobDetailSchema.parse({
+    id: 7,
+    stage: "shortlisted",
+    stageChangedAt: at,
+    stageNote: null,
+    title: "Synthetic analyst",
+    company: "Synthetic employer",
+    location: "Remote",
+    workModes: ["remote"],
+    salaryText: null,
+    fitScore: null,
+    fitSummary: null,
+    postedAt: null,
+    foundAt: at,
+    searchId: null,
+    sourceLabel: "Replica",
+    sourceCount: 1,
+    url: "https://example.test/jobs/7",
+    applyUrl: null,
+    seenAt: at,
+    description: "Synthetic listing",
+    summary: null,
+    seniority: null,
+    employmentType: null,
+    salary: null,
+    facts: {},
+    fit: null,
+    sightings: [],
+  });
+  let resolveExport!: (value: { outputPath: string | null }) => void;
+  const exportDocx = vi
+    .fn<(jobId: number) => Promise<{ outputPath: string | null }>>()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveExport = resolve;
+        }),
+    )
+    .mockResolvedValueOnce({ outputPath: null });
+  const exportPdf = vi.fn(() => Promise.resolve({ outputPath: null }));
+  const revealSavedFile = vi.fn(() =>
+    Promise.resolve({ outcome: "revealed" as const }),
+  );
+  Object.assign(window, {
+    nestor: {
+      resumes: {
+        run: vi.fn(() => Promise.resolve(null)),
+        preview: vi.fn(() => Promise.resolve({ html: "<div/>", pageCount: 1 })),
+        exportPdf,
+        exportDocx,
+      },
+      jobFinder: {
+        revealSavedFile,
+      },
+    },
+  });
+
+  const flush = vi.fn(() => Promise.resolve());
+  const view = {
+    job,
+    resume: {
+      jobId: 7,
+      level: "tailored",
+      state: "ready",
+      updatedAt: at,
+      draft,
+      approvedAt: null,
+      error: null,
+      previousLevel: null,
+      levelChangeId: null,
+      pdfPath: null,
+      pdfSha256: null,
+    },
+    draft,
+    templates: [],
+    dirty: false,
+    saveStatus: "saved",
+    saveError: null,
+    preview: null,
+    previewError: null,
+    redraw: vi.fn(),
+    loadError: null,
+    edit: vi.fn(),
+    undo: null,
+    redo: null,
+    flush,
+    latestUpdatedAt: () => at,
+    saveMyEdits: vi.fn(() => Promise.resolve()),
+    loadSaved: vi.fn(),
+    refresh: vi.fn(() => Promise.resolve()),
+  } satisfies ReturnType<typeof useResume>;
+
+  render(
+    <MemoryRouter initialEntries={["/job-finder/review-queue?jobId=7"]}>
+      <ToastProvider>
+        <ResumePane
+          view={view}
+          onApprove={() => undefined}
+          approving={false}
+          onApply={() => undefined}
+          applying={false}
+          onMoveBack={() => undefined}
+        />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  const pdfButton = screen.getByRole("button", { name: "PDF" });
+  const docxButton = screen.getByRole("button", {
+    name: "Export Word (.docx)",
+  });
+
+  fireEvent.click(docxButton);
+  await waitFor(() => expect(exportDocx).toHaveBeenCalledWith(7));
+  expect(flush).toHaveBeenCalledOnce();
+  expect(docxButton.getAttribute("aria-busy")).toBe("true");
+  expect((pdfButton as HTMLButtonElement).disabled).toBe(true);
+
+  resolveExport({
+    outputPath: "/Users/example/Documents/Resume - Synthetic analyst - Synthetic employer.docx",
+  });
+  expect(await screen.findByText("Saved your Word resume")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Resume - Synthetic analyst - Synthetic employer.docx",
+    ),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(docxButton.getAttribute("aria-busy")).toBeNull(),
+  );
+  expect((pdfButton as HTMLButtonElement).disabled).toBe(false);
+
+  // Cancel path writes nothing and shows cancellation toast.
+  fireEvent.click(docxButton);
+  expect(
+    await screen.findByText("Download cancelled. Nothing was saved."),
+  ).toBeTruthy();
 });

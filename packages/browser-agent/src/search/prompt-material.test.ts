@@ -250,4 +250,56 @@ describe("page material without its own copies", () => {
       "Only JSON-LD duties.",
     );
   });
+
+  test("technical and currency symbols keep different facts apart while punctuation, bullets and spacing still fold", () => {
+    const pageText = [
+      "Site header",
+      "Experience with C required for embedded firmware work.",
+      "C required",
+      "Salary: €50,000 per year",
+      "Hybrid: 40% in office",
+      "Footer",
+    ].join("\n");
+
+    expect(uncoveredLines("C++ required", pageText)).toBe("C++ required");
+    expect(uncoveredLines("C# required", pageText)).toBe("C# required");
+    expect(
+      uncoveredLines(
+        "Experience with C++ required for embedded firmware work.",
+        pageText,
+      ),
+    ).toBe("Experience with C++ required for embedded firmware work.");
+    expect(uncoveredLines("Salary: $50,000 per year", pageText)).toBe(
+      "Salary: $50,000 per year",
+    );
+    expect(uncoveredLines("Hybrid: 60% in office", pageText)).toBe(
+      "Hybrid: 60% in office",
+    );
+    expect(textCoveredBy("C++ required", pageText)).toBe(false);
+    expect(textCoveredBy("Salary: $50,000 per year", pageText)).toBe(false);
+
+    // The same facts rendered differently are still one copy.
+    expect(
+      uncoveredLines(
+        [
+          "• Experience with C required for embedded firmware work",
+          "- Salary — € 50,000 per year",
+          "Hybrid: 40 % in office",
+        ].join("\n"),
+        pageText,
+      ),
+    ).toBe("");
+    expect(
+      textCoveredBy(
+        "Experience with C required for\nembedded firmware work.\nSalary: €50,000 per year",
+        pageText,
+      ),
+    ).toBe(true);
+    expect(
+      uncoveredLines(
+        "+ Strong C++ and C# skills",
+        "Benefits\nStrong C++ and C# skills\nFooter",
+      ),
+    ).toBe("");
+  });
 });

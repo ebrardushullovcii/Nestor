@@ -19,6 +19,12 @@ import type {
   RefillApplicationInput,
   SaveApplicationLetterInput,
   SaveApplicationLetterResult,
+  GetJobCoverLetterInput,
+  JobCoverLetterState,
+  SaveJobCoverLetterInput,
+  SaveJobCoverLetterResult,
+  DraftJobCoverLetterInput,
+  DraftJobCoverLetterResult,
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
@@ -344,6 +350,21 @@ const desktopApi = {
         "job-finder:save-application-letter",
         input,
       ) as Promise<SaveApplicationLetterResult>,
+    getJobCoverLetter: (input: GetJobCoverLetterInput) =>
+      ipcRenderer.invoke(
+        "job-finder:get-job-cover-letter",
+        input,
+      ) as Promise<JobCoverLetterState>,
+    saveJobCoverLetter: (input: SaveJobCoverLetterInput) =>
+      ipcRenderer.invoke(
+        "job-finder:save-job-cover-letter",
+        input,
+      ) as Promise<SaveJobCoverLetterResult>,
+    draftJobCoverLetter: (input: DraftJobCoverLetterInput) =>
+      ipcRenderer.invoke(
+        "job-finder:draft-job-cover-letter",
+        input,
+      ) as Promise<DraftJobCoverLetterResult>,
     retryApplication: (input: ApplicationTarget) =>
       ipcRenderer.invoke(
         "job-finder:retry-application",

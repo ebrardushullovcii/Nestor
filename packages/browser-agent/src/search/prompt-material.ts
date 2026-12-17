@@ -7,14 +7,27 @@
  * prompt cache.
  */
 
-/** Letters and digits only, lowercased: line breaks and spacing differ between two renderings of one page. */
-function letters(text: string): string {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/**
+ * Space-separated lowercased words so short terms cannot match inside longer
+ * words. Symbols that carry meaning stay with their word (`C++` is not `C`,
+ * `C#` is not `C`, `$50,000` is not `€50,000`, `40%` is not `40`); bullets,
+ * separators and other punctuation fold to spacing, so two renderings of the
+ * same text still compare equal.
+ */
+function words(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}+#$€£¥%]+/gu, " ")
+    .replace(/([$€£¥])\s+(?=\p{N})/gu, "$1")
+    .replace(/(?<=\p{N})\s+%/gu, "%")
+    .replace(/(?:^|\s)[+#]+(?=\s|$)/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
-/** Space-separated lowercased words so short terms cannot match inside longer words. */
-function words(text: string): string {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** The same words without spacing: line breaks and spacing differ between two renderings of one page. */
+function letters(text: string): string {
+  return words(text).replace(/\s+/gu, "");
 }
 
 const LEADING_LIST_BULLET_RE = /^[ \t]*(?:[•·▪▫◦‣⁃*–—-][ \t]+)+/u;

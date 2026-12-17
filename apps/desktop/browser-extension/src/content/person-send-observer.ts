@@ -15,12 +15,25 @@ export interface PersonSendObserverOptions {
 }
 
 const FINAL_LABEL =
-  /^(?:submit(?: (?:my|the|your))?(?: (?:job )?application)?|send(?: (?:my|the|your))?(?: (?:job )?application)?|(?:complete|finish)(?: (?:my|the|your))? application|apply(?: now| for (?:this|the) (?:job|position))?)[.!\s]*$/iu
+  /^(?:submit(?: (?:my|the|your))?(?: (?:job )?application)?|send(?: (?:my|the|your))?(?: (?:job )?application)?|(?:complete|finish)(?: (?:my|the|your))? application|apply(?: now| for (?:this|the) (?:job|position))?|bewerbung absenden|absenden|jetzt bewerben|bewerben|bewerbung senden|senden|envoyer(?: (?:ma|la|votre))? candidature|soumettre(?: (?:ma|la|votre))? candidature|postuler(?: maintenant)?|candidater|envoyer|soumettre|apliko(?: tani)?|d[eë]rgo aplikimin|d[eë]rgo|enviar(?: (?:mi|la|tu))? solicitud|enviar(?: (?:mi|la|a|minha))? candidatura|postularme(?: ahora)?|enviar|invia(?: la)? candidatura|candidati(?: ora)?|invia|(?:nu )?solliciteren|sollicitatie versturen|verzenden)[.!\s]*$/iu
+
+const GENERIC_SEND_LABEL =
+  /^(?:submit|send|absenden|senden|envoyer|soumettre|d[eë]rgo|enviar|invia|verzenden)[.!\s]*$/iu
+
+const EXPLICIT_APPLICATION_LABEL =
+  /(?:^|[^\p{L}\p{N}])(?:application|bewerbung|jetzt bewerben|candidature|aplikim(?:in)?|apliko|solicitud|candidatura|postularme|sollicitatie|solliciteren)(?:$|[^\p{L}\p{N}])/iu
+
+const NON_SUBMIT_LABEL =
+  /(?:^|[^\p{L}\p{N}])(?:next|continue|back|previous|cancel|save(?:\s+(?:as|a))?\s+draft|save\s*(?:&|and)\s*continue|search|filter|filters|apply\s+filters?|log\s*in|login|sign\s*in|sign\s*up|register|weiter|zur[uü]ck|abbrechen|suchen|entwurf\s+speichern|suivant|pr[eé]c[eé]dent|annuler|rechercher|siguiente|anterior|cancelar|buscar|avanti|indietro|annulla|cerca|volgende|vorige|annuleren|zoeken|vazhdo|k[eë]rko|kthehu|anulo)(?:$|[^\p{L}\p{N}])/iu
 
 const APPLICATION_FIELD_HINT =
-  /\b(?:name|first[_-]?name|last[_-]?name|given-name|family-name|resume|cv|cover[_-]?letter)\b/iu
+  /(?:^|[^\p{L}\p{N}])(?:name|first[_-]?name|last[_-]?name|given[-_]?name|family[-_]?name|full[-_]?name|resume|cv|cover[_-]?letter|vorname|nachname|lebenslauf|anschreiben|bewerbung|pr[eé]nom|nom|candidature|emri|mbiemri|aplikim|nombre|apellido|solicitud|candidatura|curr[ií]cul[ou]m?|cognome|voornaam|achternaam|sollicitatie)(?:$|[^\p{L}\p{N}])/iu
 
-const APPLICATION_CONTEXT = /\b(?:application|resume|cv|cover letter)\b/iu
+const APPLICATION_DOCUMENT_FIELD_HINT =
+  /(?:^|[^\p{L}\p{N}])(?:resume|cv|cover[_-]?letter|lebenslauf|anschreiben|bewerbung|candidature|aplikim|solicitud|candidatura|curr[ií]cul[ou]m?|sollicitatie)(?:$|[^\p{L}\p{N}])/iu
+
+const APPLICATION_CONTEXT =
+  /(?:^|[^\p{L}\p{N}])(?:application|resume|cv|cover\s+letter|bewerbung|lebenslauf|anschreiben|candidature|lettre\s+de\s+motivation|aplikim(?:i|in)?|solicitud|candidatura|curr[ií]cul[ou]m?|sollicitatie|motivatiebrief)(?:$|[^\p{L}\p{N}])/iu
 
 const CONTROL_SELECTOR = 'button,input[type="submit"],input[type="button"],[role="button"]'
 
@@ -100,13 +113,39 @@ function closestComposed(element: Element, selector: string): Element | null {
   return null
 }
 
-function isFinalControl(doc: Document, control: Element | null, form: HTMLFormElement | null): boolean {
-  if (!control || !FINAL_LABEL.test(labelOf(control))) return false
+function isNativeSubmitControl(
+  control: Element,
+  form: HTMLFormElement | null,
+  isSubmitEvent: boolean,
+): boolean {
+  if (!form) return false
+  if (control instanceof HTMLInputElement) return control.type === "submit"
+  if (control instanceof HTMLButtonElement) {
+    const declaredType = control.getAttribute("type")?.trim().toLowerCase()
+    return declaredType === "submit" || (isSubmitEvent && control.type === "submit")
+  }
+  return false
+}
+
+function isFinalControl(
+  doc: Document,
+  control: Element | null,
+  form: HTMLFormElement | null,
+  isSubmitEvent: boolean,
+): boolean {
+  if (!control) return false
+  const label = labelOf(control)
+  if (label && NON_SUBMIT_LABEL.test(label)) return false
+  const nativeSubmit = isNativeSubmitControl(control, form, isSubmitEvent)
+  const matchedLabel = FINAL_LABEL.test(label)
+  if (!matchedLabel && !nativeSubmit) return false
+  if (nativeSubmit && !label && !(control instanceof HTMLInputElement && control.type === "submit"))
+    return false
   const root: ParentNode =
     form ?? closestComposed(control, 'form,[role="form"]') ?? doc
   const step = doc
     .querySelector('[aria-current="step"]')
-    ?.textContent?.match(/\b(\d+)\s*(?:of|\/)\s*(\d+)\b/iu)
+    ?.textContent?.match(/\b(\d+)\s*(?:of|von|sur|de|di|van|nga|\/)\s*(\d+)\b/iu)
   if (step && Number(step[1]) < Number(step[2])) return false
   const fields = deepElements(root, "input,textarea,select,[contenteditable=true]")
   if (
@@ -119,27 +158,37 @@ function isFinalControl(doc: Document, control: Element | null, form: HTMLFormEl
     )
   )
     return false
-  const applicationFields = fields.some((field) => {
+  let applicationFields = false
+  let applicationDocumentFields = false
+  for (const field of fields) {
     if (
       field instanceof HTMLInputElement &&
       ["hidden", "submit", "button", "checkbox", "radio"].includes(field.type)
     )
-      return false
+      continue
+    const isFile = field instanceof HTMLInputElement && field.type === "file"
     const identity = [
       field.getAttribute("name"),
       field.getAttribute("id"),
       field.getAttribute("autocomplete"),
       field.getAttribute("aria-label"),
     ].join(" ")
-    return (
-      (field instanceof HTMLInputElement && field.type === "file") ||
-      APPLICATION_FIELD_HINT.test(identity)
-    )
-  })
-  const label = labelOf(control)
-  if (/^(?:submit|send)[.!\s]*$/iu.test(label) && !APPLICATION_CONTEXT.test(visibleText(root)))
+    if (isFile || APPLICATION_FIELD_HINT.test(identity)) applicationFields = true
+    if (isFile || APPLICATION_DOCUMENT_FIELD_HINT.test(identity))
+      applicationDocumentFields = true
+  }
+  if (
+    !nativeSubmit &&
+    GENERIC_SEND_LABEL.test(label) &&
+    !applicationDocumentFields &&
+    !APPLICATION_CONTEXT.test(visibleText(root))
+  )
     return false
-  return applicationFields || Boolean(form && /\bapplication\b/iu.test(label))
+  return (
+    applicationFields ||
+    Boolean(form && EXPLICIT_APPLICATION_LABEL.test(label)) ||
+    (nativeSubmit && APPLICATION_CONTEXT.test(visibleText(root)))
+  )
 }
 
 export function installPersonSendObserver(options: PersonSendObserverOptions): () => void {
@@ -189,7 +238,7 @@ export function installPersonSendObserver(options: PersonSendObserverOptions): (
         return
       if (intent.reported) return
     }
-    if (!isFinalControl(doc, control, form)) return
+    if (!isFinalControl(doc, control, form, isSubmit)) return
     intent = { form, control, at: now, reported: true }
     options.onPressed({ pressedAt: now, origin: doc.defaultView?.location.origin ?? "" })
   }

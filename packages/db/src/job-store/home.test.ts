@@ -7,7 +7,7 @@ import {
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApplicationStore } from "./applications";
 import { createHomeStore } from "./home";
@@ -930,7 +930,7 @@ describe("Home's structured Shortlisted summary and scale", () => {
     });
   });
 
-  it("summarizes 10,505 saved jobs with mixed history and shortlisted states accurately and fast", () => {
+  it("summarizes 10,505 saved jobs with mixed history and shortlisted states accurately, with the same SQL work however many jobs are saved", () => {
     const now = Date.UTC(2026, 11, 13, 18, 0);
     const store = openJobStore(":memory:");
     stores.push(store);
@@ -1093,9 +1093,7 @@ describe("Home's structured Shortlisted summary and scale", () => {
       }
     });
 
-    const t0 = performance.now();
     const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
-    const elapsedMs = performance.now() - t0;
     const agenda = createTrackerStore(store).agenda(14, 40, now);
 
     expect(
@@ -1132,6 +1130,61 @@ describe("Home's structured Shortlisted summary and scale", () => {
       cooldown: 6,
       duplicate: 4,
     });
-    expect(elapsedMs).toBeLessThan(500);
+
+    // Fast by construction, not by a stopwatch: Home runs the same SQL
+    // statements however many jobs are saved, so it never does per-job work.
+    const prepare = store.sql;
+    const statementsPerSummary = (): number => {
+      let runs = 0;
+      const spy = vi.spyOn(store, "sql").mockImplementation((text) => {
+        const statement = prepare(text);
+        return new Proxy(statement, {
+          get(target, key) {
+            const value: unknown = Reflect.get(target, key);
+            if (typeof value !== "function") return value;
+            return (...args: unknown[]): unknown => {
+              if (["all", "get", "run", "iterate"].includes(String(key)))
+                runs += 1;
+              return (value as (...input: unknown[]) => unknown).apply(
+                target,
+                args,
+              );
+            };
+          },
+        });
+      });
+      try {
+        createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+      } finally {
+        spy.mockRestore();
+      }
+      return runs;
+    };
+    const addJobs = (round: number) =>
+      store.transaction(() => {
+        const insertJob = prepare(
+          `INSERT INTO jobs (
+            stage, stage_at, title, company, location, work_modes,
+            found_at, seen_at, source_label, url
+          ) VALUES (?, ?, ?, ?, 'Remote', 1, ?, ?, 'Board', ?)`,
+        );
+        for (let i = 1; i <= 5_100; i += 1) {
+          const stage =
+            i <= 100 ? "shortlisted" : i % 2 === 0 ? "found" : "hidden";
+          insertJob.run(
+            stage,
+            now - DAY,
+            `Engineer ${round}-${i}`,
+            `GrowthCo ${round}-${i}`,
+            now - 5 * DAY,
+            now - 5 * DAY,
+            `https://board.example.test/growth/${round}/${i}`,
+          );
+        }
+      });
+    addJobs(1);
+    const statements = statementsPerSummary();
+    addJobs(2);
+    expect(statementsPerSummary()).toBe(statements);
   });
 });

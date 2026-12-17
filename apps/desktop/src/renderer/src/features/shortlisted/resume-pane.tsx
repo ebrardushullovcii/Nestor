@@ -158,6 +158,9 @@ export function ResumePane(props: {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<"pdf" | "docx" | null>(
+    null,
+  );
   const [regeneratingJobId, setRegeneratingJobId] = useState<number | null>(
     null,
   );
@@ -472,17 +475,30 @@ export function ResumePane(props: {
     });
   };
 
-  const download = async () => {
+  const download = async (format: "pdf" | "docx") => {
+    if (exportingFormat !== null) return;
+    setExportingFormat(format);
     try {
       await view.flush();
-      const { outputPath } = await window.nestor.resumes.exportPdf(job.id);
+      const { outputPath } =
+        format === "docx"
+          ? await window.nestor.resumes.exportDocx(job.id)
+          : await window.nestor.resumes.exportPdf(job.id);
       showToast(
         outputPath
-          ? savedFileToast("Saved your resume PDF", outputPath, showToast)
+          ? savedFileToast(
+              format === "docx"
+                ? "Saved your Word resume"
+                : "Saved your resume PDF",
+              outputPath,
+              showToast,
+            )
           : { title: "Download cancelled. Nothing was saved." },
       );
     } catch (error) {
       showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -759,14 +775,31 @@ export function ResumePane(props: {
             />
           ) : null}
           {draft ? (
-            <Button
-              onClick={() => void download()}
-              size="toolbar"
-              variant="outline"
-            >
-              <Download aria-hidden />
-              PDF
-            </Button>
+            <>
+              <Button
+                disabled={busy || exportingFormat === "docx"}
+                onClick={() => void download("pdf")}
+                pending={exportingFormat === "pdf"}
+                size="toolbar"
+                title="Export PDF"
+                variant="outline"
+              >
+                <Download aria-hidden />
+                PDF
+              </Button>
+              <Button
+                aria-label="Export Word (.docx)"
+                disabled={busy || exportingFormat === "pdf"}
+                onClick={() => void download("docx")}
+                pending={exportingFormat === "docx"}
+                size="toolbar"
+                title="Export Word (.docx)"
+                variant="outline"
+              >
+                <FileText aria-hidden />
+                Word (.docx)
+              </Button>
+            </>
           ) : level === "original" && pendingLevel === null ? (
             // Original sends the imported file itself, so the file action
             // opens that file instead of drawing a PDF of it.

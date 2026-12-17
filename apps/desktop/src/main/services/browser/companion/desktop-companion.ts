@@ -8,6 +8,7 @@ import {
 import { createPreferencesStore } from "@nestor/db/job-store";
 import { resolveDesktopUserDataDirectory } from "../../../setup/user-data-directory";
 import { getJobStore } from "../../job-store";
+import { readCompanionBuildInfoFromCandidates } from "./companion-build-info";
 import { CompanionRelay } from "./companion-relay";
 import { CompanionStore } from "./companion-store";
 import { detectBrowserProfiles } from "./companion-profiles";
@@ -20,6 +21,18 @@ function extensionFolder() {
 
 function extensionAvailable() {
   return existsSync(join(extensionFolder(), "manifest.json"));
+}
+
+function expectedExtensionBuildInfo() {
+  const packaged = join(
+    process.resourcesPath,
+    "browser-extension",
+    "build-info.json",
+  );
+  const dev = join(app.getAppPath(), "browser-extension/dist/build-info.json");
+  return readCompanionBuildInfoFromCandidates(
+    app.isPackaged ? [packaged] : [dev, packaged],
+  );
 }
 
 export async function revealExtensionFolder(): Promise<CompanionLaunchResult> {
@@ -69,6 +82,7 @@ export async function startDesktopCompanion() {
     },
     profiles: detectBrowserProfiles,
     extensionAvailable,
+    expectedBuildInfo: expectedExtensionBuildInfo,
     revealExtensionFolder,
   }).start();
   const unsubscribe = jobs.onChange((change) => {

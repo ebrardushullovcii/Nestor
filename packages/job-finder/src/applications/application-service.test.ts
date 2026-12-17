@@ -37,6 +37,7 @@ import {
   createActivityStore,
   createPreferencesStore,
   createProfileStore,
+  createReplyScheduleStore,
   createResumeStore,
   createSendGuards,
   openJobStore,
@@ -63,6 +64,7 @@ import {
   applicationIdentity,
   createApplicationService,
   jobFitFactsInstruction,
+  LATE_RECEIPT_CHECK_DELAY_MS,
   PERSON_SEND_INSTRUCTION,
   readPriorSiteSendOutcomes,
   UNCERTAIN_SEND_CHECK_INSTRUCTION,
@@ -4873,6 +4875,59 @@ it("a native send event is recorded immediately even when the page cannot be rea
   f.service.stop();
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
+
+it.each([true, false])(
+  "the person's own send while online plans the delayed receipt check like Apply's own uncertain send (mailbox checks on: %s)",
+  async (mailboxChecks) => {
+    const f = await setup(1);
+    let pressed:
+      | Parameters<
+          NonNullable<BrowserSessionRuntime["onApplicationSendPressed"]>
+        >[0]
+      | undefined;
+    f.deps.browser.onApplicationSendPressed = (listener) => {
+      pressed = listener;
+      return () => undefined;
+    };
+    createReplyScheduleStore(f.jobs, "mailbox").setEnabled(
+      mailboxChecks,
+      Date.now(),
+    );
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+    );
+    const row = f.applications.listApplications().rows[0]!;
+    const before = Date.now();
+    pressed!({
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      pressedAt: new Date().toISOString(),
+      pageUrl: "https://replica.test/apply",
+    });
+    const sent = f.applications.getApplication(row.id)!;
+    expect(sent.state).toBe("uncertain");
+    if (mailboxChecks) {
+      // Not left Uncertain until the person clicks Check.
+      expect(sent.receiptCheckPending).toBe(true);
+      const checkAt = Date.parse(sent.receiptCheckAt!);
+      expect(checkAt).toBeGreaterThanOrEqual(
+        before + LATE_RECEIPT_CHECK_DELAY_MS,
+      );
+      expect(checkAt).toBeLessThanOrEqual(
+        Date.now() + LATE_RECEIPT_CHECK_DELAY_MS,
+      );
+    } else {
+      expect(sent.receiptCheckPending).toBeUndefined();
+    }
+    // The check reads the outcome; the send is never replayed.
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    f.service.stop();
+  },
+);
 
 it("the person's own press is recorded once as uncertain and can be confirmed without another send", async () => {
   const f = await setup(1);

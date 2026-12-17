@@ -11,6 +11,8 @@ import {
   type ApplicationQuestionRecord,
   type ApplicationRecord,
   type CandidateProfile,
+  type JobCoverLetter,
+  type JobDetail,
   type ListApplicationDocumentsInput,
   type SavedJob,
 } from "@nestor/contracts";
@@ -27,6 +29,64 @@ export interface ApplicationDocumentGrounding {
   /** Only the record's identity is kept with the document. */
   applicationRecord: Pick<ApplicationRecord, "id" | "jobId">;
   question: ApplicationQuestionRecord | null;
+}
+
+/** The posting facts a job's own letter is stored and ranked against. */
+export type JobCoverLetterJob = Pick<
+  SavedJob,
+  | "id"
+  | "sourceJobId"
+  | "canonicalUrl"
+  | "title"
+  | "company"
+  | "description"
+  | "summary"
+  | "keySkills"
+  | "responsibilities"
+  | "minimumQualifications"
+  | "preferredQualifications"
+>;
+
+/**
+ * A saved job as its letter is stored, with the same identity Apply and
+ * Applications give it (`toResumeJob`), so every letter for the job shares
+ * one lineage.
+ */
+export function jobCoverLetterJob(job: JobDetail): JobCoverLetterJob {
+  const id = String(job.id);
+  return {
+    id,
+    sourceJobId: id,
+    canonicalUrl: job.url,
+    title: job.title,
+    company: job.company,
+    description: job.description || job.summary || job.title,
+    summary: job.summary,
+    keySkills: job.facts.keySkills,
+    responsibilities: job.facts.responsibilities,
+    minimumQualifications: job.facts.minimumQualifications,
+    preferredQualifications: job.facts.preferredQualifications,
+  };
+}
+
+function toJobCoverLetter(document: ApplicationDocumentRevision): JobCoverLetter {
+  return {
+    text: document.content,
+    savedAt: document.approvedAt ?? document.updatedAt,
+    authorship: document.authorship,
+    revision: document.revision,
+  };
+}
+
+/** Latest first; revision breaks a tie within one document. */
+function byApprovedAtDescending(
+  left: ApplicationDocumentRevision,
+  right: ApplicationDocumentRevision,
+) {
+  return (
+    (right.approvedAt ?? "").localeCompare(left.approvedAt ?? "") ||
+    right.revision - left.revision
+  );
 }
 
 function fileNameSegment(value: string): string {
@@ -61,18 +121,22 @@ function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+/** A null record is the job's own letter, saved before any application. */
 function documentJob(
-  job: SavedJob,
-  applicationRecord: ApplicationDocumentGrounding["applicationRecord"],
+  job: Pick<
+    SavedJob,
+    "id" | "sourceJobId" | "canonicalUrl" | "title" | "company" | "description"
+  >,
+  applicationRecord: ApplicationDocumentGrounding["applicationRecord"] | null,
 ): ApplicationDocumentRevision["job"] {
-  if (applicationRecord.jobId !== job.id) {
+  if (applicationRecord && applicationRecord.jobId !== job.id) {
     throw new ApplicationDocumentLibraryError(
       "The application record does not belong to the selected job.",
     );
   }
   return {
     jobId: job.id,
-    applicationRecordId: applicationRecord.id,
+    applicationRecordId: applicationRecord?.id ?? null,
     sourceJobId: job.sourceJobId,
     canonicalUrl: job.canonicalUrl,
     title: job.title,
@@ -210,7 +274,7 @@ function tokenize(value: string) {
 
 function selectRelevantEvidence(input: {
   evidence: ApplicationDocumentRevision["evidence"];
-  job: SavedJob;
+  job: JobCoverLetterJob;
   question: ApplicationQuestionRecord | null;
   maxEntries: number;
 }) {
@@ -456,12 +520,97 @@ export class ApplicationDocumentLibrary {
     });
   }
 
+  /**
+   * The letter the next fill or send of this application puts on the form:
+   * the application's own edit first, then the job's own letter from
+   * Shortlisted, then the latest letter approved for another application of
+   * the same job. Null means Apply writes one.
+   */
   async getLatestApprovedCoverLetter(
     jobId: string,
     applicationRecordId?: string,
   ) {
-    const index = await this.readIndex();
-    const approved = index.revisions
+    const approved = this.approvedCoverLetters(await this.readIndex(), jobId);
+    return (
+      (applicationRecordId === undefined
+        ? undefined
+        : approved.find(
+            (document) =>
+              document.job.applicationRecordId === applicationRecordId,
+          )) ??
+      approved.find((document) => document.job.applicationRecordId === null) ??
+      approved[0] ??
+      null
+    );
+  }
+
+  /** The job's own letter from Shortlisted: its latest saved revision. */
+  async getJobCoverLetter(jobId: string): Promise<JobCoverLetter | null> {
+    const latest = this.approvedCoverLetters(
+      await this.readIndex(),
+      jobId,
+    ).find((document) => document.job.applicationRecordId === null);
+    return latest ? toJobCoverLetter(latest) : null;
+  }
+
+  /**
+   * Saves the person's exact words as the job's own letter, before any
+   * application exists. No profile-based generation runs here.
+   */
+  saveJobCoverLetter(input: {
+    job: JobCoverLetterJob;
+    text: string;
+  }): Promise<JobCoverLetter> {
+    const content = input.text.trim();
+    return this.storeJobCoverLetter(input.job, content, "user_edited", [
+      {
+        id: `user_edit.${digest(content)}`,
+        source: "user_edit",
+        label: "Your edit in Shortlisted",
+        text: "You saved this wording for this job.",
+      },
+    ]);
+  }
+
+  /**
+   * Has Job Finder write the job's own letter and keeps it as the letter
+   * Apply uses. `write` is the same writer Apply's letters come from; the
+   * profile evidence stored with the draft is read before it runs, so a
+   * profile with nothing to write from costs no model call.
+   */
+  async draftJobCoverLetter(input: {
+    job: JobCoverLetterJob;
+    profile: CandidateProfile;
+    write: () => Promise<
+      { ok: true; text: string } | { ok: false; reason: string }
+    >;
+  }): Promise<
+    { ok: true; letter: JobCoverLetter } | { ok: false; reason: string }
+  > {
+    const evidence = selectRelevantEvidence({
+      evidence: collectGroundedEvidence(input.profile),
+      job: input.job,
+      question: null,
+      maxEntries: 8,
+    });
+    const written = await input.write();
+    if (!written.ok) return written;
+    return {
+      ok: true,
+      letter: await this.storeJobCoverLetter(
+        input.job,
+        written.text.trim(),
+        "system_grounded",
+        evidence,
+      ),
+    };
+  }
+
+  private approvedCoverLetters(
+    index: ApplicationDocumentIndex,
+    jobId: string,
+  ) {
+    return index.revisions
       .filter(
         (document) =>
           document.kind === "cover_letter" &&
@@ -469,18 +618,43 @@ export class ApplicationDocumentLibrary {
           document.status !== "proposed" &&
           document.approvedAt !== null,
       )
-      .sort(
-        (left, right) =>
-          right.approvedAt!.localeCompare(left.approvedAt!) ||
-          right.revision - left.revision,
+      .sort(byApprovedAtDescending);
+  }
+
+  /** One document per job holds its own letter; each save is a revision. */
+  private storeJobCoverLetter(
+    job: JobCoverLetterJob,
+    content: string,
+    authorship: ApplicationDocumentRevision["authorship"],
+    evidence: ApplicationDocumentRevision["evidence"],
+  ): Promise<JobCoverLetter> {
+    return this.runExclusive(async () => {
+      const lineage = documentJob(job, null);
+      const index = await this.readIndex();
+      const previous = index.revisions.findLast(
+        (entry) =>
+          entry.kind === "cover_letter" &&
+          entry.job.jobId === lineage.jobId &&
+          entry.job.applicationRecordId === null,
       );
-    return (
-      approved.find(
-        (document) => document.job.applicationRecordId === applicationRecordId,
-      ) ??
-      approved[0] ??
-      null
-    );
+      const timestamp = this.now().toISOString();
+      const document = ApplicationDocumentRevisionSchema.parse({
+        id: previous?.id ?? `application_document_${randomUUID()}`,
+        revision: (previous?.revision ?? 0) + 1,
+        kind: "cover_letter",
+        status: "proposed",
+        createdAt: previous?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        job: lineage,
+        question: null,
+        content,
+        evidence,
+        evidenceDigest: digest(evidence),
+        authorship,
+      });
+      index.revisions.push(document);
+      return toJobCoverLetter(await this.storeApproved(index, document));
+    });
   }
 
   propose(input: {

@@ -959,4 +959,59 @@ describe("posting facts cache soundness and linear cross-board merges", () => {
       ),
     ).toBe(true);
   });
+
+  it("a UUID under a generic form or intake container names the form, not an employer's opening", () => {
+    const formUuid = "5f0c2d1e-8a7b-4c3d-9e2f-1a2b3c4d5e6f";
+    const postingUuid = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+    const target = (url: string) => normalizeUrl(url);
+    for (const container of [
+      "forms",
+      "form",
+      "intake",
+      "survey",
+      "questionnaire",
+      "apply",
+    ]) {
+      const shared = target(
+        `https://agency.example.test/${container}/${formUuid}`,
+      );
+      expect(isSpecificApplyUrl(`https://${shared}`)).toBe(true);
+      expect(hasUniquePostingTarget(shared)).toBe(false);
+      // Two explicitly different employers on one shared form never match;
+      // spellings of one employer still do.
+      expect(sameFormEmployer(shared, "Acme Corp", "Beta Labs")).toBe(false);
+      expect(sameFormEmployer(shared, "Acme", "Acme Inc.")).toBe(true);
+      expect(sameFormEmployer(shared, "Acme", null)).toBe(false);
+      expect(
+        sameApplyPosting(
+          {
+            company: "Acme Corp",
+            title: "Backend Engineer",
+            url: "https://board-a.example.test/jobs/1",
+          },
+          {
+            company: "Beta Labs",
+            title: "Data Engineer",
+            url: "https://board-b.example.test/jobs/2",
+          },
+          shared,
+        ),
+      ).toBe(false);
+    }
+    // Requisition ATS addresses keep identifying one opening.
+    for (const url of [
+      `https://boards.ats.example.test/jobs/${postingUuid}`,
+      `https://boards.ats.example.test/postings/${postingUuid}`,
+      `https://boards.ats.example.test/positions/${postingUuid}`,
+      `https://jobs.ats.example.test/acme/${postingUuid}`,
+      `https://agency.example.test/jobs/7776635/forms/${formUuid}`,
+      `https://agency.example.test/forms/${formUuid}?job_id=7776635`,
+    ]) {
+      const unique = target(url);
+      expect(hasUniquePostingTarget(unique)).toBe(true);
+      expect(sameFormEmployer(unique, "RecruitCo Agency", "Northwind Cloud")).toBe(
+        true,
+      );
+    }
+  });
 });

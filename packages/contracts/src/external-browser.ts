@@ -6,6 +6,16 @@ export const NESTOR_COMPANION_PORT_RANGE = [
 ] as const;
 export const NESTOR_COMPANION_PAIRING_CONTEXT = "nestor-browser-pairing-v1";
 export const NESTOR_COMPANION_PROTOCOL_VERSION = 1;
+export const NESTOR_COMPANION_REQUIRED_CAPABILITIES = [
+  "personSend.watch",
+] as const;
+
+export const CompanionBuildInfoSchema = z.object({
+  buildId: z.string().min(1).max(64),
+  extensionVersion: z.string().min(1).max(40),
+  capabilities: z.array(z.string().min(1).max(80)),
+});
+export type CompanionBuildInfo = z.infer<typeof CompanionBuildInfoSchema>;
 
 export const ExternalBrowserFamilySchema = z.enum([
   "chrome",
@@ -96,7 +106,11 @@ export const CompanionPairedBrowserSchema = z.object({
   profileLabel: z.string().min(1).max(160).nullable(),
   connected: z.boolean(),
   extensionVersion: z.string().max(40).nullable(),
+  extensionBuildId: z.string().max(64).nullable().optional(),
+  capabilities: z.array(z.string().max(80)).optional(),
   protocolCompatible: z.boolean(),
+  updateRequired: z.boolean().optional(),
+  updateReason: z.string().max(300).nullable().optional(),
   pairedAt: z.string(),
   lastSeenAt: z.string().nullable(),
   activeTabCount: z.number().int().nonnegative(),
@@ -119,6 +133,7 @@ export const CompanionStatusSchema = z.object({
   relayRunning: z.boolean(),
   relayPort: z.number().int().positive().nullable(),
   extensionAvailable: z.boolean(),
+  expectedExtensionBuildId: z.string().max(64).nullable().optional(),
   pairing: CompanionPairingSessionSchema.nullable(),
   pairedBrowsers: z.array(CompanionPairedBrowserSchema),
   detectedProfiles: z.array(DetectedExternalBrowserProfileSchema),

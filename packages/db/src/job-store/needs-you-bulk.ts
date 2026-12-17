@@ -2726,6 +2726,9 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       NEEDS_YOU_TRIAGE_COMMANDS.skip_needs_you.input.parse(input);
     return store.transaction(() => {
       const ids = JSON.stringify(taskIds);
+      // Only what the card holds now (as openLinks): an open item and the
+      // attempt it was asked in. A resolved item, or a link from an earlier
+      // attempt, never stops a newer attempt of the same application.
       const applications = sql(`SELECT DISTINCT a.id, a.state, a.posting_closed,
           CASE
             WHEN a.submission_outcome_json IS NULL THEN 0
@@ -2733,7 +2736,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             ELSE COALESCE(json_extract(a.submission_outcome_json, '$.outcome'), 'outcome_uncertain') <> 'not_submitted'
           END AS sent, j.company
         FROM application_needs_you n
-        JOIN applications a ON a.id = n.application_id AND n.attempt <= a.attempt
+        JOIN needs_you t ON t.id = n.task_id AND t.resolved_at IS NULL
+        JOIN applications a ON a.id = n.application_id AND n.attempt = a.attempt
         JOIN jobs j ON j.id = a.job_id
         WHERE n.task_id IN (SELECT value FROM json_each(?)) AND a.submitted_at IS NULL
           AND a.state IN ('queued', 'running', 'submitting', 'needs_you', 'failed')`).all(

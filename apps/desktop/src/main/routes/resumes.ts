@@ -5,6 +5,7 @@ import {
   RESUMES_RUN_CHANNEL,
   ResumePreviewInputSchema,
   type ResumeCommandName,
+  type ResumeDocxExportResult,
   type ResumePdfExportResult,
   type ResumePreviewResult,
 } from "@nestor/contracts";
@@ -13,6 +14,7 @@ import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 
 import {
   buildResumeExportDefaultPath,
+  chooseResumeDocxExportPath,
   chooseResumeExportPath,
 } from "./resume-export-path";
 
@@ -48,6 +50,21 @@ async function exportResumePdf(
   return { outputPath: await service.exportPdf(jobId, target) };
 }
 
+async function exportResumeDocx(
+  service: Awaited<ReturnType<typeof resumeService>>,
+  jobId: number,
+  sender: WebContents | null = null,
+): Promise<ResumeDocxExportResult> {
+  const { job } = service.get(jobId);
+  const target = await chooseResumeDocxExportPath(
+    sender,
+    // Keep exported filenames recruiter-clean: never include internal levels.
+    buildResumeExportDefaultPath("Resume", job.title, job.company, "docx"),
+  );
+  if (!target) return { outputPath: null };
+  return { outputPath: await service.exportDocx(jobId, target) };
+}
+
 async function createRunner(sender: WebContents | null = null) {
   const [
     { createResumeCommandRunner, createResumeCommandReads },
@@ -63,6 +80,7 @@ async function createRunner(sender: WebContents | null = null) {
         createResumeCommandReads(getJobStore(), listLocalResumeTemplates),
       ),
     (service, jobId) => exportResumePdf(service, jobId, sender),
+    (service, jobId) => exportResumeDocx(service, jobId, sender),
   );
 }
 
@@ -73,7 +91,7 @@ export async function runResumeCommand<K extends ResumeCommandName>(
   sender: WebContents | null = null,
 ) {
   // Bind the initiating window per export; concurrent windows must not share a sender.
-  if (sender && name === "export_resume_pdf")
+  if (sender && (name === "export_resume_pdf" || name === "export_resume_docx"))
     return (await createRunner(sender))(name, input);
   runner ??= await createRunner();
   return runner(name, input);

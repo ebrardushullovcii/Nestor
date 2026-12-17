@@ -32,6 +32,22 @@ export interface Challenge {
 function label(input: unknown) {
   return typeof input === "string" ? input.trim().slice(0, 160) || null : null;
 }
+function parseExtensionBuildId(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const trimmed = input.trim().slice(0, 64);
+  return trimmed || null;
+}
+function parseCapabilities(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  for (const entry of input) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.trim().slice(0, 80);
+    if (trimmed) seen.add(trimmed);
+    if (seen.size >= 32) break;
+  }
+  return [...seen];
+}
 export function identity(message: Message) {
   const family = ExternalBrowserFamilySchema.safeParse(message.browserFamily);
   return {
@@ -110,6 +126,8 @@ export class CompanionAuth {
       return "incompatible";
     const seen = {
       extensionVersion: message.extensionVersion.slice(0, 40),
+      extensionBuildId: parseExtensionBuildId(message.extensionBuildId),
+      capabilities: parseCapabilities(message.capabilities),
       lastSeenAt: new Date().toISOString(),
       protocolCompatible: true,
     };

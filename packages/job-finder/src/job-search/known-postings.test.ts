@@ -768,6 +768,7 @@ test("markBrowserExtractedCard survives JSON queue round-trip, matches equivalen
       storedTitle?: string;
       storedCompany?: string;
       storedLocation: string;
+      storedWorkModes?: FoundJob["workModes"];
       cardTitle?: string;
       cardLocation: string;
       cardUrl?: string;
@@ -861,6 +862,7 @@ test("markBrowserExtractedCard survives JSON queue round-trip, matches equivalen
       {
         id: "workmode-inoffice",
         storedLocation: "London, England, United Kingdom",
+        storedWorkModes: ["onsite"],
         cardLocation: "In office • London",
       },
       {
@@ -954,6 +956,7 @@ test("markBrowserExtractedCard survives JSON queue round-trip, matches equivalen
           title: entry.storedTitle ?? `Engineer ${entry.id}`,
           company: entry.storedCompany ?? "Acme Labs",
           location: entry.storedLocation,
+          ...(entry.storedWorkModes ? { workModes: entry.storedWorkModes } : {}),
           url: entry.storedUrl ?? `https://board.example.test/jobs/${entry.id}`,
           sourceJobId: entry.id,
         }),
@@ -1036,6 +1039,170 @@ test("markBrowserExtractedCard survives JSON queue round-trip, matches equivalen
         (item) => item.reason === "unchanged_browser_card",
       ),
     ).toBe(true);
+  } finally {
+    store.close();
+  }
+});
+
+test("repeat browser cards refresh when work mode or stated salary changed, and still skip identical repeats", () => {
+  const store = openStore();
+  try {
+    const cases: Array<{
+      id: string;
+      location: string;
+      workModes: FoundJob["workModes"];
+      salaryText?: string;
+      cardLocation: string;
+      cardPay?: string;
+      changed: boolean;
+    }> = [
+      // Work mode changed.
+      { id: "onsite-to-remote", location: "London, UK (Onsite)", workModes: ["onsite"], cardLocation: "London, UK (Remote)", changed: true },
+      { id: "place-to-remote", location: "London, UK", workModes: ["onsite"], cardLocation: "London, UK (Remote)", changed: true },
+      { id: "unknown-mode-to-remote", location: "London, UK", workModes: [], cardLocation: "London, UK (Remote)", changed: true },
+      { id: "remote-to-onsite", location: "London, UK (Remote)", workModes: ["remote"], cardLocation: "London, UK (Onsite)", changed: true },
+      { id: "remote-to-in-office", location: "London, UK", workModes: ["remote"], cardLocation: "In office • London", changed: true },
+      { id: "remote-to-hybrid", location: "London, UK (Remote)", workModes: ["remote"], cardLocation: "Hybrid - London, UK", changed: true },
+      { id: "hybrid-to-remote", location: "Berlin, Germany (Hybrid)", workModes: ["hybrid"], cardLocation: "Berlin, Germany (Remote)", changed: true },
+      // Stated salary changed.
+      { id: "eur-60-to-90", location: "Remote", workModes: ["remote"], salaryText: "€60,000", cardLocation: "Remote", cardPay: "€90,000 per year", changed: true },
+      { id: "usd-80k-to-120k", location: "Remote", workModes: ["remote"], salaryText: "$80k", cardLocation: "Remote", cardPay: "$120k", changed: true },
+      { id: "usd-to-eur", location: "Remote", workModes: ["remote"], salaryText: "€50,000", cardLocation: "Remote", cardPay: "$50,000", changed: true },
+      { id: "range-widened", location: "Remote", workModes: ["remote"], salaryText: "$80k - $100k", cardLocation: "Remote", cardPay: "$80k - $120k", changed: true },
+      { id: "figure-replaces-vague-pay", location: "Remote", workModes: ["remote"], salaryText: "Competitive", cardLocation: "Remote", cardPay: "$140k - $160k", changed: true },
+      // Identical repeats keep the dedup skip.
+      { id: "same-remote", location: "London, UK (Remote)", workModes: ["remote"], cardLocation: "London, UK (Remote)", changed: false },
+      { id: "same-remote-from-saved-mode", location: "London, UK", workModes: ["remote"], cardLocation: "Remote • London, UK", changed: false },
+      { id: "same-hybrid", location: "Berlin, Germany", workModes: ["hybrid"], cardLocation: "Hybrid • Berlin, Germany", changed: false },
+      { id: "same-in-office", location: "London, UK", workModes: ["onsite"], cardLocation: "In office • London", changed: false },
+      { id: "same-in-office-place-only", location: "London, UK", workModes: [], cardLocation: "In office • London", changed: false },
+      { id: "same-eur-range", location: "Remote", workModes: ["remote"], salaryText: "€60,000 - €70,000", cardLocation: "Remote", cardPay: "€60.000 – €70.000 per year", changed: false },
+      { id: "same-usd-k-range", location: "Remote", workModes: ["remote"], salaryText: "$150,000 - $190,000 per year", cardLocation: "Remote", cardPay: "$150K–$190K/yr + equity", changed: false },
+      { id: "same-usd-code", location: "Remote", workModes: ["remote"], salaryText: "150,000 - 190,000 USD", cardLocation: "Remote", cardPay: "Raised $15M Series A. $150k - $190k", changed: false },
+    ];
+    const saved = store.saveFoundJobs({
+      searchId: "s-mode-pay",
+      jobs: cases.map((entry) =>
+        baseJob({
+          title: `Engineer ${entry.id}`,
+          location: entry.location,
+          workModes: entry.workModes,
+          salaryText: entry.salaryText ?? null,
+          url: `https://board.example.test/jobs/${entry.id}`,
+          sourceJobId: entry.id,
+        }),
+      ),
+    });
+    expect(saved.added).toHaveLength(cases.length);
+
+    const cards = cases.map((entry) =>
+      markBrowserExtractedCard(
+        baseCard({
+          url: `https://board.example.test/jobs/${entry.id}`,
+          title: `Engineer ${entry.id}`,
+          locationHint: entry.cardLocation,
+          text: [
+            `Engineer ${entry.id}`,
+            "Acme Labs",
+            entry.cardLocation,
+            ...(entry.cardPay ? [entry.cardPay] : []),
+            "Paraphrased summary",
+          ].join("\n"),
+          sourceJobId: entry.id,
+        }),
+      ),
+    );
+    const changedUrls = cards
+      .filter((_, index) => cases[index]!.changed)
+      .map((card) => card.url);
+
+    expect(
+      filterUnchangedBrowserRefreshUrls(
+        store,
+        cards,
+        cards.map((card) => card.url),
+      ),
+    ).toEqual(changedUrls);
+    const { read, skipped } = partitionBrowserReadCards(store, cards);
+    expect(read.map((card) => card.url)).toEqual(changedUrls);
+    expect(skipped.map((item) => item.reason)).toEqual(
+      cases.filter((entry) => !entry.changed).map(() => "unchanged_browser_card"),
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("a changed card with stored v3 evidence is read, not skipped by the browser-card match", () => {
+  const store = openStore();
+  try {
+    const url = "https://board.example.test/jobs/v3-changed";
+    const original = markBrowserExtractedCard(
+      baseCard({
+        url,
+        title: "Data Engineer",
+        locationHint: "London, UK (Onsite)",
+        text: "Data Engineer\nAcme Labs\nLondon, UK (Onsite)\n€60,000 per year",
+        sourceJobId: "v3-changed",
+      }),
+    );
+    const fingerprint =
+      store.prepareListingCards([original]).cards[0]!.evidenceFingerprint!;
+    store.saveFoundJobs({
+      searchId: "s-v3",
+      jobs: [
+        baseJob({
+          title: "Data Engineer",
+          location: "London, UK (Onsite)",
+          workModes: ["onsite"],
+          salaryText: "€60,000 per year",
+          url,
+          applyUrl: url,
+          sourceJobId: "v3-changed",
+          listingCardEvidence: { url, sourceId: original.sourceId, fingerprint },
+        }),
+      ],
+    });
+
+    expect(partitionBrowserReadCards(store, [original]).skipped).toEqual([
+      expect.objectContaining({ reason: "unchanged_v3_evidence" }),
+    ]);
+
+    const nowRemote = markBrowserExtractedCard(
+      baseCard({
+        url,
+        title: "Data Engineer",
+        locationHint: "London, UK (Remote)",
+        text: "Data Engineer\nAcme Labs\nLondon, UK (Remote)\n€60,000 per year",
+        sourceJobId: "v3-changed",
+      }),
+    );
+    const higherPay = markBrowserExtractedCard(
+      baseCard({
+        url,
+        title: "Data Engineer",
+        locationHint: "London, UK (Onsite)",
+        text: "Data Engineer\nAcme Labs\nLondon, UK (Onsite)\n€90,000 per year",
+        sourceJobId: "v3-changed",
+      }),
+    );
+    const reworded = markBrowserExtractedCard(
+      baseCard({
+        url,
+        title: "Data Engineer",
+        locationHint: "London, UK (Onsite)",
+        text: "Data Engineer\nAcme Labs\nLondon, UK (Onsite)\n€60,000 per year\nA reworded summary",
+        sourceJobId: "v3-changed",
+      }),
+    );
+    for (const changed of [nowRemote, higherPay]) {
+      const result = partitionBrowserReadCards(store, [changed]);
+      expect(result.skipped).toEqual([]);
+      expect(result.read).toEqual([changed]);
+    }
+    expect(partitionBrowserReadCards(store, [reworded]).skipped).toEqual([
+      expect.objectContaining({ reason: "unchanged_browser_card" }),
+    ]);
   } finally {
     store.close();
   }

@@ -213,6 +213,164 @@ describe("ApplicationDocumentLibrary", () => {
     ).toEqual(edited);
   });
 
+  describe("the job's own letter from Shortlisted, before any application exists", () => {
+    const SHORTLISTED =
+      "Dear Cedar team,\n\nThe letter I wrote in Shortlisted.\n\nAlex";
+
+    it("is kept by job, read back as saved, and is the letter Apply reads for a new application", async () => {
+      const { job } = createGrounding();
+      expect(await library.getJobCoverLetter(job.id)).toBeNull();
+      const saved = await library.saveJobCoverLetter({
+        job,
+        text: `  ${SHORTLISTED}\n`,
+      });
+      expect(saved).toEqual({
+        text: SHORTLISTED,
+        savedAt: "2026-08-10T10:00:00.000Z",
+        authorship: "user_edited",
+        revision: 1,
+      });
+      const reopened = new ApplicationDocumentLibrary(
+        path.join(temporaryDirectory, "documents"),
+        new CandidateAssetLibrary(path.join(temporaryDirectory, "assets")),
+      );
+      expect(await reopened.getJobCoverLetter(job.id)).toEqual(saved);
+      // No application exists yet; Apply's first run reads this letter.
+      expect(
+        await reopened.getLatestApprovedCoverLetter(job.id, "application_1"),
+      ).toMatchObject({
+        content: SHORTLISTED,
+        authorship: "user_edited",
+        status: "approved",
+        job: { jobId: job.id, applicationRecordId: null },
+        evidence: [{ source: "user_edit", label: "Your edit in Shortlisted" }],
+        outputAsset: { kind: "cover_letter", forJob: { jobId: job.id } },
+      });
+      expect(await reopened.getLatestApprovedCoverLetter(job.id)).toMatchObject(
+        { content: SHORTLISTED },
+      );
+      expect(await reopened.getJobCoverLetter("another-job")).toBeNull();
+      expect(
+        await reopened.getLatestApprovedCoverLetter("another-job", "application_1"),
+      ).toBeNull();
+      // The job's letter never shows up as an application's own document.
+      expect(
+        await reopened.list({ jobId: job.id, applicationRecordId: "application_1" }),
+      ).toEqual({ documents: [], approvedRevisions: [] });
+    });
+
+    it("yields to a later edit for this application, and still beats another application's letter", async () => {
+      const { job, applicationRecord } = createGrounding();
+      const otherApplication = await library.saveEditedCoverLetter({
+        job,
+        applicationRecord: { id: "application_2", jobId: job.id },
+        text: "The letter edited for an earlier application.",
+      });
+      await library.saveJobCoverLetter({ job, text: SHORTLISTED });
+      expect(
+        await library.getLatestApprovedCoverLetter(job.id, applicationRecord.id),
+      ).toMatchObject({ content: SHORTLISTED });
+      const ownEdit = await library.saveEditedCoverLetter({
+        job,
+        applicationRecord,
+        text: "The letter I corrected in Applications.",
+      });
+      expect(
+        await library.getLatestApprovedCoverLetter(job.id, applicationRecord.id),
+      ).toEqual(ownEdit);
+      expect(
+        await library.getLatestApprovedCoverLetter(job.id, "application_2"),
+      ).toEqual(otherApplication);
+      expect(
+        await library.getLatestApprovedCoverLetter(job.id, "application_3"),
+      ).toMatchObject({ content: SHORTLISTED });
+      // The application's edit is its own document; the job's letter stays.
+      expect(await library.getJobCoverLetter(job.id)).toMatchObject({
+        text: SHORTLISTED,
+        revision: 1,
+      });
+    });
+
+    it("drafts with the writer it is given, keeps profile evidence, and the latest save or draft is the letter", async () => {
+      const { job, profile } = createGrounding();
+      const write = vi.fn(() =>
+        Promise.resolve({ ok: true as const, text: "  Dear Cedar team, a draft.\n" }),
+      );
+      const drafted = await library.draftJobCoverLetter({ job, profile, write });
+      expect(write).toHaveBeenCalledOnce();
+      expect(drafted).toEqual({
+        ok: true,
+        letter: {
+          text: "Dear Cedar team, a draft.",
+          savedAt: "2026-08-10T10:00:00.000Z",
+          authorship: "system_grounded",
+          revision: 1,
+        },
+      });
+      const stored = await library.getLatestApprovedCoverLetter(job.id, "application_1");
+      expect(stored?.evidence.length).toBeGreaterThan(0);
+      expect(stored?.evidence.every((entry) => entry.source !== "user_edit")).toBe(true);
+
+      const edited = await library.saveJobCoverLetter({ job, text: SHORTLISTED });
+      expect(edited).toMatchObject({ authorship: "user_edited", revision: 2 });
+      expect(await library.getJobCoverLetter(job.id)).toEqual(edited);
+      expect(
+        await library.getLatestApprovedCoverLetter(job.id, "application_1"),
+      ).toMatchObject({ id: stored?.id, content: SHORTLISTED });
+
+      // Regenerate is the person's later decision: the new draft is the letter.
+      const redrafted = await library.draftJobCoverLetter({
+        job,
+        profile,
+        write: () => Promise.resolve({ ok: true, text: "A fresh draft." }),
+      });
+      expect(redrafted).toMatchObject({
+        ok: true,
+        letter: { text: "A fresh draft.", authorship: "system_grounded", revision: 3 },
+      });
+      expect(await library.getJobCoverLetter(job.id)).toMatchObject({
+        text: "A fresh draft.",
+      });
+    });
+
+    it("keeps the saved letter when the writer fails, and writes nothing from an empty profile", async () => {
+      const { job, profile } = createGrounding();
+      const saved = await library.saveJobCoverLetter({ job, text: SHORTLISTED });
+      await expect(
+        library.draftJobCoverLetter({
+          job,
+          profile,
+          write: () =>
+            Promise.resolve({ ok: false, reason: "The AI service is unavailable." }),
+        }),
+      ).resolves.toEqual({ ok: false, reason: "The AI service is unavailable." });
+      expect(await library.getJobCoverLetter(job.id)).toEqual(saved);
+
+      const write = vi.fn();
+      await expect(
+        library.draftJobCoverLetter({
+          job,
+          profile: {
+            ...profile,
+            summary: null,
+            professionalSummary: {
+              ...profile.professionalSummary,
+              fullSummary: null,
+              shortValueProposition: null,
+            },
+            proofBank: [],
+            experiences: [],
+            projects: [],
+            skills: [],
+          },
+          write,
+        }),
+      ).rejects.toThrow(/Add an approved profile summary/);
+      expect(write).not.toHaveBeenCalled();
+      expect(await library.getJobCoverLetter(job.id)).toEqual(saved);
+    });
+  });
+
   it("proposes only profile-backed text with exact job and question lineage", async () => {
     const base = createGrounding();
     const grounding = {

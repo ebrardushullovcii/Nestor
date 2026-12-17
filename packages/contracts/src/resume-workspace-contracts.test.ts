@@ -47,14 +47,28 @@ describe("contracts resume workspace schemas", () => {
     ).toBe(true);
   });
 
-  test("rejects unsupported resume export formats", () => {
-    expect(() =>
+  test("accepts docx and rejects unsupported resume export formats", () => {
+    expect(
       ResumeExportArtifactSchema.parse({
         id: "resume_export_1",
         draftId: "resume_draft_1",
         jobId: "job_1",
         format: "docx",
         filePath: "/tmp/alex-signal.docx",
+        pageCount: 2,
+        templateId: "classic_ats",
+        exportedAt: "2026-03-20T10:03:10.000Z",
+        isApproved: false,
+      }).format,
+    ).toBe("docx");
+
+    expect(() =>
+      ResumeExportArtifactSchema.parse({
+        id: "resume_export_2",
+        draftId: "resume_draft_1",
+        jobId: "job_1",
+        format: "rtf",
+        filePath: "/tmp/alex-signal.rtf",
         pageCount: 2,
         templateId: "classic_ats",
         exportedAt: "2026-03-20T10:03:10.000Z",

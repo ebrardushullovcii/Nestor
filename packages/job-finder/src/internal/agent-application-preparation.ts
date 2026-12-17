@@ -6,6 +6,7 @@ import {
 import {
   APPLICATION_DOCUMENT_GROUNDING,
   applicationFacts,
+  buildCoverLetterRequest,
   createApplyPageHands,
   runApplyAgent,
   type ApplyAgentResult,
@@ -32,6 +33,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolveListingCountry } from "../applications/questions";
 import { replayWithApprovedLetter } from "../applications/prepared-application-snapshot";
+import { toResumeJob } from "../resumes/write-resume";
 import type { ApplicationLetterDependencies } from "./application-letter-provider";
 import { createApplicationLetterProvider } from "./application-letter-provider";
 import {
@@ -645,6 +647,9 @@ export async function runAgentApplicationPreparation(
         },
       }
     : rawHands;
+  // The application's own edit, else the job's letter saved in Shortlisted
+  // (getLatestApprovedCoverLetter keeps that order). Only with neither does
+  // Apply write a letter.
   const approvedLetterText = await input.letters?.getApprovedText?.(
     executionInput.job.id,
     input.applicationRecordId,
@@ -813,6 +818,11 @@ export async function runAgentApplicationPreparation(
       ? {
           letters: createApplicationLetterProvider({
             ...input.letters,
+            // The application's own edit, else the job's letter from
+            // Shortlisted: the same words for every letter field and file.
+            ...(approvedLetterText?.trim()
+              ? { approvedText: approvedLetterText }
+              : {}),
             application: {
               jobId: executionInput.job.id,
               applicationId:
@@ -1565,6 +1575,87 @@ export function buildApplyLetterDependencies(input: {
         }
       : {}),
   };
+}
+
+/**
+ * The job's own cover letter, written in Shortlisted before Apply runs.
+ *
+ * The same writer, request, facts and letter settings as the letter Apply
+ * writes for a form's letter field: the saved profile, original resume,
+ * saved answers and preferences, and the posting. Tailored resume prose stays
+ * out, as it does for Apply's letters. Apply then sends these words unless
+ * the person edits them.
+ */
+export async function writeJobCoverLetter(input: {
+  aiClient: Parameters<typeof buildApplyLetterDependencies>[0]["aiClient"];
+  job: JobDetail;
+  profile: CandidateProfile;
+  settings: JobFinderSettings;
+  searchPreferences?: JobSearchPreferences | undefined;
+  reusableAnswers?: CandidateReusableAnswer[];
+  signal?: AbortSignal;
+}): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+  const job = toResumeJob(input.job);
+  const letters = buildApplyLetterDependencies({
+    aiClient: input.aiClient,
+    // Nothing to read back or render: this writes the job's letter itself.
+    documentManager: {},
+    job,
+    profile: input.profile,
+    settings: input.settings,
+    searchPreferences: input.searchPreferences,
+    ...(input.reusableAnswers ? { reusableAnswers: input.reusableAnswers } : {}),
+  });
+  if (!letters)
+    return {
+      ok: false,
+      reason:
+        "Job Finder’s writing assistant isn’t available right now. Try again shortly.",
+    };
+  const request = buildCoverLetterRequest({
+    sources: {
+      profile: input.profile,
+      preferences: input.searchPreferences,
+      resumeText: null,
+      posting: {
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        description: job.description,
+      },
+      reusableAnswers: input.reusableAnswers ?? [],
+      documents: [],
+    },
+    preference: letters.preference,
+  });
+  let written: string | null;
+  try {
+    written = await letters.writeLetter({
+      prompt: request.prompt,
+      purpose: "cover_letter",
+      groundedIn: request.groundedIn,
+      language: request.language,
+      preference: letters.preference,
+      priorText: null,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+  } catch (error) {
+    if (getRejectedModelRequest(error))
+      return { ok: false, reason: NESTOR_REQUEST_REJECTED_MESSAGE };
+    return {
+      ok: false,
+      reason:
+        getAiProviderAccessFailure(error)?.message ??
+        "Job Finder couldn’t write the letter right now. Try again.",
+    };
+  }
+  const text = written?.trim();
+  return text
+    ? { ok: true, text }
+    : {
+        ok: false,
+        reason: "Job Finder’s writing assistant returned no letter. Try again.",
+      };
 }
 
 /**

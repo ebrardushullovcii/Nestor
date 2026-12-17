@@ -63,6 +63,7 @@ import {
   POSTING_LABEL,
 } from "./resume-format";
 import { ResumePane } from "./resume-pane";
+import { ShortlistedCoverLetter } from "./shortlisted-cover-letter";
 import { ShortlistStatusFilter } from "./shortlist-status-filter";
 import { describeError, useResume } from "./use-resume";
 import {
@@ -1842,6 +1843,12 @@ export function ShortlistedScreen() {
                 view={view}
               />
             </div>
+            <ShortlistedCoverLetter
+              job={
+                activeRow ??
+                (view.job && view.job.id === activeId ? view.job : null)
+              }
+            />
           </div>
         }
         list={

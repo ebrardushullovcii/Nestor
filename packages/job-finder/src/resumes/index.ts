@@ -27,6 +27,13 @@ export {
   stripPendingUserRewriteNote,
 } from "./resume-change-diff";
 
+export {
+  buildResumeDocxParts,
+  escapeXml,
+  stripInvalidXmlChars,
+  type ResumeDocxPartPath,
+  type ResumeDocxParts,
+} from "./resume-docx";
 export { createResumeCommandReads } from "./resume-commands";
 // The key a written line's claim check is stored under, for evals that read
 // which checked lines a finished draft still shows.

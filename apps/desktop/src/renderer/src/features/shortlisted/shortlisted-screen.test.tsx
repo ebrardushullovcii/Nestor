@@ -2780,3 +2780,58 @@ it("keeps Apply without blocked employers reachable when dismissed and resurface
     await screen.findByText(/1 ready job belongs to an employer/i),
   ).toBeTruthy();
 });
+
+it("shows the open job's cover letter under its resume and follows the job that is open", async () => {
+  const [first, second] = [ids[0]!, ids[1]!];
+  const getJobCoverLetter = vi.fn(({ jobId }: { jobId: number }) =>
+    Promise.resolve(
+      jobId === first
+        ? {
+            text: "Dear Acorn 1,\n\nMy saved letter.\n\nSam",
+            savedAt: "2026-12-17T09:00:00.000Z",
+            authorship: "user_edited" as const,
+            revision: 1,
+          }
+        : null,
+    ),
+  );
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs: vi.fn(),
+      applicationsForJobs: () => Promise.resolve([]),
+      onApplicationsChange: () => () => undefined,
+      getJobCoverLetter,
+      saveJobCoverLetter: vi.fn(),
+      draftJobCoverLetter: vi.fn(),
+    },
+  });
+  render(
+    <MemoryRouter initialEntries={[`/?jobId=${first}`]}>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  await waitFor(() =>
+    expect(detailTitle().textContent).toBe("Instructional Designer 1"),
+  );
+  const letter = await screen.findByRole("region", { name: "Cover letter" });
+  // Collapsed, it only says a letter is saved for this job.
+  expect(await within(letter).findByText("Saved")).toBeTruthy();
+  expect(getJobCoverLetter).toHaveBeenCalledWith({ jobId: first });
+
+  fireEvent.click(
+    document.querySelector(`[data-list-row-id="${second}"] [aria-controls]`)!,
+  );
+  await waitFor(() =>
+    expect(detailTitle().textContent).toBe("Instructional Designer 2"),
+  );
+  await waitFor(() =>
+    expect(getJobCoverLetter).toHaveBeenLastCalledWith({ jobId: second }),
+  );
+  const next = screen.getByRole("region", { name: "Cover letter" });
+  await waitFor(() =>
+    expect(next.querySelector("[data-letter-text], [data-letter-editor]")).toBeNull(),
+  );
+  expect(within(next).queryByText("Saved")).toBeNull();
+});

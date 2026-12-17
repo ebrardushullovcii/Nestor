@@ -19,6 +19,8 @@ import {
   type EcdhKeyPair,
 } from "./pairing"
 import {
+  COMPANION_CAPABILITIES,
+  currentExtensionBuildId,
   decodeChallenge,
   decodeReady,
   decodeRelayError,
@@ -47,6 +49,8 @@ export type HandshakeOptions = {
   readonly port: number
   readonly credential: HandshakeCredential
   readonly extensionVersion: string
+  readonly extensionBuildId?: string | undefined
+  readonly capabilities?: readonly string[] | undefined
   readonly identity: BrowserIdentity
   /** Overridable for tests. */
   readonly nonce?: () => string
@@ -73,16 +77,32 @@ export function createHandshake(options: HandshakeOptions) {
   const start = async (): Promise<string> => {
     if (phase !== "new") throw new Error("Handshake already started")
     extensionNonce = (options.nonce ?? randomNonce)()
+    const metadata = {
+      extensionBuildId:
+        options.extensionBuildId !== undefined ? options.extensionBuildId : currentExtensionBuildId(),
+      capabilities:
+        options.capabilities !== undefined ? options.capabilities : COMPANION_CAPABILITIES,
+    }
     if (credential.kind === "token") {
       phase = "hello_sent"
       return JSON.stringify(
-        helloMessage(options.extensionVersion, options.identity, { mode: "token", browserId: credential.browserId, extensionNonce }),
+        helloMessage(
+          options.extensionVersion,
+          options.identity,
+          { mode: "token", browserId: credential.browserId, extensionNonce },
+          metadata,
+        ),
       )
     }
     ecdh = await (options.keyPair ?? createEcdhKeyPair)()
     phase = "hello_sent"
     return JSON.stringify(
-      helloMessage(options.extensionVersion, options.identity, { mode: "pair", extensionNonce, extensionKey: ecdh.publicKey }),
+      helloMessage(
+        options.extensionVersion,
+        options.identity,
+        { mode: "pair", extensionNonce, extensionKey: ecdh.publicKey },
+        metadata,
+      ),
     )
   }
 

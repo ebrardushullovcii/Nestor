@@ -14,6 +14,7 @@ import { ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX } from "@nestor/contracts";
 import type { JobStore } from "./job-store";
 import {
   readApplyingPermissions,
+  withApplyingPermissionDefaults,
   type ApplyingPermissionsFact,
 } from "./preferences-store";
 import { createProfileStore } from "./profile-store";
@@ -359,7 +360,7 @@ function diffSnapshot(snapshot: FactsSnapshotRow, now: Facts): FactChange[] {
     ),
     ...(snapshot.permissions_json !== null
       ? diffFacts(
-          JSON.parse(snapshot.permissions_json),
+          withApplyingPermissionDefaults(JSON.parse(snapshot.permissions_json)),
           now.permissions,
           "permissions",
         )
