@@ -245,7 +245,7 @@ declare namespace chrome {
 
   export namespace scripting {
     function executeScript(injection: {
-      target: { tabId: number; frameIds?: number[] }
+      target: { tabId: number; frameIds?: number[]; allFrames?: boolean }
       files: string[]
       injectImmediately?: boolean
     }): Promise<unknown[]>

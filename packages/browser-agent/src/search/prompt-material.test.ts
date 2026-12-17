@@ -8,6 +8,7 @@ import {
   splitLinksOnEveryPage,
   splitLinksWithShared,
   textCoveredBy,
+  uncoveredLines,
   withoutRepeatedBlocks,
 } from "./prompt-material";
 
@@ -203,5 +204,50 @@ describe("page material without its own copies", () => {
     expect(
       intersectSharedLinks([[nav1, nav2, apply]], [nav1, nav2, category]),
     ).toEqual([nav1, nav2]);
+  });
+
+  test("uncoveredLines drops covered body and synthetic Published description headers while keeping genuinely missing lines/clauses and short non-substring terms", () => {
+    const visibleBody = [
+      "Build distributed TypeScript services for European venues.",
+      "Collaborate with product and infrastructure engineers across Europe.",
+      "We focus on customer reliability and fast incident recovery.",
+    ].join("\n");
+    const pageText = `Site header\n${visibleBody}\nSite footer`;
+
+    // Entirely covered body + orphaned Published description header -> empty string.
+    expect(
+      uncoveredLines(
+        `${visibleBody}\n\nPublished description:\n- Build distributed TypeScript services for European venues.`,
+        pageText,
+      ),
+    ).toBe("");
+
+    // Single missing JSON-LD line -> returns ONLY that line, never re-sending the visible body!
+    expect(
+      uncoveredLines(
+        `${visibleBody}\n\nPublished description:\nOnly residents of Germany may apply.`,
+        pageText,
+      ),
+    ).toBe("Only residents of Germany may apply.");
+
+    // Long single-line JSON-LD prose where 2 sentences are already on the page and 1 sentence is new ->
+    // keeps ONLY the genuinely missing sentence verbatim.
+    const singleLinePublished = [
+      "Build distributed TypeScript services for European venues.",
+      "Collaborate with product and infrastructure engineers across Europe.",
+      "Must hold EU work authorization before start date.",
+      "We focus on customer reliability and fast incident recovery.",
+    ].join(" ");
+    expect(uncoveredLines(singleLinePublished, pageText)).toBe(
+      "Must hold EU work authorization before start date.",
+    );
+
+    // Short terms ("US", "No") must NOT falsely match inside longer words ("focus", "know").
+    expect(uncoveredLines("US\nNo", pageText)).toBe("US\nNo");
+
+    // Empty pageText keeps full description.
+    expect(uncoveredLines("Only JSON-LD duties.", "")).toBe(
+      "Only JSON-LD duties.",
+    );
   });
 });

@@ -5,6 +5,7 @@
 import { isJsonObject, type PageStatus } from "../shared/protocol"
 import * as DebuggerHub from "./debugger-hub"
 import { emit } from "./link"
+import { isWatchingPersonSend } from "./person-send"
 
 const CONTENT_SCRIPT = "content.js"
 const NOTIFICATION_PREFIX = "nestor-waiting-"
@@ -139,7 +140,7 @@ export function installPageStatusListeners(): void {
     const tabId = sender.tab?.id
     if (tabId === undefined || sender.frameId !== 0) return undefined
     if (message.action === "nestor.pageStatus.ready") {
-      sendResponse({ status: statuses.get(tabId) ?? null })
+      sendResponse({ status: statuses.get(tabId) ?? null, watchPersonSend: isWatchingPersonSend(tabId) })
       return undefined
     }
     if (message.action === "nestor.pageStatus.continue") {

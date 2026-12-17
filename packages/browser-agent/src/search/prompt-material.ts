@@ -12,6 +12,25 @@ function letters(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
+/** Space-separated lowercased words so short terms cannot match inside longer words. */
+function words(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+const LEADING_LIST_BULLET_RE = /^[ \t]*(?:[•·▪▫◦‣⁃*–—-][ \t]+)+/u;
+const PUBLISHED_DESCRIPTION_HEADER_RE = /^published description:$/iu;
+const LONG_CLAUSE_SPLIT_RE =
+  /(?<=[.!?])\s+(?=[\p{Lu}\p{N}•–—-])|\s+(?=[•–—]\s+)/u;
+
+function splitLongLineIntoClauses(line: string): string[] {
+  if (line.length <= 200) return [line];
+  const parts = line
+    .split(LONG_CLAUSE_SPLIT_RE)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length >= 2 ? parts : [line];
+}
+
 /**
  * True when every line of `text` already appears in `container`, ignoring
  * spacing, punctuation and where the lines break. A body extracted from a
@@ -24,6 +43,66 @@ export function textCoveredBy(text: string, container: string): boolean {
     .split("\n")
     .map(letters)
     .every((line) => !line || haystack.includes(line));
+}
+
+/**
+ * Return only the lines (or clauses of long single-line blocks) from `text`
+ * that do not already appear in `container`, or an empty string when
+ * `container` already covers all meaningful content. Preserves exact wording
+ * and context for genuinely different lines while preventing short terms from
+ * falsely matching inside longer words.
+ */
+export function uncoveredLines(text: string, container: string): string {
+  const trimmedText = text.trim();
+  if (!trimmedText) return "";
+  if (!container.trim()) return trimmedText;
+
+  const wordHaystack = ` ${words(container)} `;
+  const letterHaystack = letters(container);
+  const isCovered = (segment: string): boolean => {
+    const cleaned = segment
+      .replace(LEADING_LIST_BULLET_RE, "")
+      .replace(/(?:…|\.{3})\s*$/u, "")
+      .trim();
+    const w = words(cleaned);
+    if (!w) return true;
+    if (wordHaystack.includes(` ${w} `)) return true;
+    const l = letters(cleaned);
+    return l.length >= 20 && letterHaystack.includes(l);
+  };
+
+  const kept: string[] = [];
+  let pendingPublishedHeader: string | null = null;
+  let hadContentBeforeHeader = false;
+
+  for (const rawLine of trimmedText.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (PUBLISHED_DESCRIPTION_HEADER_RE.test(trimmed)) {
+      pendingPublishedHeader = trimmed;
+      continue;
+    }
+    if (isCovered(trimmed)) continue;
+
+    const clauses = splitLongLineIntoClauses(trimmed);
+    let emitted = trimmed;
+    if (clauses.length >= 2) {
+      const missingClauses = clauses.filter((clause) => !isCovered(clause));
+      if (missingClauses.length === 0) continue;
+      if (missingClauses.length < clauses.length) {
+        emitted = missingClauses.join(" ");
+      }
+    }
+
+    if (pendingPublishedHeader) {
+      if (hadContentBeforeHeader) kept.push(pendingPublishedHeader);
+      pendingPublishedHeader = null;
+    }
+    kept.push(emitted);
+    hadContentBeforeHeader = true;
+  }
+
+  return kept.join("\n");
 }
 
 /** The shortest repeated block worth removing: three lines and a paragraph's length. */

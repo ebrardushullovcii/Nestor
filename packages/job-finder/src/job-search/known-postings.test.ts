@@ -755,3 +755,288 @@ test("lookupKnownPostingsInStore and partitionBrowserReadCards resolve redirecte
     store.close();
   }
 });
+
+test("markBrowserExtractedCard survives JSON queue round-trip, matches equivalent locations/titles, handles www. and postingNumberState, and still refreshes genuine edits", () => {
+  const store = openStore();
+  try {
+    expect(normalizeKnownUrl("https://www.board.example.test/jobs/123")).toBe(
+      "board.example.test/jobs/123",
+    );
+
+    const matchingCases: Array<{
+      id: string;
+      storedTitle?: string;
+      storedCompany?: string;
+      storedLocation: string;
+      cardTitle?: string;
+      cardLocation: string;
+      cardUrl?: string;
+      storedUrl?: string;
+    }> = [
+      {
+        id: "iso-gb",
+        storedLocation: "London, United Kingdom",
+        cardLocation: "London, GB",
+      },
+      {
+        id: "iso-na",
+        storedLocation: "Windhoek, Namibia",
+        cardLocation: "Windhoek, NA",
+      },
+      {
+        id: "iso-zm",
+        storedLocation: "Lusaka, Zambia",
+        cardLocation: "Lusaka, ZM",
+      },
+      {
+        id: "iso-za-gp",
+        storedLocation: "Johannesburg, Gauteng, South Africa",
+        cardLocation: "Johannesburg, GP, ZA",
+      },
+      {
+        id: "iso-za-wc",
+        storedLocation: "Cape Town, Western Cape, South Africa",
+        cardLocation: "Cape Town, WC, ZA",
+      },
+      {
+        id: "region-paris",
+        storedLocation: "Paris, Île-de-France, France",
+        cardLocation: "Paris, France",
+      },
+      {
+        id: "region-london",
+        storedLocation: "London, England, United Kingdom",
+        cardLocation: "London, United Kingdom",
+      },
+      {
+        id: "region-munich",
+        storedLocation: "Munich, Bavaria, Germany",
+        cardLocation: "Munich, Germany",
+      },
+      {
+        id: "region-barcelona",
+        storedLocation: "Barcelona, Catalonia, Spain",
+        cardLocation: "Barcelona, Spain",
+      },
+      {
+        id: "abbr-ct",
+        storedLocation: "Barcelona, Catalonia, Spain",
+        cardLocation: "Barcelona, CT, Spain",
+      },
+      {
+        id: "abbr-ca",
+        storedLocation: "San Francisco, California, United States",
+        cardLocation: "San Francisco, CA, United States",
+      },
+      {
+        id: "abbr-ka",
+        storedLocation: "Bengaluru, Karnataka, India",
+        cardLocation: "Bengaluru, KA, India",
+      },
+      {
+        id: "abbr-nsw",
+        storedLocation: "Sydney, New South Wales, Australia",
+        cardLocation: "Sydney, NSW, Australia",
+      },
+      {
+        id: "diacritic-vc",
+        storedLocation: "Valencia, Valencian Community, Spain",
+        cardLocation: "València, VC, Spain",
+      },
+      {
+        id: "abbr-md",
+        storedLocation: "Madrid, Community of Madrid, Spain",
+        cardLocation: "Madrid, MD, Spain",
+      },
+      {
+        id: "unstated-card-loc",
+        storedLocation: "Berlin, Germany",
+        cardLocation: "Location not stated",
+      },
+      {
+        id: "workmode-everywhere",
+        storedLocation: "Remote",
+        cardLocation: "Remote only • Everywhere",
+      },
+      {
+        id: "workmode-inoffice",
+        storedLocation: "London, England, United Kingdom",
+        cardLocation: "In office • London",
+      },
+      {
+        id: "workmode-more",
+        storedLocation: "London, England, United Kingdom; Berlin, Germany",
+        cardLocation: "London, GB • +1 more location",
+      },
+      {
+        id: "workmode-dup-remote",
+        storedLocation: "Remote",
+        cardLocation: "Remote / Remote",
+      },
+      {
+        id: "reordered-multi",
+        storedLocation: "London, United Kingdom; New York, United States",
+        cardLocation: "New York, US • London, GB",
+      },
+      {
+        id: "city-added-to-region",
+        storedLocation: "England, United Kingdom",
+        cardLocation: "London, England, United Kingdom",
+      },
+      {
+        id: "title-at-company",
+        storedTitle: "Game Engineer",
+        storedCompany: "Spawn",
+        storedLocation: "Remote",
+        cardTitle: "Game Engineer at Spawn",
+        cardLocation: "Remote only • Everywhere",
+      },
+      {
+        id: "www-vs-apex",
+        storedUrl: "https://board.example.test/jobs/www-match",
+        cardUrl: "https://www.board.example.test/jobs/www-match",
+        storedLocation: "London, United Kingdom",
+        cardLocation: "London, GB",
+      },
+    ];
+
+    const changedCases: Array<{
+      id: string;
+      storedTitle?: string;
+      storedCompany?: string;
+      storedLocation: string;
+      cardTitle?: string;
+      cardLocation: string;
+    }> = [
+      {
+        id: "diff-country",
+        storedLocation: "United States",
+        cardLocation: "Germany",
+      },
+      {
+        id: "diff-city-country",
+        storedLocation: "London, UK",
+        cardLocation: "New York, US",
+      },
+      {
+        id: "added-new-country",
+        storedLocation: "Berlin, Germany",
+        cardLocation: "Berlin, Germany • Toronto, Canada",
+      },
+      {
+        id: "diff-us-state",
+        storedLocation: "Portland, Maine, United States",
+        cardLocation: "Portland, OR, United States",
+      },
+      {
+        id: "removed-country-restriction",
+        storedLocation: "Remote (US Only)",
+        cardLocation: "Remote only • Everywhere",
+      },
+      {
+        id: "added-country-restriction",
+        storedLocation: "Remote",
+        cardLocation: "Remote (US Only)",
+      },
+      {
+        id: "diff-company-in-title",
+        storedTitle: "Game Engineer",
+        storedCompany: "Spawn",
+        storedLocation: "Remote",
+        cardTitle: "Game Engineer at OtherCo",
+        cardLocation: "Remote",
+      },
+    ];
+
+    const allStoredJobs: FoundJob[] = [
+      ...matchingCases.map((entry) =>
+        baseJob({
+          title: entry.storedTitle ?? `Engineer ${entry.id}`,
+          company: entry.storedCompany ?? "Acme Labs",
+          location: entry.storedLocation,
+          url: entry.storedUrl ?? `https://board.example.test/jobs/${entry.id}`,
+          sourceJobId: entry.id,
+        }),
+      ),
+      ...changedCases.map((entry) =>
+        baseJob({
+          title: entry.storedTitle ?? `Engineer ${entry.id}`,
+          company: entry.storedCompany ?? "Acme Labs",
+          location: entry.storedLocation,
+          url: `https://board.example.test/jobs/${entry.id}`,
+          sourceJobId: entry.id,
+        }),
+      ),
+      // Posting-number match under an updated slug with unchanged title/location.
+      baseJob({
+        title: "Staff Engineer",
+        company: "Capmo",
+        location: "Berlin, Germany",
+        url: "https://board.example.test/jobs/8812345-staff-engineer-old",
+        sourceJobId: "8812345",
+      }),
+    ];
+
+    const saved = store.saveFoundJobs({ searchId: "s-eq", jobs: allStoredJobs });
+    expect(saved.added).toHaveLength(allStoredJobs.length);
+
+    // Simulate durable SQLite `search_listing_queue` JSON round-trip!
+    const roundTrip = (card: ListingCard): ListingCard =>
+      JSON.parse(JSON.stringify(markBrowserExtractedCard(card))) as ListingCard;
+
+    const matchCards = matchingCases.map((entry) =>
+      roundTrip(
+        baseCard({
+          url: entry.cardUrl ?? `https://board.example.test/jobs/${entry.id}`,
+          title: entry.cardTitle ?? `Engineer ${entry.id}`,
+          companyHint: entry.storedCompany ?? "Acme Labs",
+          locationHint: entry.cardLocation,
+          text: `${entry.cardTitle ?? `Engineer ${entry.id}`}\n${entry.storedCompany ?? "Acme Labs"}\n${entry.cardLocation}\nParaphrased summary`,
+          sourceJobId: entry.id,
+        }),
+      ),
+    );
+    const postingNumberCardBase = baseCard({
+      url: "https://board.example.test/jobs/8812345-staff-engineer-new-slug",
+      title: "Staff Engineer",
+      companyHint: "Capmo",
+      locationHint: "Berlin, DE",
+      text: "Staff Engineer\nCapmo\nBerlin, DE\nParaphrased blurb",
+    });
+    delete postingNumberCardBase.sourceJobId;
+    const postingNumberCard = roundTrip(postingNumberCardBase);
+    const changedCards = changedCases.map((entry) =>
+      roundTrip(
+        baseCard({
+          url: `https://board.example.test/jobs/${entry.id}`,
+          title: entry.cardTitle ?? `Engineer ${entry.id}`,
+          companyHint: entry.storedCompany ?? "Acme Labs",
+          locationHint: entry.cardLocation,
+          text: `${entry.cardTitle ?? `Engineer ${entry.id}`}\n${entry.storedCompany ?? "Acme Labs"}\n${entry.cardLocation}`,
+          sourceJobId: entry.id,
+        }),
+      ),
+    );
+
+    const allCards = [...matchCards, postingNumberCard, ...changedCards];
+    const filtered = filterUnchangedBrowserRefreshUrls(
+      store,
+      allCards,
+      allCards.map((c) => c.url),
+    );
+    expect(filtered).toEqual(changedCards.map((c) => c.url));
+
+    const partitioned = partitionBrowserReadCards(store, allCards);
+    expect(partitioned.read.map((c) => c.url)).toEqual(
+      changedCards.map((c) => c.url),
+    );
+    expect(partitioned.skipped).toHaveLength(matchCards.length + 1);
+    expect(
+      partitioned.skipped.every(
+        (item) => item.reason === "unchanged_browser_card",
+      ),
+    ).toBe(true);
+  } finally {
+    store.close();
+  }
+});

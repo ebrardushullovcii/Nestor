@@ -12,12 +12,18 @@ export function normalizeListingWhitespace(value: string): string {
 }
 
 export const CARD_VOLATILE_BADGE_LINE =
+  /^(?:(?:(?:Posted|Reposted|Updated|Active|Published)\s*:?\s*(?:[^\p{L}\p{N}<]+\s*)?)?(?:(?:(?:about|over|almost|nearly|less\s+than|more\s+than)\s+)?(?:(?:<\s*)?\d+\+?|an?)\s*(?:seconds?|secs?|sec|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|yr|s|m|h|d|w|mo|y)\s+ago|today|yesterday|just\s+now|just\s+posted)|(?:Posted|Reposted|Updated|Active|Published)\s*:?\s*(?:[^\p{L}\p{N}<]+\s*)?(?:<\s*)?\d+\+?\s*(?:secs?|mins?|hrs?|days?|weeks?|wks?|months?|mos?|yrs?|s|m|h|d|w|mo|y)|(?:Posted|Updated|Published):\s+\d{4}-\d{2}-\d{2}|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Actively\s+(?:hiring|recruiting)|Easy\s+Apply|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+(?:applicants?|people\s+clicked\s+apply))$/iu;
+
+const PRE_SECONDS_V3_CARD_VOLATILE_BADGE_LINE =
   /^(?:(?:(?:Posted|Reposted|Updated|Active|Published)\s*:?\s*(?:[^\p{L}\p{N}<]+\s*)?)?(?:(?:(?:<\s*)?\d+\+?|an?)\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|m|h|d|w|mo)\s+ago|today|yesterday|just\s+now)|(?:Posted|Updated|Published):\s+\d{4}-\d{2}-\d{2}|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Actively\s+(?:hiring|recruiting)|Easy\s+Apply|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+(?:applicants?|people\s+clicked\s+apply))$/iu;
 
 const LEGACY_V3_CARD_VOLATILE_BADGE_LINE =
   /^(?:(?:(?:Posted|Reposted|Updated|Active)\s+)?(?:(?:<\s*)?\d+\+?\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|m|h|d|w|mo)\s+ago|today|yesterday|just\s+now)|Posted:\s+\d{4}-\d{2}-\d{2}|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+applicants?)$/iu;
 
 const INLINE_PARENTHESIZED_AGE_BADGE =
+  /\(\s*(?:(?:posted|reposted|updated|active|published)\s*:?\s*)?(?:(?:(?:about|over|almost|nearly|less\s+than|more\s+than)\s+)?(?:(?:<\s*)?\d+\+?|an?)\s*(?:seconds?|secs?|sec|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|yr)\s+ago|today|yesterday|just\s+now|just\s+posted)\s*\)/giu;
+
+const PRE_SECONDS_INLINE_PARENTHESIZED_AGE_BADGE =
   /\(\s*(?:(?:posted|reposted|updated|active|published)\s*:?\s*)?(?:(?:(?:about|over|almost|less\s+than)\s+)?(?:(?:<\s*)?\d+\+?|an?)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?)\s+ago|today|yesterday|just\s+now)\s*\)/giu;
 
 const TRAILING_RECOMMENDATION_HEADING =
@@ -39,12 +45,12 @@ const PROSE_SUMMARY_METADATA_KEY =
 function normalizeCardTextWithBadgePattern(
   value: string,
   badgePattern: RegExp,
-  stripInlineParenthesizedAge: boolean,
+  inlineAgePattern: RegExp | null,
 ): string {
   const cleanedLines: string[] = [];
   for (const rawLine of value.replace(/\r\n?/gu, "\n").split("\n")) {
-    const cleaned = stripInlineParenthesizedAge
-      ? rawLine.replace(INLINE_PARENTHESIZED_AGE_BADGE, " ")
+    const cleaned = inlineAgePattern
+      ? rawLine.replace(inlineAgePattern, " ")
       : rawLine;
     const trimmed = cleaned.trim();
     if (!trimmed || badgePattern.test(trimmed)) continue;
@@ -65,7 +71,16 @@ export function normalizeCardText(value: string): string {
   return normalizeCardTextWithBadgePattern(
     value,
     CARD_VOLATILE_BADGE_LINE,
-    true,
+    INLINE_PARENTHESIZED_AGE_BADGE,
+  );
+}
+
+/** Pre-seconds/years-age `v3:` card text normalizer for silent baseline upgrades. */
+export function normalizePreSecondsV3CardText(value: string): string {
+  return normalizeCardTextWithBadgePattern(
+    value,
+    PRE_SECONDS_V3_CARD_VOLATILE_BADGE_LINE,
+    PRE_SECONDS_INLINE_PARENTHESIZED_AGE_BADGE,
   );
 }
 
@@ -73,8 +88,8 @@ export function normalizeCardText(value: string): string {
 export function normalizePreInlineAgeV3CardText(value: string): string {
   return normalizeCardTextWithBadgePattern(
     value,
-    CARD_VOLATILE_BADGE_LINE,
-    false,
+    PRE_SECONDS_V3_CARD_VOLATILE_BADGE_LINE,
+    null,
   );
 }
 
@@ -83,7 +98,7 @@ export function normalizeLegacyV3CardText(value: string): string {
   return normalizeCardTextWithBadgePattern(
     value,
     LEGACY_V3_CARD_VOLATILE_BADGE_LINE,
-    false,
+    null,
   );
 }
 

@@ -12,6 +12,12 @@ export interface CompanionCdpEvent {
   sessionId?: string;
 }
 
+export interface CompanionPersonSendEvent {
+  tabId: number;
+  pressedAt: number;
+  origin?: string;
+}
+
 export type CompanionDetachReason =
   | "user_takeover"
   | "debugger_bar_canceled"
@@ -112,5 +118,15 @@ export interface CompanionTransport {
     browserId: string,
     tabId: number,
     listener: () => void,
+  ): () => void;
+  watchPersonSend?(
+    browserId: string,
+    tabId: number,
+    enabled: boolean,
+  ): Promise<void>;
+  onPersonSendPressed?(
+    browserId: string,
+    tabId: number,
+    listener: (event: CompanionPersonSendEvent) => void,
   ): () => void;
 }

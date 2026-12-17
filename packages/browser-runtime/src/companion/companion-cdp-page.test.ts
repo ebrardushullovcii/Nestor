@@ -1958,3 +1958,284 @@ test("closed-shadow chooser clears input and confirms real multipart upload whil
   ]);
   expect(afterJsonReject.controls[0]?.upload?.network).toBe("rejected");
 });
+
+test("Shadow DOM slotted buttons click and submit when clear, while light-DOM and shadow overlays still reject as covered with diagnostic detail", async () => {
+  const hands = await fixture(`<!doctype html>
+    <style>
+      spl-button, outer-spl, spl-closed, spl-shadow-blocked {
+        display: inline-block;
+        margin: 12px;
+      }
+    </style>
+    <spl-button id="next-btn">Next</spl-button>
+    <outer-spl id="submit-btn">Submit</outer-spl>
+    <spl-closed id="closed-btn"><span>Closed submit</span></spl-closed>
+    <spl-shadow-blocked id="shadow-blocked">Overlay text</spl-shadow-blocked>
+    <script>
+      const bump = (key) => {
+        document.body.dataset[key] = String(Number(document.body.dataset[key] || "0") + 1);
+      };
+      class SplButton extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: "open" });
+          root.innerHTML = '<style>button{min-width:140px;min-height:44px;font-size:16px}</style><button id="inner" type="button"><slot></slot></button>';
+          root.getElementById("inner").addEventListener("click", (e) => {
+            if (e.isTrusted) bump("nextClicks");
+          });
+        }
+      }
+      class InnerSpl extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: "open" });
+          root.innerHTML = '<style>button{min-width:140px;min-height:44px;font-size:16px}</style><button id="inner" type="button"><slot></slot></button>';
+          root.getElementById("inner").addEventListener("click", async (e) => {
+            if (e.isTrusted) bump("submitClicks");
+            await fetch("/send-spl", { method: "POST", body: "ok" });
+            document.body.append("Application submitted");
+          });
+        }
+      }
+      class OuterSpl extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: "open" });
+          root.innerHTML = '<inner-spl><slot></slot></inner-spl>';
+        }
+      }
+      class SplClosed extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: "closed" });
+          root.innerHTML = '<style>button{min-width:160px;min-height:44px;font-size:16px}</style><button id="inner" type="button"><slot></slot></button>';
+          root.getElementById("inner").addEventListener("click", (e) => {
+            if (e.isTrusted) bump("closedClicks");
+          });
+        }
+      }
+      class SplShadowBlocked extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: "open" });
+          root.innerHTML = '<style>:host{position:relative}button{min-width:160px;min-height:44px}aside{position:absolute;inset:0;z-index:10;background:white;display:flex;align-items:center;justify-content:center}</style><button id="inner" type="button">Blocked submit</button><aside><slot></slot></aside>';
+          root.getElementById("inner").addEventListener("click", () => bump("wrongClicks"));
+        }
+      }
+      customElements.define("spl-button", SplButton);
+      customElements.define("inner-spl", InnerSpl);
+      customElements.define("outer-spl", OuterSpl);
+      customElements.define("spl-closed", SplClosed);
+      customElements.define("spl-shadow-blocked", SplShadowBlocked);
+    </script>`);
+
+  const raw = await hands.readPage();
+  const nextAction = raw.actions.find((entry) => entry.label === "Next");
+  const submitAction = raw.actions.find((entry) => entry.label === "Submit");
+  const closedAction = raw.actions.find((entry) => entry.label === "Closed submit");
+  const blockedAction = raw.actions.find((entry) => entry.label === "Blocked submit");
+  expect(nextAction?.ref).toBeTruthy();
+  expect(submitAction?.ref).toBeTruthy();
+  expect(closedAction?.ref).toBeTruthy();
+  expect(blockedAction?.ref).toBeTruthy();
+
+  // 1. Open shadow <spl-button> with bare slotted light-DOM text succeeds.
+  expect(await hands.checkAction!(nextAction!.ref!)).toMatchObject({ ok: true });
+  expect(await hands.clickAction(nextAction!.ref!)).toMatchObject({ ok: true });
+  expect(await page.locator("body").getAttribute("data-next-clicks")).toBe("1");
+
+  // 2. Closed shadow <button><slot></slot></button> with slotted light-DOM element succeeds.
+  expect(await hands.clickAction(closedAction!.ref!)).toMatchObject({ ok: true });
+  expect(await page.locator("body").getAttribute("data-closed-clicks")).toBe("1");
+
+  // 3. Shadow overlay <aside><slot></slot></aside> covering an inner button still fails as covered.
+  const shadowBlocked = await hands.clickAction(blockedAction!.ref!);
+  expect(shadowBlocked.ok).toBe(false);
+  if (!shadowBlocked.ok) expect(shadowBlocked.error).toContain("Control is covered.");
+  expect(await page.locator("body").getAttribute("data-wrong-clicks")).toBeNull();
+
+  // 4. Nested shadow <spl-button> succeeds in executeCompanionExactlyOneFinalAction when clear.
+  await observeCompanionApplicationForm(session, {
+    finalActionTargets: [{ ref: submitAction!.ref!, label: "Submit" }],
+  });
+  const submitResult = await executeCompanionExactlyOneFinalAction(session, {
+    ...(await action()),
+    callId: "spl-submit-clear",
+  });
+  expect(submitResult.facts.actionAttempted).toBe(true);
+  expect(submitResult.facts.actionIssued).toBe(true);
+  expect(await page.locator("body").getAttribute("data-submit-clicks")).toBe("1");
+
+  // 5. Covering the same <spl-button> with a modal still fails with "Control is covered."
+  // and preserves the diagnostic in control_unreachable instead of swallowing it.
+  await page.evaluate(() => {
+    const modal = document.createElement("div");
+    modal.id = "blocking-modal";
+    modal.style.cssText =
+      "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.6)";
+    modal.textContent = "Modal overlay";
+    document.body.append(modal);
+  });
+  const modalBlockedNext = await hands.clickAction(nextAction!.ref!);
+  expect(modalBlockedNext.ok).toBe(false);
+  if (!modalBlockedNext.ok)
+    expect(modalBlockedNext.error).toContain("Control is covered.");
+  const coveredResult = await executeCompanionExactlyOneFinalAction(session, {
+    ...(await action()),
+    callId: "spl-submit-covered",
+  });
+  expect(coveredResult).toMatchObject({
+    outcome: "not_submitted",
+    reason: "control_unreachable",
+    validationErrors: ["Control is covered."],
+    facts: { actionAttempted: false, actionIssued: false },
+  });
+  expect(await page.locator("body").getAttribute("data-submit-clicks")).toBe("1");
+
+  // 6. Disabling the target surfaces "Control is unavailable." on control_unreachable.
+  await page.evaluate(() => {
+    document.getElementById("blocking-modal")?.remove();
+    const outer = document.getElementById("submit-btn")!;
+    const inner = outer.shadowRoot!.querySelector("inner-spl")!;
+    inner.shadowRoot!.getElementById("inner")!.setAttribute("aria-disabled", "true");
+  });
+  const disabledResult = await executeCompanionExactlyOneFinalAction(session, {
+    ...(await action()),
+    callId: "spl-submit-disabled",
+  });
+  expect(disabledResult).toMatchObject({
+    outcome: "not_submitted",
+    reason: "control_unreachable",
+    validationErrors: ["Control is unavailable."],
+    facts: { actionAttempted: false, actionIssued: false },
+  });
+});
+
+test("hidden-opacity checkboxes and radios click via visible label, role wrapper, or shadow host while genuinely disabled, hidden, or covered controls still fail", async () => {
+  const hands = await fixture(`<!doctype html>
+    <style>
+      .sr { opacity: 0; position: absolute; width: 1px; height: 1px; pointer-events: none; }
+      .lbl { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; min-width: 260px; margin: 8px; }
+      .box { display: inline-block; width: 18px; height: 18px; border: 1px solid #333; flex: none; }
+      .transparent-wrap { position: relative; display: inline-flex; align-items: center; gap: 8px; margin: 8px; }
+      .transparent-cb { opacity: 0; position: absolute; left: 0; top: 0; width: 18px; height: 18px; }
+      spl-checkbox { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; min-width: 180px; margin: 8px; cursor: pointer; }
+      .role-cb { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; min-width: 180px; margin: 8px; cursor: pointer; }
+    </style>
+
+    <!-- 1. sr-only checkbox with <label for="..."> containing a centered link -->
+    <input id="privacy-cb" type="checkbox" class="sr">
+    <label for="privacy-cb" class="lbl">
+      <span class="box"></span>
+      <span>I accept <a id="privacy-link" href="/privacy" onclick="event.preventDefault();document.body.dataset.linkClicks='1'">the Privacy Policy</a></span>
+    </label>
+
+    <!-- 2. Full-sized opacity:0 input inside wrapping <label> -->
+    <label class="transparent-wrap">
+      <input id="full-opacity-cb" type="checkbox" class="transparent-cb">
+      <span class="box"></span>
+      <span>Updates</span>
+    </label>
+
+    <!-- 3. SmartRecruiters-style Shadow DOM <spl-checkbox> with opacity:0 inner input and host click handler -->
+    <spl-checkbox id="spl-cb">Agree to SmartRecruiters terms</spl-checkbox>
+
+    <!-- 4. Visible [role="checkbox"] wrapper around hidden native checkbox -->
+    <div id="role-wrap" role="checkbox" aria-checked="false" class="role-cb">
+      <input id="role-cb-input" type="checkbox" class="sr">
+      <span class="box"></span>
+      <span>Role wrapped consent</span>
+    </div>
+
+    <!-- 5. Hidden opacity:0 radio inside ancestor <label> -->
+    <label class="lbl">
+      <input id="radio-yes" name="eligible" type="radio" class="sr">
+      <span class="box"></span>
+      <span>Yes, eligible</span>
+    </label>
+
+    <!-- 6. Negative controls: disabled, standalone display:none, hidden container, standalone opacity:0 -->
+    <input id="disabled-cb" type="checkbox" class="sr" disabled>
+    <label for="disabled-cb" class="lbl">Disabled consent</label>
+    <input id="display-none-cb" type="checkbox" style="display:none">
+    <div style="display:none"><label class="lbl"><input id="hidden-parent-cb" type="checkbox" class="sr">Hidden parent</label></div>
+    <input id="orphan-opacity-cb" type="checkbox" style="opacity:0;width:18px;height:18px">
+
+    <script>
+      class SplCheckbox extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: "closed" });
+          root.innerHTML = '<style>input{opacity:0;position:absolute;width:1px;height:1px}.box{display:inline-block;width:18px;height:18px;border:1px solid #333}</style><input id="spl-inner-cb" type="checkbox"><span class="box"></span><slot></slot>';
+          const input = root.getElementById("spl-inner-cb");
+          this.addEventListener("click", () => {
+            input.checked = !input.checked;
+          });
+        }
+      }
+      customElements.define("spl-checkbox", SplCheckbox);
+      document.getElementById("role-wrap").addEventListener("click", () => {
+        const input = document.getElementById("role-cb-input");
+        input.checked = !input.checked;
+        document.getElementById("role-wrap").setAttribute("aria-checked", String(input.checked));
+      });
+    </script>`);
+
+  const raw = await hands.readPage();
+  const byId = (id: string) => {
+    const found = raw.controls.find((entry) => entry.id === id);
+    expect(found?.ref, `expected control #${id}`).toBeTruthy();
+    return found!.ref!;
+  };
+
+  // Positive cases: all custom hidden-opacity checkboxes/radios toggle cleanly.
+  expect(await hands.setToggle(byId("privacy-cb"), true)).toMatchObject({
+    ok: true,
+    controlState: { checked: true },
+  });
+  expect(await page.locator("body").getAttribute("data-link-clicks")).toBeNull();
+
+  expect(await hands.setToggle(byId("full-opacity-cb"), true)).toMatchObject({
+    ok: true,
+    controlState: { checked: true },
+  });
+
+  expect(await hands.setToggle(byId("spl-inner-cb"), true)).toMatchObject({
+    ok: true,
+    controlState: { checked: true },
+  });
+
+  expect(await hands.setToggle(byId("role-cb-input"), true)).toMatchObject({
+    ok: true,
+    controlState: { checked: true },
+  });
+
+  expect(await hands.setToggle(byId("radio-yes"), true)).toMatchObject({
+    ok: true,
+    controlState: { checked: true },
+  });
+
+  // Negative cases: genuinely disabled or hidden/display:none controls still reject.
+  for (const id of [
+    "disabled-cb",
+    "display-none-cb",
+    "hidden-parent-cb",
+    "orphan-opacity-cb",
+  ]) {
+    const failed = await hands.setToggle(byId(id), true);
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error).toContain("Control is unavailable.");
+  }
+
+  // Modal covering an opacity:0 checkbox AND its label rejects as covered.
+  await page.evaluate(() => {
+    const cover = document.createElement("div");
+    cover.style.cssText =
+      "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.5)";
+    document.body.append(cover);
+  });
+  const coveredToggle = await hands.setToggle(byId("privacy-cb"), false);
+  expect(coveredToggle.ok).toBe(false);
+  if (!coveredToggle.ok)
+    expect(coveredToggle.error).toContain("Control is covered.");
+});

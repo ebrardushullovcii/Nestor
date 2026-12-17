@@ -7,11 +7,23 @@
 // in a closed shadow root on an anonymous host in the top layer, and is put back if the page removes or hides it.
 // The background injects this classic script on demand, again after each navigation of a waiting tab.
 
+import { installPersonSendObserver } from "./person-send-observer"
+
 type PageStatus = { state: "running" | "waiting"; label: string; detail?: string; actionLabel?: string }
 type Loaded = { __nestorCompanionPageStatus?: true }
+type WatchState = "unknown" | "enabled" | "disabled"
+
+const isTopFrame = (() => {
+  try {
+    return window === window.top
+  } catch {
+    return false
+  }
+})()
 
 let current: PageStatus | undefined
 let continuing = false
+let watchPersonSend: WatchState = "unknown"
 let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
 let observer: MutationObserver | undefined
@@ -29,6 +41,7 @@ function decodeStatus(value: unknown): PageStatus | undefined {
 }
 
 function apply(status: PageStatus | undefined): void {
+  if (!isTopFrame) return
   current = status
   continuing = false
   render()
@@ -36,17 +49,31 @@ function apply(status: PageStatus | undefined): void {
 
 if (!(globalThis as Loaded).__nestorCompanionPageStatus) {
   ;(globalThis as Loaded).__nestorCompanionPageStatus = true
+  installPersonSendObserver({
+    isActive: () => watchPersonSend !== "disabled",
+    onPressed: ({ pressedAt, origin }) => {
+      void chrome.runtime
+        .sendMessage({ action: "nestor.personSend.pressed", pressedAt, origin })
+        .catch(() => undefined)
+    },
+  })
   chrome.runtime.onMessage.addListener((message: unknown) => {
     if (typeof message !== "object" || message === null) return undefined
     const record = message as Record<string, unknown>
     if (record.action === "nestor.pageStatus.clear") apply(undefined)
     else if (record.action === "nestor.pageStatus.set") apply(decodeStatus(record.status))
+    else if (record.action === "nestor.personSend.set" && typeof record.enabled === "boolean")
+      watchPersonSend = record.enabled ? "enabled" : "disabled"
     return undefined
   })
   void chrome.runtime
-    .sendMessage({ action: "nestor.pageStatus.ready" })
+    .sendMessage({ action: isTopFrame ? "nestor.pageStatus.ready" : "nestor.personSend.ready" })
     .then((reply: unknown) => {
-      if (typeof reply === "object" && reply !== null) apply(decodeStatus((reply as Record<string, unknown>).status))
+      if (typeof reply !== "object" || reply === null) return
+      const record = reply as Record<string, unknown>
+      if (isTopFrame) apply(decodeStatus(record.status))
+      if (typeof record.watchPersonSend === "boolean")
+        watchPersonSend = record.watchPersonSend ? "enabled" : "disabled"
     })
     .catch(() => undefined)
 }

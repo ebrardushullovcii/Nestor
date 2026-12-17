@@ -2206,6 +2206,91 @@ it("skip leaves a form that may already have been sent and a closed posting as t
   });
 });
 
+it("skip skips applications with outcome not_submitted while still protecting submitted, uncertain, missing, and malformed outcomes", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [
+    notSubmitted,
+    uncertain,
+    submitted,
+    missingOutcome,
+    unknownOutcome,
+    malformedJson,
+  ] = running(store, ["Acme", "Acme", "Acme", "Acme", "Acme", "Acme"]);
+  for (const app of [
+    notSubmitted!,
+    uncertain!,
+    submitted!,
+    missingOutcome!,
+    unknownOutcome!,
+    malformedJson!,
+  ])
+    ask(applications, app, {
+      kind: "captcha",
+      key: "captcha",
+      prompt: "Solve the CAPTCHA",
+      scope: { siteOrigin: "https://acme.example.test" },
+    });
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"id":"o1","outcome":"not_submitted"}' WHERE id = ?`,
+    )
+    .run(notSubmitted!.id);
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"id":"o2","outcome":"outcome_uncertain"}' WHERE id = ?`,
+    )
+    .run(uncertain!.id);
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"id":"o3","outcome":"submitted"}' WHERE id = ?`,
+    )
+    .run(submitted!.id);
+  jobs
+    .sql(`UPDATE applications SET submission_outcome_json = '{}' WHERE id = ?`)
+    .run(missingOutcome!.id);
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"outcome":"unexpected"}' WHERE id = ?`,
+    )
+    .run(unknownOutcome!.id);
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{malformed json' WHERE id = ?`,
+    )
+    .run(malformedJson!.id);
+
+  const allApps = [
+    notSubmitted!,
+    uncertain!,
+    submitted!,
+    missingOutcome!,
+    unknownOutcome!,
+    malformedJson!,
+  ];
+  const taskIds = allApps.map(
+    (app) => applications.needsYou.forApplication(app.id)[0]!.id,
+  );
+  const result = applications.needsYou.skip({ taskIds });
+  expect(result).toMatchObject({ skipped: 1, closedItems: 1, kept: 5 });
+  expect(state(jobs, notSubmitted!.id)).toEqual({
+    state: "stopped",
+    disposition: "skipped",
+  });
+  for (const protectedApp of [
+    uncertain!,
+    submitted!,
+    missingOutcome!,
+    unknownOutcome!,
+    malformedJson!,
+  ]) {
+    expect(state(jobs, protectedApp.id)).toEqual({
+      state: "needs_you",
+      disposition: null,
+    });
+  }
+});
+
 it("undo leaves an application that moved on since the skip, and does not tie it back to the item", () => {
   const store = open();
   const { jobs, applications } = store;

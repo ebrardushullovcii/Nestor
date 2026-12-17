@@ -41,26 +41,19 @@ export type BrowserReadSkipReason =
   | "unchanged_v3_evidence"
   | "unchanged_browser_card";
 
-const BROWSER_EXTRACTED_CARD = Symbol("nestor.browserExtractedCard");
-
 /**
  * Marks a card produced by LLM browser-page extraction (`extractJobsFromPage`
- * without a full detail fetch). Own enumerable symbol properties survive
- * shallow object spreads (`{ ...card }`) while staying invisible to JSON,
- * SQLite, and shared contract schemas.
+ * without a full detail fetch) with a serializable boolean so the marker
+ * survives shallow spreads (`{ ...card }`) and SQLite `search_listing_queue`
+ * JSON round-trips.
  */
 export function markBrowserExtractedCard<T extends ListingCard>(card: T): T {
-  return Object.defineProperty(card, BROWSER_EXTRACTED_CARD, {
-    value: true,
-    enumerable: true,
-    configurable: true,
-  });
+  card.browserExtracted = true;
+  return card;
 }
 
 export function isBrowserExtractedCard(card: ListingCard): boolean {
-  return Boolean(
-    (card as unknown as Record<PropertyKey, unknown>)[BROWSER_EXTRACTED_CARD],
-  );
+  return Boolean(card.browserExtracted);
 }
 
 export interface SkippedBrowserRead {
@@ -108,6 +101,8 @@ const CANONICAL_POSTING_TAIL_SEGMENTS = new Set([
 const UNSTATED = new Set([
   "company not stated",
   "company not stated on card",
+  "location not stated",
+  "location not stated on card",
   "title not stated",
 ]);
 
@@ -157,7 +152,7 @@ function hasPostingIdentifierSegment(segment: string): boolean {
   if (UUID_SEGMENT.test(segment)) return true;
   if (/^\d+$/u.test(segment)) return true;
   if (/^[a-z0-9][a-z0-9_-]*$/iu.test(segment) && /\d/u.test(segment)) {
-    if (/^v\d{1,2}$/iu.test(segment)) return false;
+    if (/^(?:v\d{1,2}|step[_-]?\d+|page[_-]?\d+)$/iu.test(segment)) return false;
     return true;
   }
   return false;
@@ -222,7 +217,8 @@ export function normalizeKnownUrl(value: string): string {
     const path = normalizedSegments.length
       ? `/${normalizedSegments.join("/")}`
       : "/";
-    return `${url.host.toLowerCase()}${path}${url.search}${url.hash}`;
+    const host = url.host.toLowerCase().replace(/^www\.(?=[^/])/u, "");
+    return `${host}${path}${url.search}${url.hash}`;
   } catch {
     return value.trim().toLowerCase();
   }
@@ -598,12 +594,465 @@ function loadJobState(
 const CARD_EXPLICIT_PAY_PATTERN =
   /(?:[$€£¥₹]\s*\d[\d,.]*(?![\d,.])(?!\s*(?:[mMbB]\b|million\b|billion\b))|\b\d{2,3}\s*[kK]\s*(?:[-–—]|to\b|\/|\s*(?:USD|EUR|GBP|CHF|CAD|AUD)\b))/u;
 
-function normalizeLocationTokens(value: string): string {
+const LOCATION_TRUNCATION_BADGE_RE =
+  /(?:^|[\s,•·|;/–—-]+)\+\s*\d+\s+more(?:\s+(?:locations?|places?|cities|offices?|regions?|countries))?\b/giu;
+
+const WORK_MODE_SEGMENT_RE =
+  /^(?:(?:fully\s+|100%\s+)?remote(?:\s+only|\s+or\s+(?:in[- ]?office|on[- ]?site|onsite|hybrid))?|in[- ]?office|on[- ]?site|onsite|hybrid(?:\s+or\s+remote)?|work\s+from\s+home|wfh|telecommute|flexible|office)$/iu;
+
+const LEADING_WORK_MODE_RE =
+  /^(?:(?:fully\s+|100%\s+)?remote(?:\s+only|\s+or\s+(?:in[- ]?office|on[- ]?site|onsite|hybrid))?|in[- ]?office|on[- ]?site|onsite|hybrid(?:\s+or\s+remote)?|work\s+from\s+home|wfh|telecommute|flexible)(?:\s+(?:in|at))?\s+/iu;
+
+const TRAILING_WORK_MODE_RE =
+  /\s+(?:(?:fully\s+|100%\s+)?remote(?:\s+only)?|in[- ]?office|on[- ]?site|onsite|hybrid|work\s+from\s+home|wfh|telecommute|flexible|only)$/iu;
+
+const BROAD_REMOTE_PLACE_RE =
+  /^(?:everywhere|anywhere|worldwide|global|all\s+locations|work\s+from\s+anywhere)$/iu;
+
+function foldLocationText(value: string): string {
   return value
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
     .toLowerCase()
-    .replace(/(?:[•·|–—/,;()]+|\s+-\s+)/gu, " ")
-    .replace(/\s+/gu, " ")
+    .replace(/&/gu, " and ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+}
+
+const COUNTRY_NAME_ALIASES: Record<string, string> = {
+  usa: "united states",
+  "u s": "united states",
+  "u s a": "united states",
+  "united states of america": "united states",
+  "u k": "united kingdom",
+  "great britain": "united kingdom",
+  britain: "united kingdom",
+  "czech republic": "czechia",
+  uae: "united arab emirates",
+  holland: "netherlands",
+  "hong kong sar china": "hong kong",
+  "macao sar china": "macao",
+};
+
+const { ISO2_TO_COUNTRY, COUNTRY_NAMES } = (() => {
+  const iso2 = new Map<string, string>();
+  const names = new Set<string>(Object.values(COUNTRY_NAME_ALIASES));
+  try {
+    const display = new Intl.DisplayNames(["en"], { type: "region" });
+    for (let first = 65; first <= 90; first += 1) {
+      for (let second = 65; second <= 90; second += 1) {
+        const code = String.fromCharCode(first, second);
+        if (
+          code === "ZZ" ||
+          code === "UN" ||
+          code === "EZ" ||
+          code === "XA" ||
+          code === "XB" ||
+          code === "QO"
+        ) {
+          continue;
+        }
+        const resolved = display.of(code);
+        if (
+          !resolved ||
+          resolved === code ||
+          /Unknown Region|Pseudo|Outlying|United Nations|Eurozone/iu.test(
+            resolved,
+          )
+        ) {
+          continue;
+        }
+        const folded = foldLocationText(resolved);
+        const canonical = COUNTRY_NAME_ALIASES[folded] ?? folded;
+        iso2.set(code.toLowerCase(), canonical);
+        names.add(canonical);
+      }
+    }
+  } catch {
+    // Fallback if ICU region data is unavailable in a minimal runtime.
+  }
+  return { ISO2_TO_COUNTRY: iso2, COUNTRY_NAMES: names };
+})();
+
+function canonicalCountryName(folded: string): string | null {
+  const aliased = COUNTRY_NAME_ALIASES[folded] ?? folded;
+  if (COUNTRY_NAMES.has(aliased)) return aliased;
+  return null;
+}
+
+function isUnstatedLocation(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /^n\/a$/iu.test(trimmed)) return true;
+  const norm = normalizeText(trimmed);
+  return !norm || UNSTATED.has(norm);
+}
+
+interface ParsedPlace {
+  parts: string[];
+  country: string | null;
+  rawLast: string;
+}
+
+interface ParsedLocation {
+  places: ParsedPlace[];
+  hasRemote: boolean;
+  isBroadRemote: boolean;
+  hasOnsiteOrHybrid: boolean;
+}
+
+function recordWorkModeToken(
+  token: string,
+  state: Pick<ParsedLocation, "hasRemote" | "hasOnsiteOrHybrid">,
+): void {
+  if (/\b(?:remote|wfh|work\s+from\s+home|telecommute)\b/iu.test(token)) {
+    state.hasRemote = true;
+  }
+  if (/\b(?:in[- ]?office|on[- ]?site|onsite|hybrid|office)\b/iu.test(token)) {
+    state.hasOnsiteOrHybrid = true;
+  }
+}
+
+function parseLocation(raw: string): ParsedLocation {
+  const result: ParsedLocation = {
+    places: [],
+    hasRemote: false,
+    isBroadRemote: false,
+    hasOnsiteOrHybrid: false,
+  };
+  if (isUnstatedLocation(raw)) return result;
+
+  const withoutTruncation = raw
+    .replace(LOCATION_TRUNCATION_BADGE_RE, " ")
+    .replace(/[()]+/gu, ", ");
+
+  const topChunks = withoutTruncation
+    .split(/(?:[;•·|/\n–—]+|\s+-\s+)/u)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean);
+
+  const seenPlaces = new Set<string>();
+  const pushPlace = (tuple: string[]) => {
+    if (tuple.length === 0) return;
+    const rawLast = tuple.at(-1)!;
+    const lastFullCountry = canonicalCountryName(rawLast);
+    const lastIsoCountry = lastFullCountry ? null : ISO2_TO_COUNTRY.get(rawLast) ?? null;
+    const country = lastFullCountry ?? lastIsoCountry;
+    const parts = country ? [...tuple.slice(0, -1), country] : tuple;
+    const dedupeKey = `${parts.join("|")}#${rawLast}`;
+    if (seenPlaces.has(dedupeKey)) return;
+    seenPlaces.add(dedupeKey);
+    result.places.push({ parts, country, rawLast });
+  };
+
+  for (const chunk of topChunks) {
+    if (isUnstatedLocation(chunk)) continue;
+    const commaSegments: string[] = [];
+    for (const rawSeg of chunk.split(",")) {
+      let seg = foldLocationText(rawSeg);
+      if (!seg || UNSTATED.has(seg)) continue;
+      if (WORK_MODE_SEGMENT_RE.test(seg)) {
+        recordWorkModeToken(seg, result);
+        continue;
+      }
+      if (BROAD_REMOTE_PLACE_RE.test(seg)) {
+        result.isBroadRemote = true;
+        result.hasRemote = true;
+        continue;
+      }
+      // Strip leading/trailing work-mode wrappers ("Remote Europe", "US Only", "Hybrid London").
+      let changed = true;
+      while (changed && seg) {
+        changed = false;
+        const leadMatch = LEADING_WORK_MODE_RE.exec(seg);
+        if (leadMatch) {
+          recordWorkModeToken(leadMatch[0], result);
+          seg = seg.slice(leadMatch[0].length).trim();
+          changed = true;
+          continue;
+        }
+        const trailMatch = TRAILING_WORK_MODE_RE.exec(seg);
+        if (trailMatch) {
+          recordWorkModeToken(trailMatch[0], result);
+          seg = seg.slice(0, seg.length - trailMatch[0].length).trim();
+          changed = true;
+        }
+      }
+      if (!seg || UNSTATED.has(seg)) continue;
+      if (WORK_MODE_SEGMENT_RE.test(seg)) {
+        recordWorkModeToken(seg, result);
+        continue;
+      }
+      if (BROAD_REMOTE_PLACE_RE.test(seg)) {
+        result.isBroadRemote = true;
+        result.hasRemote = true;
+        continue;
+      }
+      commaSegments.push(seg);
+    }
+
+    let currentTuple: string[] = [];
+    for (let i = 0; i < commaSegments.length; i += 1) {
+      const seg = commaSegments[i]!;
+      const fullCountry = canonicalCountryName(seg);
+      if (fullCountry) {
+        currentTuple.push(fullCountry);
+        pushPlace(currentTuple);
+        currentTuple = [];
+        continue;
+      }
+      if (ISO2_TO_COUNTRY.has(seg)) {
+        const next = commaSegments[i + 1];
+        const nextIsFullCountry =
+          next !== undefined && canonicalCountryName(next) !== null;
+        const afterNext = commaSegments[i + 2];
+        const nextIsTrailingIsoCountry =
+          currentTuple.length >= 1 &&
+          next !== undefined &&
+          ISO2_TO_COUNTRY.has(next) &&
+          (afterNext === undefined ||
+            (canonicalCountryName(afterNext) === null &&
+              !ISO2_TO_COUNTRY.has(afterNext)));
+        if (nextIsFullCountry || nextIsTrailingIsoCountry) {
+          // Sub-national region code followed by its country (e.g. "San Francisco, CA, United States",
+          // "València, VC, Spain", "Johannesburg, GP, ZA").
+          currentTuple.push(seg);
+          continue;
+        }
+        currentTuple.push(seg);
+        pushPlace(currentTuple);
+        currentTuple = [];
+        continue;
+      }
+      currentTuple.push(seg);
+    }
+    pushPlace(currentTuple);
+  }
+
+  return result;
+}
+
+function isOrderedWordAnchoredSubsequence(abbr: string, full: string): boolean {
+  const words = full.split(" ").filter(Boolean);
+  for (let w = 0; w < words.length; w += 1) {
+    if (!words[w]!.startsWith(abbr[0]!)) continue;
+    const tail = words.slice(w).join(" ");
+    let cursor = 0;
+    let matched = true;
+    for (const ch of abbr) {
+      const found = tail.indexOf(ch, cursor);
+      if (found < 0) {
+        matched = false;
+        break;
+      }
+      cursor = found + 1;
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
+function regionSegmentsMatch(left: string, right: string): boolean {
+  if (left === right) return true;
+  const leftIsCode = /^[a-z]{2,3}$/u.test(left);
+  const rightIsCode = /^[a-z]{2,3}$/u.test(right);
+  if (leftIsCode === rightIsCode) return false;
+  const abbr = leftIsCode ? left : right;
+  const full = leftIsCode ? right : left;
+  if (full.length < 4) return false;
+  if (isOrderedWordAnchoredSubsequence(abbr, full)) return true;
+  // ISO 3166-2 `<initial>P` province codes (e.g. "GP" for "Gauteng [Province]").
+  if (
+    abbr.length === 2 &&
+    abbr[1] === "p" &&
+    full.split(" ").some((word) => word.startsWith(abbr[0]!))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function countrySegmentsMatch(
+  left: string,
+  leftRaw: string,
+  right: string,
+  rightRaw: string,
+): boolean {
+  if (left === right) return true;
+  const leftCountry =
+    canonicalCountryName(left) ?? ISO2_TO_COUNTRY.get(leftRaw) ?? null;
+  const rightCountry =
+    canonicalCountryName(right) ?? ISO2_TO_COUNTRY.get(rightRaw) ?? null;
+  return leftCountry !== null && leftCountry === rightCountry;
+}
+
+function placeMatches(card: ParsedPlace, stored: ParsedPlace): boolean {
+  const c = card.parts;
+  const s = stored.parts;
+  if (c.length === s.length && c.every((part, idx) => part === s[idx])) {
+    return true;
+  }
+  // 1-part card place ("London" from "In office • London", or "GB" / "United Kingdom").
+  if (c.length === 1) {
+    const only = c[0]!;
+    if (s.length === 1) {
+      return (
+        only === s[0] ||
+        countrySegmentsMatch(only, card.rawLast, s[0]!, stored.rawLast)
+      );
+    }
+    if (only === s[0]) return true;
+    if (
+      card.country !== null &&
+      stored.country !== null &&
+      card.country === stored.country
+    ) {
+      return true;
+    }
+    return false;
+  }
+  // 2-part card vs 2-part stored ("London, GB" vs "London, United Kingdom", "San Francisco, CA" vs "San Francisco, California").
+  if (c.length === 2 && s.length === 2) {
+    return (
+      c[0] === s[0] &&
+      (countrySegmentsMatch(c[1]!, card.rawLast, s[1]!, stored.rawLast) ||
+        regionSegmentsMatch(card.rawLast, stored.rawLast))
+    );
+  }
+  // 2-part card [city, country|region] vs 3-part stored [city, region, country].
+  if (c.length === 2 && s.length === 3) {
+    return (
+      c[0] === s[0] &&
+      (countrySegmentsMatch(c[1]!, card.rawLast, s[2]!, stored.rawLast) ||
+        regionSegmentsMatch(card.rawLast, s[1]!))
+    );
+  }
+  // 3-part card [city, region, country] vs 2-part stored [city, country|region] OR [region, country].
+  if (c.length === 3 && s.length === 2) {
+    if (
+      c[0] === s[0] &&
+      (countrySegmentsMatch(c[2]!, card.rawLast, s[1]!, stored.rawLast) ||
+        regionSegmentsMatch(c[1]!, stored.rawLast))
+    ) {
+      return true;
+    }
+    // Card adds city to stored [region, country] (e.g. "London, England, United Kingdom" vs "England, United Kingdom").
+    if (
+      regionSegmentsMatch(c[1]!, s[0]!) &&
+      countrySegmentsMatch(c[2]!, card.rawLast, s[1]!, stored.rawLast)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  // 3-part card vs 3-part stored: same city + country + matching region/abbreviation.
+  if (c.length === 3 && s.length === 3) {
+    return (
+      c[0] === s[0] &&
+      countrySegmentsMatch(c[2]!, card.rawLast, s[2]!, stored.rawLast) &&
+      regionSegmentsMatch(c[1]!, s[1]!)
+    );
+  }
+  // Longer geographic tuples: match if city+country match or stored suffix (>=2 parts) matches card tail.
+  if (c.length > 3 || s.length > 3) {
+    if (
+      c[0] === s[0] &&
+      card.country !== null &&
+      card.country === stored.country
+    ) {
+      return true;
+    }
+    if (
+      s.length >= 2 &&
+      c.length > s.length &&
+      s.every((part, idx) => c[c.length - s.length + idx] === part)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function browserCardLocationMatches(
+  cardLocation: string,
+  storedLocation: string,
+): boolean {
+  if (isUnstatedLocation(storedLocation)) return false;
+  const card = parseLocation(cardLocation);
+  const stored = parseLocation(storedLocation);
+
+  if (card.places.length === 0) {
+    if (card.isBroadRemote) {
+      return (
+        (stored.hasRemote || stored.isBroadRemote) && stored.places.length === 0
+      );
+    }
+    if (card.hasRemote) {
+      return stored.hasRemote || stored.isBroadRemote;
+    }
+    if (card.hasOnsiteOrHybrid) {
+      return stored.places.length > 0 || stored.hasOnsiteOrHybrid;
+    }
+    return false;
+  }
+
+  if (stored.places.length === 0) {
+    return false;
+  }
+
+  return card.places.every((cardPlace) =>
+    stored.places.some((storedPlace) => placeMatches(cardPlace, storedPlace)),
+  );
+}
+
+function browserCardTitleMatches(
+  cardTitle: string,
+  storedTitle: string,
+  storedCompany: string,
+): boolean {
+  const normCard = normalizeText(cardTitle);
+  const normStored = normalizeText(storedTitle);
+  if (!normCard || !normStored) return false;
+  if (normCard === normStored) return true;
+  // Boards sometimes append "at <Company>" on listing cards (e.g. "Game Engineer at Spawn").
+  const prefix = `${normStored} at `;
+  if (normCard.startsWith(prefix) && hasListingName(storedCompany)) {
+    const trailingCompany = normCard.slice(prefix.length).trim();
+    if (trailingCompany && sameEmployer(storedCompany, trailingCompany)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findJobIdByKnownUrl(
+  findByKey: ReturnType<JobStore["sql"]>,
+  normalizedUrl: string,
+): { job_id: number } | undefined {
+  const direct =
+    (findByKey.get(`url:${normalizedUrl}`) as { job_id: number } | undefined) ??
+    (findByKey.get(`alias:${normalizedUrl}`) as
+      | { job_id: number }
+      | undefined);
+  if (direct || normalizedUrl.startsWith("www.")) return direct;
+  const wwwUrl = `www.${normalizedUrl}`;
+  return (
+    (findByKey.get(`url:${wwwUrl}`) as { job_id: number } | undefined) ??
+    (findByKey.get(`alias:${wwwUrl}`) as { job_id: number } | undefined)
+  );
+}
+
+function findEvidenceByKnownUrl(
+  findEvidence: ReturnType<JobStore["sql"]>,
+  normalizedUrl: string,
+  sourceId: string,
+): { fingerprint: string } | undefined {
+  const direct = findEvidence.get(normalizedUrl, sourceId) as
+    | { fingerprint: string }
+    | undefined;
+  if (direct || normalizedUrl.startsWith("www.")) return direct;
+  return findEvidence.get(`www.${normalizedUrl}`, sourceId) as
+    | { fingerprint: string }
+    | undefined;
 }
 
 /**
@@ -626,7 +1075,7 @@ function browserCardMatchesCompleteStoredState(
   ) {
     return false;
   }
-  if (normalizeText(card.title) !== normalizeText(state.title)) {
+  if (!browserCardTitleMatches(card.title, state.title, state.company)) {
     return false;
   }
   if (
@@ -636,16 +1085,8 @@ function browserCardMatchesCompleteStoredState(
   ) {
     return false;
   }
-  if (
-    card.locationHint?.trim() &&
-    !UNSTATED.has(normalizeText(card.locationHint))
-  ) {
-    const cardLoc = normalizeLocationTokens(card.locationHint);
-    const storedLoc = normalizeLocationTokens(state.location);
-    if (!storedLoc || UNSTATED.has(normalizeText(state.location))) {
-      return false;
-    }
-    if (cardLoc !== storedLoc && !storedLoc.includes(cardLoc)) {
+  if (card.locationHint && !isUnstatedLocation(card.locationHint)) {
+    if (!browserCardLocationMatches(card.locationHint, state.location)) {
       return false;
     }
   }
@@ -685,13 +1126,7 @@ export function filterUnchangedBrowserRefreshUrls(
     }
     let state: StoredJobState | null = null;
     const normalizedCardUrl = normalizeKnownUrl(card.url);
-    const byUrl =
-      (findByKey.get(`url:${normalizedCardUrl}`) as
-        | { job_id: number }
-        | undefined) ??
-      (findByKey.get(`alias:${normalizedCardUrl}`) as
-        | { job_id: number }
-        | undefined);
+    const byUrl = findJobIdByKnownUrl(findByKey, normalizedCardUrl);
     if (byUrl) {
       state = loadJobState(store, byUrl.job_id, stateCache);
     }
@@ -709,6 +1144,18 @@ export function filterUnchangedBrowserRefreshUrls(
           state = candidate;
         }
       }
+    }
+    if (!state) {
+      state = postingNumberState(
+        store,
+        {
+          url: card.url,
+          sourceId: card.sourceId,
+          sourceJobId: card.sourceJobId,
+          company: card.companyHint ?? card.providerFacts?.company,
+        },
+        stateCache,
+      );
     }
     if (state && browserCardMatchesCompleteStoredState(card, state)) {
       continue;
@@ -906,13 +1353,7 @@ export function lookupKnownPostingsInStore(
     // 1. Canonical URL (or proven redirect alias) lookup
     if (query.url?.trim()) {
       const normalizedQueryUrl = normalizeKnownUrl(query.url);
-      const hit =
-        (findByKey.get(`url:${normalizedQueryUrl}`) as
-          | { job_id: number }
-          | undefined) ??
-        (findByKey.get(`alias:${normalizedQueryUrl}`) as
-          | { job_id: number }
-          | undefined);
+      const hit = findJobIdByKnownUrl(findByKey, normalizedQueryUrl);
       if (hit) {
         const state = loadJobState(store, hit.job_id, stateCache);
         if (state) {
@@ -1129,13 +1570,7 @@ export function partitionBrowserReadCards(
     const normalizedUrl = normalizeKnownUrl(card.url);
     let state: StoredJobState | null = null;
 
-    const byUrl =
-      (findByKey.get(`url:${normalizedUrl}`) as
-        | { job_id: number }
-        | undefined) ??
-      (findByKey.get(`alias:${normalizedUrl}`) as
-        | { job_id: number }
-        | undefined);
+    const byUrl = findJobIdByKnownUrl(findByKey, normalizedUrl);
     if (byUrl) {
       state = loadJobState(store, byUrl.job_id, stateCache);
     }
@@ -1205,9 +1640,11 @@ export function partitionBrowserReadCards(
     }
 
     if (state.complete) {
-      const prior = findEvidence.get(normalizedUrl, card.sourceId) as
-        | { fingerprint: string }
-        | undefined;
+      const prior = findEvidenceByKnownUrl(
+        findEvidence,
+        normalizedUrl,
+        card.sourceId,
+      );
       if (prior?.fingerprint.startsWith("v3:")) {
         const prepared = store.prepareListingCards([card]);
         if (prepared.refreshUrls.length === 0) {

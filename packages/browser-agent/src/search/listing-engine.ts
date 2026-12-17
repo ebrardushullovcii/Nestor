@@ -94,7 +94,7 @@ import {
   sharePageText,
   splitLinksOnEveryPage,
   splitLinksWithShared,
-  textCoveredBy,
+  uncoveredLines,
   withoutRepeatedBlocks,
 } from "./prompt-material";
 import {
@@ -215,7 +215,7 @@ function screenVerdicts(raw: unknown, titleCount: number) {
 
 type ActiveSystemWarmWave = {
   count: number;
-  warmedFullKeys: Set<string>;
+  warmedKeys: Set<string>;
 };
 const activeSystemWarmWaves = new WeakMap<
   object,
@@ -240,7 +240,7 @@ function acquireSystemWarmWave(
   }
   let wave = byKey.get(systemKey);
   if (!wave) {
-    wave = { count: 0, warmedFullKeys: new Set() };
+    wave = { count: 0, warmedKeys: new Set() };
     byKey.set(systemKey, wave);
   }
   wave.count += 1;
@@ -345,14 +345,22 @@ async function ask<Output, Input>(
           model.conversationKey,
           stableSystem,
         ]);
-        const fullKey = cachedLead
+        const leadKey = cachedLead
           ? JSON.stringify([
               model.conversationKey,
               stableSystem,
               cachedLead,
-              cachedEnd,
             ])
           : undefined;
+        const fullKey =
+          cachedLead && cachedEnd
+            ? JSON.stringify([
+                model.conversationKey,
+                stableSystem,
+                cachedLead,
+                cachedEnd,
+              ])
+            : leadKey;
         // The Fit queue already waited for this prefix to complete. Start
         // warmed batches together if the full prefix still fits on the wire.
         const prefixWarm =
@@ -363,37 +371,48 @@ async function ask<Output, Input>(
         if (prefixWarm) {
           reply = await sendRequest();
         } else {
-          // Track inner fullKeys warmed by the outer wave's leader so sibling
-          // batches sharing the same prefix fan out immediately instead of
-          // serializing a second round-trip behind a new inner leader.
+          // Track inner leadKey/fullKey prefixes warmed by the outer wave's
+          // leader so sibling batches sharing the same prefix fan out
+          // immediately without a second round-trip, while sibling batches
+          // sharing `leadKey` (e.g. `textOnEveryPage`) with a different
+          // `leadEnd` (`linksOnEveryPage`) still wait for `leadKey` to warm.
           const outerTracker = acquireSystemWarmWave(
             model.client,
             model.signal,
             systemKey,
           );
           try {
+            const sendAndRecord = async () => {
+              const result = await sendRequest();
+              if (leadKey) outerTracker?.wave.warmedKeys.add(leadKey);
+              if (fullKey) outerTracker?.wave.warmedKeys.add(fullKey);
+              return result;
+            };
+            const warmFull = () =>
+              !fullKey ||
+              fullKey === leadKey ||
+              outerTracker?.wave.warmedKeys.has(fullKey)
+                ? sendAndRecord()
+                : withWarmSearchCache(
+                    model.client,
+                    model.signal,
+                    fullKey,
+                    sendAndRecord,
+                  );
+            const warmLead = () =>
+              !leadKey || outerTracker?.wave.warmedKeys.has(leadKey)
+                ? warmFull()
+                : withWarmSearchCache(
+                    model.client,
+                    model.signal,
+                    leadKey,
+                    warmFull,
+                  );
             reply = await withWarmSearchCache(
               model.client,
               model.signal,
               systemKey,
-              async () => {
-                if (
-                  !fullKey ||
-                  outerTracker?.wave.warmedFullKeys.has(fullKey)
-                ) {
-                  return await sendRequest();
-                }
-                return await withWarmSearchCache(
-                  model.client,
-                  model.signal,
-                  fullKey,
-                  async () => {
-                    const result = await sendRequest();
-                    outerTracker?.wave.warmedFullKeys.add(fullKey);
-                    return result;
-                  },
-                );
-              },
+              warmLead,
             );
           } finally {
             outerTracker?.release();
@@ -1902,29 +1921,34 @@ function isSpecificListingUrl(value: string): boolean {
 }
 
 // The HTML reader preserves list rows while JSON-LD renders them with
-// bullets. Compare the prose and keep the original formatting for new facts.
+// bullets or flattened single-line prose. Keep only genuinely missing
+// lines/clauses so duplicate JSON-LD bodies never bloat saved descriptions or
+// page_read requests, while preserving exact wording for differing claims.
 function additionalDescription(visible: string, published?: string) {
   if (!published || !visible) return published;
   const prose = (value: string) =>
-    value.replace(/^[ \t]*•[ \t]+/gmu, "").replace(/\s+/gu, " ").trim();
+    value
+      .replace(/^[ \t]*(?:[•·▪▫◦‣⁃*–—-][ \t]+)+/gmu, "")
+      .replace(/\s+/gu, " ")
+      .trim();
   const shown = prose(visible);
-  // Headings may be interleaved with the same paragraphs on the page.
-  // Match whole lines in order, never isolated words from different roles.
   const lines = published.trim().split(/\n+/u);
   let cursor = 0;
-  for (const [index, line] of lines.entries()) {
-    const part = prose(line).replace(/(?:…|\.{3})$/u, "").trimEnd();
+  const missing: string[] = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const part = prose(trimmed).replace(/(?:…|\.{3})$/u, "").trimEnd();
     if (!part) continue;
     const start = shown.indexOf(part, cursor);
-    if (start < 0) {
-      // A clipped excerpt may end mid-word before a distinct footer.
-      // Keep a new last line verbatim. Otherwise keep the full alternative
-      // so a differing requirement stays attached to its original context.
-      return index === lines.length - 1 && cursor > 0 ? line.trim() : published;
+    if (start >= 0) {
+      cursor = start + part.length;
+      continue;
     }
-    cursor = start + part.length;
+    const remainder = uncoveredLines(trimmed, visible);
+    if (remainder) missing.push(remainder);
   }
-  return "";
+  return missing.join("\n");
 }
 
 function listingRendered(html: string, card: ListingCard) {
@@ -2517,6 +2541,7 @@ export async function readListings(
   const preparedUncertain: PreparedRead[] = uncertain.map((read) => {
     const pageText = withoutRepeatedBlocks(read.cleanPageText);
     const description = withoutRepeatedBlocks(read.body.text);
+    const missingDescription = uncoveredLines(description, pageText);
     const sourceKey = pageReadSourceKey(
       read.card.sourceId,
       read.page.finalUrl,
@@ -2528,7 +2553,7 @@ export async function readListings(
       chromeKey: `${input.conversationKey ?? ""}\n${sourceKey}`,
       pageText,
       links: read.links,
-      ...(textCoveredBy(description, pageText) ? {} : { description }),
+      ...(missingDescription ? { description: missingDescription } : {}),
     };
   });
   const groupedBySource = new Map<string, PreparedRead[]>();

@@ -298,5 +298,23 @@ export function createCompanionTransport(
       relay.onEvent(id, (event, data) => {
         if (event === "pageStatus.continue" && data.tabId === tabId) listener();
       }),
+    watchPersonSend: (id, tabId, enabled) =>
+      run(id, "personSend.watch", { tabId, enabled }),
+    onPersonSendPressed: (id, tabId, listener) =>
+      relay.onEvent(id, (event, data) => {
+        if (
+          event === "personSend.pressed" &&
+          data.tabId === tabId &&
+          typeof data.pressedAt === "number" &&
+          Number.isFinite(data.pressedAt)
+        )
+          listener({
+            tabId,
+            pressedAt: data.pressedAt,
+            ...(typeof data.origin === "string" && data.origin
+              ? { origin: data.origin }
+              : {}),
+          });
+      }),
   };
 }

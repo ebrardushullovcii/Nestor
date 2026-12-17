@@ -34,10 +34,11 @@ export function pageReadSourceKey(
   finalUrl: string,
   cardUrl: string,
 ): string {
-  const host =
+  const host = (
     URL.parse(finalUrl)?.hostname.toLowerCase() ??
     URL.parse(cardUrl)?.hostname.toLowerCase() ??
-    "";
+    ""
+  ).replace(/^www\.(?=[^/])/u, "");
   return `${sourceId}\n${host}`;
 }
 

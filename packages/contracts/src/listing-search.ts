@@ -75,6 +75,8 @@ export interface ListingCard {
   companyHint?: string;
   locationHint?: string;
   sourceJobId?: string;
+  /** True when extracted from a browser listing summary without a full detail fetch. */
+  browserExtracted?: boolean;
   postedAt?: string;
   /** Preserve authored ages independently of the absolute publication date. */
   postedAtText?: string;

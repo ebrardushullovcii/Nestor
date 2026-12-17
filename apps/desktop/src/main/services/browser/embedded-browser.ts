@@ -74,7 +74,12 @@ import {
   normalizeBrowserNavigation,
 } from "./browser-navigation";
 import { snapshotIsPrivate } from "./browser-snapshot-privacy";
+import {
+  IDLE_AUTOMATION_CLOSE_MS,
+  IdleAutomationTeardown,
+} from "./idle-automation-teardown";
 
+export { IDLE_AUTOMATION_CLOSE_MS };
 export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
 const MAX_TOTAL_TABS = EMBEDDED_BROWSER_MAX_TOTAL_TABS;
@@ -141,7 +146,33 @@ const OPEN_PREPARE_ONLY_GUARD_FOR_PERSON = `(() => {
   if (state) state.finalActionAllowed = true;
 })();`;
 
+export interface EmbeddedBrowserOptions {
+  /** Override idle automation teardown delay (defaults to IDLE_AUTOMATION_CLOSE_MS). */
+  idleAutomationCloseMs?: number;
+}
+
 export class EmbeddedBrowser {
+  private readonly idleTeardown: IdleAutomationTeardown;
+
+  constructor(options: EmbeddedBrowserOptions = {}) {
+    const delay = options.idleAutomationCloseMs;
+    const delayMs =
+      delay !== undefined && Number.isFinite(delay) && delay >= 0
+        ? delay
+        : IDLE_AUTOMATION_CLOSE_MS;
+    this.idleTeardown = new IdleAutomationTeardown({
+      delayMs,
+      canClose: () => this.canIdleCloseAutomationSession(),
+      onIdleClose: () => {
+        void this.releaseAutomationSession().catch(() => undefined);
+      },
+    });
+  }
+
+  private get idleAutomationCloseTimer(): ReturnType<typeof setTimeout> | null {
+    return this.idleTeardown.activeTimer;
+  }
+
   private passwordManager: BrowserPasswords | null = null;
   passwords(): BrowserPasswords {
     if (!this.passwordManager) {
@@ -584,10 +615,14 @@ export class EmbeddedBrowser {
   }
   syncActivityPaused(paused: boolean): void {
     this.activityPaused = paused;
-    if (paused)
+    if (paused) {
+      this.clearIdleAutomationCloseTimer();
       this.abortOperations(
         "Stopped because you paused Job Finder. Resume activity when you are ready.",
       );
+    } else {
+      this.scheduleIdleAutomationClose();
+    }
     this.emit();
   }
 
@@ -603,6 +638,7 @@ export class EmbeddedBrowser {
   clearPersonPause(): void {
     if (!this.closedByPerson) return;
     this.closedByPerson = false;
+    this.scheduleIdleAutomationClose();
     this.emit();
   }
 
@@ -622,6 +658,7 @@ export class EmbeddedBrowser {
     attention: DesktopBrowserAttention | null,
   ): void {
     if (attention && this.pageMap.has(tabId)) {
+      this.clearIdleAutomationCloseTimer();
       this.applicationHandoffs.set(tabId, attention);
       this.tabAttentions.delete(tabId);
       if (this.attentionTabId === tabId) {
@@ -631,6 +668,7 @@ export class EmbeddedBrowser {
     } else {
       this.applicationHandoffs.delete(tabId);
       this.tabAttentions.delete(tabId);
+      this.scheduleIdleAutomationClose();
     }
     this.emit();
   }
@@ -900,6 +938,7 @@ export class EmbeddedBrowser {
   ): boolean {
     const tabs = this.ownedTabs.get(owner);
     if (!tabs?.size) return false;
+    this.clearIdleAutomationCloseTimer();
     this.preparedForms.set(owner, this.nextPreparedFormOrder());
     this.preparedFormMarkedAt.set(owner, Date.now());
     if (options.questionOnly) this.questionOnlyForms.add(owner);
@@ -1149,6 +1188,7 @@ export class EmbeddedBrowser {
       } else this.releasedOwnedTabs.add(id);
     }
     this.closeReleasedOwnedTabs();
+    this.scheduleIdleAutomationClose();
   }
 
   private closeReleasedOwnedTabs(): void {
@@ -1448,6 +1488,7 @@ export class EmbeddedBrowser {
     attention: DesktopBrowserAttention,
     tabId: string | null = this.activeTabId,
   ): void {
+    this.clearIdleAutomationCloseTimer();
     if (tabId && this.parkedTabs.has(tabId)) {
       this.parkedTabs.set(tabId, attention);
     } else if (tabId) {
@@ -1470,6 +1511,7 @@ export class EmbeddedBrowser {
    * handed back or closed.
    */
   parkTab(tabId: string, attention: DesktopBrowserAttention): void {
+    this.clearIdleAutomationCloseTimer();
     if (!this.pageMap.has(tabId)) {
       this.requestAttention(attention, tabId);
       return;
@@ -1492,6 +1534,7 @@ export class EmbeddedBrowser {
     tabId: string | null,
     attention: DesktopBrowserAttention,
   ): string {
+    this.clearIdleAutomationCloseTimer();
     if (
       tabId &&
       (!attention.handoff?.source ||
@@ -1574,6 +1617,7 @@ export class EmbeddedBrowser {
   /** Shows one tab to the person (a parked tab opened from Needs you). */
   showTab(tabId: string): boolean {
     if (!this.pageMap.has(tabId)) return false;
+    this.clearIdleAutomationCloseTimer();
     this.closed = false;
     this.setPresentation("peek");
     this.selectPage(tabId);
@@ -1697,6 +1741,7 @@ export class EmbeddedBrowser {
 
   /** Called only after the native input ledger has excluded automation. */
   private notePersonInput(tabId: string): void {
+    this.clearIdleAutomationCloseTimer();
     const applicationKeys = [...this.ownedTabs.entries()]
       .filter(([, tabs]) => tabs.has(tabId))
       .map(([key]) => key);
@@ -2477,6 +2522,7 @@ export class EmbeddedBrowser {
       this.memoryCleanup = null;
       this.memoryCleanupPending = false;
       this.memoryCleanupDeferExcess = false;
+      this.scheduleIdleAutomationClose();
     });
     await this.memoryCleanup;
     return this.getWaitingFormMemory();
@@ -2562,6 +2608,7 @@ export class EmbeddedBrowser {
       this.reportTabLimit();
       throw new Error("The browser is full. Close an unused tab to continue.");
     }
+    this.clearIdleAutomationCloseTimer();
     const destination = normalizeBrowserNavigation(url);
     const view = new WebContentsView({
       ...popupOptions,
@@ -2925,6 +2972,7 @@ export class EmbeddedBrowser {
           deferExcessWhileActive: true,
         }).catch(() => undefined);
       }
+      this.scheduleIdleAutomationClose();
       this.layout();
       this.emit();
     });
@@ -2939,7 +2987,7 @@ export class EmbeddedBrowser {
     else for (const listener of this.pageListeners) listener(page);
     if (replacesPlaceholder && selected) {
       this.automationPlaceholderTabId = null;
-      this.closePage(selected.id);
+      this.closePage(selected.id, { scheduleIdleClose: false });
     }
     this.emit();
     if (!openerId) {
@@ -2996,7 +3044,10 @@ export class EmbeddedBrowser {
     if (previousTabId && previousTabId !== id)
       void this.flushPreparedFormsForTab(previousTabId);
   }
-  private closePage(id: string): void {
+  private closePage(
+    id: string,
+    options?: { scheduleIdleClose?: boolean },
+  ): void {
     const page = this.pageMap.get(id);
     if (!page || page.contents.isDestroyed()) return;
     const idleTimer = this.automationIdleTimers.get(id);
@@ -3043,6 +3094,9 @@ export class EmbeddedBrowser {
       }
     }
     page.contents.close({ waitForBeforeUnload: false });
+    if (options?.scheduleIdleClose !== false) {
+      this.scheduleIdleAutomationClose();
+    }
   }
 
   /**
@@ -3136,6 +3190,9 @@ export class EmbeddedBrowser {
 
   setViewport(viewport: DesktopBrowserViewport): void {
     this.viewport = this.presentation === "minimized" ? null : viewport;
+    if (this.presentation !== "minimized" && this.viewport?.visible) {
+      this.clearIdleAutomationCloseTimer();
+    }
     this.layout();
   }
 
@@ -3145,8 +3202,12 @@ export class EmbeddedBrowser {
     if (presentation === this.presentation) return;
     this.presentation = presentation;
     this.viewport = null;
-    if (presentation === "minimized" && !this.closing)
+    if (presentation === "minimized" && !this.closing) {
       this.closeIdleFinishedTabs({ keepActive: false });
+      this.scheduleIdleAutomationClose();
+    } else if (presentation !== "minimized") {
+      this.clearIdleAutomationCloseTimer();
+    }
   }
 
   private layout(): void {
@@ -3283,6 +3344,7 @@ export class EmbeddedBrowser {
     operationIds: readonly string[],
     message = STEPPED_IN_ABORT_MESSAGE,
   ): void {
+    this.clearIdleAutomationCloseTimer();
     const stopping = [...this.operationClaims.entries()].filter(([, claim]) =>
       operationIds.includes(claim.id),
     );
@@ -3307,6 +3369,7 @@ export class EmbeddedBrowser {
    * for the length of the loan only.
    */
   async lendTab(tabId: string): Promise<void> {
+    this.clearIdleAutomationCloseTimer();
     const page = this.pageMap.get(tabId);
     if (!page || page.contents.isDestroyed())
       throw new Error("That browser tab is closed.");
@@ -3558,6 +3621,9 @@ export class EmbeddedBrowser {
   }
 
   async connect(): Promise<Browser> {
+    this.clearIdleAutomationCloseTimer();
+    while (this.closePromise && !this.activityPaused && !this.closedByPerson)
+      await this.closePromise;
     return this.connectInternal(false);
   }
 
@@ -3567,15 +3633,18 @@ export class EmbeddedBrowser {
    * an application.
    */
   async waitUntilReady(): Promise<void> {
-    if (this.closePromise && !this.activityPaused && !this.closedByPerson)
+    this.clearIdleAutomationCloseTimer();
+    while (this.closePromise && !this.activityPaused && !this.closedByPerson)
       await this.closePromise;
     const browser = await this.connectInternal(false);
     if (!browser.isConnected() || browser.contexts().length === 0) {
       throw new Error("The embedded browser is not ready for automation yet.");
     }
+    if (this.operations.size === 0) this.scheduleIdleAutomationClose();
   }
 
   private async connectInternal(observationOnly: boolean): Promise<Browser> {
+    if (!observationOnly) this.clearIdleAutomationCloseTimer();
     if ((!observationOnly && this.automationRefused()) || this.closing)
       throw new Error(
         "Browser activity is paused. Resume it from the browser toolbar.",
@@ -3653,6 +3722,7 @@ export class EmbeddedBrowser {
     this.connection = creation;
     void creation.catch(() => {
       if (this.connection === creation) this.disconnectAutomation();
+      if (this.operations.size === 0) this.scheduleIdleAutomationClose();
     });
     return creation;
   }
@@ -3670,7 +3740,8 @@ export class EmbeddedBrowser {
   ): Promise<T> {
     // An idle cleanup that started first owns the session until it finishes
     // closing its connections. New work can connect as soon as it is done.
-    if (this.closePromise && !this.activityPaused && !this.closedByPerson)
+    this.clearIdleAutomationCloseTimer();
+    while (this.closePromise && !this.activityPaused && !this.closedByPerson)
       await this.closePromise;
     if (this.automationRefused())
       throw new Error(
@@ -3684,6 +3755,7 @@ export class EmbeddedBrowser {
       ? AbortSignal.any([signal, controller.signal])
       : controller.signal;
     this.operations.set(controller, label);
+    this.clearIdleAutomationCloseTimer();
     if (this.memoryCleanupIdleTimer !== null) {
       clearTimeout(this.memoryCleanupIdleTimer);
       this.memoryCleanupIdleTimer = null;
@@ -3804,6 +3876,7 @@ export class EmbeddedBrowser {
           void this.flushFocusRelease(id).catch(() => undefined);
         }
         void this.bridge?.syncFocusEmulation().catch(() => undefined);
+        this.scheduleIdleAutomationClose();
       }
       this.emit();
     }
@@ -3831,6 +3904,7 @@ export class EmbeddedBrowser {
       return this.getState();
     }
     if (command.type === "open") {
+      this.clearIdleAutomationCloseTimer();
       this.closed = false;
       this.setPresentation("peek");
       if (command.url) {
@@ -3843,6 +3917,7 @@ export class EmbeddedBrowser {
         if (existingPage) this.selectPage(existingPage.id);
         else this.createPage(requestedUrl);
       }
+      this.clearIdleAutomationCloseTimer();
     } else if (command.type === "minimize") {
       if (this.activeTabId)
         void this.flushPreparedFormsForTab(this.activeTabId);
@@ -3857,9 +3932,12 @@ export class EmbeddedBrowser {
         await this.close("idle");
         return this.getState();
       }
-    } else if (command.type === "expand")
+      this.scheduleIdleAutomationClose();
+    } else if (command.type === "expand") {
+      this.clearIdleAutomationCloseTimer();
       this.setPresentation(command.expanded ? "expanded" : "peek");
-    else if (command.type === "take_control") {
+    } else if (command.type === "take_control") {
+      this.clearIdleAutomationCloseTimer();
       if (this.activeTabId) this.takeTabByPerson(this.activeTabId, true);
     } else if (command.type === "resume") {
       await this.handoverPromise;
@@ -3891,8 +3969,11 @@ export class EmbeddedBrowser {
       const owners = handedBack.flatMap(([, tabOwners]) => tabOwners);
       if (owners.length > 0 && this.activityHooks?.handback)
         void this.activityHooks.handback(owners).catch(() => undefined);
-    } else if (command.type === "select_tab") this.selectPage(command.tabId);
-    else if (command.type === "close_finished_tabs") this.closeFinishedTabs();
+      this.scheduleIdleAutomationClose();
+    } else if (command.type === "select_tab") {
+      this.clearIdleAutomationCloseTimer();
+      this.selectPage(command.tabId);
+    } else if (command.type === "close_finished_tabs") this.closeFinishedTabs();
     else if (command.type === "new_tab") this.openPersonTab("about:blank");
     else if (command.type === "close_tab") {
       await this.flushPreparedFormsForTab(command.tabId);
@@ -3909,6 +3990,7 @@ export class EmbeddedBrowser {
         await this.close("idle");
       }
     } else {
+      this.clearIdleAutomationCloseTimer();
       if (this.activeTabId) this.takeTabByPerson(this.activeTabId, false);
       const page = this.activeTabId
         ? this.pageMap.get(this.activeTabId)
@@ -3963,6 +4045,7 @@ export class EmbeddedBrowser {
 
   /** A tab the person opens is theirs: no run reuses, navigates or closes it. */
   private openPersonTab(url: string): void {
+    this.clearIdleAutomationCloseTimer();
     const page = this.createPage(url, undefined, undefined, (id) =>
       this.personTabs.add(id),
     );
@@ -4079,6 +4162,37 @@ export class EmbeddedBrowser {
     );
   }
 
+  private hasActiveAutomationResources(): boolean {
+    return (
+      this.pageMap.size > 0 ||
+      this.bridge !== null ||
+      this.connection !== null ||
+      this.backstage !== null ||
+      this.browserSession !== null
+    );
+  }
+
+  private canIdleCloseAutomationSession(): boolean {
+    return (
+      this.operations.size === 0 &&
+      !this.closing &&
+      !this.closed &&
+      this.hasActiveAutomationResources() &&
+      !this.isPausedForPerson() &&
+      !this.hasRetainedPages() &&
+      !this.memoryCleanup &&
+      (this.presentation === "minimized" || !this.viewport?.visible)
+    );
+  }
+
+  private clearIdleAutomationCloseTimer(): void {
+    this.idleTeardown.clear();
+  }
+
+  private scheduleIdleAutomationClose(): void {
+    this.idleTeardown.schedule();
+  }
+
   async releaseAutomationSession(): Promise<void> {
     // Workflow finally-blocks must not close a page handed to the user, nor
     // wait on Close while Close is waiting for those same workflows to settle.
@@ -4113,6 +4227,7 @@ export class EmbeddedBrowser {
     if (reason === "idle" && this.operations.size > 0) return;
     this.closing = true;
     this.clearMemoryCleanupContinuation();
+    this.clearIdleAutomationCloseTimer();
     this.memoryCleanupPending = false;
     this.memoryCleanupWaitingForCapacity = false;
     this.releasePending = false;
