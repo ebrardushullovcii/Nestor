@@ -1864,8 +1864,10 @@ describe("freshness tie-breaking and www URL deduplication", () => {
   it("upgrades legacy jobs_by_fit / jobs_by_search / jobs_by_mode_fit indexes on open without TEMP B-TREE", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "nestor-fit-idx-"));
     const dbPath = path.join(dir, "jobs.db");
+    let initial: ReturnType<typeof openJobStore> | null = null;
+    let reopened: ReturnType<typeof openJobStore> | null = null;
     try {
-      const initial = openJobStore(dbPath);
+      initial = openJobStore(dbPath);
       initial.db.exec(`
         DROP INDEX jobs_by_fit;
         DROP INDEX jobs_by_search;
@@ -1875,9 +1877,9 @@ describe("freshness tie-breaking and www URL deduplication", () => {
         CREATE INDEX jobs_by_mode_fit ON jobs (stage, work_modes, fit_score DESC, found_at DESC, id DESC);
       `);
       initial.close();
+      initial = null;
 
-      const reopened = openJobStore(dbPath);
-      stores.push(reopened);
+      reopened = openJobStore(dbPath);
 
       const query = JobListQuerySchema.parse({
         stage: "found",
@@ -1892,6 +1894,8 @@ describe("freshness tie-breaking and www URL deduplication", () => {
         "TEMP B-TREE",
       );
     } finally {
+      initial?.close();
+      reopened?.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -1934,8 +1938,10 @@ describe("freshness tie-breaking and www URL deduplication", () => {
     // Legacy database with separate www. and non-www. rows collapses them on reopen.
     const dir = mkdtempSync(path.join(tmpdir(), "nestor-www-dedup-"));
     const dbPath = path.join(dir, "jobs.db");
+    let legacy: ReturnType<typeof openJobStore> | null = null;
+    let reopened: ReturnType<typeof openJobStore> | null = null;
     try {
-      const legacy = openJobStore(dbPath);
+      legacy = openJobStore(dbPath);
       legacy.db.exec(`
         INSERT INTO jobs (id, stage, stage_at, title, company, location, posted_at, found_at, seen_at, source_label, url)
         VALUES
@@ -1947,13 +1953,15 @@ describe("freshness tie-breaking and www URL deduplication", () => {
           ('url:board.example.test/jobs/dup-378', 11);
       `);
       legacy.close();
+      legacy = null;
 
-      const reopened = openJobStore(dbPath);
-      stores.push(reopened);
+      reopened = openJobStore(dbPath);
       // Desktop startup runs the merge after schema and key migration.
       expect(reopened.mergeSamePostings().merged).toHaveLength(1);
       expect(reopened.listJobs({ stage: "found" }).rows).toHaveLength(1);
     } finally {
+      legacy?.close();
+      reopened?.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
