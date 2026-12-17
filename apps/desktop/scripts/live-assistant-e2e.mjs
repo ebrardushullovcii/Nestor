@@ -1,0 +1,705 @@
+#!/usr/bin/env node
+/**
+ * Drives the built app through Live Assistant on macOS and prints what it saw.
+ *
+ * 1. Loopback probe: a short call with real system-audio capture while a
+ *    spoken clip plays quietly through the speakers, to show call audio
+ *    reaches transcription.
+ * 2. Main flow, with Chromium's fake capture devices, so the app records a
+ *    silent microphone and silent call audio and nothing on this machine
+ *    interferes. Speech is made with macOS `say` and fed through the bridge in
+ *    chunks, with an empty chunk for silence. Only the synthetic window
+ *    is sent for the screenshot question.
+ *    - suggest mode (the default): a question said in two chunks becomes one
+ *      suggestion, sent as is; another is edited then sent; a third closes on
+ *      a short pause alone and is dismissed;
+ *    - automatic mode: a question is answered as soon as they stop, and small
+ *      talk is left to the model, which may say no answer is needed;
+ *    - manual mode: Answer now on what they are still saying;
+ *    - a typed question, an image question, screenshot-and-answer,
+ *      pause/resume, end, review, export and delete.
+ *
+ * Needs `pnpm build`, a local speech-to-text command (default: Hex) and an AI
+ * key the app can read (`.env.local` or the vault). Each launch uses a
+ * throwaway NESTOR_USER_DATA_DIR.
+ *
+ *   node ./scripts/live-assistant-e2e.mjs [--stt "<command with {audio}>"] [--effort low|medium|high]
+ *     [--isolated-audio] [--loopback-only | --flow-only]
+ */
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const desktopDir = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
+const { _electron: electron } = createRequire(
+  path.join(desktopDir, "package.json"),
+)("playwright");
+const flag = (name) => {
+  const at = process.argv.indexOf(name);
+  return at > 0 ? process.argv[at + 1] : undefined;
+};
+const stt = flag("--stt") ?? "";
+const effort = flag("--effort");
+const work = await mkdtemp(path.join(os.tmpdir(), "nestor-la-e2e-"));
+const report = { steps: {}, latencies: [], consoleErrors: [] };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const step = (name, value) => {
+  report.steps[name] = value;
+  console.error(`✓ ${name}`);
+};
+
+async function speak(name, text) {
+  const file = path.join(work, `${name}.wav`);
+  execFileSync("say", ["-o", file, "--data-format=LEI16@16000", text]);
+  return { file, base64: (await readFile(file)).toString("base64") };
+}
+const play = (file) =>
+  new Promise((resolve) => execFile("afplay", ["-v", "0.15", file], resolve));
+
+async function until(label, read, ok, timeoutMs = 60_000) {
+  const started = Date.now();
+  for (;;) {
+    const value = await read();
+    if (ok(value)) return value;
+    if (Date.now() - started > timeoutMs)
+      throw new Error(`Timed out waiting for ${label}.`);
+    await sleep(200);
+  }
+}
+
+/** Launches the built app on a fresh profile and opens Live Assistant. */
+async function open(name, args = []) {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({
+    args: [".", ...args],
+    cwd: desktopDir,
+    env: {
+      ...env,
+      NESTOR_USER_DATA_DIR: path.join(work, name),
+      NESTOR_INTERVIEW_LOCAL_STT_COMMAND: stt,
+      NESTOR_INTERVIEW_LOCAL_STT_LABEL: stt ? "e2e" : "",
+    },
+  });
+  const win = await app.firstWindow();
+  win.on("console", (message) => {
+    if (message.type() === "error")
+      report.consoleErrors.push(message.text().slice(0, 600));
+  });
+  await win.waitForLoadState("domcontentloaded");
+  const la = (fn, arg) => win.evaluate(fn, arg);
+  // A fresh profile is sent to Job Finder's setup once it loads; go after that.
+  const startHeading = win.getByRole("heading", { name: "Start a call" });
+  await until(
+    "Live Assistant page",
+    async () => {
+      await la(() => (window.location.hash = "#/live-assistant"));
+      return startHeading.waitFor({ timeout: 2_000 }).then(
+        () => true,
+        () => false,
+      );
+    },
+    Boolean,
+  );
+  await la(() => {
+    window.__laneLog = [];
+    window.nestor.liveAssistant.onEvent(
+      (event) => event.type === "lane" && window.__laneLog.push(event.lane),
+    );
+  });
+  return {
+    app,
+    win,
+    la,
+    state: () => la(() => window.nestor.liveAssistant.getState()),
+  };
+}
+
+async function loopbackProbe() {
+  const clip = await speak(
+    "probe",
+    "Testing call audio. What would you change about this design?",
+  );
+  const { app, win, la, state } = await open("probe");
+  try {
+    const isolated = process.argv.includes("--isolated-audio");
+    if (isolated)
+      await la(async (base64) => {
+        const context = new AudioContext();
+        const output = context.createMediaStreamDestination();
+        const bytes = Uint8Array.from(atob(base64), (char) =>
+          char.charCodeAt(0),
+        );
+        const clip = await context.decodeAudioData(bytes.buffer);
+        navigator.mediaDevices.getDisplayMedia = async () => output.stream;
+        window.playQuestion = async () => {
+          await context.resume();
+          const source = context.createBufferSource();
+          source.buffer = clip;
+          source.connect(output);
+          await new Promise((resolve) => {
+            source.onended = resolve;
+            source.start();
+          });
+        };
+      }, clip.base64);
+    await la(() =>
+      window.nestor.liveAssistant.updateSettings({
+        acknowledgedAt: new Date().toISOString(),
+        capture: { microphone: false, systemAudio: true },
+        questions: { mode: "suggest" },
+      }),
+    );
+    await la(() =>
+      window.nestor.liveAssistant.startSession({
+        title: "Loopback probe",
+        context: "",
+      }),
+    );
+    await sleep(isolated ? 1_000 : 4_800);
+    if (
+      !isolated &&
+      (await la(() => window.__laneLog.some((lane) => lane.state === "busy")))
+    ) {
+      throw new Error(
+        "System audio was already active before the test clip. Run with --isolated-audio to test capture without other apps.",
+      );
+    }
+    if (isolated) await la(() => window.playQuestion());
+    else await play(clip.file);
+    const playedAt = Date.now();
+    const result = await until(
+      "a spoken suggestion",
+      state,
+      (s) => s.suggestions.some((item) => /design/iu.test(item.text)),
+      10_000,
+    ).catch(() => null);
+    const suggestionMs = Date.now() - playedAt;
+    const lanes = await la(() =>
+      window.__laneLog.filter((lane) => lane.speaker === "them"),
+    );
+    const { lines } = await state();
+    if (!result) {
+      report.loopbackError = {
+        alerts: await win.getByRole("alert").allInnerTexts(),
+        lanes,
+        count: lines.length,
+        matched: lines.some((line) => /design/iu.test(line.text)),
+        suggestions: (await state()).suggestions.length,
+      };
+      throw new Error("The test speech did not produce a suggestion.");
+    }
+    step(isolated ? "isolated audio probe" : "loopback probe", {
+      suggestionMs,
+      engine: result.status.transcription.label,
+      engineMs: lines.map((line) => line.engineMs),
+      chunksTranscribed: lanes.filter((lane) => lane.state === "busy").length,
+      errors: [
+        ...new Set(
+          lanes
+            .filter((lane) => lane.state === "error")
+            .map((lane) => lane.detail),
+        ),
+      ],
+      heardTestQuestion: true,
+      captureProblems: await win.getByRole("alert").allInnerTexts(),
+    });
+    await la(async () => {
+      const api = window.nestor.liveAssistant;
+      await api.endSession({
+        sessionId: (await api.getState()).session.id,
+        closePins: true,
+      });
+    });
+  } finally {
+    await app.close().catch(() => undefined);
+  }
+}
+
+const SAYS = {
+  aside: "Sure, give me one second.",
+  outage1: "Can you tell me about a time",
+  outage2: "you handled a production outage?",
+  limiter: "How would you design a rate limiter?",
+  thanks: "Okay, thanks, that is helpful.",
+  thread: "What is the difference between a process and a thread?",
+  weather: "Great. By the way, the weather here is lovely today.",
+  why: "Why do you want to work here?",
+};
+
+/** The flow's audio, its bridge helpers and the waits it reports latencies from. */
+async function callKit({ win, la, state }) {
+  const audio = {};
+  for (const [name, text] of Object.entries(SAYS))
+    audio[name] = (await speak(name, text)).base64;
+  /** Sends one chunk; `null` sends an empty one, which means they went quiet. */
+  const send = (speaker, name) =>
+    la(
+      async ({ speaker, bytes }) => {
+        const { session } = await window.nestor.liveAssistant.getState();
+        const now = new Date().toISOString();
+        await window.nestor.liveAssistant.sendAudio({
+          sessionId: session.id,
+          speaker,
+          mimeType: "audio/wav",
+          startedAt: now,
+          endedAt: now,
+          bytes: Uint8Array.from(atob(bytes), (char) => char.charCodeAt(0)),
+        });
+      },
+      { speaker, bytes: name ? audio[name] : "" },
+    );
+  const answered = async (label, match, sentAt, ok = ["done"]) => {
+    const found = (s) =>
+      s.turns.find((turn) => match(turn) && turn.status !== "streaming");
+    const turn = found(await until(label, state, found, 90_000));
+    report.latencies.push({
+      label,
+      status: turn.status,
+      firstTokenMs: turn.firstTokenMs,
+      totalMs: turn.totalMs,
+      wallMs: Date.now() - sentAt,
+    });
+    if (!ok.includes(turn.status))
+      throw new Error(`${label}: ${turn.status} ${turn.error ?? ""}`);
+    return turn;
+  };
+  /**
+   * Runs `act`, then waits for a suggestion heard after `spokeAt` and reports
+   * how long after `act` it showed (0 when the app's own silent chunk of
+   * theirs closed it first).
+   */
+  const suggested = async (label, spokeAt, act) => {
+    await act();
+    const since = Date.now();
+    const fresh = (s) =>
+      s.suggestions.find((item) => Date.parse(item.heardAt) >= spokeAt);
+    const suggestion = fresh(await until(label, state, fresh, 60_000));
+    report.latencies.push({
+      label,
+      suggestionMs: Date.now() - since,
+      text: suggestion.text,
+    });
+    return suggestion;
+  };
+  const list = win.getByRole("list", { name: "Suggested questions" });
+  return { send, answered, suggested, list };
+}
+
+async function suggestMode({ la, state }, { send, answered, suggested, list }) {
+  // Send as is: one question in two chunks, closed by a silent chunk.
+  let spokeAt = Date.now();
+  await send("me", "aside");
+  await send("them", "outage1");
+  await send("them", "outage2");
+  await until(
+    "their lines",
+    state,
+    (s) => s.lines.filter((line) => line.speaker === "them").length >= 2,
+  );
+  for (const line of (await state()).lines)
+    report.latencies.push({
+      label: `transcribe:${line.speaker}`,
+      engineMs: line.engineMs,
+      text: line.text,
+    });
+  const whole = await suggested("suggest:silence", spokeAt, () =>
+    send("them", null),
+  );
+  assert.match(whole.text, /tell me.*outage/iu);
+  let since = Date.now();
+  await list.getByRole("button", { name: "Send suggestion" }).first().click();
+  const asIs = await answered(
+    "suggest:send as is",
+    (turn) => turn.trigger === "suggestion" && turn.sentAs === "as_is",
+    since,
+  );
+  step("suggest: send as is", {
+    suggestion: whole.text,
+    question: asIs.question,
+    sentAs: asIs.sentAs,
+    answer: asIs.answer.slice(0, 120),
+  });
+
+  // Edit then send.
+  spokeAt = Date.now();
+  await send("them", "limiter");
+  await until("limiter line", state, (s) =>
+    s.lines.some((line) => /rate/iu.test(line.text)),
+  );
+  const heard = await suggested("suggest:silence", spokeAt, () =>
+    send("them", null),
+  );
+  const edited = "How would you design a rate limiter for a public API?";
+  await list.getByRole("button", { name: "Edit suggestion" }).first().click();
+  await list.getByRole("textbox", { name: "Edit suggestion" }).fill(edited);
+  since = Date.now();
+  await list.getByRole("button", { name: "Send edited" }).click();
+  const turn = await answered(
+    "suggest:edited",
+    (item) => item.sentAs === "edited",
+    since,
+  );
+  step("suggest: edit then send", {
+    heard: turn.heard,
+    question: turn.question,
+    matches: turn.heard === heard.text && turn.question === edited,
+  });
+
+  // Dismiss, after the pause alone closes what they said.
+  const pauseMs = 1_500;
+  await la(
+    (waitForPauseMs) =>
+      window.nestor.liveAssistant.updateSettings({
+        questions: { waitForPauseMs },
+      }),
+    pauseMs,
+  );
+  spokeAt = Date.now();
+  await send("them", "thanks");
+  const thanks = await suggested("suggest:pause", spokeAt, () =>
+    until("thanks line", state, (s) =>
+      s.lines.some((item) => /thank/iu.test(item.text)),
+    ),
+  );
+  const turnsBefore = (await state()).turns.length;
+  await list
+    .getByRole("button", { name: "Dismiss suggestion" })
+    .first()
+    .click();
+  const after = await until(
+    "dismiss",
+    state,
+    (s) => !s.suggestions.some((item) => item.id === thanks.id),
+  );
+  step("suggest: dismiss", {
+    text: thanks.text,
+    pauseMs,
+    gone: true,
+    noTurn: after.turns.length === turnsBefore,
+  });
+}
+
+async function automaticMode({ la, state }, { send, answered }) {
+  await send("them", "thread");
+  await until("thread line", state, (s) =>
+    s.lines.some((line) => /thread/iu.test(line.text)),
+  );
+  let since = Date.now();
+  await send("them", null);
+  const auto = await answered(
+    "automatic:question",
+    (turn) =>
+      turn.trigger === "detected_question" && /thread/iu.test(turn.question),
+    since,
+  );
+  step("automatic: question", {
+    question: auto.question,
+    answer: auto.answer.slice(0, 120),
+  });
+
+  await send("them", "weather");
+  await until("weather line", state, (s) =>
+    s.lines.some((line) => /weather/iu.test(line.text)),
+  );
+  since = Date.now();
+  await send("them", null);
+  const talk = await answered(
+    "automatic:small talk",
+    (turn) => /weather/iu.test(turn.question),
+    since,
+    ["done", "skipped"],
+  );
+  step("automatic: small talk", {
+    status: talk.status,
+    answer: talk.answer.slice(0, 120),
+  });
+  await la(() =>
+    window.nestor.liveAssistant.updateSettings({
+      questions: { mode: "manual" },
+    }),
+  );
+}
+
+async function manualMode({ win, state }, { send, answered }) {
+  const before = (await state()).turns.length;
+  await send("them", "why");
+  await until("why line", state, (s) =>
+    s.lines.some((line) => /work here/iu.test(line.text)),
+  );
+  const quiet =
+    (await state()).suggestions.length === 0 &&
+    (await state()).turns.length === before;
+  const since = Date.now();
+  await win.getByRole("button", { name: "Answer now", exact: true }).click();
+  const now = await answered(
+    "manual:answer now",
+    (turn) => turn.trigger === "answer_now",
+    since,
+  );
+  step("manual: answer now", {
+    nothingUntilAsked: quiet,
+    question: now.question,
+    answer: now.answer.slice(0, 120),
+  });
+}
+
+async function mainFlow() {
+  const fakeMic = [
+    "--use-fake-device-for-media-stream",
+    "--use-fake-ui-for-media-stream",
+  ];
+  const page = await open("main", fakeMic);
+  const { app, win, la, state } = page;
+  const kit = await callKit(page);
+  const { answered } = kit;
+
+  try {
+    if (effort)
+      await la(
+        (reasoningEffort) =>
+          window.nestor.liveAssistant.updateSettings({
+            answer: { reasoningEffort },
+          }),
+        effort,
+      );
+    const ready = await state();
+    step("setup", {
+      transcription: ready.status.transcription.label,
+      answer: ready.status.answer.label,
+      ready: ready.status.transcription.ready && ready.status.answer.ready,
+      questions: ready.settings.questions,
+    });
+    await win.getByLabel("Call name").fill("E2E call");
+    await win.getByRole("button", { name: "Continue to Audio" }).click();
+    const mic = win.getByRole("switch", { name: "Your microphone" });
+    await mic.click();
+    await until("mic off", state, (s) => !s.settings.capture.microphone);
+    await mic.click();
+    await until("mic on", state, (s) => s.settings.capture.microphone);
+    step("choose call audio sources", true);
+    await win.getByRole("button", { name: "Details", exact: true }).click();
+    await win
+      .getByLabel("About this call")
+      .fill("Senior backend engineer interview.");
+    await win.getByRole("button", { name: "Agree and start call" }).click();
+    await until("call start", state, (s) => s.session?.status === "active");
+    step("start", {
+      acknowledged: (await state()).settings.acknowledgedAt !== null,
+    });
+
+    await suggestMode(page, kit);
+    const popup = app
+      .windows()
+      .find((item) => item.url().includes("/live-assistant/popup"));
+    const latest = (await state()).turns
+      .filter((turn) => turn.status === "done")
+      .at(-1);
+    assert.ok(popup, "Missing call popup");
+    const card = popup
+      .getByRole("region", { name: "Answer chat" })
+      .getByRole("article")
+      .last();
+    await card.waitFor();
+    assert.ok(
+      (await card.innerText()).includes(latest.question),
+      "The popup missed the latest question",
+    );
+    assert.equal(await card.getAttribute("data-turn-status"), "done");
+    step("popup", { open: true, showsAnswer: true });
+    await popup.getByRole("button", { name: "Quick settings" }).click();
+    await popup.getByRole("button", { name: "Automatic" }).click();
+    await popup.keyboard.press("Escape");
+    await until(
+      "mode sync",
+      state,
+      (s) => s.settings.questions.mode === "automatic",
+    );
+    step("switch mode from popup", true);
+    await automaticMode(page, kit);
+    await manualMode(page, kit);
+
+    const typed = "In one sentence, what is a message queue?";
+    let sentAt = Date.now();
+    await win.getByLabel("Question").first().fill(typed);
+    await win.getByLabel("Question").first().press("Enter");
+    step(
+      "typed",
+      (
+        await answered("typed", (turn) => turn.question === typed, sentAt)
+      ).answer.slice(0, 160),
+    );
+
+    const png = (await win.screenshot()).toString("base64");
+    const imageQuestion = "What app is shown in this image? One sentence.";
+    sentAt = Date.now();
+    await la(
+      ({ png, question }) =>
+        window.nestor.liveAssistant.ask({
+          question,
+          images: [
+            {
+              name: "window.png",
+              mimeType: "image/png",
+              bytes: Uint8Array.from(atob(png), (c) => c.charCodeAt(0)),
+            },
+          ],
+        }),
+      { png, question: imageQuestion },
+    );
+    step(
+      "image",
+      (
+        await answered(
+          "image",
+          (turn) => turn.question === imageQuestion,
+          sentAt,
+        )
+      ).answer.slice(0, 160),
+    );
+
+    // Present a known task, keeping the owner's desktop out of the model request.
+    await win.evaluate(() => {
+      const task = document.createElement("aside");
+      task.id = "synthetic-screen-task";
+      task.style.cssText =
+        "position:fixed;inset:15% 8%;z-index:9999;display:grid;place-items:center;background:white;color:black;font:32px sans-serif;pointer-events:none";
+      task.textContent = "What is 139 + 57? Reply with the number only.";
+      document.body.append(task);
+    });
+    await app.evaluate(({ BrowserWindow, desktopCapturer, screen }) => {
+      const main = BrowserWindow.getAllWindows().find(
+        (window) => !window.webContents.getURL().includes("/popup"),
+      );
+      desktopCapturer.getSources = async () => [
+        {
+          display_id: String(
+            screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id,
+          ),
+          thumbnail: await main.webContents.capturePage(),
+        },
+      ];
+    });
+    sentAt = Date.now();
+    await popup
+      .getByRole("toolbar", { name: "Popup controls" })
+      .getByRole("button", { name: "Screenshot and answer" })
+      .click();
+    const shot = await answered(
+      "screenshot",
+      (turn) => turn.trigger === "screenshot",
+      sentAt,
+    );
+    await win.evaluate(() =>
+      document.querySelector("#synthetic-screen-task")?.remove(),
+    );
+    assert.match(shot.answer, /\b196\b/u);
+    step("screenshot", {
+      attachments: shot.attachments,
+      answer: shot.answer.slice(0, 160),
+    });
+
+    await win.getByRole("button", { name: "Pause" }).click();
+    await until("pause", state, (s) => s.session?.status === "paused");
+    const linesBefore = (await state()).lines.length;
+    const sentWhilePaused = await kit.send("them", "thread").then(
+      () => "accepted",
+      (error) => String(error.message),
+    );
+    await sleep(3_000);
+    const droppedWhilePaused = (await state()).lines.length === linesBefore;
+    await win.getByRole("button", { name: "Resume" }).click();
+    await until("resume", state, (s) => s.session?.status === "active");
+    assert.ok(droppedWhilePaused);
+    step("pause/resume", { sentWhilePaused, droppedWhilePaused });
+
+    await win.getByRole("button", { name: "End call" }).click();
+    await win
+      .getByRole("dialog")
+      .getByRole("button", { name: "End session" })
+      .click();
+    await until("end", state, (s) => s.session === null);
+    const [ended] = await la(() => window.nestor.liveAssistant.listSessions());
+    step("end", {
+      status: ended.status,
+      lines: ended.lineCount,
+      turns: ended.turnCount,
+    });
+
+    await win.getByRole("article", { name: "E2E call" }).waitFor();
+    const exported = await la(
+      (id) =>
+        Promise.all(
+          ["markdown", "json"].map((format) =>
+            window.nestor.liveAssistant.exportSession({
+              sessionId: id,
+              format,
+            }),
+          ),
+        ),
+      ended.id,
+    );
+    const [markdown, json] = exported;
+    assert.match(markdown.content, /They said/u);
+    assert.ok(
+      JSON.parse(json.content).turns.some(
+        (turn) =>
+          turn.sentAs === "edited" &&
+          turn.heard &&
+          turn.heard !== turn.question,
+      ),
+    );
+    step(
+      "review/export",
+      exported.map((file) => ({
+        fileName: file.fileName,
+        chars: file.content.length,
+        showsEdit: true,
+      })),
+    );
+    await win.getByRole("button", { name: "Delete" }).click();
+    await win.getByRole("button", { name: "Delete for good" }).click();
+    await until(
+      "delete",
+      () => la(() => window.nestor.liveAssistant.listSessions()),
+      (list) => list.length === 0,
+    );
+    step("delete", true);
+  } catch (error) {
+    report.lanes = await la(() => window.__laneLog.slice(-8)).catch(() => null);
+    report.page = await la(
+      () => `${location.hash}\n${document.body.innerText.slice(0, 800)}`,
+    ).catch(() => null);
+    report.state = await state()
+      .then((s) => ({
+        suggestions: s.suggestions,
+        lines: s.lines.map((line) => `${line.speaker}: ${line.text}`),
+        turns: s.turns.map(
+          (turn) =>
+            `${turn.trigger}/${turn.status}/${turn.sentAs}: ${turn.question}`,
+        ),
+      }))
+      .catch(() => null);
+    throw error;
+  } finally {
+    await app.close().catch(() => undefined);
+  }
+}
+
+try {
+  if (!process.argv.includes("--flow-only")) await loopbackProbe();
+  if (!process.argv.includes("--loopback-only")) await mainFlow();
+} catch (error) {
+  report.error = error instanceof Error ? error.message : String(error);
+  process.exitCode = 1;
+} finally {
+  await rm(work, { recursive: true, force: true });
+}
+console.log(JSON.stringify(report, null, 2));

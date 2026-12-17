@@ -1,0 +1,191 @@
+import {
+  LIVE_STATE_LIMITS,
+  type LiveAskInput,
+  type LiveAnswerDraft,
+  type LiveAssistantEvent,
+  type LiveAssistantSettings,
+  type LiveAssistantSettingsPatch,
+  type LiveAssistantState,
+  type LiveAudioChunkInput,
+  type LiveHotkeyConflict,
+  type LiveSendSuggestionInput,
+  type LiveSession,
+  type LivePrepare,
+  type LiveStartSessionInput,
+  type LiveTurn,
+  type LiveCoachingBridge,
+  type LiveAnswerAction,
+} from "@nestor/contracts";
+import { interviewCoach } from "./session/call-coach";
+import { coaching } from "./session/coaching-actions";
+import type { LiveAssistantStore } from "@nestor/db";
+import { callPipelines, callActions } from "./session/call-pipelines";
+import { createLiveRoutes } from "./live-routes";
+import { isoAt, servicesFor, type LiveAssistantDeps } from "./live-services";
+import {
+  createSessionReview,
+  type SessionReview,
+} from "./review/session-review";
+import {
+  createSessionController,
+  type SessionController,
+} from "./session/session-controller";
+import { createInterviewPrep } from "./session/call-prep";
+import { createMeetingSummaries } from "./review/meeting-summaries";
+
+import { applySettingsPatch } from "./settings/apply-settings-patch";
+
+/** The Live Assistant core: one call at a time, every change sent as an event. */
+export interface LiveAssistant
+  extends SessionReview, Pick<LiveCoachingBridge, "practice" | "draftEmail"> {
+  readonly markPart: (
+    input: Parameters<LiveCoachingBridge["markPart"]>[0],
+  ) => void;
+  readonly editSpeaker: (
+    input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
+  ) => void;
+  readonly progress: LiveAssistantStore["interviews"]["progress"];
+  readonly reflect: LiveAssistantStore["interviews"]["reflect"];
+  readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn>;
+  readonly attachMeetingWindow: (id: string, include: boolean) => void;
+  readonly meetingChanged: () => void;
+  readonly getState: () => LiveAssistantState;
+  readonly subscribe: (
+    listener: (event: LiveAssistantEvent) => void,
+  ) => () => void;
+  readonly updateSettings: (
+    patch: LiveAssistantSettingsPatch,
+  ) => LiveAssistantSettings;
+  readonly reportHotkeyConflicts: (
+    conflicts: readonly LiveHotkeyConflict[],
+  ) => void;
+  readonly updateDraft: (draft: LiveAnswerDraft) => void;
+  readonly prepare: (input: LivePrepare) => Promise<void>;
+  readonly startSession: (input: LiveStartSessionInput) => LiveSession;
+  readonly endSession: (finishCapture?: () => Promise<void>) => Promise<void>;
+  readonly togglePause: () => void;
+  readonly receiveAudio: (chunk: LiveAudioChunkInput) => void;
+  readonly ask: (input: LiveAskInput) => Promise<LiveTurn>;
+  readonly answerNow: () => Promise<LiveTurn>;
+  /** Sends one suggestion, or the newest when none is named. */
+  readonly sendSuggestion: (
+    input?: LiveSendSuggestionInput,
+  ) => Promise<LiveTurn>;
+  /** Dismisses one suggestion, or the newest when none is named. */
+  readonly dismissSuggestion: (id?: string) => void;
+  readonly screenshotAndAnswer: (question: string) => Promise<LiveTurn>;
+  readonly shutdown: () => void;
+}
+
+const readTail = (store: LiveAssistantStore, open: LiveSession | null) =>
+  open ? store.readTail(open.id, LIVE_STATE_LIMITS) : { lines: [], turns: [] };
+
+export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
+  const listeners = new Set<(event: LiveAssistantEvent) => void>();
+  let settings = deps.store.readSettings();
+  let hotkeyConflicts: readonly LiveHotkeyConflict[] = [];
+  const services = servicesFor(deps, listeners, () => settings);
+  deps.store.interruptOpenSessions(isoAt(services.clock()));
+  const routes = createLiveRoutes(deps.routes, settings);
+  let draft: LiveAnswerDraft | null = null;
+  const { resolveJob } = deps;
+  const prep = createInterviewPrep(services, routes, resolveJob);
+  const source = { resolveJob, prep };
+  const session = createSessionController(services, routes, source);
+  const summaries = createMeetingSummaries(services, routes);
+  const coach = interviewCoach(services, routes, resolveJob);
+  const pipelines = callPipelines(services, session, routes);
+  const status = () => ({ ...routes.status(), hotkeyConflicts });
+  const stopCall = (status: "ended" | "interrupted") => {
+    draft = null;
+    pipelines.stop();
+    prep.clear();
+    return session.end(status);
+  };
+
+  const openSessionId = () => session.current()?.id ?? null;
+  return {
+    ...coaching({ services, session, coach, summaries, pipelines }),
+    ...createSessionReview(services, { openSessionId, resolveJob }, summaries),
+    updateDraft(next) {
+      if (next.sessionId !== session.current()?.id) return;
+      draft = next;
+      pipelines.flow.drafting(!!next.text.trim());
+      services.emit({ type: "draft", draft });
+    },
+    prepare: (input) => prep.prepare(input, session),
+    getState: () => ({
+      draft,
+      checklists: pipelines.parts.snapshot(),
+      answerContext: session.context.current(),
+      browsing: prep.browsing(),
+      questionPreview: pipelines.audio.preview(),
+      pendingQuestion: pipelines.flow.pendingQuestion(),
+      brief: prep.current(),
+      settings,
+      status: status(),
+      session: session.current(),
+      ...readTail(deps.store, session.current()),
+      suggestions: pipelines.suggestions.list(),
+    }),
+    subscribe: subscribeTo(listeners),
+    updateSettings(patch) {
+      const next = applySettingsPatch(settings, patch);
+      deps.store.writeSettings(next);
+      pipelines.configure(next, patch);
+      settings = next;
+      // Saving a drag must not reopen credentials or probe the speech engine.
+      const popupOnly = patch.popup && Object.keys(patch).length === 1;
+      if (!popupOnly) routes.rebuild(settings);
+      if (affectsContext(patch))
+        session.context.configure(session.current()?.turnCount ?? 0);
+      services.emit({ type: "settings", settings });
+      if (!popupOnly) services.emit({ type: "status", status: status() });
+      return settings;
+    },
+    reportHotkeyConflicts(conflicts) {
+      hotkeyConflicts = conflicts;
+      services.emit({ type: "status", status: status() });
+    },
+    endSession: endCall(session, pipelines, () => {
+      stopCall("ended");
+      return settings.autoSummary ? summaries.start : undefined;
+    }),
+    ...callActions(pipelines, session, deps),
+    shutdown() {
+      stopCall("interrupted");
+      coach.cancel();
+      summaries.shutdown();
+      listeners.clear();
+      deps.store.close();
+    },
+  };
+}
+
+function endCall(
+  session: SessionController,
+  pipelines: ReturnType<typeof callPipelines>,
+  stop: () => ((id: string) => void) | undefined,
+): LiveAssistant["endSession"] {
+  return async (finishCapture) => {
+    const id = session.current()?.id;
+    if (!id) return;
+    session.context.compaction?.pause(true);
+    pipelines.flow.pause();
+    await pipelines.audio.finish(finishCapture);
+    if (session.current()?.id === id) stop()?.(id);
+  };
+}
+
+function affectsContext(patch: LiveAssistantSettingsPatch) {
+  return patch.autoCompact !== undefined || patch.answer || patch.speechContext;
+}
+
+function subscribeTo(
+  listeners: Set<(event: LiveAssistantEvent) => void>,
+): LiveAssistant["subscribe"] {
+  return (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+}

@@ -16,6 +16,25 @@ const count = (value: unknown): number | undefined =>
 const bytes = (value: unknown): number =>
   typeof value === "string" ? Buffer.byteLength(value, "utf8") : 0;
 
+// A vision request may contain several megabytes of already encoded images.
+// The live answer adapter constructs these data URLs from Buffer.toString("base64").
+// Count their ASCII bytes in place, retaining the empty string's JSON quotes.
+function liveInputBytes(material: object) {
+  let images = 0;
+  const json = JSON.stringify(material, (key, value: unknown) => {
+    if (
+      (key === "url" || key === "image_url") &&
+      typeof value === "string" &&
+      /^data:image\/[a-z0-9.+-]+;base64,/iu.test(value)
+    ) {
+      images += value.length;
+      return "";
+    }
+    return value;
+  });
+  return images + Buffer.byteLength(json);
+}
+
 /** Only counts survive an attempt; no prompt, response, credential or page text. */
 export function createModelRequestUsage(
   input: {
@@ -49,16 +68,17 @@ export function createModelRequestUsage(
   let cachedInputBytes: number | undefined;
   const estimateInputBytes = (): number => {
     if (cachedInputBytes === undefined) {
-      cachedInputBytes = Buffer.byteLength(
-        JSON.stringify({
-          messages: input.body.messages ?? input.body.input,
-          system: input.body.system,
-          instructions: input.body.instructions,
-          tools: input.body.tools,
-          response_format: input.body.response_format ?? input.body.text,
-        }),
-        "utf8",
-      );
+      const material = {
+        messages: input.body.messages ?? input.body.input,
+        system: input.body.system,
+        instructions: input.body.instructions,
+        tools: input.body.tools,
+        response_format: input.body.response_format ?? input.body.text,
+      };
+      cachedInputBytes =
+        input.purpose === "live_assistant_answer"
+          ? liveInputBytes(material)
+          : Buffer.byteLength(JSON.stringify(material));
     }
     return cachedInputBytes;
   };

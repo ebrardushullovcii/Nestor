@@ -1,0 +1,111 @@
+import { z } from "zod";
+
+export const LiveMeetingTabActionSchema = z.enum([
+  "connect",
+  "cancel",
+  "folder",
+]);
+export type LiveMeetingTabAction = z.infer<typeof LiveMeetingTabActionSchema>;
+
+export const LIVE_TAB_AUDIO = {
+  id: "nestor.meeting-tab",
+  label: "Connected meeting tab",
+} as const;
+
+export type LiveTabCommand =
+  | { type: "arm"; audio: boolean }
+  | { type: "stop" }
+  | ({ type: "settings" } & LiveTabSettings)
+  | { type: "capture"; id: string; sample: boolean };
+
+const speaker = z.string().trim().min(1).max(70).optional();
+const person = z
+  .object({
+    name: z.string().trim().min(1).max(70),
+    muted: z.boolean().optional(),
+    hand: z.boolean().optional(),
+    cameraOff: z.boolean().optional(),
+  })
+  .strict();
+const message = z
+  .object({ author: speaker, text: z.string().trim().min(1).max(1200) })
+  .strict();
+export const LiveTabCountsSchema = z
+  .object({
+    Meet: z.number().int().positive().optional(),
+    Teams: z.number().int().positive().optional(),
+    Zoom: z.number().int().positive().optional(),
+  })
+  .strict();
+export type LiveTabCounts = z.infer<typeof LiveTabCountsSchema>;
+export const LiveTabResponseSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("connected"),
+      features: z.literal(3).optional(),
+      app: z.enum(["Meet", "Teams", "Zoom"]),
+    })
+    .strict(),
+  z.object({ type: z.literal("closed") }).strict(),
+  z
+    .object({
+      type: z.literal("participantAudio"),
+      name: z.string().trim().min(1).max(70),
+      pcm: z
+        .string()
+        .length(5464)
+        .regex(/^[A-Za-z0-9+/]{5462}==$/),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("audio"),
+      pcm: z
+        .string()
+        .length(1368)
+        .regex(/^[A-Za-z0-9+/]{1366}==$/),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("signals"),
+      labels: z.array(z.string().max(180)).max(24),
+      captionName: speaker,
+      borderName: speaker,
+      mixed: z.boolean().optional(),
+      activePair: z.tuple([speaker.unwrap(), speaker.unwrap()]).optional(),
+      people: z.array(person).max(24).optional(),
+      chat: z.array(message).max(3).optional(),
+      presenter: speaker,
+      shareId: z.number().int().nonnegative().optional(),
+      resolution: z
+        .string()
+        .regex(/^\d{1,5}×\d{1,5}$/)
+        .optional(),
+      loading: z.boolean().optional(),
+    })
+    .strict(),
+  z.object({ type: z.literal("failed"), id: z.string().uuid() }).strict(),
+  z
+    .object({
+      type: z.literal("image"),
+      id: z.string().uuid(),
+      jpeg: z.string().max(6990508),
+      // 160 × 96 bytes of luminance, base64. Older extensions send JPEG only.
+      sample: z.string().length(20480).optional(),
+    })
+    .strict(),
+]);
+export interface LiveTabSettings {
+  readonly paused: boolean;
+  readonly speakerNames: boolean;
+  readonly participantAudio?: boolean;
+  readonly captionNames: boolean;
+  readonly visualSpeaker: boolean;
+  readonly participants?: boolean;
+  readonly meetingChat?: boolean;
+  readonly cropPresentation?: boolean;
+  readonly detectSharing: boolean;
+}
+
+export type LiveTabResponse = z.infer<typeof LiveTabResponseSchema>;

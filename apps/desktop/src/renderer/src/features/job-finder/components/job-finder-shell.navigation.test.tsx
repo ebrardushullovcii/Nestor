@@ -612,7 +612,7 @@ describe("JobFinderShell one navigation model", () => {
     expect(shortcutText).toContain("Search your workspace");
     expect(shortcutText).toContain("Show or hide the sidebar");
     expect(within(dialog).queryByText("⌘K")).toBeNull();
-    const rows = dialog.querySelectorAll("[data-job-finder-shortcut-row]");
+    const rows = dialog.querySelectorAll("[data-workspace-shortcut-row]");
     expect(rows.length).toBeGreaterThanOrEqual(3);
   });
 });

@@ -83,64 +83,13 @@ export const RESUME_REVIEW_APPROVE_AND_NEXT_COMBO = "mod+enter" as const;
 /** Profile's own combo: save the page's unsaved changes, named on Save. */
 export const PROFILE_SAVE_COMBO = "mod+s" as const;
 
-export interface JobFinderKeyEventLike {
-  altKey: boolean;
-  ctrlKey: boolean;
-  isComposing?: boolean;
-  key: string;
-  metaKey: boolean;
-  shiftKey: boolean;
-}
-
-export function eventMatchesJobFinderShortcut(
-  event: JobFinderKeyEventLike,
-  combo: JobFinderShortcutCombo,
-): boolean {
-  if (isLiteralKeyCombo(combo)) {
-    return (
-      event.key === combo && !event.altKey && !event.ctrlKey && !event.metaKey
-    );
-  }
-
-  const shortcutKey = combo.slice(4);
-  return (
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    !event.shiftKey &&
-    event.key.toLowerCase() === shortcutKey
-  );
-}
-
-export function isEditableShortcutTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tagName = target.tagName;
-  if (tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT") {
-    return true;
-  }
-  const contenteditable = target.getAttribute("contenteditable");
-  return contenteditable !== null && contenteditable !== "false";
-}
-
-const INTERACTIVE_SHORTCUT_TARGET_SELECTOR =
-  "button, a, select, summary, [role='button'], [role='combobox'], [role='menuitem'], [role='option'], [role='tab']";
-
-export function isInteractiveShortcutTarget(
-  target: EventTarget | null,
-): boolean {
-  if (!(target instanceof Element)) {
-    return false;
-  }
-  return target.closest(INTERACTIVE_SHORTCUT_TARGET_SELECTOR) !== null;
-}
-
-export function isImeComposingEvent(event: {
-  isComposing?: boolean;
-  keyCode?: number;
-}): boolean {
-  return Boolean(event.isComposing) || event.keyCode === 229;
-}
+export {
+  type ShortcutKeyEvent as JobFinderKeyEventLike,
+  matchesShortcut as eventMatchesJobFinderShortcut,
+  isEditableShortcutTarget,
+  isInteractiveShortcutTarget,
+  isImeComposingEvent,
+} from "@renderer/lib/shortcut-events";
 
 /**
  * The keycaps a combo is made of, in press order.

@@ -1,3 +1,4 @@
+import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { useStageCounts } from "@renderer/features/job-lists/use-stage-counts";
 import {
   useNeedsYouBlocked,
@@ -119,23 +120,7 @@ const openingShellAllDestinations = [
   ...openingShellFooterDestinations,
 ];
 
-function readInitialDesktopPlatform(): "darwin" | "linux" | "win32" | null {
-  const platform = navigator.platform.toLowerCase();
-  const userAgent = navigator.userAgent.toLowerCase();
-  if (platform.includes("mac") || userAgent.includes("macintosh")) {
-    return "darwin";
-  }
-  if (platform.includes("win") || userAgent.includes("windows")) {
-    return "win32";
-  }
-  if (platform.includes("linux") || userAgent.includes("linux")) {
-    return "linux";
-  }
-  return null;
-}
-
-/** The shell draws at once; the bridge's own answer replaces this later. */
-const INITIAL_PLATFORM = readInitialDesktopPlatform() ?? "win32";
+const INITIAL_PLATFORM = desktopPlatform();
 
 function getOpeningRouteLabel(pathname: string): string {
   return (

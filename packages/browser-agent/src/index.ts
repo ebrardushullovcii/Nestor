@@ -32,6 +32,7 @@ export {
   type EmployerDestinationHtmlProbeResult,
   type StructuredAtsPostingProbeResult,
   type StructuredAtsPostingUnavailableEvidence,
+  employerOpeningsFeed,
 } from "./search/public-board-feed";
 export {
   PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,

@@ -9,9 +9,9 @@
   "scripts": {
     "qa": "node ./scripts/agent-qa/cli.mjs",
     "qa:test": "node --test ./scripts/agent-qa/support.test.mjs",
-    "dev": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && electron-vite dev --ignoreConfigWarning",
-    "build": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && node -e \"if(require('node:fs').existsSync('./browser-extension/build.mjs')) require('node:child_process').execFileSync(process.execPath,['./browser-extension/build.mjs'],{stdio:'inherit'})\" && electron-vite build",
-    "start": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && electron-vite preview --ignoreConfigWarning",
+    "dev": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && node ../../packages/os-integration/build-call-audio.mjs && node browser-extension/build.mjs && electron-vite dev --ignoreConfigWarning",
+    "build": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && node ../../packages/os-integration/build-call-audio.mjs && node browser-extension/build.mjs && electron-vite build",
+    "start": "node ./scripts/prepare-resume-parser-sidecar.mjs --mode best-effort && node ../../packages/os-integration/build-call-audio.mjs && node browser-extension/build.mjs && electron-vite preview --ignoreConfigWarning",
     "package:dir": "pnpm run prepare:resume-parser-sidecar -- --target win32-x64 && pnpm build && electron-builder --config electron-builder.json --dir",
     "package:win": "pnpm run prepare:resume-parser-sidecar -- --target win32-x64 && pnpm build && electron-builder --config electron-builder.json --win",
     "lint": "eslint electron.vite.config.ts src --ext .ts,.tsx",
@@ -21,17 +21,9 @@
     "test": "vitest run --passWithNoTests",
     "test:embedded-browser": "node ./scripts/test-embedded-browser.mjs",
     "benchmark:resume-import": "pnpm build && node ./scripts/run-resume-import-benchmark.mjs",
-    "ui:live-assistant": "pnpm build && node ./scripts/capture-live-assistant.mjs",
-    "ui:live-assistant:fast": "pnpm build && node ./scripts/capture-live-assistant-fast.mjs",
-    "ui:live-assistant:fast:built": "node ./scripts/capture-live-assistant-fast.mjs",
-    "ui:live-assistant-basic:built": "node ./scripts/capture-live-assistant-basic.mjs",
-    "ui:live-assistant-popups": "pnpm build && node ./scripts/capture-live-assistant-basic.mjs",
-    "ui:live-assistant-popups:built": "node ./scripts/capture-live-assistant-basic.mjs",
-    "test:live-assistant-audio:built": "node ./scripts/test-live-assistant-audio.mjs",
-    "test:live-assistant-live-system-audio": "pnpm build && node ./scripts/test-live-assistant-live-system-audio.mjs",
-    "test:live-assistant-live-system-audio:built": "node ./scripts/test-live-assistant-live-system-audio.mjs",
-    "test:job-finder-ats-matrix": "pnpm build && pnpm test:job-finder-complete-flow:built && pnpm test:job-finder-ashby-flow:built && pnpm test:job-finder-workday-flow:built",
-    "ui:live-assistant-protection": "pnpm build && node ./scripts/capture-live-assistant-protection.mjs"
+    "test:live-assistant-e2e": "pnpm build && node ./scripts/live-assistant-e2e.mjs",
+    "test:live-assistant-e2e:built": "node ./scripts/live-assistant-e2e.mjs",
+    "test:job-finder-ats-matrix": "pnpm build && pnpm test:job-finder-complete-flow:built && pnpm test:job-finder-ashby-flow:built && pnpm test:job-finder-workday-flow:built"
   },
   "dependencies": {
     "@fontsource-variable/newsreader": "^5.3.0",
@@ -57,6 +49,7 @@
     "jszip": "^3.10.1",
     "lucide-react": "^0.577.0",
     "mammoth": "^1.8.0",
+    "onnxruntime-node": "1.24.3",
     "pdfjs-dist": "^5.4.54",
     "playwright": "^1.63.0",
     "radix-ui": "^1.4.3",
@@ -64,7 +57,9 @@
     "react-dom": "^19.0.0",
     "react-hook-form": "^7.71.2",
     "react-router-dom": "^7.13.1",
+    "sherpa-onnx-node": "2.0.4",
     "tailwind-merge": "^3.5.0",
+    "transcribe-cpp": "0.6.0",
     "ws": "8"
   },
   "devDependencies": {

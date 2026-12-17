@@ -46,8 +46,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
     ...container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
   ].filter(
     (element) =>
-      !element.hasAttribute("hidden") &&
-      element.getAttribute("aria-hidden") !== "true" &&
+      !element.closest('[hidden],[inert],[aria-hidden="true"]') &&
       element.tabIndex >= 0,
   );
 }
@@ -58,6 +57,7 @@ function Dialog({
   closeLabel = "Close",
   description,
   footer,
+  headerActions,
   initialFocus = "dialog",
   onClose,
   open,
@@ -69,6 +69,7 @@ function Dialog({
   closeLabel?: string;
   description?: React.ReactNode;
   footer?: React.ReactNode;
+  headerActions?: React.ReactNode;
   /**
    * "dialog" focuses the labelled container so a screen reader announces the
    * dialog name and description rather than the first action.
@@ -110,6 +111,21 @@ function Dialog({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // A nested dialog or portalled picker owns its own Escape and Tab.
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest(
+          '[data-slot="select-content"], [data-slot="popover"], [role="menu"]',
+        )
+      )
+        return;
+      if (
+        target instanceof Element &&
+        target.closest('[aria-modal="true"]') &&
+        !dialog.contains(target)
+      )
+        return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -158,8 +174,9 @@ function Dialog({
   // Arrives and leaves with a 160 ms fade and a 0.98 -> 1 scale.
   const presence = usePresence(open);
   // What the dialog showed when it closed, drawn while it leaves.
-  const lastContent = React.useRef({ children, description, footer, title });
-  if (open) lastContent.current = { children, description, footer, title };
+  const current = { children, description, footer, headerActions, title };
+  const lastContent = React.useRef(current);
+  if (open) lastContent.current = current;
   const shown = lastContent.current;
 
   if (!presence.mounted) {
@@ -195,6 +212,7 @@ function Dialog({
             <h2 className="text-(--text-headline)" id={titleId}>
               {shown.title}
             </h2>
+            {shown.headerActions}
             {/* The single close affordance for every dialog in the app. */}
             <Button
               aria-label={closeLabel}

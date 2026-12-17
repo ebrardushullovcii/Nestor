@@ -1,0 +1,126 @@
+import { shortcutKeys, shortcutConflict } from "../settings/shortcut-labels";
+import { ShortcutList } from "@renderer/components/workspace/shortcut-list";
+import {
+  desktopPlatform,
+  type DesktopPlatform,
+} from "@renderer/components/workspace/platform";
+import type {
+  LiveAssistantSettings,
+  LiveHotkeyAction,
+  LiveHotkeyConflict,
+} from "@nestor/contracts";
+import { Dialog } from "@renderer/components/ui/dialog";
+import { Button } from "@renderer/components/ui/button";
+import { ACTION_LABEL } from "../settings/hotkey-settings";
+
+export function ShortcutGuide(props: {
+  hotkeys: LiveAssistantSettings["hotkeys"];
+  conflicts: readonly LiveHotkeyConflict[];
+  open: boolean;
+  close: () => void;
+  edit: () => void;
+}) {
+  const platform = desktopPlatform();
+  return (
+    <Dialog
+      title="Keyboard shortcuts"
+      className="max-w-xl"
+      initialFocus="first-focusable"
+      description={
+        platform === "darwin"
+          ? "⌥ Option · ⇧ Shift · ⌘ Command · ⌃ Control · ↩ Return"
+          : "Choose Edit shortcuts to change or turn off call shortcuts."
+      }
+      open={props.open}
+      onClose={props.close}
+      footer={
+        <Button size="sm" onClick={props.edit}>
+          Edit shortcuts
+        </Button>
+      }
+    >
+      <ShortcutList
+        groups={[
+          {
+            group: "Workspace",
+            entries: [
+              {
+                rowId: "help",
+                label: "Show keyboard shortcuts",
+                scope: "Outside text fields, controls, and dialogs",
+                combos: [["?"]],
+              },
+              {
+                rowId: "sidebar",
+                label: "Show or hide the sidebar",
+                scope: "Wide layout only, outside overlays and text fields",
+                combos: [shortcutKeys("CmdOrCtrl+B", platform)],
+              },
+            ],
+          },
+          {
+            group: "During a call · works in other apps too",
+            entries: (Object.keys(ACTION_LABEL) as LiveHotkeyAction[]).map(
+              (action) => {
+                const combo = props.hotkeys[action];
+                const conflict = props.conflicts.find(
+                  (item) => item.action === action,
+                );
+                return {
+                  rowId: action,
+                  label: ACTION_LABEL[action],
+                  ...(conflict
+                    ? { scope: shortcutConflict(conflict.reason) }
+                    : !combo
+                      ? { scope: "Off" }
+                      : {}),
+                  combos:
+                    combo && !conflict ? [shortcutKeys(combo, platform)] : [],
+                };
+              },
+            ),
+          },
+          composerGroup(platform),
+        ]}
+      />
+    </Dialog>
+  );
+}
+
+function composerGroup(platform: DesktopPlatform) {
+  return {
+    group: "In the question box",
+    entries: [
+      {
+        rowId: "send",
+        label: "Send the question or edited suggestion",
+        combos: [shortcutKeys("Enter", platform)],
+      },
+      {
+        rowId: "newline",
+        label: "Start a new line",
+        combos: [shortcutKeys("Shift+Enter", platform)],
+      },
+      {
+        rowId: "paste",
+        label: "Paste an image",
+        combos: [shortcutKeys("CmdOrCtrl+V", platform)],
+      },
+      {
+        rowId: "remove",
+        label: "Remove the focused image",
+        combos: [
+          shortcutKeys(
+            platform === "darwin" ? "Backspace" : "Delete",
+            platform,
+          ),
+        ],
+      },
+      {
+        rowId: "cancel",
+        label: "Cancel a suggestion edit",
+        combos: [["Esc"]],
+      },
+    ],
+  };
+}

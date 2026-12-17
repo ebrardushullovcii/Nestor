@@ -1,0 +1,184 @@
+import { useEffect, useState } from "react";
+import type { LiveSession } from "@nestor/contracts";
+import { LIVE_INTERVIEWS } from "@nestor/contracts";
+import { Dialog } from "@renderer/components/ui/dialog";
+import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import type { LiveViewState } from "../state/apply-live-event";
+import type { CallWorkspace } from "../state/use-call-workspace";
+import type { CaptureProblems } from "../capture/use-call-capture";
+import type { SettingsSectionId } from "../settings/settings-screen";
+import { SavedCalls } from "../history/history-screen";
+import { SessionReview } from "../history/session-review";
+import { InterviewBrief } from "./job-brief";
+import { LiveCallView } from "./live-call-view";
+import { RoundHeader } from "./round-header";
+import { StartCallForm } from "./start-call-form";
+
+type Props = {
+  view: LiveViewState;
+  rail: boolean;
+  workspace: CallWorkspace;
+  settings: (id: SettingsSectionId) => void;
+  capture: CaptureProblems;
+};
+export function CallScreens(props: Props) {
+  const { view, workspace } = props;
+  const { tab, nav, past, history, reviewed, preparing } = workspace;
+  const current =
+    tab === "review" ? reviewed : tab === "call" ? view.session : null;
+  const live = tab === "call" && !preparing;
+  return (
+    <>
+      {current ? <RoundSwitch workspace={workspace} current={current} /> : null}
+      {current && preparing ? (
+        <SessionPrep key={current.id} current={current} view={view} />
+      ) : null}
+      {view.session ? (
+        <div
+          hidden={!live}
+          data-scroll-gutter="none"
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          <LiveCallView
+            key={view.session.id}
+            visible={live}
+            rail={props.rail}
+            view={view}
+            capture={props.capture}
+          />
+        </div>
+      ) : null}
+      <SetupScreen {...props} />
+      {tab === "review" && reviewed ? (
+        <div
+          hidden={preparing}
+          data-scroll-gutter="none"
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          <SessionReview
+            key={reviewed.id}
+            sessionId={reviewed.id}
+            historyVersion={view.historyVersion}
+            justEnded={!reviewed.endedAt}
+            onDelete={() => workspace.select("interviews")}
+            onLink={workspace.review}
+          />
+        </div>
+      ) : null}
+      {past ? (
+        <Dialog
+          title={past.company + " · Past calls"}
+          open
+          onClose={() => history(null)}
+        >
+          <SavedCalls nav={nav} job={past} />
+        </Dialog>
+      ) : null}
+    </>
+  );
+}
+
+function RoundSwitch({
+  workspace,
+  current,
+}: {
+  workspace: CallWorkspace;
+  current: LiveSession;
+}) {
+  const { preparing, prepare, tab } = workspace;
+  const label = tab === "review" ? "Review" : "Live";
+  return (
+    <RoundHeader company={current.job?.company} title={current.title}>
+      <SegmentedControl
+        label="Interview views"
+        className="shrink-0 rounded-lg"
+        segmentClassName="text-xs data-[state=on]:text-primary data-[state=on]:border-transparent"
+        value={preparing ? "prep" : "session"}
+        onValueChange={(value) => prepare(value === "prep")}
+        options={[
+          { value: "prep", label: "Prep" },
+          { value: "session", label },
+        ]}
+      />
+    </RoundHeader>
+  );
+}
+
+function SessionPrep({
+  current,
+  view,
+}: {
+  current: LiveSession;
+  view: LiveViewState;
+}) {
+  const { job, context, interview = "general" } = current;
+  const [failed, setFailed] = useState(false);
+  const own = current.id === view.session?.id;
+  const browse = !!view.session && !own;
+  const brief = browse ? view.browsing : view.brief;
+  useEffect(() => {
+    if (own || !job) return;
+    void window.nestor.liveAssistant
+      .prepare({ action: "select", jobId: job.id, interview, browse })
+      .catch(() => setFailed(true));
+  }, [own, job, interview, browse]);
+  return (
+    <section
+      data-scroll-gutter="none"
+      className="flex min-h-0 flex-1 flex-col overflow-auto"
+    >
+      <p className="px-4 py-3 text-xs text-muted-foreground">
+        {LIVE_INTERVIEWS[interview]} · {job?.title ?? "No linked job"}
+      </p>
+      {context ? (
+        <p className="px-4 pb-2 whitespace-pre-line text-sm [overflow-wrap:anywhere]">
+          {context}
+        </p>
+      ) : null}
+      {failed ? <p role="alert">Couldn’t load the linked posting.</p> : null}
+      {brief && matchesRound(brief, current) ? (
+        <InterviewBrief
+          full
+          brief={brief}
+          context={context}
+          ready={view.status.answer.ready}
+          browse={browse}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function SetupScreen({ view, workspace, settings }: Props) {
+  const { tab, settingsOpen } = workspace;
+  const active = !!view.session;
+  const visible = tab === "prep" || (!active && tab === "call");
+  if (active && !visible) return null;
+  return (
+    <div
+      hidden={!visible}
+      data-scroll-gutter="none"
+      className="min-h-0 flex-1 overflow-y-auto"
+    >
+      <StartCallForm
+        key={workspace.key}
+        workspace={workspace}
+        visible={visible && !settingsOpen}
+        brief={active ? view.browsing : view.brief}
+        settings={view.settings}
+        status={view.status}
+        configure={settings}
+      />
+    </div>
+  );
+}
+
+function matchesRound(
+  brief: NonNullable<LiveViewState["brief"]>,
+  current: LiveSession,
+) {
+  return (
+    brief.facts.job.id === current.job?.id &&
+    brief.interview === (current.interview ?? "general")
+  );
+}

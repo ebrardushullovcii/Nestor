@@ -181,6 +181,7 @@ export type RpcResult =
 
 export const RPC_METHODS = [
   "ping",
+  "meeting.control",
   "tabs.create",
   "tabs.remove",
   "tabs.focus",

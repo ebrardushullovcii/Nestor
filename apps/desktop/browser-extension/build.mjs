@@ -55,6 +55,7 @@ const common = {
 }
 
 const builds = [
+  { entryPoints: { "meeting-watch": "src/meeting/watch.mjs" }, format: "iife" },
   { entryPoints: { background: "src/background/index.ts" }, format: "esm" },
   { entryPoints: { content: "src/content/page-status.ts" }, format: "iife" },
   { entryPoints: { onboarding: "src/pages/onboarding.ts", settings: "src/pages/settings.ts" }, format: "esm" },
@@ -63,6 +64,8 @@ const builds = [
 const STATIC = ["manifest.json", "onboarding.html", "settings.html", "pages.css", "icons", "LICENSE"]
 
 async function copyStatic() {
+  for (const file of ["offscreen.html", "offscreen.mjs", "tab-audio.mjs", "pcm-worklet.mjs"])
+    await cp(path.join(root, "src/meeting", file), path.join(dist, file))
   for (const entry of STATIC) await cp(path.join(root, entry), path.join(dist, entry), { recursive: true })
 }
 

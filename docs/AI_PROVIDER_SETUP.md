@@ -2,10 +2,12 @@
 
 The owner-selected default for all product inference is `muse-ember-1.1-free`
 on OpenCode Go through the Responses API (`high` reasoning effort). Text, tools,
-assistant, resume vision, browser vision and Live Assistant text/screenshots use
-this route unless an explicit existing role override or Settings > AI stage
-route is configured. There is no implicit MiMo or Contributor fallback. Audio
-transcription remains local Whisper or an explicit audio model.
+assistant, resume vision and browser vision use this route unless an explicit
+existing role override or Settings > AI stage route is configured. There is no
+implicit MiMo or Contributor fallback. Live Assistant has its own answer route
+in its Settings (same model at `low` by default) and either local English streaming
+or a local transcription command such as Hex. Optional summaries use the same
+AI provider as live answers.
 
 ## Production defaults and overrides
 
@@ -39,10 +41,6 @@ NESTOR_AI_VISION_REASONING_EFFORT=high
 # NESTOR_BROWSER_VISION_API_MODE=responses
 # NESTOR_AI_ASSISTANT_MODEL=muse-ember-1.1-free
 # NESTOR_AI_ASSISTANT_API_MODE=responses
-# NESTOR_INTERVIEW_AI_MODEL=muse-ember-1.1-free
-# NESTOR_INTERVIEW_AI_API_MODE=responses
-# NESTOR_INTERVIEW_VISION_MODEL=muse-ember-1.1-free
-# NESTOR_INTERVIEW_VISION_API_MODE=responses
 ```
 
 On Muse Ember 1.1, fit batches and title screens inherit
@@ -66,6 +64,8 @@ multi-format resume import basics, email/cover-letter formatting, and focused
 search ranking while adding latency. Image-input transport support does not by
 itself establish feature-quality acceptance for resume OCR, browser grounding,
 or Live Assistant screenshots; each feature still needs its own verification.
+Live Assistant's model, effort and API mode are set in its own Settings
+(default: this model at `low`); only the provider's API key comes from here.
 Explicit DeepSeek V4.1 Flash and Contributor alternatives below remain operator
 choices, not automatic fallback.
 
@@ -125,7 +125,7 @@ NESTOR_AI_VISION_API_MODE=responses
 
 - **Text / tool loops:** `deepseek-v4-flash-free` via Chat Completions (no
   vision).
-- **Vision surfaces** (resume, browser, Interview screenshots):
+- **Vision surfaces** (resume, browser):
   `muse-spark-1.2-contributor-free` via Responses (has vision input).
 
 ### Rotating on Zen rate limits
@@ -153,19 +153,10 @@ does not accept image input. Restart the app after each change.
 - **Privacy:** Zen free contributor models may be used for model training per
   OpenCode terms. Use synthetic data until you accept that tradeoff.
 
-## Desktop test API precedence for Live Assistant
+## Desktop test API and live AI
 
-With `NESTOR_ENABLE_TEST_API=1`, Live Assistant providers resolve to the
-deterministic runtime regardless of ambient interview or shared credentials.
-Live AI during a test-API run requires the explicit, narrowly named opt-in:
-
-```dotenv
-NESTOR_INTERVIEW_TEST_USE_LIVE_AI=1
-```
-
-Production runs with the test API absent keep configured behavior unchanged,
-and explicitly configured local STT commands stay available under the test API
-because they execute offline. Job Finder uses
+Live Assistant has no deterministic provider: it answers with its configured
+route, under the test API too. Job Finder uses
 `NESTOR_TEST_API_USE_LIVE_AI=1`; the retained resume-import benchmark also
 accepts `--use-configured-ai`. The old resume-quality benchmark hook was
 removed; use the resume lane in `docs/TESTING.md`.
@@ -235,13 +226,13 @@ What each line means:
 | Line                                     | Meaning                                                                                                           |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `NESTOR_AI_API_KEY`                      | The provider's API key.                                                                                           |
-| `NESTOR_AI_BASE_URL`                     | The provider's API root. Vision, the assistant and Live Assistant use it too unless their own `_BASE_URL` is set. |
+| `NESTOR_AI_BASE_URL`                     | The provider's API root. Vision and the assistant use it too unless their own `_BASE_URL` is set.                 |
 | `NESTOR_AI_MODEL`                        | Model for text, tools, search, fit, screening, apply and resume work.                                             |
 | `NESTOR_AI_API_MODE`                     | Wire protocol: `chat_completions`, `responses` or `messages` (Anthropic).                                         |
 | `NESTOR_AI_REASONING_EFFORT`             | Main effort for all Job Finder tasks unless a task-specific override is set (`high` by default per ADR 0079).     |
 | `NESTOR_AI_AGENT_REASONING_EFFORT`       | Effort for model requests that name no task.                                                                      |
 | `NESTOR_AI_AGGRESSIVE_*`                 | The separate aggressive resume-tailoring route (ADR 0019).                                                        |
-| `NESTOR_AI_VISION_*`                     | Resume and browser vision, and Live Assistant screenshots.                                                        |
+| `NESTOR_AI_VISION_*`                     | Resume and browser vision.                                                                                        |
 | `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                                 |
 
 Text and vision default to `high` per ADR 0079. On Muse Ember 1.1 (and any
@@ -254,7 +245,7 @@ its benchmarked defaults instead: `page_read` and `listing_screen` at `low`,
 
 Task efforts (`NESTOR_AI_FIT_REASONING_EFFORT` and the others above) and the
 narrow role overrides (`NESTOR_RESUME_VISION_*`, `NESTOR_BROWSER_VISION_*`,
-`NESTOR_INTERVIEW_*`, `NESTOR_AI_VISION_BASE_URL`,
+`NESTOR_AI_VISION_BASE_URL`,
 `NESTOR_AI_ASSISTANT_BASE_URL`) apply to whichever block is active. If you set
 one, make it name the same provider, or leave it unset to inherit.
 

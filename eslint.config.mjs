@@ -2,6 +2,7 @@ import { builtinModules } from 'node:module'
 import js from '@eslint/js'
 import globals from 'globals'
 import tseslint from 'typescript-eslint'
+import { liveAssistantLintConfigs } from './eslint.live-assistant.mjs'
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const escapeSelectorRegex = (pattern) => pattern.replace(/\//g, '\\/')
@@ -212,5 +213,6 @@ export default tseslint.config(
         }
       ]
     }
-  }
+  },
+  ...liveAssistantLintConfigs
 )
