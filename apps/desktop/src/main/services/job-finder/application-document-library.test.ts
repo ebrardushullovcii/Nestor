@@ -369,6 +369,46 @@ describe("ApplicationDocumentLibrary", () => {
       expect(write).not.toHaveBeenCalled();
       expect(await library.getJobCoverLetter(job.id)).toEqual(saved);
     });
+
+    it("persists a Shortlisted draft when an experience exceeds 2,000 characters or has a long label", async () => {
+      const { job, profile } = createGrounding();
+      const longAchievements = Array.from(
+        { length: 22 },
+        (_, i) =>
+          `Achievement ${i + 1}: Built and scaled distributed full-stack TypeScript and React systems across multi-region cloud infrastructure.`,
+      );
+      const longProfile = {
+        ...profile,
+        experiences: [
+          {
+            ...profile.experiences[0]!,
+            id: "experience_long_career",
+            title: "Senior Full-Stack Software Engineer ".repeat(6).trim(),
+            companyName: "AutomatedPros Platform Engineering Group ".repeat(4).trim(),
+            summary:
+              "Led end-to-end architecture and delivery across core customer platforms.",
+            achievements: longAchievements,
+          },
+        ],
+      };
+
+      const drafted = await library.draftJobCoverLetter({
+        job,
+        profile: longProfile,
+        write: () =>
+          Promise.resolve({ ok: true as const, text: "Drafted from long experience." }),
+      });
+
+      expect(drafted).toMatchObject({
+        ok: true,
+        letter: {
+          text: "Drafted from long experience.",
+          authorship: "system_grounded",
+        },
+      });
+      const stored = await library.getJobCoverLetter(job.id);
+      expect(stored?.text).toBe("Drafted from long experience.");
+    });
   });
 
   it("proposes only profile-backed text with exact job and question lineage", async () => {

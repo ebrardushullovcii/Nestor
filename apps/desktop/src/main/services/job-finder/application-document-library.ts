@@ -172,6 +172,12 @@ function parseIndex(value: unknown): ApplicationDocumentIndex {
   };
 }
 
+function clipEvidenceField(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
 function collectGroundedEvidence(profile: CandidateProfile) {
   const evidence: ApplicationDocumentRevision["evidence"] = [];
   const summary =
@@ -183,7 +189,7 @@ function collectGroundedEvidence(profile: CandidateProfile) {
       id: "profile.summary",
       source: "profile_summary",
       label: "Approved profile summary",
-      text: summary.trim(),
+      text: clipEvidenceField(summary, 20_000),
     });
   }
 
@@ -195,11 +201,13 @@ function collectGroundedEvidence(profile: CandidateProfile) {
     evidence.push({
       id: `proof.${entry.id}`,
       source: "proof_bank",
-      label:
+      label: clipEvidenceField(
         provenance.attribution === "unattributed"
           ? `${entry.title} (unattributed — no employer or project linked)`
           : `${entry.title} (${provenance.label})`,
-      text,
+        240,
+      ),
+      text: clipEvidenceField(text, 20_000),
     });
   }
 
@@ -211,11 +219,13 @@ function collectGroundedEvidence(profile: CandidateProfile) {
     evidence.push({
       id: `experience.${experience.id}`,
       source: "experience",
-      label:
+      label: clipEvidenceField(
         [experience.title, experience.companyName]
           .filter((value): value is string => Boolean(value?.trim()))
           .join(" at ") || "Approved experience",
-      text,
+        240,
+      ),
+      text: clipEvidenceField(text, 20_000),
     });
   }
 
@@ -227,8 +237,8 @@ function collectGroundedEvidence(profile: CandidateProfile) {
     evidence.push({
       id: `project.${project.id}`,
       source: "project",
-      label: project.name,
-      text,
+      label: clipEvidenceField(project.name, 240),
+      text: clipEvidenceField(text, 20_000),
     });
   }
 
@@ -237,7 +247,7 @@ function collectGroundedEvidence(profile: CandidateProfile) {
       id: "profile.skills",
       source: "skill",
       label: "Approved profile skills",
-      text: profile.skills.join(", "),
+      text: clipEvidenceField(profile.skills.join(", "), 20_000),
     });
   }
 

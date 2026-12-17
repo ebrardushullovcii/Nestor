@@ -1917,6 +1917,20 @@ describe("the person's salary currency setting", () => {
     expect(offPaused).toContain("Convert salary currency: OFF—ask once.");
     expect(offPaused).not.toContain("used only when Pay is ON");
   });
+
+  it("under always_apply, instructs the model never to decline solely for posting text when the form takes honest answers", () => {
+    const config = taskConfig("autonomous_submit");
+    const system = createApplySystemPrompt({
+      ...config,
+      authority: {
+        ...config.authority,
+        eligibilityConflictPolicy: "always_apply",
+      },
+    });
+    expect(system).toContain(
+      "never decline/ask (omit eligibilityConflictConfirmation) just for posting text if form takes honest answers—answer accurately and continue; decline only if form blocks.",
+    );
+  });
 });
 
 describe("switching to the paired browser after a post-Submit challenge", () => {

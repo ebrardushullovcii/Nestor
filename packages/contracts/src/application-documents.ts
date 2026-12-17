@@ -92,7 +92,7 @@ export const ApplicationDocumentEvidenceRefSchema = z.object({
     "user_edit",
   ]),
   label: NonEmptyStringSchema.max(240),
-  text: NonEmptyStringSchema.max(2_000),
+  text: NonEmptyStringSchema.max(20_000),
 });
 export type ApplicationDocumentEvidenceRef = z.infer<
   typeof ApplicationDocumentEvidenceRefSchema
