@@ -2571,7 +2571,10 @@ export function createBrowserAgentRuntime(
       const pending = options.browserHost.connect().then(
         (browser) => {
           activeHostBrowser = browser;
-          if (!watchedHostBrowsers.has(browser)) {
+          if (
+            !watchedHostBrowsers.has(browser) &&
+            typeof browser.once === "function"
+          ) {
             watchedHostBrowsers.add(browser);
             browser.once("disconnected", () => {
               if (activeHostBrowser === browser) {
