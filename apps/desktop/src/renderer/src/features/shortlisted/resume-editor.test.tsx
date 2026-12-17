@@ -107,3 +107,74 @@ it("moves roles in preview and saved order, resets immediately and retires stale
     origin: "user_edited",
   });
 });
+
+it("authors and deletes entries and bullets from empty lists, and persists manual section order", () => {
+  const updatedAt = "2026-12-12T00:00:00Z";
+  let saved = ResumeDraftSchema.parse({
+    id: "test",
+    jobId: "1",
+    templateId: "classic_ats",
+    status: "draft",
+    createdAt: updatedAt,
+    updatedAt,
+    sections: ["projects", "summary"].map((kind, sortOrder) => ({
+      id: kind,
+      label: kind === "projects" ? "Projects" : "Summary",
+      kind,
+      sortOrder,
+      updatedAt,
+      origin: "imported",
+    })),
+  });
+  function Editor() {
+    const [draft, setDraft] = useState(saved);
+    return (
+      <ResumeEditor
+        draft={draft}
+        disabled={false}
+        templates={[]}
+        onChange={(next) => {
+          saved = ResumeDraftSchema.parse(next);
+          setDraft(next);
+        }}
+      />
+    );
+  }
+  render(<Editor />);
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  const type = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  click("Add entry");
+  type("Title", "Release tracker");
+  click("Add entry bullet");
+  const project = () => saved.sections[0]!.entries[0]!;
+  expect(project().bullets).toEqual([]);
+  type("Entry bullet 1", "Published a CLI");
+  expect(project()).toMatchObject({
+    title: "Release tracker",
+    entryType: "project",
+    origin: "user_edited",
+    bullets: [
+      { text: "Published a CLI", included: true, origin: "user_edited" },
+    ],
+  });
+  click("Delete entry bullet 1");
+  expect(project().bullets).toEqual([]);
+  click("Delete entry Release tracker");
+  expect(saved.sections[0]!.entries).toEqual([]);
+  click("Add section bullet");
+  type("Section bullet 1", "Portfolio available");
+  expect(saved.sections[0]!.bullets[0]?.text).toBe("Portfolio available");
+  click("Delete bullet 1");
+  expect(saved.sections[0]!.bullets).toEqual([]);
+  click("Move Summary section up");
+  expect(saved.sectionOrder).toBe("manual");
+  expect(saved.sections.map(({ id, sortOrder }) => [id, sortOrder])).toEqual([
+    ["summary", 0],
+    ["projects", 1],
+  ]);
+  expect(
+    screen.getByRole("button", { name: "Move Summary section up" }),
+  ).toHaveProperty("disabled", true);
+});

@@ -1,7 +1,8 @@
 /* Launcher ------------------------------------------------------------- */
 .browser-peek-trigger {
-  /* The shared header tool (see header-tool.ts): a quiet ghost button with
-     a fixed width, the status as a corner badge off the glyph. */
+  /* The shared header tool (see header-tool.ts): a quiet ghost button, its
+     status in the row after the label (after the glyph when the label folds
+     away), so the status never covers the glyph. */
   position: relative;
   display: inline-flex;
   height: 32px;
@@ -64,10 +65,12 @@
   animation: browser-nudge 2.6s cubic-bezier(0.36, 0.07, 0.19, 0.97) 3;
   transform-origin: 50% 100%;
 }
+/* In the row like the other tools' counts: a badge on the glyph's corner
+   covered the glyph's top right (the 13px "!" by 4-5px). */
 .browser-trigger-badge {
-  position: absolute;
-  right: -7px;
-  top: -6px;
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
   width: 7px;
   height: 7px;
   border-radius: 999px;
@@ -99,8 +102,6 @@
 .browser-peek-trigger.is-needs-you .browser-trigger-badge {
   width: 13px;
   height: 13px;
-  right: -9px;
-  top: -8px;
   background: var(--warning-text);
   color: #1a1408;
   font-size: 9px;
@@ -113,22 +114,9 @@
 .browser-trigger-label {
   white-space: nowrap;
 }
-.browser-trigger-badge.is-inline {
-  display: none;
-}
 /* The header tools' label breakpoint (header-tool.ts): 75rem of header, a
    container query so larger text folds the label as a narrow window does. */
 @container shell-header (min-width: 75rem) {
-  .browser-trigger-badge.is-corner {
-    display: none;
-  }
-  .browser-trigger-badge.is-inline {
-    display: inline-block;
-    position: relative;
-    right: auto;
-    top: auto;
-    flex-shrink: 0;
-  }
   /* No status: the dot's slot (7px) and its gap (6px) as even padding. */
   .browser-peek-trigger[data-status-slot="empty"] {
     padding: 0 14.5px;

@@ -14,6 +14,7 @@ import {
 } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import type {
+  FormReplay,
   FormReplayPreparedLiveness,
   FormReplayPreparedSnapshot,
 } from "@nestor/browser-agent";
@@ -410,6 +411,55 @@ export function toFormReplayPreparedSnapshot(
 }
 
 /**
+ * The person's approved letter in place of the earlier letter in what a run
+ * replays, so Send, a reopened page and a post-restart replay all carry their
+ * latest edit. Only exact copies of the earlier letter (the snapshot's or
+ * review card's letter text) are replaced; every other replayed answer and
+ * file stays as reviewed. The run is still told about any earlier letter
+ * file, which it replaces through the approved letter document.
+ */
+export function replayWithApprovedLetter(
+  replay: FormReplay | undefined,
+  approvedLetterText: string | null | undefined,
+  earlierLetterText?: string | null,
+): FormReplay | undefined {
+  const approved = approvedLetterText?.trim() ? approvedLetterText : null;
+  if (!replay || approved === null) return replay;
+  const earlier = new Set(
+    [earlierLetterText, replay.preparedSnapshot?.letterText]
+      .map((text) => text?.trim())
+      .filter((text): text is string => !!text && text !== approved.trim()),
+  );
+  if (!earlier.size) return replay;
+  const swap = (value: string) => (earlier.has(value.trim()) ? approved : value);
+  return {
+    ...replay,
+    answers: replay.answers.map((entry) =>
+      earlier.has(entry.answer.trim())
+        ? { ...entry, answer: approved }
+        : entry,
+    ),
+    ...(replay.preparedSnapshot
+      ? {
+          preparedSnapshot: {
+            ...replay.preparedSnapshot,
+            letterText: approved,
+            fieldAnswersMap: Object.fromEntries(
+              Object.entries(replay.preparedSnapshot.fieldAnswersMap).map(
+                ([field, value]) => [field, swap(value)],
+              ),
+            ),
+          },
+        }
+      : {}),
+  };
+}
+
+/** The person's later letter wins over whatever the snapshot recorded. */
+const APPROVED_LETTER_REPLAY_NOTE =
+  " If this run has an Approved application letter, it is the person's latest edit: use it instead of the snapshot's letter (letterText and any letter answer in fieldAnswersMap), and replace any letter file uploaded before that edit with documentId \"letter\".";
+
+/**
  * Builds the source-generic send instruction paired with `PERSON_SEND_INSTRUCTION`
  * when a `Fill in for me` application has a durable Prepared Application Snapshot.
  */
@@ -418,7 +468,7 @@ export function buildPreparedSnapshotSendInstruction(
   probe: PreparedTabLivenessProbe,
 ): string {
   if (probe.status === "live_unchanged") {
-    return `Prepared snapshot liveness check: live_unchanged (prepared at ${snapshot.preparedAt}, verified resume ${snapshot.resumeArtifact.fileName}). Inspect the live retained tab first: if the reviewed form is still intact and ready, submit once directly. If the retained tab instead shows an expired session, login gate, reset form, or stale CSRF/form token — or if submit_application returns a confirmed not_submitted failure — do not trap the person on "session expired": call finish with applicationClosed: true and the site’s evidence in reason if the posting expired, or navigate fresh to ${snapshot.jobUrl}, replay the saved answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}) without re-tailoring or re-asking, pause with needsPerson only if the employer added or materially changed required questions beyond preparedQuestions and profile facts, and submit once with a fresh callId (never replay after outcome_uncertain or submitted).`;
+    return `Prepared snapshot liveness check: live_unchanged (prepared at ${snapshot.preparedAt}, verified resume ${snapshot.resumeArtifact.fileName}). Inspect the live retained tab first: if the reviewed form is still intact and ready, submit once directly. If the retained tab instead shows an expired session, login gate, reset form, or stale CSRF/form token — or if submit_application returns a confirmed not_submitted failure — do not trap the person on "session expired": call finish with applicationClosed: true and the site’s evidence in reason if the posting expired, or navigate fresh to ${snapshot.jobUrl}, replay the saved answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}) without re-tailoring or re-asking, pause with needsPerson only if the employer added or materially changed required questions beyond preparedQuestions and profile facts, and submit once with a fresh callId (never replay after outcome_uncertain or submitted).${APPROVED_LETTER_REPLAY_NOTE}`;
   }
-  return `Prepared snapshot replay (${probe.status}: ${probe.reason}). A fresh page was opened at ${snapshot.jobUrl} using the durable snapshot prepared at ${snapshot.preparedAt} (verified resume ${snapshot.resumeArtifact.fileName}, no re-tailoring). First check if the posting has expired or closed — if so, call finish with applicationClosed: true and the site’s evidence in reason so it is marked closed. Otherwise transparently replay the reviewed answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}), mapping any slightly shifted form labels or layouts without re-asking the person. Pause with needsPerson (surfacing the exact diff/questions) ONLY if the employer actually added or materially changed required questions not covered by the snapshot or profile. Once replayed and verified, call submit_application once.`;
+  return `Prepared snapshot replay (${probe.status}: ${probe.reason}). A fresh page was opened at ${snapshot.jobUrl} using the durable snapshot prepared at ${snapshot.preparedAt} (verified resume ${snapshot.resumeArtifact.fileName}, no re-tailoring). First check if the posting has expired or closed — if so, call finish with applicationClosed: true and the site’s evidence in reason so it is marked closed. Otherwise transparently replay the reviewed answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}), mapping any slightly shifted form labels or layouts without re-asking the person. Pause with needsPerson (surfacing the exact diff/questions) ONLY if the employer actually added or materially changed required questions not covered by the snapshot or profile. Once replayed and verified, call submit_application once.${APPROVED_LETTER_REPLAY_NOTE}`;
 }

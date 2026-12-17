@@ -71,7 +71,7 @@ afterEach(() => {
 });
 
 describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
-  it("computes exact Apply at scale and Curated high-craft patches while preserving tailoring choices where expected", () => {
+  it("computes exact Apply at scale and Curated high-craft patches without imposing an implicit daily send cap", () => {
     const onboardingScale = resolveWorkflowPresetPatch("apply_at_scale", {
       surface: "onboarding",
       currentResumeApproach: "balanced",
@@ -82,9 +82,10 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
         aiBehavior: { jobSearch: { selectivity: "balanced" } },
         resumeApproach: "balanced",
       },
-      dailyRun: { enabled: true, minFit: 65, dailySendCap: 30 },
+      dailyRun: { enabled: true, minFit: 65 },
       resumeApproach: "balanced",
     });
+    expect("dailySendCap" in onboardingScale.dailyRun).toBe(false);
 
     // In Settings, Apply at scale preserves the user's current tailoring choice
     // even before async profile goals finish loading (currentResumeApproach: null).
@@ -104,8 +105,8 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
     expect(settingsScale.dailyRun).toEqual({
       enabled: true,
       minFit: 65,
-      dailySendCap: 30,
     });
+    expect("dailySendCap" in settingsScale.dailyRun).toBe(false);
 
     // Curated high-craft uses Tailored (balanced) by default, and preserves Light (conservative).
     const curatedDefault = resolveWorkflowPresetPatch("curated_high_craft", {
@@ -119,8 +120,8 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
     expect(curatedDefault.dailyRun).toEqual({
       enabled: false,
       minFit: 85,
-      dailySendCap: 5,
     });
+    expect("dailySendCap" in curatedDefault.dailyRun).toBe(false);
 
     const curatedKeepLight = resolveWorkflowPresetPatch("curated_high_craft", {
       surface: "settings",
@@ -129,7 +130,7 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
     expect(curatedKeepLight.resumeApproach).toBe("conservative");
   });
 
-  it("derives active preset purely from editable settings with zero mode locks", () => {
+  it("derives active preset purely from editable settings with zero mode locks and regardless of optional dailySendCap", () => {
     expect(
       detectActiveWorkflowPreset({
         settings: makeSettings({
@@ -141,13 +142,13 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
         dailyRun: makeDailyRun({
           enabled: true,
           minFit: 65,
-          dailySendCap: 30,
+          dailySendCap: null,
         }),
         currentResumeApproach: "aggressive",
       }),
     ).toBe("apply_at_scale");
 
-    // Editing any individual setting (e.g. cap changed from 30 to 15) immediately clears preset match.
+    // An explicit user-set numeric dailySendCap is preserved without breaking preset detection.
     expect(
       detectActiveWorkflowPreset({
         settings: makeSettings({
@@ -160,6 +161,24 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
           enabled: true,
           minFit: 65,
           dailySendCap: 15,
+        }),
+        currentResumeApproach: "aggressive",
+      }),
+    ).toBe("apply_at_scale");
+
+    // Editing any preset-owned setting (e.g. minFit changed from 65 to 75) immediately clears preset match.
+    expect(
+      detectActiveWorkflowPreset({
+        settings: makeSettings({
+          applicationAutomationMode: "autonomous_submit",
+          aiBehavior: AiBehaviorPreferenceSchema.parse({
+            jobSearch: { selectivity: "balanced" },
+          }),
+        }),
+        dailyRun: makeDailyRun({
+          enabled: true,
+          minFit: 75,
+          dailySendCap: null,
         }),
         currentResumeApproach: "aggressive",
       }),
@@ -191,7 +210,7 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
         dailyRun: makeDailyRun({
           enabled: false,
           minFit: 85,
-          dailySendCap: 5,
+          dailySendCap: null,
         }),
         currentResumeApproach: "balanced",
       }),
@@ -264,7 +283,6 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
         expect(dailyRunUpdate).toHaveBeenCalledWith({
           enabled: true,
           minFit: 65,
-          dailySendCap: 30,
         });
       });
       expect(
@@ -343,11 +361,10 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
         expect(dailyRunUpdate).toHaveBeenCalledWith({
           enabled: true,
           minFit: 65,
-          dailySendCap: 30,
         });
       });
 
-      // Clicking Curated high-craft switches cleanly to Fill in for me, 85+, 5/day, Tailored.
+      // Clicking Curated high-craft switches cleanly to Fill in for me, 85+, Tailored (no implicit cap).
       fireEvent.click(
         screen.getByRole("button", {
           name: /Curated high-craft \(review before sending\)/,
@@ -361,7 +378,6 @@ describe("Dual-Persona Presets (ADR 0079 compliant)", () => {
         expect(dailyRunUpdate).toHaveBeenCalledWith({
           enabled: false,
           minFit: 85,
-          dailySendCap: 5,
         });
       });
     } finally {

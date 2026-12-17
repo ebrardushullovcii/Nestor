@@ -1,9 +1,121 @@
 import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CompanionTransport } from "@nestor/browser-runtime";
+import { activateWindowsBrowserWindow } from "@nestor/os-integration";
 import type { CompanionRelay } from "./companion-relay";
 import { isObject, type Params } from "./companion-rpc";
+
+const TRANSIENT_REMOVE_CODES = new Set([
+  "EBUSY",
+  "EPERM",
+  "EACCES",
+  "ENOTEMPTY",
+]);
+const DEFERRED_REMOVE_DELAYS_MS = [250, 750, 2_500, 5_000] as const;
+
+const pendingUploadCleanups = new Map<string, number>();
+let pendingUploadTimer: ReturnType<typeof setTimeout> | null = null;
+let exitCleanupRegistered = false;
+
+function isTransientRemoveError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return typeof code === "string" && TRANSIENT_REMOVE_CODES.has(code);
+}
+
+function unregisterExitCleanupIfIdle(): void {
+  if (pendingUploadCleanups.size === 0 && exitCleanupRegistered) {
+    process.off("exit", cleanupPendingUploadDirsSync);
+    exitCleanupRegistered = false;
+  }
+}
+
+function cleanupPendingUploadDirsSync(): void {
+  exitCleanupRegistered = false;
+  if (pendingUploadTimer) {
+    clearTimeout(pendingUploadTimer);
+    pendingUploadTimer = null;
+  }
+  for (const directory of [...pendingUploadCleanups.keys()]) {
+    try {
+      rmSync(directory, { force: true, recursive: true });
+      pendingUploadCleanups.delete(directory);
+    } catch {
+      // Best effort on process exit; never throw during shutdown.
+    }
+  }
+}
+
+function scheduleDeferredUploadCleanup(): void {
+  if (pendingUploadTimer || pendingUploadCleanups.size === 0) return;
+  let nextDelayMs: number | null = null;
+  for (const attempt of pendingUploadCleanups.values()) {
+    const delayMs = DEFERRED_REMOVE_DELAYS_MS[attempt];
+    if (delayMs !== undefined && (nextDelayMs === null || delayMs < nextDelayMs))
+      nextDelayMs = delayMs;
+  }
+  if (nextDelayMs === null) return;
+  pendingUploadTimer = setTimeout(() => {
+    pendingUploadTimer = null;
+    void retryPendingUploadCleanups();
+  }, nextDelayMs);
+  pendingUploadTimer.unref();
+}
+
+async function retryPendingUploadCleanups(): Promise<void> {
+  for (const [directory, attempt] of [...pendingUploadCleanups.entries()]) {
+    if (attempt >= DEFERRED_REMOVE_DELAYS_MS.length) continue;
+    try {
+      await rm(directory, { force: true, recursive: true });
+      pendingUploadCleanups.delete(directory);
+    } catch (error) {
+      if (isTransientRemoveError(error)) {
+        pendingUploadCleanups.set(directory, attempt + 1);
+      } else {
+        pendingUploadCleanups.delete(directory);
+      }
+    }
+  }
+  unregisterExitCleanupIfIdle();
+  scheduleDeferredUploadCleanup();
+}
+
+function enqueueDeferredUploadCleanup(directory: string): void {
+  if (!pendingUploadCleanups.has(directory))
+    pendingUploadCleanups.set(directory, 0);
+  if (!exitCleanupRegistered) {
+    process.once("exit", cleanupPendingUploadDirsSync);
+    exitCleanupRegistered = true;
+  }
+  scheduleDeferredUploadCleanup();
+}
+
+async function removeTempUploadDirectory(directory: string): Promise<void> {
+  // Use a bounded, non-nested retry loop rather than Node's recursive rm
+  // maxRetries, which amplifies retries quadratically on Windows EBUSY locks.
+  const immediateDelaysMs = [50, 100, 150];
+  for (let attempt = 0; attempt <= immediateDelaysMs.length; attempt++) {
+    try {
+      await rm(directory, { force: true, recursive: true });
+      pendingUploadCleanups.delete(directory);
+      unregisterExitCleanupIfIdle();
+      return;
+    } catch (error) {
+      if (!isTransientRemoveError(error)) throw error;
+      const delayMs = immediateDelaysMs[attempt];
+      if (delayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      // Windows Chrome or antivirus can hold a transient file lock past the
+      // immediate retry window. Defer removal to background retries and process
+      // exit instead of surfacing an EBUSY unlink error or leaking the path.
+      enqueueDeferredUploadCleanup(directory);
+      return;
+    }
+  }
+}
 
 export async function writeVerifiedTempUploadFile(
   userData: string,
@@ -28,20 +140,12 @@ export async function writeVerifiedTempUploadFile(
   await chmod(root, 0o700);
   const directory = await mkdtemp(join(root, "upload-"));
   const path = join(directory, fileName);
-  // Windows may still hold a transient file handle after Chrome closes
-  // the tab. Retry only the removal of this unique staging directory.
-  const dispose = () =>
-    rm(directory, {
-      force: true,
-      recursive: true,
-      maxRetries: 6,
-      retryDelay: 100,
-    });
+  const dispose = () => removeTempUploadDirectory(directory);
   try {
     await writeFile(path, bytes, { mode: 0o600, flag: "wx" });
     return { path, dispose };
   } catch (error) {
-    await dispose();
+    await dispose().catch(() => undefined);
     throw error;
   }
 }
@@ -75,9 +179,31 @@ export function createCompanionTransport(
       return { tabId, windowId };
     },
     closeTab: (id, tabId) => run(id, "tabs.remove", { tabId }),
-    focusTab: (id, tabId) => run(id, "tabs.focus", { tabId }),
+    async focusTab(id, tabId) {
+      const response = await relay.rpc(id, "tabs.focus", { tabId });
+      const windowTitle =
+        typeof response.title === "string" && response.title.trim()
+          ? response.title.trim()
+          : null;
+      const pinned = relay.getPinnedState();
+      await activateWindowsBrowserWindow({
+        browserName: pinned.browserName,
+        windowTitle,
+      }).catch(() => undefined);
+    },
     attachDebugger: (id, tabId) => run(id, "debugger.attach", { tabId }),
     detachDebugger: (id, tabId) => run(id, "debugger.detach", { tabId }),
+    async formatViewportPng(png, viewport, clip) {
+      const { nativeImage } = await import("electron");
+      let image = nativeImage.createFromBuffer(Buffer.from(png, "base64"));
+      if (image.isEmpty()) throw new Error("Chrome returned an empty page image.");
+      const size = image.getSize();
+      if (size.width !== viewport.width || size.height !== viewport.height)
+        image = image.resize(viewport);
+      else if (!clip) return png;
+      if (clip) image = image.crop(clip);
+      return image.toPNG().toString("base64");
+    },
     async sendCdp<T>(
       id: string,
       tabId: number,

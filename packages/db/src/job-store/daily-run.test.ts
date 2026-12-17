@@ -1536,4 +1536,208 @@ describe("daily run SQLite store", () => {
       recoverable!,
     ]);
   });
+
+  it("excludes jobs whose fit_json reports closed or blocked eligibility even if manually restored to Found", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+
+    const added = store.saveFoundJobs({
+      searchId: "s-elig",
+      jobs: [
+        { ...makeJob(1), company: "Open Co" },
+        { ...makeJob(2), company: "Blocked Co" },
+        { ...makeJob(3), company: "Closed Co" },
+      ],
+    }).added;
+    const [openId, blockedId, closedId] = added as [number, number, number];
+
+    store.setFit([
+      {
+        id: openId,
+        score: 85,
+        summary: "Good fit.",
+        reasons: [],
+        gaps: [],
+      },
+      {
+        id: blockedId,
+        score: 82,
+        summary: "Blocked on work authorization.",
+        reasons: [],
+        gaps: ["US work permit"],
+        eligibility: {
+          assessment: "blocked",
+          explanation: "US only.",
+          quote: "US only",
+          kind: "country_remote",
+          countries: ["US"],
+        },
+      },
+      {
+        id: closedId,
+        score: 80,
+        closed: true,
+        summary: "Posting closed.",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+
+    // Simulate user restoring blockedId and closedId to Found manually.
+    store.moveJobs({ selection: { ids: [blockedId, closedId] }, to: "found" });
+    expect(store.getJob(blockedId)?.stage).toBe("found");
+    expect(store.getJob(closedId)?.stage).toBe("found");
+
+    // Daily Run must not auto-shortlist blocked or closed fit verdicts.
+    expect(daily.findEligibleFoundJobsForCycle({ minFit: 70 })).toEqual([
+      openId,
+    ]);
+  });
+
+  it("withholds active-openings age bypass when activeFeedEvidence marks a posting absent from the latest complete read", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+
+    const [absentOldId, presentOldId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...makeJob(101),
+          sourceId: "src-active-feed",
+          postedAt: "2026-09-01T00:00:00.000Z",
+        },
+        {
+          ...makeJob(102),
+          sourceId: "src-active-feed",
+          postedAt: "2026-09-01T00:00:00.000Z",
+        },
+      ],
+    }).added as [number, number];
+
+    const presentUrl = store.getJob(presentOldId)!.url;
+    store.recordActiveFeedRead({
+      sourceId: "src-active-feed",
+      liveUrls: [presentUrl],
+      observedAt: Date.parse("2026-12-16T00:00:00.000Z"),
+    });
+    store.setFit([
+      {
+        id: absentOldId,
+        score: 88,
+        summary: "Earlier fit",
+        reasons: [],
+        gaps: [],
+      },
+      {
+        id: presentOldId,
+        score: 85,
+        summary: "Still live in active feed",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+
+    const eligible = daily.findEligibleFoundJobsForCycle({
+      minFit: 70,
+      postedAfterMs: Date.parse("2026-11-16T00:00:00.000Z"),
+      isActiveOpeningsJob: () => true,
+    });
+    expect(eligible).toEqual([presentOldId]);
+  });
+
+  it("retires failed non-recoverable wave preparations, preserves report outcomes, and excludes them from later cycles", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const resumes = createResumeStore(store);
+
+    const [failedPlaceId, readyId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(103), makeJob(104)],
+    }).added as [number, number];
+    store.setFit([
+      { id: failedPlaceId, score: 95, summary: "Fit", reasons: [], gaps: [] },
+      { id: readyId, score: 90, summary: "Fit", reasons: [], gaps: [] },
+    ]);
+
+    const cycle = daily.startCycle({
+      trigger: "manual",
+      startedAtMs: Date.parse("2026-12-16T10:00:00.000Z"),
+    });
+    daily.shortlistWave(cycle.id, [failedPlaceId, readyId]);
+    resumes.failWriting(
+      failedPlaceId,
+      "Requires US residence.",
+      resumes.startWritingLease(failedPlaceId, "original")!,
+      { postingResult: { category: "place", reason: "Requires US residence." } },
+    );
+    resumes.finishWriting(
+      readyId,
+      null,
+      resumes.startWritingLease(readyId, "original")!,
+    );
+
+    const retired = daily.retireFailedWavePreparations(cycle.id, [
+      failedPlaceId,
+      readyId,
+    ]);
+    expect(retired).toEqual([failedPlaceId]);
+
+    const report = daily.readReport({ cycleId: cycle.id });
+    expect(report?.preparation.jobs).toContainEqual(
+      expect.objectContaining({
+        jobId: failedPlaceId,
+        reason: "place",
+        detail: "Requires US residence.",
+      }),
+    );
+    // Ownership is withdrawn (`cycle_id = NULL`) so later cycles never re-pick it.
+    expect(
+      store
+        .sql("SELECT cycle_id FROM daily_run_shortlist WHERE job_id = ?")
+        .get(failedPlaceId),
+    ).toEqual({ cycle_id: null });
+    expect(daily.findEligibleFoundJobsForCycle({ minFit: 70 })).toEqual([
+      readyId,
+    ]);
+  });
+
+  it("requestStaleFits promotes only unlocked found fit_stale=0 jobs", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+
+    const [foundId, shortlistedId, closedId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(105), makeJob(106), makeJob(107)],
+    }).added as [number, number, number];
+    store.setFit([
+      { id: foundId, score: 85, summary: "Fit", reasons: [], gaps: [] },
+      { id: shortlistedId, score: 85, summary: "Fit", reasons: [], gaps: [] },
+      {
+        id: closedId,
+        score: 0,
+        closed: true,
+        summary: "Closed",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+    store.setStage([shortlistedId], "shortlisted");
+
+    expect(
+      daily.requestStaleFits([foundId, shortlistedId, closedId]),
+    ).toEqual([foundId]);
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(foundId),
+    ).toEqual({ fit_stale: 1 });
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(shortlistedId),
+    ).toEqual({ fit_stale: 0 });
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(closedId),
+    ).toEqual({ fit_stale: 0 });
+  });
 });

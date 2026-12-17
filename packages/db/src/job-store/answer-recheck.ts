@@ -1,9 +1,14 @@
 /**
  * When a waiting form reads the person's facts again. A change of facts
- * (Profile, Saved answers, an answer in Needs you) is recorded as a new
- * revision; the in-app model then reviews what changed against each waiting
- * form's open questions and names the forms the change helps. Only those
- * reopen. No code judges that two questions or two employers match.
+ * (Profile, Saved answers, an answer in Needs you, applying permissions) is
+ * recorded as a new revision; the in-app model then reviews what changed,
+ * with every current fact, against each waiting form's open questions and
+ * names the forms the change helps. Only those reopen. No code judges that
+ * two questions or two employers match, or that a change cannot help.
+ *
+ * Every fragment below reads only the links of the application's current
+ * attempt (`n.attempt=a.attempt`): an earlier attempt's unresolved link is
+ * history, never a reason to hold or skip the current form.
  */
 import { ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX } from "@nestor/contracts";
 import type { JobStore } from "./job-store";
@@ -20,7 +25,8 @@ import { HAS_APPLY_READY_RESUME } from "./shortlist-status";
 export const HAS_PENDING_PERSONAL_WORK = `EXISTS (
   SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
   LEFT JOIN needs_you_drafts d ON d.task_id=t.id
-  WHERE n.application_id=a.id AND t.resolved_at IS NULL AND (
+  WHERE n.application_id=a.id AND n.attempt=a.attempt
+    AND t.resolved_at IS NULL AND (
     t.parked_at IS NOT NULL OR length(trim(d.answer))>0
     OR n.task_id IN (
       SELECT task.value FROM needs_you_drafts g JOIN needs_you lead ON lead.id=g.task_id,
@@ -37,21 +43,28 @@ export const NOT_ELIGIBILITY_CONFLICT_CONFIRM = `NOT (${ELIGIBILITY_CONFIRM})`;
 
 export const HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM = `EXISTS (
   SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
-  WHERE n.application_id=a.id AND t.kind='question' AND t.resolved_at IS NULL
+  WHERE n.application_id=a.id AND n.attempt=a.attempt
+    AND t.kind='question' AND t.resolved_at IS NULL
     AND ${ELIGIBILITY_CONFIRM}
 )`;
 
 export const HAS_OPEN_ACCESS_HANDOFF = `EXISTS (
   SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
-  WHERE n.application_id=a.id AND t.kind<>'question' AND t.resolved_at IS NULL
+  WHERE n.application_id=a.id AND n.attempt=a.attempt
+    AND t.kind<>'question' AND t.resolved_at IS NULL
 )`;
 
+// A form waits on a fact while one of its current text or choice questions
+// is open. Another open question beside it (a file to upload, a fact only the
+// person has) never holds it back: a change that answers one question lets
+// Apply fill that one, and the rest stay with the person.
 const WAITING_ON_A_FACT = `a.state='needs_you' AND a.posting_closed=0
   AND a.disposition IS NULL AND a.submitted_at IS NULL
   AND NOT ${HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM}
   AND NOT ${HAS_OPEN_ACCESS_HANDOFF}
   AND EXISTS (SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
-    WHERE n.application_id=a.id AND t.kind='question' AND t.input<>'file'
+    WHERE n.application_id=a.id AND n.attempt=a.attempt
+      AND t.kind='question' AND t.input<>'file'
       AND t.resolved_at IS NULL AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM})`;
 
 /**
@@ -156,7 +169,8 @@ function readFacts(store: JobStore): Facts {
     savedAnswers: [
       ...store
         .sql(
-          `SELECT prompt AS question, answer, country, site_origin, needs_confirmation
+          `SELECT prompt AS question, answer, country, site_origin, needs_confirmation,
+             fact_key, option_fallback_json
            FROM form_answers ORDER BY id`,
         )
         .all()
@@ -166,6 +180,17 @@ function readFacts(store: JobStore): Facts {
           ...(row.country ? { country: row.country } : {}),
           usedOn: row.site_origin ? row.site_origin : "every site",
           ...(row.needs_confirmation ? { suggestionOnly: true } : {}),
+          // Present only when set, so earlier records of facts still compare.
+          ...(row.fact_key ? { factKey: row.fact_key } : {}),
+          // A rule such as "Albania when a list leaves out Kosovo" is a fact:
+          // adding or changing it must reach the forms waiting on that list.
+          ...(row.option_fallback_json
+            ? {
+                optionFallback: JSON.parse(
+                  String(row.option_fallback_json),
+                ) as unknown,
+              }
+            : {}),
         })),
       ...keptEmployerAnswers(store),
     ],
@@ -262,8 +287,17 @@ export type FactsRecheckQuestion = {
   input: string;
   choices: string[];
   site: string;
+  country?: string;
+  /** Why this particular field stopped Apply, even on a shared card. */
+  previousReason?: string;
+  /** Structured check marker Apply recorded when pausing on this field, if any. */
+  askCheck?: string;
+  /** True when Apply marked this question as specific to this role. */
+  roleSpecific?: true;
   /** What the asking model said about reuse, when it said anything. */
   answerScope?: string;
+  /** The asking model's canonical fact for this question, when it named one. */
+  factKey?: string;
 };
 
 export type FactsRecheckApplication = {
@@ -284,10 +318,16 @@ export type FactsRecheckReview = {
   applications: FactsRecheckApplication[];
   /**
    * What changed, by the revision a form last read. Null when that read
-   * predates the record of facts: the model gets `currentFacts` instead.
+   * predates the record of facts (its earlier facts are unknown).
    */
   changes: Record<string, FactChange[] | null>;
-  currentFacts?: Facts;
+  /**
+   * Every current fact: the Profile (with the original resume text and work
+   * history), saved answers and applying permissions. A change is judged
+   * against all of them (turning on "My CV history is complete" answers a
+   * prior-employment question only once the resume shows who is listed).
+   */
+  currentFacts: Facts;
 };
 
 type FactsSnapshotRow = {
@@ -364,6 +404,8 @@ export function factsRecheckReview(
     const snapshot = readFactsSnapshot(store, read);
     changes[`since_${read}`] = snapshot ? diffSnapshot(snapshot, now) : null;
   }
+  // A form the model already reviewed has nothing new when no fact differs
+  // from the ones that review saw. Any difference goes to the model.
   const unchangedSinceTriaged = new Map<number, boolean>();
   for (const form of forms) {
     if (
@@ -379,13 +421,27 @@ export function factsRecheckReview(
   }
   const questions = store
     .sql(
-      `SELECT n.application_id, t.id, t.input, t.multiple, t.options_json, t.answer_scope,
+      `SELECT n.application_id, t.id, t.input, t.multiple, t.answer_scope, t.fact_key,
+         COALESCE(json_extract(n.question_context_json,'$.options'), t.options_json) AS options_json,
+         COALESCE(json_extract(n.question_context_json,'$.country'), t.country) AS country,
+         json_extract(
+           COALESCE(json_extract(n.question_context_json,'$.askReasonJson'), t.ask_reason_json),
+           '$.detail'
+         ) AS previous_reason,
+         json_extract(
+           COALESCE(json_extract(n.question_context_json,'$.askReasonJson'), t.ask_reason_json),
+           '$.check'
+         ) AS ask_check,
+         json_extract(
+           COALESCE(json_extract(n.question_context_json,'$.askReasonJson'), t.ask_reason_json),
+           '$.roleSpecific'
+         ) AS role_specific,
          COALESCE(json_extract(n.question_context_json,'$.prompt'), t.prompt) AS prompt,
          COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin) AS site
        FROM application_needs_you n
        JOIN applications a ON a.id=n.application_id AND n.attempt=a.attempt
        JOIN needs_you t ON t.id=n.task_id
-       WHERE t.resolved_at IS NULL AND t.kind='question' AND t.input<>'file'
+       WHERE t.resolved_at IS NULL AND t.kind='question'
          AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
          AND n.application_id IN (SELECT value FROM json_each(?))
        ORDER BY t.id`,
@@ -397,6 +453,11 @@ export function factsRecheckReview(
     multiple: number;
     options_json: string;
     answer_scope: string | null;
+    fact_key: string | null;
+    country: string | null;
+    previous_reason: string | null;
+    ask_check: string | null;
+    role_specific: number | boolean | null;
     prompt: string;
     site: string;
   }>;
@@ -427,9 +488,19 @@ export function factsRecheckReview(
                 : row.input,
             choices: JSON.parse(row.options_json) as string[],
             site: row.site,
+            ...(row.country ? { country: row.country } : {}),
+            ...(row.previous_reason
+              ? { previousReason: row.previous_reason }
+              : {}),
+            ...(row.ask_check ? { askCheck: row.ask_check } : {}),
+            ...(row.role_specific ? { roleSpecific: true as const } : {}),
             ...(row.answer_scope ? { answerScope: row.answer_scope } : {}),
+            ...(row.fact_key ? { factKey: row.fact_key } : {}),
           })),
       }),
+    )
+    .filter((form) =>
+      form.openQuestions.some((question) => question.input !== "file"),
     );
   const used = new Set(applications.map((form) => form.changesSince));
   const shown = Object.fromEntries(
@@ -440,9 +511,7 @@ export function factsRecheckReview(
     considered: forms.map((form) => form.id),
     applications,
     changes: shown,
-    ...(Object.values(shown).some((value) => value === null)
-      ? { currentFacts: now }
-      : {}),
+    currentFacts: now,
   };
 }
 
@@ -491,6 +560,10 @@ export function recordFactsRecheck(
              SELECT facts_triaged FROM applications
              WHERE state IN ('queued','running','needs_you','ready','submitting')
                AND facts_triaged > 0
+             UNION
+             SELECT answer_recheck_revision FROM applications
+             WHERE state IN ('queued','running','needs_you','ready','submitting')
+               AND answer_recheck_revision IS NOT NULL
            )`,
       )
       .run();

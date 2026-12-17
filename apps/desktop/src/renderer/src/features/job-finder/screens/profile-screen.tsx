@@ -10,8 +10,6 @@ import type {
   ProfileSetupStep,
   ResumeImportFieldCandidateSummary,
   ResumeImportProgressEvent,
-  ResumeApplicationMode,
-  ResumeApproach,
   ResumeImportRun,
   ProfileOverview,
   ResumeTimelineRepairAction,
@@ -66,6 +64,7 @@ import {
   useProfileScreenForms,
 } from "./profile-screen-hooks";
 import { AskAssistantButton } from "../assistant/ask-assistant-button";
+import type { SiteDebugActions } from "../components/profile/profile-discovery-target-row";
 import { useAssistantContextSource } from "../assistant/assistant-provider";
 import {
   flattenDirtyFields,
@@ -154,6 +153,9 @@ export function ProfileScreen(props: {
     targetId: string,
     artifact: EditableSourceInstructionArtifact,
   ) => void;
+  /** Job sites' Check selected: Profile's bulk site check for these sites. */
+  onCheckSites?: SiteDebugActions["onCheckSites"];
+  isSiteCheckRunning?: boolean | undefined;
   onDiscardEdits?: (() => Promise<void>) | undefined;
   onPreserveEdits?:
     | ((
@@ -173,11 +175,6 @@ export function ProfileScreen(props: {
   resumeImportProgress: ResumeImportProgressEvent | null;
   profile: CandidateProfile;
   profileSetupState: ProfileSetupState;
-  /** The resume level preference lives in Profile (Preferences tab). */
-  resumeApplicationMode?: ResumeApplicationMode | null | undefined;
-  onUpdateResumeApproach?: (
-    approach: ResumeApproach,
-  ) => Promise<boolean | void> | void;
   searchPreferences: JobSearchPreferences;
   sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
 }) {
@@ -192,14 +189,14 @@ export function ProfileScreen(props: {
     onResumeProfileSetup,
     onRunSourceDebug,
     onSaveSourceInstructionArtifact,
+    onCheckSites,
+    isSiteCheckRunning,
     onSaveAll,
     latestResumeImportReviewCandidates,
     latestResumeImportRun,
     resumeImportProgress,
     profile,
     profileSetupState,
-    resumeApplicationMode,
-    onUpdateResumeApproach,
     searchPreferences,
     sourceInstructionArtifacts,
   } = props;
@@ -992,14 +989,10 @@ export function ProfileScreen(props: {
                       onSaveSourceInstructionArtifact={
                         onSaveSourceInstructionArtifact
                       }
+                      {...(onCheckSites ? { onCheckSites } : {})}
+                      isSiteCheckRunning={isSiteCheckRunning}
                       preferencesForm={preferencesForm}
                       profileForm={profileForm}
-                      {...(onUpdateResumeApproach
-                        ? {
-                            onResumeApproachChange: onUpdateResumeApproach,
-                            resumeApplicationMode,
-                          }
-                        : {})}
                       sourceInstructionArtifacts={sourceInstructionArtifacts}
                     />
                   )}

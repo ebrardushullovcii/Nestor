@@ -442,6 +442,15 @@ async function withWarmOpeningPrefix<T>(
   }
 }
 
+function clientContextWindowTokens(
+  client: AgentCapableJobFinderAiClient,
+): number | null {
+  const tokens = client.getStatus().modelContextWindowTokens;
+  return typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0
+    ? tokens
+    : null;
+}
+
 function createModelAdapter(
   client: AgentCapableJobFinderAiClient,
   conversationKey?: string,
@@ -1297,7 +1306,7 @@ export async function runResumeGenerationAgentTask(input: {
     "For full composition: Make the first compose_resume_proposal fit targetPageCount on the first render without needing a second rewrite pass. For two pages, aim to fill about 78–82% of the combined printable height (lengthBudget.firstDraftTargetLines body-line equivalents) so natural wrapping and keep-together page breaks land comfortably inside page 2 instead of spilling onto page 3. Use templateLayout's printable dimensions, approximateCharsPerBodyLine, approximateWordsPerBodyLine, estimatedFixedChromeLines, line heights, gaps, and keep-together blocks to budget rendered height before writing. Subtract templateLayout.estimatedFixedChromeLines (header, contacts, section/entry headings, padding, and page-break grouping) plus wrapped skills, education, credentials, and any retained projects or role summaries BEFORE allocating bullet lines. Every unrewritten project renders all of its saved lines, so explicitly shorten or mark lower-priority projects hidden:true when they would push past targetPageCount. The retained source counts are before wrapping, so divide each bullet's characters by templateLayout.approximateCharsPerBodyLine (counting a 25+ word bullet as 2–3 rendered lines) and charge the gaps between bullets. Count replacements once.",
     "For full drafts, use lengthBudget.targetSummaryWords (2–3 rendered lines) and lengthBudget.targetBulletWords (1–2 rendered lines) to estimate wrapping. The counts are layout estimates. Give the most relevant work room for distinct bullets, even if that means fewer elsewhere. Never pad the opening or pack separate achievements into a sentence to meet a word target. Keep skills around lengthBudget.approximateMaxSkills to estimate wrapping. Trim repeated duties, secondary detail and lower-priority skills first. Preserve decisive qualifications, the most relevant results and their exact figures. Follow the selected mode's coverage instructions.",
     "compose_resume_proposal renders the resume and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. The render measures layout. You are responsible for checking your wording against the cited facts and the selected mode's permissions before composing. Preserve those citations, jobRef links, inferred flags and assumption notes (including on structured novel skills in coreSkills/additionalSkills) when tightening. Never invent missing candidate facts, dates, or chronology. In every mode, use the candidate's stated facts and the selected level's permissions directly. Keep any permitted inferences linked to their sources with inferred:true and a brief assumption note so the person can review them in one pass before approving. Resolve unsupported wording yourself before composing. Never add line-by-line confirmation prompts or ask for permission inside the resume prose.",
-    "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
+    "templateSelection.personTemplateId is the resume template the person chose in Settings › Resumes. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
     "Translation targets start with languageFields. Apply jobLanguageFieldChanges for this posting, including its headline target, then apply the latest languageFieldChanges on revision. Each upsert replaces or adds entries by ID and removedIds removes entries. Apply each revision's changes to the opening job fields, keeping every ID it leaves unchanged.",
     "On revision, workingProposalRef names the applied writing tool call by tool call ID. Read its proposal argument from the recorded assistant call and apply any workingProposalChanges (set replaces whole top-level fields and removedKeys deletes them).",
     "The runtime preserves identity, chronology, selected strategy, and the final typed resume shape. Your job is to do the actual job-targeted writing within the mode-specific instructions above.",
@@ -1536,7 +1545,7 @@ export async function runResumeGenerationAgentTask(input: {
           : undefined;
       return compactOpenAiCompatibleUserPayload({
         operation: "createResumeDraft",
-        modelContextWindowTokens: 196_000,
+        modelContextWindowTokens: clientContextWindowTokens(input.client),
         systemPrompt: input.substantivePrompt,
         preserveFullPayload: true,
         userPayload: jsonSafe({
@@ -1896,7 +1905,7 @@ export async function runResumeImportStageAgentTask(input: {
     buildContext: ({ state, draft }) =>
       compactOpenAiCompatibleUserPayload({
         operation: "extractResumeImportStage",
-        modelContextWindowTokens: 196_000,
+        modelContextWindowTokens: clientContextWindowTokens(input.client),
         systemPrompt: `Resume import ${state.stage} tool task`,
         userPayload: jsonSafe({
           stage: state.stage,
@@ -2319,7 +2328,7 @@ export async function runProfileCopilotAgentTask(input: {
     buildContext: ({ state, draft, validationIssues }) =>
       compactOpenAiCompatibleUserPayload({
         operation: "reviseCandidateProfile",
-        modelContextWindowTokens: 196_000,
+        modelContextWindowTokens: clientContextWindowTokens(input.client),
         systemPrompt: "Profile Copilot tool task",
         userPayload: jsonSafe({
           request: state.request,
@@ -3039,7 +3048,7 @@ export async function runResumeEditAgentTask(input: {
     buildContext: ({ state, draft, validationIssues }) =>
       compactOpenAiCompatibleUserPayload({
         operation: "reviseResumeDraft",
-        modelContextWindowTokens: 196_000,
+        modelContextWindowTokens: clientContextWindowTokens(input.client),
         systemPrompt: "Guided résumé edit tool task",
         userPayload: jsonSafe({
           ...readableContext(state),

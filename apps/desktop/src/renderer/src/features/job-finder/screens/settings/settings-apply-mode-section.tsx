@@ -53,10 +53,12 @@ export function SettingsApplyModeSection(props: {
   headingId?: string;
   mode: ApplicationApplyMode;
   onSave: (input: { mode: ApplicationApplyMode }) => void | Promise<void>;
-  salaryDisclosure?: ApplicationSalaryDisclosureRule;
-  onSaveSalaryDisclosure?: (
-    value: ApplicationSalaryDisclosureRule,
-  ) => Promise<void>;
+  salaryDisclosure?: ApplicationSalaryDisclosureRule | undefined;
+  onSaveSalaryDisclosure?:
+    | ((value: ApplicationSalaryDisclosureRule) => Promise<void>)
+    | undefined;
+  convertSalaryCurrency?: boolean | undefined;
+  onSaveConvertSalaryCurrency?: ((value: boolean) => Promise<void>) | undefined;
   isSaving?: boolean;
   /** Optional starting setups rendered at the top of the Applying panel. */
   topSlot?: ReactNode;
@@ -66,6 +68,8 @@ export function SettingsApplyModeSection(props: {
   const { headingId, isSaving = false, mode, onSave } = props;
   const payId = useId();
   const payDescriptionId = useId();
+  const currencyId = useId();
+  const currencyDescriptionId = useId();
   const [payChoice, setPayChoice] = useState(
     props.salaryDisclosure ?? "pause_for_user",
   );
@@ -74,6 +78,14 @@ export function SettingsApplyModeSection(props: {
   useEffect(() => {
     setPayChoice(props.salaryDisclosure ?? "pause_for_user");
   }, [props.salaryDisclosure]);
+  const [convertCurrency, setConvertCurrency] = useState(
+    props.convertSalaryCurrency !== false,
+  );
+  const [currencySaving, setCurrencySaving] = useState(false);
+  const [currencyError, setCurrencyError] = useState<string | null>(null);
+  useEffect(() => {
+    setConvertCurrency(props.convertSalaryCurrency !== false);
+  }, [props.convertSalaryCurrency]);
   const choosePay = (checked: boolean) => {
     if (paySaving || isSaving || !props.onSaveSalaryDisclosure) return;
     const previous = payChoice;
@@ -88,6 +100,22 @@ export function SettingsApplyModeSection(props: {
         setPayError("Your pay choice did not save. Try again.");
       })
       .finally(() => setPaySaving(false));
+  };
+  const chooseConvertCurrency = (checked: boolean) => {
+    if (currencySaving || isSaving || !props.onSaveConvertSalaryCurrency) return;
+    const previous = convertCurrency;
+    setConvertCurrency(checked);
+    setCurrencySaving(true);
+    setCurrencyError(null);
+    void props
+      .onSaveConvertSalaryCurrency(checked)
+      .catch(() => {
+        setConvertCurrency(previous);
+        setCurrencyError(
+          "Your currency conversion choice did not save. Try again.",
+        );
+      })
+      .finally(() => setCurrencySaving(false));
   };
   const [selectedMode, setSelectedMode] = useState(mode);
   const [modeSave, setModeSave] = useState<ModeSaveState>({
@@ -210,6 +238,45 @@ export function SettingsApplyModeSection(props: {
             {payError}
           </p>
         ) : null}
+
+        <div className="mt-2 grid gap-2">
+          <div
+            className={cn(
+              "flex items-start justify-between gap-6",
+              SETTINGS_MEASURE_CLASS,
+            )}
+          >
+            <label
+              className="max-w-[70ch] text-(length:--text-body) font-medium text-foreground"
+              htmlFor={currencyId}
+            >
+              Convert saved pay to the employer’s currency
+            </label>
+            <Switch
+              id={currencyId}
+              checked={convertCurrency}
+              disabled={
+                isSaving || currencySaving || !props.onSaveConvertSalaryCurrency
+              }
+              aria-describedby={currencyDescriptionId}
+              onCheckedChange={chooseConvertCurrency}
+            />
+          </div>
+          <p
+            id={currencyDescriptionId}
+            className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft"
+          >
+            On (default): when a form asks for pay in another currency, Apply
+            converts your saved pay to the employer’s requested currency and
+            notes the rate used. Off: Apply pauses and asks you once instead.
+            Your choice saves when you change it.
+          </p>
+          {currencyError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {currencyError}
+            </p>
+          ) : null}
+        </div>
       </div>
 
       {props.children}

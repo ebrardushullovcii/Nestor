@@ -33,6 +33,13 @@ export async function readRenderedPageHtml(
     throw new Error("Only website pages can be read.");
   options.signal?.throwIfAborted();
   const page = await context.newPage();
+  const popups = new Set<Page>();
+  const trackPopup = (popup: Page) => {
+    if (popups.has(popup)) return;
+    popups.add(popup);
+    popup.on("popup", trackPopup);
+  };
+  page.on("popup", trackPopup);
   let activity = performance.now();
   const resources = new Set<string>();
   const progress = (phase: "started" | "finished", request: Request) => {
@@ -104,6 +111,18 @@ export async function readRenderedPageHtml(
   } finally {
     page.off("request", started);
     page.off("requestfinished", finished);
-    await page.close().catch(() => undefined);
+    page.off("popup", trackPopup);
+    for (const popup of popups) {
+      popup.off("popup", trackPopup);
+    }
+    await Promise.all(
+      [...popups].map(async (popup) => {
+        if (!popup.isClosed?.())
+          await popup.close({ runBeforeUnload: false }).catch(() => undefined);
+      }),
+    );
+    if (!page.isClosed?.()) {
+      await page.close({ runBeforeUnload: false }).catch(() => undefined);
+    }
   }
 }

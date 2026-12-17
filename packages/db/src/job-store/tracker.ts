@@ -50,6 +50,7 @@ import {
   readReplyCheckMemory,
   readReplyCheckState,
   recordAmbiguousReplies,
+  recordMailboxReceipts,
   resolvePossibleMatch,
   restoreAssignedPossibleMatch,
   reviewReplyChanges,
@@ -370,6 +371,12 @@ export function createTrackerStore(store: JobStore) {
     return row ?? null;
   };
 
+  const statusOfLabel = new Map(
+    (Object.entries(TRACKER_STATUS_LABEL) as [TrackerStatus, string][]).map(
+      ([status, label]) => [label, status],
+    ),
+  );
+
   const writeStatus = (jobId: number, status: TrackerStatus, at: number) => {
     sql(
       `UPDATE tracker
@@ -381,6 +388,106 @@ export function createTrackerStore(store: JobStore) {
       sql(
         "INSERT INTO tracker_events (job_id, kind, at, title, source) VALUES (?, 'status', ?, ?, 'manual')",
       ).run(jobId, at, TRACKER_STATUS_LABEL[status]).lastInsertRowid,
+    );
+  };
+
+  /**
+   * A reply or interview entry moves the status at the moment it is logged
+   * (addEvent, a mailbox check): the status entry written at that same
+   * moment belongs to it. Deleting the entry hands that status to the next
+   * remaining entry that still supports it, or else withdraws it: its status
+   * entry goes and the application returns to the status before it (Applied
+   * when nothing earlier was logged). A status the person set themselves, or
+   * any later change, is never touched. Undo restores all of it.
+   */
+  const settleStatusOfDeletedEvent = (
+    change: ReturnType<typeof undo.begin>,
+    event: { job_id: number; at: number },
+  ) => {
+    const row = sql(
+      "SELECT status, status_at, applied_at FROM tracker WHERE job_id = ?",
+    ).get(event.job_id) as
+      | { status: TrackerStatus; status_at: number; applied_at: number | null }
+      | undefined;
+    const caused = sql(
+      `SELECT id, at, title FROM tracker_events
+       WHERE job_id = ? AND kind = 'status'
+       ORDER BY at DESC, id DESC LIMIT 1`,
+    ).get(event.job_id) as { id: number; at: number; title: string } | undefined;
+    if (
+      !row ||
+      !caused ||
+      caused.at !== event.at ||
+      row.status_at !== caused.at ||
+      statusOfLabel.get(caused.title) !== row.status
+    )
+      return;
+    // An interview status rests on an interview; any other on a reply or one.
+    const supporting = sql(
+      `SELECT at FROM tracker_events
+       WHERE job_id = ? AND at >= ? AND (kind = 'interview' OR (kind = 'reply' AND ? = 0))
+       ORDER BY at, id LIMIT 1`,
+    ).get(event.job_id, caused.at, row.status === "interview" ? 1 : 0) as
+      | { at: number }
+      | undefined;
+    if (supporting?.at === caused.at) return;
+    change.capture({ table: "tracker", job_id: event.job_id });
+    change.capture({ table: "tracker_events", id: caused.id });
+    if (supporting) {
+      sql("UPDATE tracker_events SET at = ? WHERE id = ?").run(
+        supporting.at,
+        caused.id,
+      );
+      sql(
+        `UPDATE tracker
+         SET status_at = ?,
+             manual_status_at = CASE WHEN manual_status_at = ? THEN ? ELSE manual_status_at END
+         WHERE job_id = ?`,
+      ).run(supporting.at, caused.at, supporting.at, event.job_id);
+      return;
+    }
+    sql("DELETE FROM tracker_events WHERE id = ?").run(caused.id);
+    const before = sql(
+      `SELECT at, title, source, reply_source FROM tracker_events
+       WHERE job_id = ? AND kind = 'status' AND (at < ? OR (at = ? AND id < ?))
+       ORDER BY at DESC, id DESC LIMIT 1`,
+    ).get(event.job_id, caused.at, caused.at, caused.id) as
+      | {
+          at: number;
+          title: string;
+          source: "manual" | "mailbox";
+          reply_source: string | null;
+        }
+      | undefined;
+    const earlier = before && statusOfLabel.get(before.title);
+    if (before && earlier) {
+      sql(
+        `UPDATE tracker
+         SET status = ?, status_at = ?, status_change_id = ?, status_source = ?,
+             status_reply_source = ?, manual_status_at = ?
+         WHERE job_id = ?`,
+      ).run(
+        earlier,
+        before.at,
+        randomUUID(),
+        before.source,
+        before.source === "mailbox" ? before.reply_source : null,
+        before.source === "manual" ? before.at : null,
+        event.job_id,
+      );
+      return;
+    }
+    sql(
+      `UPDATE tracker
+       SET status = 'applied', status_at = ?, status_change_id = ?,
+           status_source = ?, status_reply_source = NULL, manual_status_at = ?
+       WHERE job_id = ?`,
+    ).run(
+      row.applied_at ?? caused.at,
+      randomUUID(),
+      row.applied_at === null ? "manual" : "apply",
+      row.applied_at === null ? caused.at : null,
+      event.job_id,
     );
   };
 
@@ -726,6 +833,8 @@ export function createTrackerStore(store: JobStore) {
         const change = undo.begin();
         change.capture({ table: "tracker_events", id });
         sql("DELETE FROM tracker_events WHERE id = ?").run(id);
+        if (event.kind === "reply" || event.kind === "interview")
+          settleStatusOfDeletedEvent(change, event);
         invalidateEmployerFitsForJobs([event.job_id]);
         changed([event.job_id]);
         return { deleted: true, ...change.finish() };
@@ -853,6 +962,11 @@ export function createTrackerStore(store: JobStore) {
       source: TrackerReplySource = "mailbox",
     ) {
       return isReplyMessageProcessed(store, finding, timeZone, source);
+    },
+
+    /** What a mailbox check found for sent applications' receipt emails. */
+    recordMailboxReceipts(input: Parameters<typeof recordMailboxReceipts>[1]): number {
+      return recordMailboxReceipts(store, input);
     },
 
     recordAmbiguousReplies(input: {

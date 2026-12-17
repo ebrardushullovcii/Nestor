@@ -112,6 +112,107 @@ describe("ApplicationDocumentLibrary", () => {
     ).toBeNull();
   });
 
+  it("saves the person's wording without requiring a profile or generating a draft", async () => {
+    const { job, applicationRecord } = createGrounding();
+    const original = await library.saveEditedCoverLetter({
+      job,
+      applicationRecord,
+      text: "My first letter.",
+    });
+    expect(original).toMatchObject({
+      authorship: "user_edited",
+      status: "approved",
+      revision: 1,
+      evidence: [{ source: "user_edit" }],
+      outputAsset: { kind: "cover_letter", sensitivity: "sensitive" },
+    });
+    const text = "Dear hiring team,\n\nMy revised letter.\n\nAlex";
+    const updated = await library.saveEditedCoverLetter({
+      job,
+      applicationRecord,
+      text: "  " + text + "\n",
+    });
+    expect(updated).toMatchObject({ id: original.id, revision: 2, content: text });
+    expect(updated.evidenceDigest).not.toEqual(original.evidenceDigest);
+    const reopened = new ApplicationDocumentLibrary(
+      path.join(temporaryDirectory, "documents"),
+      new CandidateAssetLibrary(path.join(temporaryDirectory, "assets")),
+    );
+    expect(await reopened.getLatestApprovedCoverLetter(job.id, applicationRecord.id)).toEqual(updated);
+    expect(await reopened.list({ jobId: job.id, applicationRecordId: applicationRecord.id }))
+      .toEqual({ documents: [updated], approvedRevisions: [] });
+    await expect(
+      reopened.saveEditedCoverLetter({
+        job,
+        applicationRecord: { id: applicationRecord.id, jobId: "another-job" },
+        text: "Other job",
+      }),
+    ).rejects.toThrow(/does not belong/);
+    expect(await reopened.getLatestApprovedCoverLetter(job.id, applicationRecord.id)).toEqual(updated);
+  });
+
+  it("makes the person's saved letter the one Apply reads next, over a letter the run wrote and approved earlier", async () => {
+    const grounding = createGrounding();
+    const proposed = await library.propose({
+      kind: "cover_letter",
+      grounding,
+      writtenContent: "The letter the run wrote and put on the form.",
+    });
+    const runLetter = await library.approve(proposed.id, proposed.revision);
+    expect(
+      await library.getLatestApprovedCoverLetter(
+        grounding.job.id,
+        grounding.applicationRecord.id,
+      ),
+    ).toMatchObject({ content: runLetter.content });
+    const text = "Dear team,\n\nThe letter I corrected after the fill.\n\nAlex";
+    const edited = await library.saveEditedCoverLetter({
+      job: grounding.job,
+      applicationRecord: grounding.applicationRecord,
+      text,
+    });
+    // Same document, a later revision: what the next Send or replay reads.
+    expect(edited).toMatchObject({
+      id: runLetter.id,
+      revision: runLetter.revision + 1,
+      content: text,
+      authorship: "user_edited",
+      status: "approved",
+    });
+    expect(
+      await library.getLatestApprovedCoverLetter(
+        grounding.job.id,
+        grounding.applicationRecord.id,
+      ),
+    ).toEqual(edited);
+    // Another job never sees this letter; a second application on the same job
+    // keeps its own approved edit without overwriting the first application's.
+    expect(
+      await library.getLatestApprovedCoverLetter(
+        "another-job",
+        grounding.applicationRecord.id,
+      ),
+    ).toBeNull();
+    const secondAppText = "Dear team,\n\nSecond attempt cover letter.\n\nAlex";
+    const secondAppEdited = await library.saveEditedCoverLetter({
+      job: grounding.job,
+      applicationRecord: { id: "application_2", jobId: grounding.job.id },
+      text: secondAppText,
+    });
+    expect(
+      await library.getLatestApprovedCoverLetter(
+        grounding.job.id,
+        "application_2",
+      ),
+    ).toEqual(secondAppEdited);
+    expect(
+      await library.getLatestApprovedCoverLetter(
+        grounding.job.id,
+        grounding.applicationRecord.id,
+      ),
+    ).toEqual(edited);
+  });
+
   it("proposes only profile-backed text with exact job and question lineage", async () => {
     const base = createGrounding();
     const grounding = {

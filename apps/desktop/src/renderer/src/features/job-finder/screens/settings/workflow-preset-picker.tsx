@@ -220,7 +220,7 @@ export function WorkflowPresetPicker(props: {
         setCurrentApproach(patch.resumeApproach);
       }
 
-      // 4. Daily run schedule & fit/cap defaults
+      // 4. Daily run schedule & fit defaults (never imposes an implicit send cap)
       if (nestor?.dailyRun?.update) {
         const updatedDaily = await nestor.dailyRun.update(patch.dailyRun);
         setDailyRun(updatedDaily);

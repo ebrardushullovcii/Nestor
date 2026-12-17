@@ -241,7 +241,7 @@ export function AnswerTogether({ taskIds, formText, refresh, onClose, onSaved, o
                 <div className="flex flex-wrap items-start gap-2">
                   <label className="flex min-w-0 flex-1 basis-56 cursor-pointer items-start gap-3">
                     <Checkbox
-                      className="mt-0.5"
+                      className="translate-y-0.5"
                       checked={selected}
                       aria-label={role}
                       disabled={busy}

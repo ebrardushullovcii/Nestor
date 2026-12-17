@@ -175,6 +175,7 @@ beforeEach(() => {
                   summary: null,
                   detail: preparationDetail,
                   sentResume,
+                  mailboxReceipt: applications.getMailboxReceipt(id),
                   earlierPdfUpload,
                   resumeFileName: "Resume - Northfield.pdf",
                   reviewCard: missingReviewCard
@@ -548,6 +549,27 @@ describe("Applications", () => {
     });
     expect(ready.hasAttribute("aria-busy")).toBe(false);
   });
+
+  it.each(["receipt_observed", "no_receipt_observed"] as const)(
+    "shows the mailbox result for the current send only (%s)",
+    async (result) => {
+      const jobId = ids[0]!;
+      const sent = createApplicationStore(store).forJobs([jobId])[0]!;
+      const checked = Date.parse("2026-12-14T11:15:00Z");
+      store.sql(`INSERT INTO application_mailbox_receipts
+        (application_id,attempt,result,received_at,checked_at)
+        SELECT id,attempt,?,?,? FROM applications WHERE job_id=?`)
+        .run(result, result === "receipt_observed" ? checked - 60_000 : null, checked, jobId);
+      renderScreen(`/job-finder/applications?jobId=${jobId}`);
+      const found = result === "receipt_observed";
+      const line = await screen.findByText(found ? /Email confirmed receipt/ : /No confirmation email found/);
+      expect(line.querySelector("time")?.dateTime)
+        .toBe(new Date(found ? checked - 60_000 : checked).toISOString());
+      if (found) expect(screen.queryByText(/No submission receipt/)).toBeNull();
+      store.sql("UPDATE applications SET attempt=attempt+1 WHERE id=?").run(sent.id);
+      expect(createApplicationStore(store).getMailboxReceipt(sent.id)).toBeUndefined();
+    },
+  );
 
   it("opens the archived PDF by id and copies every answer even while filtering", async () => {
     const jobId = ids[0]!;
@@ -2553,10 +2575,22 @@ describe("Applications", () => {
     expect(within(detail).queryByText(/\["Writing/u)).toBeNull();
     expect(within(detail).getByText("Resume - Northfield.pdf")).toBeTruthy();
 
+    openApplication.mockResolvedValueOnce({
+      opened: true,
+      retained: true,
+      reopenedStep: {
+        saved: { index: 4, total: 4 },
+        current: { index: 1, total: 4 },
+      },
+    });
     fireEvent.click(
       within(detail).getByRole("button", { name: "Open application" }),
     );
     await waitFor(() => expect(openApplication).toHaveBeenCalledTimes(1));
+
+    await screen.findByText(
+      "Answers restored. The site opened at step 1 of 4. You left off at step 4.",
+    );
 
     fireEvent.click(within(detail).getByRole("button", { name: "Stop" }));
     await screen.findByText("Application stopped.");
@@ -3162,6 +3196,48 @@ describe("saved application views", () => {
 });
 
 describe("an application waiting on the person", () => {
+  it("offers review recovery after a failed start without retrying an autonomous send", async () => {
+    applyWrites(ids[1]!, "state = 'failed', attempt = 3");
+    const finder = window.nestor.jobFinder;
+    const read = finder.getApplicationDetails;
+    const refill = vi.fn().mockResolvedValue(true);
+    Object.assign(finder, {
+      refillApplication: refill,
+      getApplicationDetails: async (input: { id: number }) => ({
+        ...(await read(input)), failedQuestionReview: true,
+      }),
+    });
+    renderScreen();
+    fireEvent.click(await screen.findByRole("button", { name: /^Northfield 2,/ }));
+    fireEvent.click(await screen.findByText("Restore the previous draft"));
+    fireEvent.click(await screen.findByRole("button", { name: "Refill for review" }));
+    expect(refill).toHaveBeenCalledExactlyOnceWith({
+      id: createApplicationStore(store).forJobs([ids[1]!])[0]!.id, attempt: 3,
+    });
+    expect(finder.sendApplication).not.toHaveBeenCalled();
+  });
+
+  it("offers an explicit refill for review on a lost draft without pressing Open or Send", async () => {
+    applyWrites(ids[1]!, "state = 'needs_you', attempt = 2");
+    const refill = vi.fn().mockResolvedValue(true);
+    Object.assign(window.nestor.jobFinder, { refillApplication: refill });
+    Object.assign(window.nestor, { needsYou: { run: (name: string) =>
+      Promise.resolve(name === "application_needs" ? [{ id: 42, kind: "question" }] : []),
+    } });
+    renderScreen();
+    fireEvent.click(await screen.findByRole("button", { name: /^Northfield 2,/ }));
+    fireEvent.click(await screen.findByText("Did the form open blank?"));
+    const button = await screen.findByRole("button", { name: "Refill for review" });
+    expect(refill).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByText("Refilling for review")).toBeTruthy();
+    expect(refill).toHaveBeenCalledExactlyOnceWith({
+      id: createApplicationStore(store).forJobs([ids[1]!])[0]!.id, attempt: 2,
+    });
+    expect(window.nestor.jobFinder.openApplication).not.toHaveBeenCalled();
+    expect(window.nestor.jobFinder.sendApplication).not.toHaveBeenCalled();
+  });
+
   it("leads with Answer in Needs you, opening Needs you on its question", async () => {
     applyWrites(ids[1]!, "state = 'needs_you'");
     const run = vi.fn((name: string) =>

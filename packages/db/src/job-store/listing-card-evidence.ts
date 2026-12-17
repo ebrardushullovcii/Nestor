@@ -7,6 +7,7 @@ import {
   normalizeCardText,
   normalizeLegacyV3CardText,
   normalizeListingWhitespace,
+  normalizePreInlineAgeV3CardText,
 } from "./listing-text-normalize";
 import { effectiveSubmittedLedgerOutcomes } from "./sent-postings";
 import type { Statements } from "./statements";
@@ -296,6 +297,31 @@ function legacyV3CardFingerprint(card: ListingCard): string {
   })}`;
 }
 
+function preInlineAgeV3CardFingerprint(card: ListingCard): string {
+  return `${CARD_FINGERPRINT_VERSION}${hash({
+    title: card.title,
+    text: normalizePreInlineAgeV3CardText(card.text),
+    company: card.companyHint,
+    location: card.locationHint,
+    closed: card.closed ?? false,
+    sourceJobId: card.sourceJobId,
+    listingText:
+      card.listingText === undefined ? undefined : text(card.listingText),
+    providerFacts: card.providerFacts
+      ? {
+          company: card.providerFacts.company,
+          location: card.providerFacts.location,
+          workModes: [...card.providerFacts.workModes].sort(),
+          employmentType: card.providerFacts.employmentType,
+          salaryText: card.providerFacts.salaryText,
+          applyUrl: card.providerFacts.applyUrl
+            ? normalizeUrl(card.providerFacts.applyUrl)
+            : card.providerFacts.applyUrl,
+        }
+      : undefined,
+  })}`;
+}
+
 interface StoredListing {
   id: number;
   title: string;
@@ -570,7 +596,9 @@ export function prepareListingCards(
     cards: cards.map((card) => {
       const fingerprint = cardFingerprint(card),
         url = normalizeUrl(card.url);
-      let match = findJob.get(`url:${url}`) as { job_id: number } | undefined;
+      let match =
+        (findJob.get(`url:${url}`) as { job_id: number } | undefined) ??
+        (findJob.get(`alias:${url}`) as { job_id: number } | undefined);
       let matchedById = false;
       if (!match && card.sourceJobId?.trim()) {
         match = findJob.get(
@@ -643,7 +671,8 @@ export function prepareListingCards(
           alreadyMigrated &&
           !card.closed &&
           prior.record_fingerprint === recordFingerprint &&
-          prior.fingerprint === legacyV3CardFingerprint(card);
+          (prior.fingerprint === legacyV3CardFingerprint(card) ||
+            prior.fingerprint === preInlineAgeV3CardFingerprint(card));
         const isProviderComplete =
           card.providerFacts !== undefined &&
           card.listingText !== undefined &&

@@ -5,7 +5,15 @@
  * the same question keeps asking until some unrelated fact changes.
  * Synthetic employers only.
  */
-import type { FoundJob } from "@nestor/contracts";
+import {
+  AiBehaviorPreferenceSchema,
+  defaultPreApprovedDeclarations,
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS,
+  eligibilityConflictConfirmKey,
+  NEW_PROFILE_BROWSER_PERMISSIONS,
+  type FoundJob,
+} from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
@@ -15,7 +23,10 @@ import {
   openJobStore,
   type JobStore,
 } from "./job-store";
-import { createPreferencesStore } from "./preferences-store";
+import {
+  createPreferencesStore,
+  readApplyingPermissions,
+} from "./preferences-store";
 import { createProfileStore } from "./profile-store";
 
 const stores: JobStore[] = [];
@@ -102,6 +113,33 @@ const revision = (jobs: JobStore) =>
       .sql("SELECT revision FROM application_facts_revision WHERE id=1")
       .get() as { revision: number }
   ).revision;
+
+it("shows why Apply stopped at a required declaration before reconsidering representation", () => {
+  const { jobs, applications, orbitA } = setup();
+  const detail = "The person must certify that no AI was used. Drafting permission cannot make that true.";
+  applications.needsYou.request({
+    applicationId: orbitA.id,
+    attempt: orbitA.attempt,
+    fieldKey: "certification",
+    kind: "question",
+    key: "certification",
+    prompt: "Confirm the declaration",
+    scope: { siteOrigin: ORIGIN, country: "GB" },
+    input: "choice",
+    options: ["I certify"],
+    askReason: { kind: "no_source", detail },
+  });
+  createPreferencesStore(jobs).settings.patch({
+    fields: { "aiBehavior.applying.representMe": true },
+  });
+  const review = applications.factsRecheck.review(Date.now() + 60_000)!;
+  expect(review.applications[0]?.openQuestions[0]).toMatchObject({
+    question: "Confirm the declaration",
+    previousReason: detail,
+    choices: ["I certify"],
+    country: "GB",
+  });
+});
 
 it("shows the model an answer kept to one employer when it reviews that employer's other waiting roles", () => {
   const { jobs, applications, orbitA, orbitB, meadow, ask } = setup();
@@ -811,4 +849,393 @@ it("does not advance facts revision for local-only conditional eligibility answe
   const revBeforeUndoElig = revision(jobs);
   expect(memory.undoBulk({ undoId: reusableSaved.undoId! }).skipped).toBe(0);
   expect(revision(jobs)).toBeGreaterThan(revBeforeUndoElig);
+});
+
+it("passes structured ask metadata even through null question_context askReasonJson, reviews a form that also waits on a file, settles an undone permission with zero review apps, and withdraws unstarted permission reopenings", () => {
+  const { jobs, applications, orbitA, orbitB, meadow } = setup();
+  const settled = () => Date.now() + 60_000;
+  const prefs = createPreferencesStore(jobs);
+
+  // Orbit A: personal declaration whose question_context_json has askReasonJson: null (as after card consolidation).
+  const certReq = applications.needsYou.request({
+    applicationId: orbitA.id,
+    attempt: orbitA.attempt,
+    fieldKey: "no-ai-cert",
+    kind: "question",
+    key: "no-ai-cert",
+    scope: { siteOrigin: ORIGIN, country: "GB" },
+    prompt: "I certify I did not use AI to complete this application.",
+    input: "choice",
+    options: ["I certify"],
+    askReason: {
+      kind: "no_source",
+      check: "personal_declaration",
+      roleSpecific: true,
+      detail: "Mandatory certification of unaided human authorship.",
+    },
+  });
+  if (certReq.status !== "needs_you") throw new Error(certReq.status);
+  jobs
+    .sql(
+      "UPDATE application_needs_you SET question_context_json=? WHERE application_id=? AND task_id=?",
+    )
+    .run(
+      JSON.stringify({ prompt: certReq.task.prompt, askReasonJson: null }),
+      orbitA.id,
+      certReq.task.id,
+    );
+
+  // Orbit B: waiting on BOTH a text question AND an open file upload. The
+  // upload stays with the person; the text question can still be answered.
+  const orbitBMotiv = applications.needsYou.request({
+    applicationId: orbitB.id,
+    attempt: orbitB.attempt,
+    fieldKey: "motiv-b",
+    kind: "question",
+    key: "motiv-b",
+    scope: { siteOrigin: ORIGIN },
+    prompt: "In your own words, why Orbit?",
+    input: "text",
+    options: [],
+  });
+  const orbitBPortfolio = applications.needsYou.request({
+    applicationId: orbitB.id,
+    attempt: orbitB.attempt,
+    fieldKey: "portfolio-b",
+    kind: "question",
+    key: "portfolio-b",
+    scope: { siteOrigin: ORIGIN },
+    prompt: "Upload portfolio PDF",
+    input: "file",
+    options: [],
+  });
+  if (
+    orbitBMotiv.status !== "needs_you" ||
+    orbitBPortfolio.status !== "needs_you"
+  )
+    throw new Error("expected needs_you");
+
+  // Meadow: ordinary own-words motivation question that representMe=true helps.
+  const meadowReq = applications.needsYou.request({
+    applicationId: meadow.id,
+    attempt: meadow.attempt,
+    fieldKey: "motiv-m",
+    kind: "question",
+    key: "motiv-m",
+    scope: { siteOrigin: ORIGIN },
+    prompt: "In your own words, why Meadow?",
+    input: "text",
+    options: [],
+  });
+  if (meadowReq.status !== "needs_you") throw new Error(meadowReq.status);
+
+  // Turning representMe ON: Orbit B is reviewed with its upload shown beside
+  // its text question; Orbit A preserves previousReason/askCheck/roleSpecific
+  // despite null askReasonJson in link context.
+  prefs.settings.patch({ fields: { "aiBehavior.applying.representMe": true } });
+  const reviewOn = applications.factsRecheck.review(settled())!;
+  expect(reviewOn.considered).toEqual([orbitA.id, orbitB.id, meadow.id]);
+  expect(reviewOn.applications.map((form) => form.applicationId)).toEqual([
+    orbitA.id,
+    orbitB.id,
+    meadow.id,
+  ]);
+  expect(reviewOn.applications[0]?.openQuestions[0]).toMatchObject({
+    question: "I certify I did not use AI to complete this application.",
+    previousReason: "Mandatory certification of unaided human authorship.",
+    askCheck: "personal_declaration",
+    roleSpecific: true,
+  });
+  expect(
+    reviewOn.applications[1]?.openQuestions.map((question) => [
+      question.questionId,
+      question.input,
+    ]),
+  ).toEqual([
+    [orbitBMotiv.task.id, "text"],
+    [orbitBPortfolio.task.id, "file"],
+  ]);
+
+  // Model reopens ONLY Meadow; Orbit A and B stay parked at facts_triaged = reviewOn.revision.
+  expect(
+    applications.factsRecheck.record(reviewOn.revision, reviewOn.considered, [
+      meadow.id,
+    ]),
+  ).toEqual([meadow.id]);
+
+  // Turning representMe back OFF BEFORE Meadow is claimed withdraws Meadow's
+  // unstarted permission reopening. Every form is back to the facts it last
+  // read, so nothing is new and no application goes to the model.
+  prefs.settings.patch({ fields: { "aiBehavior.applying.representMe": false } });
+  const meadowRow = jobs
+    .sql(
+      "SELECT answer_recheck_at, answer_recheck_revision FROM applications WHERE id=?",
+    )
+    .get(meadow.id) as {
+    answer_recheck_at: number | null;
+    answer_recheck_revision: number | null;
+  };
+  expect(meadowRow).toEqual({
+    answer_recheck_at: null,
+    answer_recheck_revision: null,
+  });
+
+  const reviewOff = applications.factsRecheck.review(settled())!;
+  expect(reviewOff.considered).toEqual([orbitA.id, orbitB.id, meadow.id]);
+  expect(reviewOff.applications).toEqual([]);
+  expect(reviewOff.changes).toEqual({});
+  applications.factsRecheck.record(
+    reviewOff.revision,
+    reviewOff.considered,
+    [],
+  );
+  expect(applications.factsRecheck.review(settled())).toBeNull();
+});
+
+it("reconsiders only the affected multi-question form once a person-only question is answered privately after an earlier permission change", () => {
+  const { jobs, applications, orbitA, meadow } = setup();
+  const settled = () => Date.now() + 60_000;
+  const prefs = createPreferencesStore(jobs);
+
+  // Orbit A waits on BOTH an own-words motivation question AND a personal no-AI certification.
+  const motiv = applications.needsYou.request({
+    applicationId: orbitA.id,
+    attempt: orbitA.attempt,
+    fieldKey: "motiv-a",
+    kind: "question",
+    key: "motiv-a",
+    scope: { siteOrigin: ORIGIN },
+    prompt: "In your own words, why Orbit?",
+    input: "text",
+    options: [],
+  });
+  const cert = applications.needsYou.request({
+    applicationId: orbitA.id,
+    attempt: orbitA.attempt,
+    fieldKey: "cert-a",
+    kind: "question",
+    key: "cert-a",
+    scope: { siteOrigin: ORIGIN },
+    prompt: "Confirm you wrote this application without AI.",
+    input: "choice",
+    options: ["I confirm"],
+  });
+  // Meadow waits only on an unrelated personal fact.
+  const meadowQ = applications.needsYou.request({
+    applicationId: meadow.id,
+    attempt: meadow.attempt,
+    fieldKey: "call-m",
+    kind: "question",
+    key: "call-m",
+    scope: { siteOrigin: ORIGIN },
+    prompt: "When can we schedule an intro call?",
+    input: "text",
+    options: [],
+  });
+  if (
+    motiv.status !== "needs_you" ||
+    cert.status !== "needs_you" ||
+    meadowQ.status !== "needs_you"
+  ) {
+    throw new Error("expected needs_you");
+  }
+
+  // Turning representMe ON: model defers Orbit A while cert is still unresolved, and declines Meadow.
+  prefs.settings.patch({ fields: { "aiBehavior.applying.representMe": true } });
+  const firstReview = applications.factsRecheck.review(settled())!;
+  expect(firstReview.applications.map((form) => form.applicationId)).toEqual([
+    orbitA.id,
+    meadow.id,
+  ]);
+  applications.factsRecheck.record(
+    firstReview.revision,
+    firstReview.considered,
+    [],
+  );
+  expect(applications.factsRecheck.review(settled())).toBeNull();
+
+  // Person answers Orbit A's personal certification privately (remember: false -> revision does NOT advance).
+  const revBefore = revision(jobs);
+  expect(
+    applications.needsYou.answer({
+      id: cert.task.id,
+      answer: "I confirm",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 0 });
+  expect(revision(jobs)).toBe(revBefore);
+
+  // ONLY Orbit A re-enters factsRecheck with just its remaining motivation question and the unseen representMe=true diff; Meadow stays untouched.
+  const followUp = applications.factsRecheck.review(settled())!;
+  expect(followUp.considered).toEqual([orbitA.id]);
+  expect(followUp.applications).toHaveLength(1);
+  expect(followUp.applications[0]).toMatchObject({
+    applicationId: orbitA.id,
+    openQuestions: [
+      expect.objectContaining({
+        questionId: motiv.task.id,
+        question: "In your own words, why Orbit?",
+      }),
+    ],
+  });
+  expect(followUp.changes[followUp.applications[0]!.changesSince]).toEqual(
+    expect.arrayContaining([
+      { fact: "permissions.representMe", before: false, after: true },
+    ]),
+  );
+});
+
+it("keeps initial, legacy and new profile defaults explicit and preserves new-profile defaults when Always apply is chosen before preferences initialization", () => {
+  // 1) Initial DB (before createPreferencesStore has created profile_settings):
+  const initialDb = openJobStore(":memory:");
+  stores.push(initialDb);
+  expect(readApplyingPermissions(initialDb)).toEqual({
+    representMe: false,
+    preApprovedDeclarations: [...defaultPreApprovedDeclarations].sort(),
+    salaryDisclosure: "answer_from_profile",
+  });
+
+  // Choosing "Always apply" on an eligibility conflict card on an initial DB must seed
+  // full new-profile defaults (4 declarations, salaryDisclosure=answer_from_profile, all 4 browser permissions ON).
+  const apps = createApplicationStore(initialDb);
+  const { added } = initialDb.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        title: "Backend Engineer",
+        company: "Initial Co",
+        location: "London, United Kingdom",
+        workModes: ["hybrid"],
+        url: `${ORIGIN}/jobs/init-1`,
+        applyUrl: null,
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "init-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Synthetic listing",
+      },
+    ],
+  });
+  approveOriginalResumesForTests(initialDb, added);
+  apps.applyJobs({ selection: { ids: added } });
+  const claimed = apps.claimNext()!;
+  const confirmKey = eligibilityConflictConfirmKey(claimed.id);
+  const req = apps.needsYou.request(
+    {
+      applicationId: claimed.id,
+      attempt: claimed.attempt,
+      fieldKey: confirmKey,
+      kind: "question",
+      key: confirmKey,
+      scope: { siteOrigin: ORIGIN },
+      prompt: "Confirm applying despite UK right-to-work conflict?",
+      input: "choice",
+      options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+      reusePrompt: false,
+      answerScope: "employer",
+      askReason: {
+        kind: "no_source",
+        check: "eligibility_conflict_confirmation",
+        detail: "UK right to work required.",
+        eligibilityConflict: {
+          kind: "work_authorization",
+          requirement: "UK right to work required.",
+          applicantFact: "No UK permit.",
+        },
+      },
+    },
+    { reuseAnswers: false, degradeOnConflict: true },
+  );
+  if (req.status !== "needs_you") throw new Error(req.status);
+
+  // Eligibility confirmation cards must NEVER leak into openQuestions or openFactQuestions.
+  expect(apps.needsYou.openQuestions()).toEqual([]);
+  expect(apps.needsYou.openFactQuestions(claimed.id)).toEqual([]);
+
+  const answered = apps.needsYou.answerGroup({
+    taskIds: [req.task.id],
+    applicationIds: [claimed.id],
+    answerScope: "employer",
+    answer: ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  });
+  expect(answered.resolved).toBe(1);
+  expect(answered.undoId).not.toBeNull();
+
+  const prefs = createPreferencesStore(initialDb);
+  const afterAlways = prefs.settings.read();
+  const afterApplying = AiBehaviorPreferenceSchema.parse(
+    afterAlways.aiBehavior ?? {},
+  );
+  expect(afterAlways.salaryDisclosure).toBe("answer_from_profile");
+  expect(afterApplying.browserPermissions).toEqual(
+    NEW_PROFILE_BROWSER_PERMISSIONS,
+  );
+  expect(afterApplying.applying).toMatchObject({
+    representMe: false,
+    workHistoryComplete: false,
+    eligibilityConflictBehavior: "always_apply",
+    preApprovedDeclarations: [...defaultPreApprovedDeclarations],
+  });
+
+  // Undo restores ask_once while keeping all new-profile defaults intact.
+  expect(apps.needsYou.undoBulk({ undoId: answered.undoId! }).skipped).toBe(0);
+  const afterUndo = prefs.settings.read();
+  expect(afterUndo.salaryDisclosure).toBe("answer_from_profile");
+  expect(
+    AiBehaviorPreferenceSchema.parse(afterUndo.aiBehavior ?? {}).applying,
+  ).toMatchObject({
+    representMe: false,
+    workHistoryComplete: false,
+    eligibilityConflictBehavior: "ask_once",
+    preApprovedDeclarations: [...defaultPreApprovedDeclarations],
+  });
+
+  // 2) Legacy DB row with NULL optional columns reads explicit safe legacy defaults.
+  const legacyDb = openJobStore(":memory:");
+  stores.push(legacyDb);
+  const legacyPrefs = createPreferencesStore(legacyDb);
+  legacyDb
+    .sql(
+      `UPDATE profile_settings SET
+         salary_disclosure = NULL,
+         ai_behavior_applying_represent_me = NULL,
+         ai_behavior_applying_work_history_complete = NULL,
+         ai_behavior_applying_eligibility_conflict_behavior = NULL,
+         ai_behavior_browser_permissions_solve_captchas = NULL,
+         ai_behavior_browser_permissions_sign_in = NULL,
+         ai_behavior_browser_permissions_google_sign_in = NULL,
+         ai_behavior_browser_permissions_create_accounts = NULL
+       WHERE id = 1`,
+    )
+    .run();
+  const legacyRead = legacyPrefs.settings.read();
+  expect(legacyRead.salaryDisclosure).toBe("pause_for_user");
+  expect(
+    AiBehaviorPreferenceSchema.parse(legacyRead.aiBehavior ?? {}),
+  ).toMatchObject({
+    applying: {
+      representMe: false,
+      workHistoryComplete: false,
+      eligibilityConflictBehavior: "ask_once",
+      preApprovedDeclarations: [...defaultPreApprovedDeclarations],
+    },
+    browserPermissions: {
+      solveCaptchas: true,
+      signIn: true,
+      googleSignIn: true,
+      createAccounts: true,
+    },
+  });
+  expect(readApplyingPermissions(legacyDb)).toEqual({
+    representMe: false,
+    preApprovedDeclarations: [...defaultPreApprovedDeclarations].sort(),
+    salaryDisclosure: "pause_for_user",
+  });
 });

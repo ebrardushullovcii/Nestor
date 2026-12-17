@@ -45,7 +45,7 @@ initConnection({
     stopMeeting()
     // Nestor is gone: its waiting cards and badges would promise a handover nobody receives. The attachments stay, so
     // a quick reconnect finds its tabs as they were.
-    void clearAllPageStatuses()
+    clearAllPageStatuses()
   },
 })
 

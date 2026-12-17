@@ -109,6 +109,11 @@ function SettingsProbe() {
   return <p>Settings opened at {useLocation().hash}</p>;
 }
 
+function ProfileProbe() {
+  const params = new URLSearchParams(useLocation().search);
+  return <p>Profile opened at {params.get("section")} on {params.get("focus")}</p>;
+}
+
 function renderHome() {
   render(
     <MemoryRouter initialEntries={["/job-finder/home"]}>
@@ -121,6 +126,7 @@ function renderHome() {
         <Route element={<p>Find jobs opened</p>} path="/job-finder/discovery" />
         <Route element={<NeedsYouProbe />} path="/job-finder/actions" />
         <Route element={<SettingsProbe />} path="/job-finder/settings" />
+        <Route element={<ProfileProbe />} path="/job-finder/profile" />
       </Routes>
     </MemoryRouter>,
   );
@@ -346,6 +352,8 @@ describe("Home", () => {
     renderHome();
     expect(await screen.findByText("Sign back in to 2 job boards")).toBeTruthy();
     expect(screen.getByText(/remotive\.com, kosovajob\.com/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Open Job sites/ }));
+    expect(await screen.findByText("Profile opened at sources on job-sources")).toBeTruthy();
   });
 
   it("keeps uncertain sends actionable without claiming that nothing was sent", async () => {

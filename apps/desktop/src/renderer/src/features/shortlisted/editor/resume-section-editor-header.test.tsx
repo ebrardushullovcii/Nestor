@@ -180,4 +180,45 @@ describe("ResumeSectionHeaderActions", () => {
       screen.queryByRole("button", { name: "Reset to chronology" }),
     ).toBeNull();
   });
+
+  it("offers Delete section when onDelete is provided and disables it when locked", () => {
+    const onDelete = vi.fn();
+    render(
+      <ResumeSectionHeaderActions
+        bodyId="section-body"
+        disabled={false}
+        isExpanded
+        onDelete={onDelete}
+        onPatch={vi.fn()}
+        onToggleExpanded={vi.fn()}
+        section={buildSection()}
+      />,
+    );
+    const deleteButton = screen.getByRole("button", {
+      name: "Delete Experience section",
+    });
+    expect(deleteButton.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(deleteButton);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const onDeleteLocked = vi.fn();
+    render(
+      <ResumeSectionHeaderActions
+        bodyId="section-body"
+        disabled={false}
+        isExpanded
+        onDelete={onDeleteLocked}
+        onPatch={vi.fn()}
+        onToggleExpanded={vi.fn()}
+        section={buildSection({ locked: true })}
+      />,
+    );
+    const lockedDelete = screen.getByRole("button", {
+      name: "Delete Experience section",
+    });
+    expect(lockedDelete.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(lockedDelete);
+    expect(onDeleteLocked).not.toHaveBeenCalled();
+  });
 });

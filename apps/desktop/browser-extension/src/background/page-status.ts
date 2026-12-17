@@ -64,11 +64,14 @@ async function inject(tabId: number): Promise<void> {
 }
 
 /** Messages the tab's card script, injecting it first. Pages that refuse scripts (chrome://, the Web Store) get none. */
-async function deliver(tabId: number, message: object): Promise<void> {
+async function deliver(tabId: number, status: PageStatus): Promise<void> {
+  const message = { action: "nestor.pageStatus.set", status }
   try {
     await chrome.tabs.sendMessage(tabId, message, { frameId: 0 })
   } catch {
+    if (statuses.get(tabId) !== status) return
     await inject(tabId)
+    if (statuses.get(tabId) !== status) return
     await chrome.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => undefined)
   }
 }
@@ -77,21 +80,24 @@ export async function setPageStatus(tabId: number, status: PageStatus): Promise<
   const previous = statuses.get(tabId)
   statuses.set(tabId, status)
   await renderBadge(tabId)
+  if (statuses.get(tabId) !== status) return
   if (status.state === "waiting") {
-    await deliver(tabId, { action: "nestor.pageStatus.set", status })
+    await deliver(tabId, status)
     if (previous?.state !== "waiting") await notifyWaiting(tabId, status)
   } else {
     // Running shows only a quiet pill, and only in a page that already has the script.
     await chrome.tabs.sendMessage(tabId, { action: "nestor.pageStatus.set", status }, { frameId: 0 }).catch(() => undefined)
-    await chrome.notifications.clear(NOTIFICATION_PREFIX + tabId).catch(() => false)
+    if (statuses.get(tabId) === status) await chrome.notifications.clear(NOTIFICATION_PREFIX + tabId).catch(() => false)
   }
 }
 
-export async function clearPageStatus(tabId: number): Promise<void> {
+// Forget the handoff immediately. These independent UI updates must not
+// hold the RPC open waiting for an inactive tab to process a message.
+export function clearPageStatus(tabId: number): void {
   const had = statuses.delete(tabId)
-  await renderBadge(tabId)
-  await chrome.notifications.clear(NOTIFICATION_PREFIX + tabId).catch(() => false)
-  if (had) await chrome.tabs.sendMessage(tabId, { action: "nestor.pageStatus.clear" }, { frameId: 0 }).catch(() => undefined)
+  void renderBadge(tabId)
+  void chrome.notifications.clear(NOTIFICATION_PREFIX + tabId).catch(() => false)
+  if (had) void chrome.tabs.sendMessage(tabId, { action: "nestor.pageStatus.clear" }, { frameId: 0 }).catch(() => undefined)
 }
 
 export function forgetPageStatus(tabId: number): void {
@@ -100,15 +106,14 @@ export function forgetPageStatus(tabId: number): void {
   void chrome.notifications.clear(NOTIFICATION_PREFIX + tabId).catch(() => false)
 }
 
-export async function clearAllPageStatuses(): Promise<void> {
-  const tabs = Array.from(statuses.keys())
-  await Promise.all(tabs.map((tabId) => clearPageStatus(tabId)))
+export function clearAllPageStatuses(): void {
   badgeOverrides.clear()
+  for (const tabId of statuses.keys()) clearPageStatus(tabId)
 }
 
 async function notifyWaiting(tabId: number, status: PageStatus): Promise<void> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined)
-  if (!tab || tab.active) return
+  if (!tab || tab.active || statuses.get(tabId) !== status) return
   await chrome.notifications
     .create(NOTIFICATION_PREFIX + tabId, {
       type: "basic",

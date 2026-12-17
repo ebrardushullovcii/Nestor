@@ -24,6 +24,8 @@ const RELEASED_COLUMNS: Record<string, string> = {
   legacy_workspace_imports: "source completed_at counts_json",
   legacy_workspace_jobs: "old_id job_id",
   activity_control: "id paused paused_at reason pause_behavior",
+  board_check_boards:
+    "host board_url history_url status summary_line last_checked_at next_check_at signed_out_at checking_started_at matched_count changes_count ambiguous_count last_error",
   board_check_schedule: "id enabled next_check_at last_checked_at last_failed_at summary",
   reply_check_schedule: "id enabled next_check_at last_checked_at last_failed_at",
   application_answer_runs:
@@ -38,6 +40,8 @@ const RELEASED_COLUMNS: Record<string, string> = {
   answer_approvals: "id profile_id revision value",
   application_origins: "application_id origin",
   application_receipt_checks: "application_id attempt",
+  application_mailbox_receipts:
+    "application_id attempt result received_at checked_at",
   application_resume_archive: "application_id attempt resume_artifact_json",
   applications:
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
@@ -520,6 +524,58 @@ describe("job store schema", () => {
           nextCheckAt: 600,
           boardSummary: "2 applications checked",
           boardChanges: { count: 0, through: 0 },
+        });
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("persists per-board check state across reopen and reconciles an interrupted board check", () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "nestor-board-state-"));
+    const file = path.join(folder, "boards.sqlite");
+    try {
+      const initial = openJobStore(file);
+      try {
+        const boards = createReplyScheduleStore(initial, "board");
+        boards.setEnabled(true, 1_000);
+        boards.recordBoardResult({
+          host: "signed-in.example",
+          boardUrl: "https://signed-in.example/jobs",
+          historyUrl: "https://signed-in.example/applications",
+          status: "available",
+          summaryLine: "signed-in.example · 2 matched, 0 changes",
+          checkedAt: 1_000,
+          nextCheckAt: 22_600_000,
+          matchedCount: 2,
+          changesCount: 0,
+        });
+        boards.beginBoardCheck(
+          "crashed.example",
+          "https://crashed.example/jobs",
+          1_500,
+        );
+      } finally {
+        initial.close();
+      }
+      const reopened = openJobStore(file);
+      try {
+        const boards = createReplyScheduleStore(reopened, "board");
+        expect(boards.getBoard("signed-in.example")).toMatchObject({
+          historyUrl: "https://signed-in.example/applications",
+          status: "available",
+          nextCheckAt: 22_600_000,
+          checkingStartedAt: null,
+        });
+        expect(boards.reconcileInterruptedBoards(2_000, 60_000)).toBe(1);
+        expect(boards.getBoard("crashed.example")).toMatchObject({
+          status: "failed",
+          summaryLine: "crashed.example · check failed",
+          lastCheckedAt: 2_000,
+          nextCheckAt: 62_000,
+          checkingStartedAt: null,
         });
       } finally {
         reopened.close();

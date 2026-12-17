@@ -34,10 +34,10 @@ vi.mock("./settings-ai-behavior-section", () => ({
   ),
 }));
 vi.mock("./settings-application-defaults-section", () => ({
-  SETTINGS_RESUME_LOOK_LABEL: "Resume look",
+  SETTINGS_RESUME_LOOK_LABEL: "Resumes",
   SettingsApplicationDefaultsSection: () => (
     <section data-testid="panel-application-defaults">
-      Resume look panel
+      Resumes panel
     </section>
   ),
 }));
@@ -47,8 +47,10 @@ vi.mock("./settings-apply-mode-section", () => ({
   SettingsApplyModeSection: ({
     headingId,
     onSaveSalaryDisclosure,
+    onSaveConvertSalaryCurrency,
   }: {
     onSaveSalaryDisclosure?: (value: "answer_from_profile") => Promise<void>;
+    onSaveConvertSalaryCurrency?: (value: boolean) => Promise<void>;
     headingId?: string;
   }) => (
     <section data-testid="panel-application-authority">
@@ -59,6 +61,12 @@ vi.mock("./settings-apply-mode-section", () => ({
         onClick={() => void onSaveSalaryDisclosure?.("answer_from_profile")}
       >
         Change pay choice
+      </button>
+      <button
+        type="button"
+        onClick={() => void onSaveConvertSalaryCurrency?.(false)}
+      >
+        Toggle currency conversion
       </button>
     </section>
   ),
@@ -90,7 +98,7 @@ vi.mock("./settings-workspace-controls", () => ({
 const sectionLabels = [
   // Every choice about how the AI behaves, in one place.
   "AI behavior",
-  "Resume look",
+  "Resumes",
   // Plain-language tab names. The renames change the labels only: the
   // prepare-only boundary and every permission it describes are unchanged.
   "Applying",
@@ -442,7 +450,7 @@ describe("SettingsScreen information architecture", () => {
       </MemoryRouter>,
     );
 
-    // The pointer to Profile lives in the Resume look section it concerns
+    // The pointer to Profile lives in the Resumes section it concerns
     // (covered by that section's own test), not in a header meta line, so
     // the header stays one row.
     expect(document.querySelector("[data-page-header-meta]")).toBeNull();
@@ -615,7 +623,7 @@ describe("SettingsScreen section anchor navigation", () => {
       const nav = screen.getByRole("navigation", {
         name: "Settings sections",
       });
-      const link = within(nav).getByRole("link", { name: "Resume look" });
+      const link = within(nav).getByRole("link", { name: "Resumes" });
       const { focus, scrollIntoView } = stubSectionScrollAndFocus(
         "settings-application-defaults",
       );
@@ -646,7 +654,7 @@ describe("SettingsScreen section anchor navigation", () => {
       const nav = screen.getByRole("navigation", {
         name: "Settings sections",
       });
-      const link = within(nav).getByRole("link", { name: "Resume look" });
+      const link = within(nav).getByRole("link", { name: "Resumes" });
 
       const nativeActivationWasAllowed = fireEvent.click(link);
       await flushJsdomNavigationTimers();
@@ -677,6 +685,17 @@ it("puts pay privacy in the Applying section", () => {
   );
   expect(baseProps.onUpdateApplicationDefaults).toHaveBeenCalledWith({
     salaryDisclosure: "answer_from_profile",
+  });
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "Applying" })).getByRole(
+      "button",
+      {
+        name: "Toggle currency conversion",
+      },
+    ),
+  );
+  expect(baseProps.onUpdateApplicationDefaults).toHaveBeenCalledWith({
+    convertSalaryCurrency: false,
   });
 });
 

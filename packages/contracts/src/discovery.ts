@@ -435,6 +435,28 @@ export const JobSearchPreferencesSchema =
   );
 export type JobSearchPreferences = z.infer<typeof JobSearchPreferencesSchema>;
 
+/** The legacy salaryCurrency field defaults to USD on a new profile. A
+ * currency saved with the pay preference, including USD, is an actual choice.
+ * Imported suggestions and both review screens need the same distinction. */
+export function savedCurrencyForResumeImport(
+  preferences: JobSearchPreferences,
+): string | null {
+  const { compensation, salaryCurrency, minimumSalaryUsd, targetSalaryUsd } =
+    preferences;
+  if (compensation.currency) return compensation.currency;
+  if (compensation.currencyStatus === "needs_clarification") {
+    if (compensation.minimum !== null || compensation.maximum !== null)
+      return null;
+    if (
+      salaryCurrency === "USD" &&
+      minimumSalaryUsd === null &&
+      targetSalaryUsd === null
+    )
+      return null;
+  }
+  return salaryCurrency;
+}
+
 export const jobRequirementCategoryValues = [
   "skill",
   "experience",
@@ -2488,6 +2510,10 @@ export type ApplyStepReceipt = z.infer<typeof ApplyStepReceiptSchema>;
 export type StoredApplyPickerAttempt = z.input<typeof ApplyPickerAttemptSchema>;
 
 export const ApplyExecutionResultSchema = z.object({
+  /** Paired browser profile that owns this non-submitted form across Ready, pauses, restarts, and reopens. */
+  companionBrowserId: NonEmptyStringSchema.optional(),
+  /** Local relay diagnostic only. No command arguments or page data. */
+  companionCommandTimeout: NonEmptyStringSchema.optional(),
   requestRejected: z.literal(true).optional(),
   pickerAttempts: optionalStoredField(z.array(ApplyPickerAttemptSchema), []),
   formPath: optionalStoredField(z.array(ApplyFormPathStepSchema), []),
@@ -3465,3 +3491,8 @@ export const SourceDebugPersistenceSchemas = {
   SourceInstructionArtifactSchema,
 } as const;
 import { optionalStoredField } from "./stored-json";
+
+/** In-process host continuation for a search. Never serialized to the renderer. */
+export type DiscoveryCompanion =
+  | { state: "available"; requestContinuation: () => void }
+  | { state: "active"; afterRenderedRead: boolean; previousReason?: string };

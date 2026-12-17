@@ -208,8 +208,18 @@ describe("page extraction instructions", () => {
     expect(detail).toContain("Omit description when returning a range");
     expect(detail).toContain("return its text in description");
     expect(detail).toContain("summary when confidently available");
-    expect(results).not.toContain("descriptionLineRange");
-    expect(detail).not.toContain("This is a card read");
+    expect(results).toBe(detail);
+    const searchSection = results.slice(
+      results.indexOf('When pageType is "search_results":'),
+      results.indexOf('When pageType is "job_detail":'),
+    );
+    const detailSection = detail.slice(
+      detail.indexOf('When pageType is "job_detail":'),
+    );
+    expect(searchSection).toContain("This is a card read");
+    expect(searchSection).not.toContain("descriptionLineRange");
+    expect(detailSection).toContain("descriptionLineRange");
+    expect(detailSection).not.toContain("This is a card read");
   });
 
   test("sparse card responses preserve facts, URL identity and decisions without inventing listing text", () => {

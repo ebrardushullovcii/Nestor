@@ -606,6 +606,8 @@ export function StoredProfileScreen() {
           })
         }
         onRunSourceDebug={(targetId) => void workflow.checkSite(targetId)}
+        onCheckSites={(targets) => void workflow.checkEnabledSites(targets)}
+        isSiteCheckRunning={Boolean(workflow.bulkSiteCheck?.running)}
         onSaveSourceInstructionArtifact={(targetId, artifact) =>
           void workflow.saveSiteInstructions(targetId, artifact)
         }
@@ -654,15 +656,6 @@ export function StoredProfileScreen() {
         onProfileSurfaceDirtyChange={onDirtyChange}
         onLeaveSaveChange={onLeaveSaveChange}
         onLeaveDiscardChange={onLeaveDiscardChange}
-        resumeApplicationMode={settings.settings?.resumeApplicationMode}
-        onUpdateResumeApproach={async (approach) => {
-          const ok = await settings.updateResumeApproach(approach);
-          if (ok) {
-            await store.refresh();
-            setMessage("Resume level saved.");
-          }
-          return ok;
-        }}
         onPreserveEdits={async (nextProfile, nextGoals, baseline) => {
           await window.nestor.jobs.run(
             "put_profile_draft",

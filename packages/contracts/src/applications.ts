@@ -2,6 +2,7 @@ import {
   SavedOptionFallbackInputSchema,
   SavedOptionFallbackSchema,
 } from "./profile";
+import { PreparedFormStepSchema, ReopenedFormStepSchema } from "./prepared-application-form";
 import { SourceAccessReferenceSchema } from "./source-access";
 import { optionalStoredField } from "./stored-json";
 import { z } from "zod";
@@ -34,6 +35,7 @@ import {
   ReceiptCheckSchema,
   SubmissionOutcomeRecordSchema,
 } from "./application-authority";
+import { ApplicationAfterPressObservationSchema } from "./application-history";
 
 export const ApplyJobsInputSchema = z
   .object({
@@ -164,6 +166,32 @@ export const ApplicationTargetSchema = z
   .object({ id: ApplicationIdSchema })
   .strict();
 export type ApplicationTarget = z.infer<typeof ApplicationTargetSchema>;
+/** A request to refill this paused draft for review belongs to one attempt. */
+export const RefillApplicationInputSchema = ApplicationTargetSchema.extend({
+  attempt: z.number().int().positive(),
+});
+export type RefillApplicationInput = z.infer<typeof RefillApplicationInputSchema>;
+/** The person's own wording for this application's letter, saved before it is sent. */
+export const SaveApplicationLetterInputSchema = ApplicationTargetSchema.extend({
+  text: z
+    .string()
+    .trim()
+    .min(1, "The letter cannot be empty.")
+    .max(12_000, "The letter cannot exceed 12,000 characters."),
+}).strict();
+export type SaveApplicationLetterInput = z.infer<
+  typeof SaveApplicationLetterInputSchema
+>;
+export const SaveApplicationLetterResultSchema = z
+  .object({
+    saved: z.boolean(),
+    /** Why nothing was saved, in words for the person. */
+    reason: z.string().min(1).optional(),
+  })
+  .strict();
+export type SaveApplicationLetterResult = z.infer<
+  typeof SaveApplicationLetterResultSchema
+>;
 /**
  * Who stopped Apply, as the caller of Stop knows it. A stop records the
  * matching reason on its row; a stop without a known cause records none, so
@@ -191,6 +219,7 @@ export const ApplicationCommandResultSchema = z.boolean();
 export const OpenApplicationResultSchema = z.object({
   opened: z.boolean(),
   retained: z.boolean(),
+  reopenedStep: ReopenedFormStepSchema.optional(),
 });
 export type OpenApplicationResult = z.infer<typeof OpenApplicationResultSchema>;
 /** The person's report only; this command never sends an application. */
@@ -312,6 +341,8 @@ export const ApplicationDetailsSchema = z.object({
   application: ApplicationRowSchema,
   summary: z.string().nullable(),
   detail: z.string().nullable(),
+  /** Last observed position before a handoff, independent of the live browser. */
+  handoffStep: PreparedFormStepSchema.optional(),
   resumeFileName: z.string().nullable(),
   /**
    * Where that resume file is on this computer, so the person can find and
@@ -330,7 +361,26 @@ export const ApplicationDetailsSchema = z.object({
     })
     .optional(),
   reviewCard: ApplicationReviewCardSchema.nullable(),
+  /**
+   * The letter the person saved for this unsent application when it differs
+   * from the letter the run recorded on the form. The next fill or send puts
+   * these words on the form; reviewCard.letter stays what the run wrote.
+   */
+  letterEdit: z
+    .object({ text: z.string().min(1), savedAt: IsoDateTimeSchema })
+    .strict()
+    .optional(),
+  /** A failed start left an earlier unsent draft with a still-open question. */
+  failedQuestionReview: z.literal(true).optional(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
+  /** Post-send employer page observations carrying persisted page text evidence. */
+  postSendPages: z.array(ApplicationAfterPressObservationSchema).optional(),
+  /** A later mailbox observation for this send. Never a replacement for the send ledger. */
+  mailboxReceipt: z.object({
+    result: z.enum(["receipt_observed", "no_receipt_observed"]),
+    checkedAt: IsoDateTimeSchema,
+    receivedAt: IsoDateTimeSchema.nullable(),
+  }).optional(),
   /** The choice in effect for this receipt. Never read from today's preferences. */
   eligibilityChoice: z
     .enum(["this_job", "always_for_picks", "saved_setting", "confirmed_for_job"])

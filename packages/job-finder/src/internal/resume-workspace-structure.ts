@@ -1397,6 +1397,9 @@ export function buildResumeRenderDocument(
   const includePreviewAnchors = options?.includePreviewAnchors ?? false;
   return {
     ...buildResumeRenderHeader(profile, orderedDraft),
+    ...(orderedDraft.sectionOrder
+      ? { sectionOrder: orderedDraft.sectionOrder }
+      : {}),
     ...(includePreviewAnchors ? { includePreviewAnchors } : {}),
     sections: [...orderedDraft.sections]
       .filter((section) => section.included)

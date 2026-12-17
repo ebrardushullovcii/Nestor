@@ -191,7 +191,7 @@ afterEach(() => {
 });
 
 describe("Aggressive one-pass review and exact-draft approval UX", () => {
-  it("lists proposed assumptions and removable proposed skills in one pass without extra confirmation loops", () => {
+  it("reviews a skill and its mentions in one undoable edit without rewriting other claims", () => {
     const onChange = vi.fn();
     const draft = makeAggressiveDraft(1);
     render(
@@ -244,12 +244,27 @@ describe("Aggressive one-pass review and exact-draft approval UX", () => {
       document.querySelector('[data-proposed-assumption="b1"]'),
     ).toBeTruthy();
 
-    // Removing a proposed skill chip updates the draft immediately in one click (no confirmation modal).
+    // The chip, summary and experience stay unchanged until the wording is chosen.
     fireEvent.click(
       screen.getByRole("button", { name: "Remove proposed skill NestJS" }),
     );
+    expect(onChange).not.toHaveBeenCalled();
+    const review = within(screen.getByRole("dialog", { name: "Remove NestJS?" }));
+    fireEvent.click(review.getByRole("button", { name: "Remove mentions from editable text" }));
+    expect(onChange).not.toHaveBeenCalled();
+    const summary = review.getByRole("textbox", { name: "Summary" });
+    expect((summary as HTMLTextAreaElement).value).not.toContain("NestJS");
+    fireEvent.change(summary, {
+      target: { value: "TypeScript engineer building Next.js applications." },
+    });
+    fireEvent.click(review.getByRole("button", { name: "Save changes" }));
     expect(onChange).toHaveBeenCalledTimes(1);
     const updatedDraft = onChange.mock.calls[0]![0] as ResumeDraft;
+    expect(updatedDraft.sections[0]?.text).toBe("TypeScript engineer building Next.js applications.");
+    expect(updatedDraft.sections[1]?.entries[0]?.bullets[0]?.text).not.toContain("NestJS");
+    expect(updatedDraft.sections[1]?.entries[0]?.bullets[0]?.origin).toBe("user_edited");
+    expect(updatedDraft.writerReview).toEqual(draft.writerReview);
+    expect(draft.sections[0]?.text).toContain("NestJS");
     expect(
       updatedDraft.sections[2]?.bullets.find((b) => b.text === "NestJS")
         ?.included,
@@ -687,6 +702,9 @@ describe("Aggressive one-pass review and exact-draft approval UX", () => {
         await screen.findByRole("button", {
           name: "Remove proposed skill NestJS",
         }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove from Skills only" }),
       );
       fireEvent.click(
         pane.getByRole("button", { name: "Approve Aggressive" }),

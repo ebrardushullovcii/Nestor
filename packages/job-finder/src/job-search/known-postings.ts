@@ -38,7 +38,30 @@ export interface KnownJobUrlLookupWithDetails extends KnownJobUrlLookup {
 
 export type BrowserReadSkipReason =
   | "locked_stage_or_application"
-  | "unchanged_v3_evidence";
+  | "unchanged_v3_evidence"
+  | "unchanged_browser_card";
+
+const BROWSER_EXTRACTED_CARD = Symbol("nestor.browserExtractedCard");
+
+/**
+ * Marks a card produced by LLM browser-page extraction (`extractJobsFromPage`
+ * without a full detail fetch). Own enumerable symbol properties survive
+ * shallow object spreads (`{ ...card }`) while staying invisible to JSON,
+ * SQLite, and shared contract schemas.
+ */
+export function markBrowserExtractedCard<T extends ListingCard>(card: T): T {
+  return Object.defineProperty(card, BROWSER_EXTRACTED_CARD, {
+    value: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+export function isBrowserExtractedCard(card: ListingCard): boolean {
+  return Boolean(
+    (card as unknown as Record<PropertyKey, unknown>)[BROWSER_EXTRACTED_CARD],
+  );
+}
 
 export interface SkippedBrowserRead {
   card: ListingCard;
@@ -465,6 +488,8 @@ interface StoredJobState {
   stage: string;
   company: string;
   title: string;
+  location: string;
+  salaryText: string | null;
   foundBy: string | null;
   status: KnownPostingStatus;
   locked: boolean;
@@ -484,6 +509,8 @@ function loadJobState(
               j.hide_owner AS hideOwner,
               j.company,
               j.title,
+              j.location,
+              j.salary_text AS salaryText,
               j.found_by AS foundBy,
               coalesce(json_extract(d.facts_json, '$.fullListingRead'), 0) AS fullRead,
               length(trim(coalesce(d.description, ''))) AS descLen,
@@ -512,6 +539,8 @@ function loadJobState(
         hideOwner: string | null;
         company: string;
         title: string;
+        location: string;
+        salaryText: string | null;
         foundBy: string | null;
         fullRead: number;
         descLen: number;
@@ -555,6 +584,8 @@ function loadJobState(
     stage: row.stage,
     company: row.company,
     title: row.title,
+    location: row.location,
+    salaryText: row.salaryText,
     foundBy: row.foundBy,
     status,
     locked,
@@ -562,6 +593,129 @@ function loadJobState(
   };
   cache.set(jobId, resolved);
   return resolved;
+}
+
+const CARD_EXPLICIT_PAY_PATTERN =
+  /(?:[$€£¥₹]\s*\d[\d,.]*(?![\d,.])(?!\s*(?:[mMbB]\b|million\b|billion\b))|\b\d{2,3}\s*[kK]\s*(?:[-–—]|to\b|\/|\s*(?:USD|EUR|GBP|CHF|CAD|AUD)\b))/u;
+
+function normalizeLocationTokens(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/(?:[•·|–—/,;()]+|\s+-\s+)/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * True when an LLM-extracted browser-discovery card (whose free-form
+ * `description` summary varies slightly across runs) matches an already
+ * complete saved posting on every structured identity and material fact
+ * (title, employer, location, pay presence, and open status).
+ */
+function browserCardMatchesCompleteStoredState(
+  card: ListingCard,
+  state: StoredJobState,
+): boolean {
+  if (
+    !isBrowserExtractedCard(card) ||
+    !state.complete ||
+    card.closed ||
+    card.searchRejection ||
+    card.providerFacts ||
+    card.listingText !== undefined
+  ) {
+    return false;
+  }
+  if (normalizeText(card.title) !== normalizeText(state.title)) {
+    return false;
+  }
+  if (
+    card.companyHint?.trim() &&
+    !UNSTATED.has(normalizeText(card.companyHint)) &&
+    !sameEmployer(state.company, card.companyHint)
+  ) {
+    return false;
+  }
+  if (
+    card.locationHint?.trim() &&
+    !UNSTATED.has(normalizeText(card.locationHint))
+  ) {
+    const cardLoc = normalizeLocationTokens(card.locationHint);
+    const storedLoc = normalizeLocationTokens(state.location);
+    if (!storedLoc || UNSTATED.has(normalizeText(state.location))) {
+      return false;
+    }
+    if (cardLoc !== storedLoc && !storedLoc.includes(cardLoc)) {
+      return false;
+    }
+  }
+  if (
+    !state.salaryText?.trim() &&
+    CARD_EXPLICIT_PAY_PATTERN.test(card.text)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Drops LLM-extracted browser cards from `refreshUrls` when they match an
+ * already-complete saved row on every material structured fact (so minor LLM
+ * card-summary wording drift does not trigger full re-screening, HTTP 403s,
+ * and repeat browser detail reads for unchanged postings).
+ */
+export function filterUnchangedBrowserRefreshUrls(
+  store: JobStore,
+  cards: readonly ListingCard[],
+  refreshUrls: readonly string[],
+): string[] {
+  if (refreshUrls.length === 0) return [];
+  const cardByUrl = new Map<string, ListingCard>();
+  for (const card of cards) {
+    if (!cardByUrl.has(card.url)) cardByUrl.set(card.url, card);
+  }
+  const findByKey = store.sql("SELECT job_id FROM job_keys WHERE key = ?");
+  const stateCache = new Map<number, StoredJobState | null>();
+  const kept: string[] = [];
+  for (const url of refreshUrls) {
+    const card = cardByUrl.get(url);
+    if (!card || !isBrowserExtractedCard(card)) {
+      kept.push(url);
+      continue;
+    }
+    let state: StoredJobState | null = null;
+    const normalizedCardUrl = normalizeKnownUrl(card.url);
+    const byUrl =
+      (findByKey.get(`url:${normalizedCardUrl}`) as
+        | { job_id: number }
+        | undefined) ??
+      (findByKey.get(`alias:${normalizedCardUrl}`) as
+        | { job_id: number }
+        | undefined);
+    if (byUrl) {
+      state = loadJobState(store, byUrl.job_id, stateCache);
+    }
+    if (!state && card.sourceJobId?.trim()) {
+      const byId = findByKey.get(
+        `id:${card.sourceId}:${card.sourceJobId.trim().toLowerCase()}`,
+      ) as { job_id: number } | undefined;
+      if (byId) {
+        const candidate = loadJobState(store, byId.job_id, stateCache);
+        if (
+          candidate &&
+          (!card.companyHint?.trim() ||
+            sameEmployer(candidate.company, card.companyHint))
+        ) {
+          state = candidate;
+        }
+      }
+    }
+    if (state && browserCardMatchesCompleteStoredState(card, state)) {
+      continue;
+    }
+    kept.push(url);
+  }
+  return kept;
 }
 
 function strongerMatch(
@@ -749,11 +903,16 @@ export function lookupKnownPostingsInStore(
     const query = queries[index];
     if (!query) continue;
 
-    // 1. Canonical URL lookup
+    // 1. Canonical URL (or proven redirect alias) lookup
     if (query.url?.trim()) {
-      const hit = findByKey.get(`url:${normalizeKnownUrl(query.url)}`) as
-        | { job_id: number }
-        | undefined;
+      const normalizedQueryUrl = normalizeKnownUrl(query.url);
+      const hit =
+        (findByKey.get(`url:${normalizedQueryUrl}`) as
+          | { job_id: number }
+          | undefined) ??
+        (findByKey.get(`alias:${normalizedQueryUrl}`) as
+          | { job_id: number }
+          | undefined);
       if (hit) {
         const state = loadJobState(store, hit.job_id, stateCache);
         if (state) {
@@ -970,9 +1129,13 @@ export function partitionBrowserReadCards(
     const normalizedUrl = normalizeKnownUrl(card.url);
     let state: StoredJobState | null = null;
 
-    const byUrl = findByKey.get(`url:${normalizedUrl}`) as
-      | { job_id: number }
-      | undefined;
+    const byUrl =
+      (findByKey.get(`url:${normalizedUrl}`) as
+        | { job_id: number }
+        | undefined) ??
+      (findByKey.get(`alias:${normalizedUrl}`) as
+        | { job_id: number }
+        | undefined);
     if (byUrl) {
       state = loadJobState(store, byUrl.job_id, stateCache);
     }
@@ -1057,6 +1220,16 @@ export function partitionBrowserReadCards(
           });
           continue;
         }
+      }
+      if (browserCardMatchesCompleteStoredState(card, state)) {
+        skipped.push({
+          card,
+          jobId: state.id,
+          foundBy: state.foundBy,
+          status: state.status,
+          reason: "unchanged_browser_card",
+        });
+        continue;
       }
     }
 

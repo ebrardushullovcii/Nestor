@@ -49,6 +49,21 @@ function sent(result: ApplyExecutionResult) {
     )
   );
 }
+/**
+ * A result from the paired browser names the profile that holds it, whatever
+ * state it reached: Ready, a question-only pause, a site step or a failure.
+ * The application service keeps it with the attempt, so waiting, a restart
+ * and an explicit reopen all return to that browser instead of the built-in
+ * one. A confirmed send needs no browser.
+ */
+function ownedBy(
+  result: ApplyExecutionResult,
+  browserId: string,
+): ApplyExecutionResult {
+  return result.state === "submitted"
+    ? result
+    : { ...result, companionBrowserId: browserId };
+}
 function shouldAutoSwitchBlocker(
   blocker: ApplyExecutionResult["blocker"],
 ): blocker is NonNullable<ApplyExecutionResult["blocker"]> {
@@ -137,7 +152,7 @@ export function createDualHostBrowserRuntime({
   onAutoSwitch,
 }: DualHostBrowserRuntimeOptions): DualHostBrowserRuntime {
   const bindingHost = new Map<string, Host>();
-  const sendAttempted = new Set<string>();
+  const sendAttempted = new Map<string, symbol | "native">();
   const scope = new AsyncLocalStorage<string>();
   const hosts = { built_in: builtIn, companion };
   const keyOf = (source: JobSource, key?: string) =>
@@ -147,11 +162,14 @@ export function createDualHostBrowserRuntime({
     (getPreference().mode === "always_external" ? "companion" : "built_in");
   const host = (source: JobSource, key?: string) => hosts[hostOf(source, key)];
   const mark = (key: string) => {
-    sendAttempted.add(key);
+    if (sendAttempted.get(key) !== "native") sendAttempted.set(key, Symbol());
   };
   const tracked = (
     input: ExecuteApplicationFlowInput,
     key: string,
+    companion: Parameters<
+      ExecuteApplicationFlowInput["prepareApplicationForm"]
+    >[0]["companion"],
   ): ExecuteApplicationFlowInput => ({
     ...input,
     async prepareApplicationForm(args) {
@@ -166,7 +184,11 @@ export function createDualHostBrowserRuntime({
           };
         },
       });
-      const result = await input.prepareApplicationForm({ ...args, session });
+      const result = await input.prepareApplicationForm({
+        ...args,
+        session,
+        ...(companion ? { companion } : {}),
+      });
       if (sent(result)) mark(key);
       return result;
     },
@@ -174,7 +196,9 @@ export function createDualHostBrowserRuntime({
   const move = (previous: string, next: string, owner: Host) => {
     bindingHost.delete(previous);
     bindingHost.set(next, owner);
-    if (sendAttempted.has(previous)) mark(next);
+    if (sendAttempted.get(previous) === "native")
+      sendAttempted.set(next, "native");
+    else if (sendAttempted.has(previous)) mark(next);
   };
   const pinAccess = (
     preference: ExternalBrowserPreference,
@@ -219,7 +243,7 @@ export function createDualHostBrowserRuntime({
   };
   // A native press in a retained built-in tab also consumes the switch opportunity.
   const off = builtIn.onApplicationSendPressed?.(({ resultId }) =>
-    mark(resultId),
+    sendAttempted.set(resultId, "native"),
   );
   const runtime: DualHostBrowserRuntime = {
     ...builtIn,
@@ -286,6 +310,16 @@ export function createDualHostBrowserRuntime({
             ) {
               const switched = await tryCompanion();
               if (switched) return switched;
+            } else if (
+              options?.ready &&
+              !options.signal?.aborted &&
+              preference.pinnedBrowserId &&
+              !options.ready(builtInResult.html)
+            ) {
+              // A successful navigation can still be an unmounted shell.
+              // Use the caller's existing readiness hint on both documents.
+              const switched = await tryCompanion();
+              if (switched && options.ready(switched.html)) return switched;
             }
             return builtInResult;
           },
@@ -326,12 +360,22 @@ export function createDualHostBrowserRuntime({
             const { signal } = options;
             signal?.throwIfAborted();
             const access = pinAccess(preference, signal);
-            const external = async (next: typeof options) => {
+            const external = async (
+              next: typeof options,
+              previousReason?: string | null,
+            ) => {
               const pin = await access.ensureOnline();
               signal?.throwIfAborted();
               if (!pin || !companion.runAgentDiscovery)
                 throw new Error(access.unavailable());
-              return companion.runAgentDiscovery(source, next);
+              return companion.runAgentDiscovery(source, {
+                ...next,
+                companion: {
+                  state: "active",
+                  afterRenderedRead: !!next.afterRenderedRead,
+                  ...(previousReason ? { previousReason } : {}),
+                },
+              });
             };
             const auto = mode === "auto_switch_on_issue" && !!pinnedBrowserId;
             if (
@@ -343,11 +387,18 @@ export function createDualHostBrowserRuntime({
             if (!builtIn.runAgentDiscovery)
               throw new Error("Interactive search is unavailable.");
             let checkpoint = options.resumeCheckpoint;
+            let requested = false;
             const first = await builtIn.runAgentDiscovery(
               source,
               auto
                 ? {
                     ...options,
+                    companion: {
+                      state: "available",
+                      requestContinuation() {
+                        requested = true;
+                      },
+                    },
                     onCheckpoint(value) {
                       checkpoint = value;
                       return options.onCheckpoint?.(value);
@@ -358,15 +409,22 @@ export function createDualHostBrowserRuntime({
             const blocked = first.agentMetadata?.accessBlockerReason;
             if (
               !auto ||
-              (blocked !== "auth_required" && blocked !== "site_protection")
+              (!requested &&
+                blocked !== "auth_required" &&
+                blocked !== "site_protection")
             )
               return first;
             const parked = first.agentMetadata?.parkedTab;
+            let switched = false;
             try {
-              const second = await external({
-                ...options,
-                ...(checkpoint ? { resumeCheckpoint: checkpoint } : {}),
-              });
+              const second = await external(
+                {
+                  ...options,
+                  ...(checkpoint ? { resumeCheckpoint: checkpoint } : {}),
+                },
+                first.agentMetadata?.phaseCompletionReason,
+              );
+              switched = true;
               if (!first.jobs.length) return second;
               const jobs = new Map(
                 first.jobs.map((job) => [job.canonicalUrl, job]),
@@ -378,12 +436,18 @@ export function createDualHostBrowserRuntime({
                 jobs: [...jobs.values()],
               };
             } catch (error) {
-              // The original page is still useful when the browser is offline.
-              if (parked?.tabId && !signal?.aborted && !access.online())
+              // A connected profile can still fail to open or attach a tab.
+              // Preserve the original handoff and any jobs already collected.
+              if (
+                !signal?.aborted &&
+                !(error instanceof Error && error.name === "AbortError") &&
+                !switched &&
+                (parked?.tabId || (requested && first.jobs.length))
+              )
                 return first;
               throw error;
             } finally {
-              if (parked?.tabId && (signal?.aborted || access.online()))
+              if (parked?.tabId && (signal?.aborted || switched))
                 await builtIn
                   .closeParkedTab?.(source, parked)
                   .catch(() => undefined);
@@ -427,13 +491,36 @@ export function createDualHostBrowserRuntime({
         return companion.executeEasyApply(source, input);
       return builtIn.executeEasyApply(source, input);
     },
+    isReopenedAccessPage(source, key) {
+      return host(source, key).isReopenedAccessPage?.(source, key) ?? false;
+    },
+    async openApplicationHandoff(source, key, input) {
+      const preference = getPreference();
+      if (preference.mode === "built_in_only" ||
+          (preference.mode === "auto_switch_on_issue" && !input.companionBrowserId))
+        return false;
+      const access = pinAccess(preference);
+      const pin = await access.ensureOnline();
+      if (!pin?.pinnedBrowserId || !companion.openApplicationHandoff)
+        throw new Error(access.unavailable());
+      const opened = await companion.openApplicationHandoff(source, key, {
+        ...input,
+        companionBrowserId: input.companionBrowserId ?? pin.pinnedBrowserId,
+      });
+      if (!opened) throw new Error("Could not reopen the application in the paired browser.");
+      bindingHost.set(key, "companion");
+      return true;
+    },
     async executeApplicationFlow(source, input, options) {
       const key = input.applicationPageBindingKey ?? source;
       const preference = getPreference();
       const mode = preference.mode;
+      const selectedBrowser = preference.pinnedBrowserId;
       const existing = bindingHost.get(key);
       const owner =
-        existing ?? (mode === "always_external" ? "companion" : "built_in");
+        existing ?? (mode === "always_external" ||
+          (mode === "auto_switch_on_issue" && input.companionBrowserId)
+          ? "companion" : "built_in");
       const run = (which: Host, flow: ExecuteApplicationFlowInput) => {
         bindingHost.set(key, which);
         return scope.run(key, () =>
@@ -452,7 +539,8 @@ export function createDualHostBrowserRuntime({
             state: "cancelled",
             nextActionLabel: null,
           };
-        if (!(await ensureOnline())) {
+        const pin = await ensureOnline();
+        if (!pin?.pinnedBrowserId) {
           if (options?.signal?.aborted)
             return {
               ...paused("Application stopped."),
@@ -460,26 +548,63 @@ export function createDualHostBrowserRuntime({
               state: "cancelled",
               nextActionLabel: null,
             };
-          return paused(unavailable());
+          return {
+            ...paused(unavailable()),
+            ...(input.companionBrowserId ? { companionBrowserId: input.companionBrowserId } : {}),
+          };
         }
-        return run("companion", input);
+        if (input.companionBrowserId && input.companionBrowserId !== pin.pinnedBrowserId)
+          return {
+            ...paused("Select the browser profile that holds this application, then try again."),
+            companionBrowserId: input.companionBrowserId,
+          };
+        return ownedBy(await run("companion", input), pin.pinnedBrowserId);
       }
-      const result = await run("built_in", tracked(input, key));
+      const request: { entryUrl?: string | null; settledPress?: symbol } = {};
+      const result = await run(
+        "built_in",
+        tracked(
+          input,
+          key,
+          mode === "auto_switch_on_issue" && preference.pinnedBrowserId
+            ? {
+                state: "available",
+                requestContinuation(decision) {
+                  if (decision === "keep_page") {
+                    mark(key);
+                    return;
+                  }
+                  const { entryUrl, afterFailedSend } = decision;
+                  request.entryUrl = entryUrl;
+                  const press = sendAttempted.get(key);
+                  if (afterFailedSend && typeof press === "symbol")
+                    request.settledPress = press;
+                },
+              }
+            : undefined,
+        ),
+      );
       if (sent(result)) mark(key);
       const maySwitch = () =>
-        !sendAttempted.has(key) &&
+        getPreference().mode === "auto_switch_on_issue" &&
+        getPreference().pinnedBrowserId === selectedBrowser &&
+        sendAttempted.get(key) === request.settledPress &&
         !options?.signal?.aborted &&
         bindingHost.get(key) === "built_in";
       if (
         mode !== "auto_switch_on_issue" ||
         !shouldAutoSwitchBlocker(result.blocker) ||
+        // After a recorded failure the model may request a fresh browser
+        // for a step that didn't render. A blank page isn't a server refusal.
+        (request.settledPress &&
+          result.blocker.code !== "browser_blocked" &&
+          result.blocker.userActionKind !== "captcha") ||
         !maySwitch() ||
         result.state === "cancelled" ||
         result.state === "unsupported"
       )
         return result;
-      const offline = () => {
-        const note = unavailable();
+      const offline = (note = unavailable()) => {
         return {
           ...result,
           detail: result.detail + " " + note,
@@ -491,27 +616,93 @@ export function createDualHostBrowserRuntime({
             : null,
         };
       };
-      const pin = await ensureOnline();
+      const pin = await ensureOnline().catch(() => null);
       if (!maySwitch()) return result;
       if (!pin?.pinnedBrowserId) return offline();
-      if (input.applicationPageBindingKey)
-        await builtIn.releaseApplicationPageBinding?.(
-          source,
-          input.applicationPageBindingKey,
+      const browserId = pin.pinnedBrowserId;
+      const reason = result.blocker.code;
+      const current = () =>
+        maySwitch() && online()?.pinnedBrowserId === browserId;
+      // Keep the embedded form bound until the paired profile has actually
+      // opened and attached its tab. Never restart preparation on a failed
+      // switch or route a late send from the old page to the new browser.
+      let switched = false;
+      let switchedAt = "";
+      try {
+        const next = await scope.run(key, () =>
+          companion.executeApplicationFlow(
+            source,
+            {
+              ...input,
+              startingUrl:
+                request.entryUrl ??
+                input.job.applicationUrl ??
+                input.job.canonicalUrl,
+              reopenFromAddress: true,
+              async prepareApplicationForm(args) {
+                if (!current()) throw new Error("Browser switch interrupted.");
+                if (input.applicationPageBindingKey)
+                  await builtIn.releaseApplicationPageBinding?.(source, key);
+                if (!current()) throw new Error("Browser switch interrupted.");
+                bindingHost.set(key, "companion");
+                switched = true;
+                switchedAt = new Date().toISOString();
+                await onAutoSwitch?.({
+                  applicationPageBindingKey: input.applicationPageBindingKey,
+                  reason,
+                  browserId,
+                  browserName: pin.browserName,
+                  profileLabel: pin.profileLabel,
+                });
+                args.signal?.throwIfAborted();
+                return input.prepareApplicationForm({
+                  ...args,
+                  companion: { state: "active", previous: result },
+                });
+              },
+            },
+            options,
+          ),
         );
-      if (!maySwitch()) return result;
-      if (online()?.pinnedBrowserId !== pin.pinnedBrowserId) return offline();
-      await onAutoSwitch?.({
-        applicationPageBindingKey: input.applicationPageBindingKey,
-        reason: result.blocker.code,
-        browserId: pin.pinnedBrowserId,
-        browserName: pin.browserName,
-        profileLabel: pin.profileLabel,
-      });
-      if (!maySwitch()) return result;
-      if (online()?.pinnedBrowserId !== pin.pinnedBrowserId) return offline();
-      // A continuation from the embedded host cannot reuse a tab in another browser.
-      return run("companion", { ...input, reopenFromAddress: true });
+        if (!switched)
+          return next.state === "cancelled" ? next : offline(next.detail);
+        return {
+          ...ownedBy(next, browserId),
+          checkpoints: [
+            ...result.checkpoints,
+            {
+              id: `companion_switch_${key}`,
+              at: switchedAt,
+              label: "Opened in the paired browser",
+              detail: result.detail,
+              state: result.state,
+              visualEvidence: [],
+            },
+            ...next.checkpoints.map((checkpoint) => ({
+              ...checkpoint, id: "companion_" + checkpoint.id,
+            })),
+          ],
+          modelUse: [...result.modelUse, ...next.modelUse],
+          stepReceipts: [
+            ...(result.stepReceipts ?? []),
+            ...(next.stepReceipts ?? []),
+          ],
+          externalWrites: [
+            ...(result.externalWrites ?? []),
+            ...(next.externalWrites ?? []),
+          ],
+        };
+      } catch (error) {
+        if (switched) throw error;
+        if (!maySwitch()) return result;
+        if (error instanceof Error && error.name === "CompanionRpcTimeout")
+          return { ...offline(error.message), companionCommandTimeout: error.message };
+        return offline(
+          online()
+            ? "Companion could not open the application. Try again in the selected browser profile."
+            : unavailable(),
+        );
+      }
     },
     observeApplicationForm(source, options) {
       const owner = host(source, options?.pageBindingKey);
@@ -540,6 +731,9 @@ export function createDualHostBrowserRuntime({
         (await host(source, key).hasApplicationPageBinding?.(source, key)) ??
         false
       );
+    },
+    hasSavedApplicationForm(source, key) {
+      return host(source, key).hasSavedApplicationForm?.(source, key) ?? false;
     },
     async getApplicationPageState(source, key) {
       return (
@@ -613,11 +807,12 @@ export function createDualHostBrowserRuntime({
     async persistNativePreparedForm(source, key, input) {
       await host(source, key).persistNativePreparedForm?.(source, key, input);
     },
-    async readApplicationPageWithPerson(source, key) {
+    async readApplicationPageWithPerson(source, key, options) {
       return (
         (await host(source, key).readApplicationPageWithPerson?.(
           source,
           key,
+          options,
         )) ?? null
       );
     },

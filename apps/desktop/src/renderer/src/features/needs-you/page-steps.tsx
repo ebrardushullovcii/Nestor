@@ -135,9 +135,15 @@ function PageStep(props: {
   const [openedHere, setOpenedHere] = useState(false);
   const [showResources, setShowResources] = useState(false);
   const application = props.item.applications[0];
+  const hasForm = Boolean(
+    !task.source &&
+      application &&
+      props.item.waiting === 1 &&
+      (task.blockedUrl || task.kind === "captcha" || task.kind === "other"),
+  );
   const record = useWaitingApplication(
     showResources && application
-      ? { id: application.id, state: "blocked" }
+      ? { id: application.id, state: task.blockedUrl ? "blocked" : "needs_you" }
       : null,
   );
   const sourceCheck = task.source ? siteCheck(checks, [task.id]) : undefined;
@@ -171,7 +177,8 @@ function PageStep(props: {
         ...(inNestor ? { browser: "nestor" as const } : {}),
       });
       if (opened) {
-        if (task.blockedUrl && !inNestor) setShowResources(true);
+        if (hasForm && ((task.blockedUrl && !inNestor) || props.openInNestor === false))
+          setShowResources(true);
         if (task.blockedUrl && !inNestor)
           setStatus(
             "Opened in your browser. Come back here when you've finished.",
@@ -417,7 +424,7 @@ function PageStep(props: {
           <ArrowRight />
         </Button>
       </div>
-      {task.blockedUrl && application && props.item.waiting === 1 ? (
+      {hasForm ? (
         <Disclosure
           className="pl-7"
           summary="Answer sheet and résumé"
@@ -433,7 +440,6 @@ function PageStep(props: {
             ) : (
               <OwnBrowserFinish
                 resourcesOnly
-                blockedUrl={task.blockedUrl}
                 disabled={disabled}
                 record={record}
                 onOpen={(browser) => void openPage(browser === "nestor")}

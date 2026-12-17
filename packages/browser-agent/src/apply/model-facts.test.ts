@@ -1309,6 +1309,12 @@ it("lets a confirmed personal fact saved on one site hold on every site, while e
   );
   expect(savedAnswers).toContain("compare jurisdiction, time window, events covered and exceptions");
   expect(savedAnswers).toContain("preserve currency, period and tax basis");
+  // A field in another currency follows the person's setting (convert at a
+  // current rate by default); the facts never order a blank-and-ask.
+  expect(savedAnswers).toContain(
+    "the person's pay-currency setting in your instructions says whether to convert it at a current rate and continue or to ask once",
+  );
+  expect(savedAnswers).not.toContain("leave it blank and ask once");
   expect(savedAnswers).not.toContain("Site answers retain their recorded siteOrigin.");
   expect(savedAnswers).toContain('"siteOrigin":"https://jobs.board-one.example.test"');
 });
@@ -1321,5 +1327,284 @@ it("forbids raw JSON-LD/schema keys in user-facing text and accurately describes
   );
   expect(job).toContain(
     "When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab.",
+  );
+});
+
+// Live audit: the saved Kosovo -> Albania rule was asked again on Dec 1 and
+// Dec 4, after the code that applied picker fallbacks was removed (#584).
+it("explains a saved picker fallback rule only when one is saved", () => {
+  const sources = makeSources([]);
+  sources.reusableAnswers = [
+    {
+      id: "form_answer_20",
+      kind: "other",
+      label: "Country of residence",
+      question: "Country of residence",
+      answer: "Kosovo",
+      context: { scope: "global", givenBy: "person" },
+      optionFallback: {
+        primary: "Kosovo",
+        fallback: "Albania",
+        whenNeitherOffered: "skip_application",
+      },
+      roleFamilies: [],
+      proofEntryIds: [],
+    },
+  ];
+  const { savedAnswers } = applicationModelFactsMessages(sources, false);
+  expect(savedAnswers).toContain('"fallback":"Albania"');
+  expect(savedAnswers).toContain(
+    "optionFallback is the person's rule for a choice list asking that fact, including a country or location picker that leaves out their own place: choose primary when the list offers it, otherwise choose fallback without asking.",
+  );
+  expect(savedAnswers).toContain(
+    "whenNeitherOffered skip_application means do not send",
+  );
+
+  sources.reusableAnswers = [
+    { ...sources.reusableAnswers[0], optionFallback: null },
+  ];
+  expect(
+    applicationModelFactsMessages(sources, false).savedAnswers,
+  ).not.toContain("optionFallback is the person's rule");
+  // A suggestion the person has not confirmed is not their rule.
+  sources.reusableAnswers = [
+    {
+      ...sources.reusableAnswers[0],
+      needsConfirmation: true,
+      optionFallback: {
+        primary: "Kosovo",
+        fallback: "Albania",
+        whenNeitherOffered: "skip_application",
+      },
+    },
+  ];
+  expect(
+    applicationModelFactsMessages(sources, false).savedAnswers,
+  ).not.toContain("optionFallback is the person's rule");
+});
+
+it("surfaces prior pending applications sharing an exact runtime-observed form URL across company-name variants without matching descendant paths", () => {
+  const at = "2026-12-05T10:00:00.000Z";
+  const formUrl =
+    "https://helios.ats-example.test/o/senior-platform-engineer-17/c/new";
+  const postingUrl =
+    "https://helios.ats-example.test/o/senior-platform-engineer-17";
+  const sources = makeSources([
+    {
+      source: "applications",
+      id: 372,
+      jobId: 1772,
+      mode: "autonomous_submit",
+      title: "Senior Platform Engineer",
+      company: "Helios",
+      location: "Remote",
+      state: "needs_you",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: "Waiting on required questions.",
+      url: "https://board-alpha.test/job/senior-platform-engineer/",
+      applyUrl: "https://careers.helios.test/o/senior-platform-engineer-17",
+      recordedUrls: [formUrl],
+      openSteps: [
+        {
+          taskId: 184,
+          kind: "question",
+          siteOrigin: "https://helios.ats-example.test",
+          prompt: "What is your notice period?",
+          openedAt: at,
+          parked: false,
+        },
+      ],
+      submissionOutcome: null,
+    },
+    {
+      source: "applications",
+      id: 800,
+      jobId: 11871,
+      mode: "autonomous_submit",
+      title: "Senior Platform Engineer - 100% Remote Worldwide",
+      company: "Helios Operations Limited",
+      location: "Remote Worldwide",
+      state: "running",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: null,
+      url: postingUrl,
+      applyUrl: null,
+      recordedUrls: [formUrl],
+      submissionOutcome: null,
+    },
+    {
+      source: "applications",
+      id: 901,
+      jobId: 2001,
+      mode: "autonomous_submit",
+      title: "Senior Platform Engineer",
+      company: "Helios Operations Limited",
+      location: "Remote Worldwide",
+      state: "stopped",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: "Distinct posting ID should not match form URL.",
+      url: "https://board-beta.test/jobs/go/2001",
+      applyUrl: null,
+      recordedUrls: [
+        "https://helios.ats-example.test/o/senior-platform-engineer-18/c/new",
+      ],
+      submissionOutcome: null,
+    },
+    {
+      source: "applications",
+      id: 902,
+      jobId: 2002,
+      mode: "autonomous_submit",
+      title: "Platform Engineer",
+      company: "Helios Operations Limited",
+      location: "Remote Worldwide",
+      state: "stopped",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: "Descendant path must not match a parent path.",
+      url: "https://careers.helios.test/careers/platform",
+      applyUrl: null,
+      recordedUrls: [`${postingUrl}/engineer`],
+      submissionOutcome: null,
+    },
+  ]);
+  sources.posting = {
+    title: "Senior Platform Engineer - 100% Remote Worldwide",
+    company: "Helios Operations Limited",
+    location: "Remote Worldwide",
+    description: "Build distributed systems.",
+  };
+  const { job } = applicationModelFactsMessages(
+    sources,
+    false,
+    "application_800",
+    undefined,
+    postingUrl,
+    formUrl,
+  );
+  const parsed = JSON.parse(job.slice(job.indexOf("\n") + 1)) as {
+    sameEmployerHistory: Array<{
+      id: number;
+      recordedUrls?: string[];
+      matchingUrls?: Array<{ url: string; current: string[]; previous: string[] }>;
+      openSteps?: Array<{ prompt: string }>;
+    }>;
+  };
+  const crossSource = parsed.sameEmployerHistory.find((r) => r.id === 372);
+  expect(crossSource).toBeDefined();
+  expect(crossSource?.recordedUrls).toContain(formUrl);
+  expect(crossSource?.openSteps?.[0]?.prompt).toBe(
+    "What is your notice period?",
+  );
+  expect(crossSource?.matchingUrls).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        url: formUrl,
+        current: expect.arrayContaining(["recorded"]) as unknown,
+        previous: expect.arrayContaining(["recorded"]) as unknown,
+      }),
+    ]),
+  );
+  for (const id of [901, 902]) {
+    const different = parsed.sameEmployerHistory.find((r) => r.id === id);
+    expect(different).toBeDefined();
+    expect(different).not.toHaveProperty("matchingUrls");
+  }
+});
+
+it("surfaces prior stopped application facts on distinct same-board IDs sharing an observed form URL", () => {
+  const at = "2026-12-06T10:00:00.000Z";
+  const sharedFormUrl =
+    "https://atlasgrid.ats-example.test/o/full-stack-engineer-1/c/new";
+  const sources = makeSources([
+    {
+      source: "applications",
+      id: 501,
+      jobId: 901,
+      mode: "autonomous_submit",
+      title: "Full Stack Engineer",
+      company: "AtlasGrid",
+      location: "Remote",
+      state: "stopped",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: "Employer page reported a prior company application.",
+      url: "https://board-beta.test/jobs/go/901",
+      applyUrl: null,
+      recordedUrls: [sharedFormUrl],
+      submissionOutcome: {
+        outcome: "not_submitted",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [],
+      },
+    },
+    {
+      source: "applications",
+      id: 502,
+      jobId: 902,
+      mode: "autonomous_submit",
+      title: "Full Stack Engineer",
+      company: "AtlasGrid",
+      location: "Remote",
+      state: "running",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: null,
+      url: "https://board-beta.test/jobs/go/902",
+      applyUrl: null,
+      recordedUrls: [sharedFormUrl],
+      submissionOutcome: null,
+    },
+  ]);
+  sources.posting = {
+    title: "Full Stack Engineer",
+    company: "AtlasGrid",
+    location: "Remote",
+    description: "Build web platforms.",
+  };
+  const { job } = applicationModelFactsMessages(
+    sources,
+    false,
+    "application_502",
+    undefined,
+    undefined,
+    sharedFormUrl,
+  );
+  const parsed = JSON.parse(job.slice(job.indexOf("\n") + 1)) as {
+    sameEmployerHistory: Array<{
+      id: number;
+      state: string;
+      recordedUrls?: string[];
+      matchingUrls?: Array<{ url: string; current: string[]; previous: string[] }>;
+    }>;
+  };
+  const prior = parsed.sameEmployerHistory.find((r) => r.id === 501);
+  expect(prior).toBeDefined();
+  expect(prior?.state).toBe("stopped");
+  expect(prior?.recordedUrls).toContain(sharedFormUrl);
+  expect(prior?.matchingUrls).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        url: sharedFormUrl,
+        current: expect.arrayContaining(["recorded"]) as unknown,
+        previous: expect.arrayContaining(["recorded"]) as unknown,
+      }),
+    ]),
   );
 });

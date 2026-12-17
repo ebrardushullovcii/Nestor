@@ -8,7 +8,7 @@ export function trackPopups(
 ) {
   const opened = new Map<
     number,
-    { index: number; url: string; off: () => void }
+    { index: number; opener: number; url: string; off: () => void }
   >();
   let nextIndex = 0;
   function forget(tabId: number) {
@@ -16,14 +16,14 @@ export function trackPopups(
     opened.delete(tabId);
   }
   let disposed = false;
-  function remember(tabId: number, url: string) {
+  function remember(opener: number, tabId: number, url: string) {
     if (opened.has(tabId) || belongsToTask(tabId)) return;
     const off = transport.onTabDetached(browserId, tabId, () => forget(tabId));
-    opened.set(tabId, { index: nextIndex++, url, off });
+    opened.set(tabId, { index: nextIndex++, opener, url, off });
   }
   const unsubscribe = transport.onPopup?.(browserId, (opener, tabId, url) => {
     if (!belongsToTask(opener) && !opened.has(opener)) return;
-    remember(tabId, url);
+    remember(opener, tabId, url);
   });
   async function closePending() {
     await Promise.all(
@@ -45,7 +45,7 @@ export function trackPopups(
         await transport.closeTab(browserId, tabId);
         return;
       }
-      remember(tabId, url);
+      remember(opener, tabId, url);
     },
     async list() {
       if (!opened.size) return [];
@@ -62,7 +62,7 @@ export function trackPopups(
       for (const [tabId, popup] of opened) {
         if (popup.index !== index) continue;
         forget(tabId);
-        return tabId;
+        return { tabId, opener: popup.opener };
       }
       throw new Error("That tab is no longer open.");
     },

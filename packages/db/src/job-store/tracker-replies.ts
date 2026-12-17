@@ -1,9 +1,11 @@
 import {
   TRACKER_STATUS_LABEL,
+  type MailboxReceiptState,
   type ReplyCheckAmbiguous,
   type ReplyCheckFinding,
   type ReplyCheckOutcome,
   type ReplyCheckPossibleMatch,
+  type ReplyCheckReceipt,
   type ReplyCheckState,
   type ReplyCheckUpdateSummary,
   type TrackerEvent,
@@ -34,6 +36,13 @@ export interface ReplyCheckEligibleApplication {
   manualStatusAt: string | null;
   archivedAt: string | null;
   events: TrackerEvent[];
+  /**
+   * Where the mailbox check stands on the receipt email for the send Nestor
+   * recorded; null when Nestor recorded no confirmed send (a role added by hand).
+   */
+  mailboxReceipt: MailboxReceiptState | null;
+  /** Identifies the exact send that was in scope when this read started. */
+  sentAttempt: { applicationId: number; attempt: number } | null;
 }
 
 export interface ApplyReplyFindingsResult {
@@ -631,6 +640,22 @@ export function saveReplyCheckMemory(
 }
 
 /**
+ * A confirmed send's receipt-email state. A receipt the apply run itself
+ * already saw in the mailbox (its receipt check investigations) counts as
+ * observed, so the scheduled check never looks for it twice.
+ */
+const MAILBOX_RECEIPT_STATE = `CASE
+  WHEN a.state <> 'submitted' OR a.submitted_at IS NULL THEN NULL
+  WHEN r.result = 'receipt_observed' THEN 'receipt_observed'
+  WHEN json_valid(a.submission_outcome_json) AND EXISTS (
+    SELECT 1 FROM json_each(a.submission_outcome_json, '$.evidence') e,
+      json_each(e.value, '$.receiptCheck.investigations') i
+    WHERE json_extract(i.value, '$.channel') = 'mailbox'
+      AND json_extract(i.value, '$.result') = 'receipt_observed'
+  ) THEN 'receipt_observed'
+  ELSE COALESCE(r.result, 'awaiting') END`;
+
+/**
  * Sent tracked applications eligible for mailbox reply checking.
  * Strictly excludes `applying` and `not_sent` so Apply work and receipt checks stay untouched.
  */
@@ -642,9 +667,14 @@ export function eligibleApplicationsForReplyCheck(
   const rows = sql(
     `SELECT t.job_id, j.company, j.title, j.location, j.url, j.apply_url,
             t.status, t.status_source, t.status_reply_source, t.applied_at, t.status_at,
-            ${TRACKER_STATUS_PRECISION}, t.manual_status_at, t.archived_at
+            ${TRACKER_STATUS_PRECISION}, t.manual_status_at, t.archived_at,
+            ${MAILBOX_RECEIPT_STATE} AS mailbox_receipt,
+            a.id AS application_id, a.attempt AS send_attempt
      FROM tracker t
      JOIN jobs j ON j.id = t.job_id
+     LEFT JOIN applications a ON a.job_id = t.job_id
+     LEFT JOIN application_mailbox_receipts r
+       ON r.application_id = a.id AND r.attempt = a.attempt
      WHERE t.status NOT IN ('applying', 'not_sent')
        ${jobIds?.length ? "AND t.job_id IN (SELECT value FROM json_each(?))" : ""}
      ORDER BY (t.archived_at IS NOT NULL) ASC, COALESCE(t.applied_at, t.status_at) DESC, t.job_id DESC`,
@@ -655,6 +685,9 @@ export function eligibleApplicationsForReplyCheck(
     status_reply_source: TrackerReplySource | null;
     applied_at: number | null;
     status_at_precision: TrackerEventAtPrecision | null;
+    mailbox_receipt: MailboxReceiptState | null;
+    application_id: number | null;
+    send_attempt: number | null;
   })[];
 
   if (rows.length === 0) return [];
@@ -687,7 +720,53 @@ export function eligibleApplicationsForReplyCheck(
       row.manual_status_at === null ? null : toIso(row.manual_status_at),
     archivedAt: row.archived_at === null ? null : toIso(row.archived_at),
     events: eventsByJob.get(row.job_id) ?? [],
+    mailboxReceipt: row.mailbox_receipt,
+    sentAttempt:
+      row.mailbox_receipt && row.application_id !== null && row.send_attempt !== null
+        ? { applicationId: row.application_id, attempt: row.send_attempt }
+        : null,
   }));
+}
+
+
+/**
+ * Records what a mailbox check found for sent applications' receipt emails,
+ * on the attempt that sent each one. A seen receipt is never downgraded by a
+ * later check that did not see it. Returns how many receipts were newly seen.
+ */
+export function recordMailboxReceipts(
+  store: JobStore,
+  input: {
+    receipts: readonly ReplyCheckReceipt[];
+    applications: readonly Pick<ReplyCheckEligibleApplication, "jobId" | "sentAttempt">[];
+    now: number;
+  },
+): number {
+  if (input.receipts.length === 0) return 0;
+  const sends = new Map(input.applications.map((item) => [item.jobId, item.sentAttempt]));
+  let observed = 0;
+  store.transaction(() => {
+    for (const receipt of input.receipts) {
+      const app = sends.get(receipt.jobId);
+      if (!app) continue;
+      const receivedAt = parseTimestamp(receipt.receivedAt);
+      const changed = store
+        .sql(
+          `INSERT INTO application_mailbox_receipts
+             (application_id, attempt, result, received_at, checked_at)
+           SELECT id, attempt, ?, ?, ? FROM applications
+           WHERE id=? AND job_id=? AND attempt=? AND state='submitted' AND submitted_at IS NOT NULL
+           ON CONFLICT (application_id) DO UPDATE SET
+             attempt = excluded.attempt, result = excluded.result,
+             received_at = excluded.received_at, checked_at = excluded.checked_at
+           WHERE application_mailbox_receipts.attempt <> excluded.attempt
+             OR application_mailbox_receipts.result <> 'receipt_observed'`,
+        )
+        .run(receipt.result, receivedAt, input.now, app.applicationId, receipt.jobId, app.attempt);
+      if (changed.changes && receipt.result === "receipt_observed") observed += 1;
+    }
+  });
+  return observed;
 }
 
 type ReplyEventTime = ReturnType<typeof replyEventTime>;

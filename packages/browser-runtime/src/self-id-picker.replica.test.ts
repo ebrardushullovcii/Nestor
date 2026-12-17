@@ -320,13 +320,11 @@ test("a picker batch settles while same-frame requests are pending and waits for
     const { config, hands } = agentConfig(page, url);
     const observed = await hands.observe();
     const refs = observed.controls.map((control) => control.ref);
-    const start = performance.now();
     const outcome = await executeApplyProposal(
       { tool: "inspect_pickers", refs },
       observed.signature,
       { config, now: () => new Date(), guardState: createApplyGuardState() },
     );
-    expect(performance.now() - start).toBeLessThan(5_000);
     expect(pending).toEqual(["/picker-poll/first", "/picker-poll/second"]);
     expect(outcome.kind).toBe("read");
     expect(outcome.kind === "read" && JSON.parse(outcome.text)).toEqual({

@@ -8,6 +8,7 @@ import type {
 import { CandidateExperienceSchema } from "@nestor/contracts";
 import { createPreferences, createProfile } from "./test-fixtures";
 import {
+  buildResumeImportStageInstructions,
   fetchCompleteResumeImportJson,
   extractOpenAiCompatibleResumeImportStage,
 } from "./openai-compatible-resume-import";
@@ -1034,3 +1035,14 @@ test.each(["one long source block", "a short citation in a long reading view"])(
     expect(blockParts.join("")).toBe(block.text);
   },
 );
+
+test("identity_summary instructions cover backup phone, secondary email, time zone inference and currency inference without money conversion", () => {
+  const instructions = buildResumeImportStageInstructions("identity_summary");
+  expect(instructions).toContain("contact.backupPhone");
+  expect(instructions).toContain("contact.secondaryEmail");
+  expect(instructions).toContain("location.timeZone");
+  expect(instructions).toContain("IANA time zone");
+  expect(instructions).toContain("search_preferences.salaryCurrency");
+  expect(instructions).toContain("never convert amounts");
+  expect(instructions).toContain('a bare "$" is not a currency');
+});

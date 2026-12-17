@@ -8,6 +8,7 @@ import {
   JobSearchPreferencesSchema,
   resolveProofEntryProvenance,
   type CandidateProfile,
+  savedCurrencyForResumeImport,
   type JobSearchPreferences,
   type ResumeImportFieldCandidate,
   type ResumeImportRun,
@@ -66,7 +67,9 @@ type ResolvedResumeImportSelection = {
       | "timeZone"
       | "yearsExperience"
       | "email"
+      | "secondaryEmail"
       | "phone"
+      | "backupPhone"
       | "portfolioUrl"
       | "linkedinUrl"
       | "githubUrl"
@@ -459,8 +462,9 @@ function buildResolvedSelection(
         break;
       case "location.timeZone":
       case "identity.timeZone":
-        selection.scalarFields.timeZone =
-          typeof value === "string" ? value : null;
+        if (typeof value === "string" && value.trim()) {
+          selection.scalarFields.timeZone = value.trim();
+        }
         break;
       case "location.streetAddress":
       case "location.postalCode":
@@ -480,10 +484,24 @@ function buildResolvedSelection(
         break;
       }
       case "contact.email":
-        selection.scalarFields.email = typeof value === "string" ? value : null;
+        if (typeof value === "string" && value.trim()) {
+          selection.scalarFields.email = value.trim();
+        }
+        break;
+      case "contact.secondaryEmail":
+        if (typeof value === "string" && value.trim()) {
+          selection.scalarFields.secondaryEmail = value.trim();
+        }
         break;
       case "contact.phone":
-        selection.scalarFields.phone = typeof value === "string" ? value : null;
+        if (typeof value === "string" && value.trim()) {
+          selection.scalarFields.phone = value.trim();
+        }
+        break;
+      case "contact.backupPhone":
+        if (typeof value === "string" && value.trim()) {
+          selection.scalarFields.backupPhone = value.trim();
+        }
         break;
       case "contact.portfolioUrl":
         selection.scalarFields.portfolioUrl =
@@ -511,13 +529,29 @@ function buildResolvedSelection(
             ? scalarCandidates.get("search_preferences.salaryCurrency")?.value
             : value.currency,
         );
-        const parsed = CompensationPreferenceSchema.safeParse({
+        const rawCurrencyStatus =
+          typeof value.currencyStatus === "string"
+            ? value.currencyStatus
+            : undefined;
+        const currencyStatus =
+          currency === null
+            ? value.minimum != null || value.maximum != null
+              ? "needs_clarification"
+              : rawCurrencyStatus === "needs_clarification"
+                ? "needs_clarification"
+                : "unset"
+            : rawCurrencyStatus === "inherited"
+              ? "inherited"
+              : "explicit";
+        const sanitized: Record<string, unknown> = {
           ...value,
           currency,
-          currencyStatus:
-            value.currencyStatus ??
-            (currency ? "explicit" : "needs_clarification"),
-        });
+          currencyStatus,
+        };
+        if (sanitized.basis == null) delete sanitized.basis;
+        if (sanitized.taxBasis == null) delete sanitized.taxBasis;
+        if (sanitized.interval == null) delete sanitized.interval;
+        const parsed = CompensationPreferenceSchema.safeParse(sanitized);
         if (parsed.success)
           selection.scalarFields.compensation = {
             value: parsed.data,
@@ -802,8 +836,16 @@ function mergeResolvedSelectionIntoWorkspace(
   profile: CandidateProfile;
   searchPreferences: JobSearchPreferences;
 } {
+  const composedImportedLocation = [
+    selection.scalarFields.currentCity,
+    selection.scalarFields.currentRegion,
+    selection.scalarFields.currentCountry,
+  ]
+    .filter((part): part is string => Boolean(part && part.trim().length > 0))
+    .join(", ");
   const currentLocation =
-    selection.scalarFields.currentLocation ?? profile.currentLocation;
+    selection.scalarFields.currentLocation ??
+    (composedImportedLocation || profile.currentLocation);
   const fullName = selection.scalarFields.fullName ?? profile.fullName;
   const name = deriveResumeNameParts(fullName, selection.scalarFields);
   // An unrelated later stage must not parse the old display line again.
@@ -811,6 +853,13 @@ function mergeResolvedSelectionIntoWorkspace(
   const locationParts = parseLocationParts(
     selection.scalarFields.currentLocation,
   );
+  const derivedCurrentRegion =
+    selection.scalarFields.currentCountry &&
+    locationParts.currentRegion &&
+    normalizeText(locationParts.currentRegion) ===
+      normalizeText(selection.scalarFields.currentCountry)
+      ? null
+      : locationParts.currentRegion;
   // Named technologies belong in Skills, not Strengths — the profile tells the
   // user exactly that, so an applied import must not contradict it.
   const partitionedSkills = partitionStrengthsAndSkills({
@@ -972,7 +1021,7 @@ function mergeResolvedSelectionIntoWorkspace(
       currentRegion:
         selection.scalarFields.currentRegion !== undefined
           ? selection.scalarFields.currentRegion
-          : (locationParts.currentRegion ?? profile.currentRegion),
+          : (derivedCurrentRegion ?? profile.currentRegion),
       currentCountry:
         selection.scalarFields.currentCountry !== undefined
           ? selection.scalarFields.currentCountry
@@ -995,7 +1044,10 @@ function mergeResolvedSelectionIntoWorkspace(
           ? null
           : profile.yearsExperience),
       email: nextEmail,
+      secondaryEmail:
+        selection.scalarFields.secondaryEmail ?? profile.secondaryEmail,
       phone: nextPhone,
+      backupPhone: selection.scalarFields.backupPhone ?? profile.backupPhone,
       portfolioUrl: selection.scalarFields.portfolioUrl ?? profile.portfolioUrl,
       linkedinUrl: nextLinkedinUrl,
       githubUrl: selection.scalarFields.githubUrl ?? profile.githubUrl,
@@ -1120,6 +1172,8 @@ function mergeResolvedSelectionIntoWorkspace(
       const currencyExplicit = Boolean(
         selection.scalarFields.salaryCurrency?.explicit,
       );
+      const hasExplicitSavedCurrency =
+        savedCurrencyForResumeImport(searchPreferences) !== null;
       // Explicit currency confirmation updates the saved compensation too so
       // compensation.currency, currencyStatus and salaryCurrency stay in sync
       // (including when an older desired salary awaits clarification).
@@ -1143,6 +1197,7 @@ function mergeResolvedSelectionIntoWorkspace(
               })
             : importedCurrency &&
                 !hasSavedCompensation &&
+                !hasExplicitSavedCurrency &&
                 !selection.scalarFields.compensation
               ? applyCompensationPreferenceChange(selectedCompensation, {
                   currency: importedCurrency,

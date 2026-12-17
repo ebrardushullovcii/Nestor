@@ -47,7 +47,7 @@ export function SettingsWriteOnShortlist(props: {
     >
       <ToggleField
         checked={checked}
-        description="A job's resume starts writing at your Profile resume level as soon as you shortlist it, so it is ready when you open it."
+        description="A job's resume starts writing at your resume level above as soon as you shortlist it, so it is ready when you open it."
         hint={
           failed
             ? "This was not saved. Try the switch again."

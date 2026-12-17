@@ -40,6 +40,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AiAccessWatch } from "../internal/ai-access-watch";
 import type { JobSearchEngine } from "../job-search/engine";
+import {
+  fitContextFingerprint,
+  fitContextFingerprints,
+  fitInputFingerprint,
+} from "../job-search/fit-input";
 import { createJobSearchRunner } from "../job-search/runner";
 import { createResumeService } from "../resumes/resume-service";
 import { createSeed } from "../test-fixtures";
@@ -4169,5 +4174,252 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
       status: "completed",
       searchId: dailySearchId,
     });
+  });
+
+  it("refreshes prospective fit_stale=0 jobs with expired validThrough or stale scorer/timezone fingerprint without waking the unseen backlog", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "confirm_before_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+    const seed = createSeed();
+    const context = {
+      profile: {
+        ...seed.profile,
+        currentLocation: "Prishtina, Kosovo",
+        currentCountry: "XK",
+        timeZone: "Europe/Belgrade",
+      },
+      searchPreferences: seed.searchPreferences,
+      sources: [],
+      sourceInstructionArtifacts: [],
+      savedAnswers: [],
+      countryOptionFallbacks: [],
+      remoteCountsAsAnyLocation: true,
+    };
+    const fp = fitContextFingerprints(context);
+    const legacyV21 = fp.legacyContext.find((c) =>
+      c.scoringFingerprint.endsWith(":21"),
+    )!;
+    store.syncFitContext(legacyV21.fingerprint, legacyV21.scoringFingerprint);
+
+    const [expiredId, oldTzId, unseenBacklogId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...makeFoundJob(901),
+          facts: {
+            fullListingRead: true,
+            employerPosting: {
+              pageUrl: makeFoundJob(901).url,
+              title: makeFoundJob(901).title,
+              jobLocations: ["Remote"],
+              metadata: { validThrough: "2026-12-12" },
+            },
+          },
+        },
+        makeFoundJob(902),
+        makeFoundJob(903),
+      ],
+    }).added as [number, number, number];
+
+    store.setFit([
+      {
+        id: expiredId,
+        score: 92,
+        summary: "Scored before deadline",
+        reasons: [],
+        gaps: [],
+        scoredAt: "2026-12-10T00:00:00.000Z",
+        inputFingerprint: fitInputFingerprint(
+          fitContextFingerprint(context),
+          store.getJob(expiredId)!,
+          undefined,
+          "2026-12-10",
+        ),
+      },
+      {
+        id: oldTzId,
+        score: 88,
+        summary: "Scored under legacy v21 without timeZone",
+        reasons: [],
+        gaps: [],
+        inputFingerprint: fitInputFingerprint(
+          legacyV21.fingerprint,
+          store.getJob(oldTzId)!,
+        ),
+      },
+      {
+        id: unseenBacklogId,
+        score: 40,
+        summary: "Unseen low-fit backlog",
+        reasons: [],
+        gaps: [],
+        inputFingerprint: fitInputFingerprint(
+          legacyV21.fingerprint,
+          store.getJob(unseenBacklogId)!,
+        ),
+      },
+    ]);
+    // Upgrade fit_context to current version + timeZone (keeps fit_stale=0).
+    store.syncFitContext(fp.fingerprint, fp.scoringFingerprint, fp.legacyContext);
+
+    const rescoredIds: number[] = [];
+    const runner = createJobSearchRunner({
+      store,
+      engine: {
+        collectSource: vi.fn(),
+        screenCards: vi.fn(),
+        readListings: vi.fn(),
+        fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(({ jobs }) => {
+          rescoredIds.push(...jobs.map((j) => j.id));
+          return Promise.resolve(jobs.map((j) =>
+            j.id === expiredId
+              ? {
+                  id: j.id,
+                  score: 0,
+                  closed: true,
+                  summary: "Expired validThrough 2026-12-12.",
+                  reasons: [],
+                  gaps: [],
+                }
+              : {
+                  id: j.id,
+                  score: 12,
+                  summary: "Requires US Eastern timezone.",
+                  reasons: [],
+                  gaps: [],
+                  eligibility: {
+                    assessment: "blocked" as const,
+                    explanation: "US Eastern timezone only.",
+                    quote: "EST only",
+                    kind: "country_remote",
+                    countries: ["US"],
+                  },
+                },
+          ));
+        }),
+      },
+      readContext: () => Promise.resolve(context),
+    });
+    const apps = createApplicationStore(store);
+    const applyJobs = vi.fn<NonNullable<DailyRunSchedulerDeps["applyJobs"]>>(
+      (input, mode, options) => apps.applyJobs(input, mode, undefined, options),
+    );
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications: apps,
+      now: () => Date.parse("2026-12-16T12:00:00.000Z"),
+      search: {
+        start: async (s) => {
+          await runner.start(s);
+          return runner.status();
+        },
+        stop: () => runner.stop(),
+        getStatus: () => runner.status(),
+        onStatus: (l) => runner.onStatus(l),
+        refreshDailyFits: (sig) => runner.refreshDailyFits(sig),
+      },
+      applyJobs,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    scheduler.update({ dailySendCap: 5, minFit: 70, postedWithin: "any" });
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+    runner.suspend();
+
+    expect(rescoredIds.sort()).toEqual([expiredId, oldTzId].sort());
+    expect(applyJobs).not.toHaveBeenCalled();
+    expect(store.getJob(expiredId)).toMatchObject({
+      stage: "hidden",
+      hideOwner: "closed_listing",
+    });
+    expect(store.getJob(oldTzId)).toMatchObject({
+      stage: "hidden",
+      hideOwner: "ineligible_listing",
+    });
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(unseenBacklogId),
+    ).toEqual({ fit_stale: 0 });
+  });
+
+  it("retires failed pre-writer jobs before freshCap slicing so ready siblings apply and failed jobs never re-enter Cycle 2", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "confirm_before_submit",
+        writeResumesOnShortlist: true,
+      },
+    });
+    const [failedPlaceId, readyGoodId] = seedDailyJobs(store, [95, 90]) as [
+      number,
+      number,
+    ];
+    const resumes = createResumeStore(store);
+    const apps = createApplicationStore(store);
+    const appliedIds: number[] = [];
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications: apps,
+      search: emptySearch(store),
+      applyJobs: (input, mode) => {
+        if ("ids" in input.selection) appliedIds.push(...input.selection.ids);
+        const queued = apps.applyJobs(input, mode);
+        for (const id of queued.queuedJobIds) {
+          const row = apps.claimNext()!;
+          expect(row.jobId).toBe(id);
+          apps.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "ready",
+          });
+        }
+        return queued;
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    scheduler.update({ dailySendCap: 2, minFit: 70, postedWithin: "any" });
+
+    const runPromise = scheduler.action({ action: "run_now" });
+    await vi.waitFor(() => {
+      expect(store.getJob(failedPlaceId)?.stage).toBe("shortlisted");
+      expect(store.getJob(readyGoodId)?.stage).toBe("shortlisted");
+    });
+
+    // Tighten daily cap to 1 while resumes are in flight, fail the first job at
+    // pre-writer with a non-recoverable place rejection, and finish the sibling.
+    scheduler.update({ dailySendCap: 1 });
+    resumes.failWriting(
+      failedPlaceId,
+      "Requires US residence.",
+      resumes.startWritingLease(failedPlaceId, "original")!,
+      { postingResult: { category: "place", reason: "Requires US residence." } },
+    );
+    resumes.finishWriting(
+      readyGoodId,
+      null,
+      resumes.startWritingLease(readyGoodId, "original")!,
+    );
+    await runPromise;
+    await scheduler.whenIdle();
+
+    expect(appliedIds).toEqual([readyGoodId]);
+    expect(store.getJob(readyGoodId)?.stage).toBe("shortlisted");
+    const daily = createDailyRunStore(store);
+    const report = daily.readReport({ cycleId: daily.getLastCycle()!.id });
+    expect(report?.preparation.jobs).toContainEqual(
+      expect.objectContaining({
+        jobId: failedPlaceId,
+        reason: "place",
+        detail: "Requires US residence.",
+      }),
+    );
+    expect(daily.findEligibleFoundJobsForCycle({ minFit: 70 })).toEqual([]);
   });
 });

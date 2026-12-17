@@ -25,7 +25,7 @@ import { SettingsScreen } from "./settings-screen";
 // Plain-language section labels. The renames change the tab names only; the
 // prepare-only boundary is untouched.
 const AI_BEHAVIOR_LABEL = "AI behavior";
-const RESUME_LOOK_LABEL = "Resume look";
+const RESUME_LOOK_LABEL = "Resumes";
 
 const globalActScope = globalThis as typeof globalThis & {
   IS_REACT_ACT_ENVIRONMENT?: boolean;

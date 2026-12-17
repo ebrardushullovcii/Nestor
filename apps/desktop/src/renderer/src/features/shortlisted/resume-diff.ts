@@ -658,11 +658,11 @@ export function removeSkillFromDraft(
         section.id === sectionId ||
         ((section.kind === "skills" || section.kind === "keywords") &&
           !isLanguageSkillsSection(section));
-      if (!isSkillGroup) return section;
+      if (!isSkillGroup || section.locked) return section;
       return {
         ...section,
         bullets: section.bullets.map((bullet) =>
-          bullet.text.trim().toLowerCase() === key
+          !bullet.locked && bullet.text.trim().toLowerCase() === key
             ? { ...bullet, included: false }
             : bullet,
         ),

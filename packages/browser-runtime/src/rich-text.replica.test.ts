@@ -130,13 +130,20 @@ test("a mail compose body keeps every paragraph, and the model reads them back",
   }
 }, 30_000);
 
-test("an editor that keeps its own document gets the paragraphs the model wrote", async () => {
+test.each([false, true])("an editor that keeps its own document has the same paragraphs in the send record and POST (replacing draft: %s)", async (replacing) => {
   const page = await browser!.newPage();
   const before = sent("/rich-text/apply/1").length;
   try {
     await page.goto(`${base}/rich-text/apply/1`);
     const raw = createPlaywrightApplyPageMechanics(page);
     const hands = createApplyPageHands(raw);
+    const atPress: string[] = [];
+    if (replacing) {
+      const cover = (await raw.readPage()).controls.find(
+        (c) => c.label.includes("Cover"),
+      )!;
+      expect(await raw.fillText(cover.ref!, "Earlier draft for the team.")).toMatchObject({ ok: true });
+    }
     const config: ApplyAgentConfig = {
       hands,
       authority: {
@@ -171,6 +178,7 @@ test("an editor that keeps its own document gets the paragraphs the model wrote"
           description: "Replica role",
         },
         reusableAnswers: [],
+        ...(replacing ? { approvedLetterText: letter } : {}),
         documents: [],
       },
       application: {
@@ -180,14 +188,17 @@ test("an editor that keeps its own document gets the paragraphs the model wrote"
       },
       siteLabel: "Replica",
       intermediateWritesAuthorized: true,
-      submitApplication: async ({ actionRef }) => {
+      submitApplication: async ({ actionRef }, snapshot) => {
+        for (const answer of snapshot?.review.reviewFilled ?? []) {
+          if (answer.label.includes("Cover")) atPress.push(answer.answer.value);
+        }
         await raw.clickElement(actionRef);
         return { outcome: "submitted", content: "Application received" };
       },
     };
     const toolResults = new Map<string, string>();
     let turn = 0;
-    await runApplyAgent(config, {
+    const result = await runApplyAgent(config, {
       chatWithTools: async (messages) => {
         for (const message of messages)
           if (message.role === "tool")
@@ -224,6 +235,13 @@ test("an editor that keeps its own document gets the paragraphs the model wrote"
               ],
             });
           case 1:
+            expect(seen.controls.find((c) => c.label.includes("Cover"))).toMatchObject({
+              value: letter,
+              answered: true,
+              visible: true,
+              formIndex: 0,
+              scopeKey: seen.controls.find((c) => c.label.includes("name"))!.scopeKey,
+            });
             return call("submit_application", {
               ref: seen.actions.find((a) => a.label === "Submit application")!
                 .ref,
@@ -247,6 +265,8 @@ test("an editor that keeps its own document gets the paragraphs the model wrote"
           cover_letter: fields.cover_letter?.replace(/\r\n/gu, "\n"),
         })),
     ).toEqual([{ name: "Test Applicant", cover_letter: letter }]);
+    expect(atPress).toEqual([letter]);
+    expect(result.reviewFilled?.find((entry) => entry.label.includes("Cover"))?.answer.value).toBe(letter);
   } finally {
     await page.close();
   }

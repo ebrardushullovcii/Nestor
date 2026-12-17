@@ -77,6 +77,7 @@ import {
   normalizeUrl,
   sanitizeRecordedUrl,
 } from "./found-jobs";
+import { recordObservedApplicationTargets } from "./observed-apply-urls";
 import {
   mergeRecordedUrls,
   parseFitOutcomeJson as parseFitOutcomeJsonWithCompact,
@@ -267,7 +268,8 @@ const CLAIMABLE_APPLICATION = `(a.state = 'queued' OR (a.state='needs_you' AND (
     AND NOT ${HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM}
     AND NOT ${HAS_OPEN_ACCESS_HANDOFF}
     AND EXISTS (SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
-      WHERE n.application_id=a.id AND t.kind='question' AND t.input<>'file'
+      WHERE n.application_id=a.id AND n.attempt=a.attempt
+        AND t.kind='question' AND t.input<>'file'
         AND t.resolved_at IS NULL AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM})
     AND NOT ${HAS_PENDING_PERSONAL_WORK})
 ))) AND ${HAS_APPLY_READY_RESUME}
@@ -333,6 +335,18 @@ function isOwnSendLineage(
     outcome.resultId === resultId
   );
 }
+
+// A failed browser start increments applications.attempt but leaves the
+// last successful review and the person's unanswered question together.
+const FAILED_QUESTION_REVIEW = `state = 'failed' AND submitted_at IS NULL
+  AND person_send = 0 AND EXISTS (
+    SELECT 1 FROM application_details d
+    JOIN application_needs_you n ON n.application_id = d.application_id AND n.attempt = d.attempt
+    JOIN needs_you t ON t.id = n.task_id
+    WHERE d.application_id = applications.id AND d.attempt < applications.attempt
+      AND d.review_json IS NOT NULL AND json_extract(d.execution_json, '$.state') = 'paused'
+      AND t.kind = 'question' AND t.input <> 'file' AND t.resolved_at IS NULL
+  )`;
 
 export function createApplicationStore(store: JobStore) {
   // Retired approvals must be revoked before any Apply reader can queue them,
@@ -1166,6 +1180,20 @@ export function createApplicationStore(store: JobStore) {
       });
     },
 
+    getMailboxReceipt(id: number) {
+      const row = sql(`SELECT r.result, r.received_at, r.checked_at
+          FROM applications a JOIN application_mailbox_receipts r
+            ON r.application_id = a.id AND r.attempt = a.attempt
+          WHERE a.id = ? AND a.state = 'submitted' AND a.submitted_at IS NOT NULL`).get(id) as
+        | { result: "receipt_observed" | "no_receipt_observed"; received_at: number | null; checked_at: number }
+        | undefined;
+      return row && {
+        result: row.result,
+        receivedAt: row.received_at === null ? null : toIso(row.received_at),
+        checkedAt: toIso(row.checked_at),
+      };
+    },
+
     getSubmissionReceipt(id: number): SubmissionOutcomeRecord | null {
       const row = sql(
         `SELECT submission_outcome_json, (${REVIEWABLE_APPLICATION}) AS reviewable
@@ -1554,6 +1582,8 @@ export function createApplicationStore(store: JobStore) {
         sql(
           "DELETE FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
         ).run(id, work.attempt);
+        const executionJson = JSON.stringify(execution);
+        const reviewJson = review ? JSON.stringify(review) : null;
         sql(`INSERT INTO application_details
           (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
@@ -1563,11 +1593,15 @@ export function createApplicationStore(store: JobStore) {
           id,
           work.attempt,
           JSON.stringify(resumeArtifact),
-          JSON.stringify(execution),
-          review ? JSON.stringify(review) : null,
+          executionJson,
+          reviewJson,
           work.authorityEnvelopeId,
           work.profileDigest,
         );
+        recordObservedApplicationTargets(sql, current.jobId, {
+          executionJson,
+          reviewJson,
+        });
         changed([current.jobId]);
         return true;
       });
@@ -1632,6 +1666,8 @@ export function createApplicationStore(store: JobStore) {
         sql(
           "DELETE FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
         ).run(id, work.attempt);
+        const executionJson = JSON.stringify(execution);
+        const reviewJson = review ? JSON.stringify(review) : null;
         sql(`INSERT INTO application_details
           (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
@@ -1641,11 +1677,15 @@ export function createApplicationStore(store: JobStore) {
           id,
           work.attempt,
           JSON.stringify(resumeArtifact),
-          JSON.stringify(execution),
-          review ? JSON.stringify(review) : null,
+          executionJson,
+          reviewJson,
           work.authorityEnvelopeId,
           work.profileDigest,
         );
+        recordObservedApplicationTargets(sql, current.jobId, {
+          executionJson,
+          reviewJson,
+        });
         changed([current.jobId]);
         return true;
       });
@@ -1717,6 +1757,11 @@ export function createApplicationStore(store: JobStore) {
       });
     },
 
+    hasFailedQuestionReview(id: number, attempt: number): boolean {
+      return !!sql(`SELECT 1 FROM applications
+        WHERE id = ? AND attempt = ? AND ${FAILED_QUESTION_REVIEW}`).get(id, attempt);
+    },
+
     /**
      * Open lost its page: refill it. The refill itself never sends. A Ready
      * form comes back for review and never revives permission to send; a
@@ -1734,7 +1779,7 @@ export function createApplicationStore(store: JobStore) {
           review_refill=1,
           mode=CASE WHEN state='ready' THEN 'confirm_before_submit' ELSE mode END,
           queued_at=?, updated_at=?, error=?
-          WHERE id=? AND attempt=? AND (state='ready' OR (state='needs_you' AND EXISTS (
+          WHERE id=? AND attempt=? AND (state='ready' OR (${FAILED_QUESTION_REVIEW}) OR (state='needs_you' AND EXISTS (
             SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
             WHERE n.application_id=applications.id AND n.attempt=applications.attempt
               AND t.resolved_at IS NULL
@@ -1872,7 +1917,7 @@ export function createApplicationStore(store: JobStore) {
           daily_run_owned=CASE WHEN ? = 1 THEN daily_run_owned ELSE 0 END,
           site_quota_paused=0,
           queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0,
-          answer_recheck_at=NULL
+          answer_recheck_at=NULL, answer_recheck_revision=NULL
           WHERE id=? AND attempt=? AND state IN ('ready','needs_you','stopped','failed')
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
@@ -2714,6 +2759,9 @@ export function createApplicationStore(store: JobStore) {
               Date.now(),
               task.task_id,
             );
+          sql(
+            "UPDATE jobs SET location_fit_pending = 1 WHERE id = ?",
+          ).run(row.job_id);
           invalidateEmployerFits(store, getApplication(id)!.company, id);
           changed([row.job_id]);
         }
@@ -3596,7 +3644,7 @@ export function readSavedApplicationAnswers(
   void _siteOrigin;
   const rows = store
     .sql(
-      `SELECT id,kind,label,prompt,answer,country,site_origin,options_json,updated_at,needs_confirmation,role_families_json,proof_entry_ids_json,option_fallback_json FROM form_answers ORDER BY id`,
+      `SELECT id,kind,label,prompt,answer,country,site_origin,options_json,updated_at,needs_confirmation,role_families_json,proof_entry_ids_json,option_fallback_json,fact_key FROM form_answers ORDER BY id`,
     )
     .all() as Array<{
     id: number;
@@ -3612,6 +3660,7 @@ export function readSavedApplicationAnswers(
     option_fallback_json: string | null;
     role_families_json: string;
     proof_entry_ids_json: string;
+    fact_key: string | null;
   }>;
   // Previously answered forms identify context for the question. The
   // saved value itself may have been corrected since it was first asked.
@@ -3622,8 +3671,12 @@ export function readSavedApplicationAnswers(
      JOIN application_needs_you l ON l.task_id = t.id
      JOIN applications a ON a.id = l.application_id
      JOIN jobs j ON j.id = a.job_id
-     JOIN form_answers f ON f.answer_key = t.answer_key AND f.country = t.country
+     JOIN form_answers f ON (f.answer_key IN (t.answer_key, t.answer_key || '#fact:' || t.fact_key)
+       AND f.country = t.country
        AND (f.site_origin = '' OR f.site_origin = t.site_origin)
+       AND (f.fact_key IS NULL OR t.fact_key IS NULL OR f.fact_key = t.fact_key))
+       -- A form on the same card, in other words, that this answer resolved.
+       OR json_extract(l.question_context_json, '$.resolvedByAnswerId') = f.id
      WHERE t.kind = 'question' AND t.answer IS NOT NULL
      ORDER BY t.opened_at DESC, j.company, j.title`,
   ).all() as { answerId: number; company: string; title: string; askedAt: number }[];
@@ -3640,6 +3693,8 @@ export function readSavedApplicationAnswers(
       savedAt: row.updated_at,
       givenBy: row.needs_confirmation ? "unconfirmed suggestion" : "person",
       country: row.country,
+      // The asking model's name for the fact, with its conditions.
+      ...(row.fact_key ? { factKey: row.fact_key } : {}),
       ...(asked.has(row.id) ? { askedBy: asked.get(row.id) } : {}),
     },
     needsConfirmation: row.needs_confirmation === 1,

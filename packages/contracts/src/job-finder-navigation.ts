@@ -2,7 +2,7 @@
 // at the end of that one, and links to it still land on it.
 export const JOB_FINDER_SETTINGS_SECTIONS = {
   "ai-behavior": { label: "AI behavior", tone: "default" },
-  "application-defaults": { label: "Resume look", tone: "default" },
+  "application-defaults": { label: "Resumes", tone: "default" },
   "application-authority": { label: "Applying", tone: "default" },
   "app-device": { label: "App & device", tone: "default" },
   diagnostics: { label: "Diagnostics", tone: "default", within: "app-device" },

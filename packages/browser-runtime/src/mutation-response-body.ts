@@ -105,14 +105,25 @@ export function installMutationResponseBodyObserver(): void {
         if (entry) {
           const targetEntry = entry;
           const reqCopy = cloned;
-          requestBodyPending = reqCopy
-            .arrayBuffer()
-            .then((buffer) => {
-              targetEntry.bodyKey = `bytes:${buffer.byteLength}`;
-            })
-            .catch(() => {
-              targetEntry.bodyKey = "__unreadable_request_body__";
-            });
+          const reqType = (reqCopy.headers.get("content-type") ?? "").toLowerCase();
+          requestBodyPending = reqType.includes("multipart/form-data")
+            ? reqCopy
+                .formData()
+                .then((form) => {
+                  targetEntry.bodyKey =
+                    bodyKeyOf(form) ?? "__unreadable_request_body__";
+                })
+                .catch(() => {
+                  targetEntry.bodyKey = "__unreadable_request_body__";
+                })
+            : reqCopy
+                .arrayBuffer()
+                .then((buffer) => {
+                  targetEntry.bodyKey = `bytes:${buffer.byteLength}`;
+                })
+                .catch(() => {
+                  targetEntry.bodyKey = "__unreadable_request_body__";
+                });
         }
       }
     }

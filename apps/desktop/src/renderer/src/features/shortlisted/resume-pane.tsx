@@ -14,6 +14,8 @@ import {
   ExternalLink,
   FileText,
   RotateCcw,
+  Undo2,
+  Redo2,
   ArrowLeftToLine,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -50,7 +52,14 @@ import {
 } from "./resume-diff";
 import { ResumeEditor } from "./resume-editor";
 import { aiAccessWait } from "../applications/ai-access-wait";
-import { ResumeFailureNotice } from "./resume-failure-notice";
+import {
+  ResumeFailureNotice,
+  resumeFailureNoticeKey,
+} from "./resume-failure-notice";
+import {
+  ResumeNoticeDismissButton,
+  useResumeNoticeDismissals,
+} from "./resume-notice-dismissal";
 import { JOB_FINDER_SETTINGS_AI_HREF } from "../job-finder/lib/job-finder-route-hrefs";
 import { ResumePaperSkeleton, ResumePreview } from "./resume-preview";
 import { OriginalResumeFile, useOriginalResumeFile } from "./original-resume";
@@ -251,6 +260,7 @@ export function ResumePane(props: {
   // Another job's resume settles into the pane rather than snapping in.
   const detailRef = useRef<HTMLElement>(null);
   useDetailSwitchMotion(detailRef, job?.id ?? null);
+  const notices = useResumeNoticeDismissals();
 
   if (!job) {
     if (view.loadError)
@@ -355,6 +365,36 @@ export function ResumePane(props: {
   const staleQueued =
     onDemand && Boolean(staleReason) && !writing &&
     (!props.application || waitingForApproval);
+  // Each notice's key names what it says now (see resume-notice-dismissal):
+  // closing one hides only that notice, and a changed one shows again.
+  const employerNoticeKey = props.employerNeedsYou
+    ? JSON.stringify([
+        "employer-needs-you",
+        job.id,
+        props.employerNeedsYou.employerKey,
+        props.employerNeedsYou.openTaskCount,
+        props.employerNeedsYou.waitingApplicationCount,
+      ])
+    : null;
+  const staleNoticeKey = JSON.stringify([
+    "stale",
+    job.id,
+    draft?.id ?? null,
+    resume?.updatedAt ?? null,
+    staleReason,
+    writeRequested === job.id,
+  ]);
+  const aggressiveNoticeKey = JSON.stringify([
+    "aggressive-approval",
+    job.id,
+    draft?.id ?? null,
+    resume?.updatedAt ?? null,
+    props.application?.status ?? null,
+  ]);
+  const loadErrorKey = view.loadError
+    ? JSON.stringify(["load-error", job.id, view.loadError])
+    : null;
+  const failureNoticeKey = resumeFailureNoticeKey(resume);
 
   const run = async (work: () => Promise<StoredResume | null>) => {
     setBusy(true);
@@ -507,6 +547,34 @@ export function ResumePane(props: {
       data-job-detail-id={job.id}
       ref={detailRef}
       data-resume-mode={draft ? mode : undefined}
+      onKeyDown={(event) => {
+        if (
+          !draft ||
+          busy ||
+          !ready ||
+          writing ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.altKey ||
+          !(event.metaKey || event.ctrlKey)
+        )
+          return;
+        // Revision notes and uncommitted review fields have their own native undo.
+        const target = event.target;
+        if (
+          target instanceof HTMLElement &&
+          (target.closest('[role="dialog"]') ||
+            (target.matches("input, textarea, [contenteditable=true]") &&
+              !target.dataset.resumeEditorTarget))
+        )
+          return;
+        const key = event.key.toLowerCase();
+        if (key !== "z" && !(event.ctrlKey && key === "y")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.shiftKey || key === "y") view.redo?.();
+        else view.undo?.();
+      }}
       // The one detail frame (Find jobs, Applications, Needs you share it):
       // a bordered panel, with the paper's desk as the only level inside.
       className={cn(
@@ -553,6 +621,32 @@ export function ResumePane(props: {
           ) : null}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {draft && !writing ? (
+            <>
+              <Button
+                aria-label="Undo resume edit"
+                disabled={busy || !ready || !view.undo}
+                onClick={() => view.undo?.()}
+                size="icon-sm"
+                title={`Undo resume edit (${modShortcut("Z")})`}
+                type="button"
+                variant="ghost"
+              >
+                <Undo2 aria-hidden />
+              </Button>
+              <Button
+                aria-label="Redo resume edit"
+                disabled={busy || !ready || !view.redo}
+                onClick={() => view.redo?.()}
+                size="icon-sm"
+                title={`Redo resume edit (${modShortcut("Shift + Z")})`}
+                type="button"
+                variant="ghost"
+              >
+                <Redo2 aria-hidden />
+              </Button>
+            </>
+          ) : null}
           {(!onDemand || props.application) && (
             <ShortlistJobDetailsButton
               key={job.id}
@@ -874,7 +968,7 @@ export function ResumePane(props: {
         </div>
       </div>
 
-      {props.employerNeedsYou ? (
+      {props.employerNeedsYou && !notices.isDismissed(employerNoticeKey) ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
           data-employer-needs-you-callout={props.employerNeedsYou.employerKey}
@@ -904,10 +998,14 @@ export function ResumePane(props: {
           >
             Open in Needs you
           </Button>
+          <ResumeNoticeDismissButton
+            label="this employer’s Needs you notice"
+            onDismiss={() => notices.dismiss(employerNoticeKey!)}
+          />
         </div>
       ) : null}
 
-      {staleQueued ? (
+      {staleQueued && !notices.isDismissed(staleNoticeKey) ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
           data-resume-stale-banner
@@ -932,10 +1030,15 @@ export function ResumePane(props: {
               Write fresh resume
             </Button>
           ) : null}
+          <ResumeNoticeDismissButton
+            label="out-of-date resume notice"
+            onDismiss={() => notices.dismiss(staleNoticeKey)}
+          />
         </div>
       ) : null}
 
-      {needsAggressiveApproval && ready && draft && !writing && !reviewing && (!props.application || waitingForApproval || failedApply) ? (
+      {needsAggressiveApproval && ready && draft && !writing && !reviewing && (!props.application || waitingForApproval || failedApply) &&
+      !notices.isDismissed(aggressiveNoticeKey) ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
           data-aggressive-approval-banner
@@ -962,17 +1065,29 @@ export function ResumePane(props: {
               Show assumptions
             </Button>
           ) : null}
+          <ResumeNoticeDismissButton
+            label="Aggressive review notice"
+            onDismiss={() => notices.dismiss(aggressiveNoticeKey)}
+          />
         </div>
       ) : null}
 
-      {view.loadError ? (
-        <ListReadError
-          error={view.loadError}
-          inline
-          inlineText="Couldn’t read the latest version of this resume. What you see, and any typing, is kept."
-          onRetry={() => void view.refresh()}
-          what="This resume"
-        />
+      {view.loadError && !notices.isDismissed(loadErrorKey) ? (
+        <div className="flex min-w-0 items-start gap-2" data-resume-load-error>
+          <div className="min-w-0 flex-1">
+            <ListReadError
+              error={view.loadError}
+              inline
+              inlineText="Couldn’t read the latest version of this resume. What you see, and any typing, is kept."
+              onRetry={() => void view.refresh()}
+              what="This resume"
+            />
+          </div>
+          <ResumeNoticeDismissButton
+            label="resume read warning"
+            onDismiss={() => notices.dismiss(loadErrorKey!)}
+          />
+        </div>
       ) : null}
 
       {waitingForAi ? (
@@ -987,27 +1102,32 @@ export function ResumePane(props: {
         />
       ) : null}
 
-      <ResumeFailureNotice
-        applyHasTakenOver={Boolean(applyHasTakenOver)}
-        busy={busy || props.applying}
-        canApply={canApply}
-        hasApplication={Boolean(props.application)}
-        onOpenAiSettings={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
-        onOpenNeedsYou={() => void navigate("/job-finder/actions")}
-        onRestorePrevious={
-          resume?.previousLevel && resume.levelChangeId
-            ? () =>
-                void run(() =>
-                  window.nestor.resumes.run("undo_resume_level", {
-                    jobId: job.id,
-                    changeId: resume.levelChangeId!,
-                  }),
-                )
-            : undefined
-        }
-        paused={paused}
-        resume={resume}
-      />
+      {!notices.isDismissed(failureNoticeKey) ? (
+        <ResumeFailureNotice
+          applyHasTakenOver={Boolean(applyHasTakenOver)}
+          {...(failureNoticeKey
+            ? { onDismiss: () => notices.dismiss(failureNoticeKey) }
+            : {})}
+          busy={busy || props.applying}
+          canApply={canApply}
+          hasApplication={Boolean(props.application)}
+          onOpenAiSettings={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
+          onOpenNeedsYou={() => void navigate("/job-finder/actions")}
+          onRestorePrevious={
+            resume?.previousLevel && resume.levelChangeId
+              ? () =>
+                  void run(() =>
+                    window.nestor.resumes.run("undo_resume_level", {
+                      jobId: job.id,
+                      changeId: resume.levelChangeId!,
+                    }),
+                  )
+              : undefined
+          }
+          paused={paused}
+          resume={resume}
+        />
+      ) : null}
 
       {writing && level !== "original" && pendingLevel !== "original" ? (
         // The written page's frame, kept while it is written, so the page
@@ -1025,6 +1145,7 @@ export function ResumePane(props: {
               )}
               disabled={busy || !ready}
               draft={draft}
+              key={reviewKey}
               onChange={view.edit}
               templates={view.templates}
             />
@@ -1179,7 +1300,7 @@ export function ResumePane(props: {
                     ? "Aggressive resumes require your review and approval before Apply can use them. Write the draft here to review its proposed assumptions first."
                     : shownLevel
                       ? `Nestor will write the ${resumeName} when you apply. You can also review it first.`
-                      : "Apply uses your profile’s resume level."}
+                      : "Apply uses your default resume level from Settings."}
               </p>
               {writeRequested !== job.id ? (
                 <Button

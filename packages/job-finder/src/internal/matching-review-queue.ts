@@ -2,7 +2,6 @@ import {
   resolveSavedJobCompany,
   resolveSavedJobLocation,
   isLocationAbsenceLabel,
-  isLikelyUtilityShortlistJob,
 } from "@nestor/contracts";
 import {
   isApplicationReturnedToShortlist,
@@ -31,14 +30,11 @@ const reviewableStatuses = new Set<ApplicationStatus>([
 ]);
 
 export {
-  isLikelyEmptyNonDetailPosting,
-  isLikelyCompanyHubUrl,
   inferEmployerFromCanonicalUrl,
   isEmployerAbsenceLabel,
   isLocationAbsenceLabel,
   resolveSavedJobCompany,
   resolveSavedJobLocation,
-  isLikelyUtilityShortlistJob,
 } from "@nestor/contracts";
 const discoveryVisibleStatuses = new Set<ApplicationStatus>([
   "discovered",
@@ -47,20 +43,6 @@ const discoveryVisibleStatuses = new Set<ApplicationStatus>([
   "ready_for_review",
   "approved",
 ]);
-
-/**
- * Utility-chrome filtering is discovery-intake triage only.
- *
- * The heuristic reads titles and URL segments, so it can misread a real
- * posting (`/support/1234`, `/role/1234-engineer`). That is an acceptable cost
- * for an untouched candidate the user has never seen, but not for a row the
- * user has acted on: silently removing a shortlisted job — possibly one with
- * an approved tailored PDF — gives no message and no undo. Once a job leaves
- * `discovered`, it is curated work and stays visible.
- */
-function isDiscoveryIntakeCandidate(job: Pick<SavedJob, "status">): boolean {
-  return job.status === "discovered";
-}
 
 /** How long a resume written without its listing waits before a retry. */
 const LISTING_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -244,8 +226,6 @@ export function buildReviewQueue(
     );
   }
 
-  // Every reviewable status is user-curated, so the intake chrome heuristic
-  // never applies here (see `isDiscoveryIntakeCandidate`).
   return savedJobs
     .filter((job) => reviewableStatuses.has(job.status))
     .map<ReviewQueueItem>((job) => {
@@ -342,47 +322,6 @@ export function buildReviewQueue(
     });
 }
 
-// The utility-page check parses every job's address. Rows are immutable and
-// reused between refreshes, so the verdict is worked out once per row.
-const utilityVerdictByJob = new WeakMap<SavedJob, boolean>();
-function isCachedUtilityShortlistJob(job: SavedJob): boolean {
-  let verdict = utilityVerdictByJob.get(job);
-  if (verdict === undefined) {
-    verdict = isLikelyUtilityShortlistJob(job);
-    utilityVerdictByJob.set(job, verdict);
-  }
-  return verdict;
-}
-
-/**
- * Works out the utility-page verdict of saved jobs not checked yet, a slice
- * at a time with a turn of the event loop between slices, so the list that
- * follows finds every verdict ready. At start all 20,000 rows of a large
- * workspace are new, and checking them inside one refresh held main 0.35 s.
- */
-export async function warmDiscoveryJobChecks(
-  jobs: readonly SavedJob[],
-  view: { key: string | null; of: (job: SavedJob) => SavedJob } = {
-    key: null,
-    of: (job) => job,
-  },
-): Promise<void> {
-  let checked = 0;
-  for (const raw of jobs) {
-    if (!isDiscoveryIntakeCandidate(raw) || !Object.isFrozen(raw)) continue;
-    // A refresh after one hide sees 6,000 rows it already warmed.
-    if (warmedRows.get(raw) === view.key) continue;
-    isCachedUtilityShortlistJob(view.of(raw));
-    warmedRows.set(raw, view.key);
-    checked += 1;
-    if (checked % UTILITY_CHECKS_PER_TURN === 0)
-      await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-}
-const UTILITY_CHECKS_PER_TURN = 100;
-/** Which view (plan) each frozen row was last warmed for. */
-const warmedRows = new WeakMap<SavedJob, string | null>();
-
 // Frozen jobs never change, so an unchanged refresh reuses the last
 // filtered, ordered list instead of re-sorting every saved job.
 const orderFrozenDiscoveryJobs = memoizeBySameElements(
@@ -397,10 +336,7 @@ export function buildDiscoveryJobs(savedJobs: readonly SavedJob[]): SavedJob[] {
 }
 
 function isVisibleDiscoveryJob(job: SavedJob): boolean {
-  return (
-    discoveryVisibleStatuses.has(job.status) &&
-    (!isDiscoveryIntakeCandidate(job) || !isCachedUtilityShortlistJob(job))
-  );
+  return discoveryVisibleStatuses.has(job.status);
 }
 
 /**

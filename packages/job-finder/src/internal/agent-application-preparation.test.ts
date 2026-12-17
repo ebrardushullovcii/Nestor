@@ -167,6 +167,15 @@ describe("resolveApplicationPreparationTarget", () => {
     });
   });
 
+  test("a fresh GET after tab loss is not described as the exact retained form", () => {
+    const facts = executionInput();
+    const startingUrl = "https://apply.example.test/jobs/one";
+    expect(resolveApplicationPreparationTarget({
+      executionInput: { ...facts, startingUrl, reopenFromAddress: true },
+      currentUrl: startingUrl,
+    })).toEqual({ targetUrl: startingUrl, isContinuation: false });
+  });
+
   test("does not trust a bound page that drifted outside the authorized application origins", () => {
     const facts = executionInput();
     facts.startingUrl = "https://apply.example.test/form?stage=application";
@@ -198,23 +207,8 @@ function envelopeFor(mode: "confirm_before_submit" | "autonomous_submit") {
     version: 1 as const,
     answerPolicy: {
       approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-      unknownRequiredQuestion: "pause_for_user" as const,
-      unknownEligibility: "pause_for_user" as const,
-      unknownLegalRequirement: "pause_for_user" as const,
       preApprovedAttestationKinds: [],
       salaryDisclosure: "pause_for_user" as const,
-    },
-    stopConditions: {
-      unavailableCredentials: "pause_for_user" as const,
-      loginRequired: "pause_for_user" as const,
-      mfaRequired: "pause_for_user" as const,
-      captcha: "pause_for_user" as const,
-      antiBot: "pause_for_user" as const,
-      accountCreation: "pause_for_user" as const,
-      staleObservation: "pause_for_user" as const,
-      ambiguousFinalControl: "pause_for_user" as const,
-      originDrift: "pause_for_user" as const,
-      outcomeUncertain: "stop_no_retry" as const,
     },
   };
   return ApplicationAuthorityEnvelopeSchema.parse({
@@ -225,7 +219,6 @@ function envelopeFor(mode: "confirm_before_submit" | "autonomous_submit") {
     scope: { campaignId: null, jobIds: ["job_test"] },
     maxApplicationsPerRun: 10,
     intermediateMutationsAuthorized: false,
-    accountCreationAuthorized: false,
     allowedResumeSha256: ["a".repeat(64)],
     allowedOrigins: ["https://apply.example.test"],
     createdAt: "2026-09-01T10:00:00.000Z",
@@ -735,9 +728,11 @@ describe("agent application preparation seam", () => {
       });
       await vi.advanceTimersByTimeAsync(299_999);
       expect(completed).toBe(false);
-      expect(calls).toBe(10);
+      // Retry-After is the earliest allowed retry. Sustained backoff can
+      // leave some of the ten refusals still ahead at five minutes.
+      expect(calls).toBeLessThanOrEqual(10);
       expect(notes).toContain("waiting for the AI provider");
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.runAllTimersAsync();
       const result = await pending;
       expect(result.state).toBe("ready");
       expect(result.blocker).toBeNull();
@@ -809,6 +804,12 @@ describe("agent application preparation seam", () => {
       source: "tailored_export",
       level: "aggressive",
       textContent: "Selected resume for the retained form.",
+      writerInferences: [
+        {
+          writtenText: "Built Elixir services",
+          assumption: "Elixir was requested by this listing.",
+        },
+      ],
     };
     const seenMessages: string[] = [];
 
@@ -844,13 +845,14 @@ describe("agent application preparation seam", () => {
     expect(seenMessages.join("\n")).toContain("1 Example Road");
     expect(seenMessages.join("\n")).toContain("SW1A 1AA");
     const firstTurn = JSON.parse(seenMessages[0]!) as { content: string }[];
-    expect(
-      firstTurn.some(({ content }) =>
-        content.includes(
-          '"source":"tailored_export","level":"aggressive","text":"Selected resume for the retained form."',
-        ),
-      ),
-    ).toBe(true);
+    const context = firstTurn.map(({ content }) => content).join(" ");
+    expect(context).toContain(
+      '"source":"tailored_export","level":"aggressive"',
+    );
+    expect(context).toContain('"text":"Selected resume for the retained form."');
+    expect(context).toContain(
+      `"writerInferences":${JSON.stringify(facts.resumeArtifact.writerInferences)}`,
+    );
     expect(seenMessages.join("\n")).toContain(
       "The exact live form is already open at",
     );
@@ -1209,6 +1211,85 @@ describe("the preparer the browser layer is handed", () => {
     expect(result.state).toBe("ready");
     expect(result.submittedAt).toBeNull();
     expect(result.detail).toBe("Nothing left to fill in");
+  });
+
+  test("a Companion switch carries the embedded review and reason as history without writing on the fresh form", async () => {
+    const embedded = session();
+    const raw = rawPage("Application form");
+    embedded.readPage = () => Promise.resolve(raw);
+    embedded.fillText = (_ref, text) => {
+      raw.controls[0]!.value = text;
+      return Promise.resolve({ ok: true, observedValue: text });
+    };
+    const browser = session();
+    const write = vi.spyOn(browser, "fillText");
+    const click = vi.spyOn(browser, "clickElement");
+    const requestContinuation = vi.fn();
+    const prompts: string[] = [];
+    const calls = [
+      {
+        name: "fill_fields",
+        args: { fields: [{ tool: "type", ref: "c0", text: "Robin Ashford" }] },
+      },
+      {
+        name: "finish",
+        args: {
+          reason: "Browser verification repeatedly reset this form.",
+          needsPerson: true,
+          continueInCompanion: true,
+          forPerson: [
+            { onPage: "own_browser", instructions: "Open the employer form." },
+          ],
+        },
+      },
+      { name: "finish", args: { reason: "Form inspected." } },
+    ];
+    const prepare = createApplyFormPreparer({
+      executionInput: { ...executionInput(), startingUrl: PAGE_URL },
+      aiClient: {
+        chatWithTools: (messages, tools, options) => {
+          if (tools[0]?.function.name === "match_application_answer")
+            return modelThatFinishes().chatWithTools(messages, tools, options);
+          prompts.push(
+            messages.map(({ content }) => String(content)).join("\n"),
+          );
+          const call = calls.shift();
+          if (!call) throw new Error("Unexpected model turn");
+          return Promise.resolve({
+            toolCalls: [{
+              id: "call-" + prompts.length,
+              type: "function" as const,
+              function: { name: call.name, arguments: JSON.stringify(call.args) },
+            }],
+          });
+        },
+      },
+      siteLabel: "the careers site",
+    });
+    const args = { currentUrl: PAGE_URL, startedAt: "2026-09-14T10:00:00.000Z" };
+    const previous = await prepare({
+      ...args,
+      session: embedded,
+      companion: { state: "available", requestContinuation },
+    });
+    expect(previous.blocker?.code).toBe("browser_blocked");
+    expect(requestContinuation).toHaveBeenCalledWith({
+      entryUrl: PAGE_URL,
+      afterFailedSend: false,
+    });
+    await prepare({
+      ...args,
+      session: browser,
+      companion: { state: "active", previous },
+    });
+    expect(prompts[0]).toContain("automatic switching enabled");
+    expect(prompts.at(-1)).toContain("already in the person's paired browser");
+    expect(prompts.at(-1)).toContain("A paired-browser command timeout is a Nestor connection error.");
+    expect(prompts.at(-1)).toContain("Browser verification repeatedly reset this form.");
+    expect(prompts.at(-1)).toContain('"answer":"Robin Ashford"');
+    expect(prompts.at(-1)).not.toContain("The exact live form is already open");
+    expect(write).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
   });
 
   test("keeps prior question evidence separate from confirmed answers on the first Apply turn", async () => {
@@ -3090,4 +3171,224 @@ test("the review keeps the control each answer went into, so a hand finish picks
     "radio",
     undefined,
   ]);
+});
+
+// The owner's opt-in "My CV history is complete" setting reaches Apply as an
+// instruction from saved Settings; off keeps work history open-ended.
+test.each([false, true])(
+  "gives Apply the complete CV history instruction only when the setting is on (%s)",
+  async (workHistoryComplete) => {
+    const facts = executionInput();
+    facts.settings.aiBehavior = AiBehaviorPreferenceSchema.parse({
+      applying: { workHistoryComplete },
+    });
+    const seenMessages: string[] = [];
+    await runAgentApplicationPreparation({
+      session: session(),
+      executionInput: facts,
+      llmClient: {
+        chatWithTools: (messages) => {
+          seenMessages.push(JSON.stringify(messages));
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: "call_finish",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({ reason: "Nothing to fill" }),
+                },
+              },
+            ],
+          });
+        },
+      },
+      startedAt: "2026-12-16T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-12-16T10:05:00.000Z"),
+    });
+    const seen = seenMessages.join("\n");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.includes("Work history COMPLETE (setting)")).toBe(
+      workHistoryComplete,
+    );
+    expect(seen.includes("Never assume it lists every job")).toBe(
+      !workHistoryComplete,
+    );
+  },
+);
+
+test("inherits settings.salaryDisclosure when executionInput.salaryDisclosure is omitted", async () => {
+  const facts = executionInput();
+  delete facts.salaryDisclosure;
+  facts.settings.salaryDisclosure = "answer_from_profile";
+  const seenMessages: string[] = [];
+  await runAgentApplicationPreparation({
+    session: session(),
+    executionInput: facts,
+    llmClient: {
+      chatWithTools: (messages) => {
+        seenMessages.push(JSON.stringify(messages));
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "call_finish",
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({ reason: "Nothing to fill" }),
+              },
+            },
+          ],
+        });
+      },
+    },
+    startedAt: "2026-12-16T10:00:00.000Z",
+    siteLabel: "the careers site",
+    now: () => new Date("2026-12-16T10:05:00.000Z"),
+  });
+  const seen = seenMessages.join("\n");
+  expect(seen).toContain("Pay: ON (expected only, not current/history).");
+  expect(seen).not.toContain("Pay: Pause");
+});
+
+test.each([
+  { setting: undefined, expectedOn: true },
+  { setting: true, expectedOn: true },
+  { setting: false, expectedOn: false },
+])(
+  "passes settings.convertSalaryCurrency=$setting into Apply prompts (default ON, explicit OFF asks once)",
+  async ({ setting, expectedOn }) => {
+    const facts = executionInput();
+    if (setting === undefined) delete facts.settings.convertSalaryCurrency;
+    else facts.settings.convertSalaryCurrency = setting;
+    const seenMessages: string[] = [];
+    await runAgentApplicationPreparation({
+      session: session(),
+      executionInput: facts,
+      llmClient: {
+        chatWithTools: (messages) => {
+          seenMessages.push(JSON.stringify(messages));
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: "call_finish",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({ reason: "Nothing to fill" }),
+                },
+              },
+            ],
+          });
+        },
+      },
+      startedAt: "2026-12-16T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-12-16T10:05:00.000Z"),
+    });
+    const seen = seenMessages.join("\n");
+    if (expectedOn) {
+      expect(seen).toContain("Convert salary currency: ON");
+      expect(seen).toContain("convert the saved figure into the field's currency and period");
+      expect(seen).not.toContain("Convert salary currency: OFF");
+    } else {
+      expect(seen).toContain("Convert salary currency: OFF");
+      expect(seen).toContain("Leave the field blank and ask once via forPerson.");
+      expect(seen).not.toContain("Convert salary currency: ON");
+    }
+  },
+);
+
+test("replaces an earlier letter in replay with the person's latest approvedLetterText before Apply runs", async () => {
+  const earlierLetter = "Dear team,\n\nEarlier automated draft.\n\nAlex";
+  const approvedLetter = "Dear team,\n\nMy corrected final letter.\n\nAlex";
+  const facts = executionInput();
+  const seenMessages: string[] = [];
+  await runAgentApplicationPreparation({
+    session: session(),
+    executionInput: facts,
+    letters: {
+      preference: {
+        tone: "direct",
+        length: "short",
+        language: null,
+        sample: null,
+      },
+      getApprovedText: () => Promise.resolve(approvedLetter),
+      writeLetter: () => Promise.resolve(approvedLetter),
+      renderLetter: ({ text }) =>
+        Promise.resolve({
+          ok: true as const,
+          fileName: "approved.txt",
+          mimeType: "text/plain",
+          loadBytes: () => Promise.resolve(new TextEncoder().encode(text)),
+        }),
+    },
+    earlierLetterText: earlierLetter,
+    replay: {
+      answers: [
+        {
+          question: "Full name",
+          answer: "Alex Vanguard",
+          source: "profile",
+          written: false,
+          groundedIn: [],
+        },
+        {
+          question: "Cover letter",
+          answer: earlierLetter,
+          source: "letter",
+          written: true,
+          groundedIn: [],
+        },
+      ],
+      attachments: [],
+      path: [],
+      preparedSnapshot: {
+        liveness: "tab_missing",
+        livenessReason: "Tab was closed before Send.",
+        preparedAt: "2026-12-16T09:00:00.000Z",
+        jobUrl: facts.job.canonicalUrl,
+        formUrl: facts.job.canonicalUrl,
+        fieldAnswersMap: {
+          "Full name": "Alex Vanguard",
+          "Cover letter": earlierLetter,
+        },
+        attachmentReceipts: [],
+        letterText: earlierLetter,
+        preparedQuestions: ["Full name", "Cover letter"],
+        resumeArtifact: {
+          id: "resume_1",
+          fileName: "Alex.pdf",
+          sha256: "a".repeat(64),
+          level: "tailored",
+          approvedAt: "2026-12-16T08:55:00.000Z",
+        },
+      },
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        seenMessages.push(JSON.stringify(messages));
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "call_finish",
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({ reason: "Checked replay" }),
+              },
+            },
+          ],
+        });
+      },
+    },
+    startedAt: "2026-12-16T10:00:00.000Z",
+    siteLabel: "the careers site",
+    now: () => new Date("2026-12-16T10:05:00.000Z"),
+  });
+  const seen = seenMessages.join("\n");
+  expect(seen).toContain("My corrected final letter.");
+  expect(seen).not.toContain("Earlier automated draft.");
 });

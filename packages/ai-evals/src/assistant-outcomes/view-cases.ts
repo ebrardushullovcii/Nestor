@@ -106,7 +106,7 @@ export function navigationOutcomeCases(): BuiltAppBatch[] {
   for (const [section, label] of [
     ["app-device", "App & device"],
     ["ai-behavior", "AI behavior"],
-    ["application-defaults", "Resume look"],
+    ["application-defaults", "Resumes"],
     ["application-authority", "Applying"],
     ["workspace-behavior", "Browser & saved jobs"],
     ["diagnostics", "Diagnostics"],

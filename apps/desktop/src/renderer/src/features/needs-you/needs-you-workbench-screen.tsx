@@ -6,6 +6,7 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import { AiAccountNeedItem } from "./ai-account-need";
+import { employerRows } from "./employer-review-card";
 import { TriageWorkbench } from "./triage-workbench";
 import { QuestionsByApplication } from "./questions-by-application";
 import type { AnswerFollowUp } from "./answer-progress";
@@ -30,7 +31,7 @@ export function workbenchWorkload(triage: NeedsYouTriage) {
     for (const role of unit.applications) blocked.add(role.id);
   return {
     cards:
-      triage.answerOnce.length + pageItems.length + triage.writeUpload.length,
+      triage.answerOnce.length + pageItems.length + employerRows(triage).length,
     blocked: blocked.size,
   };
 }

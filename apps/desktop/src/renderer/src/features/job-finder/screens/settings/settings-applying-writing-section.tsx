@@ -274,7 +274,7 @@ export function SettingsApplyingWritingSection(props: {
     saveLabel: "Save applying writing",
     failedMessage:
       "Applying writing was not saved. Retry before leaving this page.",
-    savedMessage: "Applying writing saved. It applies from the next run.",
+    savedMessage: "Applying writing saved.",
     undoneMessage: "Applying writing change undone.",
     validationError: pacingInput.error,
     validationDirtyReason:
@@ -342,7 +342,9 @@ export function SettingsApplyingWritingSection(props: {
           </h4>
           <p className="max-w-[72ch] text-(length:--text-description) leading-5 text-foreground-soft">
             How Nestor represents you, handles conflicts on jobs you pick, and
-            writes while filling in an application.
+            writes while filling in an application. Changing permissions can
+            automatically resume waiting applications and send them if you
+            already allowed sending.
           </p>
         </div>
         <SettingsSectionSaveControl
@@ -351,7 +353,7 @@ export function SettingsApplyingWritingSection(props: {
           onSave={() => void sendTypedText()}
           saveState={saveState}
           subject="applying writing"
-          effect="Applies from your next application."
+          effect="Changes to permissions can resume waiting applications."
         />
       </div>
 
@@ -364,10 +366,27 @@ export function SettingsApplyingWritingSection(props: {
       >
         <ToggleField
           checked={draft.applying.representMe}
-          description='Authorizes Nestor to act as your representative even when a form asks for answers in your own words (rather than generic AI), alongside routine form filling and your enabled agreements below. Off: routine filling and enabled agreements stay active, while explicit "own words / no AI" prompts wait for you. Factual AI-use questions are always answered accurately, and any mandatory "I did not use AI" certification stays on the open form for you.'
+          description="Let Nestor write personal answers in your voice, including prompts asking for your own words. When off, those prompts wait for you. Routine fields and enabled agreements stay active. Nestor answers AI-use questions honestly and leaves required human-only responses and false no-AI declarations for you."
           label="Let Nestor represent me"
           onCheckedChange={(representMe) =>
             editApplying(() => ({ representMe }))
+          }
+        />
+      </div>
+
+      <div
+        className={cn(
+          "grid min-w-0 gap-2 border-b border-(--surface-panel-border) pb-3",
+          SETTINGS_MEASURE_CLASS,
+        )}
+        data-testid="settings-work-history-complete"
+      >
+        <ToggleField
+          checked={draft.applying.workHistoryComplete}
+          description="Your original CV and Profile list every employer you have worked for. When a form asks whether you have worked at a company that isn’t there, Nestor answers No instead of asking you. Past applications, interviews and referrals are still asked separately."
+          label="My CV history is complete — answer No for unlisted employers"
+          onCheckedChange={(workHistoryComplete) =>
+            editApplying(() => ({ workHistoryComplete }))
           }
         />
       </div>
@@ -391,6 +410,7 @@ export function SettingsApplyingWritingSection(props: {
           don’t meet. This covers jobs you pick yourself when the form accepts
           your true details. Daily run picks don’t change, and a low fit score
           never counts. Choosing “Always apply” in Needs you turns this on.
+          Existing requests stay in Needs you until you decide.
         </p>
       </Field>
       <div

@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
+import { createDailyRunStore } from "./daily-run";
 import { createResumeStore } from "./resumes";
 import { createJobSitesStore } from "./job-sites";
 import { normalizeUrl } from "./found-jobs";
@@ -849,11 +850,14 @@ describe("job store", () => {
     );
     const rows = store
       .sql(
-        "SELECT id, work_modes, fit_score, found_at, posted_at, stage_at FROM jobs",
+        `SELECT id, work_modes, fit_score,
+                CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END AS fresh_at,
+                found_at, posted_at, stage_at
+         FROM jobs`,
       )
       .all() as Record<string, number>[];
     const order = {
-      best_fit: ["fit_score", "found_at", "id"],
+      best_fit: ["fit_score", "fresh_at", "found_at", "id"],
       newest: ["found_at", "id"],
       posted: ["posted_at", "found_at", "id"],
       recent: ["stage_at", "id"],
@@ -1776,4 +1780,189 @@ it("exposes hideOwner on hidden ineligible jobs in listJobs/getJob and clears it
     stageNote: null,
   });
   expect(store.getJob(blockedId)?.hideOwner).toBeUndefined();
+});
+
+describe("freshness tie-breaking and www URL deduplication", () => {
+  it("ranks a 378-day-old job discovered today below fresher postings at the same fit score across listJobs cursors and daily-run intake", () => {
+    const store = open();
+    const nowMs = Date.parse("2026-10-25T12:00:00.000Z");
+    const dayMs = 86_400_000;
+    const stalePostedIso = new Date(nowMs - 378 * dayMs).toISOString();
+    const freshPostedIso = new Date(nowMs - 1 * dayMs).toISOString();
+
+    const saved = store.saveFoundJobs({
+      searchId: "s-fresh",
+      jobs: [
+        found(1, {
+          title: "Stale Role",
+          url: "https://board.example.test/jobs/stale-378",
+          sourceJobId: "stale-378",
+          postedAt: stalePostedIso,
+        }),
+        found(2, {
+          title: "Fresh Role",
+          url: "https://board.example.test/jobs/fresh-1d",
+          sourceJobId: "fresh-1d",
+          postedAt: freshPostedIso,
+        }),
+        found(3, {
+          title: "Undated Today Role",
+          url: "https://board.example.test/jobs/undated-today",
+          sourceJobId: "undated-today",
+          postedAt: null,
+        }),
+      ],
+    });
+    const [staleId, freshId, undatedId] = saved.added as [number, number, number];
+
+    // Stale job discovered most recently (today), fresh job discovered 2 days ago,
+    // undated job discovered 12 hours ago (between fresh postedAt and now).
+    store.sql("UPDATE jobs SET found_at = ? WHERE id = ?").run(nowMs, staleId);
+    store
+      .sql("UPDATE jobs SET found_at = ? WHERE id = ?")
+      .run(nowMs - 2 * dayMs, freshId);
+    store
+      .sql("UPDATE jobs SET found_at = ? WHERE id = ?")
+      .run(nowMs - 12 * 3_600_000, undatedId);
+
+    store.setFit([
+      { id: staleId, score: 85, summary: "Match", reasons: [], gaps: [] },
+      { id: freshId, score: 85, summary: "Match", reasons: [], gaps: [] },
+      { id: undatedId, score: 85, summary: "Match", reasons: [], gaps: [] },
+    ]);
+
+    // Walk cursor page-by-page (limit 1) to verify fresh_at cursor pagination.
+    const pagedIds: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = store.listJobs({
+        stage: "found",
+        sort: "best_fit",
+        limit: 1,
+        cursor,
+      });
+      pagedIds.push(...page.rows.map((row) => row.id));
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    // Undated (fresh_at = now - 12h) > Fresh dated (fresh_at = now - 24h) > Stale (fresh_at = now - 378d).
+    expect(pagedIds).toEqual([undatedId, freshId, staleId]);
+
+    // Daily-run candidate selection uses the same freshness tie-breaker.
+    const dailyRun = createDailyRunStore(store);
+    const candidates = dailyRun.findEligibleFoundJobCandidatesForCycle({
+      minFit: 80,
+      postedAfterMs: null,
+    });
+    expect(candidates.map((row) => row.id)).toEqual([
+      undatedId,
+      freshId,
+      staleId,
+    ]);
+  });
+
+  it("upgrades legacy jobs_by_fit / jobs_by_search / jobs_by_mode_fit indexes on open without TEMP B-TREE", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-fit-idx-"));
+    const dbPath = path.join(dir, "jobs.db");
+    let initial: ReturnType<typeof openJobStore> | null = null;
+    let reopened: ReturnType<typeof openJobStore> | null = null;
+    try {
+      initial = openJobStore(dbPath);
+      initial.db.exec(`
+        DROP INDEX jobs_by_fit;
+        DROP INDEX jobs_by_search;
+        DROP INDEX jobs_by_mode_fit;
+        CREATE INDEX jobs_by_fit ON jobs (stage, fit_score DESC, found_at DESC, id DESC);
+        CREATE INDEX jobs_by_search ON jobs (found_by, stage, fit_score DESC, found_at DESC, id DESC);
+        CREATE INDEX jobs_by_mode_fit ON jobs (stage, work_modes, fit_score DESC, found_at DESC, id DESC);
+      `);
+      initial.close();
+      initial = null;
+
+      reopened = openJobStore(dbPath);
+
+      const query = JobListQuerySchema.parse({
+        stage: "found",
+        workModes: ["remote", "hybrid"],
+        minFit: 60,
+        sort: "best_fit",
+      });
+      const plan = reopened
+        .sql(`EXPLAIN QUERY PLAN ${jobPageSql(query, 0).sql}`)
+        .all(...jobPageSql(query, 0).params) as { detail: string }[];
+      expect(plan.map((row) => row.detail).join("\n")).not.toContain(
+        "TEMP B-TREE",
+      );
+    } finally {
+      initial?.close();
+      reopened?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("collapses exact www. and non-www. posting URLs into a single job on save and on legacy reopen", () => {
+    expect(normalizeUrl("https://www.board.example.test/jobs/378")).toBe(
+      normalizeUrl("https://board.example.test/jobs/378"),
+    );
+
+    const store = open();
+    const stalePostedAt = "2025-10-12T00:00:00.000Z";
+    const first = store.saveFoundJobs({
+      searchId: "s-www-1",
+      jobs: [
+        found(1, {
+          title: "Principal Engineer",
+          url: "https://www.board.example.test/jobs/378",
+          sourceJobId: null,
+          postedAt: stalePostedAt,
+        }),
+      ],
+    });
+    const second = store.saveFoundJobs({
+      searchId: "s-www-2",
+      jobs: [
+        found(2, {
+          title: "Principal Engineer",
+          url: "https://board.example.test/jobs/378",
+          sourceJobId: null,
+          postedAt: stalePostedAt,
+        }),
+      ],
+    });
+
+    expect(first.added).toHaveLength(1);
+    expect(second.added).toHaveLength(0);
+    expect(second.merged).toEqual(first.added);
+    expect(store.listJobs({ stage: "found" }).rows).toHaveLength(1);
+
+    // Legacy database with separate www. and non-www. rows collapses them on reopen.
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-www-dedup-"));
+    const dbPath = path.join(dir, "jobs.db");
+    let legacy: ReturnType<typeof openJobStore> | null = null;
+    let reopened: ReturnType<typeof openJobStore> | null = null;
+    try {
+      legacy = openJobStore(dbPath);
+      legacy.db.exec(`
+        INSERT INTO jobs (id, stage, stage_at, title, company, location, posted_at, found_at, seen_at, source_label, url)
+        VALUES
+          (10, 'found', 1000, 'Staff Engineer', 'Acme', 'Remote', 100, 1000, 1000, 'Board', 'https://www.board.example.test/jobs/dup-378'),
+          (11, 'found', 2000, 'Staff Engineer', 'Acme', 'Remote', 100, 2000, 2000, 'Board', 'https://board.example.test/jobs/dup-378');
+        INSERT INTO job_details (job_id, description) VALUES (10, 'Desc'), (11, 'Desc');
+        INSERT INTO job_keys (key, job_id) VALUES
+          ('url:www.board.example.test/jobs/dup-378', 10),
+          ('url:board.example.test/jobs/dup-378', 11);
+      `);
+      legacy.close();
+      legacy = null;
+
+      reopened = openJobStore(dbPath);
+      // Desktop startup runs the merge after schema and key migration.
+      expect(reopened.mergeSamePostings().merged).toHaveLength(1);
+      expect(reopened.listJobs({ stage: "found" }).rows).toHaveLength(1);
+    } finally {
+      legacy?.close();
+      reopened?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

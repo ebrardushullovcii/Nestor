@@ -321,4 +321,53 @@ describe("shared profile Basics field list", () => {
       "Backend engineer focused on reliability.",
     );
   });
+
+  it("exposes Time zone and Secondary email inside More personal details on both Guided setup and Profile Basics", () => {
+    const saved = CandidateProfileSchema.parse({
+      ...profile,
+      timeZone: "Europe/Copenhagen",
+      secondaryEmail: "alex.alt@example.test",
+    });
+
+    for (const surface of ["setup", "profile"] as const) {
+      let form: ReturnType<typeof useForm<ProfileEditorValues>> | null = null;
+      function Harness() {
+        const profileForm = useForm<ProfileEditorValues>({
+          defaultValues: createProfileEditorValues(saved),
+        });
+        form = profileForm;
+        return surface === "setup" ? (
+          <ProfileSetupEssentialsStep
+            nextStep="background"
+            onSaveAndGoToStep={vi.fn()}
+            profileForm={profileForm}
+            renderFooter={() => null}
+          />
+        ) : (
+          <ProfileCoreTab profileForm={profileForm} />
+        );
+      }
+
+      render(<Harness />);
+      fireEvent.click(screen.getByText("More personal details"));
+
+      const timeZone = screen.getByLabelText<HTMLInputElement>("Time zone");
+      const secondaryEmail =
+        screen.getByLabelText<HTMLInputElement>("Secondary email");
+      expect(timeZone.value).toBe("Europe/Copenhagen");
+      expect(secondaryEmail.value).toBe("alex.alt@example.test");
+
+      fireEvent.change(timeZone, { target: { value: "Europe/Berlin" } });
+      fireEvent.change(secondaryEmail, {
+        target: { value: "alex.backup@example.test" },
+      });
+
+      const payload = buildProfilePayload(saved, form!.getValues()).payload;
+      expect(payload).toMatchObject({
+        timeZone: "Europe/Berlin",
+        secondaryEmail: "alex.backup@example.test",
+      });
+      cleanup();
+    }
+  });
 });

@@ -1,17 +1,30 @@
-import { useId, type FocusEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useId,
+  useState,
+  type FocusEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type {
   ResumeDraftPatch,
   ResumeDraftSection,
   WorkHistoryReviewSuggestion,
 } from "@nestor/contracts";
-import { getResumeSectionTextTargetId } from "@nestor/contracts";
+import {
+  getResumeSectionTextTargetId,
+  ResumeDraftEntrySchema,
+} from "@nestor/contracts";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { cn } from "@renderer/lib/cn";
-import { EmptyState } from "@renderer/features/job-finder/components/empty-state";
+import { Plus } from "lucide-react";
+import { Button } from "@renderer/components/ui/button";
 import { ResumeBulletListEditor } from "./resume-section-editor-bullet-list";
 import { ResumeEntryEditorCard } from "./resume-section-editor-entry-card";
-import { ResumeSectionHeaderActions } from "./resume-section-editor-header";
+import {
+  ResumeSectionHeaderActions,
+  type SectionMoves,
+} from "./resume-section-editor-header";
 import {
   normalizeNullableText,
   updateSectionText,
@@ -20,6 +33,7 @@ import { useResumeEditorSelectionFocus } from "./use-resume-editor-selection-foc
 
 export function ResumeSectionEditor(props: {
   section: ResumeDraftSection;
+  move?: SectionMoves;
   disabled: boolean;
   isExpanded: boolean;
   isSelected: boolean;
@@ -28,6 +42,7 @@ export function ResumeSectionEditor(props: {
   selectedTargetId: string | null;
   showGeneratedMarkers: boolean;
   onChange: (nextSection: ResumeDraftSection) => void;
+  onDelete?: (() => void) | undefined;
   onSelectEntry: (sectionId: string, entryId: string) => void;
   onSelectSection: (sectionId: string) => void;
   onToggleExpanded: (sectionId: string) => void;
@@ -39,7 +54,33 @@ export function ResumeSectionEditor(props: {
   const controlIdPrefix = useId();
   const bodyId = useId();
   const hasEntries = props.section.entries.length > 0;
-  const hasSectionText = Boolean(props.section.text?.trim());
+  const [addedEntryId, setAddedEntryId] = useState<string | null>(null);
+  const entryType = (
+    {
+      experience: "experience",
+      projects: "project",
+      education: "education",
+      certifications: "certification",
+      summary: null,
+      header: null,
+      skills: null,
+      keywords: null,
+    } as const
+  )[props.section.kind];
+  const addEntry = () => {
+    const entry = ResumeDraftEntrySchema.parse({
+      id: crypto.randomUUID(),
+      entryType,
+      origin: "user_edited",
+      updatedAt: new Date().toISOString(),
+      sortOrder: props.section.entries.length,
+    });
+    setAddedEntryId(entry.id);
+    props.onChange({
+      ...props.section,
+      entries: [...props.section.entries, entry],
+    });
+  };
   const { entryRefs, sectionRef } = useResumeEditorSelectionFocus(
     props.selectionScrollKey === undefined
       ? {
@@ -91,16 +132,23 @@ export function ResumeSectionEditor(props: {
     >
       <ResumeSectionHeaderActions
         bodyId={bodyId}
+        move={props.move}
         disabled={props.disabled}
         isExpanded={props.isExpanded}
         section={props.section}
+        onDelete={props.onDelete}
         onPatch={props.onPatch}
-        onToggleExpanded={() => props.onToggleExpanded(props.section.id)}
+        onToggleExpanded={() => {
+          setAddedEntryId(null);
+          props.onToggleExpanded(props.section.id);
+        }}
       />
 
       {props.isExpanded ? (
         <div className="grid min-w-0 gap-2.5" id={bodyId}>
-          {!hasEntries || props.section.kind === "summary" ? (
+          {!hasEntries ||
+          props.section.text ||
+          props.section.kind === "summary" ? (
             <Field>
               <FieldLabel htmlFor={textId}>Section text</FieldLabel>
               <Textarea
@@ -129,6 +177,7 @@ export function ResumeSectionEditor(props: {
               {props.section.entries.map((entry, entryIndex) => (
                 <ResumeEntryEditorCard
                   key={entry.id}
+                  focusTitle={entry.id === addedEntryId}
                   controlIdPrefix={controlIdPrefix}
                   disabled={props.disabled}
                   entry={entry}
@@ -153,33 +202,37 @@ export function ResumeSectionEditor(props: {
             </div>
           ) : null}
 
-          {props.section.bullets.length > 0 ||
-          (!hasEntries && !hasSectionText) ? (
-            <div className="grid gap-2.5">
-              {props.section.bullets.length === 0 ? (
-                <EmptyState
-                  title="No bullets yet"
-                  description="Add the main detail in the field above, or ask the Assistant to draft this section."
-                />
-              ) : (
-                <ResumeBulletListEditor
-                  bulletRows={props.section.bullets}
-                  controlIdPrefix={controlIdPrefix}
-                  density={
-                    props.section.kind === "skills" ||
-                    props.section.kind === "keywords"
-                      ? "compact"
-                      : "comfortable"
-                  }
-                  disabled={props.disabled}
-                  section={props.section}
-                  showGeneratedMarkers={props.showGeneratedMarkers}
-                  onChange={props.onChange}
-                  onPatch={props.onPatch}
-                />
-              )}
-            </div>
+          {entryType ? (
+            <Button
+              className="justify-self-start"
+              disabled={props.disabled || props.section.locked}
+              onClick={addEntry}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <Plus aria-hidden />
+              Add entry
+            </Button>
           ) : null}
+
+          <div className="grid min-w-0 gap-2.5">
+            <ResumeBulletListEditor
+              bulletRows={props.section.bullets}
+              controlIdPrefix={controlIdPrefix}
+              density={
+                props.section.kind === "skills" ||
+                props.section.kind === "keywords"
+                  ? "compact"
+                  : "comfortable"
+              }
+              disabled={props.disabled}
+              section={props.section}
+              showGeneratedMarkers={props.showGeneratedMarkers}
+              onChange={props.onChange}
+              onPatch={props.onPatch}
+            />
+          </div>
 
           {props.skillSuggestions}
         </div>

@@ -125,6 +125,7 @@ declare namespace chrome {
       readonly collapsed: boolean
       readonly color: Color
     }
+    const onRemoved: ChromeEvent<(group: TabGroup) => void>
     function get(groupId: number): Promise<TabGroup>
     function move(groupId: number, properties: { index: number }): Promise<TabGroup>
     function query(info: { windowId?: number; title?: string }): Promise<TabGroup[]>
@@ -136,6 +137,7 @@ declare namespace chrome {
     interface Window {
       readonly id?: number
       readonly focused: boolean
+      readonly state?: "normal" | "minimized" | "maximized" | "fullscreen" | "locked-fullscreen"
       readonly type?: "normal" | "popup" | "panel" | "app" | "devtools"
       readonly tabs?: tabs.Tab[]
     }
@@ -143,7 +145,10 @@ declare namespace chrome {
     function get(windowId: number): Promise<Window>
     function getLastFocused(filter: { windowTypes: ["normal"] }): Promise<Window>
     function getAll(filter?: { windowTypes?: Array<"normal" | "popup" | "panel" | "app" | "devtools"> }): Promise<Window[]>
-    function update(windowId: number, info: { focused?: boolean }): Promise<Window>
+    function update(
+      windowId: number,
+      info: { focused?: boolean; state?: "normal" | "minimized" | "maximized" | "fullscreen" },
+    ): Promise<Window>
     const onRemoved: ChromeEvent<(windowId: number) => void>
   }
 

@@ -109,6 +109,8 @@ export const NeedsYouAnswerGroupSchema = z.object({
   lead: NeedsYouTaskSchema,
   /** Applications that continue once this is answered (nothing else open). */
   unlocks: z.number().int().nonnegative(),
+  /** Waiting forms that need to interpret the same fact in another format. */
+  linkedRechecks: z.number().int().positive().optional(),
   /** Applications waiting on it, including ones also waiting on other items. */
   waiting: z.number().int().nonnegative(),
   companies: z.array(z.string()),
@@ -160,6 +162,8 @@ export const NeedsYouTriageSchema = z.object({
   /** Shared form text for navigation to manual review. No answer scope is implied. */
   relatedChoices: z.array(z.object({
     formText: z.string().min(1),
+    /** One employer question with a reviewable list of roles, never an automatic answer. */
+    sharedCard: z.literal(true).optional(),
     taskIds: z.array(z.number().int().positive()).min(2),
   })).optional(),
   answerProgress: AnswerProgressSchema.optional(),
@@ -337,8 +341,10 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
       /** Questions a saved answer settled now. */
       resolved: z.number().int().nonnegative(),
       queued: z.number().int().nonnegative(),
-      /** Waiting applications that will read their facts again. */
+      /** Waiting applications ready to read their facts again. */
       rechecking: z.number().int().nonnegative(),
+      /** The request was saved, but the application still has another dependency. */
+      waiting: z.number().int().nonnegative(),
     }),
   },
   park_needs_you: {

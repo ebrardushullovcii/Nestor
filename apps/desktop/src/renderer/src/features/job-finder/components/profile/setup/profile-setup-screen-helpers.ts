@@ -4,6 +4,7 @@ import {
   hasProfileSetupPlaceholderValue,
   isFreshStartCandidateProfile,
   type CandidateProfile,
+  savedCurrencyForResumeImport,
   type JobSearchPreferences,
   type ProfileCopilotContext,
   type ProfileSetupReadinessBlockerId,
@@ -397,6 +398,8 @@ function getCurrentTargetValue(
         null
       );
     case "search_preferences":
+      if (target.key === "salaryCurrency")
+        return savedCurrencyForResumeImport(searchPreferences);
       return (searchPreferences as Record<string, unknown>)[target.key] ?? null;
     case "narrative":
       return (profile.narrative as Record<string, unknown>)[target.key] ?? null;

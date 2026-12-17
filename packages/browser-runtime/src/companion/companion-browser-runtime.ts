@@ -6,8 +6,11 @@ import {
   type ApplyExecutionResult,
   type BrowserSessionState,
   type JobSource,
+  type RawApplyPage,
 } from "@nestor/contracts";
 import type { BrowserSessionRuntime } from "../runtime-types";
+import { isSameFormSiteOrigin } from "../page-press-facts";
+import { personSubmissionObserverSource } from "../person-submission-observer";
 import { visiblePageText } from "../visible-page-text";
 import {
   createCompanionCdpPage,
@@ -76,8 +79,115 @@ interface Binding {
   browserId: string;
   controller: AbortController;
   unsubscribe: () => void;
+  statusTab?: number;
+  timeouts: ApplyExecutionResult["checkpoints"];
+  waitingStatus?: CompanionTabPageStatus | null;
+  reopened?: boolean;
   person: boolean;
   working: boolean;
+  personSends?: PersonSendWatch;
+}
+
+/**
+ * The person's own press of a held form's send in their paired browser.
+ *
+ * The same semantic observer as the built-in browser runs in Nestor's
+ * isolated world of each frame, where the page's scripts never see it, and
+ * records the press time there. Nothing polls: the page is read only when
+ * the tab itself sends a form-like request (pushed network events), since a
+ * send that reached no server sent nothing, and only until a press is seen.
+ * With the person idle on the page this costs no relay call at all.
+ */
+interface PersonSendWatch {
+  tab: CompanionTab;
+  off: () => void;
+  /** The latest press seen during this hold, ISO time. */
+  pressedAt: string | null;
+  /** The press already handed to the application service. */
+  reported: string | null;
+  reading: Promise<void> | null;
+  again: boolean;
+  /** CDP sessions whose new documents already get the observer. */
+  sessions: Set<string>;
+}
+/** Nestor's isolated world; the page's own scripts never share it. */
+const PERSON_SEND_WORLD = "nestor_isolated";
+/** A fresh guard per hold or document, so only a press from now counts. */
+const PERSON_SEND_OBSERVER = `window.__nestorPrepareOnlyMutationGuardV1={finalActionAllowed:true};${personSubmissionObserverSource()}`;
+const READ_PERSON_SEND = `function(){const at=window.__nestorPrepareOnlyMutationGuardV1?.sendPressedAt;return typeof at==="number"?at:null}`;
+const FORM_REQUEST_TYPES = new Set(["XHR", "Fetch", "Document", "Other"]);
+
+/** A request a form's send makes: a write to the sending document's own site. */
+function isFormWrite(params: Record<string, unknown>): boolean {
+  if (!FORM_REQUEST_TYPES.has(String(params.type))) return false;
+  const request = params.request as { url?: unknown; method?: unknown } | undefined;
+  const method = typeof request?.method === "string" ? request.method : "";
+  if (!method || ["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()))
+    return false;
+  const url = URL.parse(typeof request?.url === "string" ? request.url : "");
+  const from = URL.parse(
+    typeof params.documentURL === "string" ? params.documentURL : "",
+  );
+  if (!url || !["https:", "http:"].includes(url.protocol)) return false;
+  // A form-post navigation has no earlier document of its own to compare.
+  return params.type === "Document" || !from || isSameFormSiteOrigin(url, from.origin);
+}
+
+/** The latest press the observer recorded in any frame of the tab. */
+async function readPersonSendPress(
+  tab: CompanionTab,
+): Promise<string | null> {
+  let latest = 0;
+  for (const world of await tab.refreshFrames()) {
+    const at = await tab
+      .call<number | null>(world, READ_PERSON_SEND)
+      .catch(() => null);
+    if (typeof at === "number" && at > latest) latest = at;
+  }
+  return latest ? new Date(latest).toISOString() : null;
+}
+
+/** Install the observer in every frame now and in each later document. */
+async function installPersonSendObserver(watch: PersonSendWatch) {
+  const worlds = await watch.tab.refreshFrames();
+  for (const sessionId of new Set(worlds.map((world) => world.sessionId))) {
+    const id = sessionId ?? "";
+    if (watch.sessions.has(id)) continue;
+    watch.sessions.add(id);
+    await watch.tab
+      .send(
+        "Page.addScriptToEvaluateOnNewDocument",
+        { source: PERSON_SEND_OBSERVER, worldName: PERSON_SEND_WORLD },
+        sessionId,
+      )
+      .catch(() => watch.sessions.delete(id));
+  }
+  await Promise.all(
+    worlds.map((world) =>
+      watch.tab
+        .call(world, `function(){${PERSON_SEND_OBSERVER}}`)
+        .catch(() => undefined),
+    ),
+  );
+}
+
+/** What the application service needs when the page itself cannot be read. */
+function pressedPage(url: string, pressedAt: string): RawApplyPage {
+  return {
+    url,
+    title: null,
+    bodyText: "",
+    headings: [],
+    controls: [],
+    actions: [],
+    links: [],
+    clickables: [],
+    openedTabs: [],
+    validationErrors: [],
+    stepLabel: null,
+    loading: true,
+    sendPressedAt: pressedAt,
+  };
 }
 export function createCompanionBrowserRuntime({
   transport,
@@ -126,15 +236,28 @@ export function createCompanionBrowserRuntime({
     binding: Binding,
     value: CompanionTabPageStatus | null,
   ) => {
-    if (binding.controller.signal.aborted) return;
-    await binding.page.primary
-      .setFocusEmulated(value?.state === "running")
-      .catch(() => undefined);
-    await transport.setPageStatus(
-      binding.browserId,
-      binding.page.primary.id,
-      value,
-    );
+    if (binding.controller.signal.aborted) return Promise.resolve();
+    const tab = binding.page.active;
+    binding.waitingStatus = value?.state === "waiting" ? value : null;
+    if (binding.statusTab !== tab.id) {
+      const previous = binding.statusTab;
+      binding.unsubscribe();
+      binding.statusTab = tab.id;
+      binding.unsubscribe = transport.onPageContinue(binding.browserId, tab.id, () => {
+        if (binding.waitingStatus && !binding.working && !binding.controller.signal.aborted)
+          void Promise.resolve(onPageContinue?.(binding.key)).catch(() => undefined);
+      });
+      if (previous !== undefined)
+        await transport.setPageStatus(binding.browserId, previous, null).catch(() => undefined);
+    }
+    // Waiting and cleanup use the extension directly. A stalled debugger
+    // must not keep the person from seeing the handoff or using Continue.
+    if (tab !== binding.page.primary)
+      void binding.page.primary.setFocusEmulated(false);
+    if (value?.state === "running") await tab.setFocusEmulated(true);
+    else void tab.setFocusEmulated(false);
+    if (binding.controller.signal.aborted || tab !== binding.page.active) return;
+    await transport.setPageStatus(binding.browserId, tab.id, value);
   };
   const release = async (key: string, close = true) => {
     const binding = bindings.get(key);
@@ -142,8 +265,87 @@ export function createCompanionBrowserRuntime({
     bindings.delete(key);
     if (!binding.page.issued.size) issuedByKey.delete(key);
     binding.unsubscribe();
+    binding.personSends?.off();
     binding.controller.abort();
     await binding.page.dispose(close);
+  };
+  const readPersonSend = (watch: PersonSendWatch) => {
+    if (watch.reading) {
+      watch.again = true;
+      return;
+    }
+    watch.reading = readPersonSendPress(watch.tab)
+      .then((at) => {
+        if (at) watch.pressedAt = at;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        watch.reading = null;
+        if (watch.again) {
+          watch.again = false;
+          readPersonSend(watch);
+        }
+      });
+  };
+  /** Start (or restart) watching for the person's own send on a held page. */
+  const watchPersonSends = (
+    binding: Binding,
+    alreadyExclusive = false,
+  ): Promise<void> => {
+    if (binding.controller.signal.aborted) return Promise.resolve();
+    const tab = binding.page.active;
+    let watch = binding.personSends;
+    if (!watch || watch.tab !== tab) {
+      watch?.off();
+      const next: PersonSendWatch = {
+        tab,
+        off: () => undefined,
+        pressedAt: null,
+        reported: null,
+        reading: null,
+        again: false,
+        sessions: new Set(),
+      };
+      next.off = transport.onCdpEvent(binding.browserId, tab.id, (event) => {
+        if (
+          event.tabId !== tab.id ||
+          event.method !== "Network.requestWillBeSent" ||
+          !binding.person ||
+          binding.working ||
+          next.pressedAt !== null ||
+          !isFormWrite(event.params)
+        )
+          return;
+        readPersonSend(next);
+      });
+      binding.personSends = watch = next;
+    }
+    // A new hold: only a press from now on is the person's. Installing waits
+    // for any run on this page to finish, never interleaving its reads.
+    watch.pressedAt = null;
+    const installing = watch;
+    if (alreadyExclusive) {
+      return installPersonSendObserver(installing).catch(() => undefined);
+    }
+    return exclusive(binding.key, () =>
+      installPersonSendObserver(installing),
+    ).catch(() => undefined);
+  };
+  /** The person holds this page now; their own send on it is watched. */
+  const holdForPerson = (
+    binding: Binding,
+    alreadyExclusive = false,
+  ): Promise<void> => {
+    const was = binding.person;
+    binding.person = true;
+    if (
+      !was ||
+      !binding.personSends ||
+      binding.personSends.tab !== binding.page.active
+    ) {
+      return watchPersonSends(binding, alreadyExclusive);
+    }
+    return Promise.resolve();
   };
   const discovery = createDiscoveryTabs(transport, ensurePinnedConnected);
   const close = async () => {
@@ -196,6 +398,97 @@ export function createCompanionBrowserRuntime({
       if (locks.get(key) === lock) locks.delete(key);
     }
   };
+
+  function withCommandHistory(binding: Binding, result: ApplyExecutionResult): ApplyExecutionResult {
+    const timeouts = binding.timeouts.splice(0);
+    const last = timeouts.at(-1);
+    if (!last) return result;
+    return {
+      ...result,
+      checkpoints: [...timeouts, ...result.checkpoints],
+      ...(result.state === "failed" || result.state === "paused"
+        ? {
+            companionCommandTimeout: last.detail,
+            // A site step is shown to the person. Keep command diagnostics
+            // in its checkpoints, separate from the site's instructions.
+            detail: result.state === "paused" || result.detail === last.detail
+              ? result.detail : result.detail + " " + last.detail,
+          }
+        : {}),
+    };
+  }
+
+  async function createBinding(
+    key: string,
+    browserId: string,
+    url: string,
+    controller: AbortController,
+    signal: AbortSignal,
+  ): Promise<Binding> {
+    let binding: Binding | undefined;
+    const creating = transport.createTab({
+      browserId,
+      url,
+      keepOpen: true,
+    });
+    const { tabId } = await whileActive(signal, () => creating).catch(
+      (error) => {
+        void creating
+          .then(({ tabId }) => transport.closeTab(browserId, tabId))
+          .catch(() => undefined);
+        throw error;
+      },
+    );
+    const onDetach = (event: CompanionTabDetachedEvent) => {
+      const current = binding;
+      // Forget the closed page before any abort listener can report a popup return.
+      binding = undefined;
+      controller.abort(event);
+      if (current && bindings.get(current.key) === current) {
+        bindings.delete(current.key);
+        current.unsubscribe();
+        current.personSends?.off();
+        void current.page.dispose(false).catch(() => undefined);
+      }
+    };
+    const issued = issuedByKey.get(key) ?? new Set<string>();
+    issuedByKey.set(key, issued);
+    const timeouts: ApplyExecutionResult["checkpoints"] = [];
+    const page = await createCompanionCdpPage({
+      issued,
+      onCommandTimeout(detail) {
+        timeouts.push({
+          id: `companion_timeout_${tabId}_${timeouts.length}`,
+          at: new Date().toISOString(),
+          state: "failed",
+          label: "Browser command timed out",
+          detail,
+          visualEvidence: [],
+        });
+      },
+      transport,
+      browserId,
+      tabId,
+      signal,
+      onDetach,
+      onReturnToOpener() {
+        if (binding?.waitingStatus)
+          void status(binding, binding.waitingStatus).catch(() => undefined);
+      },
+    });
+    binding = {
+      page,
+      browserId,
+      key,
+      controller,
+      person: false,
+      timeouts,
+      working: false,
+      unsubscribe: () => undefined,
+    };
+    bindings.set(key, binding);
+    return binding;
+  }
 
   return {
     getPinnedState,
@@ -404,6 +697,29 @@ export function createCompanionBrowserRuntime({
         ),
       );
     },
+    isReopenedAccessPage: (_source, key) => !!bindings.get(key)?.reopened,
+    openApplicationHandoff(source, key, input) {
+      return exclusive(key, async () => {
+        const pin = await ensurePinnedConnected();
+        if (!pin.connected || !pin.pinnedBrowserId) throw new Error(offlineDetail(pin));
+        if (input.companionBrowserId && input.companionBrowserId !== pin.pinnedBrowserId)
+          throw new Error("Select the browser profile that holds this application, then try again.");
+        if (bindings.has(key)) return focus(source, key);
+        const controller = new AbortController();
+        const binding = await createBinding(
+          key, pin.pinnedBrowserId, input.url, controller, controller.signal,
+        );
+        binding.reopened = true;
+        await holdForPerson(binding, true);
+        await status(binding, {
+          state: "waiting",
+          label: "Complete this step",
+          detail: input.detail,
+          actionLabel: "Continue",
+        }).catch(() => undefined);
+        return focus(source, key);
+      });
+    },
     async executeApplicationFlow(source, input, options) {
       const key = input.applicationPageBindingKey ?? source;
       const initial = getPinnedState();
@@ -434,6 +750,7 @@ export function createCompanionBrowserRuntime({
           );
         const startedAt = new Date().toISOString();
         let binding = bindings.get(key);
+        let preparing = !!binding;
         if (binding && binding.browserId !== browserId)
           return paused(
             "Select the browser profile that holds this application, then try again.",
@@ -457,58 +774,15 @@ export function createCompanionBrowserRuntime({
               input.startingUrl ??
               input.job.applicationUrl ??
               input.job.canonicalUrl;
-            const { tabId } = await transport.createTab({
-              browserId,
-              url,
-              keepOpen: true,
-            });
-            const onDetach = (event: CompanionTabDetachedEvent) => {
-              const current = binding;
-              controller.abort(event);
-              if (current && bindings.get(current.key) === current) {
-                bindings.delete(current.key);
-                current.unsubscribe();
-                void current.page.dispose(false).catch(() => undefined);
-              }
-            };
-            const issued = issuedByKey.get(key) ?? new Set<string>();
-            issuedByKey.set(key, issued);
-            const page = await createCompanionCdpPage({
-              issued,
-              transport,
-              browserId,
-              tabId,
-              signal,
-              onDetach,
-            });
-            binding = {
-              page,
-              browserId,
-              key,
-              controller,
-              person: false,
-              working: false,
-
-              unsubscribe: () => undefined,
-            };
-            bindings.set(key, binding);
-            binding.unsubscribe = transport.onPageContinue(
-              browserId,
-              tabId,
-              () => {
-                if (binding && !binding.working && !controller.signal.aborted)
-                  void Promise.resolve(onPageContinue?.(binding.key)).catch(
-                    () => undefined,
-                  );
-              },
-            );
+            binding = await createBinding(key, browserId, url, controller, signal);
           }
           const current = binding;
+          current.reopened = false;
           current.working = true;
           current.person = false;
           const page = current.page;
           page.setSignal(signal);
-          const result = await whileActive(signal, async () => {
+          const prepared = await whileActive(signal, async () => {
             await status(current, {
               state: "running",
               label: input.activityLabel || "Working on your application",
@@ -520,8 +794,10 @@ export function createCompanionBrowserRuntime({
             });
             const currentUrl = await page.active.currentUrl();
             signal.throwIfAborted();
+            preparing = true;
             return input.prepareApplicationForm({
               session: page.session,
+              companion: { state: "active" },
               currentUrl,
               startedAt,
               signal,
@@ -530,29 +806,41 @@ export function createCompanionBrowserRuntime({
           signal.throwIfAborted();
           current.working = false;
           page.setSignal(controller.signal);
-          if (
-            result.state === "submitted" ||
-            result.state === "cancelled" ||
-            result.state === "unsupported" ||
-            (result.state === "failed" &&
-              !current.page.sendAttempted &&
-              !input.shouldRetainFailedApplicationPage?.(result))
-          ) {
-            await release(current.key);
-          } else {
-            await page.closeAuxiliaryTabs();
-            current.person = result.state === "paused";
-            await status(
-              current,
-              result.state === "paused" || current.page.sendAttempted
-                ? {
-                    state: "waiting",
-                    label: result.summary,
-                    detail: result.detail,
-                    actionLabel: result.nextActionLabel || "Continue",
-                  }
-                : null,
-            );
+          const result = withCommandHistory(current, prepared);
+          try {
+            if (
+              result.state === "submitted" ||
+              result.state === "cancelled" ||
+              result.state === "unsupported" ||
+              (result.state === "failed" &&
+                !current.page.sendAttempted &&
+                !input.shouldRetainFailedApplicationPage?.(result))
+            ) {
+              await release(current.key);
+            } else {
+              if (result.state === "paused") await holdForPerson(current, true);
+              else current.person = false;
+              await page
+                .closeAuxiliaryTabs(current.person || result.companionCommandTimeout
+                  ? String(page.active.id)
+                  : undefined)
+                .catch(() => undefined);
+              await status(
+                current,
+                (result.state === "paused" && result.blocker?.code !== "missing_candidate_answer") ||
+                  current.page.sendAttempted
+                  ? {
+                      state: "waiting",
+                      label: result.summary,
+                      detail: result.blocker?.detail || result.detail,
+                      actionLabel: "Continue",
+                    }
+                  : null,
+              );
+            }
+          } catch {
+            // Post-run tab cleanup or status updates must never replace a
+            // completed application result or report cleanup as a failed send.
           }
           return result;
         } catch (error) {
@@ -566,11 +854,34 @@ export function createCompanionBrowserRuntime({
             reason === "browser_disconnected" ||
             !latest.connected ||
             latest.pinnedBrowserId !== browserId
-          )
+          ) {
+            // A transport failure can precede the detach event. Do not leave
+            // an unusable tab registered or close a tab the person may own.
+            if (
+              binding &&
+              bindings.get(binding.key) === binding &&
+              latest.pinnedBrowserId === browserId
+            )
+              await release(binding.key, false);
             return paused(offlineDetail(pin));
+          }
           const aborted = signal.aborted;
+          if (
+            !aborted && preparing && binding &&
+            error instanceof Error && error.name === "CompanionRpcTimeout"
+          ) {
+            // A command can time out on one tab while the relay still pings.
+            // Preserve the binding and the consumed calls for an explicit retry.
+            await status(binding, null).catch(() => undefined);
+            return withCommandHistory(binding, {
+              ...paused(error.message),
+              state: "failed",
+              summary: "Browser command timed out",
+              companionCommandTimeout: error.message,
+            });
+          }
           if (binding && !binding.page.sendAttempted)
-            await release(binding.key);
+            await release(binding.key).catch(() => undefined);
           else if (binding)
             await status(binding, {
               state: "waiting",
@@ -623,25 +934,38 @@ export function createCompanionBrowserRuntime({
         throw new Error("Application page could not be transferred.");
     },
     armApplicationFormAction(_source, input) {
-      requireBinding(input.pageBindingKey).person = true;
-      return Promise.resolve();
+      return holdForPerson(requireBinding(input.pageBindingKey));
     },
     closeApplicationFormAction(_source, key) {
       const binding = bindings.get(key);
       if (binding) binding.person = false;
       return Promise.resolve();
     },
-    async handApplicationPageToPerson(source, key) {
-      requireBinding(key).person = true;
-      await focus(source, key);
+    handApplicationPageToPerson(_source, key) {
+      // The explicit Open path already focused this tab. Background
+      // preparations can also yield ownership without selecting it.
+      return holdForPerson(requireBinding(key));
     },
     noteApplicationPageWithPerson(_source, key) {
-      requireBinding(key).person = true;
+      void holdForPerson(requireBinding(key));
     },
-    async readApplicationPageWithPerson(_source, key) {
-      return bindings.get(key)?.person
-        ? requireBinding(key).page.readPage()
-        : null;
+    async readApplicationPageWithPerson(_source, key, options) {
+      const binding = bindings.get(key);
+      if (!binding?.person || binding.working) return null;
+      if (!options?.onlyIfSendPressed) return requireBinding(key).page.readPage();
+      // Only a press the observer recorded during this hold counts, and it is
+      // handed over once: an idle page or an already reported press costs no
+      // relay call, however often Job Finder asks.
+      const watch = binding.personSends;
+      const pressedAt = watch?.pressedAt;
+      if (!watch || !pressedAt || pressedAt === watch.reported) return null;
+      watch.reported = pressedAt;
+      const page = await binding.page.readPage().catch(() => null);
+      const url = page?.url ?? (binding.page.active.url || null);
+      if (!url) return null;
+      return page
+        ? { ...page, sendPressedAt: pressedAt }
+        : pressedPage(url, pressedAt);
     },
     applyPageMechanics: () => requireBinding().page.session,
     installApplyPrepareOnlyGuard: () => Promise.resolve(),
@@ -664,18 +988,23 @@ export function createCompanionBrowserRuntime({
       );
 
       if (!binding.working) {
-        if (result.outcome === "submitted") await release(binding.key);
-        else
-          await status(
-            binding,
-            result.outcome === "outcome_uncertain"
-              ? {
-                  state: "waiting",
-                  label: "Check your application",
-                  detail: "Check the site for a receipt before sending again.",
-                }
-              : null,
-          );
+        try {
+          if (result.outcome === "submitted") await release(binding.key);
+          else
+            await status(
+              binding,
+              result.outcome === "outcome_uncertain"
+                ? {
+                    state: "waiting",
+                    label: "Check your application",
+                    detail: "Check the site for a receipt before sending again.",
+                  }
+                : null,
+            );
+        } catch {
+          // Post-send cleanup or status updates must never replace the
+          // recorded send outcome or report cleanup as a failed send.
+        }
       }
       return result;
     },

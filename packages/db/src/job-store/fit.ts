@@ -72,6 +72,9 @@ const RESCORE_OUTPUT_TOKENS_PER_JOB = 1_000;
 const RESCORE_RATE_INPUT_UNCACHED_PER_1M = 0.15;
 const RESCORE_RATE_INPUT_CACHED_PER_1M = 0.003;
 const RESCORE_RATE_OUTPUT_PER_1M = 0.6;
+const RESCORE_EMBER_RATE_INPUT_UNCACHED_PER_1M = 0.07;
+const RESCORE_EMBER_RATE_INPUT_CACHED_PER_1M = 0.002;
+const RESCORE_EMBER_RATE_OUTPUT_PER_1M = 0.35;
 const RESCORE_OPENCODE_GO_ALLOWANCE_MULTIPLIER = 0.6;
 const RESCORE_MODEL_LABEL = "deepseek-v4.1-flash";
 
@@ -304,6 +307,25 @@ function describeRescorePricing(route?: RescorePreviewRouteInfo): {
       rateInputCachedPer1M: 0,
       rateOutputPer1M: 0,
       allowanceMultiplier: 0,
+    };
+  }
+  const isEmberPaid =
+    Boolean(configuredModel) &&
+    !isEmberFree &&
+    /muse[-_.\s]?ember[-_.\s]?1\.1/iu.test(configuredModel);
+  if (isEmberPaid) {
+    return {
+      modelLabel: configuredModel,
+      pricingAssumption: isOpenCodeGo
+        ? "Estimated from OpenCode Go Muse Ember 1.1 paid rates ($0.07/1M uncached in, $0.002/1M cached in, $0.35/1M out, 0.6× allowance); peak or plan multipliers may differ."
+        : "Estimated from published Muse Ember 1.1 paid rates ($0.07/1M uncached in, $0.002/1M cached in, $0.35/1M out); provider or plan multipliers may differ.",
+      usesBaselinePricing: false,
+      rateInputUncachedPer1M: RESCORE_EMBER_RATE_INPUT_UNCACHED_PER_1M,
+      rateInputCachedPer1M: RESCORE_EMBER_RATE_INPUT_CACHED_PER_1M,
+      rateOutputPer1M: RESCORE_EMBER_RATE_OUTPUT_PER_1M,
+      allowanceMultiplier: isOpenCodeGo
+        ? RESCORE_OPENCODE_GO_ALLOWANCE_MULTIPLIER
+        : 1,
     };
   }
   const isFlash =

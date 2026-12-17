@@ -3346,6 +3346,7 @@ describe("managed context active service worker gate", () => {
       expect(save.mock.calls.at(-1)?.[0].snapshot?.fields[0]?.checked).toBe(
         true,
       );
+      snapshot.step = { index: 4, total: 4 };
       snapshot.fields[0]!.checked = false;
       Object.assign(harness.fakePage, {
         evaluate: vi.fn().mockResolvedValue(undefined),
@@ -3354,6 +3355,11 @@ describe("managed context active service worker gate", () => {
       expect(save.mock.calls.at(-1)?.[0].snapshot?.fields[0]?.checked).toBe(
         false,
       );
+      expect(save.mock.calls.at(-1)?.[0].snapshot?.step).toEqual(snapshot.step);
+      expect(
+        await runtime.hibernateApplicationPageBinding!("target_site", "ready", () => true),
+      ).toBe(false);
+      expect(harness.fakePage.close).not.toHaveBeenCalled();
     } finally {
       vi.doUnmock("./prepared-form-recovery");
       await rm(userDataDir, { recursive: true, force: true });
@@ -3676,7 +3682,7 @@ describe("managed context active service worker gate", () => {
     }
   });
 
-  test("reviewed Ready form with verified attachment hibernates after handoff, reopens without extra model call, and preserves post-review edits", async () => {
+  test.each(["ready", "paused"] as const)("reviewed %s form with verified attachment hibernates after handoff, reopens without extra model call, and preserves post-review edits", async (state) => {
     const userDataDir = await mkdtemp(
       join(tmpdir(), "nestor-runtime-hibernate-reviewed-"),
     );
@@ -3804,7 +3810,17 @@ describe("managed context active service worker gate", () => {
       const prepareCalls = vi.fn(
         async (args: Parameters<typeof stub>[0]) => ({
           ...(await stub(args)),
-          state: "ready" as const,
+          state,
+          ...(state === "paused" ? {
+            blocker: {
+              code: "missing_candidate_answer" as const,
+              summary: "Missing salary",
+              detail: "Annual salary in USD",
+              questionIds: ["q_salary"],
+              sourceDebugEvidenceRefIds: [],
+              url: currentSnapshot.url,
+            },
+          } : {}),
         }),
       );
       await runtime.executeApplicationFlow("target_site", {
@@ -3818,7 +3834,11 @@ describe("managed context active service worker gate", () => {
         prepareApplicationForm: prepareCalls,
       });
 
-      // Final Ready check ticks a post-review declaration, then hands page to person.
+      // The question-only pause must persist even before any handoff.
+      expect(savedForms.get("reviewed_ready")?.snapshot).toEqual(currentSnapshot);
+      expect(savedForms.get("reviewed_ready")?.attachments[0]?.sha256).toBe(resumeSha256);
+
+      // A final review ticks a declaration, then hands the page to the person.
       await runtime.withApplicationPageExecution!(
         "target_site",
         "reviewed_ready",

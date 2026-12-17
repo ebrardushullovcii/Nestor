@@ -357,6 +357,7 @@ export function buildResumeDraftStateHash(draft: ResumeDraft): string {
         ? { listingLanguage: draft.listingLanguage }
         : {}),
       identity: draft.identity,
+      ...(draft.sectionOrder ? { sectionOrder: draft.sectionOrder } : {}),
       sections: draft.sections,
       targetPageCount: draft.targetPageCount,
       generationMethod: draft.generationMethod,

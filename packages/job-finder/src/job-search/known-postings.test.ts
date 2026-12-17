@@ -6,7 +6,9 @@ import { openJobStore } from "@nestor/db/job-store";
 import type { FoundJob, ListingCard } from "@nestor/contracts";
 import {
   createKnownUrlLookupWithDetails,
+  filterUnchangedBrowserRefreshUrls,
   lookupKnownPostingsInStore,
+  markBrowserExtractedCard,
   normalizeKnownUrl,
   partitionBrowserReadCards,
 } from "./known-postings";
@@ -556,6 +558,199 @@ test("partitionBrowserReadCards skips locked jobs and unchanged v3 complete foun
       [brandNewCard.url, false],
       [closedAppliedCard.url, true],
     ]);
+  } finally {
+    store.close();
+  }
+});
+
+test("filterUnchangedBrowserRefreshUrls and partitionBrowserReadCards skip LLM-paraphrased complete browser cards while refreshing title, location, newly disclosed pay, incomplete, closed, and deterministic cards", () => {
+  const store = openStore();
+  try {
+    const saved = store.saveFoundJobs({
+      searchId: "prior",
+      jobs: [
+        baseJob({
+          title: "Senior Full-Stack Engineer",
+          company: "Acme Labs",
+          location: "Remote (Europe)",
+          url: "https://board.example.test/jobs/browser-same",
+          sourceJobId: "b-same",
+          salaryText: null,
+        }),
+        baseJob({
+          title: "Platform Engineer",
+          company: "Acme Labs",
+          location: "Remote (US Only)",
+          url: "https://board.example.test/jobs/browser-loc-changed",
+          sourceJobId: "b-loc",
+          salaryText: "$140k - $180k",
+        }),
+        baseJob({
+          title: "Backend Engineer",
+          company: "Acme Labs",
+          location: "Remote",
+          url: "https://board.example.test/jobs/browser-new-pay",
+          sourceJobId: "b-pay",
+          salaryText: null,
+        }),
+        baseJob({
+          title: "Staff Engineer",
+          company: "Acme Labs",
+          location: "Remote",
+          url: "https://board.example.test/jobs/browser-incomplete",
+          sourceJobId: "b-inc",
+          facts: { fullListingRead: false },
+        }),
+      ],
+    });
+    expect(saved.added).toHaveLength(4);
+
+    // Paraphrased LLM card with startup funding ("$15M Series A") — NOT salary — must still be skipped!
+    const paraphrasedSame = markBrowserExtractedCard(
+      baseCard({
+        url: "https://board.example.test/jobs/browser-same",
+        title: "Senior Full-Stack Engineer",
+        companyHint: "Acme Labs",
+        locationHint: "Remote, Europe",
+        text: "Senior Full-Stack Engineer\nAcme Labs\nRemote, Europe\nRaised $15M Series A. Building TypeScript web products.",
+        sourceJobId: "b-same",
+      }),
+    );
+    // Survives shallow spread as performed by prepareListingCards / pipeline.accept.
+    const spreadParaphrasedSame = { ...paraphrasedSame };
+
+    const locationChanged = markBrowserExtractedCard(
+      baseCard({
+        url: "https://board.example.test/jobs/browser-loc-changed",
+        title: "Platform Engineer",
+        companyHint: "Acme Labs",
+        locationHint: "Remote Europe",
+        text: "Platform Engineer\nAcme Labs\nRemote Europe",
+        sourceJobId: "b-loc",
+      }),
+    );
+    const newlyDisclosedPay = markBrowserExtractedCard(
+      baseCard({
+        url: "https://board.example.test/jobs/browser-new-pay",
+        title: "Backend Engineer",
+        companyHint: "Acme Labs",
+        locationHint: "Remote",
+        text: "Backend Engineer\nAcme Labs\nRemote\n$150k - $190k + equity",
+        sourceJobId: "b-pay",
+      }),
+    );
+    const incompleteBrowser = markBrowserExtractedCard(
+      baseCard({
+        url: "https://board.example.test/jobs/browser-incomplete",
+        title: "Staff Engineer",
+        companyHint: "Acme Labs",
+        locationHint: "Remote",
+        text: "Staff Engineer\nAcme Labs\nRemote\nDifferent LLM blurb",
+        sourceJobId: "b-inc",
+      }),
+    );
+    const closedBrowser = markBrowserExtractedCard(
+      baseCard({
+        url: "https://board.example.test/jobs/browser-same",
+        title: "Senior Full-Stack Engineer",
+        companyHint: "Acme Labs",
+        locationHint: "Remote, Europe",
+        closed: true,
+        sourceJobId: "b-same",
+      }),
+    );
+
+    const allCards = [
+      spreadParaphrasedSame,
+      locationChanged,
+      newlyDisclosedPay,
+      incompleteBrowser,
+    ];
+    const filteredRefresh = filterUnchangedBrowserRefreshUrls(
+      store,
+      allCards,
+      allCards.map((c) => c.url),
+    );
+    expect(filteredRefresh).toEqual([
+      locationChanged.url,
+      newlyDisclosedPay.url,
+      incompleteBrowser.url,
+    ]);
+
+    const { read, skipped } = partitionBrowserReadCards(store, [
+      ...allCards,
+      closedBrowser,
+    ]);
+    expect(skipped.map((item) => [item.card.url, item.reason])).toEqual([
+      [spreadParaphrasedSame.url, "unchanged_browser_card"],
+    ]);
+    expect(read.map((card) => [card.url, Boolean(card.closed)])).toEqual([
+      [locationChanged.url, false],
+      [newlyDisclosedPay.url, false],
+      [incompleteBrowser.url, false],
+      [closedBrowser.url, true],
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+test("lookupKnownPostingsInStore and partitionBrowserReadCards resolve redirected alias URLs", () => {
+  const store = openStore();
+  try {
+    const preRedirectUrl =
+      "https://directory.example.test/companies/acme/jobs/slug-42";
+    const canonicalUrl = "https://board.example.test/jobs/60110";
+    store.saveFoundJobs({
+      searchId: "s-alias",
+      jobs: [
+        {
+          title: "Senior Full-Stack Engineer",
+          company: "Acme Labs",
+          location: "Remote, Europe",
+          workModes: ["remote"],
+          url: canonicalUrl,
+          alternateUrls: [preRedirectUrl],
+          applyUrl: null,
+          sourceId: "src-14",
+          sourceLabel: "Directory",
+          sourceJobId: "60110",
+          postedAt: null,
+          salaryText: "$180K - $200K",
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: "Full-time",
+          summary: "Full-stack engineering role.",
+          description: "Complete job description for Senior Full-Stack Engineer.",
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+
+    const matches = lookupKnownPostingsInStore(store, [
+      { url: preRedirectUrl, sourceId: "src-14" },
+    ]);
+    expect(matches.get(0)).toMatchObject({
+      status: "saved",
+      matchedBy: "url",
+      complete: true,
+    });
+
+    const card = markBrowserExtractedCard(
+      baseCard({
+        url: preRedirectUrl,
+        title: "Senior Full-Stack Engineer",
+        companyHint: "Acme Labs",
+        locationHint: "Remote, Europe",
+        sourceId: "src-14",
+      }),
+    );
+    const { read, skipped } = partitionBrowserReadCards(store, [card]);
+    expect(read).toEqual([]);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.reason).toBe("unchanged_browser_card");
   } finally {
     store.close();
   }

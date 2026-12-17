@@ -60,6 +60,32 @@ const document: ResumeRenderDocument = {
 };
 
 describe("ATS resume rendering", () => {
+  it.each(listLocalResumeTemplates().map((template) => template.id))(
+    "respects a manual order, including separated skill groups, in %s preview and PDF",
+    (templateId) => {
+      const renderDocument = structuredClone(document);
+      renderDocument.sectionOrder = "manual";
+      const [summary, core, additional, experience] = renderDocument.sections;
+      experience!.text = "Worked on mobile products.";
+      renderDocument.sections = [experience!, additional!, summary!, core!];
+      for (const mode of ["preview", "export"] as const) {
+        const html = renderResumeTemplateHtml(
+          { renderDocument, settings, templateId },
+          { mode },
+        );
+        const positions = [
+          "Worked on mobile products",
+          "Figma",
+          "Frontend engineer with",
+          "TypeScript",
+        ].map((text) => html.indexOf(text));
+        expect(positions.every((position) => position >= 0)).toBe(true);
+        expect(positions).toEqual([...positions].sort((a, b) => a - b));
+        expect(html.split("Worked on mobile products")).toHaveLength(2);
+      }
+    },
+  );
+
   it.each([
     "feb. 2018 - jul. 2019",
     "nov. 2021 – actualidad",

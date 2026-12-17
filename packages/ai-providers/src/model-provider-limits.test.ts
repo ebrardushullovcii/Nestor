@@ -488,7 +488,9 @@ test("an apply model turn stays running through ten 429s and finishes once, with
   expect(finished).toBe(false);
   expect(notes).toContain("waiting for the AI provider");
   expect(execute).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
+  // A sustained outage can extend the delay beyond the server's minimum.
+  await vi.runAllTimersAsync();
+  expect(calls).toBe(11);
   expect((await pending).ending).toBe("finished");
   expect(execute).toHaveBeenCalledOnce();
 });
@@ -764,6 +766,134 @@ test("concurrent callers on 429/503/network outages serialize probes and advance
       ]);
       expect(vi.getTimerCount()).toBe(0);
     }
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("repeated small positive Retry-After backs off exponentially after attempt 0 instead of hammering every 2s", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    let failing = true;
+    const timestamps: number[] = [];
+    const start = Date.now();
+    const fetchImpl = vi.fn(() => {
+      timestamps.push(Date.now() - start);
+      if (failing) {
+        return Promise.resolve(
+          json({ error: { message: "Slow down" } }, 429, {
+            "Retry-After": "2",
+          }),
+        );
+      }
+      return Promise.resolve(complete());
+    });
+    const pending = performModelRequest({
+      ...input,
+      url: "https://small-retry-after.example.test/v1/chat/completions",
+      retryBaseDelayMs: 1_000,
+      fetchImpl,
+    });
+    // Attempt 0 honors Retry-After: 2s -> t=2s; attempt 1: max(2s, 2s)=2s -> t=4s;
+    // attempt 2: max(2s, 4s)=4s -> t=8s; attempt 3: max(2s, 8s)=8s -> t=16s;
+    // attempt 4: max(2s, 16s)=16s -> t=32s.
+    await vi.advanceTimersByTimeAsync(31_999);
+    expect(timestamps).toEqual([0, 2_000, 4_000, 8_000, 16_000]);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await pending).choices?.[0]?.message?.content).toBe("Complete");
+    expect(timestamps).toEqual([0, 2_000, 4_000, 8_000, 16_000, 32_000]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("a sustained 20-minute outage across 3 concurrent callers escalates backoff to 120s without retry budgets or lost work", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    let failing = true;
+    let failedCalls = 0;
+    const fetchImpl = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (failing) {
+        failedCalls += 1;
+        return json({ error: { message: "Upstream temporarily unavailable" } }, 503);
+      }
+      return complete();
+    });
+    const routeInput = {
+      ...input,
+      url: "https://sustained-outage.example.test/v1/chat/completions",
+      retryBaseDelayMs: 1_000,
+      fetchImpl,
+    };
+    const calls = [
+      performModelRequest(routeInput),
+      performModelRequest(routeInput),
+      performModelRequest(routeInput),
+    ];
+    // 20 minutes of outage: 3 initial wave calls + 16 serialized probes
+    // (1s, 2s, 4s, 8s, 16s, 20s, 64s, then 120s intervals) instead of ~60-211 errors.
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(failedCalls).toBeLessThanOrEqual(20);
+
+    // Provider recovers -> all 3 queued callers complete without losing work.
+    failing = false;
+    await vi.advanceTimersByTimeAsync(125_000);
+    const results = await Promise.all(calls);
+    expect(results.map((r) => r.choices?.[0]?.message?.content)).toEqual([
+      "Complete",
+      "Complete",
+      "Complete",
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("concurrent idle_timeout stalls serialize probes and advance shared route backoff", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    let stalled = true;
+    let attempts = 0;
+    const fetchImpl = vi.fn(() => {
+      attempts += 1;
+      if (stalled) {
+        return Promise.resolve(
+          new Response(new ReadableStream({ cancel: () => undefined }), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        );
+      }
+      return Promise.resolve(complete());
+    });
+    const routeInput = {
+      ...input,
+      url: "https://stalled-idle.example.test/v1/chat/completions",
+      idleTimeoutMs: 1_000,
+      retryBaseDelayMs: 1_000,
+      fetchImpl,
+    };
+    const calls = [
+      performModelRequest(routeInput),
+      performModelRequest(routeInput),
+      performModelRequest(routeInput),
+    ];
+    // Wave 0 has 3 in-flight stalls (t=0..1s), then 1 serialized probe per backoff interval.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(attempts).toBeLessThanOrEqual(6);
+
+    stalled = false;
+    await vi.advanceTimersByTimeAsync(15_000);
+    const results = await Promise.all(calls);
+    expect(results.map((r) => r.choices?.[0]?.message?.content)).toEqual([
+      "Complete",
+      "Complete",
+      "Complete",
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.restoreAllMocks();
   }

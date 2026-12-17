@@ -282,9 +282,17 @@ export function toFilterRanges(
   );
 }
 
+/**
+ * Tie-break equal fit scores by publication freshness when known, falling back
+ * to `found_at` only for undated postings so a stale dated posting discovered
+ * today never outranks a fresh posting with the same fit score.
+ */
+const FRESH_AT =
+  "CASE WHEN j.posted_at > 0 THEN j.posted_at ELSE j.found_at END";
+
 /** Every order ends in `id`, so a page position is exact. All descending. */
 const SORT_COLUMNS: Record<JobSort, readonly string[]> = {
-  best_fit: ["fit_score", "found_at", "id"],
+  best_fit: ["fit_score", "fresh_at", "found_at", "id"],
   newest: ["found_at", "id"],
   posted: ["posted_at", "found_at", "id"],
   recent: ["stage_at", "id"],
@@ -313,6 +321,7 @@ const ROW_COLUMNS = `j.id, j.stage, j.stage_at, j.stage_note, j.hide_owner, j.ti
 
 type RowRecord = {
   current_score?: number;
+  fresh_at?: number;
   id: number;
   stage: JobStage;
   stage_at: number;
@@ -442,8 +451,17 @@ export function jobPageSql(
   additionalStages: readonly JobStage[] = [],
 ): Sql {
   const columns = pageColumns(query, additionalStages);
+  const fresh = columns.includes("fresh_at")
+    ? `, ${FRESH_AT} AS fresh_at`
+    : "";
   const score = columns.includes("current_score") ? `, ${CURRENT_SCORE} AS current_score` : "";
-  const cursorColumns = columns.map((c) => c === "current_score" ? `(${CURRENT_SCORE})` : `j.${c}`);
+  const cursorColumns = columns.map((c) =>
+    c === "current_score"
+      ? `(${CURRENT_SCORE})`
+      : c === "fresh_at"
+        ? `(${FRESH_AT})`
+        : `j.${c}`,
+  );
   const after = readCursor(query.cursor, columns.length);
   const floorApart = query.minFit !== null && query.sort !== "best_fit";
   const sortMatches = floorApart && matches <= JOB_TOTAL_CAP;
@@ -452,7 +470,7 @@ export function jobPageSql(
     : "";
   const excludeFirst = query.firstJobId ? " AND j.id <> ?" : "";
   const arms = toFilterRanges(query, additionalStages).map((range) => ({
-    sql: `SELECT ${ROW_COLUMNS}${history}${score} FROM jobs j WHERE ${range.where}${excludeFirst}${
+    sql: `SELECT ${ROW_COLUMNS}${history}${fresh}${score} FROM jobs j WHERE ${range.where}${excludeFirst}${
       after
         ? ` AND (${cursorColumns.join(", ")}) < (${columns.map(() => "?").join(", ")})`
         : ""
@@ -550,8 +568,10 @@ export function listJobs(
       toFilterSql(stage === query.stage ? query : { ...query, stage }),
     );
     const history = query.review ? `, ${PREVIOUS_FIT_SCORE} AS previous_fit_score` : "";
+    const fresh = columns.includes("fresh_at") ? `, ${FRESH_AT} AS fresh_at` : "";
+    const score = columns.includes("current_score") ? `, ${CURRENT_SCORE} AS current_score` : "";
     const linked = sql(
-      `SELECT ${ROW_COLUMNS}${history} FROM jobs j WHERE j.id = ? AND (${filters
+      `SELECT ${ROW_COLUMNS}${history}${fresh}${score} FROM jobs j WHERE j.id = ? AND (${filters
         .map(({ where }) => `(${where})`)
         .join(" OR ")})`,
     ).get(query.firstJobId, ...filters.flatMap(({ params }) => params)) as RowRecord | undefined;
@@ -666,17 +686,28 @@ export function getJob(
     record.salary_max !== null ||
     record.salary_currency !== null;
   const facts = JobListingFactsSchema.parse(JSON.parse(record.facts_json));
-  // Look up the whole role range once for detail readers only. A shared
-  // employer and title says nothing about whether requisitions are the same.
+  // A shared role or form makes a posting related, not necessarily the same
+  // requisition. recordApplyTarget indexes *both* owners on collision with
+  // apply:<length>:<url>|<id>. Range-scan that exact prefix for each of the
+  // current job's shared keys. Don't load full execution histories to open a row.
   const prefix = forFit ? null : rolePrefix(record.company, record.title);
-  const sameRole = prefix
+  const relatedByKey = !forFit
     ? (sql(
-        `SELECT id, title, company, location, url, stage,
+        `WITH bounds(lo, hi, self) AS (VALUES (?, ?, ?))
+         SELECT id, title, company, location, url, stage,
                 CASE WHEN fit_score >= 0 THEN fit_score END AS fitScore
          FROM jobs WHERE id IN (
-           SELECT job_id FROM job_keys WHERE key >= ? AND key < ? AND job_id <> ?
+           SELECT job_id FROM bounds CROSS JOIN job_keys
+           WHERE key >= lo AND key < hi AND job_id <> self
+           UNION ALL
+           SELECT peer.job_id FROM bounds
+           CROSS JOIN job_keys own CROSS JOIN job_keys peer
+           WHERE own.job_id = self AND own.key >= 'apply:' AND own.key < 'apply;'
+             AND peer.key >= substr(own.key, 1, length(own.key) - length(self))
+             AND peer.key < substr(own.key, 1, length(own.key) - length(self) - 1) || '}'
+             AND peer.job_id <> self
          ) ORDER BY id`,
-      ).all(prefix, roleRangeEnd(prefix), id) as NonNullable<
+      ).all(prefix, prefix ? roleRangeEnd(prefix) : null, id) as NonNullable<
         JobDetail["relatedPostings"]
       >)
     : [];
@@ -696,13 +727,13 @@ export function getJob(
       ))
         if (!postingNumbers.has(link.jobId))
           postingNumbers.set(link.jobId, link.postingNumber);
-  const listed = new Set(sameRole.map((posting) => posting.id));
+  const listed = new Set(relatedByKey.map((posting) => posting.id));
   const samePosting = [...postingNumbers.keys()].filter(
     (other) => !listed.has(other),
   );
   const related = samePosting.length
     ? [
-        ...sameRole,
+        ...relatedByKey,
         ...(sql(
           `SELECT id, title, company, location, url, stage,
                 CASE WHEN fit_score >= 0 THEN fit_score END AS fitScore
@@ -711,7 +742,7 @@ export function getJob(
           JobDetail["relatedPostings"]
         >),
       ].sort((left, right) => left.id - right.id)
-    : sameRole;
+    : relatedByKey;
   const relatedPostings = prefix || related.length
     ? related.map((posting) => {
         const number = postingNumbers.get(posting.id);
@@ -844,11 +875,11 @@ function searchPaletteStagesViaFts(
     literalParam !== null ? ` AND ${LITERAL_JOB_TEXT_CLAUSE}` : "";
   const arms = stages.map(
     (stage, ord) =>
-      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, found_at FROM (
-         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, j.found_at
+      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, fresh_at, found_at FROM (
+         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, ${FRESH_AT} AS fresh_at, j.found_at
          FROM jobs j
          WHERE j.stage = '${stage}' AND j.id IN (SELECT id FROM hits)${literalClause}
-         ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+         ORDER BY j.fit_score DESC, ${FRESH_AT} DESC, j.found_at DESC, j.id DESC
          LIMIT ?
        )`,
   );
@@ -861,7 +892,7 @@ function searchPaletteStagesViaFts(
      )
      SELECT t.id, t.stage, t.title, t.company, t.location
      FROM top_rows t
-     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.found_at DESC, t.id DESC`,
+     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.fresh_at DESC, t.found_at DESC, t.id DESC`,
   ).all(
     match,
     ...stages.flatMap(() =>
@@ -885,11 +916,11 @@ function searchPaletteStagesByLiteral(
   if (stages.length === 0) return byStage;
   const arms = stages.map(
     (stage, ord) =>
-      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, found_at FROM (
-         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, j.found_at
+      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, fresh_at, found_at FROM (
+         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, ${FRESH_AT} AS fresh_at, j.found_at
          FROM jobs j
          WHERE j.stage = '${stage}' AND ${LITERAL_JOB_TEXT_CLAUSE}
-         ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+         ORDER BY j.fit_score DESC, ${FRESH_AT} DESC, j.found_at DESC, j.id DESC
          LIMIT ?
        )`,
   );
@@ -899,7 +930,7 @@ function searchPaletteStagesByLiteral(
      )
      SELECT t.id, t.stage, t.title, t.company, t.location
      FROM top_rows t
-     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.found_at DESC, t.id DESC`,
+     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.fresh_at DESC, t.found_at DESC, t.id DESC`,
   ).all(...stages.flatMap(() => [literalParam, limit])) as PaletteCandidateRow[];
   for (const row of rows) {
     byStage.get(row.stage)?.push(row);
@@ -990,7 +1021,7 @@ export function searchPaletteJobs(
        FROM jobs j
        LEFT JOIN applications a ON j.stage = 'resume' AND a.job_id = j.id
        WHERE j.id IN (SELECT value FROM json_each(?))${literalClause}
-       ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC`,
+       ORDER BY j.fit_score DESC, ${FRESH_AT} DESC, j.found_at DESC, j.id DESC`,
     ).all(
       JSON.stringify(probe.map((hit) => hit.id)),
       ...(literalParam !== null ? [literalParam] : []),
@@ -1027,7 +1058,7 @@ export function searchPaletteJobs(
       `SELECT j.id, j.stage, j.title, j.company, j.location
        FROM jobs j
        WHERE j.stage = ?
-       ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+       ORDER BY j.fit_score DESC, ${FRESH_AT} DESC, j.found_at DESC, j.id DESC
        LIMIT ?`,
     );
     for (const stage of PALETTE_STAGES) {

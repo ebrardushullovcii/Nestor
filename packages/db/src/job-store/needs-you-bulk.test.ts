@@ -835,7 +835,7 @@ it("persists the apply model's fact links and sorts open items into three bucket
 });
 
 it.each(["global", "employer"] as const)(
-  "keeps a six-part Rails essay (%s) separate from Talk360 years and unrelated text",
+  "keeps a six-part Rails essay (%s) apart from Talk360 years when answering, and shows the model's shared links on one card",
   (answerScope) => {
     const store = open();
     const { applications } = store;
@@ -883,11 +883,22 @@ it.each(["global", "employer"] as const)(
       });
     }
     const { answerOnce, writeUpload } = memory.triage();
-    expect(answerOnce.every((card) => card.taskIds.length === 1)).toBe(true);
     expect(writeUpload.map((item) => item.task.id)).toEqual(
       answerScope === "employer" ? [essay.id] : [],
     );
-    expect(memory.counts()).toMatchObject({ cards: 5, question: 5 });
+    if (answerScope === "employer") {
+      // An employer's own essay never joins another employer's question.
+      expect(answerOnce.every((card) => card.taskIds.length === 1)).toBe(true);
+      expect(memory.counts()).toMatchObject({ cards: 5, question: 5 });
+    } else {
+      // The asking models linked the years picker and the versions question
+      // to the essay: the person sees one card. Versions keeps its own fact
+      // key, so answering the card never fills it; its form rereads it.
+      expect(
+        answerOnce.find((card) => card.taskIds.includes(essay.id))?.taskIds,
+      ).toEqual([essay.id, years.id, other.id]);
+      expect(memory.counts()).toMatchObject({ cards: 3, question: 5 });
+    }
     const answer = {
       taskIds: [years.id],
       answer: "3–5",
@@ -2939,7 +2950,7 @@ it("keeps employer-named open questions isolated from unrelated employers and ge
   ).toBe(false);
 });
 
-it("keeps currency-mixed same_as_task_id chains separate with truthful provenance across preview, grouping, bulk, single save, recheck, and undo", () => {
+it("shows currency-mixed same_as_task_id links on one card while keeping each currency's answer and provenance separate across preview, bulk, single save, recheck, and undo", () => {
   const store = open();
   const { jobs, applications } = store;
   const memory = applications.needsYou;
@@ -2991,15 +3002,19 @@ it("keeps currency-mixed same_as_task_id chains separate with truthful provenanc
     scope: { siteOrigin: "https://directrupeeco.example.test" },
   });
 
-  // Editor grouping and workload counts keep EUR text, EUR choice, and INR text separate.
-  // The two INR text tasks share the exact same INR fact_key + text input, so they form one INR card.
+  // The asking models linked every question here to the EUR one, so the
+  // person sees one card. Fact keys are written separately and never undo
+  // an explicit link. Only the EUR text form takes the answer directly; the
+  // band and both INR forms read it on recheck and fit it to their own terms.
   const triageBefore = memory.triage();
-  expect(triageBefore.answerOnce.map((g) => g.taskIds)).toEqual([
-    [inrChained.id, inrDirect.id],
-    [eurText.id],
-    [eurChoice.id],
+  expect(triageBefore.answerOnce).toMatchObject([
+    {
+      taskIds: [eurText.id, eurChoice.id, inrChained.id, inrDirect.id],
+      unlocks: 1,
+      linkedRechecks: 3,
+    },
   ]);
-  expect(memory.counts()).toMatchObject({ question: 4, cards: 3, blocked: 4 });
+  expect(memory.counts()).toMatchObject({ question: 4, cards: 1, blocked: 4 });
 
   // Preview agrees with grouping: answering EUR text will NOT auto-answer EUR choice or INR text.
   expect(
@@ -3115,7 +3130,7 @@ it("keeps currency-mixed same_as_task_id chains separate with truthful provenanc
   ]);
   expect(jobs.sql("SELECT * FROM form_answers").all()).toEqual([]);
   expect(createProfileStore(jobs).read().applicationFacts?.standingFacts).toEqual([]);
-  expect(memory.counts()).toMatchObject({ question: 4, cards: 3, blocked: 4 });
+  expect(memory.counts()).toMatchObject({ question: 4, cards: 1, blocked: 4 });
 
   // Answering the EUR choice card globally never jams a choice band into text cards either.
   const choiceSaved = memory.answerGroup({
@@ -3149,6 +3164,42 @@ it("keeps currency-mixed same_as_task_id chains separate with truthful provenanc
   expect(jobs.sql("SELECT answer_key, prompt, answer FROM form_answers").all()).toEqual([
     { answer_key: "salary_eur", prompt: eurPrompt, answer: "90000" },
   ]);
+});
+
+it("uses a scoped answer for recheck even when the linked control accepts the same digits", () => {
+  const store = open();
+  const [first, second] = running(store, ["Acme", "Globex"]);
+  const { applications } = store;
+  const years = ask(applications, first!, {
+    key: "python-years",
+    prompt: "Years using Python?",
+    factKey: "python_experience",
+    answerScope: "global",
+  });
+  const rating = ask(applications, second!, {
+    key: "python-level",
+    prompt: "Rate your proficiency from 1 to 5",
+    input: "choice",
+    options: ["1", "2", "3", "4", "5"],
+    sameAsTaskId: years.id,
+    answerScope: "global",
+  });
+  const memory = applications.needsYou;
+  const saved = memory.answerGroup({
+    taskIds: [years.id, rating.id],
+    applicationIds: [second!.id],
+    answerScope: "employer",
+    answer: "4",
+  });
+  expect(saved).toMatchObject({
+    resolved: 0,
+    rechecking: 1,
+    leftOpen: [rating.id],
+    recipients: [],
+  });
+  expect(memory.openFactQuestions(second!.id)[0]?.task.id).toBe(rating.id);
+  expect(memory.answeredFields(first!.id)).toEqual([]);
+  expect(memory.answeredFields(second!.id)).toMatchObject([{ answer: "4", scoped: true }]);
 });
 
 it("keeps different formats and same-key different-scope questions separate without cross-format or key-only auto-resolution", () => {
@@ -3210,10 +3261,14 @@ it("keeps different formats and same-key different-scope questions separate with
     askReason: { kind: "no_source", detail: "Missing INR CTC expectation." },
   });
 
-  // All 5 stay separate cards (no cross-format overgrouping, no cross-factKey same-key grouping).
+  // The three Rails questions share the model's fact key and links: one card,
+  // answered once. Same answer_key with different fact keys stays apart.
   const triage = memory.triage();
-  expect(triage.answerOnce).toHaveLength(5);
-  expect(memory.counts()).toMatchObject({ question: 5, cards: 5, blocked: 5 });
+  expect(triage.answerOnce).toHaveLength(3);
+  expect(
+    triage.answerOnce.find((g) => g.taskIds.includes(railsSixPart.id))?.taskIds,
+  ).toEqual([railsSixPart.id, railsNumber.id, railsChoice.id]);
+  expect(memory.counts()).toMatchObject({ question: 5, cards: 3, blocked: 5 });
 
   // Preview and bulk answer on the 1-field number never resolves the 6-part text or choice card.
   expect(
@@ -3463,3 +3518,238 @@ it.each([false, true])(
     expect(memory.counts().saved).toBe(0);
   },
 );
+
+// Live audit 2026-12-16: the apply model set same_as_task_id on 12 questions
+// (e.g. a Python level picker linked to an open Python years question) and
+// each still became a separate card, so the person was asked the fact again.
+it("shows a question the model linked in another format on the named card, answers the fact once and leaves that form's control to its own model", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const memory = applications.needsYou;
+  const [acme, globex, initech] = running(store, ["Acme", "Globex", "Initech"]);
+  const years = ask(applications, acme!, {
+    key: "python-years",
+    prompt: "How many years have you used Python professionally?",
+    answerScope: "global",
+    factKey: "python_experience",
+    scope: { siteOrigin: "https://acme.example.test" },
+  });
+  const level = ask(applications, globex!, {
+    key: "python-level",
+    prompt: "What is your Python expertise level?",
+    input: "choice",
+    options: ["Basic", "Intermediate", "Advanced", "Expert"],
+    answerScope: "global",
+    sameAsTaskId: years.id,
+    scope: { siteOrigin: "https://globex.example.test" },
+  });
+  // Another asking model linked the same fact under its own spelling of the
+  // fact key. The explicit link still puts it on the named card.
+  const elsewhere = ask(applications, initech!, {
+    key: "python-tenure",
+    prompt: "How long have you worked with Python?",
+    answerScope: "global",
+    factKey: "years_python_professional",
+    sameAsTaskId: years.id,
+    scope: { siteOrigin: "https://initech.example.test" },
+  });
+
+  const { answerOnce } = memory.triage();
+  const card = answerOnce.find((g) => g.taskIds.includes(years.id))!;
+  expect(card.taskIds).toEqual([years.id, level.id, elsewhere.id]);
+  expect(card).toMatchObject({ waiting: 3, unlocks: 1, linkedRechecks: 2 });
+  expect(card.applications.map((role) => role.id).sort()).toEqual(
+    [acme!.id, globex!.id, initech!.id].sort(),
+  );
+  expect(memory.counts()).toMatchObject({ question: 3, cards: 1 });
+
+  const answer = {
+    taskIds: card.taskIds,
+    answer: "Six years, daily",
+    answerScope: "global" as const,
+  };
+  // Saving never promises the linked forms will continue with this text.
+  expect(memory.previewAnswerReuse(answer)).toEqual([]);
+  const saved = memory.answerGroup(answer);
+  expect(saved).toMatchObject({
+    resolved: 1,
+    queued: 1,
+    leftOpen: [level.id, elsewhere.id],
+    recipients: [{ id: acme!.id }],
+  });
+  expect(saved.rechecking).toBeGreaterThanOrEqual(2);
+  expect(state(jobs, acme!.id).state).toBe("queued");
+  // The linked forms reread the person's answer; nothing is copied in.
+  for (const linked of [globex!, initech!]) {
+    expect(state(jobs, linked.id).state).toBe("needs_you");
+    expect(
+      (
+        jobs
+          .sql("SELECT answer_recheck_at FROM applications WHERE id = ?")
+          .get(linked.id) as { answer_recheck_at: number | null }
+      ).answer_recheck_at,
+    ).toBeTypeOf("number");
+    expect(memory.answeredFields(linked.id)).toEqual([]);
+  }
+  expect(memory.details(level.id)).not.toBeNull();
+  expect(memory.details(elsewhere.id)).not.toBeNull();
+  expect(
+    jobs.sql("SELECT answer_key, prompt, answer FROM form_answers").all(),
+  ).toEqual([
+    {
+      answer_key: "python-years",
+      prompt: "How many years have you used Python professionally?",
+      answer: "Six years, daily",
+    },
+  ]);
+  expect(
+    readSavedApplicationAnswers(jobs).map((entry) => entry.question),
+  ).toEqual(["How many years have you used Python professionally?"]);
+
+  // Undo restores all three questions on one card.
+  expect(memory.undoBulk({ undoId: saved.undoId! }).skipped).toBe(0);
+  expect(
+    memory.triage().answerOnce.find((g) => g.taskIds.includes(years.id))
+      ?.taskIds,
+  ).toEqual([years.id, level.id, elsewhere.id]);
+  for (const linked of [globex!, initech!])
+    expect(
+      (
+        jobs
+          .sql("SELECT answer_recheck_at FROM applications WHERE id = ?")
+          .get(linked.id) as { answer_recheck_at: number | null }
+      ).answer_recheck_at,
+    ).toBeNull();
+});
+
+it("updates an existing #fact: saved answer in place after the plain-key row is forgotten instead of creating a duplicate", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const memory = applications.needsYou;
+  const [eurApp, usdApp, usdApp2] = running(store, [
+    "EuroPay",
+    "DollarPay",
+    "SecondDollarPay",
+  ]);
+  const prompt = "What is your expected annual salary?";
+  const eurTask = ask(applications, eurApp!, {
+    key: "salary",
+    prompt,
+    answerScope: "global",
+    factKey: "salary_eur_gross",
+    scope: { siteOrigin: "https://europay.example.test" },
+  });
+  const usdTask = ask(applications, usdApp!, {
+    key: "salary",
+    prompt,
+    answerScope: "global",
+    factKey: "salary_usd_gross",
+    scope: { siteOrigin: "https://dollarpay.example.test" },
+  });
+
+  // Save EUR at bare "salary", then USD alongside it at "salary#fact:salary_usd_gross".
+  memory.answerGroup({
+    taskIds: [eurTask.id],
+    answer: "90000 EUR",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  memory.answerGroup({
+    taskIds: [usdTask.id],
+    answer: "110000 USD",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  const bothRows = jobs
+    .sql(
+      "SELECT id, answer_key, fact_key, answer FROM form_answers ORDER BY id",
+    )
+    .all() as Array<{
+    id: number;
+    answer_key: string;
+    fact_key: string | null;
+    answer: string;
+  }>;
+  expect(bothRows).toEqual([
+    {
+      id: expect.any(Number) as number,
+      answer_key: "salary",
+      fact_key: "salary_eur_gross",
+      answer: "90000 EUR",
+    },
+    {
+      id: expect.any(Number) as number,
+      answer_key: "salary#fact:salary_usd_gross",
+      fact_key: "salary_usd_gross",
+      answer: "110000 USD",
+    },
+  ]);
+
+  // Provenance stays isolated by fact_key across bare and #fact:-keyed rows.
+  const beforeForget = readSavedApplicationAnswers(jobs);
+  expect(
+    beforeForget
+      .find((entry) => entry.context?.factKey === "salary_eur_gross")
+      ?.context?.askedBy?.map((item) => item.company),
+  ).toEqual(["EuroPay"]);
+  expect(
+    beforeForget
+      .find((entry) => entry.context?.factKey === "salary_usd_gross")
+      ?.context?.askedBy?.map((item) => item.company),
+  ).toEqual(["DollarPay"]);
+
+  // Forget the bare EUR row, then answer another USD task with the same bare key.
+  memory.forgetAnswers({ ids: [bothRows[0]!.id] });
+  expect(
+    jobs.sql("SELECT answer_key, fact_key, answer FROM form_answers").all(),
+  ).toEqual([
+    {
+      answer_key: "salary#fact:salary_usd_gross",
+      fact_key: "salary_usd_gross",
+      answer: "110000 USD",
+    },
+  ]);
+
+  const usdReq2 = applications.needsYou.request(
+    {
+      applicationId: usdApp2!.id,
+      attempt: usdApp2!.attempt,
+      fieldKey: "salary",
+      kind: "question",
+      key: "salary",
+      scope: { siteOrigin: "https://seconddollarpay.example.test" },
+      prompt,
+      input: "text",
+      options: [],
+      answerScope: "global",
+      factKey: "salary_usd_gross",
+    },
+    { reuseAnswers: false },
+  );
+  if (usdReq2.status !== "needs_you") throw new Error(usdReq2.status);
+
+  memory.answerGroup({
+    taskIds: [usdReq2.task.id],
+    answer: "125000 USD",
+    answerScope: "global",
+    profileTarget: null,
+  });
+
+  // Must update "salary#fact:salary_usd_gross" in place — no duplicate bare "salary" row.
+  expect(
+    jobs.sql("SELECT answer_key, fact_key, answer FROM form_answers").all(),
+  ).toEqual([
+    {
+      answer_key: "salary#fact:salary_usd_gross",
+      fact_key: "salary_usd_gross",
+      answer: "125000 USD",
+    },
+  ]);
+  const afterUpdate = readSavedApplicationAnswers(jobs);
+  expect(afterUpdate).toHaveLength(1);
+  expect(afterUpdate[0]?.answer).toBe("125000 USD");
+  expect(afterUpdate[0]?.context?.factKey).toBe("salary_usd_gross");
+  expect(
+    afterUpdate[0]?.context?.askedBy?.map((item) => item.company).sort(),
+  ).toEqual(["DollarPay", "SecondDollarPay"]);
+});

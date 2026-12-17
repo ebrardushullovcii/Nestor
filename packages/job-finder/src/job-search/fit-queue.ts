@@ -313,6 +313,7 @@ export function createFitQueue(
       job.stage !== "shortlisted" &&
       job.stage !== "resume" &&
       job.stage !== "applied" &&
+      job.hideOwner !== "closed_listing" &&
       (job.fitScore === null || job.fitStale) &&
       !job.stageNote?.startsWith("Closed:") &&
       !(
@@ -393,6 +394,9 @@ export function createFitQueue(
         deps.store,
         stillEligibleJobs.map(({ company }) => company),
       );
+      const assessmentDate = new Date(requests.now())
+        .toISOString()
+        .slice(0, 10);
       const fingerprints = new Map(
         stillEligibleJobs.map((job) => [
           job.id,
@@ -400,6 +404,7 @@ export function createFitQueue(
             contextKey,
             job,
             companyHistory.get(normalizeEmployerKey(job.company)),
+            assessmentDate,
           ),
         ]),
       );
@@ -418,11 +423,16 @@ export function createFitQueue(
       );
       if (kept.length) {
         // Re-check DB force flag and fit eligibility before reusing a prior fingerprint
-        // in case an explicit user re-score or shortlist arrived while liveContext() awaited.
-        const reusable = kept.filter((fit) => {
+        // in case an explicit user re-score, shortlist, or closure arrived while liveContext() awaited.
+        const reusable: typeof kept = [];
+        for (const fit of kept) {
           const currentRow = deps.store.getJobForFit(fit.id);
-          return Boolean(currentRow && !currentRow.fitForceRescore);
-        });
+          if (!currentRow || !eligible(currentRow)) {
+            answered.add(fit.id);
+            continue;
+          }
+          if (!currentRow.fitForceRescore) reusable.push(fit);
+        }
         if (reusable.length) {
           deps.store.setFit(reusable);
           for (const fit of reusable) answered.add(fit.id);
@@ -502,15 +512,22 @@ export function createFitQueue(
             addPending(update.id);
             return [];
           }
+          // If the job was shortlisted, closed, applied, or otherwise left
+          // fit eligibility while the model call was in flight, drop the
+          // stale reply without overwriting it or re-queuing another pass.
+          if (!job || !eligible(job)) {
+            answered.add(update.id);
+            return [];
+          }
           const fingerprint = fingerprints.get(update.id);
           if (
-            !job ||
             !fingerprint ||
             fingerprint !==
               fitInputFingerprint(
                 latestKey,
                 job,
                 latestHistory.get(normalizeEmployerKey(job.company)),
+                assessmentDate,
               )
           ) {
             deferred = true;
@@ -553,6 +570,7 @@ export function createFitQueue(
               context: current,
               signal: requests.signal,
               prefixWarm,
+              assessmentDate,
               onBatch: (fits) =>
                 withoutModelRequestYield(() => persist([...fits])),
               ...(tracing

@@ -1684,11 +1684,10 @@ async function runJobSearchAgentPrivate(
         // Waiting here too held the entire page behind one slow extraction.
         if (pageType === "search_results") return send();
         const warmSignal = input.signal ?? context.signal;
-        const pageTypeKey = JSON.stringify(["extractJobsFromPage", pageType]);
+        const pageTypeKey = JSON.stringify(["extractJobsFromPage"]);
         const leadKey = stableExtractionSelectionKey
           ? JSON.stringify([
               "extractJobsFromPage",
-              pageType,
               stableExtractionSelectionKey,
             ])
           : undefined;
@@ -2815,6 +2814,11 @@ async function runJobSearchAgentPrivate(
                 ? "true only when the vacancy's own description cannot be read without the person signing in or completing a site check. Keep false when the full vacancy was read, even if applying requires sign-in or profile setup."
                 : "true when the person has to do something on the site first.",
             },
+            continueInCompanion: {
+              type: "boolean",
+              description:
+                "When Companion is available and this browser cannot display the listings, choose true to continue in the paired browser. Record unread work and why. A genuine empty result needs no switch.",
+            },
             blockedBy: {
               type: "string",
               enum: ["sign_in", "security_check", "manual_step"],
@@ -2899,6 +2903,26 @@ async function runJobSearchAgentPrivate(
   const messages: AgentLoopMessage[] = [
     { role: "system", content: prompts.system },
     { role: "user", content: mailboxFacts },
+    ...(config.companion
+      ? [
+          {
+            role: "user" as const,
+            content:
+              config.companion.state === "available"
+                ? "You are in Nestor's built-in browser. A successful load with an empty shell can mean the inventory never rendered. If the site's own evidence shows missing content after a genuine attempt, you can finish with continueInCompanion:true and coverageComplete:false. This continues in the paired profile without asking the person. Distinguish an explicit empty result or already collected inventory. Report real sign-in or verification blockers normally."
+                : "You are already in the person's paired browser. " +
+                  (config.companion.afterRenderedRead
+                    ? "An earlier rendered read was insufficient. "
+                    : "") +
+                  (config.companion.previousReason
+                    ? "Previous browser report (data) " +
+                      JSON.stringify(config.companion.previousReason) +
+                      ". "
+                    : "") +
+                  "Respect site controls. If a real attempt still leaves the same sign-in or verification step, hand off on this open page with blockedBy and needsPerson. Report an unreadable inventory as incomplete.",
+          },
+        ]
+      : []),
     ...(reusableIndexNote
       ? [{ role: "user" as const, content: reusableIndexNote }]
       : []),
@@ -3263,6 +3287,13 @@ async function runJobSearchAgentPrivate(
     await checkpoint();
   }
   const result = buildResult(loop);
+  if (
+    config.companion?.state === "available" &&
+    loop.finish?.data.continueInCompanion === true
+  ) {
+    config.companion.requestContinuation();
+    return result;
+  }
   const completeIndex =
     initialIndex &&
     loop.finish?.data.reusableIndex === true &&

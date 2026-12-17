@@ -8,6 +8,7 @@ import {
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import {
   PreparedFormSnapshotSchema,
+  type ApplicationPageState,
   type PreparedFormAttachment,
   type PreparedFormSnapshot,
 } from "@nestor/contracts";
@@ -48,6 +49,7 @@ export const PREPARED_FORM_FIELDS_SELECTOR =
 export interface RawPreparedFormCapture {
   url: string;
   structure: string;
+  step?: PreparedFormSnapshot["step"];
   fields: Array<{
     type: string;
     value: string;
@@ -222,8 +224,20 @@ export async function collectPreparedFormInDocument(
     disabled: control.disabled,
     readOnly: "readOnly" in control && control.readOnly,
   }));
+  // The same fields can all exist on step 1 and on the final review.
+  // Record only the ordinal from an unambiguous step list inside this form.
+  const markers = area?.querySelectorAll('[aria-current="step"]');
+  const marker = markers?.length === 1 ? markers[0] : undefined;
+  const list = marker?.closest('ol,ul,[role="list"]');
+  const items = list
+    ? [...list.children].filter((item) => item.matches('li,[role="listitem"]'))
+    : [];
+  const index = marker ? items.findIndex((item) => item.contains(marker)) : -1;
   return {
     url: location.href,
+    ...(index >= 0 && items.length > 1
+      ? { step: { index: index + 1, total: items.length } }
+      : {}),
     structure: JSON.stringify({
       shape,
       // Never replay hidden state. Changed tokens or wizard answers keep
@@ -302,6 +316,8 @@ export async function restorePreparedForm(input: {
   files: readonly RecoveryFile[];
   guard(page: Page): Promise<unknown>;
   onProgress?(phase: "refilling" | "verifying"): void;
+  /** Only a lost tab can accept a verified refill at an earlier step. */
+  onStepReset?(step: NonNullable<ApplicationPageState["reopenedStep"]>): void;
   onFailure?(
     reason: "form_changed" | "attachment_unavailable" | "reopen_failed",
   ): void;
@@ -325,7 +341,8 @@ export async function restorePreparedForm(input: {
     if (
       !fresh ||
       fresh.url !== input.snapshot.url ||
-      fresh.structure !== input.snapshot.structure
+      fresh.structure !== input.snapshot.structure ||
+      (input.snapshot.step && fresh.step?.total !== input.snapshot.step.total)
     )
       throw new Error("Form changed");
     const controls = page.locator(PREPARED_FORM_FIELDS_SELECTOR);
@@ -385,8 +402,21 @@ export async function restorePreparedForm(input: {
     }
     input.onProgress?.("verifying");
     const restored = await capturePreparedForm(page);
-    if (JSON.stringify(restored) !== JSON.stringify(input.snapshot))
+    // Old snapshots have no position. A site may also have reset its own
+    // wizard despite restoring every answer. Never click through it, unhide
+    // disabled panels or treat a different position as an exact hibernation.
+    const { step: saved, ...expected } = input.snapshot;
+    if (!restored) throw new Error("Answers did not restore exactly");
+    const { step: current, ...actual } = restored;
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
       throw new Error("Answers did not restore exactly");
+    if (saved) {
+      if (!current || current.total !== saved.total) throw new Error("Form changed");
+      if (current.index !== saved.index) {
+        if (!input.onStepReset) throw new Error("Form changed");
+        input.onStepReset({ saved, current });
+      }
+    }
     return page;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";

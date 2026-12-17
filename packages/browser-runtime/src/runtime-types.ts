@@ -50,6 +50,7 @@ import type {
   SavedFitAnswer,
   SavedJob,
   SavedOptionFallback,
+  DiscoveryCompanion,
 } from "@nestor/contracts";
 import type { Page } from "playwright";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
@@ -136,6 +137,8 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    * hands must present the same key; it carries no permission by itself.
    */
   applicationPageBindingKey?: string;
+  /** Profile used for this posting's earlier handoff when its tab was lost. */
+  companionBrowserId?: string;
   /**
    * The caller keeps what this run filled and can bring the form back by
    * refilling it (a Ready or Needs-you form). Its page may then be closed to
@@ -288,6 +291,21 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    */
   prepareApplicationForm: (input: {
     session: ApplyPageSession;
+    /** Transient host facts for this invocation. Switching opens a fresh tab,
+     * never copies browser state or performs a form action. */
+    companion?:
+      | {
+          state: "available";
+          requestContinuation: (
+            request:
+              | "keep_page"
+              | {
+                  entryUrl: string | null;
+                  afterFailedSend: boolean;
+                },
+          ) => void;
+        }
+      | { state: "active"; previous?: ApplyExecutionResult };
     /** The live URL of this exact bound page after any authorized setup. */
     currentUrl: string;
     startedAt: string;
@@ -421,6 +439,8 @@ export interface BrowserSessionRuntime {
     source: JobSource,
     key: string,
   ): Promise<ApplicationPageState>;
+  /** Live form with a recovery record, including a site that needs the original tab. */
+  hasSavedApplicationForm?(source: JobSource, key: string): boolean;
   reopenApplicationPage?(
     source: JobSource,
     key: string,
@@ -446,6 +466,14 @@ export interface BrowserSessionRuntime {
     source: JobSource,
     pageBindingKey: string,
   ): Promise<boolean>;
+  /** Open the person's site step without starting preparation or replaying an action. */
+  openApplicationHandoff?(
+    source: JobSource,
+    key: string,
+    input: { url: string; detail: string; companionBrowserId?: string },
+  ): Promise<boolean>;
+  /** A newly opened access page has no evidence of the old form's uploads. */
+  isReopenedAccessPage?(source: JobSource, key: string): boolean;
   /** Focus only an already-retained post-action page; never restores or navigates. */
   focusRetainedApplicationPage?(
     source: JobSource,
@@ -503,10 +531,13 @@ export interface BrowserSessionRuntime {
    * Reads a prepared application page only while it is handed to the person
    * (after `handApplicationPageToPerson`, before it is locked again). Null
    * otherwise, so Job Finder's own send is never mistaken for the person's.
+   * A send-only read may return null without collecting the document when
+   * this host has no observation of the person's send. Omit it for file repair.
    */
   readApplicationPageWithPerson?(
     source: JobSource,
     pageBindingKey: string,
+    options?: { onlyIfSendPressed: boolean },
   ): Promise<RawApplyPage | null>;
   /**
    * Close the exact retained page when its owner has finished with it.
@@ -620,6 +651,7 @@ export interface BrowserPageHost {
 }
 
 export interface AgentDiscoveryOptions extends BrowserPageHost {
+  companion?: DiscoveryCompanion;
   /** Opaque runtime handle for resuming a parked search, never a browser tab number. */
   resumeDiscoveryTabId?: string;
   /** Interactive collection was requested after a rendered read was insufficient. */

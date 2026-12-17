@@ -33,28 +33,12 @@ const EARLIER = "2026-09-01T10:00:00.000Z";
 
 const answerPolicy = {
   approvedAnswerSnapshot: { revision: 3, digest: "b".repeat(64) },
-  unknownRequiredQuestion: "pause_for_user" as const,
-  unknownEligibility: "pause_for_user" as const,
-  unknownLegalRequirement: "pause_for_user" as const,
   preApprovedAttestationKinds: [],
   salaryDisclosure: "pause_for_user" as const,
 };
 
-const stopConditions = {
-  unavailableCredentials: "pause_for_user" as const,
-  loginRequired: "pause_for_user" as const,
-  mfaRequired: "pause_for_user" as const,
-  captcha: "pause_for_user" as const,
-  antiBot: "pause_for_user" as const,
-  accountCreation: "pause_for_user" as const,
-  staleObservation: "pause_for_user" as const,
-  ambiguousFinalControl: "pause_for_user" as const,
-  originDrift: "pause_for_user" as const,
-  outcomeUncertain: "stop_no_retry" as const,
-};
-
 function envelope(mode: "confirm_before_submit" | "autonomous_submit") {
-  const content = { version: 1 as const, answerPolicy, stopConditions };
+  const content = { version: 1 as const, answerPolicy };
   return ApplicationAuthorityEnvelopeSchema.parse({
     id: "authority_test",
     mode,
@@ -63,7 +47,6 @@ function envelope(mode: "confirm_before_submit" | "autonomous_submit") {
     scope: { campaignId: null, jobIds: ["job_test"] },
     maxApplicationsPerRun: 10,
     intermediateMutationsAuthorized: false,
-    accountCreationAuthorized: false,
     allowedResumeSha256: ["a".repeat(64)],
     allowedOrigins: ["https://apply.example.test"],
     createdAt: EARLIER,

@@ -15,6 +15,7 @@ import {
   sanitizeRecordedUrl,
   traceSafe,
 } from "@nestor/core/run-trace";
+import { getDomain } from "tldts";
 import { z } from "zod";
 import {
   withConversationKey,
@@ -65,6 +66,23 @@ export interface BoardCheckAgentInput {
   hands: ApplyPageHands;
   llmClient: LLMClient;
   boardUrl: string;
+  /** Clean reusable application history URL observed on a prior check, if any. */
+  savedHistoryUrl?: string | null | undefined;
+  /** Recorded site sign-in state from job_sites, if known. */
+  siteSignInState?:
+    | "unknown"
+    | "not_required"
+    | "required"
+    | "signed_in"
+    | undefined;
+  /** Most recent durable board-check observation for this board, if any. */
+  previousCheck?:
+    | {
+        status: BoardCheckStatus | "failed";
+        checkedAt: string;
+      }
+    | null
+    | undefined;
   candidateName: string | null;
   candidateEmail: string | null;
   applications: readonly ReplyCheckTrackedApplication[];
@@ -76,7 +94,6 @@ export interface BoardCheckAgentInput {
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const URL_IN_TEXT_RE = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
-const IPV4_RE = /^\d+(?:\.\d+){3}$/u;
 
 function isValidIsoCalendarDate(value: string): boolean {
   if (!ISO_DATE_RE.test(value)) return false;
@@ -144,12 +161,14 @@ Safety and strictly read-only rules:
 - Stay strictly read-only on this job board. Never sign in, log in, create an account, enter passwords or verification codes, click Apply/Re-apply/Quick Apply, submit forms, send or reply to messages, withdraw, cancel, delete, archive applications, or edit the person's profile or resume.
 - Never follow external links off this job board (such as employer websites, external portals, or third-party links).
 - Never guess or invent URLs. Start from boardUrl and the current page, and follow observed navigation links, menus, tabs, filters, and pagination controls on the board to reach and read the signed-in application history.
-- If the board is signed out, redirects to a login/sign-in/account chooser/SSO page, or asks the person to log in to view applications, never try to sign in. Stop and call finish_board_check with boardStatus "signed_out", historyUrl null, matchedJobIds [], ambiguousCount 0, and findings [].
+- If the board is signed out, redirects to a login/sign-in/account chooser/SSO page, or asks the person to log in to view applications, never try to sign in. Stop immediately and call finish_board_check with boardStatus "signed_out", historyUrl null, matchedJobIds [], ambiguousCount 0, and findings [].
+- If the landing page already clearly shows the person is signed out (for example a login/sign-in/SSO page, or a board home/search page showing Sign in / Log in / Register buttons with no signed-in account menu, avatar, or Applications link), do not browse unrelated pages, dismiss optional banners just to keep looking, or retry multiple links — call finish_board_check with boardStatus "signed_out" immediately.
+- If opening an Applications / My Jobs / Account link redirects to a login or external SSO/auth page (including when board checking returns from an external sign-in redirect), stop immediately and call finish_board_check with boardStatus "signed_out" instead of trying other links.
 - If the board fails to load, shows a CAPTCHA or security wall, or has no accessible application history, stop and call finish_board_check with boardStatus "unavailable", historyUrl null, matchedJobIds [], ambiguousCount 0, and findings [].
 - If the page clearly shows a signed-in account belonging to a different person than candidate (name/email), report boardStatus "unavailable" with no findings.
 
 How to inspect the board's application history:
-- boardUrl may already be the board's application history list or the board's root/home page. If you start on the root/home page, navigate through observed links or menus to the signed-in Applications / My Applications / Applied history page.
+- boardUrl may already be the board's application history list or the board's root/home page. When savedHistoryUrl is present in the facts and the tab opened there directly, inspect it first; navigate to boardUrl only if that saved page is missing, 404, or no longer shows application history. If you start on the root/home page and the person is signed in, navigate through observed links or menus to the signed-in Applications / My Applications / Applied history page.
 - Check all relevant sections of the application history: active applications, archived/closed/past/not-accepted/rejected tabs or filters, and paginate, scroll, or load more until you have checked all pages that can contain trackedApplications (or reached the end of the history).
 - Inspect the list rows first (company, role title, status label, dates, and row links). Open an individual application detail view on the same board only when the list row does not provide enough information to identify the exact tracked role, verify the status, or check for an explicit status-change date.
 - Remember the clean, reusable listing history URL you observed on this board (the applications history page itself, without single-application detail paths, temporary pagination cursors, or query secrets) and return it in historyUrl. Return null if no reusable history page was observed or if the board is signed_out or unavailable.
@@ -187,6 +206,14 @@ Output format and hygiene:
 - For date, use the actual status-change calendar date in YYYY-MM-DD ONLY when the board explicitly shows when that status changed (resolving relative dates like "Updated 2 days ago" using nowIso and timeZone). Otherwise set date to null. NEVER put the original application date in date.
 - Call finish_board_check once when finished.`;
 
+// A history page can be on another subdomain. Public and private
+// suffixes separate unrelated tenants on shared hosting.
+function registrableBoardHost(hostname: string): string | null {
+  const host = hostname.toLowerCase().replace(/\.+$/u, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return null;
+  return getDomain(host, { allowPrivateDomains: true });
+}
+
 interface BoardHostScope {
   protocol: string;
   port: string;
@@ -203,20 +230,7 @@ function buildBoardHostScope(boardUrl: string): BoardHostScope | null {
     return null;
   }
   const exactHost = parsed.hostname.toLowerCase();
-  const isLocalOrIp =
-    exactHost === "localhost" ||
-    exactHost.includes(":") ||
-    IPV4_RE.test(exactHost) ||
-    !exactHost.includes(".");
-  let baseHost: string | null = null;
-  if (!isLocalOrIp) {
-    const stripped = exactHost.startsWith("www.")
-      ? exactHost.slice(4)
-      : exactHost;
-    if (stripped.includes(".")) {
-      baseHost = stripped;
-    }
-  }
+  const baseHost = registrableBoardHost(exactHost);
   return {
     protocol: parsed.protocol,
     port: parsed.port,
@@ -422,7 +436,7 @@ function createReadOnlyBoardTools(
       await hands.goBack().catch(() => undefined);
       const afterBack = await observe();
       return ok(
-        `That action navigated outside the board to ${dest} (which may be an external link or an external sign-in redirect), so board checking returned to the board.\n\nThe page now:\n\n${describeBoardPage(afterBack)}`,
+        `That action navigated outside the board to ${dest} (which may be an external link or an external sign-in redirect), so board checking returned to the board. If you were opening application history or account pages and hit a sign-in redirect, stop and call finish_board_check with boardStatus "signed_out".\n\nThe page now:\n\n${describeBoardPage(afterBack)}`,
       );
     }
     return ok(
@@ -1006,14 +1020,16 @@ export async function runBoardCheckAgent(
 
   const scope = buildBoardHostScope(input.boardUrl);
   const page = createReadOnlyBoardTools(hands, scope);
+  const savedHistoryUrl = sanitizeHistoryUrl(input.savedHistoryUrl, scope);
+  const initialTargetUrl = savedHistoryUrl ?? input.boardUrl;
 
   let openingObs = await page.observe();
   signal.throwIfAborted();
   if (
     (!openingObs.url || openingObs.url === "about:blank") &&
-    isAllowedBoardUrl(input.boardUrl, scope)
+    isAllowedBoardUrl(initialTargetUrl, scope)
   ) {
-    const moved = await hands.navigate(input.boardUrl);
+    const moved = await hands.navigate(initialTargetUrl);
     signal.throwIfAborted();
     if (moved.ok) {
       openingObs = await page.observe();
@@ -1025,6 +1041,9 @@ export async function runBoardCheckAgent(
     nowIso: input.nowIso,
     timeZone: input.timeZone,
     boardUrl: sanitizeRecordedUrl(input.boardUrl),
+    ...(savedHistoryUrl ? { savedHistoryUrl } : {}),
+    ...(input.siteSignInState ? { siteSignInState: input.siteSignInState } : {}),
+    ...(input.previousCheck ? { previousCheck: input.previousCheck } : {}),
     candidate: {
       name: input.candidateName,
       email: input.candidateEmail,

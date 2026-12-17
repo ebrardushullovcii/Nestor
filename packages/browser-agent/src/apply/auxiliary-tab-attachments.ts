@@ -32,13 +32,13 @@ export interface AuxiliaryTrackedAttachment {
 }
 
 const POSTING_ID_QUERY_KEY_RE =
-  /^(?:id|gh_jid|jid|job[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
+  /^(?:id|gh_jid|jid|job[_-]?id|job[_-]?listing(?:[_-]?id)?|listing[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
 
 const EXPLICIT_POSTING_ID_QUERY_KEY_RE =
-  /^(?:gh_jid|jid|job[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
+  /^(?:gh_jid|jid|job[_-]?id|job[_-]?listing(?:[_-]?id)?|listing[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
 
 const WIZARD_STEP_SEGMENT_RE =
-  /^(?:apply(?:[-_]?(?:methods?|manually))?|application(?:[-_]?methods?)?|methods?|register|registration|sign[-_]?(?:up|in)|log[-_]?in|account|cv|resume|upload|parse|import|autofill|documents?|questions?|questionnaire|screening|profile|candidate[-_]?profile|submit[-_]?profile|personal|experience|work[-_]?history|background|education|review|summary|confirm(?:ation|ed)?|verify|submit(?:ted)?|complete(?:d)?|success|finish(?:ed)?|done|thank[-_]?you|thanks|step[-_]?\d*|new|form|start|details|additional|eeo|voluntary|consent|disclosures?|acknowledg(?:e)?ments?|attachments?)$/iu;
+  /^(?:apply(?:[-_]?(?:methods?|manually))?|application(?:[-_]?(?:methods?|questions?))?|methods?|register|registration|sign[-_]?(?:up|in)|log[-_]?in|account|cv|resume|upload|parse|import|autofill|documents?|questions?|questionnaire|screening(?:[-_]?questions?)?|preliminary[-_]?questions?|additional[-_]?questions?|profile|candidate[-_]?profile|submit[-_]?profile|personal(?:[-_]?info(?:rmation)?)?|experience|work[-_]?history|background|education|review(?:[-_]?and[-_]?submit)?|summary|confirm(?:ation|ed)?|verify|submit(?:ted)?|complete(?:d)?|success|finish(?:ed)?|done|thank[-_]?you|thanks|step[-_]?\d*|new|form|start|details|additional|eeo|voluntary(?:[-_]?self[-_]?id(?:entification)?)?|self[-_]?id(?:entification)?|consent|disclosures?|acknowledg(?:e)?ments?|legal|privacy|attachments?)$/iu;
 
 /**
  * Determine whether two URLs on an auxiliary tab belong to the same
@@ -107,11 +107,22 @@ export function isSameAuxiliaryApplicationRoute(
   }
   const postingBase = (pathname: string) => {
     const segments = pathname.split("/").filter(Boolean);
-    while (
-      segments.length > 0 &&
-      WIZARD_STEP_SEGMENT_RE.test(segments[segments.length - 1] ?? "")
-    ) {
-      segments.pop();
+    while (segments.length > 0) {
+      const last = segments[segments.length - 1] ?? "";
+      if (WIZARD_STEP_SEGMENT_RE.test(last)) {
+        segments.pop();
+        continue;
+      }
+      if (
+        /^\d+$/u.test(last) &&
+        segments.length >= 2 &&
+        /^(?:step|page)$/iu.test(segments[segments.length - 2] ?? "")
+      ) {
+        segments.pop();
+        segments.pop();
+        continue;
+      }
+      break;
     }
     return segments.join("/").toLowerCase();
   };

@@ -1700,6 +1700,28 @@ test.each(["same", "text", "link", "unlinked"])(
   },
 );
 
+test("the model can continue an unreadable inventory in Companion without inventing a person step", async () => {
+  const requestContinuation = vi.fn();
+  const result = await runJobSearchAgent({
+    config: config({ companion: { state: "available", requestContinuation } }),
+    hands: hands({ current: rawPage({ bodyText: "Results failed to load." }) }),
+    jobExtractor: extractor,
+    llmClient: scripted([
+      {
+        name: "finish",
+        args: {
+          reason: "The listing panel failed to render.",
+          coverageComplete: false,
+          continueInCompanion: true,
+        },
+      },
+    ]),
+  });
+  expect(requestContinuation).toHaveBeenCalledOnce();
+  expect(result.incomplete).toBe(true);
+  expect(result.accessBlockerReason).toBeUndefined();
+});
+
 describe("job search agent", () => {
   test.each(["security_check", "manual_step"])(
     "reports repeated bot checks and preserves jobs when the model finishes with %s",
@@ -8443,4 +8465,123 @@ test("unstructured listing extraction annotates known extracted cards, suppresse
   expect(toolResults.join("\n")).toContain(
     "Legacy Role at Beta [already saved — incomplete]",
   );
+});
+
+test("master-detail careers split pane (PostHog pattern) refreshes extraction on same-URL role button clicks and collects distinct role URLs", async () => {
+  const careersUrl = "https://posthog.example.test/careers";
+  const roles = [
+    {
+      ref: "role_btn_1",
+      title: "AI Research Engineer",
+      location: "Remote (Hybrid UK)",
+      href: "https://posthog.example.test/careers/ai-research-engineer",
+    },
+    {
+      ref: "role_btn_2",
+      title: "Site Reliability Engineer",
+      location: "Remote (US/EU)",
+      href: "https://posthog.example.test/careers/site-reliability-engineer",
+    },
+  ] as const;
+  let activeIndex = 0;
+  const renderObservation = () => {
+    const active = roles[activeIndex];
+    const bodyText = [
+      "Open roles at PostHog",
+      ...roles.map((r) => r.title),
+      `Selected role: ${active.title}`,
+      `Location: ${active.location}`,
+      `Read more → ${active.href}`,
+    ].join("\n");
+    return rawPage({
+      url: careersUrl,
+      title: "Careers - PostHog",
+      bodyText,
+      links: [
+        {
+          index: 0,
+          label: "Read more",
+          href: active.href,
+          target: "",
+          visible: true,
+          topOffset: 420,
+        },
+      ],
+      actions: roles.map((r, index) => ({
+        index,
+        ref: r.ref,
+        label: r.title,
+        visible: true,
+        disabled: false,
+      })),
+    });
+  };
+  const pageState = { current: renderObservation() };
+  const browser = hands(pageState);
+  browser.readLinkedText = () => Promise.resolve(pageState.current.bodyText);
+  browser.clickElement = (ref) => {
+    const nextIdx = roles.findIndex((r) => r.ref === ref);
+    if (nextIdx >= 0) {
+      activeIndex = nextIdx;
+      pageState.current = renderObservation();
+    }
+    return Promise.resolve({ ok: true, observedValue: "" });
+  };
+
+  const extractedUrls: string[] = [];
+  const turns = [
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    { name: "click", args: { ref: "role_btn_2" } },
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    { name: "finish", args: { reason: "Read all open roles.", coverageComplete: true } },
+  ];
+  let turn = 0;
+
+  const result = await runJobSearchAgent({
+    hands: browser,
+    config: config({
+      startingUrls: [careersUrl],
+      inventoryOnly: true,
+    }),
+    jobExtractor: {
+      extractJobsFromPage: (req) => {
+        const matched = roles.find((r) => req.pageText.includes(r.href));
+        if (!matched) return Promise.resolve([]);
+        extractedUrls.push(matched.href);
+        return Promise.resolve([
+          {
+            ...posting(matched.title, "PostHog", matched.ref),
+            canonicalUrl: matched.href,
+            location: matched.location,
+            postedAt: null,
+          },
+        ]);
+      },
+    },
+    llmClient: {
+      chatWithTools: () => {
+        const next = turns[Math.min(turn, turns.length - 1)];
+        turn += 1;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `ph_${turn}`,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(extractedUrls).toEqual([roles[0].href, roles[1].href]);
+  expect(result.jobs.map((job) => job.canonicalUrl)).toEqual([
+    roles[0].href,
+    roles[1].href,
+  ]);
+  expect(result.incomplete).toBe(false);
 });

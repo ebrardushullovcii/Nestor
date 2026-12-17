@@ -561,4 +561,150 @@ describe("pipeline active-feed lastSeenAt evidence and counter consistency (Item
     // Rejected junk card -> never saved at all.
     expect(rowFor(cards[3]!.url)).toBeUndefined();
   });
+
+  it("finishCollection on an active-only feed immediately enqueues newly absent Found jobs for Fit so stale high scores are retired", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const settings = JobSearchSettingsSchema.parse({ postedWithin: "any" });
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "active-ats-1",
+      label: "Active Employer ATS",
+      startingUrl: "https://jobs.example.test/acme",
+    });
+    const search = store.searches.start(settings, 1);
+    const source = sourceWork(target, false);
+    createSearchSourcesStore(store).plan(search.id, target, false);
+
+    const [keepId, goneId] = store.saveFoundJobs({
+      searchId: search.id,
+      jobs: [
+        {
+          ...boardListing("https://jobs.example.test/acme/keep-1", null),
+          title: "Senior Engineer",
+          sourceId: target.id,
+          sourceLabel: target.label,
+        },
+        {
+          ...boardListing("https://jobs.example.test/acme/gone-2", null),
+          title: "Staff Engineer",
+          sourceId: target.id,
+          sourceLabel: target.label,
+        },
+      ],
+    }).added as [number, number];
+
+    const context: JobSearchContext = {
+      profile: CandidateProfileSchema.parse({
+        id: "synthetic",
+        firstName: "Robin",
+        lastName: "Ashford",
+        fullName: "Robin Ashford",
+        headline: "Senior Software Engineer",
+        summary: null,
+        currentLocation: "Germany",
+        yearsExperience: 7,
+        baseResume: {
+          id: "r1",
+          fileName: "resume.txt",
+          uploadedAt: "2026-12-01T00:00:00.000Z",
+        },
+      }),
+      searchPreferences: JobSearchPreferencesSchema.parse({
+        targetRoles: ["Senior Software Engineer"],
+        locations: ["Remote"],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      }),
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    };
+
+    const fitCalls: number[][] = [];
+    const deps: JobSearchRunnerDeps = {
+      store,
+      readContext: () => Promise.resolve(context),
+      engine: {
+        collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
+        screenCards: vi.fn<JobSearchEngine["screenCards"]>(),
+        readListings: vi.fn<JobSearchEngine["readListings"]>(),
+        fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(({ jobs: batch }) => {
+          fitCalls.push(batch.map((job) => job.id));
+          return Promise.resolve(
+            batch.map((job) =>
+              job.facts.activeFeedEvidence?.absentFromLatestCompleteRead
+                ? {
+                    id: job.id,
+                    score: 0,
+                    closed: true,
+                    summary: "Absent from employer active-only openings feed.",
+                    short: "Closed; removed from feed",
+                    reasons: [],
+                    gaps: ["Closed"],
+                  }
+                : {
+                    id: job.id,
+                    score: 88,
+                    summary: "Strong fit.",
+                    short: "Strong match",
+                    reasons: ["Matching stack"],
+                    gaps: [],
+                  },
+            ),
+          );
+        }),
+      },
+    };
+
+    const controller = new AbortController();
+    controllers.push(controller);
+    const fits = createFitQueue(
+      deps,
+      context,
+      controller.signal,
+      2,
+      () => {},
+      () => {},
+      settings,
+    );
+    const pipeline = createSearchPipeline({
+      deps,
+      context,
+      searchId: search.id,
+      settings,
+      signal: controller.signal,
+      fits,
+      sources: new Map([[target.id, source]]),
+      write: () => {},
+      settled: () => {},
+      count: () => {},
+      needsAccess: () => {},
+      browser: () => {},
+    });
+
+    // Initial Fit scores both jobs at 88.
+    fits.enqueue([keepId, goneId]);
+    await fits.drain();
+    expect(store.getJob(keepId)?.fitScore).toBe(88);
+    expect(store.getJob(goneId)?.fitScore).toBe(88);
+
+    // Complete active-only feed read drops gone-2 -> pipeline enqueues Fit and retires gone-2.
+    await pipeline.finishCollection(
+      source,
+      new Set(["https://jobs.example.test/acme/keep-1"]),
+      { listsOnlyActiveOpenings: true },
+    );
+    await fits.drain();
+
+    expect(fitCalls.at(-1)).toEqual([goneId]);
+    expect(store.getJob(keepId)).toMatchObject({
+      stage: "found",
+      fitScore: 88,
+    });
+    expect(store.getJob(goneId)).toMatchObject({
+      stage: "hidden",
+      hideOwner: "closed_listing",
+      fitScore: 0,
+    });
+  });
 });

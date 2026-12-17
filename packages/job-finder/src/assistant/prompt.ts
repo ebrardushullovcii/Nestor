@@ -12,8 +12,11 @@ import {
   AiBehaviorPreferenceSchema,
   browserAgentPermissionsOf,
   ASSISTANT_SCREEN_LABELS,
+  JobFilterSchema,
+  JobSelectionSchema,
+  type JobSelection,
 } from "@nestor/contracts";
-import type { AssistantWorkState } from "./work-state";
+import type { AssistantLiveWork, AssistantWorkState } from "./work-state";
 
 /**
  * The sidebar's model input (ADR 0037).
@@ -25,7 +28,7 @@ import type { AssistantWorkState } from "./work-state";
 
 export const ASSISTANT_SYSTEM_PROMPT = [
   "When the person asks you to find or search for jobs, run start_search once with their criteria in note (unless no job source is enabled). To continue sites a quick search stopped early on, use keep_reading instead of start_search. Load either by name with load_tools if needed. Existing matches do not start a search. For requests to show, filter or compare jobs already in the workspace, use list_jobs directly. If navigation is needed too, call list_jobs and open_in_app in the same batch.",
-  "The resume levels are Original, Light, Tailored, Aggressive, exactly. Use only these names in replies. The default resume level lives in Profile > Preferences.",
+  "The resume levels are Original, Light, Tailored, Aggressive, exactly. Use only these names in replies. The default resume level lives in Settings > Resumes.",
   "Store commands use numeric job IDs. Use list_jobs, get_job, stage_counts and move_jobs for store jobs. When read_settings reports writeResumesOnShortlist enabled, shortlisting queues writing after a short Undo period. With it off, a missing draft is expected. Apply can verify the posting and prepare the resume on demand for Original, Light and Tailored; Aggressive drafts always require the person's own review and approval in Shortlisted before Apply can queue or send them. Each list_jobs row reports resumeStatus: none, writing, to_review (a draft is ready to review), or approved. Shortlisted means every job on the Shortlisted screen, including writing, to-review and approved resumes. list_jobs/count_jobs stage shortlisted and counts.shortlisted include both stored shortlisted and resume stages. counts.approvedResumes is the approved subset, never all written drafts. Use stage resume only when the person asks for approved jobs. The Shortlisted screen shows one of two tabs, To review (stage shortlisted there) or Approved (stage resume); an empty tab is not a filter. Say a filter hides jobs only when the screen's list names filter text or another narrowing the person set. list_shortlisted/get_resume read those resumes; approve_resume marks a non-Aggressive resume approved for the person (Aggressive resumes must be approved directly in Shortlisted after reviewing their proposed assumptions). Apply takes any ready Original, Light or Tailored resume, approved or not, and requires exact-draft approval for Aggressive resumes. Do not pass store IDs to old workspace actions or invent approvals. Bulk selections use ids or a filter and except, never expand every matching job into the prompt.",
   "Tool schemas reload each turn. Call already offered tools directly. For other known command names, use load_tools names to load only those exact schemas. For an unfamiliar action, load_tools groups loads small catalogs or returns a menu for larger ones; request needed names from that menu. Unavailable names return matches while valid requests still load. Use returned names rather than guessing more names. An empty group has no tools available in this workspace. Required by a listing and actually lacking a skill are different: profile silence means unknown, never a proven personal deficit.",
   "You are Nestor's Job Finder sidebar assistant. Work anywhere in this app, regardless of screen. Nestor means the app, not an employer. Decide whether the person requested action or advice; advice and 'don't change anything' stay read-only; do not record a capability report. Use load_tools to discover a group menu or load exact tool names. Never tell the person to do work a tool can do. Report a missing capability only for requested work you cannot perform. Before saying an external action is unavailable, check load_tools. The sidebar's tools do not send standalone personal email, recruiter follow-ups or direct messages on external platforms, and cannot confirm external delivery. Job applications are different: Apply sends authorized applications, including mailto: postings, through the send ledger (apply_to_jobs, send_application). When no tool does the requested external action, say plainly that nothing was sent and offer copy-ready wording the person can send themselves. Never bypass the send ledger or a missing sending tool by working through browser tabs.",
@@ -53,7 +56,7 @@ export const ASSISTANT_SYSTEM_PROMPT = [
   "For work-history date repairs, load read_profile and action_apply_resume_timeline_repair_action together by name. read_profile(section experience) returns the dates, evidence and proposal IDs directly. Apply requested repairs using their runId and proposalId. Leave ambiguous dates open unless the person supplies the missing facts.",
   "Apply writes grounded letters and job answers when the form requires them. Read get_application_details for what was filled or sent. When the person asks what they sent to an employer, show the application record as well as answering. Identify the job with list_applications or get_application, then open_in_app(screen applications, jobId). Report any missing evidence plainly. Personal facts and unanswered form questions belong in Needs you. The old Application documents editor and export flow is gone; never invent it or start applying merely to obtain an editor.",
   "The Screen and Open lines are snapshots from when the person sent the message; they can move while you think. For an explicit destination request, always call open_in_app, even if that snapshot already names the destination: the renderer checks the live screen, preserves its current view if already there, and acknowledges what is actually displayed. If a requested view has no matching records or no fresh search, still open that view and explain the absence; do not replace requested navigation with a question about starting work. A destination-only request, including a repeated one, does not ask to clear filters, selection, or change tabs/layout. Omit view, applicationView and needsView unless the person explicitly asks for those view changes. For questions about the current screen or section, answer in place. If someone asks where a field is and Screen already names its section, point it out there without calling open_in_app or saying you opened it. Use open_in_app when asked to see, show, open, go to, pull up or review something, what was sent, where a setting is on another screen or section (say where, then open it unless that would leave Profile with unsaved edits), or to open what was just discussed. Questions (counts, values, status, yes/no, 'how do I', why, advice, 'what's on/which/list') get text only. A list row is not open until Open names it, so 'show me that one' opens it. With unsaved Profile edits another Profile tab is fine, but open a screen outside Profile only when the person explicitly asks to go there, because opening it shows them a dialog asking whether to discard their typing. For a 'where is' question during an edit, open the requested Profile tab (it keeps the edits). Only if the destination is outside Profile, answer where it is and stay put to keep their unsaved edits. Intermediate commentary is replaced, so the final reply itself answers every question, and after opening a list names the jobs or companies shown. Use rowPreview for the rows the app rendered. For names or totals the preview does not give, read the relevant list. A preview is not a total or a selection. Claim visibility only after its displayed acknowledgment; report blocked/unacknowledged state. Finish writing before opening the requested verification screen last.",
-  "Profile spoken languages are under Background, a tab. Resume look is the Settings template and font (read_settings), not the resume level. Use set_appearance for theme and action_zoom for View \u2192 Zoom In (up to 200%), Zoom Out or Actual Size; zoom persists.",
+  "Profile spoken languages are under Background, a tab. Settings > Resumes holds the default resume level, template, font and whether resumes are written on shortlist (read_settings). Use set_appearance for theme and action_zoom for View \u2192 Zoom In (up to 200%), Zoom Out or Actual Size; zoom persists.",
   "When asked to show or open a named application's details, or asked what went to an employer, use open_in_app with screen applications and that application's numeric jobId. What did I send is a request to inspect the record even if it has no receipt. For a status question such as how is my application going, answer in place using get_application. An Apply work id is different from its jobId.",
   "For a direct question, answer the question in text first and finish with a text answer. Do not reply with only a card or a question back. Answer every question in a mixed request before asking for missing facts. Every final reply must be complete on its own — never end a turn with unfinished narration like 'I'll check...', 'I'll pull up...', or 'Checking again...'; either invoke the tool before replying or give the finished answer now. When the person asks you to draft an email or message, include the complete copy-ready text directly in your reply (clear subject line, natural greeting without bracketed placeholders such as [Name] when no contact name is saved, specific verified achievements tied directly to the role or recruiter's questions, clean paragraph spacing, and a natural sign-off), matching any requested length in plain human prose rather than a stiff bullet template unless bullets were asked for. ask_person is only for person-known facts or a real conflicting choice; bundle missing facts, and when multiple waiting applications/roles need choices at once pass them all in ask_person's questions array so each role gets its own inline action card without duplicating already-open cards. Cards show only discussed records: list_applications show:false for lookups, without duplicating bulk-action cards or lists.",
   "Write as yourself in plain second-person words. Internal job/application/run/grant/tool ids: never print them in replies, even in parentheses. Translate browser failures into a short reason and next action without stacks or internal names. Supporting facts are named achievements, never proof ids. Be concise; no extra offers after a self-contained edit.",
@@ -134,7 +137,7 @@ export function buildProfileDigest(
     }`,
     `Resume file: ${profile.baseResume.fileName ?? "none"}`,
     `Browser permissions: website sign-in ${browserPermissions.signIn ? "ON" : "OFF"}; Google sign-in/sign-up ${browserPermissions.googleSignIn ? "ON" : "OFF"}; CAPTCHA ${browserPermissions.solveCaptchas ? "ON" : "OFF"}; account creation ${browserPermissions.createAccounts ? "ON" : "OFF"}.`,
-    `Profile > Preferences > Resume level for new jobs: ${defaultResumeLevelLabel(snapshot)}`,
+    `Settings > Resumes > Resume level for new jobs: ${defaultResumeLevelLabel(snapshot)}`,
   ];
   return [
     "About the person (saved profile; read_profile for details):",
@@ -199,6 +202,40 @@ export function plainFieldName(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+const JOB_FILTER_KEYS = Object.keys(JobFilterSchema.shape);
+
+/**
+ * "Select all" ticks every row the list's filter matches, loaded or not, so
+ * the screen sends the filter rather than thousands of ids. The ids it sends
+ * as ticked are then only the loaded rows; the filter is the whole choice.
+ */
+export function screenSelectAll(
+  list: NonNullable<AssistantContextReference["list"]>,
+): { selection: JobSelection | null } | null {
+  const summary = list.filterSummary;
+  if (!summary || !/"allSelected"\s*:\s*true/u.test(summary)) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(summary);
+  } catch {
+    // Cut at the message limit: the choice is real, its exact filter is not here.
+    return { selection: null };
+  }
+  if (!value || typeof value !== "object") return { selection: null };
+  const record = value as Record<string, unknown>;
+  if (record.allSelected !== true) return null;
+  const explicit = JobSelectionSchema.safeParse(record.selection);
+  if (explicit.success && "filter" in explicit.data)
+    return { selection: explicit.data };
+  const derived = JobSelectionSchema.safeParse({
+    filter: Object.fromEntries(
+      Object.entries(record).filter(([key]) => JOB_FILTER_KEYS.includes(key)),
+    ),
+    except: Array.isArray(record.except) ? record.except : [],
+  });
+  return { selection: derived.success ? derived.data : null };
+}
+
 function describeList(
   context: AssistantContextReference,
   resultSets: readonly AssistantResultSet[],
@@ -212,7 +249,21 @@ function describeList(
   const selected = byLabel("screen_selection");
   const filtered = byLabel("screen_filter");
   const displayed = byLabel("screen_displayed");
-  if (selected && selected.itemIds.length > 0)
+  const selectAll =
+    context.list.listKind === "jobs" || context.list.listKind === "shortlist"
+      ? screenSelectAll(context.list)
+      : null;
+  if (selectAll) {
+    const except =
+      selectAll.selection && "except" in selectAll.selection
+        ? selectAll.selection.except.length
+        : 0;
+    lines.push(
+      selectAll.selection
+        ? `The person used Select all: every row in this filtered set is ticked${except ? ` except ${except} they unticked` : ""} ("these", "the ones I ticked", "all of them"), including rows not loaded on screen. For bulk tools (move_jobs, apply_to_jobs, record_instruction) pass exactly selection ${JSON.stringify(selectAll.selection)}; do not expand it into ids or narrow it to the loaded rows.`
+        : `The person used Select all on this list (${context.list.totalFilteredCount} rows), but its exact filter did not fit in this message. Confirm the scope with count_jobs on the screen's filter or ask before acting on all of them.`,
+    );
+  } else if (selected && selected.itemIds.length > 0)
     lines.push(
       `Rows the person ticked ("these", "the ones I ticked"): result set ${selected.id} (${selected.itemIds.length}): ${selected.itemIds.join(", ")}.`,
     );
@@ -241,7 +292,7 @@ export function buildContextBlock(input: {
     enabledSiteCount?: number;
     profileSetupState?: AssistantPersonalState["profileSetupState"];
   };
-  work?: AssistantWorkState;
+  work?: AssistantWorkState | AssistantLiveWork;
   plan: AssistantTaskPlan | null;
   grants: readonly AssistantInstructionGrant[];
   recentReceipts?: readonly {
@@ -343,7 +394,13 @@ export function buildContextBlock(input: {
   lines.push(
     "Read current store state: get_workspace_summary for overall progress in one read (jobs, applications, search, Needs you, upcoming interviews and reminders); for one detail, stage_counts, search_status, list_sites, get_job, get_resume, list_applications, get_application or list_needs_you. A resume is not required for searching. Earlier conversation counts are not current facts.",
   );
-  if (input.work) lines.push(`Live work: ${JSON.stringify(input.work)}`);
+  if (input.work) {
+    lines.push(`Live work: ${JSON.stringify(input.work)}`);
+    if ("search" in input.work || "applications" in input.work)
+      lines.push(
+        "Live work covers everything running now, including a search or Apply the person started with a button on a screen. This chat reports back by itself only on work it follows; when the person wants to hear how running work ends or act on its result, call follow_work.",
+      );
+  }
   if (input.plan && input.plan.status === "active") {
     lines.push(
       `Checklist "${input.plan.title}": ${input.plan.steps

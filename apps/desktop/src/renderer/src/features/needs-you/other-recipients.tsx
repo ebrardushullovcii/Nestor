@@ -67,7 +67,7 @@ export function OtherRecipients({
             >
               <Checkbox
                 aria-label={label}
-                className="mt-0.5"
+                className="translate-y-0.5"
                 checked={selected.has(row.applicationId)}
                 disabled={disabled}
                 onCheckedChange={(checked) =>

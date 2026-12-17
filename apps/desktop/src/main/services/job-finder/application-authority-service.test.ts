@@ -169,15 +169,12 @@ describe("Job Finder application authority service", () => {
       expect(created).toMatchObject({
         mode,
         allowedResumeSha256: [SHA],
-        accountCreationAuthorized: false,
         decisionPolicy: {
           answerPolicy: {
             approvedAnswerSnapshot: {
               revision: approval.snapshot?.revision,
               digest: approval.snapshot?.digest,
             },
-            unknownRequiredQuestion: "pause_for_user",
-            unknownEligibility: "pause_for_user",
           },
         },
       });
@@ -198,7 +195,6 @@ describe("Job Finder application authority service", () => {
       mode: "prepare_only",
       status: "active",
       revision: 1,
-      accountCreationAuthorized: false,
       createdAt: NOW,
       revokedAt: null,
     });
@@ -313,14 +309,6 @@ describe("Job Finder application authority service", () => {
             revision: approval.snapshot?.revision,
             digest: approval.snapshot?.digest,
           },
-          unknownRequiredQuestion: "pause_for_user",
-          unknownEligibility: "pause_for_user",
-          unknownLegalRequirement: "pause_for_user",
-        },
-        stopConditions: {
-          captcha: "pause_for_user",
-          accountCreation: "pause_for_user",
-          outcomeUncertain: "stop_no_retry",
         },
       },
     });
@@ -380,23 +368,16 @@ describe("Job Finder application authority service", () => {
     );
 
     expect(created.mode).toBe("confirm_before_submit");
-    // Only the exact declaration they ticked, and their pay choice, are in the
-    // policy. Everything else still stops for them.
-    expect(created.decisionPolicy?.answerPolicy).toMatchObject({
+    expect(created.decisionPolicy?.answerPolicy).toEqual({
+      approvedAnswerSnapshot: {
+        revision: approval.snapshot?.revision,
+        digest: approval.snapshot?.digest,
+      },
       preApprovedAttestationKinds: ["truthfulness_certification"],
       salaryDisclosure: "answer_from_profile",
-      unknownRequiredQuestion: "pause_for_user",
-      unknownEligibility: "pause_for_user",
-      unknownLegalRequirement: "pause_for_user",
     });
-    expect(created.decisionPolicy?.stopConditions).toMatchObject({
-      captcha: "pause_for_user",
-      accountCreation: "pause_for_user",
-      loginRequired: "pause_for_user",
-      outcomeUncertain: "stop_no_retry",
-    });
-    // Creating an employer account is never part of it.
-    expect(created.accountCreationAuthorized).toBe(false);
+    expect("accountCreationAuthorized" in created).toBe(false);
+    expect("stopConditions" in (created.decisionPolicy ?? {})).toBe(false);
     expect(created.decisionPolicy?.digest).toMatch(/^[a-f0-9]{64}$/u);
   });
 

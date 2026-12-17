@@ -104,23 +104,8 @@ function createAutonomousEnvelope(
     version: 1 as const,
     answerPolicy: {
       approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-      unknownRequiredQuestion: "pause_for_user" as const,
-      unknownEligibility: "pause_for_user" as const,
-      unknownLegalRequirement: "pause_for_user" as const,
       preApprovedAttestationKinds: [],
       salaryDisclosure: "pause_for_user" as const,
-    },
-    stopConditions: {
-      unavailableCredentials: "pause_for_user" as const,
-      loginRequired: "pause_for_user" as const,
-      mfaRequired: "pause_for_user" as const,
-      captcha: "pause_for_user" as const,
-      antiBot: "pause_for_user" as const,
-      accountCreation: "pause_for_user" as const,
-      staleObservation: "pause_for_user" as const,
-      ambiguousFinalControl: "pause_for_user" as const,
-      originDrift: "pause_for_user" as const,
-      outcomeUncertain: "stop_no_retry" as const,
     },
   };
   return ApplicationAuthorityEnvelopeSchema.parse({
@@ -131,7 +116,6 @@ function createAutonomousEnvelope(
     scope: { campaignId: null, jobIds: [String(jobId)] },
     maxApplicationsPerRun: 1,
     intermediateMutationsAuthorized: true,
-    accountCreationAuthorized: false,
     revokedAt: null,
     allowedResumeSha256: [sha256],
     allowedOrigins,
@@ -255,6 +239,9 @@ async function apply(
   try {
     const seed = createSeed();
     seed.settings.applicationAutomationMode = "autonomous_submit";
+    // These forms check the ask-once path for a currency with no saved
+    // figure; the owner's convert setting (on by default) converts instead.
+    if (site === "compensation") seed.settings.convertSalaryCurrency = false;
     Object.assign(seed.profile.workEligibility, {
       willingToRelocate: true,
       preferredRelocationRegions: ["Germany"],
@@ -769,7 +756,10 @@ const compensation =
     expect(prompt).toMatch(
       /never paste a foreign-currency answer like EUR .*INR\/Lacs/u,
     );
-    expect(prompt).toContain("leave it blank and ask once");
+    // This scenario turns the owner's convert setting off, so an INR field
+    // without a saved INR figure is asked once instead of converted.
+    expect(prompt).toContain('"Convert salary currency" is OFF');
+    expect(prompt).toContain("Leave the field blank and ask once via forPerson.");
 
     const fit = prompt
       .replaceAll('\\"', '"')

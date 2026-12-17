@@ -547,8 +547,8 @@ test("attachedResume exposes structured skills, all-modes consistency guidance, 
     "PostgreSQL",
     "Redis",
   ]);
-  expect(jobFacts.attachedResume.label).toContain(
-    "Keep skill, technology, and experience form answers consistent with this submitted resume",
+  expect(jobFacts.attachedResume.label).toBe(
+    "Resume selected for this application.",
   );
   expect(jobFacts.employerPacing).toMatchObject({
     maxApplicationsPerEmployerPerWeek: 3,
@@ -664,6 +664,7 @@ test("deduplicates attachedResume text only when byte-identical to originalResum
   });
   expect("text" in sameJob.attachedResume).toBe(false);
   expect(sameJob.attachedResume.label).toContain("originalResume.text");
+  expect(sameJob.attachedResume.label).not.toMatch(/submitted|uploaded/i);
 
   const reformatted = applicationJobFacts(
     { ...sameResumeSources, resumeText: sharedResumeText.trimEnd() },
@@ -681,6 +682,10 @@ test("deduplicates attachedResume text only when byte-identical to originalResum
     text: "Tailored resume text for this role.",
   });
   expect("sameTextAsOriginalResume" in tailoredJob.attachedResume).toBe(false);
+  expect(tailoredJob.attachedResume.label).not.toMatch(/submitted|uploaded/i);
+  expect(
+    applicationJobFacts(sources, { payDisclosed: false }).attachedResume.label,
+  ).toBe("No selected resume information supplied.");
 
   const owner = applicationOwnerFacts(sameResumeSources);
   expect("professionalSummary" in owner).toBe(false);

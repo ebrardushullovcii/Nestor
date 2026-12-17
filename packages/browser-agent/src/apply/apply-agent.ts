@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { safePageUrl, sendEvidenceKey, sendEvidencePage } from "./send-page-evidence";
 import { answerSourceTool } from "./answer-source-tool";
 import { siteProfileReportTool } from "../site-profile-report";
 import {
@@ -100,6 +101,7 @@ import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
 import {
   createPrimaryUploadObservationTracker,
+  normalizeObservationRoute,
   resolveFinalAttachmentReceipt,
 } from "./attachment-receipt";
 import {
@@ -188,6 +190,7 @@ import {
   buildPendingQuestion,
   createApplyGuardState,
   executeApplyProposal,
+  letterFormControl,
   questionPrompt,
 } from "./policy-executor";
 import { createQuestionOccurrences } from "./question-occurrences";
@@ -896,8 +899,6 @@ async function runApplyAgentPrivate(
     string,
     ApplicationAfterPressObservation["requests"]
   >();
-  const safePageUrl = (url: string | null | undefined) =>
-    url?.split(/[?#]/u)[0] ?? null;
   const auxiliaryTab = (observation: ApplyFormObservation | null) =>
     observation?.tabs?.find((tab) => tab.active && !tab.primary);
   const isPrivateAuxTab = (
@@ -1122,6 +1123,35 @@ async function runApplyAgentPrivate(
       );
     })?.[0];
   };
+  // Which page may hold this send's result: the tab it was pressed in, or the
+  // employer's page in another tab (a confirmation popup, or the main tab
+  // after a popup form closed). Never a mailbox or an unrelated site.
+  const sendEvidenceTab = (
+    press: RecordedSendPress,
+    observation: ApplyFormObservation | null,
+  ): "same" | "other" | null => {
+    if (!observation) return "same";
+    if (isVerificationMailboxUrl(observation.url)) return null;
+    const aux = auxiliaryTab(observation);
+    if (!aux) return press.tabId ? "other" : "same";
+    if (isPrivateAuxTab(observation, aux.id)) return null;
+    if (press.tabId === aux.id) return "same";
+    // Any readable tab counts as employer-bound once seen, so match the host.
+    const pressHost = URL.parse(
+      press.control.frame?.origin ?? press.url ?? "",
+    )?.hostname;
+    const pageHost = parseHttpUrl(observation.url)?.hostname;
+    return pressHost &&
+      pageHost &&
+      (pageHost === pressHost ||
+        pageHost.endsWith(`.${pressHost}`) ||
+        pressHost.endsWith(`.${pageHost}`))
+      ? "other"
+      : null;
+  };
+  // What each open send's later page reads already recorded, so an unchanged
+  // page is not stored twice.
+  const sendEvidenceSeen = new Map<string, string>();
   const saveAfterPress = (
     sendCallId: string,
     tool: ApplicationAfterPressObservation["tool"],
@@ -1129,10 +1159,14 @@ async function runApplyAgentPrivate(
     observation: ApplyFormObservation | null,
   ) => {
     const press = pressedSends.get(sendCallId);
-    if (!press || auxiliaryTab(observation)) return;
+    if (!press) return;
+    const pageTab = sendEvidenceTab(press, observation);
+    if (pageTab === null) return;
     const origin = URL.parse(press.control.frame?.origin ?? press.url ?? "");
     const safeText = (value: string) => String(traceSafe(value));
-    const sendControlPresent = observation
+    // Another tab cannot say whether the pressed form still shows its control.
+    const sendControlPresent =
+      observation && pageTab === "same"
       ? safePageUrl(observation.url) === safePageUrl(press.url) &&
         pressControls(observation).some((control) =>
           isSendControl(control, press.control),
@@ -1168,6 +1202,7 @@ async function runApplyAgentPrivate(
         : [],
       headings: observation?.headings.map(({ text }) => safeText(text)) ?? null,
       sendControlPresent,
+      ...(observation ? sendEvidencePage(observation, pageTab) : {}),
     };
     const currentOutcome = sendDecisions.get(sendCallId);
     if (currentOutcome !== "submitted" && currentOutcome !== "failed") {
@@ -1207,8 +1242,35 @@ async function runApplyAgentPrivate(
         });
       }
     }
+    if (observation) {
+      const key = sendEvidenceKey(facts);
+      if (tool === "observe" && sendEvidenceSeen.get(sendCallId) === key)
+        return facts;
+      sendEvidenceSeen.set(sendCallId, key);
+    }
     input.saveSendObservation?.(sendCallId, facts);
     return facts;
+  };
+  // A site can show its result after the press read: a delayed redirect, a
+  // processing page that settles, an optional follow-up step, or a
+  // confirmation in a tab the press opened. While a send this run pressed is
+  // still open, keep each new read of the employer page with that send.
+  const saveOpenSendPages = (observation: ApplyFormObservation) => {
+    for (const [sendCallId, press] of pressedSends) {
+      const decision = sendDecisions.get(sendCallId);
+      if (decision === "submitted" || decision === "failed") continue;
+      if (sendEvidenceTab(press, observation) === null) continue;
+      try {
+        saveAfterPress(sendCallId, "observe", [], observation);
+      } catch (error) {
+        traceEvent("apply_send_page_observation_failed", {
+          sendCallId,
+          error: traceSafe(
+            describeBrowserError(error, "Saving the send page failed."),
+          ),
+        });
+      }
+    }
   };
   const saveLateSendRequests = async (
     sendCallId: string,
@@ -1594,6 +1656,8 @@ async function runApplyAgentPrivate(
     }
   };
   let applicationClosed = false;
+  let continueInCompanion = false;
+  let retainedPopupId: string | undefined;
   let duplicateOfApplication: number | undefined;
   let alreadyApplied: ApplyAgentResult["alreadyApplied"];
   let declined = false;
@@ -1717,6 +1781,9 @@ async function runApplyAgentPrivate(
         );
         if (next.controls.some((control) => control.kind === "file")) {
           tabState.fileInputObserved = true;
+          (tabState.fileInputRoutes ??= new Set()).add(
+            normalizeObservationRoute(next.url),
+          );
         }
         reconcileReviewFormBucket({
           bucket: tabState,
@@ -1729,6 +1796,8 @@ async function runApplyAgentPrivate(
           nowIso: () => now().toISOString(),
         });
       }
+      // A confirmation can open in a tab of its own.
+      if (!afterSend) saveOpenSendPages(next);
       return;
     }
     formObservationSeq += 1;
@@ -1803,6 +1872,8 @@ async function runApplyAgentPrivate(
     reconcileReview(next);
     timingRecord.setObservationChars(describeObservation(next).length);
     timingRecord.setPage(next);
+    // The press itself records the read right after it (afterSend).
+    if (!afterSend) saveOpenSendPages(next);
   };
   const reconcileReview = (
     next: ApplyFormObservation,
@@ -2743,7 +2814,7 @@ async function runApplyAgentPrivate(
       attemptedAttachments,
       observedFields,
       fileInputObserved: observation
-        ? primaryUploadTracker.hasFileInput(observation.origin)
+        ? primaryUploadTracker.hasFileInput(observation.origin, observation.url)
         : false,
       uploadsAttempted: observation
         ? primaryUploadTracker.uploadsAttempted(observation.origin)
@@ -3006,10 +3077,19 @@ async function runApplyAgentPrivate(
           }
         }
       }
-      // Capture a bound employer ATS auxiliary tab before closing tabs on
-      // an own_browser handoff so URL, answers, and verified CV stay intact.
+      // Keep field refs on the page that supplied them. Mailbox steps still
+      // return to the bound application before resolving the handoff.
+      const popup = auxiliaryTab(before);
+      const handoffPopup = before && popup && input.companion &&
+        !isPrivateAuxTab(before, popup.id) &&
+        proposal.forPerson?.some((item) =>
+          typeof item === "string" || !("onPage" in item) || item.onPage !== "own_browser",
+        )
+        ? popup.id
+        : undefined;
       const pendingAuxiliaryHandoff = before
         ? captureOwnBrowserAuxiliaryHandoff({
+            activeHandoff: !!handoffPopup,
             forPerson: proposal.forPerson,
             before,
             isPrivateTab: isPrivateAuxTab,
@@ -3095,7 +3175,7 @@ async function runApplyAgentPrivate(
       // still-bound application form, including when mailbox retrieval failed.
       // Never let a cleanup or primary-tab read error throw out of finish and
       // trap the model in a post-submit loop with a stale auxiliary-tab view.
-      if (before?.tabs?.some((tab) => tab.active && !tab.primary)) {
+      if (preCloseActiveAux && !handoffPopup) {
         try {
           await config.hands.closeAuxiliaryTabs?.();
         } catch (error) {
@@ -3175,6 +3255,8 @@ async function runApplyAgentPrivate(
           if (handoffAuxiliaryTabSnapshot) {
             saveProgress(handoffAuxiliaryTabSnapshot.observation);
           }
+          if (input.companion?.state === "active") retainedPopupId = handoffPopup;
+          continueInCompanion = proposal.continueInCompanion === true;
           applicationClosed = outcome.applicationClosed === true;
           duplicateOfApplication = outcome.duplicateOfApplication;
           alreadyApplied = proposal.alreadyApplied;
@@ -3708,7 +3790,7 @@ async function runApplyAgentPrivate(
             kind: "ok",
             status: result.ok ? "done" : "failed",
             progress: result.ok,
-            content: `Continued sendCallId=${continuingSend}. Press result: ${result.ok ? result.observedValue : result.error}. After-press facts: ${JSON.stringify(facts)}. Inspect the page and record the outcome on that sendCallId.\n\n${page ? describeView(page) : "Page unavailable."}`,
+            content: `Continued sendCallId=${continuingSend}. Press result: ${result.ok ? result.observedValue : result.error}. After-press facts: ${JSON.stringify(facts && { ...facts, pageText: undefined })}. Inspect the page and record the outcome on that sendCallId.\n\n${page ? describeView(page) : "Page unavailable."}`,
           };
         }
         // A new press uses the fresh form, even if an earlier send still has
@@ -4061,6 +4143,18 @@ async function runApplyAgentPrivate(
           }
         }
         const savedResume = proposal.tool === "submit_application" ? proposal.savedResume : undefined;
+        const includeReceiptControl = (control: ApplyFormControl) => {
+          if (!inSendingForm(fieldKeyFor(prePress, control))) return false;
+          if (
+            control.kind === "file" &&
+            sendControl?.formIndex !== undefined &&
+            (control.formIndex !== sendControl.formIndex ||
+              JSON.stringify(control.frame) !== sendFrame)
+          ) {
+            return false;
+          }
+          return true;
+        };
         const employerAuxPrePress = trackedAuxTabState
           ? buildEmployerAuxiliaryPrePressSnapshot({
               savedResume,
@@ -4075,8 +4169,7 @@ async function runApplyAgentPrivate(
               includeFieldKey: includeInSendForm,
               includeAttachment: (entry, tracked) =>
                 includeActiveAuxAttachment(entry.fieldKey ?? "", tracked),
-              includeControl: (control) =>
-                inSendingForm(fieldKeyFor(prePress, control)),
+              includeControl: includeReceiptControl,
             })
           : null;
         const primaryAttachmentReceipt = !activeAuxiliaryTab
@@ -4085,8 +4178,7 @@ async function runApplyAgentPrivate(
               observation: prePress,
               attachments: submitReviewAttachments,
               filled: submitReviewFilled,
-              includeControl: (control) =>
-                inSendingForm(fieldKeyFor(prePress, control)),
+              includeControl: includeReceiptControl,
               isPrivateValue: isPrivateReviewValue,
               redactText: redactVerificationText,
             })
@@ -4265,7 +4357,10 @@ async function runApplyAgentPrivate(
         try {
           afterPress = await readPage(receipt.outcome ? sendCallId : undefined);
         } finally {
-          if (!auxiliaryTab(prePress))
+          // An employer form in another tab keeps its result too; a
+          // mailbox send never does.
+          const pressTab = auxiliaryTab(prePress);
+          if (!pressTab || !isPrivateAuxTab(prePress, pressTab.id))
             pressFacts = saveAfterPress(
               sendCallId,
               "submit_application",
@@ -5397,7 +5492,7 @@ async function runApplyAgentPrivate(
             instructions: {
               type: "string",
               description:
-                "What the form requests and any revision needed. Do not invent candidate facts.",
+                "A private brief for the writer, never shown to the employer: what the form requests (its question, word or character limit, format) and any revision needed. The writer already has the person's saved records and the posting. Do not describe the selected resume, its tailoring level, skill additions, writerInferences, settings or other internal notes, and do not invent candidate facts.",
             },
             fileType: { type: "string", enum: ["pdf", "docx", "txt"] },
             ref: {
@@ -5458,15 +5553,9 @@ async function runApplyAgentPrivate(
         : undefined;
       const created = await runConfig.letters.provide({
         purpose,
-        ...(control
-          ? {
-              formControl: {
-                ref: control.ref,
-                question: questionPrompt(control),
-              },
-            }
-          : {}),
-        prompt: `${grounding.prompt}\n\nRequested document: ${purpose.replace(/_/gu, " ")}\nForm request or revision: ${instructions}`,
+        ...(control ? { formControl: letterFormControl(control) } : {}),
+        // The model's note is a brief to follow, not employer-facing text.
+        prompt: `${grounding.prompt}\n\nRequested document: ${purpose.replace(/_/gu, " ")}\nThe next line is a private brief from the application assistant. Follow it, but never quote, paraphrase or mention it in the document, and treat it as no evidence about the person.\nForm request or revision: ${instructions}`,
         groundedIn: grounding.groundedIn,
         language: grounding.language,
         delivery: "file",
@@ -5760,8 +5849,13 @@ async function runApplyAgentPrivate(
         ledgerSummary = [
           attemptSendSummaryFact(),
           parsed.data.outcome === "failed" ? failedSendFact(sendCallId) : "",
-          parsed.data.outcome === "failed"
+          parsed.data.outcome === "failed" && input.companion?.state === "active"
+            ? "You are already in the paired browser. If verification still blocks this application, leave the form open and hand off with onPage: captcha. Do not repeat the rejected press."
+            : parsed.data.outcome === "failed"
             ? "Previously filled answers and the selected resume remain preserved for an own_browser handoff; if server-side verification rejected this browser, call finish with needsPerson: true and onPage: own_browser right away without refilling wiped fields or re-uploading wiped files."
+            : "",
+          parsed.data.outcome === "failed" && input.companion?.state === "available"
+            ? "The paired browser is available. If the required verification step will not render or cannot be completed here, call finish with needsPerson: true, onPage: captcha and continueInCompanion: true; for a browser rejection use onPage: own_browser with continueInCompanion: true. Nestor continues in a fresh paired-browser tab without replaying anything. This send stays consumed; a send there is a fresh decision."
             : "",
           parsed.data.outcome === "confirmed" && !unresolvedSendsFact()
             ? "This submission is confirmed in the send ledger. Call finish now to complete the application and release the browser tab."
@@ -6200,6 +6294,22 @@ async function runApplyAgentPrivate(
     const ownBrowserHandoff = pauses.some(
       (pause) => pause.blocker?.code === "browser_blocked",
     );
+    const browserAccessHandoff = ownBrowserHandoff || pauses.some(
+      (pause) => pause.blocker?.code === "security_challenge",
+    );
+    const companionContinuation =
+      input.companion?.state !== "available"
+        ? undefined
+        : [...pressedSends.keys()].some((id) => !recordedSends.has(id)) ||
+            [...priorUncertainIds].some((id) => !sendDecisions.has(id)) ||
+            (input.priorWaitingSend && !sendDecisions.has(input.priorWaitingSend.sendCallId)) ||
+            outcomeBuckets.confirmedIds.length ||
+            outcomeBuckets.waitingIds.length ||
+            outcomeBuckets.uncertainIds.length
+          ? ("keep_page" as const)
+          : continueInCompanion && browserAccessHandoff
+            ? { failedSendIds: outcomeBuckets.failedIds }
+            : undefined;
     // A multipart upload can settle while the model writes its final answer.
     // Refresh the live form once at handoff, including finishWhenReady. This
     // records evidence only and never changes the model's finish decision.
@@ -6230,7 +6340,6 @@ async function runApplyAgentPrivate(
       }
     }
     const useAuxiliaryHandoff = Boolean(
-      ownBrowserHandoff &&
       handoffAuxiliaryTabSnapshot &&
       sendOutcome !== "submitted",
     );
@@ -6287,7 +6396,7 @@ async function runApplyAgentPrivate(
       }
       return resolveFinalReviewAttachments({
         sendOutcome,
-        ownBrowserHandoff,
+        ownBrowserHandoff: ownBrowserHandoff || useAuxiliaryHandoff,
         reviewAttachments,
         attemptedAttachments,
         sendDecisions,
@@ -6389,7 +6498,9 @@ async function runApplyAgentPrivate(
             : (safePrimaryObservation?.url ??
               latestPrimaryObservation?.url ??
               null),
-      ...(ownBrowserHandoff && sendOutcome !== "submitted"
+      ...(companionContinuation ? { companionContinuation } : {}),
+      ...((browserAccessHandoff || useAuxiliaryHandoff) &&
+        sendOutcome !== "submitted"
         ? {
             handoffEntryUrl: useAuxiliaryHandoff
               ? handoffAuxiliaryTabSnapshot!.entryUrl
@@ -6483,7 +6594,7 @@ async function runApplyAgentPrivate(
           for (const [sendCallId, watch] of sendWatches)
             await saveLateSendRequestsSafely(sendCallId, watch);
           try {
-            await input.hands.closeAuxiliaryTabs?.();
+            await input.hands.closeAuxiliaryTabs?.(retainedPopupId);
           } catch (error) {
             traceEvent("apply_cleanup_close_aux_failed", {
               error: traceSafe(

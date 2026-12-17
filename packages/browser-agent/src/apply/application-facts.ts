@@ -407,12 +407,11 @@ export function applicationJobFacts(
     sources.resumeText === sources.profile.baseResume.textContent;
   return {
     attachedResume: {
-      label:
-        sources.selectedResume?.source === "tailored_export"
-          ? "Selected tailored resume attachment submitted with this application. Keep skill, technology, and experience form answers consistent with this submitted resume alongside Profile while keeping core identity, employer names, dates, education, work authorization, and contact facts exact from Profile and saved answers."
-          : sameTextAsOriginalResume
-            ? "Selected resume attachment submitted with this application (exact same text as originalResume.text in the applicant facts above)."
-            : "Selected resume attachment submitted with this application",
+      label: sameTextAsOriginalResume
+        ? "Resume selected for this application (same text as originalResume.text)."
+        : sources.selectedResume || sources.resumeText
+          ? "Resume selected for this application."
+          : "No selected resume information supplied.",
       ...sources.selectedResume,
       ...(attachedSkills.length > 0 ? { skills: attachedSkills } : {}),
       ...(sameTextAsOriginalResume

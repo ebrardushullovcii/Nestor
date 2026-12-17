@@ -1,4 +1,9 @@
 export { unprotectWindowsCurrentUserData } from "./windows-dpapi";
+export {
+  activateWindowsBrowserWindow,
+  browserProcessCandidates,
+  type WindowsBrowserForegroundInput,
+} from "./windows-foreground";
 export { createSpeechDecoder } from "./streaming-speech";
 export {
   callAudioHelper,

@@ -812,21 +812,21 @@ it("partial AI settings never restore withdrawn declaration approvals", async ()
   ).toEqual([]);
 });
 
-it("browser permissions start off and save one at a time without touching other AI settings", async () => {
+it("browser permissions default on and save one at a time without touching other AI settings", async () => {
   const ctx = world();
   const before = await ctx.service.read();
   expect(browserAgentPermissionsOf(before.settings)).toEqual({
-    solveCaptchas: false,
-    googleSignIn: false,
-    signIn: false,
-    createAccounts: false,
+    solveCaptchas: true,
+    googleSignIn: true,
+    signIn: true,
+    createAccounts: true,
   });
   await ctx.service.updateAiBehavior({
-    aiBehavior: { browserPermissions: { solveCaptchas: true } },
+    aiBehavior: { browserPermissions: { googleSignIn: false } },
   });
   await ctx.service.updateAiBehavior({
     aiBehavior: {
-      browserPermissions: { createAccounts: true },
+      browserPermissions: { signIn: false },
       applying: { coverLetterPolicy: "when_possible" },
     },
   });
@@ -843,7 +843,7 @@ it("browser permissions start off and save one at a time without touching other 
   expect(after.settings.aiBehavior?.profileAssistant).toEqual(
     before.settings.aiBehavior?.profileAssistant,
   );
-  // An edit to another group never turns a permission back off.
+  // An edit to another group never resets saved browser permissions.
   await ctx.service.updateAiBehavior({
     aiBehavior: { jobSearch: { remoteCountsAsAnyLocation: false } },
   });

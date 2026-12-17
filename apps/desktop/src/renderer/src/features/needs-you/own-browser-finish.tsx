@@ -61,9 +61,10 @@ export function allAnswersText(details: ApplicationDetails): string {
       (answer) =>
         `${formatReviewLabel(answer.question, answer.source, details)}\n${answerText(answer)}`,
     ),
+    // The person's saved edit is the letter they paste in their own browser.
     ...(card?.letter &&
     !rows.some((answer) => answer.answer === card.letter?.text)
-      ? [`Cover letter\n${card.letter.text}`]
+      ? [`Cover letter\n${details.letterEdit?.text ?? card.letter.text}`]
       : []),
     ...(details.resumeFilePath
       ? [`Resume file path\n${details.resumeFilePath}`]
@@ -321,7 +322,7 @@ function FileRow(props: {
  * went. It only shows what the run recorded; nothing here sends anything.
  */
 export function OwnBrowserFinish(props: {
-  blockedUrl: string;
+  blockedUrl?: string;
   /** Workbench already shows the open and settlement controls. */
   resourcesOnly?: boolean;
   /** The waiting application's record; undefined while it loads. */
@@ -332,7 +333,12 @@ export function OwnBrowserFinish(props: {
 }) {
   const { record } = props;
   const { answers, profileDetails } = formProgress(record?.reviewCard ?? null);
-  const letter = record?.reviewCard?.letter ?? null;
+  const recordedLetter = record?.reviewCard?.letter ?? null;
+  // The person's saved edit is the letter they paste in their own browser.
+  const letter =
+    recordedLetter && record?.letterEdit
+      ? { ...recordedLetter, text: record.letterEdit.text }
+      : recordedLetter;
   const letterGroundedIn = formatReviewGrounding(
     letter?.groundedIn,
     null,
@@ -382,13 +388,19 @@ export function OwnBrowserFinish(props: {
         </Step>
       )}
 
+      {record?.handoffStep ? (
+        <li className="pl-9 text-sm text-foreground-soft">
+          Apply reached step {record.handoffStep.index} of {record.handoffStep.total}.
+          The site may start earlier if the original tab closed.
+        </li>
+      ) : null}
       {record === undefined ? (
         <li className="pl-9 text-sm text-foreground-soft" role="status">
           Loading the answers Apply prepared…
         </li>
       ) : null}
 
-      {noPreparedAnswers ? (
+      {noPreparedAnswers && !props.resourcesOnly ? (
         <li className="pl-9" data-own-browser-no-answers>
           <p className="rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2 text-sm text-foreground-soft">
             {files.length > 0
@@ -398,6 +410,13 @@ export function OwnBrowserFinish(props: {
         </li>
       ) : null}
 
+      {props.resourcesOnly && record && !unconfirmed ? (
+        <li className="pl-9 text-sm text-foreground-soft">
+          {noPreparedAnswers
+            ? "No answers were recorded to copy."
+            : "If the site starts over, check what it kept and copy any missing answers below."}
+        </li>
+      ) : null}
       {unconfirmed ? (
         <Step n={++n} title="Check whether the earlier send went through">
           <p className="text-sm text-foreground-soft">

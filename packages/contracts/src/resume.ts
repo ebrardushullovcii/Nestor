@@ -739,6 +739,8 @@ export const ResumeDraftSchema = z.object({
   writtenLanguage: NonEmptyStringSchema.nullable().optional(),
   listingLanguage: NonEmptyStringSchema.nullable().optional(),
   identity: ResumeDraftIdentitySchema.nullable().default(null),
+  /** When present, the user's section order overrides template placement. */
+  sectionOrder: z.literal("manual").optional(),
   sections: z.array(ResumeDraftSectionSchema).default([]),
   targetPageCount: z.number().int().min(1).max(3).default(2),
   generationMethod: ResumeDraftGenerationMethodSchema.nullable().default(null),

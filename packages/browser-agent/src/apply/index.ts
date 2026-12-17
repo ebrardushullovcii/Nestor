@@ -103,6 +103,7 @@ export { requiresSavedNationalityAnswer } from "./person-nationality";
 export { replaceApprovedApplicationLetter } from "./approved-letter";
 export {
   compactAfterPressObservations,
+  retainAfterPressObservations,
   compactResponseText,
   MAX_LIVE_RESPONSE_TEXT_CHARS,
   MAX_REPLAY_RESPONSE_TEXT_CHARS,

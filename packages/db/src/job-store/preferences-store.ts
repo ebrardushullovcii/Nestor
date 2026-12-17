@@ -76,8 +76,10 @@ const SETTINGS_TABLE: ScalarTable = {
     "writeResumesOnShortlist",
     "humanReviewRequired",
     "allowAutoSubmitOverride",
+    "convertSalaryCurrency",
     "aiBehavior.jobSearch.remoteCountsAsAnyLocation",
     "aiBehavior.applying.representMe",
+    "aiBehavior.applying.workHistoryComplete",
     "aiBehavior.browserPermissions.solveCaptchas",
     "aiBehavior.browserPermissions.signIn",
     "aiBehavior.browserPermissions.googleSignIn",
@@ -141,23 +143,130 @@ const defaultSettings = () =>
 /**
  * What a new profile stores: full access, the owner's default. Pay
  * questions are answered from the person's saved facts and every browser
- * permission is on; Guided setup and Settings show each with a switch. A
- * file from before a setting existed keeps reading its empty column through
- * `defaultSettings` (off), so an upgrade never switches anything on.
+ * permission is on; Guided setup and Settings show each with a switch.
+ * Legacy workspaces with unset browser-permission columns also default on
+ * via `AiBehaviorBrowserPermissionsSchema` unless explicitly saved as off.
  */
 const newProfileSettings = () =>
   JobFinderSettingsSchema.parse({
     ...defaultSettings(),
     salaryDisclosure: "answer_from_profile",
     aiBehavior: AiBehaviorPreferenceSchema.parse({
+      applying: {
+        representMe: false,
+        workHistoryComplete: false,
+        eligibilityConflictBehavior: "ask_once",
+        preApprovedDeclarations: [...defaultPreApprovedDeclarations],
+      },
       browserPermissions: NEW_PROFILE_BROWSER_PERMISSIONS,
     }),
   });
 export type ApplyingPermissionsFact = {
   representMe: boolean;
+  /** Present only when on, so earlier snapshots compare unchanged. */
+  workHistoryComplete?: true;
   preApprovedDeclarations: ApplicationAttestationKind[];
   salaryDisclosure: ApplicationSalaryDisclosureRule;
 };
+
+/** What a permissions record allows, one name per grant. */
+function permissionGrants(
+  permissions: Partial<ApplyingPermissionsFact> | null,
+): Set<string> | null {
+  if (!permissions || typeof permissions !== "object") return null;
+  return new Set([
+    ...(permissions.representMe === true ? ["representMe"] : []),
+    ...(permissions.workHistoryComplete === true
+      ? ["workHistoryComplete"]
+      : []),
+    ...(permissions.salaryDisclosure === "answer_from_profile"
+      ? ["salaryDisclosure:answer_from_profile"]
+      : []),
+    ...(Array.isArray(permissions.preApprovedDeclarations)
+      ? permissions.preApprovedDeclarations.map(
+          (kind) => `declaration:${String(kind)}`,
+        )
+      : []),
+  ]);
+}
+
+function storedGrants(json: string | null): Set<string> | null {
+  if (json === null) return null;
+  try {
+    return permissionGrants(
+      JSON.parse(json) as Partial<ApplyingPermissionsFact> | null,
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turning a permission off withdraws only the unstarted reopenings a review
+ * made while that permission was newly on for the form: on in the facts the
+ * review saw (`answer_recheck_revision`), off in the facts the form last
+ * read (`facts_revision`). A reopening for any other change (a saved answer,
+ * a Profile edit, another permission) keeps its place, and an answer the
+ * person linked directly (`answer_recheck_revision IS NULL`) is never
+ * touched. When either record is missing, the review cannot show it did not
+ * rely on the permission, so the form goes back to the model. A withdrawn
+ * form is reviewed again against every change it has not read yet.
+ */
+function withdrawRechecksRelyingOn(
+  store: JobStore,
+  revoked: ReadonlySet<string>,
+): void {
+  if (!revoked.size) return;
+  const rows = store
+    .sql(
+      `SELECT a.id, r.permissions_json AS read_permissions,
+              v.permissions_json AS reviewed_permissions
+       FROM applications a
+       LEFT JOIN application_facts_snapshot r ON r.revision = a.facts_revision
+       LEFT JOIN application_facts_snapshot v ON v.revision = a.answer_recheck_revision
+       WHERE a.answer_recheck_revision IS NOT NULL AND a.state = 'needs_you'`,
+    )
+    .all() as {
+    id: number;
+    read_permissions: string | null;
+    reviewed_permissions: string | null;
+  }[];
+  const withdrawn = rows
+    .filter((row) => {
+      const read = storedGrants(row.read_permissions);
+      const reviewed = storedGrants(row.reviewed_permissions);
+      if (!read || !reviewed) return true;
+      return [...revoked].some(
+        (grant) => reviewed.has(grant) && !read.has(grant),
+      );
+    })
+    .map((row) => row.id);
+  if (!withdrawn.length) return;
+  store
+    .sql(
+      `UPDATE applications
+       SET answer_recheck_at = NULL,
+           answer_recheck_revision = NULL,
+           facts_triaged = CASE
+             WHEN facts_triaged > facts_revision THEN facts_revision
+             ELSE facts_triaged
+           END
+       WHERE id IN (SELECT value FROM json_each(?))
+         AND answer_recheck_revision IS NOT NULL AND state = 'needs_you'`,
+    )
+    .run(JSON.stringify(withdrawn));
+}
+
+/** The grants `before` had that `after` no longer has. */
+function revokedGrants(
+  before: ApplyingPermissionsFact,
+  after: ApplyingPermissionsFact,
+): Set<string> {
+  const kept = permissionGrants(after)!;
+  return new Set(
+    [...permissionGrants(before)!].filter((grant) => !kept.has(grant)),
+  );
+}
 
 /**
  * Pure read of applying permissions that affect which open form questions
@@ -169,11 +278,16 @@ export function readApplyingPermissions(
   const row = store
     .sql(
       `SELECT ai_behavior_applying_represent_me AS representMe,
+              ai_behavior_applying_work_history_complete AS workHistoryComplete,
               salary_disclosure AS salaryDisclosure
        FROM profile_settings WHERE id=1`,
     )
     .get() as
-    | { representMe: number | null; salaryDisclosure: string | null }
+    | {
+        representMe: number | null;
+        workHistoryComplete: number | null;
+        salaryDisclosure: string | null;
+      }
     | undefined;
   if (!row) {
     return {
@@ -197,6 +311,7 @@ export function readApplyingPermissions(
     .map((parsed) => parsed.data);
   return {
     representMe: Boolean(row.representMe),
+    ...(row.workHistoryComplete ? { workHistoryComplete: true as const } : {}),
     preApprovedDeclarations: [...new Set(items)].sort(),
     salaryDisclosure:
       row.salaryDisclosure === "answer_from_profile"
@@ -221,7 +336,10 @@ export function createPreferencesStore(store: JobStore) {
   if (settings.created)
     store.transaction(() => {
       for (const [field, list] of Object.entries(
-        flattenLists(defaultSettings(), Object.keys(SettingsListsSchema.shape)),
+        flattenLists(
+          newProfileSettings(),
+          Object.keys(SettingsListsSchema.shape),
+        ),
       ))
         items.patch("settings", "1", field, list);
     });
@@ -412,10 +530,16 @@ export function createPreferencesStore(store: JobStore) {
                 "fontPreset",
               ]),
             );
+          const afterPermissions = readApplyingPermissions(store);
           const permissionsChanged =
             changed &&
             JSON.stringify(beforePermissions) !==
-              JSON.stringify(readApplyingPermissions(store));
+              JSON.stringify(afterPermissions);
+          if (permissionsChanged)
+            withdrawRechecksRelyingOn(
+              store,
+              revokedGrants(beforePermissions, afterPermissions),
+            );
           if (changed)
             store.notify(
               {
@@ -463,10 +587,16 @@ export function createPreferencesStore(store: JobStore) {
                 "fontPreset",
               ]),
             );
+          const afterPermissions = readApplyingPermissions(store);
           const permissionsChanged =
             changed &&
             JSON.stringify(beforePermissions) !==
-              JSON.stringify(readApplyingPermissions(store));
+              JSON.stringify(afterPermissions);
+          if (permissionsChanged)
+            withdrawRechecksRelyingOn(
+              store,
+              revokedGrants(beforePermissions, afterPermissions),
+            );
           if (changed)
             store.notify(
               {

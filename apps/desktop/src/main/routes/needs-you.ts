@@ -1,3 +1,4 @@
+import { sanitizeReopenUrl } from "@nestor/core/run-trace";
 import { createNeedsYouCommandRunner } from "@nestor/job-finder/needs-you";
 import {
   aiAccessBlocks,
@@ -52,16 +53,16 @@ const run = createNeedsYouCommandRunner(getApplicationStore, {
     if (!details) return false;
     const { task, applications } = details;
     if (task.blockedUrl && destination !== "nestor") {
-      const url = new URL(task.blockedUrl);
-      if (!["https:", "http:"].includes(url.protocol))
+      const url = sanitizeReopenUrl(task.blockedUrl) ?? sanitizeReopenUrl(task.pageUrl);
+      if (!url)
         throw new Error("This job link cannot be opened.");
       // This is the person's page. Use their chosen profile even when the
       // operating system's default browser is a different app.
       const { openPersonalHandoff } = await import(
         "../services/browser/companion/load-companion-relay"
       );
-      if (!(await openPersonalHandoff(id, url.href)))
-        await shell.openExternal(url.href);
+      if (!(await openPersonalHandoff(id, url)))
+        await shell.openExternal(url);
       return true;
     }
     if (task.source) {
@@ -73,7 +74,7 @@ const run = createNeedsYouCommandRunner(getApplicationStore, {
     const service = await applicationService();
     for (const application of applications) {
       const result =
-        task.blockedUrl || task.kind === "question"
+        task.kind === "question"
           ? await service.open(application.id)
           : await service.open(application.id, id);
       if (result.opened) {

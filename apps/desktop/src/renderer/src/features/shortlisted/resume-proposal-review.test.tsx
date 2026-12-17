@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ResumeDiffPanel } from "./resume-diff-panel";
+import { findSkillMentions } from "./resume-skill-removal";
 
 function makeProposalDraft(jobId: number): ResumeDraft {
   const ts = "2026-12-13T10:00:00.000Z";
@@ -314,12 +315,12 @@ describe("Aggressive proposal review presentation, skill notes, and untracked dr
     expect(sharedGroups[0]?.textContent).toContain("Skill · Zendesk");
     expect(sharedGroups[0]?.textContent).toContain("Skill · Genesys/Ujet");
 
-    // Skills section shows honest copy about chip removal not rewriting prose elsewhere.
+    // Chip removal offers a review of remaining mentions.
     const skillsSection = document.querySelector<HTMLElement>(
       '[data-diff-section="skills"]',
     )!;
     expect(skillsSection.textContent).toContain(
-      "Skills list only — removing a skill chip does not edit prose elsewhere.",
+      "Select a skill to remove it and review mentions in your resume.",
     );
     expect(skillsSection.textContent).toContain(graphqlNote);
 
@@ -361,6 +362,24 @@ describe("Aggressive proposal review presentation, skill notes, and untracked dr
       document.querySelector("[data-aggressive-assumptions-summary]")
         ?.textContent,
     ).toContain("Proposed assumptions (5)");
+  });
+
+  it("finds literal skill names in shown text without matching partial words or changing locked wording", () => {
+    const draft = makeProposalDraft(4);
+    draft.sections[0]!.text = "C++ developer with Go tooling.";
+    draft.sections[0]!.locked = true;
+    const entry = draft.sections[1]!.entries[0]!;
+    entry.summary = "Maintained C# and GoLang tools.";
+    entry.bullets[0]!.text = "Delivered a C++ tool.";
+    entry.bullets[0]!.included = false;
+    expect(findSkillMentions(draft, "C++")).toMatchObject([
+      { label: "Summary", locked: true },
+    ]);
+    expect(findSkillMentions(draft, "C")).toHaveLength(0);
+    expect(findSkillMentions(draft, "Go")).toHaveLength(1);
+    expect(findSkillMentions(draft, "C#")).toMatchObject([
+      { label: "Experience · Software Engineer · Summary", locked: false },
+    ]);
   });
 
   it("never claims zero assumptions on untracked older Aggressive drafts", () => {

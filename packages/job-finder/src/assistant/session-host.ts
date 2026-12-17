@@ -1,4 +1,4 @@
-import { readAssistantWorkState } from "./work-state";
+import { readAssistantLiveWork, type AssistantLiveWork } from "./work-state";
 import { buildChangePreview } from "./change-diff";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -73,6 +73,11 @@ import {
 } from "./tool-kit";
 import type { AssistantCatalogMode } from "./tools";
 import { describeModelFailure } from "./assistant-model-failure";
+import {
+  captureLinkedNeed,
+  rememberedAnswerFor,
+  type LinkedNeedSnapshot,
+} from "./remembered-need-lookup";
 
 /**
  * The assistant session host (ADR 0037).
@@ -166,6 +171,9 @@ interface RunWatch {
   lastActivityLabel?: string;
 }
 
+/** How long one turn's model steps reuse a read of running work. */
+const LIVE_WORK_REUSE_MS = 3_000;
+
 /** How long a resumed run may look ended before its end is believed. */
 const RESUME_GRACE_MS = 30_000;
 
@@ -257,11 +265,21 @@ export class AssistantSessionHost {
   /** Chat questions tied to a Needs you step, by conversation and question. */
   private readonly linkedQuestions = new Map<
     string,
-    { conversationId: string; questionId: string; requestId: string }
+    {
+      conversationId: string;
+      questionId: string;
+      requestId: string;
+      /** The Needs you question it stands for, read when it was asked. */
+      need: Promise<LinkedNeedSnapshot | null> | undefined;
+    }
   >();
   private questionSyncPending = false;
   /** Notes for the model's next turn about questions settled elsewhere. */
   private readonly answeredElsewhere = new Map<string, string[]>();
+  private readonly liveWorkCache = new Map<
+    string,
+    { at: number; value: Promise<AssistantLiveWork> }
+  >();
   private closed = false;
   private readonly now: () => string;
   private readonly createId: (prefix: string) => string;
@@ -631,6 +649,31 @@ export class AssistantSessionHost {
     return this.ports.readPersonalState();
   }
 
+  /**
+   * Running work for the context block, whoever started it. Read fresh when
+   * a message arrives; between model steps of one turn a few seconds' reuse
+   * keeps every step from repeating the same reads.
+   */
+  private liveWork(
+    conversationId: string,
+    snapshot: Awaited<ReturnType<AssistantHostPorts["readPersonalState"]>>,
+    fresh = false,
+  ): Promise<AssistantLiveWork> {
+    const cached = this.liveWorkCache.get(conversationId);
+    if (!fresh && cached && Date.now() - cached.at < LIVE_WORK_REUSE_MS)
+      return cached.value;
+    const searchIds = new Set<string>();
+    for (const watch of this.watches.values())
+      if (
+        watch.conversationId === conversationId &&
+        watch.run.kind === "discovery"
+      )
+        searchIds.add(watch.run.id);
+    const value = readAssistantLiveWork(this.ports, snapshot, { searchIds });
+    this.liveWorkCache.set(conversationId, { at: Date.now(), value });
+    return value;
+  }
+
   private async cancelRun(run: AssistantRunRef): Promise<void> {
     try {
       if (run.kind === "discovery") {
@@ -883,7 +926,7 @@ export class AssistantSessionHost {
               ? await this.resultSetsFor(live.sourceMessage)
               : [],
             snapshot: current,
-            work: readAssistantWorkState(this.ports, current),
+            work: await this.liveWork(conversationId, current),
             plan: await session.plans.active(),
             grants: await session.grants.list(),
             recentReceipts: await this.recentReversibleReceipts(conversationId),
@@ -1057,7 +1100,7 @@ export class AssistantSessionHost {
         context: live.sourceMessage?.context ?? null,
         resultSets,
         snapshot,
-        work: readAssistantWorkState(this.ports, snapshot),
+        work: await this.liveWork(conversationId, snapshot, true),
         plan,
         grants: await this.repository.listGrants(conversationId),
         recentReceipts: await this.recentReversibleReceipts(conversationId),
@@ -1103,7 +1146,7 @@ export class AssistantSessionHost {
           context: message.context,
           resultSets,
           snapshot,
-          work: readAssistantWorkState(this.ports, snapshot),
+          work: await this.liveWork(conversationId, snapshot, true),
           plan: null,
           grants: [],
           recentReceipts: await this.recentReversibleReceipts(conversationId),
@@ -1749,10 +1792,19 @@ export class AssistantSessionHost {
           needsYouRequestId: normalizedRequestId,
         });
         if (normalizedRequestId) {
+          const needId = Number(normalizedRequestId);
+          const askedAt = this.now();
           this.linkedQuestions.set(`${conversationId}:${questionId}`, {
             conversationId,
             questionId,
             requestId: normalizedRequestId,
+            // Once answered the step is gone; keep its exact identity, scope
+            // and pre-existing saved-answer baseline so we only report an
+            // answer that was actually saved for this settled question.
+            need:
+              Number.isSafeInteger(needId) && needId > 0
+                ? captureLinkedNeed(this.ports, needId, askedAt)
+                : undefined,
           });
         }
         return questionId;
@@ -2033,6 +2085,19 @@ export class AssistantSessionHost {
   }): Promise<void> {
     const key = runWatchKey(input.conversationId, input.run);
     const existing = this.watches.get(key);
+    if (
+      existing &&
+      (input.run.kind === "apply_queue" || input.run.kind === "apply_batch")
+    ) {
+      // The same saved job list grew within a turn (one resume written after
+      // another): one watch and one report cover them all. Its result set
+      // already holds the merged list for a restart.
+      existing.run = {
+        ...existing.run,
+        jobIds: [...new Set([...existing.run.jobIds, ...input.run.jobIds])],
+      };
+      return;
+    }
     if (existing && input.run.kind === "apply_run") {
       // Answering Needs you follows the original application, even when its
       // tool names the watch differently. Keep its operation and source.
@@ -2188,6 +2253,7 @@ export class AssistantSessionHost {
       }
       this.linkedQuestions.delete(key);
       const how = "The Needs you step is no longer waiting.";
+      const kept = await rememberedAnswerFor(this.ports, await link.need);
       const page = await this.repository.listMessages(link.conversationId, {
         limit: 60,
       });
@@ -2211,7 +2277,7 @@ export class AssistantSessionHost {
         });
         const notes = this.answeredElsewhere.get(link.conversationId) ?? [];
         notes.push(
-          `Your question "${part.prompt.slice(0, 160)}" is closed: ${how} Check the application's current state before saying it waits on anything.`,
+          `Your question "${part.prompt.slice(0, 160)}" is closed: ${how}${kept ? ` The person's answer is remembered for future forms: "${kept}" (list_form_answers has it).` : ""} Check the application's current state before saying it waits on anything.`,
         );
         this.answeredElsewhere.set(link.conversationId, notes);
       }

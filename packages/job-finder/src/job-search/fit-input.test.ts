@@ -11,6 +11,7 @@ import {
   fitContextFingerprints,
   fitContextInput,
   fitInputFingerprint,
+  hasExpiredPostingDeadline,
   LISTING_FIT_SCORER_VERSION,
 } from "./fit-input";
 import { JobDetailSchema } from "@nestor/contracts";
@@ -390,4 +391,182 @@ test("fitInputFingerprint changes when recordedOutcomes or recordedUrls are adde
     ],
   });
   expect(withOutcome).not.toBe(base);
+});
+
+test("fitInputFingerprint tracks availability, redirect, active-feed absence and sourcePostingDates without churning on volatile timestamps", () => {
+  const contextKey = fitContextFingerprint(context);
+  const job = sampleListing();
+  const base = fitInputFingerprint(contextKey, job);
+
+  // Active-feed presence does not change the fingerprint; flipping to absent does.
+  const presentRead = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      activeFeedEvidence: {
+        sourceId: "src-1",
+        sourceLabel: "Employer ATS",
+        lastSeenAt: "2026-12-10T10:00:00.000Z",
+        lastCompleteReadAt: "2026-12-10T10:00:00.000Z",
+        absentFromLatestCompleteRead: false,
+      },
+    },
+  });
+  expect(presentRead).toBe(base);
+
+  const absentRead1 = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      activeFeedEvidence: {
+        sourceId: "src-1",
+        sourceLabel: "Employer ATS",
+        lastSeenAt: "2026-12-10T10:00:00.000Z",
+        lastCompleteReadAt: "2026-12-11T10:00:00.000Z",
+        absentFromLatestCompleteRead: true,
+      },
+    },
+  });
+  const absentRead2 = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      activeFeedEvidence: {
+        sourceId: "src-1",
+        sourceLabel: "Employer ATS",
+        lastSeenAt: "2026-12-10T10:00:00.000Z",
+        lastCompleteReadAt: "2026-12-12T10:00:00.000Z",
+        absentFromLatestCompleteRead: true,
+      },
+    },
+  });
+  expect(absentRead1).not.toBe(base);
+  expect(absentRead2).toBe(absentRead1);
+
+  // ATS unavailability 404 changes the fingerprint; re-observing with a newer timestamp does not.
+  const notFound1 = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      atsAvailabilityEvidence: {
+        provider: "employer_page",
+        requestedUrl: "https://employer.test/jobs/1",
+        observedUrl: "https://employer.test/jobs/1",
+        observedAt: "2026-12-10T10:00:00.000Z",
+        reason: "http_not_found",
+        status: 404,
+        detail: "HTTP 404",
+      },
+    },
+  });
+  const notFound2 = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      atsAvailabilityEvidence: {
+        provider: "employer_page",
+        requestedUrl: "https://employer.test/jobs/1",
+        observedUrl: "https://employer.test/jobs/1",
+        observedAt: "2026-12-11T12:00:00.000Z",
+        reason: "http_not_found",
+        status: 404,
+        detail: "HTTP 404",
+      },
+    },
+  });
+  expect(notFound1).not.toBe(base);
+  expect(notFound2).toBe(notFound1);
+
+  // Generic redirect changes the fingerprint; volatile observedAt does not.
+  const redirect1 = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      applyLinkRedirectEvidence: {
+        requestedUrl: "https://employer.test/jobs/1",
+        landedUrl: "https://employer.test/careers",
+        observedAt: "2026-12-10T10:00:00.000Z",
+        differentHost: false,
+        genericOrNonPosting: true,
+      },
+    },
+  });
+  const redirect2 = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      applyLinkRedirectEvidence: {
+        requestedUrl: "https://employer.test/jobs/1",
+        landedUrl: "https://employer.test/careers",
+        observedAt: "2026-12-11T12:00:00.000Z",
+        differentHost: false,
+        genericOrNonPosting: true,
+      },
+    },
+  });
+  expect(redirect1).not.toBe(base);
+  expect(redirect2).toBe(redirect1);
+
+  // Authoritative employer sourcePostingDates changes the fingerprint.
+  const withDates = fitInputFingerprint(contextKey, {
+    ...job,
+    facts: {
+      ...job.facts,
+      sourcePostingDates: [
+        {
+          sourceKind: "employer_ats",
+          sourceId: "src-1",
+          sourceLabel: "Employer ATS",
+          url: "https://employer.test/jobs/1",
+          postedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    },
+  });
+  expect(withDates).not.toBe(base);
+});
+
+test("fitInputFingerprint flips only once an explicit posting deadline falls strictly before assessmentDate", () => {
+  const contextKey = fitContextFingerprint(context);
+  const jobWithDeadline = JobDetailSchema.parse({
+    ...sampleListing(),
+    id: 42,
+    url: "https://boards.greenhouse.io/deadline/jobs/42",
+    facts: {
+      employerPosting: {
+        pageUrl: "https://boards.greenhouse.io/deadline/jobs/42",
+        title: "Senior Engineer",
+        jobLocations: ["Remote"],
+        metadata: { validThrough: "2026-12-12" },
+      },
+    },
+    sightings: [],
+  });
+
+  // Open on Dec 10 and still open on Dec 12: no day-to-day churn.
+  expect(hasExpiredPostingDeadline(jobWithDeadline, "2026-12-10")).toBe(false);
+  expect(hasExpiredPostingDeadline(jobWithDeadline, "2026-12-12")).toBe(false);
+  const fpDec10 = fitInputFingerprint(
+    contextKey,
+    jobWithDeadline,
+    undefined,
+    "2026-12-10",
+  );
+  const fpDec12 = fitInputFingerprint(
+    contextKey,
+    jobWithDeadline,
+    undefined,
+    "2026-12-12",
+  );
+  expect(fpDec12).toBe(fpDec10);
+
+  // Strictly past validThrough on Dec 13: fingerprint flips so cached fit is not reused.
+  expect(hasExpiredPostingDeadline(jobWithDeadline, "2026-12-13")).toBe(true);
+  const fpDec13 = fitInputFingerprint(
+    contextKey,
+    jobWithDeadline,
+    undefined,
+    "2026-12-13",
+  );
+  expect(fpDec13).not.toBe(fpDec10);
 });

@@ -47,6 +47,7 @@ import {
   sourceWork,
   type SourceWork,
 } from "./source-work";
+import { markStoppedSearchSources } from "./stop-persisted-search";
 import type {
   JobSearchContext,
   JobSearchRunner,
@@ -428,16 +429,25 @@ export function createJobSearchRunner(
     if (change.cause === "application_fit" && visibleIds.length) {
       deps.store.requestDeferredFits(visibleIds);
     }
-    // Employer-page evidence marks one row stale and emits a fit change.
-    // Completed scores also emit fit changes, but are no longer due for fit.
-    const locationChanged =
+    // Employer-page location or active-feed absence evidence marks rows stale
+    // and emits a fit change. Completed scores also emit fit changes, but their
+    // fitStale flag is already cleared so they never trigger another pass.
+    const fitFactsChanged =
       change.cause === "fit" &&
-      change.ids?.length === 1 &&
-      deps.store.getJobForFit(change.ids[0]!)?.facts.employerPageLocation;
+      Boolean(change.ids?.length) &&
+      change.ids!.some((id) => {
+        const row = deps.store.getJobForFit(id);
+        return Boolean(
+          row &&
+            row.fitStale &&
+            (row.facts.employerPageLocation ||
+              row.facts.activeFeedEvidence?.absentFromLatestCompleteRead),
+        );
+      });
     if (
       change.cause === "saved_answers" ||
       change.cause === "application_fit" ||
-      locationChanged
+      fitFactsChanged
     ) {
       if (
         change.cause === "application_fit" &&
@@ -936,12 +946,9 @@ export function createJobSearchRunner(
           source.row.failedReads || source.row.partialReads
             ? "partial"
             : "done";
-      // Inventory alone is not proof of access: the selected details must
-      // also have finished, without an access or read failure.
-      const shouldCompleteAccess =
-        (source.row.state === "done" || source.row.state === "partial") &&
-        ((source.row.failedReads === 0 && !source.row.partialReads) ||
-          source.row.found > 0);
+      // Inventory alone is not proof of access or health: both collection and
+      // detail reads must settle cleanly ("done") before marking the site healthy.
+      const shouldCompleteAccess = source.row.state === "done";
       source.row.phase = null;
       const outsideWindow = source.row.outsideWindow ?? 0;
       const windowLabel =
@@ -991,6 +998,26 @@ export function createJobSearchRunner(
       // A crash cannot acknowledge work whose result was not saved.
       const accessResolved = deps.store.transaction(() => {
         const resolved = shouldCompleteAccess && source.completeAccess?.();
+        if (source.row.state === "partial" && !source.healthRecorded) {
+          const siteId = Number(source.target.id);
+          const existingSignIn = siteRows.get(siteId)?.signInState;
+          siteRows.record(
+            siteId,
+            {
+              health: "failed",
+              signInState:
+                existingSignIn === "signed_in" ||
+                existingSignIn === "not_required"
+                  ? existingSignIn
+                  : "unknown",
+              lastSearchedAt: new Date().toISOString(),
+              lane: source.row.lane ?? "browser",
+            },
+            false,
+          );
+          source.healthRecorded = true;
+          siteDirty = true;
+        }
         resultRows.put(run.record!.id, source.row);
         if (
           resultRows.settle(
@@ -1063,6 +1090,7 @@ export function createJobSearchRunner(
         },
         false,
       );
+      source.healthRecorded = true;
       siteDirty = true;
       write(source);
     };
@@ -1084,6 +1112,7 @@ export function createJobSearchRunner(
         },
         false,
       );
+      source.healthRecorded = true;
       siteDirty = true;
       write(source);
     };
@@ -1230,11 +1259,12 @@ export function createJobSearchRunner(
         )
           return;
         const pendingKind = access.pendingKind(siteId);
-        const pendingAccess = pendingKind !== null;
         const signedIn =
           pendingKind === "sign_in" ||
           (lane === "browser" &&
             siteRows.get(siteId)?.signInState === "signed_in");
+        // Defer marking health healthy until both collection and detail reads
+        // settle cleanly in markDone so partial or failed runs never show healthy.
         source.completeAccess ??= () => {
           const stillPendingKind = access.pendingKind(siteId);
           const stillPending = stillPendingKind !== null;
@@ -1245,10 +1275,6 @@ export function createJobSearchRunner(
           );
           return resolved;
         };
-        // Keep an open source access ticket pending (and avoid marking health
-        // healthy) until detail reads finish verifying access.
-        if (pendingAccess) return;
-        recordHealthy(signedIn);
       };
       const inventory = await abortable(
         deps.engine.collectSource({
@@ -1370,22 +1396,54 @@ export function createJobSearchRunner(
         source.row.state !== "needs_you" &&
         source.row.state !== "failed"
       ) {
-        // Detail reads can outlive collection. Keep only the site health fields
-        // in this callback, so it doesn't pin the collector's entire inventory.
-        const { lane: collectedLane, provider } = inventory;
-        source.completeAccess = () => {
-          const pendingKind = access.pendingKind(siteId);
-          const pendingAccess = pendingKind !== null;
-          const signedIn =
-            pendingKind === "sign_in" ||
-            (lane === "browser" &&
-              (recordedHealth !== null
-                ? recordedHealth.signInState === "signed_in"
-                : siteRows.get(siteId)?.signInState === "signed_in"));
-          const resolved = pendingAccess && access.complete(siteId);
-          recordHealthy(signedIn, pendingAccess, collectedLane, provider);
-          return resolved;
-        };
+        const hasVerifiedOutcome =
+          source.row.cards > 0 ||
+          (source.row.outsideWindow ?? 0) > 0 ||
+          inventory.resumed === true ||
+          inventory.emptyConfirmed === true;
+        if (hasVerifiedOutcome) {
+          // Detail reads can outlive collection. Keep only the site health fields
+          // in this callback, so it doesn't pin the collector's entire inventory.
+          const { lane: collectedLane, provider } = inventory;
+          source.completeAccess = () => {
+            const pendingKind = access.pendingKind(siteId);
+            const pendingAccess = pendingKind !== null;
+            const signedIn =
+              pendingKind === "sign_in" ||
+              (lane === "browser" &&
+                (recordedHealth !== null
+                  ? recordedHealth.signInState === "signed_in"
+                  : siteRows.get(siteId)?.signInState === "signed_in"));
+            const resolved = pendingAccess && access.complete(siteId);
+            recordHealthy(signedIn, pendingAccess, collectedLane, provider);
+            return resolved;
+          };
+        } else if (!source.healthRecorded) {
+          // Zero collected listings without explicit empty confirmation or
+          // prior/filtered postings is not proof of a healthy site.
+          const existing = siteRows.get(siteId);
+          if (
+            existing?.health !== "needs_sign_in" &&
+            existing?.health !== "blocked"
+          ) {
+            siteRows.record(
+              siteId,
+              {
+                health: "failed",
+                signInState:
+                  existing?.signInState === "signed_in" ||
+                  existing?.signInState === "not_required"
+                    ? existing.signInState
+                    : "unknown",
+                lastSearchedAt: new Date().toISOString(),
+                lane: source.row.lane ?? lane,
+              },
+              false,
+            );
+            source.healthRecorded = true;
+            siteDirty = true;
+          }
+        }
       }
       write(source);
       markDone(source);
@@ -1683,7 +1741,7 @@ export function createJobSearchRunner(
     });
     const run: ActiveSearch = {
       controller: new AbortController(),
-      record: null,
+      record: resume ?? null,
       fits: null,
       starting: null,
       ready,
@@ -1693,6 +1751,7 @@ export function createJobSearchRunner(
     run.starting = Promise.resolve()
       .then(async () => {
         const context = await readFitContext(run.controller.signal);
+        run.controller.signal.throwIfAborted();
         // A search's note shapes the fit of the jobs it finds; it is not a
         // reason to judge every saved job again.
         if (!sentFits.paused) syncFitContextForView(context);
@@ -1725,6 +1784,7 @@ export function createJobSearchRunner(
             ];
         let fullIds: Set<string> | undefined;
         deps.store.transaction(() => {
+          run.controller.signal.throwIfAborted();
           run.record =
             resume?.error === NESTOR_REQUEST_REJECTED_MESSAGE
               ? (deps.store.searches.setRunningError(resume.id, null) ?? resume)
@@ -1992,6 +2052,9 @@ export function createJobSearchRunner(
       });
     },
     stop() {
+      // suspend() relinquishes the store. A later shutdown callback must
+      // leave its persisted search available for the next process.
+      if (fitLifetime.signal.aborted) return;
       clearFitContinuation();
       applyCoordinator.clearDefer();
       applyCoordinator.noteApplyBusy();
@@ -1999,52 +2062,24 @@ export function createJobSearchRunner(
       recovery?.controller.abort();
       clearProfileFitRefresh();
       const markStoppedSources = (searchId: string) => {
-        deps.store.transaction(() => {
-          for (const { target, full } of resultRows.pending(searchId))
-            if (!resultRows.get(searchId, target.id))
-              resultRows.put(searchId, {
-                ...sourceWork(target, full).row,
-                state: "stopped",
-                phase: null,
-                message:
-                  "Stopped with 0 listing cards collected. Saved results are kept; Continue unfinished sites resumes remaining work.",
-              });
-          let after = 0;
-          for (;;) {
-            const page = resultRows.list({
-              searchId,
-              text: "",
-              state: null,
-              after,
-              limit: 100,
-            });
-            for (const row of page.rows)
-              if (row.state === "waiting" || row.state === "searching")
-                resultRows.put(searchId, {
-                  ...row,
-                  state: "stopped",
-                  phase: null,
-                  message: `Stopped with ${row.cards} listing cards collected. Saved results are kept; Continue unfinished sites resumes remaining work.`,
-                });
-            if (page.nextCursor === null) break;
-            after = page.nextCursor;
-          }
-        });
+        markStoppedSearchSources(deps.store, resultRows, searchId);
         revision++;
       };
-      if (!active && parked) {
-        // Stop on a parked search ends it as stopped, its saved results kept.
-        parked = null;
-        fitRefused = false;
-        if (search?.state === "running") {
-          markStoppedSources(search.id);
-          search =
-            deps.store.searches.finish(search.id, "stopped", null) ?? search;
+      if (!active) {
+        if (parked || search?.state === "running") {
+          // Stop on a parked or interrupted running search ends it as stopped,
+          // preserving its saved results and durable queues.
+          parked = null;
+          fitRefused = false;
+          if (search?.state === "running") {
+            markStoppedSources(search.id);
+            search =
+              deps.store.searches.finish(search.id, "stopped", null) ?? search;
+          }
+          notify(true);
         }
-        notify(true);
         return;
       }
-      if (!active) return;
       const run = active;
       run.flush?.();
       if (run.record) {
@@ -2052,7 +2087,12 @@ export function createJobSearchRunner(
       }
       run.controller.abort();
       run.setReady(null);
-      finish(run, "stopped");
+      if (run.record) {
+        finish(run, "stopped");
+      } else {
+        if (active === run) active = null;
+        notify(true);
+      }
     },
     suspend() {
       fitLifetime.abort();
@@ -2476,11 +2516,20 @@ export function createJobSearchRunner(
       return result;
     },
   } satisfies JobSearchRunner;
-  if (search?.state === "running")
-    void begin(search.settings, undefined, search).catch((error: unknown) => {
+  if (search?.state === "running") {
+    const resumed = begin(search.settings, undefined, search);
+    const resumedRun = active as ActiveSearch | null;
+    void resumed.catch((error: unknown) => {
+      if (
+        fitLifetime.signal.aborted ||
+        resumedRun?.controller.signal.aborted ||
+        search?.state === "stopped"
+      ) {
+        return;
+      }
       recoveryError = errorMessage(error);
       notify(true);
     });
-  else scheduleRateLimitContinuation();
+  } else scheduleRateLimitContinuation();
   return runner;
 }

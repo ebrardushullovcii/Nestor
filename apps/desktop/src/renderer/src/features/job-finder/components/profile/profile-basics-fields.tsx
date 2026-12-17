@@ -10,6 +10,7 @@ import {
   ProfileFieldHint,
   ProfileInput,
 } from "./profile-form-primitives";
+import { ProfileOptionalSection } from "./profile-optional-section";
 
 /**
  * The one canonical Basics field list. Guided setup and Profile › Basics both
@@ -431,5 +432,77 @@ export function ProfileBasicsFields(props: {
         </Field>
       </BasicsGroup>
     </div>
+  );
+}
+
+/**
+ * Shared optional personal details (time zone, secondary email, extra website)
+ * rendered under both Profile › Basics and Guided setup › Basics so imported
+ * values can be reviewed and edited before saving on either surface.
+ */
+export function ProfileMorePersonalDetailsSection(props: {
+  idPrefix: string;
+  profileForm: UseFormReturn<ProfileEditorValues>;
+}) {
+  const { control, register } = props.profileForm;
+  const fieldId = (field: string) => `${props.idPrefix}-${field}`;
+  const secondaryEmailValue =
+    useWatch({ control, name: "identity.secondaryEmail" }) ?? "";
+  const secondaryEmailValidationMessage = getProfileEmailValidationMessage(
+    secondaryEmailValue,
+    "Secondary email",
+  );
+  const secondaryEmailErrorId = `${fieldId("secondary-email")}-error`;
+
+  return (
+    <ProfileOptionalSection
+      description="Keep the main profile focused on the details Job Finder uses most often. Open this only when an application needs the extras."
+      title="More personal details"
+    >
+      <div className="grid gap-(--gap-content) md:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor={fieldId("time-zone")}>Time zone</FieldLabel>
+          <ProfileInput
+            id={fieldId("time-zone")}
+            placeholder="e.g. Europe/Berlin or CET (UTC+1)"
+            {...register("identity.timeZone")}
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={fieldId("secondary-email")}>
+            Secondary email
+          </FieldLabel>
+          <ProfileInput
+            aria-describedby={
+              secondaryEmailValidationMessage
+                ? secondaryEmailErrorId
+                : undefined
+            }
+            aria-invalid={secondaryEmailValidationMessage ? true : undefined}
+            id={fieldId("secondary-email")}
+            inputMode="email"
+            placeholder="Optional"
+            type="email"
+            {...register("identity.secondaryEmail")}
+          />
+          {secondaryEmailValidationMessage ? (
+            <p
+              className="text-xs leading-5 text-destructive"
+              id={secondaryEmailErrorId}
+              role="alert"
+            >
+              {secondaryEmailValidationMessage}
+            </p>
+          ) : null}
+        </Field>
+        <div className="md:col-span-2">
+          <ProfileWebsiteField
+            extra
+            id={fieldId("extra-website")}
+            profileForm={props.profileForm}
+          />
+        </div>
+      </div>
+    </ProfileOptionalSection>
   );
 }

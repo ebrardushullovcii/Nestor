@@ -502,8 +502,12 @@ describe("runReplyCheckAgent", () => {
       knownWebmail: { name: string; url: string }[];
     };
     expect(facts.lastCompletedCheckAt).toBe("2026-12-12T08:00:00.000Z");
-    expect(facts.applicationColumns.at(-1)).toBe("lastMailboxEventDate");
-    expect(facts.trackedApplications[0]?.at(-1)).toBe("2026-12-05");
+    expect(facts.applicationColumns.slice(-2)).toEqual([
+      "lastMailboxEventDate",
+      "mailboxReceipt",
+    ]);
+    expect(facts.trackedApplications[0]?.at(-2)).toBe("2026-12-05");
+    expect(facts.trackedApplications[0]?.at(-1)).toBeNull();
     const history = vi.mocked(llmClient.chatWithTools).mock.calls[1]?.[0]
       .find((message) => message.role === "tool" && message.toolCallId === "history");
     expect(JSON.parse(String(history?.content))).toMatchObject([{
@@ -514,7 +518,7 @@ describe("runReplyCheckAgent", () => {
     expect(system).toMatch(/after:YYYY\/MM\/DD or newer_than/);
     expect(system).toMatch(/via Greenhouse", Workday, Lever, Ashby/);
     expect(system).toMatch(/no-reply/);
-    expect(system).toMatch(/Ignore only messages that merely acknowledge submission/);
+    expect(system).toMatch(/only acknowledges submission .* is not a finding; it is a receipt/);
     expect(system).toMatch(/rescheduleFindingKey/);
     expect(system).toMatch(/cancelFindingKeys/);
     expect(system).toMatch(/preview snippets/);
@@ -633,5 +637,100 @@ describe("runReplyCheckAgent", () => {
     expect(result.mailboxStatus).toBe("available");
     expect(seenPrompts.join("\n")).toContain("Mark as unread");
     expect(seenPrompts.join("\n")).toContain("Preserve the person's unread state");
+  });
+});
+
+describe("runReplyCheckAgent receipts", () => {
+  function tracked(
+    jobId: number,
+    mailboxReceipt: ReplyCheckTrackedApplication["mailboxReceipt"],
+  ): ReplyCheckTrackedApplication {
+    return {
+      jobId,
+      company: `Employer ${jobId}`,
+      title: `Role ${jobId}`,
+      location: "Remote",
+      url: `https://employer.example/jobs/${jobId}`,
+      applyUrl: null,
+      status: "applied",
+      statusSource: "apply",
+      appliedAt: "2026-12-14T10:00:00Z",
+      statusAt: "2026-12-14T10:00:00Z",
+      manualStatusAt: null,
+      archivedAt: null,
+      events: [],
+      mailboxReceipt,
+    };
+  }
+
+  it("tells the model each send's receipt state and keeps one receipt per sent application", async () => {
+    const { hands } = fakeHands(observation());
+    const { llmClient } = scriptedLlm([
+      {
+        toolCalls: [
+          {
+            id: "f",
+            name: "finish_reply_check",
+            arguments: JSON.stringify({
+              mailboxStatus: "available",
+              findings: [],
+              ambiguous: [],
+              receipts: [
+                { jobId: 201, result: "no_receipt_observed" },
+                {
+                  jobId: 201,
+                  result: "receipt_observed",
+                  receivedAt: "2026-12-14T10:14:00Z",
+                },
+                { jobId: 201, result: "no_receipt_observed" },
+                // Nestor recorded no send for this role.
+                { jobId: 202, result: "receipt_observed" },
+                // Not a tracked application.
+                { jobId: 999, result: "receipt_observed" },
+                { jobId: 203, result: "no_receipt_observed" },
+              ],
+            }),
+          },
+        ],
+      },
+    ]);
+
+    const result = await runReplyCheckAgent({
+      hands,
+      llmClient,
+      mailboxUrl: "http://127.0.0.1:47950/reply-mailbox/synth/inbox",
+      candidateName: "Riley Synthetic",
+      candidateEmail: "synthetic@example.test",
+      applications: [
+        tracked(201, "awaiting"),
+        tracked(202, null),
+        { ...tracked(203, "awaiting"), appliedAt: "2026-10-17T10:00:00Z" },
+      ],
+      lastCompletedCheckAt: "2026-12-13T10:00:00Z",
+      nowIso: "2026-12-14T12:00:00Z",
+      timeZone: "Europe/Berlin",
+      signal: new AbortController().signal,
+    });
+
+    const [messages] = vi.mocked(llmClient.chatWithTools).mock.calls[0];
+    const system = String(messages[0]?.content);
+    const facts = JSON.parse(String(messages[1]?.content)) as {
+      trackedApplications: unknown[][];
+    };
+    expect(facts).toMatchObject({
+      pendingReceipts: { count: 2, earliestAppliedDate: "2026-10-17" },
+    });
+    expect(facts.trackedApplications.map((row) => row.at(-1))).toEqual([
+      "awaiting",
+      null,
+      "awaiting",
+    ]);
+    expect(system).toMatch(/Receipts:/);
+    expect(system).toMatch(/minutes to hours after the send/);
+    expect(system).toMatch(/leave that application out so the next check looks again/);
+    expect(result.receipts).toEqual([
+      { jobId: 201, result: "receipt_observed", receivedAt: "2026-12-14T10:14:00Z" },
+      { jobId: 203, result: "no_receipt_observed", receivedAt: null },
+    ]);
   });
 });

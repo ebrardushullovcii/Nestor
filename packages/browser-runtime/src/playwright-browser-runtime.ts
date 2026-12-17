@@ -351,6 +351,7 @@ export function buildAgentDiscoveryConfig(
 ): AgentConfig {
   return {
     source,
+    ...(agentOptions.companion ? { companion: agentOptions.companion } : {}),
     ...(agentOptions.requestedListing
       ? { requestedListing: agentOptions.requestedListing }
       : {}),
@@ -1780,10 +1781,11 @@ export function createBrowserAgentRuntime(
       attachments: PreparedFormAttachment[];
       guard: (page: Page) => Promise<unknown>;
       snapshot?: PreparedFormSnapshot;
+      reopenedStep?: ApplicationPageState["reopenedStep"];
       saved?: PreparedApplicationForm;
       /** The caller can refill this form, so its page may close without a snapshot. */
       refillable?: boolean;
-      /** Paused Needs-you forms refill on resume and do not use exact snapshot reopen. */
+      /** No exact snapshot for this question-only pause. Resume uses the saved review. */
       refillOnly?: boolean;
       /** Live caller check: returns false if closing would lose unrecoverable or post-send state. */
       canReclaim?: () => boolean;
@@ -2108,6 +2110,7 @@ export function createBrowserAgentRuntime(
       let pending = recoveringForms.get(key);
       if (!pending) {
         const snapshot = recovery.snapshot;
+        delete recovery.reopenedStep;
         pending = (async () => {
           let failure:
             | "form_changed"
@@ -2118,6 +2121,9 @@ export function createBrowserAgentRuntime(
             snapshot,
             files: recovery.files,
             guard: recovery.guard,
+            onStepReset: (step) => {
+              recovery.reopenedStep = step;
+            },
             onProgress: (phase) => onProgress?.({ resultId: key, phase }),
             onFailure: (reason) => {
               failure = reason;
@@ -3195,11 +3201,41 @@ export function createBrowserAgentRuntime(
       }
     },
     async readRenderedPage(url, readOptions) {
-      return readRenderedPageHtml(
-        await getContext(readOptions?.signal),
-        url,
-        readOptions,
+      const context = await getContext(readOptions?.signal);
+      let releaseReservedTab: (() => void) | null = null;
+      let releasePageUse: (() => void) | null = null;
+      const pageAbortBinding = createDiscoveryPageAbortBinding(
+        readOptions?.signal,
       );
+      try {
+        if (usesEmbeddedBrowserHost) {
+          releaseReservedTab = await reserveEmbeddedApplicationTab(
+            context,
+            readOptions?.signal,
+            undefined,
+            undefined,
+            hostTabCount,
+            hostWorkingTabCount,
+            hostHasCapacity,
+            6,
+          );
+        }
+        return await readRenderedPageHtml(context, url, {
+          ...readOptions,
+          onPage: async (page) => {
+            releaseReservedTab?.();
+            releaseReservedTab = null;
+            releasePageUse?.();
+            releasePageUse = usePage(page);
+            pageAbortBinding.onPageResolved(page);
+            await readOptions?.onPage?.(page);
+          },
+        });
+      } finally {
+        releaseReservedTab?.();
+        (releasePageUse as (() => void) | null)?.();
+        pageAbortBinding.dispose();
+      }
     },
     getSessionState(source) {
       return Promise.resolve(
@@ -3300,6 +3336,7 @@ export function createBrowserAgentRuntime(
     },
     observeApplicationForm: observeApplicationFormForSource,
     getApplicationPageState: (_source, key) => applicationPageState(key),
+    hasSavedApplicationForm: (_source, key) => formRecovery.get(key)?.saved !== undefined,
     async reopenApplicationPage(_source, key, onProgress) {
       const state = await applicationPageState(key);
       if (state.state === "needs_preparing") {
@@ -3318,7 +3355,15 @@ export function createBrowserAgentRuntime(
         await closePrepareOnlyFinalActionWindow(page);
         await focusPreparedApplicationPage(preparedApplicationPages, key);
         onProgress?.({ resultId: key, phase: "ready" });
-        return { resultId: key, state: "open", reason: null };
+        const recovery = formRecovery.get(key);
+        const reopenedStep = recovery?.reopenedStep;
+        if (recovery) delete recovery.reopenedStep;
+        return {
+          resultId: key,
+          state: "open",
+          reason: null,
+          ...(reopenedStep ? { reopenedStep } : {}),
+        };
       } catch {
         const failed = await applicationPageState(key);
         onProgress?.({
@@ -3426,6 +3471,9 @@ export function createBrowserAgentRuntime(
         if (recoveryUnavailable.has(key) || recovery.refillOnly)
           return await closeForRefill();
         const snapshot = await capturePreparedForm(page).catch(() => null);
+        // A local wizard can have an identical URL and all the same fields
+        // on every step. A refill cannot recreate its in-memory navigation.
+        if (snapshot?.step && snapshot.step.index > 1) return false;
         // A form saved for restarts must carry its files' identities, or it
         // would come back unable to attach them; keep the live page instead.
         const attachments =
@@ -3686,10 +3734,12 @@ export function createBrowserAgentRuntime(
     persistNativePreparedForm(_source, pageBindingKey, input) {
       return persistNativePreparedForm(pageBindingKey, input);
     },
-    async readApplicationPageWithPerson(_source, pageBindingKey) {
+    async readApplicationPageWithPerson(_source, pageBindingKey, readOptions) {
       if (!preparedPagesWithPerson.has(pageBindingKey)) return null;
       const page = preparedApplicationPages.get(pageBindingKey);
       if (!page || page.isClosed()) return null;
+      if (readOptions?.onlyIfSendPressed && !(await sendPressedOn(page)))
+        return null;
       return readRawApplyPage(page);
     },
     releaseApplicationPageBinding: (_source, key) =>
@@ -4364,10 +4414,19 @@ export function createBrowserAgentRuntime(
           // Uncertain sends live in the ledger and are covered by the live
           // caller check. Execution outcomes here are application stages.
           const safeForWaitingRecovery = executionResult.outcome !== "submitted";
+          // A question-only pause can keep a native form just like Ready.
+          // Never reconstruct a login, site challenge or post-send handoff.
+          const waitingForAnswer =
+            executionResult.state === "paused" &&
+            executionResult.outcome === null &&
+            executionResult.submittedAt === null &&
+            input.restorableByRefill === true &&
+            (executionResult.blocker === null ||
+              executionResult.blocker.code === "missing_candidate_answer");
 
           if (
             input.applicationPageBindingKey &&
-            executionResult.state === "ready" &&
+            (executionResult.state === "ready" || (waitingForAnswer && preparedFormStore)) &&
             safeForWaitingRecovery &&
             preparedApplicationPages.has(input.applicationPageBindingKey)
           ) {
@@ -4464,6 +4523,8 @@ export function createBrowserAgentRuntime(
             const recovery = formRecovery.get(input.applicationPageBindingKey);
             if (recovery) {
               recovery.refillable = true;
+              if (waitingForAnswer && !recovery.saved?.snapshot)
+                recovery.refillOnly = true;
               if (liveReclaimCheck) recovery.canReclaim = liveReclaimCheck;
             } else {
               formRecovery.set(input.applicationPageBindingKey, {

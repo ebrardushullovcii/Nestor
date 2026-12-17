@@ -474,6 +474,30 @@ describe.each(["pdfjs_text", "local_pdf_layout"] as const)("%s", (parser) => {
       }
     },
   );
+
+  layoutTest(
+    "reads synthetic international CV PDFs with backup phone, secondary email, location and EUR pay cleanly",
+    async () => {
+      const nadia = await parse(
+        path.join(personas, "nadia-lindholm-synthetic.pdf"),
+      );
+      expect(nadia.fullText).toContain("Nadia Lindholm");
+      expect(nadia.fullText).toContain("Copenhagen, Denmark");
+      expect(nadia.fullText).toContain("nadia.lindholm@example.test");
+      expect(nadia.fullText).toContain("nadia.alt@example.test");
+      expect(nadia.fullText).toContain("+45 31 55 01 42");
+      expect(nadia.fullText).toContain("+49 170 555 0198");
+      expect(nadia.fullText).toContain("EUR 85,000");
+
+      const marta = await parse(
+        path.join(personas, "marta-kovalenko-inference-synthetic.pdf"),
+      );
+      expect(marta.fullText).toContain("Marta Kovalenko");
+      expect(marta.fullText).toContain("Berlin, Germany");
+      expect(marta.fullText).toContain("+49 30 5550 1842");
+      expect(marta.fullText).toContain("+48 500 555 014");
+    },
+  );
 });
 
 test("measures the printed last page rather than the first or a word estimate", async () => {

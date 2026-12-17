@@ -1,9 +1,13 @@
 import { JOB_FINDER_SETTINGS_SECTIONS } from "@nestor/contracts";
 import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
-import { JOB_FINDER_ROUTE_PATHS } from "../../lib/job-finder-route-hrefs";
+import {
+  JOB_FINDER_ROUTE_PATHS,
+  SETTINGS_RESUME_LEVEL_ANCHOR_ID,
+} from "../../lib/job-finder-route-hrefs";
 import type {
   JobFinderSettings,
+  ResumeApproach,
   ResumeTemplateDefinition,
   UpdateApplicationDefaultsInput,
   UpdateWorkspaceBehaviorInput,
@@ -14,19 +18,19 @@ import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
 import { SettingsRow } from "./settings-row";
 import { SettingsWriteOnShortlist } from "./settings-write-on-shortlist";
+import { SettingsResumeLevel } from "./settings-resume-level";
 import {
   hasOutstandingSectionChanges,
   useSettingsSectionSave,
 } from "./settings-section-save";
 
 /**
- * The look of a tailored resume: template and font.
- *
- * Whether a job gets a tailored resume at all, and how far the rewrite may
- * go, is an AI behavior choice and lives in that section. This one only
- * decides what the PDF looks like once it is written. Picking a template
- * or font saves it at once, like every other Settings choice; the Save
- * button remains only to retry a failed save.
+ * Every resume choice in one place: the level new jobs are written at
+ * (Original, Light, Tailored, Aggressive), the template and font of the
+ * PDF, and whether a resume starts writing when a job is shortlisted. They
+ * were split between Profile and Settings, and people could not find the
+ * level. Each choice saves the moment it is picked; the Save button remains
+ * only to retry a failed template or font save.
  */
 
 export const SETTINGS_RESUME_LOOK_LABEL =
@@ -57,6 +61,10 @@ interface SettingsApplicationDefaultsSectionProps {
     input: UpdateApplicationDefaultsInput,
   ) => Promise<boolean | void> | void;
   settings: JobFinderSettings;
+  /** Saves the resume level for newly shortlisted jobs at once. */
+  onUpdateResumeApproach?: (
+    approach: ResumeApproach,
+  ) => Promise<boolean | void> | void;
   /** Saves the resume-writing switch at once. */
   onUpdateWorkspaceBehavior?: (
     input: UpdateWorkspaceBehaviorInput,
@@ -66,6 +74,7 @@ interface SettingsApplicationDefaultsSectionProps {
 export function SettingsApplicationDefaultsSection({
   availableResumeTemplates,
   onUpdateApplicationDefaults,
+  onUpdateResumeApproach,
   onUpdateWorkspaceBehavior,
   settings,
 }: SettingsApplicationDefaultsSectionProps) {
@@ -154,10 +163,10 @@ export function SettingsApplicationDefaultsSection({
             {SETTINGS_RESUME_LOOK_LABEL}
           </h3>
           <p className="text-(length:--text-description) leading-5 text-foreground-soft">
+            How far each new job’s resume may go from yours, and how it looks.
             The template is the default for new tailored resumes. The font
             applies to every generated resume, and changing it means approving
-            existing drafts again. The resume level lives in Profile, under
-            Preferences, and your files are in{" "}
+            existing drafts again. Your files are in{" "}
             <Link
               className="text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
               to={JOB_FINDER_ROUTE_PATHS.profile}
@@ -175,6 +184,28 @@ export function SettingsApplicationDefaultsSection({
           effect="Template changes apply to new drafts. Font changes apply to all generated resumes."
         />
       </div>
+
+      {onUpdateResumeApproach ? (
+        <div
+          className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4"
+          id={SETTINGS_RESUME_LEVEL_ANCHOR_ID}
+          tabIndex={-1}
+        >
+          <div className="grid min-w-0 gap-1">
+            <h4 className="text-(length:--text-body) font-medium text-foreground">
+              Resume level
+            </h4>
+            <p className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft">
+              The level new shortlisted jobs use. You can still change one
+              job’s level on Shortlisted.
+            </p>
+          </div>
+          <SettingsResumeLevel
+            onUpdateResumeApproach={onUpdateResumeApproach}
+            settings={settings}
+          />
+        </div>
+      ) : null}
 
       <div className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4">
         <h4

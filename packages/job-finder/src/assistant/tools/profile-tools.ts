@@ -59,6 +59,7 @@ export const PROFILE_EDITING_RULES = [
   "Form answers are read and saved only in Needs you: list_needs_you, answer_need and the Needs you saved-answer commands. Keep structured eligibility and resume facts in Profile. Never invent personal answers or save them for later without the person choosing it.",
   "The resume level for jobs shortlisted from now on is set_resume_approach: original_resume, conservative (Light), balanced (Tailored) or aggressive.",
   "Never invent experience, credentials, dates, pay currency or metrics.",
+  "For pay changes, prefer replace_compensation_preferences_fields; if using replace_search_preferences_fields, include salaryCurrency.",
   "Setup readiness comes from the setup data returned by read_profile and edit_profile. When setup.status is completed, guided setup is already finished and nothing is required to finish it; any unfilled profile details are optional for future applications. Otherwise check setup.blockers and setup.requiredReviewItems before saying setup is ready to finish. Fill a missing headline from the person's stated target focus when setting up their profile; do not invent past experience. Tell them any remaining required step plainly; a phone number is not required when an email is saved. When the person asks to finish a ready setup, call finish_profile_setup; it saves completion without starting a search.",
   "During unfinished setup, ask only for setup.missingWorkEligibilityAnswers: where the person is legally authorized to work and whether employer visa sponsorship is needed. Existing explicit saved answers count; never ask for an answered item again. Relocation, notice period, availability, remote eligibility and work-mode preferences are optional and must never be described as required setup answers.",
   "For a scanned resume, read_profile section review returns the visual extraction's values and evidence for both saved and pending details, even when read_document has no text. Inspect those results before saying the scan is unreadable. Zero pending suggestions means none needs review; inspect the current import outcome counts and saved profile before reporting what was extracted. Use resolve_import_suggestion for explicit authorized, unambiguous confirmations; leave conflicts or uncertain values for the person rather than accepting every scan suggestion automatically.",
@@ -85,8 +86,11 @@ const PREFERENCE_LABELS: Record<string, string> = {
   targetCompanyStages: "Company stages.",
   companyBlacklist: "Companies to avoid.",
   companyWhitelist: "Preferred companies.",
-  minimumSalaryUsd: "Minimum yearly pay in USD; null clears it.",
-  targetSalaryUsd: "Target yearly pay in USD; null clears it.",
+  salaryCurrency: "ISO pay currency (e.g. EUR, USD).",
+  minimumSalaryUsd:
+    "Min yearly pay in salaryCurrency (null clears); use replace_compensation_preferences_fields.",
+  targetSalaryUsd:
+    "Target yearly pay in salaryCurrency (null clears); use replace_compensation_preferences_fields.",
 };
 const PREFERENCE_ORDER = Object.keys(PREFERENCE_LABELS);
 function preferenceRank(key: string): number {
@@ -150,7 +154,7 @@ function profileOperationJsonSchema(
             ...(key === "employmentTypes" || key === "employmentType"
               ? {
                   description:
-                    "Standard labels: Full-time, Part-time, Contract, Internship, Temporary (not snake_case); custom wording allowed.",
+                    "Full-time, Part-time, Contract, Internship, Temporary (not snake_case), or custom.",
                 }
               : preferences && PREFERENCE_LABELS[key]
                 ? { description: PREFERENCE_LABELS[key] }
@@ -349,6 +353,7 @@ function preferences(searchPreferences: JobSearchPreferences) {
     targetCompanyStages: searchPreferences.targetCompanyStages,
     companyBlacklist: searchPreferences.companyBlacklist,
     companyWhitelist: searchPreferences.companyWhitelist,
+    salaryCurrency: searchPreferences.salaryCurrency,
     compensation: searchPreferences.compensation,
     tailoringMode: searchPreferences.tailoringMode,
   };

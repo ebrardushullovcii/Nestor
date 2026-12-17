@@ -106,6 +106,26 @@ test("saved answers are accepted only after an exact readback", async () => {
   expect(changed.close).toHaveBeenCalledOnce();
 });
 
+test("legacy snapshots without a position still verify answers on a wizard", async () => {
+  const current = { ...snapshot, step: { index: 1, total: 4 } };
+  const h = setup(current, current);
+  expect(await restorePreparedForm({ ...h, snapshot, files: [] })).toBe(h.page);
+});
+
+test("an answer mismatch or changed wizard never qualifies for step recovery", async () => {
+  const saved = { ...snapshot, step: { index: 4, total: 4 } };
+  for (const restored of [
+    { ...snapshot, step: { index: 1, total: 3 } },
+    { ...snapshot, step: { index: 1, total: 4 }, fields: [{ ...snapshot.fields[0]!, value: "" }] },
+  ]) {
+    const h = setup(restored, restored);
+    const onStepReset = vi.fn();
+    expect(await restorePreparedForm({ ...h, snapshot: saved, files: [], onStepReset })).toBeNull();
+    expect(onStepReset).not.toHaveBeenCalled();
+    expect(h.close).toHaveBeenCalledOnce();
+  }
+});
+
 test("a stalled reopen closes its recovery tab and releases the caller", async () => {
   vi.useFakeTimers();
   try {

@@ -1,6 +1,7 @@
 import { createProfileCommandHandlers } from "./profile-commands";
 import type { SiteProfileService } from "./site-profile-service";
 import { createSourceLeadReader } from "./source-leads";
+import { stopPersistedRunningSearch } from "./job-search/stop-persisted-search";
 import {
   detectProviderKeyForUrl,
   probeJobSources,
@@ -171,6 +172,8 @@ export function createJobCommandRunner(deps: {
   siteProfiles?: () => Promise<Pick<SiteProfileService, "start" | "stop" | "open">>;
   /** The runner if it already exists, so status reads never start it. */
   currentSearch?: () => JobSearchControl | null;
+  /** Called when Stop arrives while no runner is loaded yet (e.g. cold or booting resume). */
+  onStopPendingSearch?: () => void;
   /** Resolved AI scorer model/provider metadata for cost preview disclosure. */
   readScorerRoute?: () =>
     | { model?: string | null; provider?: string | null }
@@ -454,7 +457,13 @@ export function createJobCommandRunner(deps: {
       return runner.status();
     },
     stop_search: () => {
-      current()?.stop();
+      const active = current();
+      if (active) {
+        active.stop();
+      } else {
+        stopPersistedRunningSearch(store);
+        deps.onStopPendingSearch?.();
+      }
       return status();
     },
     retry_fit: async () => {

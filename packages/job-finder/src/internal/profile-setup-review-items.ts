@@ -4,6 +4,7 @@ import {
   evaluateProfileSetupReadiness,
   hasProfileSetupPlaceholderValue,
   type CandidateProfile,
+  savedCurrencyForResumeImport,
   type JobSearchPreferences,
   type ProfileReviewItem,
   type ProfileSetupState,
@@ -93,19 +94,8 @@ function getCurrentTargetValue(
         target.key as keyof CandidateProfile["professionalSummary"]
       ];
     case "search_preferences":
-      if (target.key === "salaryCurrency") {
-        if (
-          searchPreferences.compensation.currencyStatus ===
-            "needs_clarification" &&
-          !searchPreferences.compensation.currency
-        ) {
-          return null;
-        }
-        return (
-          searchPreferences.compensation.currency ??
-          searchPreferences.salaryCurrency
-        );
-      }
+      if (target.key === "salaryCurrency")
+        return savedCurrencyForResumeImport(searchPreferences);
       return searchPreferences[target.key as keyof JobSearchPreferences];
     case "narrative":
       return profile.narrative[

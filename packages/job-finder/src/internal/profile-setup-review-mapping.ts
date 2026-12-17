@@ -266,20 +266,36 @@ export function shouldIncludeCandidateInSetupReview(
 ): boolean {
   switch (candidate.target.section) {
     case "identity":
-      return ["fullName", "headline", "summary", "yearsExperience"].includes(
-        candidate.target.key,
-      );
+      return [
+        "fullName",
+        "middleName",
+        "headline",
+        "summary",
+        "yearsExperience",
+        "dateOfBirth",
+        "citizenshipCountries",
+      ].includes(candidate.target.key);
     case "contact":
       return [
         "email",
+        "secondaryEmail",
         "phone",
+        "backupPhone",
         "linkedinUrl",
         "portfolioUrl",
         "githubUrl",
         "personalWebsiteUrl",
       ].includes(candidate.target.key);
     case "location":
-      return candidate.target.key === "currentLocation";
+      return [
+        "currentLocation",
+        "currentCity",
+        "currentRegion",
+        "currentCountry",
+        "streetAddress",
+        "postalCode",
+        "timeZone",
+      ].includes(candidate.target.key);
     case "skill":
       return candidate.target.key === "skills";
     case "search_preferences":

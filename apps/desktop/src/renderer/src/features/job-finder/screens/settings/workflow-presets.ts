@@ -34,7 +34,6 @@ export const WORKFLOW_PRESETS: readonly WorkflowPresetDefinition[] = [
       "Send for me",
       "Daily run on",
       `Good (${JOB_FIT_BANDS.good}+)`,
-      "30/day cap",
       surface === "settings"
         ? "Keeps your current resume level"
         : "Tailored resumes",
@@ -49,7 +48,6 @@ export const WORKFLOW_PRESETS: readonly WorkflowPresetDefinition[] = [
     highlights: () => [
       "Fill in for me",
       `Strong (${JOB_FIT_BANDS.strong}+)`,
-      "5/day cap",
       "Tailored (or Light)",
       "Review resumes before applying",
     ],
@@ -100,7 +98,6 @@ export function resolveWorkflowPresetPatch(
       dailyRun: {
         enabled: true,
         minFit: JOB_FIT_BANDS.good,
-        dailySendCap: 30,
       },
       resumeApproach,
     };
@@ -128,7 +125,6 @@ export function resolveWorkflowPresetPatch(
     dailyRun: {
       enabled: false,
       minFit: JOB_FIT_BANDS.strong,
-      dailySendCap: 5,
     },
     resumeApproach,
   };
@@ -160,8 +156,7 @@ export function detectActiveWorkflowPreset(input: {
     mode === "autonomous_submit" &&
     selectivity === "balanced" &&
     dailyRun.schedule.enabled &&
-    effectiveMinFit === JOB_FIT_BANDS.good &&
-    dailyRun.schedule.dailySendCap === 30
+    effectiveMinFit === JOB_FIT_BANDS.good
   ) {
     return "apply_at_scale";
   }
@@ -176,8 +171,7 @@ export function detectActiveWorkflowPreset(input: {
     writeOnShortlist &&
     curatedApproachMatch &&
     !dailyRun.schedule.enabled &&
-    effectiveMinFit === JOB_FIT_BANDS.strong &&
-    dailyRun.schedule.dailySendCap === 5
+    effectiveMinFit === JOB_FIT_BANDS.strong
   ) {
     return "curated_high_craft";
   }

@@ -603,6 +603,16 @@ export function ShortlistedScreen() {
           text,
           allSelected: selection.all,
           except: selection.all ? [...selection.ids] : [],
+          // Select all spans unloaded rows too: the Assistant acts on this
+          // exact choice, as the list's own bulk actions do.
+          ...(selection.all
+            ? {
+                selection: {
+                  filter: latest.current.filter,
+                  except: [...selection.ids],
+                },
+              }
+            : {}),
         }),
         campaignId: null,
       },

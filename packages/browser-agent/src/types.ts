@@ -12,6 +12,7 @@ import type {
   KnownJobUrlLookup,
   CandidateProfile,
   AgentDiscoveryProgress,
+  DiscoveryCompanion,
   EligibilityConflictBehavior,
   JobSource,
   SavedFitAnswer,
@@ -58,6 +59,7 @@ export interface AgentPromptContext {
 }
 
 export interface AgentConfig extends BrowserPermissionPolicy {
+  companion?: DiscoveryCompanion;
   /** Identity of the one listing being read, rather than a source search. */
   requestedListing?: {
     url: string;

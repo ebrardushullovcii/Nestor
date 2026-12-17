@@ -428,12 +428,37 @@ export const ReplyCheckAmbiguousSchema = z
   .strict();
 export type ReplyCheckAmbiguous = z.infer<typeof ReplyCheckAmbiguousSchema>;
 
+/**
+ * Where the mailbox check stands on a sent application's own receipt email
+ * (the employer's "we received your application"): still to look for, seen,
+ * or looked for after it would normally have arrived and not seen.
+ */
+export const mailboxReceiptStateValues = [
+  "awaiting",
+  "receipt_observed",
+  "no_receipt_observed",
+] as const;
+export const MailboxReceiptStateSchema = z.enum(mailboxReceiptStateValues);
+export type MailboxReceiptState = z.infer<typeof MailboxReceiptStateSchema>;
+
+/** What one mailbox check found for one sent application's receipt email. */
+export const ReplyCheckReceiptSchema = z
+  .object({
+    jobId: JobIdSchema,
+    result: z.enum(["receipt_observed", "no_receipt_observed"]),
+    receivedAt: z.string().datetime({ offset: true }).nullable().default(null),
+  })
+  .strict();
+export type ReplyCheckReceipt = z.infer<typeof ReplyCheckReceiptSchema>;
+
 export const ReplyCheckAgentResultSchema = z
   .object({
     mailboxStatus: z.enum(["available", "signed_out", "unavailable"]),
     statusNote: z.string().trim().max(400).nullable().default(null),
     findings: z.array(ReplyCheckFindingSchema).default([]),
     ambiguous: z.array(ReplyCheckAmbiguousSchema).default([]),
+    /** Receipt emails for sent applications; omitted means none were reported. */
+    receipts: z.array(ReplyCheckReceiptSchema).optional(),
   })
   .strict();
 export type ReplyCheckAgentResult = z.infer<typeof ReplyCheckAgentResultSchema>;

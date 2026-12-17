@@ -2,10 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   isOpaqueUrlSecretValue,
   sanitizeRecordedUrl,
+  sanitizeReopenUrl,
   stripUrlCredentials,
 } from "./url-sanitization";
 
 describe("url-sanitization", () => {
+  it("keeps the posting identity but excludes mailbox, one-use paths and challenge state from reopen links", () => {
+    expect(sanitizeReopenUrl(
+      "https://example.test/apply?job=42&token=secret&__cf_chl_tk=abc#challenge",
+    )).toBe("https://example.test/apply?job=42");
+    expect(sanitizeReopenUrl("https://example.test/verify/ExampleToken123")).toBeNull();
+    expect(sanitizeReopenUrl("https://mail.google.com/mail/u/0/")).toBeNull();
+  });
+
   it("preserves legitimate posting and requisition ID query shapes", () => {
     const cases = [
       "https://boards.greenhouse.test/acme/jobs/4123456?gh_jid=4123456",

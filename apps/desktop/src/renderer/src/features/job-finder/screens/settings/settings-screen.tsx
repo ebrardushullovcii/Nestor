@@ -8,6 +8,7 @@ import type {
   AppearanceTheme,
   DesktopBrowserState,
   JobFinderSettings,
+  ResumeApproach,
   ResumeTemplateDefinition,
   UpdateAiBehaviorInput,
   UpdateApplicationDefaultsInput,
@@ -166,6 +167,10 @@ export function SettingsScreen(props: {
   onUpdateApplicationDefaults: (
     input: UpdateApplicationDefaultsInput,
   ) => Promise<boolean | void> | void;
+  /** The resume level for newly shortlisted jobs, saved at once. */
+  onUpdateResumeApproach?: (
+    approach: ResumeApproach,
+  ) => Promise<boolean | void> | void;
   onUpdateWorkspaceBehavior: (
     input: UpdateWorkspaceBehaviorInput,
   ) => Promise<boolean | void> | void;
@@ -178,6 +183,7 @@ export function SettingsScreen(props: {
     onUpdateAiBehavior,
     onUpdateAppearanceTheme,
     onUpdateApplicationDefaults,
+    onUpdateResumeApproach,
     onUpdateWorkspaceBehavior,
     settings,
   } = props;
@@ -545,6 +551,7 @@ export function SettingsScreen(props: {
           <SettingsApplicationDefaultsSection
             availableResumeTemplates={availableResumeTemplates}
             onUpdateApplicationDefaults={onUpdateApplicationDefaults}
+            {...(onUpdateResumeApproach ? { onUpdateResumeApproach } : {})}
             onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
             settings={settings}
           />
@@ -567,6 +574,14 @@ export function SettingsScreen(props: {
               });
               if (saved === false)
                 throw new Error("Your pay choice did not save.");
+            }}
+            convertSalaryCurrency={settings.convertSalaryCurrency !== false}
+            onSaveConvertSalaryCurrency={async (convertSalaryCurrency) => {
+              const saved = await onUpdateApplicationDefaults({
+                convertSalaryCurrency,
+              });
+              if (saved === false)
+                throw new Error("Your currency conversion choice did not save.");
             }}
             headingId="settings-application-authority-heading"
             mode={settings.applicationAutomationMode ?? "confirm_before_submit"}

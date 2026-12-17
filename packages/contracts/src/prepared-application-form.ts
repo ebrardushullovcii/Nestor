@@ -3,6 +3,16 @@ import { IsoDateTimeSchema, NonEmptyStringSchema } from "./base";
 
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
+export const PreparedFormStepSchema = z.object({
+  index: z.number().int().positive(),
+  total: z.number().int().min(2),
+}).strict().refine(({ index, total }) => index <= total);
+
+export const ReopenedFormStepSchema = z.object({
+  saved: PreparedFormStepSchema,
+  current: PreparedFormStepSchema,
+}).strict();
+
 /** Local recovery data, never browser credentials or submission authority. */
 export const PreparedFormSnapshotSchema = z
   .object({
@@ -20,6 +30,8 @@ export const PreparedFormSnapshotSchema = z
         );
       }),
     structure: DigestSchema,
+    /** Numeric position only. Never save a step's text, HTML or navigation actions. */
+    step: PreparedFormStepSchema.optional(),
     fields: z
       .array(
         z
@@ -99,6 +111,7 @@ export type PreparedApplicationForm = z.infer<
 export const ApplicationPageStateSchema = z.object({
   resultId: NonEmptyStringSchema,
   state: z.enum(["open", "reopenable", "needs_preparing"]),
+  reopenedStep: ReopenedFormStepSchema.optional(),
   reason: z
     .enum([
       "no_snapshot",

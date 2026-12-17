@@ -98,18 +98,34 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
         waitingQuestionFacts(rows, session.handles, session.readPageChars),
       list_form_answers: (page, _input, { session }) =>
         savedAnswerFacts(page, session.handles, session.readPageChars),
-      answer_need: (value, _input, context) =>
-        answerChange(
+      answer_need: (value, input, context) => {
+        // Say what memory now holds, so a reply never claims "remembered"
+        // for a one-time answer or misses that it was kept.
+        const remembered = (value.answerChanges ?? []).filter(
+          (change) => change.after !== null,
+        );
+        const memory = !value.resolved
+          ? ""
+          : remembered.length
+            ? ` Remembered for future forms: ${remembered
+                .map((change) => `"${change.prompt.slice(0, 120)}"`)
+                .join(", ")}.`
+            : input.remember
+              ? " No saved answer for future forms changed."
+              : " Used for the waiting applications only; not remembered for future forms.";
+        return answerChange(
           value,
-          !value.resolved
+          (!value.resolved
             ? "That question was already answered or is no longer needed."
             : value.applyStartError
               ? `Answer saved. Apply could not start. ${value.applyStartError}`
               : value.queued
                 ? `Answer saved. Queued ${value.queued} for Apply.`
-                : "Answer saved. No applications queued. Check remaining steps before reporting progress.",
+                : "Answer saved. No applications queued. Check remaining steps before reporting progress.") +
+            memory,
           context,
-        ),
+        );
+      },
       create_form_answer: (value, _input, context) =>
         answerChange(
           value,

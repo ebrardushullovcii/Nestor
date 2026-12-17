@@ -7,6 +7,11 @@ import { useState } from "react";
 
 import { ResumeIdentityEditor } from "./editor/resume-identity-editor";
 import { ResumeSectionEditor } from "./editor/resume-section-editor";
+import {
+  addSectionToResumeDraft,
+  deleteSectionFromResumeDraft,
+  ResumeAddSectionControl,
+} from "./editor/resume-section-management";
 
 import { cn } from "@renderer/lib/cn";
 
@@ -19,7 +24,7 @@ import { applyEditorPatch } from "./apply-editor-patch";
 export function ResumeEditor(props: {
   draft: ResumeDraft;
   disabled: boolean;
-  onChange: (draft: ResumeDraft) => void;
+  onChange: (draft: ResumeDraft, field?: string) => void;
   className?: string;
   templates: ResumeCommandOutputs["get_resume"]["templates"];
 }) {
@@ -32,13 +37,57 @@ export function ResumeEditor(props: {
     entryId: string | null;
   }>({ sectionId: null, entryId: null });
 
-  const changeSection = (next: ResumeDraftSection) =>
+  const editFields = (next: ResumeDraft) => {
+    const active = document.activeElement;
+    const field =
+      active instanceof HTMLTextAreaElement ||
+      (active instanceof HTMLInputElement && active.type === "text")
+        ? active.dataset.resumeEditorTarget
+        : undefined;
+    props.onChange(next, field);
+  };
+
+  const moveSection = (index: number, delta: number) => {
+    const sections = [...draft.sections];
+    const [section] = sections.splice(index, 1);
+    if (!section) return;
+    sections.splice(index + delta, 0, section);
     props.onChange({
+      ...draft,
+      sectionOrder: "manual",
+      sections: sections.map((item, sortOrder) => ({ ...item, sortOrder })),
+    });
+  };
+
+  const changeSection = (next: ResumeDraftSection) =>
+    editFields({
       ...draft,
       sections: draft.sections.map((section) =>
         section.id === next.id ? next : section,
       ),
     });
+
+  const addSection = (input: {
+    kind: Exclude<ResumeDraftSection["kind"], "header">;
+    label: string;
+  }) => {
+    const { draft: next, section } = addSectionToResumeDraft(draft, input);
+    props.onChange(next);
+    setOpenSectionId(section.id);
+    setSelected({ sectionId: section.id, entryId: null });
+  };
+
+  const deleteSection = (sectionId: string) => {
+    const next = deleteSectionFromResumeDraft(draft, sectionId);
+    if (next === draft) return;
+    props.onChange(next);
+    if (openSectionId === sectionId) {
+      setOpenSectionId(next.sections[0]?.id ?? null);
+    }
+    if (selected.sectionId === sectionId) {
+      setSelected({ sectionId: null, entryId: null });
+    }
+  };
 
   return (
     <div
@@ -76,16 +125,24 @@ export function ResumeEditor(props: {
       <ResumeIdentityEditor
         disabled={props.disabled}
         identity={draft.identity}
-        onChange={(identity) => props.onChange({ ...draft, identity })}
+        onChange={(identity) => editFields({ ...draft, identity })}
         selectedTargetId={null}
       />
-      {draft.sections.map((section) => (
+      {draft.sections.map((section, index) => (
         <ResumeSectionEditor
           disabled={props.disabled}
           isExpanded={openSectionId === section.id}
           isSelected={selected.sectionId === section.id}
           key={section.id}
           onChange={changeSection}
+          onDelete={() => deleteSection(section.id)}
+          move={{
+            up: index > 0 ? () => moveSection(index, -1) : null,
+            down:
+              index < draft.sections.length - 1
+                ? () => moveSection(index, 1)
+                : null,
+          }}
           onPatch={(patch) => props.onChange(applyEditorPatch(draft, patch))}
           onSelectEntry={(sectionId, entryId) =>
             setSelected({ sectionId, entryId })
@@ -107,6 +164,11 @@ export function ResumeEditor(props: {
           workHistoryReviewSuggestions={[]}
         />
       ))}
+      <ResumeAddSectionControl
+        disabled={props.disabled}
+        existingSections={draft.sections}
+        onAdd={addSection}
+      />
     </div>
   );
 }

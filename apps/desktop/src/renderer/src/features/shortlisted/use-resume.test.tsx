@@ -137,6 +137,67 @@ it("retires the old paper immediately and ignores late preview replies for an ea
   expect(result.current.preview?.html).toBe("Latest");
 });
 
+it("keeps the paper through local edits and autosave, then replaces it with the latest drawing", async () => {
+  let finish!: (page: { html: string; pageCount: number }) => void;
+  const draw = vi
+    .spyOn(window.nestor.resumes, "preview")
+    .mockResolvedValueOnce({ html: "First", pageCount: 2 })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+  const { result } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.preview?.html).toBe("First"));
+  const page = result.current.preview;
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 3 }));
+  expect(result.current.preview).toBe(page);
+  await act(async () => result.current.flush());
+  await waitFor(() => expect(draw).toHaveBeenCalledTimes(2));
+  expect(result.current.preview).toBe(page);
+  await act(async () => {
+    finish({ html: "Edited", pageCount: 3 });
+    await Promise.resolve();
+  });
+  expect(result.current.preview?.html).toBe("Edited");
+});
+
+it("groups typing by field, saves undo and redo and drops history on replacement", async () => {
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.draft).not.toBeNull());
+  const initial = result.current.draft!;
+  act(() => {
+    result.current.edit({ ...initial, language: "F" }, "language");
+    result.current.edit({ ...initial, language: "French" }, "language");
+  });
+  await act(async () => result.current.flush());
+  await act(async () => result.current.refresh());
+  act(() => result.current.undo!());
+  expect(result.current.draft).toBe(initial);
+  expect(result.current.undo).toBeNull();
+  await act(async () => result.current.flush());
+  expect(saved.draft).toEqual(initial);
+  act(() => result.current.redo!());
+  expect(result.current.draft?.language).toBe("French");
+  await act(async () => result.current.flush());
+  expect(saved.draft?.language).toBe("French");
+  act(() => result.current.undo!());
+  act(() => result.current.edit({ ...initial, targetPageCount: 1 }));
+  expect(result.current.redo).toBeNull();
+  await act(async () => result.current.flush());
+  saved = { ...saved, draft: initial, updatedAt: "2026-10-26T00:02:00.000Z" };
+  await act(async () => result.current.refresh());
+  expect(result.current.undo).toBeNull();
+  act(() => result.current.edit({ ...initial, language: "Italian" }));
+  rerender({ id: 2 });
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  expect(result.current.undo).toBeNull();
+  expect(result.current.redo).toBeNull();
+});
+
 it("shows a failed drawing for this draft and retries without discarding the draft", async () => {
   vi.spyOn(window.nestor.resumes, "preview")
     .mockRejectedValueOnce(new Error("Paper failed"))

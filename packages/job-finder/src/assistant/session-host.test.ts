@@ -1230,6 +1230,364 @@ describe("assistant session host", () => {
     );
   });
 
+  it("keeps one watch and one record when a turn's saved job list grows", async () => {
+    const { host, repository } = setup();
+    const conversation = await host.createConversation();
+    const watch = (jobIds: string[]) =>
+      (
+        host as unknown as {
+          watch: (value: {
+            conversationId: string;
+            run: { kind: "apply_queue"; id: string; jobIds: string[] };
+            note: string;
+            sourceMessageId: null;
+            turnId: string;
+          }) => Promise<void>;
+        }
+      ).watch({
+        conversationId: conversation.id,
+        run: { kind: "apply_queue", id: "result_set_resumes", jobIds },
+        note: "The resume writing the person asked for",
+        sourceMessageId: null,
+        turnId: "turn_resumes",
+      });
+    await watch(["5"]);
+    await watch(["6", "5"]);
+    const watches = [
+      ...(
+        host as unknown as {
+          watches: Map<string, { run: { id: string; jobIds: string[] } }>;
+        }
+      ).watches.values(),
+    ].filter((entry) => entry.run.id === "result_set_resumes");
+    expect(watches.map((entry) => entry.run.jobIds)).toEqual([["5", "6"]]);
+    expect(
+      await repository.listOperations(conversation.id, { runOnly: true }),
+    ).toHaveLength(1);
+  });
+
+  it("tells the chat the answer the person remembered when they settle its question on Needs you", async () => {
+    const { host, repository, ports } = setup();
+    const conversation = await host.createConversation();
+    const priorRead = ports.readCommand;
+    ports.readCommand = ((name: string, input: unknown) => {
+      if (name === "get_need") return Promise.resolve(null);
+      if (name === "get_form_answer_by_key") {
+        const query = input as {
+          key: string;
+          scope?: { country?: string; siteOrigin?: string };
+        };
+        if (
+          query.key === "notice_period_days" &&
+          query.scope?.country === "DE" &&
+          query.scope?.siteOrigin === "https://jobs.example.test"
+        ) {
+          return Promise.resolve({
+            id: 42,
+            key: "notice_period_days",
+            kind: "notice_period",
+            label: "Notice period",
+            needsConfirmation: false,
+            prompt: "Notice period in days?",
+            preview: "30",
+            answer: "30",
+            scope: { country: "DE", siteOrigin: "https://jobs.example.test" },
+            input: "number",
+            options: [],
+            roleFamilies: [],
+            proofEntryIds: [],
+            updatedAt: "2026-09-28T09:05:00.000Z",
+          });
+        }
+        return Promise.resolve(null);
+      }
+      return priorRead(name as never, input as never);
+    }) as unknown as AssistantHostPorts["readCommand"];
+    await repository.upsertMessage(
+      AssistantMessageSchema.parse({
+        id: "message_notice",
+        conversationId: conversation.id,
+        role: "assistant",
+        origin: "host",
+        parts: [
+          {
+            type: "question",
+            questionId: "question_notice",
+            prompt: "What notice period should I give?",
+            options: [],
+            needsYouRequestId: "7",
+          },
+        ],
+        createdAt: "2026-09-28T09:00:00.000Z",
+      }),
+    );
+    (
+      host as unknown as {
+        linkedQuestions: Map<string, unknown>;
+      }
+    ).linkedQuestions.set(`${conversation.id}:question_notice`, {
+      conversationId: conversation.id,
+      questionId: "question_notice",
+      requestId: "7",
+      need: Promise.resolve({
+        key: "notice_period_days",
+        prompt: "Notice period in days?",
+        country: "DE",
+        siteOrigin: "https://jobs.example.test",
+        factKey: null,
+        askedAt: "2026-09-28T09:00:00.000Z",
+        baseline: new Map([
+          ["notice_period_days\0DE\0https://jobs.example.test", null],
+          ["notice_period_days\0DE\0", null],
+        ]),
+      }),
+    });
+
+    await host.closeQuestionsAnsweredElsewhere();
+
+    const notes = (
+      host as unknown as { answeredElsewhere: Map<string, string[]> }
+    ).answeredElsewhere.get(conversation.id);
+    expect(notes?.[0]).toContain(
+      'The person\'s answer is remembered for future forms: "30"',
+    );
+  });
+
+  it("matches exact factKey/country/site scope and ignores pre-existing or out-of-scope saved answers", async () => {
+    const { host, repository, ports } = setup();
+    const conversation = await host.createConversation();
+    const priorRead = ports.readCommand;
+    const savedRows = new Map<
+      string,
+      {
+        id: number;
+        key: string;
+        country: string;
+        siteOrigin: string;
+        preview: string;
+        answer: string;
+        updatedAt: string;
+      }
+    >([
+      [
+        "expected_salary\0DE\0https://acme.example.test",
+        {
+          id: 1,
+          key: "expected_salary",
+          country: "DE",
+          siteOrigin: "https://acme.example.test",
+          preview: "120000 USD",
+          answer: "120000 USD",
+          updatedAt: "2026-09-20T09:00:00.000Z",
+        },
+      ],
+      [
+        "expected_salary#fact:salary_eur\0DE\0https://acme.example.test",
+        {
+          id: 2,
+          key: "expected_salary#fact:salary_eur",
+          country: "DE",
+          siteOrigin: "https://acme.example.test",
+          preview: "85000 EUR",
+          answer: "85000 EUR",
+          updatedAt: "2026-09-28T09:06:00.000Z",
+        },
+      ],
+      [
+        "work_auth\0US\0",
+        {
+          id: 3,
+          key: "work_auth",
+          country: "US",
+          siteOrigin: "",
+          preview: "US citizen",
+          answer: "US citizen",
+          updatedAt: "2026-09-28T09:06:00.000Z",
+        },
+      ],
+    ]);
+    ports.readCommand = ((name: string, input: unknown) => {
+      if (name === "get_need") return Promise.resolve(null);
+      if (name === "get_form_answer_by_key") {
+        const query = input as {
+          key: string;
+          scope?: { country?: string; siteOrigin?: string };
+        };
+        const hit = savedRows.get(
+          `${query.key}\0${query.scope?.country ?? ""}\0${query.scope?.siteOrigin ?? ""}`,
+        );
+        if (!hit) return Promise.resolve(null);
+        return Promise.resolve({
+          id: hit.id,
+          key: hit.key,
+          kind: "other",
+          label: hit.key,
+          needsConfirmation: false,
+          prompt: "Question",
+          preview: hit.preview,
+          answer: hit.answer,
+          scope: { country: hit.country, siteOrigin: hit.siteOrigin },
+          input: "text",
+          options: [],
+          roleFamilies: [],
+          proofEntryIds: [],
+          updatedAt: hit.updatedAt,
+        });
+      }
+      return priorRead(name as never, input as never);
+    }) as unknown as AssistantHostPorts["readCommand"];
+
+    await repository.upsertMessage(
+      AssistantMessageSchema.parse({
+        id: "message_scoped_needs",
+        conversationId: conversation.id,
+        role: "assistant",
+        origin: "host",
+        parts: [
+          {
+            type: "question",
+            questionId: "q_eur_fact",
+            prompt: "Expected salary in EUR?",
+            options: [],
+            needsYouRequestId: "11",
+          },
+          {
+            type: "question",
+            questionId: "q_unremembered_old",
+            prompt: "Expected salary in USD?",
+            options: [],
+            needsYouRequestId: "12",
+          },
+          {
+            type: "question",
+            questionId: "q_wrong_country",
+            prompt: "Authorized to work in Germany?",
+            options: [],
+            needsYouRequestId: "13",
+          },
+          {
+            type: "question",
+            questionId: "q_employer_only",
+            prompt: "Why Acme?",
+            options: [],
+            needsYouRequestId: "14",
+          },
+        ],
+        createdAt: "2026-09-28T09:00:00.000Z",
+      }),
+    );
+
+    const linked = (
+      host as unknown as {
+        linkedQuestions: Map<string, unknown>;
+      }
+    ).linkedQuestions;
+    // 1. factKey collision: newly saved #fact:salary_eur row wins over older bare-key USD row
+    linked.set(`${conversation.id}:q_eur_fact`, {
+      conversationId: conversation.id,
+      questionId: "q_eur_fact",
+      requestId: "11",
+      need: Promise.resolve({
+        key: "expected_salary",
+        prompt: "Expected salary in EUR?",
+        country: "DE",
+        siteOrigin: "https://acme.example.test",
+        factKey: "salary_eur",
+        askedAt: "2026-09-28T09:00:00.000Z",
+        baseline: new Map([
+          ["expected_salary#fact:salary_eur\0DE\0https://acme.example.test", null],
+          ["expected_salary#fact:salary_eur\0DE\0", null],
+          [
+            "expected_salary\0DE\0https://acme.example.test",
+            {
+              id: 1,
+              updatedAt: "2026-09-20T09:00:00.000Z",
+              answer: "120000 USD",
+            },
+          ],
+          ["expected_salary\0DE\0", null],
+        ]),
+      }),
+    });
+    // 2. Settled without remembering: pre-existing unchanged row must NOT be reported
+    linked.set(`${conversation.id}:q_unremembered_old`, {
+      conversationId: conversation.id,
+      questionId: "q_unremembered_old",
+      requestId: "12",
+      need: Promise.resolve({
+        key: "expected_salary",
+        prompt: "Expected salary in USD?",
+        country: "DE",
+        siteOrigin: "https://acme.example.test",
+        factKey: null,
+        askedAt: "2026-09-28T09:00:00.000Z",
+        baseline: new Map([
+          [
+            "expected_salary\0DE\0https://acme.example.test",
+            {
+              id: 1,
+              updatedAt: "2026-09-20T09:00:00.000Z",
+              answer: "120000 USD",
+            },
+          ],
+          ["expected_salary\0DE\0", null],
+        ]),
+      }),
+    });
+    // 3. Different country: US answer must NOT leak into DE question
+    linked.set(`${conversation.id}:q_wrong_country`, {
+      conversationId: conversation.id,
+      questionId: "q_wrong_country",
+      requestId: "13",
+      need: Promise.resolve({
+        key: "work_auth",
+        prompt: "Authorized to work in Germany?",
+        country: "DE",
+        siteOrigin: "https://acme.example.test",
+        factKey: null,
+        askedAt: "2026-09-28T09:00:00.000Z",
+        baseline: new Map([
+          ["work_auth\0DE\0https://acme.example.test", null],
+          ["work_auth\0DE\0", null],
+        ]),
+      }),
+    });
+    // 4. Employer-scoped question can never produce a global/site remembered form answer
+    linked.set(`${conversation.id}:q_employer_only`, {
+      conversationId: conversation.id,
+      questionId: "q_employer_only",
+      requestId: "14",
+      need: Promise.resolve({
+        key: "expected_salary",
+        prompt: "Why Acme?",
+        country: "DE",
+        siteOrigin: "https://acme.example.test",
+        answerScope: "employer",
+        factKey: null,
+        askedAt: "2026-09-28T09:00:00.000Z",
+        baseline: new Map(),
+      }),
+    });
+
+    await host.closeQuestionsAnsweredElsewhere();
+
+    const notes =
+      (
+        host as unknown as { answeredElsewhere: Map<string, string[]> }
+      ).answeredElsewhere.get(conversation.id) ?? [];
+    const noteFor = (promptFragment: string) =>
+      notes.find((entry) => entry.includes(promptFragment)) ?? "";
+
+    expect(noteFor("Expected salary in EUR?")).toContain(
+      'The person\'s answer is remembered for future forms: "85000 EUR"',
+    );
+    expect(noteFor("Expected salary in USD?")).not.toContain("remembered");
+    expect(noteFor("Expected salary in USD?")).not.toContain("120000 USD");
+    expect(noteFor("Authorized to work in Germany?")).not.toContain("US citizen");
+    expect(noteFor("Authorized to work in Germany?")).not.toContain("remembered");
+    expect(noteFor("Why Acme?")).not.toContain("remembered");
+  });
+
   it("keeps stopped background work stopped across a restart", async () => {
     const { host, repository } = setup();
     const conversation = await host.createConversation();

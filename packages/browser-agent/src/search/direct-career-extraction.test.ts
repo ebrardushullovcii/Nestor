@@ -814,4 +814,338 @@ describe("fit model facts and structured verifier past-deadline closure (Items 7
     const forbidden = await probeEmployerDestinationHtml({ readPage }, "https://waf.test/jobs/1");
     expect(forbidden).toMatchObject({ status: "unverified", reason: "error", httpStatus: 403 });
   });
+
+  test("falls back to browser on 0-card direct career marketing shells and invokes navigateFallback when browser HTML still has 0 cards", async () => {
+    const marketingShellHtml = `<!doctype html><html><body><main>
+      <h1>Build the future with us</h1>
+      <p>We are a distributed engineering team building developer tools used by millions of teams worldwide. Explore our culture, values, and benefits below.</p>
+      <section><h2>Benefits</h2><p>Competitive equity, home office stipend, annual offsites, and flexible time off.</p></section>
+    </main></body></html>`;
+    const readPage = vi.fn<ReadDiscoveryPostingPage>((url) =>
+      Promise.resolve({ finalUrl: url, html: marketingShellHtml }),
+    );
+
+    // HTTP lane sees 0 cards without explicit empty confirmation -> must request browser fallback.
+    const httpInventory = await collectSource({
+      source: { id: "direct-shell", label: "Direct Shell", url: "https://posthog.example.test/careers" },
+      lane: "http",
+      readPage,
+    });
+    expect(httpInventory.cards).toHaveLength(0);
+    expect(httpInventory.complete).toBe(false);
+    expect(httpInventory.requiresBrowser).toBe(true);
+
+    // Browser lane with 0 cards on rendered HTML must invoke navigateFallback.
+    const navigateFallback = vi.fn(() =>
+      Promise.resolve({
+        cards: [
+          {
+            url: "https://posthog.example.test/careers/staff-engineer-101",
+            title: "Staff Engineer",
+            text: "Staff Engineer — Remote Europe",
+            cardFingerprint: "fp-101",
+            sourceId: "direct-shell",
+            sourceLabel: "Direct Shell",
+          },
+        ],
+        lane: "browser" as const,
+        pagesRead: 1,
+        complete: true,
+        notes: ["Recovered via browser navigation."],
+      }),
+    );
+    const browserInventory = await collectSource({
+      source: { id: "direct-shell", label: "Direct Shell", url: "https://posthog.example.test/careers" },
+      lane: "browser",
+      readPage,
+      navigateFallback,
+    });
+    expect(navigateFallback).toHaveBeenCalledTimes(1);
+    expect(browserInventory.complete).toBe(true);
+    expect(browserInventory.cards).toHaveLength(1);
+    expect(browserInventory.cards[0]?.title).toBe("Staff Engineer");
+  });
+
+  test("resolves embedded ATS iframe/link boards on HTTP and extracts sibling-anchor and count-decorated portal HTML shapes", async () => {
+    const embeddedIframeHtml = `<!doctype html><html><body><main>
+      <h1>Careers at Acme</h1>
+      <a href="https://boards.greenhouse.io/acme">View all 14 open roles →</a>
+      <iframe src="https://boards.greenhouse.io/embed/job_board?for=acme"></iframe>
+    </main></body></html>`;
+    const readPage = vi.fn<ReadDiscoveryPostingPage>((url) => {
+      if (url === "https://acme.example.test/careers") {
+        return Promise.resolve({ finalUrl: url, html: embeddedIframeHtml });
+      }
+      if (url.includes("boards-api.greenhouse.io/v1/boards/acme/jobs")) {
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({
+            jobs: [
+              {
+                id: 5001,
+                title: "Design Engineer",
+                absolute_url: "https://boards.greenhouse.io/acme/jobs/5001",
+                location: { name: "Remote - Europe" },
+                content: "<p>Craft fast web interfaces.</p>",
+              },
+            ],
+          }),
+        });
+      }
+      if (url === "https://boards-api.greenhouse.io/v1/boards/acme") {
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({ name: "Acme" }),
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const inventory = await collectSource({
+      source: { id: "acme", label: "Acme", url: "https://acme.example.test/careers" },
+      lane: "http",
+      readPage,
+    });
+    expect(inventory.complete).toBe(true);
+    expect(inventory.cards).toHaveLength(1);
+    expect(inventory.cards[0]?.title).toBe("Design Engineer");
+
+    const siblingAndStrongIdHtml = `<!doctype html><html><body><main>
+      <ul>
+        <li>
+          <h3>Product Engineer</h3>
+          <span>Remote (Europe)</span>
+          <a href="/careers/product-engineer-882199">Apply</a>
+        </li>
+        <li>
+          <a href="/careers/99112233"><h3>Infrastructure Engineer</h3></a>
+        </li>
+      </ul>
+      <a href="/careers/all">Openings (12) →</a>
+    </main></body></html>`;
+    const parsed = readInventoryHtml(
+      siblingAndStrongIdHtml,
+      "https://direct.example.test/careers",
+      { id: "direct", label: "Direct" },
+    );
+    expect(parsed.cards.map((c) => ({ title: c.title, url: c.url }))).toEqual([
+      {
+        title: "Product Engineer",
+        url: "https://direct.example.test/careers/product-engineer-882199",
+      },
+      {
+        title: "Infrastructure Engineer",
+        url: "https://direct.example.test/careers/99112233",
+      },
+    ]);
+    expect(parsed.portals).toEqual(["https://direct.example.test/careers/all"]);
+  });
+
+  test("does not mistake a page-wrapper hero article + portal CTA for a job card, and ignores avatar-only, social-status, and trailing-chevron CTA links", async () => {
+    const heroPortalHtml = `<!doctype html><html><body><main>
+      <article>
+        <section>
+          <h1>Shape how AI meets the world</h1>
+          <p>We build reliable systems across remote and hybrid engineering teams.</p>
+          <a href="/careers/jobs">Explore open roles</a>
+        </section>
+        <section><h2>Values</h2><p>Care deeply about safety and craft.</p></section>
+      </article>
+    </main></body></html>`;
+    const jobsListHtml = `<!doctype html><html><body><main>
+      <a href="https://job-boards.greenhouse.io/example/jobs/4980436008" class="jobItem">
+        <div class="jobRole"><p>Research Engineer</p></div>
+        <div class="jobLocation"><p>San Francisco, CA</p></div>
+        <div class="jobAction"><span>Apply</span></div>
+      </a>
+    </main></body></html>`;
+    const heroParsed = readInventoryHtml(
+      heroPortalHtml,
+      "https://example.test/careers",
+      { id: "hero", label: "Hero" },
+    );
+    expect(heroParsed.cards).toHaveLength(0);
+    expect(heroParsed.portals).toEqual(["https://example.test/careers/jobs"]);
+
+    const heroInventory = await collectSource({
+      source: { id: "hero", label: "Hero", url: "https://example.test/careers" },
+      lane: "http",
+      readPage: (url) =>
+        Promise.resolve({
+          finalUrl: url,
+          html: url.endsWith("/careers/jobs") ? jobsListHtml : heroPortalHtml,
+        }),
+    });
+    expect(heroInventory.complete).toBe(true);
+    expect(heroInventory.cards.map((c) => c.title)).toEqual(["Research Engineer"]);
+
+    const nonVacancyStrongIdHtml = `<!doctype html><html><body><main>
+      <section id="roles">
+        <button type="button">AI Research Engineer</button>
+        <button type="button">Site Reliability Engineer</button>
+      </section>
+      <div class="team-avatars">
+        <a href="/community/profiles/43383"><img src="/a.png" alt="Nicholas Waltz" /></a>
+        <a href="/community/profiles/29292"><img src="/b.png" alt="Robbie Coomber" /></a>
+        <a href="/directory/56372"><img src="/c.png" alt="" /><span>Jamie Example</span></a>
+      </div>
+      <div class="social-quotes">
+        <a href="https://x.com/founder/status/1909251946235437514"><span>AI is the baseline.</span></a>
+      </div>
+    </main></body></html>`;
+    const nonVacancyParsed = readInventoryHtml(
+      nonVacancyStrongIdHtml,
+      "https://company.example.test/careers",
+      { id: "co", label: "Co" },
+    );
+    expect(nonVacancyParsed.cards).toHaveLength(0);
+    const realPosting = readInventoryHtml(
+      '<main><a href="/community/jobs/56372">Research Engineer</a></main>',
+      "https://company.example.test/careers",
+      { id: "co", label: "Co" },
+    );
+    expect(realPosting.cards.map((card) => card.title)).toEqual(["Research Engineer"]);
+
+    const nonVacancyInventory = await collectSource({
+      source: { id: "co", label: "Co", url: "https://company.example.test/careers" },
+      lane: "http",
+      readPage: (url) => Promise.resolve({ finalUrl: url, html: nonVacancyStrongIdHtml }),
+    });
+    expect(nonVacancyInventory.cards).toHaveLength(0);
+    expect(nonVacancyInventory.complete).toBe(false);
+    expect(nonVacancyInventory.requiresBrowser).toBe(true);
+
+    const trailingChevronCtaHtml = `<!doctype html><html><body><main>
+      <ul>
+        <li>
+          <a href="/remote-jobs/engineering/staff-rails-engineer-2069746">
+            <span>Staff Rails Engineer</span>
+            <span>Mitre Media</span>
+          </a>
+          <time datetime="2026-12-10">2d</time>
+          <a role="button" href="/remote-jobs/engineering/staff-rails-engineer-2069746">View Job ></a>
+        </li>
+      </ul>
+    </main></body></html>`;
+    const ctaParsed = readInventoryHtml(
+      trailingChevronCtaHtml,
+      "https://board.example.test/remote-jobs",
+      { id: "board", label: "Board" },
+    );
+    expect(ctaParsed.cards).toHaveLength(1);
+    expect(ctaParsed.cards[0]?.title).toContain("Staff Rails Engineer");
+    expect(ctaParsed.cards[0]?.title).not.toContain("View Job");
+  });
+
+  test("extracts table-row (<tr>) vacancy cards and multilingual/ATS numeric career URLs while keeping PostHog master-detail careers pages in browser fallback", async () => {
+    const tableBoardHtml = `<!doctype html><html><body><main>
+      <table>
+        <tbody>
+          <tr class="job" data-id="1001">
+            <td>
+              <a href="/remote-jobs/1001-senior-platform-engineer"><h2>Senior Platform Engineer</h2></a>
+              <h3 class="company">Northwind Labs</h3>
+              <div class="location">Remote Europe</div>
+            </td>
+            <td class="tags">
+              <a href="/remote-typescript-jobs">TypeScript</a>
+              <a href="/remote-kubernetes-jobs">Kubernetes</a>
+            </td>
+            <td><time datetime="2026-12-15T12:00:00Z">1d</time></td>
+          </tr>
+          <tr class="job" data-id="1002">
+            <td>
+              <a href="/listing/8144196">Full-Stack Engineer</a>
+              <span class="employer">Beta Systems</span>
+              <span class="job-location">Remote EMEA</span>
+            </td>
+            <td><a href="/companies/beta-systems">Beta Systems</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </main></body></html>`;
+    const tableParsed = readInventoryHtml(
+      tableBoardHtml,
+      "https://jobs.example.test/",
+      { id: "table", label: "Table Board" },
+    );
+    expect(tableParsed.cards).toHaveLength(2);
+    expect(tableParsed.cards[0]).toMatchObject({
+      url: "https://jobs.example.test/remote-jobs/1001-senior-platform-engineer",
+      title: "Senior Platform Engineer",
+      companyHint: "Northwind Labs",
+      locationHint: "Remote Europe",
+      postedAt: "2026-12-15T12:00:00.000Z",
+    });
+    expect(tableParsed.cards[0]?.text).toContain("Kubernetes");
+    expect(tableParsed.cards[1]).toMatchObject({
+      url: "https://jobs.example.test/listing/8144196",
+      title: "Full-Stack Engineer",
+      companyHint: "Beta Systems",
+      locationHint: "Remote EMEA",
+    });
+
+    // Multilingual and ATS numeric career routes are preserved while non-vacancy numeric links stay rejected.
+    const numericRoutesHtml = `<!doctype html><html><body><main>
+      <a href="/stellenangebote/123456">Senior Softwareentwickler</a>
+      <a href="/offres/987654">Ingenieur Plateforme</a>
+      <a href="/requisitions/55555">Staff Backend Engineer</a>
+      <a href="https://jobs.acme.example.test/j/90210">Site Reliability Engineer</a>
+      <a href="/community/profiles/43383">Team Member</a>
+      <a href="/users/88888">Author Profile</a>
+      <a href="/status/1909251946235437514">Social Update</a>
+      <a href="/directory/56372">Directory Entry</a>
+    </main></body></html>`;
+    const numericParsed = readInventoryHtml(
+      numericRoutesHtml,
+      "https://acme.example.test/careers",
+      { id: "acme", label: "Acme" },
+    );
+    expect(numericParsed.cards.map((c) => c.title)).toEqual([
+      "Senior Softwareentwickler",
+      "Ingenieur Plateforme",
+      "Staff Backend Engineer",
+      "Site Reliability Engineer",
+    ]);
+
+    // PostHog-style master-detail careers split pane: 11 role <button> selectors + 1 visible detail pane
+    // with "Read more" link + team /community/profiles/* avatars must NOT emit fake profile cards and
+    // must NOT falsely complete with only 1 role — it must hand off cleanly to browser discovery.
+    const posthogPatternHtml = `<!doctype html><html><body><main>
+      <section id="roles">
+        <div>
+          <button type="button">AI Research Engineer<span>AI Research Team</span></button>
+          <button type="button">Site Reliability Engineer<span>Cloud Foundations Team</span></button>
+          <button type="button">Technical Support Engineer<span>Support Team</span></button>
+        </div>
+        <div>
+          <h3>AI Research Engineer</h3>
+          <p>Location: Remote (Hybrid UK)</p>
+          <a href="/careers/ai-research-engineer">Read more</a>
+          <a href="/teams/ai-research">AI Research Team</a>
+          <a href="/community/profiles/43383"><img src="/a.png" alt="Nicholas Waltz" /></a>
+          <a href="/community/profiles/29292"><img src="/b.png" alt="Robbie Coomber" /></a>
+        </div>
+      </section>
+    </main></body></html>`;
+    const posthogParsed = readInventoryHtml(
+      posthogPatternHtml,
+      "https://posthog.example.test/careers",
+      { id: "posthog", label: "PostHog" },
+    );
+    expect(posthogParsed.cards).toHaveLength(0);
+    const posthogInventory = await collectSource({
+      source: {
+        id: "posthog",
+        label: "PostHog",
+        url: "https://posthog.example.test/careers",
+      },
+      lane: "http",
+      readPage: (url) =>
+        Promise.resolve({ finalUrl: url, html: posthogPatternHtml }),
+    });
+    expect(posthogInventory.cards).toHaveLength(0);
+    expect(posthogInventory.complete).toBe(false);
+    expect(posthogInventory.requiresBrowser).toBe(true);
+  });
 });

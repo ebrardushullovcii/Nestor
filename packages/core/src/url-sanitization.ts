@@ -1,3 +1,4 @@
+import { traceSafe } from "./trace-redaction.mjs";
 import { isVerificationMailboxUrl } from "./verification-privacy.mjs";
 
 const CREDENTIAL_QUERY_PARAM =
@@ -160,4 +161,16 @@ export function sanitizeRecordedUrl(
   if (isVerificationMailboxUrl(trimmed)) return null;
   stripUrlCredentials(parsed);
   return parsed.toString();
+}
+
+/** A page we can offer after a browser restart. Never carry a fragment or a
+ * one-use path from a verification link into a saved handoff. */
+export function sanitizeReopenUrl(
+  value: string | null | undefined,
+): string | null {
+  const cleaned = sanitizeRecordedUrl(value);
+  if (!cleaned) return null;
+  const url = new URL(cleaned);
+  url.hash = "";
+  return traceSafe(url.href) === url.href ? url.href : null;
 }

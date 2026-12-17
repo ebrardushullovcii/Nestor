@@ -1,11 +1,18 @@
 import { afterEach, expect, test, vi } from "vitest";
+import {
+  runProfileCopilotAgentTask,
+  runResumeGenerationAgentTask,
+} from "./agent-capabilities";
+import { createDeterministicJobFinderAiClient } from "./deterministic";
 import { createJobFinderAiClientFromEnvironment } from "./openai-compatible";
 import { resolveModelContextWindowTokens } from "./openai-compatible-transport";
+import type { AgentCapableJobFinderAiClient } from "./shared";
 import {
   createEnvironment,
   createJobPosting,
   createPreferences,
   createProfile,
+  createSettings,
 } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -84,4 +91,145 @@ test("status and request compaction use the same model window, so 1M routes send
   expect(small.getStatus().modelContextWindowTokens).toBe(196_000);
   await expect(small.assessJobFit(input)).rejects.toThrow();
   expect(bodies).toHaveLength(1);
+});
+
+test("agent-capabilities honors the client's advertised context window without hardcoding or inflating 196_000", async () => {
+  const deterministic = createDeterministicJobFinderAiClient();
+  const makeAgentClient = (
+    modelContextWindowTokens: number,
+    onMessages?: (messages: ReadonlyArray<{ content?: string | null }>) => void,
+  ): AgentCapableJobFinderAiClient => ({
+    ...deterministic,
+    getStatus: () => ({
+      ...deterministic.getStatus(),
+      ready: true,
+      model: "synthetic-model",
+      modelContextWindowTokens,
+    }),
+    chatWithTools(messages) {
+      onMessages?.(messages);
+      return Promise.resolve({
+        toolCalls: [
+          {
+            id: "compose_1",
+            type: "function",
+            function: {
+              name: "compose_resume_proposal",
+              arguments: JSON.stringify({
+                proposal: { summary: "Builds reliable software." },
+              }),
+            },
+          },
+        ],
+      });
+    },
+  });
+
+  // ~520k chars: past a 196k-token compaction budget (~411k chars), well inside a 1M route.
+  const longDescription = `${"Detailed engineering scope and platform architecture. ".repeat(10_000)}END_OF_LONG_LISTING`;
+  const resumeRequest = {
+    profile: createProfile(),
+    searchPreferences: createPreferences(),
+    settings: createSettings(),
+    job: { ...createJobPosting(), description: longDescription },
+    resumeText: "Saved base resume text",
+    renderPreview: () =>
+      Promise.resolve({
+        templateId: "classic_ats",
+        pageCount: 1,
+        warnings: [],
+        fileName: "preview.pdf",
+        requiredModelRepairs: [],
+      }),
+  };
+
+  // 1M route sends the full payload without failing at a hardcoded 196k ceiling.
+  const capturedLarge: string[] = [];
+  const draft = await runResumeGenerationAgentTask({
+    client: makeAgentClient(1_048_576, (messages) => {
+      capturedLarge.push(messages.map((m) => m.content ?? "").join("\n"));
+    }),
+    substantivePrompt: "Write the resume.",
+    request: resumeRequest,
+  });
+  expect(draft.summary).toBe("Builds reliable software.");
+  expect(capturedLarge[0]).toContain("END_OF_LONG_LISTING");
+
+  // Smaller 16k route must NOT inflate its budget to 196k: preserveFullPayload fails closed.
+  const smallResumeCalls = vi.fn();
+  await expect(
+    runResumeGenerationAgentTask({
+      client: makeAgentClient(16_000, smallResumeCalls),
+      substantivePrompt: "Write the resume.",
+      request: {
+        ...resumeRequest,
+        job: {
+          ...createJobPosting(),
+          description: "Detailed requirement line. ".repeat(2_000),
+        },
+      },
+    }),
+  ).rejects.toThrow(/exceeds the model's input limit/iu);
+  expect(smallResumeCalls).not.toHaveBeenCalled();
+
+  // Smaller 16k route compacts Profile Copilot context to fit 16k instead of inflating to 196k.
+  let capturedCopilotUserLength = 0;
+  let copilotTurn = 0;
+  const copilotClient: AgentCapableJobFinderAiClient = {
+    ...deterministic,
+    getStatus: () => ({
+      ...deterministic.getStatus(),
+      ready: true,
+      model: "synthetic-small-model",
+      modelContextWindowTokens: 16_000,
+    }),
+    chatWithTools(messages) {
+      copilotTurn += 1;
+      if (copilotTurn === 1) {
+        capturedCopilotUserLength = (messages[1]?.content ?? "").length;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "resp_1",
+              type: "function",
+              function: {
+                name: "set_response_content",
+                arguments: JSON.stringify({ content: "Reviewed." }),
+              },
+            },
+            {
+              id: "finish_1",
+              type: "function",
+              function: { name: "finish_task", arguments: "{}" },
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        toolCalls: [
+          {
+            id: "finish_2",
+            type: "function",
+            function: { name: "finish_task", arguments: "{}" },
+          },
+        ],
+      });
+    },
+  };
+  await runProfileCopilotAgentTask({
+    client: copilotClient,
+    request: {
+      profile: {
+        ...createProfile(),
+        summary: "Detailed synthetic profile summary. ".repeat(2_500),
+      },
+      searchPreferences: createPreferences(),
+      context: { surface: "profile", section: "basics" },
+      relevantReviewItems: [],
+      request: "Summarize my profile.",
+    },
+  });
+  // 16k * 0.72 - 2048 = ~9472 tokens (~28.4k chars); must be compacted well under the ~90k raw input.
+  expect(capturedCopilotUserLength).toBeGreaterThan(0);
+  expect(capturedCopilotUserLength).toBeLessThan(32_000);
 });

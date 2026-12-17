@@ -32,8 +32,10 @@ export function startReplyCheckSchedule(
   let wasClosed = browser?.isClosedByPerson() ?? false;
   const unsubscribe = browser?.onStateChanged(() => {
     const closed = browser.isClosedByPerson();
-    if (wasClosed && !closed) schedule.wake();
+    if (wasClosed === closed) return;
     wasClosed = closed;
+    if (closed) schedule.notifyBrowserClosed();
+    else schedule.notifyBrowserReopened();
   });
   schedule.wake();
   return {

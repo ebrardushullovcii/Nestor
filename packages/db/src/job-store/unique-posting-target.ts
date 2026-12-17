@@ -1,0 +1,107 @@
+import { URL as NodeURL } from "node:url";
+
+export const UUID_SEGMENT =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/iu;
+
+const POSTING_CONTAINER_SEGMENTS = new Set([
+  "job",
+  "jobs",
+  "posting",
+  "postings",
+  "position",
+  "positions",
+  "opening",
+  "openings",
+  "vacancy",
+  "vacancies",
+  "requisition",
+  "requisitions",
+  "req",
+  "reqs",
+  "role",
+  "roles",
+  "p",
+  "j",
+  "o",
+  "v",
+]);
+
+const UNIQUE_POSTING_ID_PARAMS = new Set([
+  "ashby_jid",
+  "gh_jid",
+  "jid",
+  "job_id",
+  "jobid",
+  "opening_id",
+  "openingid",
+  "opportunity_id",
+  "opportunityid",
+  "position_id",
+  "positionid",
+  "posting_id",
+  "postingid",
+  "req_id",
+  "reqid",
+  "requisition_id",
+  "requisitionid",
+  "signup_job_id",
+  "vacancy_id",
+  "vacancyid",
+]);
+
+const EXPLICIT_REQUISITION_CODE_RE =
+  /(?:^|[_-])(?:jr|req|job)[_-]?\d{2,}(?:-\d+)?$|^r[_-]?\d{3,}(?:-\d+)?$|_[a-z]{1,4}\d{4,}(?:-\d+)?$/iu;
+
+function isStrongPostingIdSegment(segment: string): boolean {
+  if (UUID_SEGMENT.test(segment)) return true;
+  if (/^\d{3,}$/u.test(segment)) return true;
+  if (/^\d{4,}-/u.test(segment)) return true;
+  const hexLead = /^([0-9a-f]{8,})(?:-|$)/iu.exec(segment)?.[1];
+  if (
+    hexLead &&
+    (hexLead.length >= 10 || (/[a-f]/iu.test(hexLead) && /\d/u.test(hexLead)))
+  ) {
+    return true;
+  }
+  if (EXPLICIT_REQUISITION_CODE_RE.test(segment)) return true;
+  return false;
+}
+
+/**
+ * True when a normalized destination URL structurally carries a unique
+ * requisition/posting identifier (UUID leaf, posting container + strong ID
+ * leaf such as `/jobs/7776635`, `/p/<hex-id>-slug`, Workday `_JR102884`, or an
+ * explicit unique posting-ID query parameter). Shared or regional portals such
+ * as `/apply/europe` or `/intake/shared-42` return false.
+ */
+export function hasUniquePostingTargetWithCheck(
+  target: string,
+  isNonPostingApplyParsed: (parsed: URL) => boolean,
+): boolean {
+  const parsed = NodeURL.parse(`https://${target}`);
+  if (!parsed || isNonPostingApplyParsed(parsed)) return false;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  const leaf = segments.at(-1);
+  if (leaf && segments.length >= 2) {
+    if (UUID_SEGMENT.test(leaf)) return true;
+    if (EXPLICIT_REQUISITION_CODE_RE.test(leaf)) return true;
+    if (isStrongPostingIdSegment(leaf)) {
+      const parent = segments.at(-2)?.toLowerCase();
+      const grandParent = segments.at(-3)?.toLowerCase();
+      if (
+        (parent && POSTING_CONTAINER_SEGMENTS.has(parent)) ||
+        (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
+      ) {
+        return true;
+      }
+    }
+  }
+  if (parsed.search) {
+    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+      if (!UNIQUE_POSTING_ID_PARAMS.has(rawKey.toLowerCase())) continue;
+      const value = rawValue.trim();
+      if (value && isStrongPostingIdSegment(value)) return true;
+    }
+  }
+  return false;
+}

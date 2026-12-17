@@ -543,7 +543,7 @@ export function nextSteps(
       text: `Sign back in to ${plural(signedOutBoards.length, "job board")}`,
       detail: `Reply checks found ${listed} signed out. Sign in under Job sites so Nestor can keep tracking your application history there.`,
       action: "Open Job sites",
-      to: "/job-finder/profile?tab=sites",
+      to: JOB_FINDER_ROUTE_PATHS.profileSources,
     });
   }
   if (summary.needsYou.siteProfiles)

@@ -1,4 +1,8 @@
 import { URL as NodeURL } from "node:url";
+import {
+  UUID_SEGMENT,
+  hasUniquePostingTargetWithCheck,
+} from "./unique-posting-target";
 
 import type {
   EmployerPageLocationEvidence,
@@ -150,31 +154,11 @@ function sameNavigationUrl(left: string, right: string): boolean {
 const REPOST_MIN_ADVANCE_MS = 7 * 24 * 60 * 60 * 1000;
 const REPOST_MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
 
-const UUID_SEGMENT =
-  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/iu;
-
 const CANONICAL_POSTING_TAIL_SEGMENTS = new Set([
   "application",
   "apply",
   "confirmation",
 ]);
-
-/**
- * True when a URL path segment carries an actual posting/requisition
- * identifier (UUID, numeric ID, or alphanumeric/hyphen/underscore requisition
- * ID containing digits) rather than a plain route word like `openings`.
- */
-export function hasPostingIdentifierSegment(segment: string): boolean {
-  if (UUID_SEGMENT.test(segment)) return true;
-  if (/^\d+$/u.test(segment)) return true;
-  if (/^[a-z0-9][a-z0-9_-]*$/iu.test(segment) && /\d/u.test(segment)) {
-    if (/^(?:v\d{1,2}|step[_-]?\d+|page[_-]?\d+)$/iu.test(segment)) {
-      return false;
-    }
-    return true;
-  }
-  return false;
-}
 
 function formatNormalizedUrl(url: URL): string {
   if (url.search) url.searchParams.sort();
@@ -200,7 +184,8 @@ function formatNormalizedUrl(url: URL): string {
   const path = normalizedSegments.length
     ? `/${normalizedSegments.join("/")}`
     : "/";
-  return `${url.host.toLowerCase()}${path}${url.search}${url.hash}`;
+  const host = url.host.toLowerCase().replace(/^www\.(?=[^/])/u, "");
+  return `${host}${path}${url.search}${url.hash}`;
 }
 
 export function normalizeUrl(value: string): string {
@@ -250,6 +235,47 @@ function tenantSiteOf(url: string): string {
   }
 }
 
+/**
+ * True when a URL path segment carries an actual posting/requisition
+ * identifier (UUID, numeric ID, or alphanumeric/hyphen/underscore requisition
+ * ID containing digits) rather than a plain route word like `openings`.
+ */
+export function hasPostingIdentifierSegment(segment: string): boolean {
+  if (UUID_SEGMENT.test(segment)) return true;
+  if (/^\d+$/u.test(segment)) return true;
+  if (/^[a-z0-9][a-z0-9_-]*$/iu.test(segment) && /\d/u.test(segment)) {
+    if (/^(?:v\d{1,2}|step[_-]?\d+|page[_-]?\d+)$/iu.test(segment)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+const GENERIC_PORTAL_PATH_SEGMENTS = new Set([
+  "apply",
+  "application",
+  "applications",
+  "career",
+  "careers",
+  "en",
+  "en-gb",
+  "en-us",
+  "eu",
+  "de",
+  "fr",
+  "uk",
+  "us",
+  "hiring",
+  "job",
+  "jobs",
+  "join",
+  "join-us",
+  "openings",
+  "positions",
+  "work",
+]);
+
 const NON_POSTING_ERROR_SEGMENTS = new Set([
   "oops",
   "404",
@@ -273,6 +299,10 @@ const NON_POSTING_AUTH_SEGMENTS = new Set([
   "logout",
   "log-out",
   "oauth",
+  "cdn-cgi",
+  "challenge-platform",
+  "captcha",
+  "checkpoint",
 ]);
 
 const NON_POSTING_AUTH_PAIRS = new Set([
@@ -341,6 +371,14 @@ function isNonPostingApplyParsed(parsed: URL): boolean {
   }
   const host = parsed.hostname.toLowerCase();
   const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
+  if (
+    host.startsWith("challenges.") ||
+    host.startsWith("captcha.") ||
+    (segments.at(-1) === "challenge" &&
+      !segments.some(hasPostingIdentifierSegment))
+  ) {
+    return true;
+  }
   // A generic wizard step has no requisition of its own. A step inside a
   // specific posting still belongs to that posting.
   if (
@@ -444,30 +482,6 @@ export function sanitizeApplyUrl(
   }
   return trimmed;
 }
-
-const GENERIC_PORTAL_PATH_SEGMENTS = new Set([
-  "apply",
-  "application",
-  "applications",
-  "career",
-  "careers",
-  "en",
-  "en-gb",
-  "en-us",
-  "eu",
-  "de",
-  "fr",
-  "uk",
-  "us",
-  "hiring",
-  "job",
-  "jobs",
-  "join",
-  "join-us",
-  "openings",
-  "positions",
-  "work",
-]);
 
 function isSpecificCleanedUrl(parsed: URL): boolean {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
@@ -626,6 +640,14 @@ export function locationsCompatibleForPortalCollapse(
   return true;
 }
 
+function distinctSpecificPlaces(left: string, right: string): boolean {
+  return (
+    specificLocationTokens(left).length > 0 &&
+    specificLocationTokens(right).length > 0 &&
+    !locationsCompatibleForPortalCollapse(left, right)
+  );
+}
+
 /**
  * The prefix every role key of one employer and title shares. A role key is
  * this prefix plus the job id, so one role can name several saved jobs and a
@@ -684,7 +706,12 @@ const LEGAL_FORMS = new Set([
   "ug",
 ]);
 
-const EMPLOYER_DESCRIPTORS = new Set(["research", "systems", "technologies"]);
+const EMPLOYER_DESCRIPTORS = new Set([
+  "operations",
+  "research",
+  "systems",
+  "technologies",
+]);
 
 function employerName(value: string, stripDescriptors = false): string {
   const words = normalizeText(value).split(" ").filter(Boolean);
@@ -718,7 +745,9 @@ export function compatibleApplyTargetEmployer(
 /** The end of a role prefix's key range: "|" is followed by "}". */
 export const roleRangeEnd = (prefix: string) => `${prefix.slice(0, -1)}}`;
 
-type ListingIdentity = Pick<FoundJob, "company" | "title" | "url">;
+type ListingIdentity = Pick<FoundJob, "company" | "title" | "url"> & {
+  location?: string;
+};
 
 /** A send can reveal a previously unknown employer posting. Sending through
  * the very form supplied by the listing adds no independent identity. */
@@ -733,70 +762,6 @@ export function sendRevealsPosting(
   return !rows.some(({ apply_url }) => normalizeUrl(apply_url) === target);
 }
 
-const POSTING_CONTAINER_SEGMENTS = new Set([
-  "job",
-  "jobs",
-  "posting",
-  "postings",
-  "position",
-  "positions",
-  "opening",
-  "openings",
-  "vacancy",
-  "vacancies",
-  "requisition",
-  "requisitions",
-  "req",
-  "reqs",
-  "role",
-  "roles",
-  "p",
-  "j",
-  "o",
-  "v",
-]);
-
-const UNIQUE_POSTING_ID_PARAMS = new Set([
-  "ashby_jid",
-  "gh_jid",
-  "jid",
-  "job_id",
-  "jobid",
-  "opening_id",
-  "openingid",
-  "opportunity_id",
-  "opportunityid",
-  "position_id",
-  "positionid",
-  "posting_id",
-  "postingid",
-  "req_id",
-  "reqid",
-  "requisition_id",
-  "requisitionid",
-  "signup_job_id",
-  "vacancy_id",
-  "vacancyid",
-]);
-
-const EXPLICIT_REQUISITION_CODE_RE =
-  /(?:^|[_-])(?:jr|req|job)[_-]?\d{2,}(?:-\d+)?$|^r[_-]?\d{3,}(?:-\d+)?$|_[a-z]{1,4}\d{4,}(?:-\d+)?$/iu;
-
-function isStrongPostingIdSegment(segment: string): boolean {
-  if (UUID_SEGMENT.test(segment)) return true;
-  if (/^\d{3,}$/u.test(segment)) return true;
-  if (/^\d{4,}-/u.test(segment)) return true;
-  const hexLead = /^([0-9a-f]{8,})(?:-|$)/iu.exec(segment)?.[1];
-  if (
-    hexLead &&
-    (hexLead.length >= 10 || (/[a-f]/iu.test(hexLead) && /\d/u.test(hexLead)))
-  ) {
-    return true;
-  }
-  if (EXPLICIT_REQUISITION_CODE_RE.test(segment)) return true;
-  return false;
-}
-
 /**
  * True when a normalized destination URL structurally carries a unique
  * requisition/posting identifier (UUID leaf, posting container + strong ID
@@ -805,32 +770,7 @@ function isStrongPostingIdSegment(segment: string): boolean {
  * as `/apply/europe` or `/intake/shared-42` return false.
  */
 export function hasUniquePostingTarget(target: string): boolean {
-  const parsed = NodeURL.parse(`https://${target}`);
-  if (!parsed || isNonPostingApplyParsed(parsed)) return false;
-  const segments = parsed.pathname.split("/").filter(Boolean);
-  const leaf = segments.at(-1);
-  if (leaf && segments.length >= 2) {
-    if (UUID_SEGMENT.test(leaf)) return true;
-    if (EXPLICIT_REQUISITION_CODE_RE.test(leaf)) return true;
-    if (isStrongPostingIdSegment(leaf)) {
-      const parent = segments.at(-2)?.toLowerCase();
-      const grandParent = segments.at(-3)?.toLowerCase();
-      if (
-        (parent && POSTING_CONTAINER_SEGMENTS.has(parent)) ||
-        (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
-      ) {
-        return true;
-      }
-    }
-  }
-  if (parsed.search) {
-    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
-      if (!UNIQUE_POSTING_ID_PARAMS.has(rawKey.toLowerCase())) continue;
-      const value = rawValue.trim();
-      if (value && isStrongPostingIdSegment(value)) return true;
-    }
-  }
-  return false;
+  return hasUniquePostingTargetWithCheck(target, isNonPostingApplyParsed);
 }
 
 /**
@@ -853,9 +793,10 @@ export function sameApplyPosting(
   // Even a recorded send must never collapse different titles on an ambiguous
   // non-ID destination; keep parameter in signature for callers and tests.
   void recorded;
+  const leftOwnPosting = normalizeUrl(left.url) === target;
+  const rightOwnPosting = normalizeUrl(right.url) === target;
   if (hasUniquePostingTarget(target)) {
-    if (normalizeUrl(left.url) === target || normalizeUrl(right.url) === target)
-      return true;
+    if (leftOwnPosting || rightOwnPosting) return true;
     if (boardOf(left.url) !== boardOf(right.url)) return true;
     return (
       compatibleApplyTargetEmployer(left.company, right.company) &&
@@ -863,13 +804,38 @@ export function sameApplyPosting(
     );
   }
   if (!compatibleApplyTargetEmployer(left.company, right.company)) return false;
-  if (normalizeText(left.title) === normalizeText(right.title)) return true;
   if (
     isSpecificApplyUrl(`https://${target}`) &&
-    (normalizeUrl(left.url) === target || normalizeUrl(right.url) === target)
+    (leftOwnPosting || rightOwnPosting)
   )
     return true;
-  return false;
+  if (normalizeText(left.title) !== normalizeText(right.title)) return false;
+  return (
+    !left.location ||
+    !right.location ||
+    !distinctSpecificPlaces(left.location, right.location)
+  );
+}
+
+/**
+ * Whether two applications that reached the same form `target` belong to
+ * one employer, by the rule `sameApplyPosting` uses: a unique posting target
+ * names one opening whatever each board calls its employer ("Helios" and
+ * "Helios Operations Limited", or an agency and its client). A form without
+ * a posting ID (a regional `/apply/europe` or an agency `/intake/shared-42`)
+ * serves many employers, so it counts only for compatible employer names.
+ * An unknown employer (null) never matches on such a form: the URL alone
+ * cannot say whose answers or decisions these are.
+ */
+export function sameFormEmployer(
+  target: string,
+  left: string | null,
+  right: string | null,
+): boolean {
+  if (hasUniquePostingTarget(target)) return true;
+  return (
+    left !== null && right !== null && compatibleApplyTargetEmployer(left, right)
+  );
 }
 
 // Only a unique destination can double as a known URL. Once shared, keep
@@ -1147,7 +1113,7 @@ export interface RecordedApplicationUrlSource {
   outcomeJson?: string | null | undefined;
 }
 
-function isApiEndpointPath(url: string): boolean {
+export function isApiEndpointPath(url: string): boolean {
   try {
     const pathname = new URL(url).pathname.toLowerCase();
     return pathname.startsWith("/api/") || pathname.includes("/api/v");
@@ -1243,7 +1209,15 @@ export function extractRecordedApplicationUrls(
     try {
       const execution = JSON.parse(source.executionJson) as {
         stepReceipts?: { kind?: string; url?: string | null }[];
+        replay?: { lastUrl?: string | null } | null;
+        blocker?: { url?: string | null } | null;
       };
+      if (typeof execution.replay?.lastUrl === "string" && execution.replay.lastUrl) {
+        candidates.push(execution.replay.lastUrl);
+      }
+      if (typeof execution.blocker?.url === "string" && execution.blocker.url) {
+        candidates.push(execution.blocker.url);
+      }
       for (const step of execution.stepReceipts ?? []) {
         if (step.kind !== "final" && step.url) candidates.push(step.url);
       }
@@ -1778,6 +1752,17 @@ function compatiblePostings(left: PostingFacts, right: PostingFacts): boolean {
     sentElsewhere(right.sent, a)
   )
     return false;
+  // A rejected match on a shared intake URL must not be re-merged by
+  // employer/title fallback. Preserve the same location distinction as
+  // sameApplyPosting unless there is an actual shared posting identifier.
+  if (
+    hasSetIntersection(left.targets, right.targets) &&
+    distinctSpecificPlaces(left.location, right.location) &&
+    ![...left.targets].some(
+      (target) => right.targets.has(target) && hasUniquePostingTarget(target),
+    )
+  )
+    return false;
   if (
     !left.targets.size &&
     !right.targets.size &&
@@ -1816,11 +1801,7 @@ function conflictingPlaces(left: PostingFacts, right: PostingFacts): boolean {
     return false;
   for (const listing of left.employerListings)
     if (sentThrough(right.sent, listing)) return false;
-  return (
-    specificLocationTokens(left.location).length > 0 &&
-    specificLocationTokens(right.location).length > 0 &&
-    !locationsCompatibleForPortalCollapse(left.location, right.location)
-  );
+  return distinctSpecificPlaces(left.location, right.location);
 }
 
 /** Only a unique compatible role on another board can be a mirror. */
@@ -2036,9 +2017,19 @@ function keysOf(job: FoundJob): JobKeys {
     strong.push(`url:${normalized}`);
   }
   // A destination is candidate evidence, never a standalone listing key.
-  const target = employerApplyTarget(job.url, job.applyUrl);
-  const requisitionIds = new Set<string>();
   const hasAtsFact = Boolean(job.facts?.atsProvider?.trim());
+  const ownEmployerUrl =
+    hasAtsFact || isEmployerOrAtsListingUrl(job.url, job.company);
+  const offBoardTarget = employerApplyTarget(job.url, job.applyUrl);
+  const target =
+    offBoardTarget ??
+    (ownEmployerUrl &&
+    job.applyUrl &&
+    isSpecificApplyUrl(job.applyUrl) &&
+    normalizeUrl(job.applyUrl) !== listing
+      ? normalizeUrl(job.applyUrl)
+      : null);
+  const requisitionIds = new Set<string>();
   const formRequisitionIds = new Set<string>();
   const addUrlReq = (
     raw: string,
@@ -2052,11 +2043,9 @@ function keysOf(job: FoundJob): JobKeys {
       (extracted.explicitAtsParam ? requisitionIds : into).add(extracted.id);
     }
   };
-  const ownEmployerUrl =
-    hasAtsFact || isEmployerOrAtsListingUrl(job.url, job.company);
   addUrlReq(job.url, ownEmployerUrl);
   if (job.applyUrl)
-    addUrlReq(job.applyUrl, target !== null, formRequisitionIds);
+    addUrlReq(job.applyUrl, offBoardTarget !== null, formRequisitionIds);
   for (const alt of job.alternateUrls ?? []) {
     addUrlReq(alt, hasAtsFact || isEmployerOrAtsListingUrl(alt, job.company));
   }
@@ -2325,8 +2314,8 @@ export function writeFoundJobs(
         }
       }
     }
-    // A redirect may now tie a known listing to an earlier send. Resolve
-    // the actual posting before trying weaker cross-board facts.
+    // A redirect may now tie a known listing to an earlier send or runtime-
+    // observed form. Resolve the actual posting before weaker cross-board facts.
     if (keys.target) {
       const target = keys.target;
       const shared = sharedOwners(sql, target);
@@ -2340,7 +2329,7 @@ export function writeFoundJobs(
       for (const other of owners) {
         if (other === match?.job_id || mirrors.has(other)) continue;
         const saved = sql(
-          "SELECT company, title, url FROM jobs WHERE id=?",
+          "SELECT company, title, url, location FROM jobs WHERE id=?",
         ).get(other) as ListingIdentity | undefined;
         if (
           !saved ||
@@ -2355,8 +2344,8 @@ export function writeFoundJobs(
         )
           continue;
         // A board may publish multiple copies of one employer posting.
-        // Distinct requisitions on the employer's own listings can instead
-        // share an intake form, even when their titles are identical.
+        // Distinct requisitions on the employer's own listings or distinct
+        // same-board IDs on non-unique targets stay separate.
         if (!match && incomingFacts().requisitionIds.size) {
           const savedFacts = loadCachedPostingFacts(sql, other).facts;
           if (requisitionIdsConflict(incomingFacts(), savedFacts)) continue;
@@ -2364,15 +2353,17 @@ export function writeFoundJobs(
         if (
           !match &&
           job.sourceJobId &&
-          incomingFacts().employerListings.size
+          (!hasUniquePostingTarget(target) ||
+            incomingFacts().employerListings.size > 0)
         ) {
           const savedFacts = loadCachedPostingFacts(sql, other).facts;
           if (
-            targetsConflict(
-              incomingFacts().employerListings,
-              savedFacts.employerListings,
-            ) &&
-            sourceIdsConflict(incomingFacts().sourceIds, savedFacts.sourceIds)
+            sourceIdsConflict(incomingFacts().sourceIds, savedFacts.sourceIds) &&
+            (!hasUniquePostingTarget(target) ||
+              targetsConflict(
+                incomingFacts().employerListings,
+                savedFacts.employerListings,
+              ))
           )
             continue;
         }
@@ -2917,14 +2908,42 @@ export function writeFoundJobs(
         rawFactsPatch.sourcePostingDates = mergedSourceDates;
       }
       // Preserve typed employer ATS availability / redirect observations even when
-      // a mirror sighting arrives after the primary read.
+      // a mirror sighting arrives after the primary read. Conversely, a fresh
+      // live employer posting snapshot, a changed apply target URL, or a fresh
+      // open read of an employer/ATS listing clears stale 404 or redirect
+      // observations from earlier reads.
+      const applyTargetChanged =
+        !preserveOwnFacts &&
+        !job.hiddenReason &&
+        Boolean(existingRecord?.apply_url) &&
+        Boolean(effectiveApplyUrl) &&
+        !sameNavigationUrl(existingRecord!.apply_url!, effectiveApplyUrl!);
+      const freshOpenEmployerRead =
+        !preserveOwnFacts &&
+        fullRead === 1 &&
+        !job.hiddenReason &&
+        isEmployerOrAtsListingUrl(job.url, job.company);
+      const clearsStaleAvailability =
+        Boolean(job.facts?.employerPosting) ||
+        applyTargetChanged ||
+        freshOpenEmployerRead;
       if (job.facts?.atsAvailabilityEvidence) {
         rawFactsPatch.atsAvailabilityEvidence =
           job.facts.atsAvailabilityEvidence;
+      } else if (
+        clearsStaleAvailability &&
+        existingFacts.atsAvailabilityEvidence !== undefined
+      ) {
+        rawFactsPatch.atsAvailabilityEvidence = null;
       }
       if (job.facts?.applyLinkRedirectEvidence) {
         rawFactsPatch.applyLinkRedirectEvidence =
           job.facts.applyLinkRedirectEvidence;
+      } else if (
+        clearsStaleAvailability &&
+        existingFacts.applyLinkRedirectEvidence !== undefined
+      ) {
+        rawFactsPatch.applyLinkRedirectEvidence = null;
       }
       // A later card can carry an age even without another full body read.
       // Merge it independently, leaving the detail page's dated quote intact.

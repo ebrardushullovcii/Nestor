@@ -582,9 +582,12 @@ export function openJobStore(
 
     findKnownUrls(urls) {
       const find = sql("SELECT 1 FROM job_keys WHERE key = ?");
-      return [...new Set(urls)].filter((url) =>
-        Boolean(find.get(`url:${normalizeUrl(url)}`)),
-      );
+      return [...new Set(urls)].filter((url) => {
+        const normalized = normalizeUrl(url);
+        return Boolean(
+          find.get(`url:${normalized}`) ?? find.get(`alias:${normalized}`),
+        );
+      });
     },
     samePostingNumberJobs: (listing) =>
       postingNumberLinks(sql, {
@@ -596,13 +599,14 @@ export function openJobStore(
     prepareListingCards: (cards) =>
       transaction(() => prepareListingCards(sql, cards)),
     knownListingsByUrl(urls) {
-      const keys = [...new Set(urls)].map((url) => [
-        url,
-        `url:${normalizeUrl(url)}`,
-      ]);
+      const keys = [...new Set(urls)].map((url) => {
+        const normalized = normalizeUrl(url);
+        return [url, `url:${normalized}`, `alias:${normalized}`];
+      });
       const rows =
         sql(`SELECT item.value ->> 0 AS url, j.id, j.found_by AS foundBy, j.posted_at AS postedAtMs
-        FROM json_each(?) item JOIN job_keys k ON k.key = (item.value ->> 1)
+        FROM json_each(?) item
+        JOIN job_keys k ON k.key IN (item.value ->> 1, item.value ->> 2)
         JOIN jobs j ON j.id = k.job_id`).all(JSON.stringify(keys)) as {
           url: string;
           id: number;
@@ -733,11 +737,20 @@ export function openJobStore(
         // The Fit model concluded eligibility is blocked: retire unlocked Found
         // (or age_retention) jobs into Hidden under `ineligible_listing`, and
         // restore them cleanly back to Found if a later rescore clears the block.
+        // Never override an explicit user restore ("Show again") from ineligible_listing.
         const retireIneligible = sql(
           `UPDATE jobs SET stage = 'hidden', hide_owner = 'ineligible_listing', stage_at = ?, stage_note = ?
            WHERE id = ?
              AND (stage = 'found' OR (stage = 'hidden' AND hide_owner = 'age_retention'))
-             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = jobs.id AND ${ACTIVE_OR_OPEN_APPLICATION})`,
+             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = jobs.id AND ${ACTIVE_OR_OPEN_APPLICATION})
+             AND NOT EXISTS (
+               SELECT 1 FROM job_move_items i
+               JOIN job_moves m ON m.id = i.move_id
+               WHERE i.job_id = jobs.id
+                 AND m.to_stage = 'found'
+                 AND i.from_stage = 'hidden'
+                 AND i.from_hide_owner = 'ineligible_listing'
+             )`,
         );
         const refreshIneligibleNote = sql(
           `UPDATE jobs SET stage_note = ?
@@ -967,7 +980,21 @@ export function openJobStore(
       });
     },
     recordActiveFeedRead(input) {
-      return transaction(() => recordActiveFeedRead(sql, input));
+      return transaction(() => {
+        const result = recordActiveFeedRead(sql, input);
+        if (result.changedJobIds.length) {
+          notify({
+            cause: "fit",
+            stages: ["found", "hidden"],
+            ids:
+              result.changedJobIds.length > CHANGE_ID_LIMIT
+                ? null
+                : result.changedJobIds,
+            searchId: null,
+          });
+        }
+        return result;
+      });
     },
     unscoredJobIds: (limit) => unscoredJobIds(sql, limit),
     backgroundFitJobIds: (limit) => backgroundFitJobIds(sql, limit),
@@ -1051,8 +1078,18 @@ export function openJobStore(
 export type { JobSearches } from "./searches";
 
 export { resetJobStore } from "./reset";
-export { boardCheckTargets } from "./board-checks";
-export { createReplyScheduleStore } from "./reply-schedule";
+export {
+  boardCheckTargets,
+  type BoardCheckTarget,
+  type BoardSignInState,
+} from "./board-checks";
+export {
+  createReplyScheduleStore,
+  isBoardTargetDue,
+  type BoardCheckBoardRecord,
+  type BoardCheckBoardStatus,
+  type RecordBoardCheckResultInput,
+} from "./reply-schedule";
 export {
   RESET_IN_PROGRESS_PAUSE,
   createActivityControlStore,

@@ -2345,11 +2345,15 @@ test("a source can be an unlinked single vacancy; its complete page is reused fo
 });
 
 test.each(["http", "browser"] as const)(
-  "a readable %s page with no vacancies reports zero listings without a sign-in or navigation fallback",
+  "a readable %s company page without evidence of zero vacancies requests navigation without asking for sign-in",
   async (lane) => {
-    const fallback = vi.fn(() =>
-      Promise.reject(new Error("No navigation needed")),
-    );
+    const fallback = vi.fn(() => Promise.resolve({
+      lane: "browser" as const,
+      complete: false,
+      cards: [],
+      pagesRead: 1,
+      notes: ["coverage incomplete"],
+    }));
     const inventory = await collectSource({
       source,
       lane,
@@ -2364,7 +2368,7 @@ test.each(["http", "browser"] as const)(
     expect(inventory.complete).toBe(false);
     expect(inventory.notes.join(" ")).toContain("coverage incomplete");
     expect(inventory.needsYou).not.toBe(true);
-    expect(fallback).not.toHaveBeenCalled();
+    expect(fallback).toHaveBeenCalledExactlyOnceWith(source.url);
   },
 );
 
@@ -5373,6 +5377,117 @@ describe("a careers page's own declared feed", () => {
     expect(inventory.complete).toBe(false);
     expect(inventory.requiresBrowser).toBe(true);
   });
+
+  test("a declared jobs feed keeps the stated terms and tags, and a summary alone still needs a detail read", async () => {
+    const tags = Array.from({ length: 22 }, (_, i) => `skill-${i + 1}`);
+    const description = "Build the tools used by our accounting team to automate reporting and financial planning.";
+    const listing = {
+      position: "Platform developer",
+      company: "Blue Labs",
+      url: "/post/42",
+      apply_url: "/careers/42/apply?token=private&job=42",
+      salary_min: 4000,
+      salary_max: 6000,
+      salary_currency: "CAD",
+      salary_period: "monthly",
+      job_type: "contract",
+      work_mode: "hybrid",
+      tags,
+    };
+    const inventory = await collectSource({
+      source: { id: "blue", label: "Blue", url: "https://blue.example/jobs" },
+      readPage: reader({
+        "https://blue.example/jobs":
+          '<link rel="alternate" type="application/json" href="/roles.json">',
+        "https://blue.example/roles.json": JSON.stringify([
+          { ...listing, description },
+          { position: "Analyst", company: "Blue Labs", url: "/post/43", summary: description },
+        ]),
+      }),
+    });
+    expect(inventory.cards).toHaveLength(2);
+    const [full, summary] = inventory.cards;
+    for (const text of [full.text, full.listingText]) {
+      expect(text).toContain(tags.join(", "));
+      expect(text).toContain("Employment: contract");
+      expect(text).toContain("Work mode: hybrid");
+      expect(text).toContain("Salary: 4000–6000");
+      expect(text).toContain("Salary currency: CAD");
+      expect(text).toContain("Salary period: monthly");
+      expect(text).toContain("https://blue.example/careers/42/apply?job=42");
+      expect(text).not.toContain("private");
+    }
+    expect(full.listingText).toContain(description);
+    expect(summary.text).toContain(description);
+    expect(summary.listingText).toBeUndefined();
+  });
+
+  test("same-origin declared application/json job-list feeds supply cards when HTML has only placeholder rows, while empty or non-vacancy JSON proves nothing", async () => {
+    const placeholderHtml = `<!doctype html><html><head>
+      <link rel="alternate" type="application/json" title="Jobs in JSON" href="/remote-jobs.json" />
+    </head><body><table id="jobsboard"><tr class="placeholder job"></tr></table></body></html>`;
+    const jsonInventory = await collectSource({
+      source: {
+        id: "json-board",
+        label: "JSON Board",
+        url: "https://synthetic.example/remote-dev-jobs",
+      },
+      readPage: reader({
+        "https://synthetic.example/remote-dev-jobs": placeholderHtml,
+        "https://synthetic.example/remote-jobs.json": JSON.stringify([
+          { last_updated: 1797433208, legal: "Attribution notice." },
+          {
+            id: "1139015",
+            date: "2026-12-15T16:00:22+00:00",
+            company: "Northwind",
+            position: "Staff Platform Engineer",
+            location: "Europe",
+            tags: ["typescript", "distributed"],
+            description:
+              "<p>Build resilient distributed pipelines and developer infrastructure across Europe with full ownership.</p>",
+            url: "https://synthetic.example/remote-jobs/staff-platform-engineer-1139015",
+          },
+        ]),
+      }),
+    });
+    expect(jsonInventory.cards).toEqual([
+      expect.objectContaining({
+        url: "https://synthetic.example/remote-jobs/staff-platform-engineer-1139015",
+        title: "Staff Platform Engineer",
+        companyHint: "Northwind",
+        locationHint: "Europe",
+        sourceJobId: "1139015",
+        postedAt: "2026-12-15T16:00:22.000Z",
+      }),
+    ]);
+    expect(jsonInventory.cards[0]?.listingText).toContain(
+      "Build resilient distributed pipelines",
+    );
+    expect(jsonInventory.complete).toBe(false);
+    expect(jsonInventory.requiresBrowser).toBe(true);
+
+    // An empty raw JSON array or non-vacancy API payload never confirms an empty page.
+    for (const payload of [
+      "[]",
+      JSON.stringify([{ id: 1, title: { rendered: "Careers" }, link: "https://synthetic.example/careers" }]),
+    ]) {
+      const emptyJson = await collectSource({
+        source: {
+          id: "json-empty",
+          label: "JSON Empty",
+          url: "https://synthetic.example/careers",
+        },
+        readPage: reader({
+          "https://synthetic.example/careers": placeholderHtml,
+          "https://synthetic.example/remote-jobs.json": payload,
+        }),
+      });
+      expect(emptyJson.cards).toHaveLength(0);
+      expect(emptyJson.complete).toBe(false);
+      expect(emptyJson.requiresBrowser).toBe(true);
+      expect(emptyJson.emptyConfirmed).toBeUndefined();
+    }
+  });
 });
 
 test("a provider feed the site rate limits is reported and tried again, not read as an empty board", async () => {
@@ -5509,3 +5624,644 @@ test.each(["Build robots.\n• Use tools.", "Build robots.\nUse too\nOnly Porto 
     if (description.includes("Porto")) expect(result.jobs[0]?.description).toContain("Only Porto residents.");
   },
 );
+
+test("page_read keeps a byte-identical base system prompt across HTTP and browser passive reads, learns chrome across 1-card calls, and preserves pinned links past an outlier batch", async () => {
+  const signal = new AbortController().signal;
+  const captured: Array<{
+    system: string;
+    user: string;
+    stableLead?: string;
+    stableLeadEnd?: string;
+  }> = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      (messages, _tools, options) => {
+        const user = messages[1].content;
+        const parsed = JSON.parse(user) as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        captured.push({
+          system: messages[0].content,
+          user,
+          stableLead: options?.stableLead,
+          stableLeadEnd: options?.stableLeadEnd,
+        });
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: parsed.listings.map((item) => ({
+              id: item.id,
+              title: item.title,
+              company: "Northwind",
+              location: "Remote",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: "Full-time",
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: item.url,
+              applyUrl: `https://board.example/apply/${item.id}`,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+              requiresInteraction: false,
+            })),
+          }),
+        });
+      },
+    ),
+  };
+
+  const navHtml =
+    '<nav><a href="https://board.example/jobs">All jobs</a><a href="https://board.example/about">About</a><a href="https://board.example/post">Post a job</a></nav>';
+  const headerText = "Northwind Careers\nAll jobs\nAbout\nPost a job\n";
+  const footerText = "Privacy Policy\nTerms of Service\nCopyright Northwind";
+  const normalPage = (slug: string, title: string) => ({
+    finalUrl: `https://board.example/jobs/${slug}`,
+    html: `<html><body>${navHtml}<main><h1>${title}</h1><p>Build reliable backend services for ${slug}.</p><a href="https://board.example/apply/${slug}">Apply</a></main></body></html>`,
+    visibleText: `${headerText}\n${title}\nBuild reliable backend services for ${slug}.\n\n${footerText}`,
+  });
+  const outlierPage = {
+    finalUrl: "https://board.example/jobs/outlier",
+    html: '<html><body><nav><a href="https://board.example/jobs">All jobs</a></nav><main><h1>Role Outlier</h1><p>Short redirected page missing two footer links.</p></main></body></html>',
+    visibleText: `${headerText}\nRole Outlier\nShort redirected page missing two footer links.\n\n${footerText}`,
+  };
+  const pages = new Map([
+    ["https://board.example/jobs/s1", normalPage("s1", "Role 1")],
+    ["https://board.example/jobs/s2", normalPage("s2", "Role 2")],
+    ["https://board.example/jobs/s3", normalPage("s3", "Role 3")],
+    ["https://board.example/jobs/outlier", outlierPage],
+    ["https://board.example/jobs/s4", normalPage("s4", "Role 4")],
+  ]);
+  const makeCard = (slug: string, title: string): ListingCard => ({
+    ...card(title, slug),
+    url: `https://board.example/jobs/${slug}`,
+  });
+  const readPage = (url: string) => Promise.resolve(pages.get(url)!);
+
+  // 1. Consecutive 1-card browser passive reads learn chrome by call 2 and reuse byte-identically on call 3.
+  await readListings({
+    cards: [makeCard("s1", "Role 1")],
+    client,
+    conversationKey: "listing:page_read",
+    lane: "browser",
+    continueInBrowser: true,
+    signal,
+    readPage,
+  });
+  await readListings({
+    cards: [makeCard("s2", "Role 2")],
+    client,
+    conversationKey: "listing:page_read",
+    lane: "browser",
+    continueInBrowser: true,
+    signal,
+    readPage,
+  });
+  await readListings({
+    cards: [makeCard("s3", "Role 3")],
+    client,
+    conversationKey: "listing:page_read",
+    lane: "browser",
+    continueInBrowser: true,
+    signal,
+    readPage,
+  });
+  // 2. Outlier page missing two nav links must NOT shrink the pinned linksOnEveryPage for subsequent normal reads.
+  await readListings({
+    cards: [makeCard("outlier", "Role Outlier")],
+    client,
+    conversationKey: "listing:page_read",
+    lane: "http",
+    continueInBrowser: false,
+    signal,
+    readPage,
+  });
+  await readListings({
+    cards: [makeCard("s4", "Role 4")],
+    client,
+    conversationKey: "listing:page_read",
+    lane: "http",
+    continueInBrowser: false,
+    signal,
+    readPage,
+  });
+
+  expect(captured).toHaveLength(5);
+  const [c1, c2, c3, cOutlier, c4] = captured;
+  // Browser (continueInBrowser=true) and HTTP (continueInBrowser=false) share the entire base instruction verbatim.
+  const baseSystemMarker = "Do not assess fit or summarize the body.";
+  expect(c1.system.split(baseSystemMarker)[0]).toBe(
+    c4.system.split(baseSystemMarker)[0],
+  );
+  // Call 2 learns chrome from call 1 + call 2; call 3 and call 4 reuse both text and links prefixes byte-identically.
+  expect(c2.stableLead).toBeTruthy();
+  expect(c2.stableLeadEnd).toBeTruthy();
+  expect(c3.stableLead).toBe(c2.stableLead);
+  expect(c3.stableLeadEnd).toBe(c2.stableLeadEnd);
+  // Outlier omits the missing links truthfully instead of claiming absent links, while c4 recovers the full pinned prefix.
+  expect(cOutlier.stableLead).toBe(c2.stableLead);
+  expect(cOutlier.stableLeadEnd).not.toContain("https://board.example/about");
+  expect(c4.stableLead).toBe(c2.stableLead);
+  expect(c4.stableLeadEnd).toBe(c2.stableLeadEnd);
+  // Verify lossless reconstruction of pageText on call 2, 3, and 4.
+  for (const [req, slug] of [
+    [c2, "s2"],
+    [c3, "s3"],
+    [c4, "s4"],
+  ] as const) {
+    const parsed = JSON.parse(req.user) as {
+      textOnEveryPage: string[];
+      listings: Array<{ pageText: string | Array<string | number> }>;
+    };
+    const reconstructed = Array.isArray(parsed.listings[0]?.pageText)
+      ? parsed.listings[0].pageText
+          .map((piece) =>
+            typeof piece === "number" ? parsed.textOnEveryPage[piece] : piece,
+          )
+          .join("")
+      : parsed.listings[0]?.pageText;
+    expect(reconstructed).toBe(
+      pages.get(`https://board.example/jobs/${slug}`)!.visibleText,
+    );
+  }
+});
+
+test("page_read shares byte-identical stableSystem across HTTP and browser, recovers chrome past initial redirect/outliers, partitions link outliers, and falls back to lane chrome when browser visibleText differs from HTTP", async () => {
+  const signal = new AbortController().signal;
+  const captured: Array<{
+    system: string;
+    user: string;
+    stableSystem?: string;
+    stableLead?: string;
+    stableLeadEnd?: string;
+  }> = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      (messages, _tools, options) => {
+        const user = messages[1].content;
+        const parsed = JSON.parse(user) as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        captured.push({
+          system: messages[0].content,
+          user,
+          stableSystem: options?.stableSystem,
+          stableLead: options?.stableLead,
+          stableLeadEnd: options?.stableLeadEnd,
+        });
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: parsed.listings.map((item) => ({
+              id: item.id,
+              title: item.title,
+              company: "Northwind",
+              location: "Remote",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: "Full-time",
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: item.url,
+              applyUrl: `https://board.example/apply/${item.id}`,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+              requiresInteraction: false,
+            })),
+          }),
+        });
+      },
+    ),
+  };
+
+  const navHtml =
+    '<nav><a href="https://board.example/jobs">All jobs</a><a href="https://board.example/about">About</a><a href="https://board.example/post">Post a job</a></nav>';
+  const httpHeader = "Northwind Board\nAll jobs\nAbout\nPost a job\n";
+  const httpFooter = "Privacy Policy\nTerms of Service\nCopyright Northwind";
+  const browserHeader = "NORTHWIND CAREERS LIVE\nJobs Menu\nSaved\nProfile\n";
+  const browserFooter = "Cookie Preferences\nAccessibility\nHelp Center";
+  const largeBody = "Build distributed TypeScript services. ".repeat(560); // ~21.8k chars so 2 pages exceed 40k batch weight
+
+  const httpNormal = (slug: string, title: string) => ({
+    finalUrl: `https://board.example/jobs/${slug}`,
+    html: `<html><body>${navHtml}<main><h1>${title}</h1><p>${largeBody} (${slug})</p><a href="https://board.example/apply/${slug}">Apply</a></main></body></html>`,
+    visibleText: `${httpHeader}\n${title}\n${largeBody} (${slug})\n\n${httpFooter}`,
+  });
+  const httpRedirectOutlier = {
+    finalUrl: "https://board.example/expired",
+    html: '<html><body><main><h1>Expired Listing</h1><p>This job is no longer available.</p></main></body></html>',
+    visibleText: "Expired Listing\nThis job is no longer available.",
+  };
+  const httpLinkOutlier = (slug: string, title: string) => ({
+    finalUrl: `https://board.example/jobs/${slug}`,
+    html: `<html><body><nav><a href="https://board.example/jobs">All jobs</a></nav><main><h1>${title}</h1><p>${largeBody} (${slug})</p></main></body></html>`,
+    visibleText: `${httpHeader}\n${title}\n${largeBody} (${slug})\n\n${httpFooter}`,
+  });
+  const browserDistinct = (slug: string, title: string) => ({
+    finalUrl: `https://board.example/jobs/${slug}`,
+    html: `<html><body>${navHtml}<main><h1>${title}</h1><p>Rendered posting ${slug}.</p></main></body></html>`,
+    visibleText: `${browserHeader}\n${title}\nRendered posting ${slug}.\n\n${browserFooter}`,
+  });
+
+  const pages = new Map([
+    ["https://board.example/jobs/h1", httpNormal("h1", "HTTP Role 1")],
+    ["https://board.example/jobs/h-redirect", httpRedirectOutlier],
+    ["https://board.example/jobs/h-missing-link", httpLinkOutlier("h-missing-link", "HTTP Missing Link")],
+    ["https://board.example/jobs/h2", httpNormal("h2", "HTTP Role 2")],
+    ["https://board.example/jobs/h3", httpNormal("h3", "HTTP Role 3")],
+    ["https://board.example/jobs/b1", browserDistinct("b1", "Browser Role 1")],
+    ["https://board.example/jobs/b2", browserDistinct("b2", "Browser Role 2")],
+    ["https://board.example/jobs/b3", browserDistinct("b3", "Browser Role 3")],
+  ]);
+  const makeCard = (slug: string, title: string): ListingCard => ({
+    ...card(title, slug),
+    url: `https://board.example/jobs/${slug}`,
+  });
+  const readPage = (url: string) => Promise.resolve(pages.get(url)!);
+
+  // 1. Initial HTTP group contains a redirected expired page AND a link-outlier page interleaved
+  // ahead of normal pages. Chrome must still be established from the normal pages, and normal
+  // pages must be partitioned ahead of the link-outlier so normal batches reuse the full pinned prefix.
+  await readListings({
+    cards: [
+      makeCard("h-redirect", "Expired"),
+      makeCard("h-missing-link", "HTTP Missing Link"),
+      makeCard("h1", "HTTP Role 1"),
+      makeCard("h2", "HTTP Role 2"),
+      makeCard("h3", "HTTP Role 3"),
+    ],
+    client,
+    conversationKey: "listing:page_read",
+    lane: "http",
+    continueInBrowser: false,
+    signal,
+    readPage,
+  });
+
+  // 2. Subsequent 1-card browser passive reads with different rendered visibleText must fall back
+  // to browser-lane chrome (learning on b2, reusing byte-identically on b3) while sharing stableSystem with HTTP.
+  for (const [slug, title] of [
+    ["b1", "Browser Role 1"],
+    ["b2", "Browser Role 2"],
+    ["b3", "Browser Role 3"],
+  ] as const) {
+    await readListings({
+      cards: [makeCard(slug, title)],
+      client,
+      conversationKey: "listing:page_read",
+      lane: "browser",
+      continueInBrowser: true,
+      signal,
+      readPage,
+    });
+  }
+
+  const httpCalls = captured.slice(0, captured.length - 3);
+  const browserCalls = captured.slice(-3);
+  expect(httpCalls.length).toBeGreaterThanOrEqual(2);
+  const [b1, b2, b3] = browserCalls;
+  const firstHttp = httpCalls[0];
+  if (!firstHttp || !b1?.stableSystem || !b2 || !b3)
+    throw new Error("Missing HTTP or browser page reads");
+
+  // HTTP and browser passive reads share byte-identical stableSystem (including JSON footer).
+  expect(firstHttp.stableSystem).toBeTruthy();
+  expect(firstHttp.stableSystem).toContain("Return compact final JSON only");
+  expect(b1.stableSystem).toBe(firstHttp.stableSystem);
+  expect(b1.system.startsWith(b1.stableSystem)).toBe(true);
+  expect(b1.system).toContain("requiresInteraction");
+
+  // Normal HTTP batches establish and reuse byte-identical textOnEveryPage + linksOnEveryPage despite initial outliers.
+  const fullHttpPrefixMatches = httpCalls.filter(
+    (c) =>
+      c.stableLead === firstHttp.stableLead &&
+      c.stableLeadEnd === firstHttp.stableLeadEnd &&
+      c.stableLead?.includes("Northwind Board") &&
+      c.stableLeadEnd?.includes("https://board.example/about"),
+  );
+  expect(fullHttpPrefixMatches.length).toBeGreaterThanOrEqual(2);
+
+  // Browser lane learns its own visibleText chrome on b2 and reuses it byte-identically on b3.
+  expect(b2.stableLead).toContain("NORTHWIND CAREERS LIVE");
+  expect(b2.stableLeadEnd).toContain("https://board.example/about");
+  expect(b3.stableLead).toBe(b2.stableLead);
+  expect(b3.stableLeadEnd).toBe(b2.stableLeadEnd);
+});
+
+test("page_read fans out same-source parallel batches in one wave after the lead warms systemKey and fullKey", async () => {
+  const signal = new AbortController().signal;
+  const releases: Array<() => void> = [];
+  let inFlight = 0;
+  let maxParallelAfterFirst = 0;
+  let callIndex = 0;
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
+      callIndex += 1;
+      const myCall = callIndex;
+      inFlight += 1;
+      if (myCall > 1) maxParallelAfterFirst = Math.max(maxParallelAfterFirst, inFlight);
+      const parsed = JSON.parse(messages[1].content) as {
+        listings: Array<{ id: number; title: string; url: string }>;
+      };
+      await new Promise<void>((resolve) => {
+        releases.push(resolve);
+      });
+      inFlight -= 1;
+      return {
+        content: JSON.stringify({
+          jobs: parsed.listings.map((item) => ({
+            id: item.id,
+            title: item.title,
+            company: "Northwind",
+            location: "Remote",
+            workModes: ["remote"],
+            sourceJobId: null,
+            employmentType: "Full-time",
+            seniority: null,
+            salaryText: null,
+            canonicalUrl: item.url,
+            applyUrl: `https://board.example/apply/${item.id}`,
+            closed: false,
+            isListing: true,
+            index: false,
+            fullListingRead: true,
+          })),
+        }),
+      };
+    }),
+  };
+
+  const navHtml =
+    '<nav><a href="https://board.example/jobs">All jobs</a><a href="https://board.example/about">About</a></nav>';
+  const headerText = "Northwind Careers\nAll jobs\nAbout\n";
+  const footerText = "Privacy\nTerms";
+  const bodyBlock = "Detailed systems engineering role. ".repeat(1_200); // >40k chars => 1 listing per batch => 3 concurrent batches
+  const pages = new Map(
+    ["p1", "p2", "p3"].map((slug) => [
+      `https://board.example/jobs/${slug}`,
+      {
+        finalUrl: `https://board.example/jobs/${slug}`,
+        html: `<html><body>${navHtml}<main><h1>Role ${slug}</h1><p>${bodyBlock} ${slug}</p></main></body></html>`,
+        visibleText: `${headerText}\nRole ${slug}\n${bodyBlock} ${slug}\n\n${footerText}`,
+      },
+    ]),
+  );
+
+  const run = readListings({
+    cards: ["p1", "p2", "p3"].map((slug) => ({
+      ...card(`Role ${slug}`, slug),
+      url: `https://board.example/jobs/${slug}`,
+    })),
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage: (url) => Promise.resolve(pages.get(url)!),
+  });
+
+  // Batch 1 starts alone to warm system + chrome prefix.
+  await vi.waitFor(() => expect(releases).toHaveLength(1));
+  await Promise.resolve();
+  expect(releases).toHaveLength(1);
+
+  // Release Batch 1 -> Batches 2 AND 3 must both launch concurrently (no second serial round-trip!).
+  const lead = releases[0];
+  if (!lead) throw new Error("Missing first batch");
+  lead();
+  await vi.waitFor(() => expect(releases).toHaveLength(3));
+  expect(maxParallelAfterFirst).toBe(2);
+
+  for (const release of releases.slice(1)) release();
+  await run;
+});
+
+test("page_read keeps byte-identical system + chrome prefix across HTTP and browser via post-chrome snapshotSource and weighs full unshared payload size", async () => {
+  const signal = new AbortController().signal;
+  const captured: Array<{
+    system: string;
+    user: string;
+    stableSystem?: string;
+    stableLead?: string;
+    stableLeadEnd?: string;
+  }> = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      (messages, _tools, options) => {
+        const user = messages[1].content;
+        const parsed = JSON.parse(user) as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        captured.push({
+          system: messages[0].content,
+          user,
+          stableSystem: options?.stableSystem,
+          stableLead: options?.stableLead,
+          stableLeadEnd: options?.stableLeadEnd,
+        });
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: parsed.listings.map((item) => ({
+              id: item.id,
+              title: item.title,
+              company: "Northwind",
+              location: "Remote",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: "Full-time",
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: item.url,
+              applyUrl: `https://board.example/apply/${item.id}`,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+              requiresInteraction: false,
+            })),
+          }),
+        });
+      },
+    ),
+  };
+
+  const navHtml =
+    '<nav><a href="https://board.example/jobs">All jobs</a><a href="https://board.example/about">About</a><a href="https://board.example/post">Post a job</a></nav>';
+  const headerText = "Northwind Board\nAll jobs\nAbout\nPost a job\n";
+  const footerText = "Privacy Policy\nTerms of Service\nCopyright Northwind";
+  // Short main body (~1.5k) but heavy unshared pageText (~24k) so naive body-only weighting would pack both into >48k.
+  const shortBody = "Build reliable TypeScript APIs. ".repeat(48);
+  const heavyAside = (slug: string) =>
+    `Related openings sidebar ${slug}: `.repeat(720);
+
+  const makePage = (slug: string, title: string) => ({
+    finalUrl: `https://board.example/jobs/${slug}`,
+    html: `<html><body>${navHtml}<main><h1>${title}</h1><p>${shortBody} (${slug})</p><a href="https://board.example/apply/${slug}">Apply</a></main></body></html>`,
+    visibleText: `${headerText}\n${title}\n${shortBody} (${slug})\n${heavyAside(slug)}\n\n${footerText}`,
+  });
+  const pages = new Map([
+    ["https://board.example/jobs/p1", makePage("p1", "Role 1")],
+    ["https://board.example/jobs/p2", makePage("p2", "Role 2")],
+    ["https://board.example/jobs/p3", makePage("p3", "Role 3")],
+  ]);
+  const makeCard = (slug: string, title: string): ListingCard => ({
+    ...card(title, slug),
+    url: `https://board.example/jobs/${slug}`,
+  });
+
+  // 1. Two-page HTTP read establishes chrome and splits into 2 batches because unshared pageText exceeds 40k combined.
+  await readListings({
+    cards: [makeCard("p1", "Role 1"), makeCard("p2", "Role 2")],
+    client,
+    conversationKey: "listing-page-reading",
+    lane: "http",
+    continueInBrowser: false,
+    signal,
+    readPage: (url) => Promise.resolve(pages.get(url)!),
+  });
+  // 2. Subsequent browser passive read shares the EXACT same system message AND textOnEveryPage+linksOnEveryPage prefix!
+  await readListings({
+    cards: [makeCard("p3", "Role 3")],
+    client,
+    conversationKey: "listing-page-reading",
+    lane: "browser",
+    continueInBrowser: true,
+    signal,
+    readPage: (url) => Promise.resolve(pages.get(url)!),
+  });
+
+  expect(captured).toHaveLength(3);
+  const [http1, http2, browser1] = captured;
+  expect(browser1.system).toBe(http1.system);
+  expect(browser1.stableSystem).toBe(http1.stableSystem);
+  expect(http2.stableLead).toBe(http1.stableLead);
+  expect(browser1.stableLead).toBe(http1.stableLead);
+  expect(browser1.stableLeadEnd).toBe(http1.stableLeadEnd);
+  // snapshotSource:"browser" sits strictly AFTER textOnEveryPage + linksOnEveryPage.
+  const prefix = `${browser1.stableLead}${browser1.stableLeadEnd}`;
+  expect(http1.user.startsWith(prefix)).toBe(true);
+  expect(browser1.user.startsWith(prefix)).toBe(true);
+  expect(browser1.user.slice(prefix.length)).toContain(
+    '"snapshotSource":"browser"',
+  );
+  expect(http1.user).not.toContain('"snapshotSource"');
+});
+
+test("declared feed completes HTTP collection when entries cross postedWithinCutoffMs and enriches browser-lane table rows with full feed descriptions", async () => {
+  const skeletonHtml = `<!doctype html><html><head>
+    <link rel="alternate" type="application/json" title="Jobs JSON" href="/jobs.json" />
+  </head><body><main><table><tr class="placeholder job"><td colspan="5"></td></tr></table></main></body></html>`;
+  const renderedTableHtml = `<!doctype html><html><head>
+    <link rel="alternate" type="application/json" title="Jobs JSON" href="/jobs.json" />
+  </head><body><main><table>
+    <tr class="job">
+      <td><a href="/remote-jobs/101-platform-engineer"><h2>Platform Engineer</h2></a></td>
+      <td><div class="company">Northwind</div></td>
+      <td><div class="location">Remote Europe</div></td>
+      <td><time datetime="2026-12-15T10:00:00Z">1d</time></td>
+    </tr>
+  </table></main></body></html>`;
+  const feedJson = JSON.stringify([
+    { legal: "Feed header" },
+    {
+      id: "101",
+      position: "Platform Engineer",
+      company: "Northwind",
+      location: "Remote Europe",
+      date: "2026-12-15T10:00:00Z",
+      url: "https://tableboard.example.test/remote-jobs/101-platform-engineer",
+      description:
+        "Full published role description for Platform Engineer at Northwind with TypeScript and Kubernetes.",
+    },
+    {
+      id: "102",
+      position: "Backend Engineer",
+      company: "Beta Labs",
+      location: "Worldwide",
+      date: "2026-12-14T10:00:00Z",
+      url: "https://tableboard.example.test/remote-jobs/102-backend-engineer",
+      description:
+        "Full published role description for Backend Engineer at Beta Labs.",
+    },
+    {
+      id: "103",
+      position: "Old Archive Role",
+      company: "Legacy Co",
+      location: "Worldwide",
+      date: "2026-11-01T10:00:00Z",
+      url: "https://tableboard.example.test/remote-jobs/103-old-archive-role",
+      description: "Posted outside the 7-day window.",
+    },
+    {
+      id: "104",
+      position: "Older Archive Role",
+      company: "Legacy Co",
+      location: "Worldwide",
+      date: "2026-10-20T10:00:00Z",
+      url: "https://tableboard.example.test/remote-jobs/104-older-archive-role",
+      description: "Also posted outside the 7-day window.",
+    },
+    {
+      id: "105",
+      position: "Oldest Archive Role",
+      company: "Legacy Co",
+      location: "Worldwide",
+      date: "2026-10-10T10:00:00Z",
+      url: "https://tableboard.example.test/remote-jobs/105-oldest-archive-role",
+      description: "Third entry outside the 7-day window.",
+    },
+  ]);
+
+  // 1. HTTP lane with active postedWithinCutoffMs stops cleanly once the feed crosses the cutoff (no browser trap).
+  const httpResult = await collectSource({
+    source: {
+      id: "tableboard",
+      label: "Table Board",
+      url: "https://tableboard.example.test/",
+    },
+    lane: "http",
+    postedWithinCutoffMs: Date.parse("2026-12-09T00:00:00Z"),
+    postedWithinDays: 7,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: url.endsWith("/jobs.json") ? feedJson : skeletonHtml,
+      }),
+  });
+  expect(httpResult.complete).toBe(true);
+  expect(httpResult.requiresBrowser).toBeFalsy();
+  expect(httpResult.cards.map((c) => c.title)).toEqual([
+    "Platform Engineer",
+    "Backend Engineer",
+  ]);
+  expect(httpResult.cards[0]?.listingText).toContain(
+    "Full published role description for Platform Engineer",
+  );
+
+  // 2. Browser lane with viewport-truncated <tr> DOM rows still merges the declared feed's remaining entries & listingText.
+  const browserResult = await collectSource({
+    source: {
+      id: "tableboard",
+      label: "Table Board",
+      url: "https://tableboard.example.test/",
+    },
+    lane: "browser",
+    postedWithinCutoffMs: Date.parse("2026-12-09T00:00:00Z"),
+    postedWithinDays: 7,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: url.endsWith("/jobs.json") ? feedJson : renderedTableHtml,
+      }),
+  });
+  expect(browserResult.cards.map((c) => c.title)).toEqual([
+    "Platform Engineer",
+    "Backend Engineer",
+  ]);
+  expect(browserResult.cards[0]?.listingText).toContain(
+    "Full published role description for Platform Engineer",
+  );
+  expect(browserResult.cards[1]?.listingText).toContain(
+    "Full published role description for Backend Engineer",
+  );
+});

@@ -186,13 +186,77 @@ describe("profile editing rules", () => {
     // Job sites have their own commands; edit_profile refuses `discovery`.
     expect(preferences.properties).not.toHaveProperty("discovery");
     expect(preferences.properties).toHaveProperty("excludedLocations");
+    expect(preferences.properties).toHaveProperty("salaryCurrency");
+    const minSalaryDesc = (
+      preferences.properties.minimumSalaryUsd as { description: string }
+    ).description;
+    const targetSalaryDesc = (
+      preferences.properties.targetSalaryUsd as { description: string }
+    ).description;
+    expect(minSalaryDesc).toContain("salaryCurrency");
+    expect(minSalaryDesc).toContain("replace_compensation_preferences_fields");
+    expect(minSalaryDesc).not.toMatch(/Minimum yearly pay in USD;/u);
+    expect(targetSalaryDesc).toContain("salaryCurrency");
+    expect(targetSalaryDesc).not.toMatch(/Target yearly pay in USD;/u);
     expect(PROFILE_EDITING_RULES).toContain('"excludedLocations":["Spain"]');
+    expect(PROFILE_EDITING_RULES).toContain("salaryCurrency");
     const exposedOps = schemas.map(
       (schema) => (schema.properties.operation as { const: string }).const,
     );
     expect(exposedOps).not.toContain("replace_answer_bank_fields");
     expect(exposedOps).not.toContain("upsert_reusable_answer");
     expect(exposedOps).not.toContain("remove_reusable_answer");
+  });
+
+  it("exposes active non-USD salaryCurrency in read_profile preferences and preserves EUR edits", async () => {
+    const { service } = createProfileServiceHarness();
+    const ports = {
+      ...assistantTestReads(service),
+      publishWorkspaceUpdate: () => undefined,
+    } as unknown as AssistantHostPorts;
+    const session = {
+      assertCurrent: () => undefined,
+      firstProfileRead: () => Promise.resolve(false),
+      recordChange: () =>
+        Promise.resolve({
+          receipt: { id: "receipt_eur", fieldLabels: ["Compensation"] },
+          part: {
+            type: "change",
+            receiptId: "receipt_eur",
+            summary: "Saved EUR pay",
+            status: "applied",
+            preview: [],
+          },
+        }),
+    } as unknown as AssistantTurnSession;
+    await editProfileTool.execute(
+      editProfileTool.input.parse({
+        summary: "Set EUR minimum salary",
+        operations: [
+          {
+            operation: "replace_search_preferences_fields",
+            value: {
+              salaryCurrency: "EUR",
+              minimumSalaryUsd: 85_000,
+            },
+          },
+        ],
+      }),
+      { service, session, ports },
+    );
+    const read = await readProfileTool.execute(
+      readProfileTool.input.parse({ section: "preferences" }),
+      { service, session, ports },
+    );
+    expect(read.data).toMatchObject({
+      preferences: {
+        salaryCurrency: "EUR",
+        compensation: {
+          currency: "EUR",
+          minimum: 85_000,
+        },
+      },
+    });
   });
 
   it("rejects the observed pasted-resume payload atomically with canonical field names", async () => {

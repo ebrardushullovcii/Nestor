@@ -518,6 +518,58 @@ export async function followApplicationBatch(input: {
   return { batchId: resultSet.id, trackedJobCount: uniqueIds.length };
 }
 
+type ResumeWriteSession = Pick<
+  AssistantToolContext["session"],
+  "watchRun" | "createResultSet" | "saveResultSet"
+>;
+const resumeWritesByTurn = new WeakMap<
+  ResumeWriteSession,
+  Awaited<ReturnType<ResumeWriteSession["createResultSet"]>>
+>();
+
+/**
+ * A resume the chat started writing (a level change or a rewrite) runs in
+ * the background; the chat reports when it is written, as it does for a
+ * search. Writes started in one turn share one watch, so writing three
+ * resumes ends in one report rather than three.
+ */
+export async function followResumeWrites(input: {
+  jobIds: readonly number[];
+  session: ResumeWriteSession;
+  what: string;
+  follow?: boolean;
+}): Promise<{ batchId: string; trackedJobCount: number } | null> {
+  const ids = [
+    ...new Set(
+      input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0),
+    ),
+  ].map(String);
+  if (ids.length === 0) return null;
+  const earlier = resumeWritesByTurn.get(input.session);
+  const itemIds = [...new Set([...(earlier?.itemIds ?? []), ...ids])];
+  const label = `Resumes being written (${plural(itemIds.length, "job")})`;
+  let resultSet;
+  if (earlier) {
+    resultSet = { ...earlier, label, itemIds };
+    await input.session.saveResultSet(resultSet);
+  } else {
+    resultSet = await input.session.createResultSet({
+      kind: "jobs",
+      label,
+      itemIds,
+      source: "tool_query",
+    });
+  }
+  resumeWritesByTurn.set(input.session, resultSet);
+  // The host merges a repeat watch of the same run into the first one.
+  await input.session.watchRun(
+    { kind: "apply_queue", id: resultSet.id, jobIds: itemIds },
+    input.what,
+    input.follow ? { follow: true } : undefined,
+  );
+  return { batchId: resultSet.id, trackedJobCount: itemIds.length };
+}
+
 /**
  * Tracks shortlisted jobs whose resumes are currently writing for an authorized
  * Apply request so the conversation continues automatically once resumes finish.

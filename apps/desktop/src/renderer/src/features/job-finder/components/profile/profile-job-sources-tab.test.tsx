@@ -25,6 +25,7 @@ import {
 import {
   buildFindJobSitesStarterPrompt,
   ProfileJobSourcesTab,
+  readSelectedSites,
 } from "./profile-job-sources-tab";
 
 vi.mock("@renderer/components/ui/toast", () => ({
@@ -414,4 +415,74 @@ test("a linked site opens its account card even off the first page and outside t
         ?.textContent,
     ).toBe(first.label),
   );
+});
+
+test("Check selected sends exactly the ticked sites to the bulk site check", async () => {
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: [
+      "https://alpha.example.test/jobs",
+      "https://bravo.example.test/jobs",
+      "https://charlie.example.test/jobs",
+    ].join("\n"),
+  });
+  const onCheckSites = vi.fn();
+  const { container, rerender } = render(
+    <ProfileJobSourcesTab {...props} onCheckSites={onCheckSites} />,
+  );
+  await waitFor(() =>
+    expect(container.querySelectorAll("[data-list-row-id]").length).toBe(3),
+  );
+  const first = sites.get(1)!;
+  const third = sites.get(3)!;
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: `Select ${first.label}` }),
+  );
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: `Select ${third.label}` }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Check 2 selected" }));
+  await waitFor(() => expect(onCheckSites).toHaveBeenCalledTimes(1));
+  expect(onCheckSites).toHaveBeenCalledWith([
+    { id: String(first.id), label: first.label },
+    { id: String(third.id), label: third.label },
+  ]);
+  // Checking leaves the sites as they were: nothing turned on or off.
+  expect(sites.counts().enabled).toBe(3);
+
+  // While one check runs, another waits for it.
+  rerender(
+    <ProfileJobSourcesTab
+      {...props}
+      isSiteCheckRunning
+      onCheckSites={onCheckSites}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: `Select ${first.label}` }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Check 1 selected" }).hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+test("Check selected with Select all reads every matching site but the unticked ones, across pages", async () => {
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: Array.from(
+      { length: 130 },
+      (_, index) =>
+        `https://board-${String(index).padStart(3, "0")}.example.test/jobs`,
+    ).join("\n"),
+  });
+  const targets = await readSelectedSites({
+    text: "",
+    filter: "all",
+    sort: "label",
+    selection: { all: true, ids: new Set([2]), anchor: null },
+  });
+  expect(targets).toHaveLength(129);
+  expect(targets.some((target) => target.id === "2")).toBe(false);
 });

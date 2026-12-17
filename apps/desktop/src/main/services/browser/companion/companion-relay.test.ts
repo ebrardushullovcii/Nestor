@@ -302,6 +302,7 @@ describe("Companion relay with the extension's WebCrypto client", () => {
           url,
           keepOpen: true,
           muted: false,
+          personalHandoff: true,
           group: false,
           separateWindow: false,
         },
@@ -344,6 +345,19 @@ describe("Companion relay with the extension's WebCrypto client", () => {
     }
     await vi.waitFor(() => expect(commands.filter((c) => c.method === "tabs.remove"))
       .toEqual([{method:"tabs.remove", params:{tabId:72,ifUnclaimed:true}}]));
+    await close(socket);
+  });
+  it("identifies a timed out tab command without retaining page data", async () => {
+    const { socket, browserId } = await pair();
+    const failed = relay.rpc(browserId, "debugger.sendCommand", {
+      tabId: 42,
+      method: "Runtime.callFunctionOn",
+      params: { functionDeclaration: "private page data" },
+    }, 50);
+    await expect(failed).rejects.toMatchObject({
+      name: "CompanionRpcTimeout",
+      message: expect.stringMatching(/^The paired browser did not respond\. Runtime\.callFunctionOn \(request \d+, tab 42, 50 ms\)\.$/u) as unknown,
+    });
     await close(socket);
   });
   it("correlates out-of-order results, filters events by tab, times out and rejects pending work on disconnect", async () => {

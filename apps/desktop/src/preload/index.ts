@@ -16,6 +16,9 @@ import type {
   ApplicationRow,
   ApplicationStoreDemoResult,
   ApplicationTarget,
+  RefillApplicationInput,
+  SaveApplicationLetterInput,
+  SaveApplicationLetterResult,
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
@@ -331,6 +334,16 @@ const desktopApi = {
         "job-finder:send-application",
         input,
       ) as Promise<boolean>,
+    refillApplication: (input: RefillApplicationInput) =>
+      ipcRenderer.invoke(
+        "job-finder:refill-application",
+        input,
+      ) as Promise<boolean>,
+    saveApplicationLetter: (input: SaveApplicationLetterInput) =>
+      ipcRenderer.invoke(
+        "job-finder:save-application-letter",
+        input,
+      ) as Promise<SaveApplicationLetterResult>,
     retryApplication: (input: ApplicationTarget) =>
       ipcRenderer.invoke(
         "job-finder:retry-application",

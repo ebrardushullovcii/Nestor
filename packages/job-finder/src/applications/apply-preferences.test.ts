@@ -13,6 +13,7 @@ import {
   eligibilityConflictConfirmKey,
   isEligibilityConflictConfirmKey,
   type ApplicationAttestationKind,
+  type ApplyPageSession,
   type FoundJob,
 } from "@nestor/contracts";
 import {
@@ -44,6 +45,7 @@ import {
   createApplicationService,
   jobFitFactsInstruction,
 } from "./application-service";
+import { FACTS_RECHECK_INSTRUCTION } from "./facts-recheck";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -606,6 +608,31 @@ describe("Apply representation and eligibility-conflict preferences", () => {
     expect(applications.needsYou.answerProgress().filter(
       ({ id }) => id === app3.id || id === app4.id,
     )).toEqual([]);
+
+    // Turning on both preferences in Settings is different from answering
+    // a card. New picks use both instructions without a per-job confirmation.
+    preferences.settings.patch({
+      fields: {
+        "aiBehavior.applying.eligibilityConflictBehavior": "always_apply",
+        "aiBehavior.applying.representMe": true,
+      },
+    });
+    const [next] = store.saveFoundJobs({ searchId: null, jobs: [makeUkJob(6)] }).added;
+    store.moveJobs({ selection: { ids: [next!] }, to: "shortlisted" });
+    resumes.startWriting(next!, "original");
+    resumes.finishWriting(next!, null);
+    applications.applyJobs({ selection: { ids: [next!] } });
+    await resumedService.start();
+    await vi.waitFor(() => {
+      expect(observedInputs.find((entry) => entry.jobUrl === "https://replica.test/jobs/uk-6"))
+        .toMatchObject({
+          eligibilityConflictPolicy: "always_apply",
+          eligibilityConflictConfirmed: false,
+          representMe: true,
+        });
+    }, { timeout: 10_000 });
+    expect(applications.needsYou.details(task3.id)).not.toBeNull();
+    expect(applications.needsYou.details(task4.id)).not.toBeNull();
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -863,18 +890,24 @@ describe("Apply representation and eligibility-conflict preferences", () => {
     expect(executeApplicationFlow).toHaveBeenCalledTimes(2);
     expect(reviews).toHaveLength(1);
 
-    // Turning representMe OFF (true -> false) MUST NOT gratuitously reopen.
+    // Turning representMe OFF (true -> false) goes to the model (no code prefilter),
+    // which declines to reopen and settles cleanly without re-running Apply.
     clock.mockReturnValue(baseNow + 61_000);
     preferences.settings.patch({
       fields: { "aiBehavior.applying.representMe": false },
     });
     clock.mockReturnValue(baseNow + 72_000);
-    for (let i = 0; i < 4; i += 1) {
+    service.wake();
+    await vi.waitFor(() => expect(reviews).toHaveLength(2));
+    for (let i = 0; i < 3; i += 1) {
       service.wake();
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     expect(reviews).toHaveLength(2);
     expect(reviews[1]!.reopenedEmployers).toEqual([]);
+    expect(Object.values(reviews[1]!.changes)[0]).toEqual([
+      { fact: "permissions.representMe", before: true, after: false },
+    ]);
     expect(executeApplicationFlow).toHaveBeenCalledTimes(2);
 
     // Restarting the service with nondefault declarations still MUST NOT review or reopen.
@@ -2133,6 +2166,18 @@ describe("Apply representation and eligibility-conflict preferences", () => {
       );
 
     const initialRead = await readSettingsTool.execute({}, makeContext());
+    // The fixture explicitly asks before pay disclosure. Check both saved
+    // choices through the tool, independent of fresh-profile defaults.
+    expect(initialRead.data).toMatchObject({
+      salaryDisclosure: "pause_for_user",
+    });
+    preferences.settings.patch({
+      fields: { salaryDisclosure: "answer_from_profile" },
+    });
+    const payAllowed = await readSettingsTool.execute({}, makeContext());
+    expect(payAllowed.data).toMatchObject({
+      salaryDisclosure: "answer_from_profile",
+    });
     expect(readAiBehavior(initialRead).applying).toMatchObject({
       representMe: false,
       eligibilityConflictBehavior: "ask_once",
@@ -2163,5 +2208,500 @@ describe("Apply representation and eligibility-conflict preferences", () => {
       eligibilityConflictBehavior: "always_apply",
       preApprovedDeclarations: originalDeclarations,
     });
+  });
+
+  it("defers facts-recheck while paused on startup and after pause, then reviews once immediately upon resume", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "nestor-recheck-pause-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const { pdfPath, pdfSha } = await seedResumePdf(dir);
+
+    const store: JobStore = openJobStore(":memory:");
+    cleanups.push(() => store.close());
+    const seed = createSeed();
+    seed.profile.baseResume.storagePath = pdfPath;
+    seed.profile.baseResume.sha256 = pdfSha;
+    seed.settings.resumeApplicationMode = "original_resume";
+    seed.settings.writeResumesOnShortlist = false;
+    seed.settings.aiBehavior = AiBehaviorPreferenceSchema.parse({
+      applying: { representMe: false, eligibilityConflictBehavior: "ask_once" },
+    });
+
+    const profileStore = createProfileStore(store);
+    profileStore.replace(seed.profile);
+    const preferences = createPreferencesStore(store);
+    preferences.settings.replace(seed.settings);
+    preferences.goals.replace(seed.searchPreferences);
+    const applications = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+    const sendGuards = createSendGuards(store);
+
+    const [jobId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeUkJob(401, {
+          title: "Backend Engineer",
+          company: "Pause Co",
+          url: "https://pause.replica.test/jobs/401",
+          applyUrl: "https://pause.replica.test/apply/401",
+        }),
+      ],
+    }).added as [number];
+    store.moveJobs({ selection: { ids: [jobId] }, to: "shortlisted" });
+    resumes.startWriting(jobId, "original");
+    resumes.finishWriting(jobId, null);
+    applications.applyJobs({ selection: { ids: [jobId] } });
+
+    const claimed = applications.claimNext()!;
+    applications.needsYou.request({
+      applicationId: claimed.id,
+      attempt: claimed.attempt,
+      fieldKey: "own-words",
+      kind: "question",
+      key: "own-words",
+      scope: { siteOrigin: "https://pause.replica.test" },
+      prompt: "In your own words (no generic AI), why Pause Co?",
+      input: "text",
+      options: [],
+    });
+
+    const baseNow = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(baseNow);
+    cleanups.push(() => clock.mockRestore());
+
+    // Change representMe while paused BEFORE service starts.
+    preferences.settings.patch({
+      fields: { "aiBehavior.applying.representMe": true },
+    });
+    clock.mockReturnValue(baseNow + 20_000);
+
+    let paused = true;
+    const reviewCalls: number[] = [];
+    const executeApplicationFlow = vi.fn(
+      (_source: string, input: ExecuteApplicationFlowInput) =>
+        Promise.resolve(
+          ApplyExecutionResultSchema.parse({
+            state: "ready",
+            outcome: "ready_for_review",
+            submittedAt: null,
+            nextActionLabel: "Review and send",
+            summary: `Prepared ${input.job.company}`,
+            detail: "Prepared after resume.",
+            questions: [],
+            blocker: null,
+            replay: {
+              lastUrl: input.job.applicationUrl ?? input.job.canonicalUrl,
+            },
+            stepReceipts: [],
+          }),
+        ),
+    );
+
+    const service = createApplicationService({
+      jobs: store,
+      applications,
+      browser: {
+        executeApplicationFlow,
+        releaseApplicationPageBinding: vi.fn(() => Promise.resolve()),
+        transferApplicationPageBinding: vi.fn(() => Promise.resolve(true)),
+        handApplicationPageToPerson: vi.fn(() => Promise.resolve({ ok: true })),
+      } as unknown as BrowserSessionRuntime,
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        chatWithTools: (messages) => {
+          const payload = JSON.parse(String(messages[1]!.content)) as {
+            waitingApplications: Array<{
+              applicationId: number;
+              openQuestions: Array<{ questionId: number }>;
+            }>;
+          };
+          reviewCalls.push(payload.waitingApplications.length);
+          return Promise.resolve({
+            content: JSON.stringify({
+              reopen: payload.waitingApplications.map((app) => ({
+                applicationId: app.applicationId,
+                questionIds: app.openQuestions.map((q) => q.questionId),
+                why: "representMe is now ON.",
+              })),
+            }),
+          });
+        },
+      },
+      documentManager: {
+        renderResumeArtifact: vi.fn(() =>
+          Promise.resolve({
+            fileName: "resume.pdf",
+            storagePath: pdfPath,
+            format: "pdf",
+            sha256: pdfSha,
+          }),
+        ),
+      } as never,
+      authorityRepository: sendGuards,
+      readInputs: () =>
+        Promise.resolve({
+          profile: profileStore.read(),
+          settings: preferences.settings.read(),
+          searchPreferences: preferences.goals.read(),
+        }),
+      isPaused: () => Promise.resolve(paused),
+      authorizeSending: () => Promise.resolve(null),
+      isHoldingCurrent: () => Promise.resolve(false),
+    });
+    cleanups.push(() => service.stop());
+
+    // Starting while paused must NOT call factsRecheck or claim.
+    await service.start();
+    service.wake();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reviewCalls).toEqual([]);
+    expect(executeApplicationFlow).not.toHaveBeenCalled();
+
+    // Resuming + waking immediately triggers one review and prepares the form.
+    paused = false;
+    service.wake();
+    await vi.waitFor(() => {
+      expect(reviewCalls).toEqual([1]);
+      expect(applications.forJobs([jobId])[0]?.state).toBe("ready");
+    });
+    expect(executeApplicationFlow).toHaveBeenCalledOnce();
+  });
+
+  it("honors explicit Always apply when switched mid-run and clears stale eligibility confirmations on retry without resurrecting them", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "nestor-always-midrun-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const { pdfPath, pdfSha } = await seedResumePdf(dir);
+
+    const store: JobStore = openJobStore(":memory:");
+    cleanups.push(() => store.close());
+    const seed = createSeed();
+    seed.profile.baseResume.storagePath = pdfPath;
+    seed.profile.baseResume.sha256 = pdfSha;
+    seed.settings.resumeApplicationMode = "original_resume";
+    seed.settings.writeResumesOnShortlist = false;
+    seed.settings.aiBehavior = AiBehaviorPreferenceSchema.parse({
+      applying: { representMe: false, eligibilityConflictBehavior: "ask_once" },
+    });
+
+    const profileStore = createProfileStore(store);
+    profileStore.replace(seed.profile);
+    const preferences = createPreferencesStore(store);
+    preferences.settings.replace(seed.settings);
+    preferences.goals.replace(seed.searchPreferences);
+    const applications = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+    const sendGuards = createSendGuards(store);
+
+    const [midRunJobId, retryJobId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeUkJob(501, {
+          title: "Platform Engineer",
+          company: "Midrun UK",
+          url: "https://midrun.replica.test/jobs/501",
+          applyUrl: "https://midrun.replica.test/apply/501",
+        }),
+        makeUkJob(502, {
+          title: "Systems Engineer",
+          company: "Retry UK",
+          url: "https://retry.replica.test/jobs/502",
+          applyUrl: "https://retry.replica.test/apply/502",
+        }),
+      ],
+    }).added as [number, number];
+    store.moveJobs({
+      selection: { ids: [midRunJobId, retryJobId] },
+      to: "shortlisted",
+    });
+    for (const id of [midRunJobId, retryJobId]) {
+      resumes.startWriting(id, "original");
+      resumes.finishWriting(id, null);
+    }
+
+    // Seed Retry UK as previously paused on an eligibility_conflict_confirm card under ask_once.
+    applications.applyJobs({ selection: { ids: [retryJobId] } });
+    const retryClaimed = applications.claimNext()!;
+    const staleConfirmKey = eligibilityConflictConfirmKey(retryClaimed.id);
+    applications.needsYou.request(
+      {
+        applicationId: retryClaimed.id,
+        attempt: retryClaimed.attempt,
+        fieldKey: staleConfirmKey,
+        kind: "question",
+        key: staleConfirmKey,
+        scope: { siteOrigin: "https://retry.replica.test" },
+        prompt: "Confirm applying despite UK right-to-work conflict?",
+        input: "choice",
+        options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+        reusePrompt: false,
+        answerScope: "employer",
+      },
+      { reuseAnswers: false, degradeOnConflict: true },
+    );
+
+    const observedPolicies: Array<{
+      company: string;
+      policy: string | undefined;
+      confirmed: boolean | undefined;
+    }> = [];
+    let midRunAttempt = 0;
+
+    const makeMinimalSession = (url: string): ApplyPageSession => ({
+      readPage: () =>
+        Promise.resolve({
+          url,
+          title: "Apply",
+          bodyText: "Apply for Platform Engineer in London, UK.",
+          controls: [
+            {
+              index: 0,
+              tagName: "input",
+              inputType: "text",
+              role: "",
+              id: "f0",
+              name: "f0",
+              label: "Full name",
+              groupLabel: "",
+              placeholder: "",
+              autocomplete: "",
+              required: false,
+              invalid: false,
+              validationMessage: "",
+              disabled: false,
+              readOnly: false,
+              visible: true,
+              value: seed.profile.fullName ?? "",
+              checked: false,
+              multiple: false,
+              options: [],
+              selectedOptionLabel: "",
+            },
+          ],
+          actions: [
+            {
+              index: 0,
+              label: "Submit application",
+              visible: true,
+              disabled: false,
+            },
+          ],
+          links: [],
+          headings: [],
+          clickables: [],
+          openedTabs: [],
+          loading: false,
+          validationErrors: [],
+          stepLabel: null,
+        }),
+      navigate: () => Promise.resolve({ ok: true, url }),
+      clickElement: () => Promise.resolve({ ok: true, observedValue: "clicked" }),
+      pressKey: (_ref, key) => Promise.resolve({ ok: true, observedValue: key }),
+      scroll: () => Promise.resolve({ ok: true, observedValue: "down" }),
+      wait: () => Promise.resolve(),
+      goBack: () => Promise.resolve({ ok: true, url }),
+      readText: () => Promise.resolve("Apply for Platform Engineer in London, UK."),
+      fillText: (_ref, value) => Promise.resolve({ ok: true, observedValue: value }),
+      chooseOption: (_ref, option) =>
+        Promise.resolve({ ok: true, observedValue: option }),
+      setToggle: () => Promise.resolve({ ok: true, observedValue: "checked" }),
+      uploadFile: (_ref, file) =>
+        Promise.resolve({ ok: true, observedValue: file.name }),
+      clickAction: () => Promise.resolve({ ok: true, observedValue: "clicked" }),
+      followLink: () => Promise.resolve({ ok: true, url }),
+      installPrepareOnlyGuard: () => Promise.resolve(),
+      readBlockedAttempt: () => Promise.resolve(null),
+      registerPreparedValue: () => Promise.resolve(),
+      openIntermediateWriteWindow: () => Promise.resolve(),
+      closeIntermediateWriteWindow: () => Promise.resolve(),
+      closeUploadWindow: () => Promise.resolve(),
+      clickAuthorizedFormAction: () =>
+        Promise.resolve({ ok: true, observedValue: "clicked" }),
+      readIntermediateWriteCount: () => 0,
+      checkServiceWorker: () => Promise.resolve(null),
+    });
+
+    const browser = {
+      executeApplicationFlow: vi.fn(
+        async (_source: string, input: ExecuteApplicationFlowInput) => {
+          observedPolicies.push({
+            company: input.job.company,
+            policy: input.eligibilityConflictPolicy,
+            confirmed: input.eligibilityConflictConfirmed,
+          });
+          if (input.job.company === "Midrun UK") {
+            midRunAttempt += 1;
+            const pageUrl = input.job.applicationUrl ?? input.job.canonicalUrl;
+            if (midRunAttempt === 1) {
+              return input.prepareApplicationForm({
+                session: makeMinimalSession(pageUrl),
+                currentUrl: pageUrl,
+                startedAt: new Date().toISOString(),
+                signal: new AbortController().signal,
+                onProgress: () => undefined,
+              });
+            }
+            return ApplyExecutionResultSchema.parse({
+              state: "ready",
+              outcome: "ready_for_review",
+              submittedAt: null,
+              nextActionLabel: "Review and send",
+              summary: "Prepared Midrun UK with honest No",
+              detail: "Filled honestly under always_apply.",
+              questions: [],
+              blocker: null,
+              replay: { lastUrl: pageUrl },
+              stepReceipts: [],
+            });
+          }
+          // Retry UK pauses on a separate missing personal fact (never on eligibility confirmation).
+          return ApplyExecutionResultSchema.parse({
+            state: "paused",
+            outcome: null,
+            submittedAt: null,
+            nextActionLabel: "Answer in Needs you",
+            summary: "Waiting for interview availability",
+            detail: "Needs interview dates.",
+            questions: [
+              {
+                id: "interview-dates",
+                prompt: "When can you interview?",
+                answerControlType: "text",
+                detectedAt: new Date().toISOString(),
+              },
+            ],
+            blocker: null,
+            replay: {
+              lastUrl: input.job.applicationUrl ?? input.job.canonicalUrl,
+            },
+            stepReceipts: [],
+          });
+        },
+      ),
+      releaseApplicationPageBinding: vi.fn(() => Promise.resolve()),
+      transferApplicationPageBinding: vi.fn(() => Promise.resolve(true)),
+      handApplicationPageToPerson: vi.fn(() => Promise.resolve({ ok: true })),
+    } as unknown as BrowserSessionRuntime;
+
+    const service = createApplicationService({
+      jobs: store,
+      applications,
+      browser,
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        chatWithTools: () => {
+          // User flips Settings to always_apply while Midrun UK Attempt 1 is in flight under ask_once.
+          preferences.settings.patch({
+            fields: {
+              "aiBehavior.applying.eligibilityConflictBehavior": "always_apply",
+            },
+          });
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: "call_finish_conflict",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason: "Posting requires UK work permit.",
+                    eligibilityConflictConfirmation: {
+                      kind: "work_authorization",
+                      requirement: "UK right to work required.",
+                      applicantFact: "You do not hold a UK work permit.",
+                    },
+                  }),
+                },
+              },
+            ],
+          });
+        },
+      },
+      documentManager: {
+        renderResumeArtifact: vi.fn(() =>
+          Promise.resolve({
+            fileName: "resume.pdf",
+            storagePath: pdfPath,
+            format: "pdf",
+            sha256: pdfSha,
+          }),
+        ),
+      } as never,
+      authorityRepository: sendGuards,
+      readInputs: () =>
+        Promise.resolve({
+          profile: profileStore.read(),
+          settings: preferences.settings.read(),
+          searchPreferences: preferences.goals.read(),
+        }),
+      isPaused: () => Promise.resolve(false),
+      authorizeSending: () => Promise.resolve(null),
+      isHoldingCurrent: () => Promise.resolve(false),
+    });
+    cleanups.push(() => service.stop());
+
+    // 1) Queue Midrun UK under ask_once; mid-run switch to always_apply must NOT create a Needs-you card or fail — it re-runs once under always_apply and finishes ready!
+    applications.applyJobs({ selection: { ids: [midRunJobId] } });
+    await service.start();
+    await vi.waitFor(
+      () => {
+        expect(applications.forJobs([midRunJobId])[0]?.state).toBe("ready");
+      },
+      { timeout: 10_000 },
+    );
+    expect(
+      observedPolicies.filter((entry) => entry.company === "Midrun UK"),
+    ).toEqual([
+      { company: "Midrun UK", policy: "ask_once", confirmed: false },
+      { company: "Midrun UK", policy: "always_apply", confirmed: true },
+    ]);
+    const midRunApp = applications.forJobs([midRunJobId])[0]!;
+    expect(
+      store
+        .sql(
+          `SELECT COUNT(*) AS n FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+           WHERE n.application_id = ? AND t.answer_key = ? AND t.resolved_at IS NULL`,
+        )
+        .get(midRunApp.id, eligibilityConflictConfirmKey(midRunApp.id)),
+    ).toEqual({ n: 0 });
+
+    // 2) Explicitly retry Retry UK (now that Settings is always_apply); stale confirmation card is cleared and never resurrected on pause!
+    expect(
+      applications.retryPreparation(retryClaimed.id, retryClaimed.attempt),
+    ).toBe(true);
+    await vi.waitFor(() => {
+      expect(applications.forJobs([retryJobId])[0]?.attempt).toBe(2);
+      expect(applications.forJobs([retryJobId])[0]?.state).toBe("needs_you");
+    });
+
+    expect(
+      observedPolicies.find((entry) => entry.company === "Retry UK"),
+    ).toMatchObject({ policy: "always_apply" });
+    expect(
+      applications.needsYou
+        .openFactQuestions(retryClaimed.id)
+        .map((q) => q.task.prompt),
+    ).toEqual(["When can you interview?"]);
+    const remainingConfirm = store
+      .sql(
+        `SELECT COUNT(*) AS n FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+         WHERE n.application_id = ? AND t.answer_key = ? AND t.resolved_at IS NULL`,
+      )
+      .get(retryClaimed.id, staleConfirmKey) as { n: number };
+    expect(remainingConfirm.n).toBe(0);
+
+    // 3) Verify FACTS_RECHECK_INSTRUCTION allows partial reopens, supplies full currentFacts, and distinguishes personal declarations.
+    expect(FACTS_RECHECK_INSTRUCTION).toContain("at least one open question");
+    expect(FACTS_RECHECK_INSTRUCTION).toContain("currentFacts");
+    expect(FACTS_RECHECK_INSTRUCTION).not.toContain(
+      "settle EVERY remaining open question",
+    );
+    expect(FACTS_RECHECK_INSTRUCTION).not.toContain(
+      "leave the entire application waiting",
+    );
+    expect(FACTS_RECHECK_INSTRUCTION).toContain(
+      "Distinguish drafting tasks from questions only the person can answer",
+    );
+    expect(FACTS_RECHECK_INSTRUCTION).toContain(
+      "Use previousReason, askCheck, and roleSpecific",
+    );
   });
 });

@@ -10,6 +10,7 @@ import {
 } from "@nestor/contracts";
 import {
   assistantCommandTools,
+  followResumeWrites,
   followStartedSearch,
   trackerReadReceipts,
   guardResumeEditor,
@@ -95,6 +96,30 @@ async function siteChange<T extends SiteChange>(
     ],
   });
   return { summary, data: value, parts: [part] };
+}
+
+/**
+ * A resume write runs in the background. The chat follows the ones it
+ * starts and reports when they are written (an Original is ready at once and
+ * needs no report).
+ */
+async function followResumeWrite(
+  value: { state: string } | null,
+  jobId: number,
+  session: AssistantToolContext["session"],
+): Promise<string> {
+  if (value?.state !== "queued" && value?.state !== "writing") return "";
+  try {
+    await followResumeWrites({
+      jobIds: [jobId],
+      session,
+      what: "The resume writing the person asked for",
+    });
+  } catch {
+    // The write itself started; only the follow-up report is missing.
+    return " Read get_resume later for the result.";
+  }
+  return " This chat continues by itself when it is written; finish this turn without checking on it.";
 }
 
 /** Add each screen's command catalog here as its store lands. */
@@ -428,7 +453,8 @@ export function assistantAppCommands() {
           approve_resume: (value, input, context) =>
             resumeReceipts.result(value, input, context, "approve"),
           async rewrite_resume(value, input, { session }) {
-            const summary = "Writing this resume again.";
+            const following = await followResumeWrite(value, input.jobId, session);
+            const summary = `Writing this resume again.${following}`;
             if (!value?.levelChangeId) return { summary, data: value };
             const { part } = await session.recordChange({
               target: "app_command",
@@ -453,7 +479,8 @@ export function assistantAppCommands() {
           },
           async set_resume_level(value, input, { session }) {
             const label = `${value.level[0]!.toUpperCase()}${value.level.slice(1)}`;
-            const summary = `Writing this resume at ${label}.`;
+            const following = await followResumeWrite(value, input.jobId, session);
+            const summary = `Writing this resume at ${label}.${following}`;
             if (!value.levelChangeId) return { summary, data: value };
             const { part } = await session.recordChange({
               target: "app_command",

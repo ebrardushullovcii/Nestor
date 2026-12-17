@@ -3,7 +3,12 @@
  * scope when a later form asks the same thing. Nothing here answers the new
  * question or widens the earlier answer. Synthetic employers only.
  */
-import type { FoundJob, RequestNeedsYouInput } from "@nestor/contracts";
+import path from "node:path";
+import {
+  ApplyExecutionResultSchema,
+  type FoundJob,
+  type RequestNeedsYouInput,
+} from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
@@ -234,4 +239,188 @@ it("never lists an answer the person saved for reuse as a one-role decision", ()
   memory.answer({ id: earlier.id, answer: CONTRACT_CHOICES[0]!, remember: true });
   expect(memory.listAnswers({}).total).toBe(1);
   expect(memory.priorOneRoleAnswers(again!.id, ORIGIN)).toEqual([]);
+});
+
+it("isolates employer-scoped answers, tasks, and prior role decisions across different employers sharing an ambiguous intake URL while keeping observed URL evidence and compatible-employer sharing", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const memory = applications.needsYou;
+  const agencyOrigin = "https://agency.example.test";
+  const sharedIntake = `${agencyOrigin}/intake/shared-42`;
+  const uniquePosting = "https://boards.ats.example.test/jobs/7776635";
+
+  const [acme, globex, heliosShort, heliosLegal, agencyCopy, directCopy] =
+    running(store, [
+      ["Acme Robotics", "Backend Engineer", "https://board-a.example.test/jobs/1"],
+      ["Globex Analytics", "Data Engineer", "https://board-b.example.test/jobs/2"],
+      ["Helios", "Platform Engineer", "https://board-a.example.test/jobs/3"],
+      [
+        "Helios Operations Limited",
+        "Staff Platform Engineer",
+        "https://board-b.example.test/jobs/4",
+      ],
+      ["RecruitCo Agency", "Systems Engineer", "https://board-a.example.test/jobs/5"],
+      ["Northwind Cloud", "Systems Engineer", "https://board-b.example.test/jobs/6"],
+    ]);
+
+  const observeForm = (
+    app: { id: number; jobId: number; attempt: number },
+    formUrl: string,
+  ) => {
+    applications.saveWork(app.id, {
+      attempt: app.attempt,
+      resumeArtifact: {
+        id: `resume_${app.jobId}`,
+        jobId: String(app.jobId),
+        source: "original_upload",
+        fileName: "resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve(`resume-${app.jobId}.pdf`),
+        approvedAt: new Date(0).toISOString(),
+      },
+      execution: ApplyExecutionResultSchema.parse({
+        state: "paused",
+        summary: "Waiting on required questions.",
+        detail: "Form paused.",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: "Answer questions",
+        replay: { lastUrl: formUrl },
+      }),
+      reviewCard: null,
+      authorityEnvelopeId: null,
+      profileDigest: "digest",
+    });
+  };
+
+  for (const app of [acme!, globex!, heliosShort!, heliosLegal!]) {
+    observeForm(app, sharedIntake);
+  }
+  for (const app of [agencyCopy!, directCopy!]) {
+    observeForm(app, uniquePosting);
+  }
+
+  // Observed shared intake URL remains recorded as evidence on both applications.
+  const history = applications.history();
+  expect(
+    history.applications.find((entry) => entry.id === acme!.id)?.recordedUrls,
+  ).toContain(sharedIntake);
+  expect(
+    history.applications.find((entry) => entry.id === globex!.id)?.recordedUrls,
+  ).toContain(sharedIntake);
+
+  // Distinct employers on a shared intake URL never share an employer-scoped
+  // question card, even when listing URLs are on generic boards.
+  const acmeWhy = ask(applications, acme!, {
+    key: "why_company",
+    prompt: "Why do you want to join this company?",
+    input: "text",
+    options: [],
+    scope: { siteOrigin: agencyOrigin },
+    answerScope: "employer",
+    pageUrl: sharedIntake,
+    reusePrompt: true,
+  });
+  const acmeOneRole = ask(applications, acme!, {
+    key: "contractor-choice",
+    prompt: "How do you feel about contracting?",
+    scope: { siteOrigin: agencyOrigin },
+    pageUrl: sharedIntake,
+  });
+  const globexWhy = ask(applications, globex!, {
+    key: "why_company",
+    prompt: "Why do you want to join this company?",
+    input: "text",
+    options: [],
+    scope: { siteOrigin: agencyOrigin },
+    answerScope: "employer",
+    pageUrl: sharedIntake,
+    reusePrompt: true,
+  });
+  expect(globexWhy.id).not.toBe(acmeWhy.id);
+
+  // Answering Acme's employer-scoped and one-role questions never leaks to Globex.
+  memory.answer({
+    id: acmeWhy.id,
+    answer: "Acme builds autonomous warehouse fleets.",
+    remember: false,
+    answerScope: "employer",
+  });
+  memory.answer({
+    id: acmeOneRole.id,
+    answer: CONTRACT_CHOICES[0]!,
+    remember: false,
+  });
+  expect(memory.earlierEmployerAnswers(globex!.id, agencyOrigin)).toEqual([]);
+  expect(memory.priorOneRoleAnswers(globex!.id, agencyOrigin)).toEqual([]);
+  expect(
+    jobs.sql("SELECT resolved_at FROM needs_you WHERE id=?").get(globexWhy.id),
+  ).toEqual({ resolved_at: null });
+
+  // Compatible employer spellings on the same shared intake URL stay matched.
+  const heliosWhy = ask(applications, heliosShort!, {
+    key: "why_helios",
+    prompt: "Why Helios?",
+    input: "text",
+    options: [],
+    scope: { siteOrigin: agencyOrigin },
+    answerScope: "employer",
+    pageUrl: sharedIntake,
+    reusePrompt: true,
+  });
+  const heliosOneRole = ask(applications, heliosShort!, {
+    key: "helios-contract",
+    prompt: "Contract terms preference?",
+    scope: { siteOrigin: agencyOrigin },
+    pageUrl: sharedIntake,
+  });
+  memory.answer({
+    id: heliosWhy.id,
+    answer: "Distributed energy platforms.",
+    remember: false,
+    answerScope: "employer",
+  });
+  memory.answer({
+    id: heliosOneRole.id,
+    answer: CONTRACT_CHOICES[1]!,
+    remember: false,
+  });
+  expect(memory.earlierEmployerAnswers(heliosLegal!.id, agencyOrigin)).toEqual([
+    expect.objectContaining({
+      prompt: "Why Helios?",
+      answer: "Distributed energy platforms.",
+    }),
+  ]);
+  expect(memory.priorOneRoleAnswers(heliosLegal!.id, agencyOrigin)).toEqual([
+    expect.objectContaining({
+      prompt: "Contract terms preference?",
+      answer: CONTRACT_CHOICES[1],
+    }),
+  ]);
+
+  // A unique posting target still links an agency listing and the employer's
+  // direct listing for that exact opening.
+  const uniqueOrigin = "https://boards.ats.example.test";
+  const agencyWhy = ask(applications, agencyCopy!, {
+    key: "unique_why",
+    prompt: "Why this systems role?",
+    input: "text",
+    options: [],
+    scope: { siteOrigin: uniqueOrigin },
+    answerScope: "employer",
+    pageUrl: uniquePosting,
+  });
+  memory.answer({
+    id: agencyWhy.id,
+    answer: "Low-latency storage work.",
+    remember: false,
+    answerScope: "employer",
+  });
+  expect(memory.earlierEmployerAnswers(directCopy!.id, uniqueOrigin)).toEqual([
+    expect.objectContaining({
+      prompt: "Why this systems role?",
+      answer: "Low-latency storage work.",
+    }),
+  ]);
 });

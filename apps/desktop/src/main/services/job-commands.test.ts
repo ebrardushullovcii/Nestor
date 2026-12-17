@@ -260,3 +260,53 @@ it("reads persisted partial sites and pending/deferred fit counts on cold search
   });
   expect(factory).not.toHaveBeenCalled();
 });
+
+it("stops an interrupted running search while the search service is booting and calls stop when it resolves", async () => {
+  const service = searchService();
+  const start = deferred<JobCommands.JobSearchService>();
+  const factory = vi.fn(() => start.promise);
+  commands.setJobSearchServiceFactory(factory);
+
+  const search = store.searches.start(JobSearchSettingsSchema.parse({}), 1);
+  createSearchSourcesStore(store).put(search.id, {
+    sourceId: "1",
+    label: "Board 1",
+    url: "https://board-1.example.test/jobs",
+    state: "searching",
+    lane: "http",
+    phase: "http",
+    cards: 3,
+    related: 1,
+    unrelated: 2,
+    seen: 0,
+    failedReads: 0,
+    found: 0,
+    added: 0,
+    hidden: 0,
+    message: "Collecting listings.",
+  });
+
+  // Boot the search service asynchronously (as startup recovery does).
+  commands.scoreUnscoredJobs();
+  expect(factory).toHaveBeenCalledOnce();
+
+  const observedStates: Array<string | null> = [];
+  const off = commands.onJobSearchStatus((status) => {
+    observedStates.push(status.search?.state ?? null);
+  });
+
+  try {
+    const stopped = await commands.runJobCommand("stop_search", {});
+    expect(stopped.search?.state).toBe("stopped");
+    expect(store.searches.latest()?.state).toBe("stopped");
+    expect(observedStates).toContain("stopped");
+
+    start.resolve(service);
+    await setImmediate();
+    await setImmediate();
+
+    expect(service.stop).toHaveBeenCalledOnce();
+  } finally {
+    off();
+  }
+});

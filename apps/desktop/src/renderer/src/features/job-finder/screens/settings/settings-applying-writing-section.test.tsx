@@ -340,6 +340,8 @@ describe("SettingsApplyingWritingSection", () => {
       name: "Let Nestor represent me",
     });
     expect(representSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/automatically resume waiting applications and send them/i)).toBeTruthy();
+    expect(screen.getByText(/Existing requests stay in Needs you until you decide/)).toBeTruthy();
     expect(
       screen.getByText(/Declarations it may tick for you: 4 of 6 allowed/i),
     ).toBeTruthy();
@@ -378,5 +380,25 @@ describe("SettingsApplyingWritingSection", () => {
     ).toMatchObject({
       eligibilityConflictBehavior: "always_apply",
     });
+  });
+
+  it("offers complete CV history as an opt-in that is off until the person turns it on", async () => {
+    const onUpdateAiBehavior = vi
+      .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()
+      .mockResolvedValue(true);
+    renderSection(onUpdateAiBehavior);
+    const cvSwitch = screen.getByRole("switch", {
+      name: "My CV history is complete — answer No for unlisted employers",
+    });
+    expect(cvSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(
+      screen.getByText(/Past applications, interviews and referrals are still asked separately/),
+    ).toBeTruthy();
+
+    fireEvent.click(cvSwitch);
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(1));
+    expect(
+      onUpdateAiBehavior.mock.calls[0]?.[0].aiBehavior?.applying,
+    ).toMatchObject({ workHistoryComplete: true, representMe: false });
   });
 });

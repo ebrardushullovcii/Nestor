@@ -17,6 +17,9 @@ const POPUP_COMMIT_TIMEOUT_MS = 5_000
 
 /** Tabs Nestor opened, or popups of them, by id. */
 const owned = new Set<number>()
+const ownedGroups = new Set<number>()
+// Report closure for manual handoffs, but leave the page and its popups to the person.
+const personalHandoffs = new Set<number>()
 let agentWindowId: number | undefined
 let openingWindow: Promise<number> | undefined
 let openingBackground: Promise<number> | undefined
@@ -34,7 +37,7 @@ export async function rememberPopupGroup(tabId: number): Promise<void> {
   collapsedAtPress.delete(tabId)
   if (!owned.has(tabId) || isWaiting(tabId) || DebuggerHub.isHeld(tabId)) return
   const tab = await chrome.tabs.get(tabId).catch(() => undefined)
-  if (!tab || tab.active || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return
+  if (!tab || tab.active || !ownedGroups.has(tab.groupId)) return
   const group = await chrome.tabGroups.get(tab.groupId).catch(() => undefined)
   if (group?.collapsed) collapsedAtPress.set(tabId, group.id)
 }
@@ -45,10 +48,14 @@ export async function waitForPopupCommit(tabId: number): Promise<void> {
 
 function restoreOwned(): Promise<void> {
   restored ??= chrome.storage.session
-    .get([SESSION.ownedTabs, SESSION.agentWindow])
+    .get([SESSION.ownedTabs, SESSION.ownedGroups, SESSION.personalHandoffs, SESSION.agentWindow])
     .then((stored) => {
       const tabs = stored[SESSION.ownedTabs]
       if (Array.isArray(tabs)) for (const tabId of tabs) if (typeof tabId === "number") owned.add(tabId)
+      const personal = stored[SESSION.personalHandoffs]
+      if (Array.isArray(personal)) for (const id of personal) if (typeof id === "number") personalHandoffs.add(id)
+      const groups = stored[SESSION.ownedGroups]
+      if (Array.isArray(groups)) for (const id of groups) if (typeof id === "number") ownedGroups.add(id)
       const windowId = stored[SESSION.agentWindow]
       if (typeof windowId === "number") agentWindowId = windowId
     })
@@ -58,7 +65,12 @@ function restoreOwned(): Promise<void> {
 
 function persistOwned(): void {
   void chrome.storage.session
-    .set({ [SESSION.ownedTabs]: Array.from(owned), [SESSION.agentWindow]: agentWindowId ?? null })
+    .set({
+      [SESSION.ownedTabs]: Array.from(owned),
+      [SESSION.ownedGroups]: Array.from(ownedGroups),
+      [SESSION.personalHandoffs]: Array.from(personalHandoffs),
+      [SESSION.agentWindow]: agentWindowId ?? null,
+    })
     .catch(() => undefined)
 }
 
@@ -132,16 +144,17 @@ export async function groupTab(tabId: number, title = TAB_GROUP_TITLE): Promise<
 
 async function joinGroup(tab: chrome.tabs.Tab, tabId: number, title: string): Promise<number> {
   await restoreOwned()
+  if (!owned.has(tabId) || DebuggerHub.isHeld(tabId)) return tab.groupId
   const groups = await chrome.tabGroups.query({ windowId: tab.windowId, title })
-  const automatic = owned.has(tabId)
   // A person can have their own group named Nestor. Never take it over
   // just because the title is the same.
-  const existing = automatic && groups.length
-    ? ownedGroup(groups, await chrome.tabs.query({ windowId: tab.windowId }))
-    : groups[0]
+  const tabs = await chrome.tabs.query({ windowId: tab.windowId })
+  if (tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE && !exclusivelyOwned(tab.groupId, tabs))
+    return tab.groupId
+  const existing = ownedGroup(groups, tabs)
   if (existing) {
     if (tab.groupId !== existing.id) await chrome.tabs.group({ tabIds: [tabId], groupId: existing.id })
-    if (automatic) await placeGroupFirst(tab.windowId, existing.id)
+    await placeGroupFirst(tab.windowId, existing.id)
     return existing.id
   }
   const groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } })
@@ -149,13 +162,21 @@ async function joinGroup(tab: chrome.tabs.Tab, tabId: number, title: string): Pr
   await chrome.tabGroups.update(groupId, { title, color: GROUP_COLOR, collapsed: !tab.active }).catch(() =>
     chrome.tabGroups.update(groupId, { title, color: GROUP_COLOR }),
   )
-  if (automatic) await placeGroupFirst(tab.windowId, groupId)
+  ownedGroups.add(groupId)
+  persistOwned()
+  await placeGroupFirst(tab.windowId, groupId)
   return groupId
 }
 
 function ownedGroup(groups: chrome.tabGroups.TabGroup[], tabs: chrome.tabs.Tab[]) {
-  return groups.find(group => tabs.some(tab =>
-    tab.groupId === group.id && tab.id !== undefined && owned.has(tab.id)))
+  return groups.find(group => exclusivelyOwned(group.id, tabs))
+}
+
+function exclusivelyOwned(groupId: number, tabs: chrome.tabs.Tab[]): boolean {
+  if (!ownedGroups.has(groupId)) return false
+  const members = tabs.filter(tab => tab.groupId === groupId)
+  return members.length > 0 && members.every(tab =>
+    tab.id !== undefined && owned.has(tab.id) && !DebuggerHub.isHeld(tab.id))
 }
 
 // Chrome reserves the beginning of the strip for pinned tabs. Move the
@@ -164,7 +185,7 @@ function ownedGroup(groups: chrome.tabGroups.TabGroup[], tabs: chrome.tabs.Tab[]
 async function placeGroupFirst(windowId: number, groupId: number): Promise<void> {
   const tabs = await chrome.tabs.query({ windowId })
   const members = tabs.filter(tab => tab.groupId === groupId)
-  if (!members.length || members.some(tab => tab.id === undefined || !owned.has(tab.id))) return
+  if (!exclusivelyOwned(groupId, tabs)) return
   const first = tabs.filter(tab => tab.pinned).length
   // When multiple named task groups are in use, keep them together on the
   // left without swapping their order on every new tab.
@@ -177,7 +198,10 @@ async function placeGroupFirst(windowId: number, groupId: number): Promise<void>
 }
 
 export async function ungroupTab(tabId: number): Promise<void> {
-  await chrome.tabs.ungroup([tabId])
+  if (!(await isOwned(tabId))) return
+  const tab = await chrome.tabs.get(tabId)
+  const tabs = await chrome.tabs.query({ windowId: tab.windowId })
+  if (exclusivelyOwned(tab.groupId, tabs)) await chrome.tabs.ungroup([tabId])
 }
 
 const optionalBoolean = (value: unknown): boolean | undefined => (typeof value === "boolean" ? value : undefined)
@@ -194,19 +218,29 @@ export async function createTab(params: JsonObject): Promise<{ tabId: number; wi
   if (typeof params.windowOf === "number") windowId = (await chrome.tabs.get(params.windowOf).catch(() => undefined))?.windowId
   windowId ??= separate ? await agentWindow() : await backgroundWindow()
   const inAgentWindow = separate && windowId === agentWindowId
-  if (!inAgentWindow && !selections.has(windowId)) {
+  // A person can start using a separate agent window too. Replace only
+  // the blank starter we created, never a selected tab or a waiting form.
+  let replaceStarter = false
+  if (!selections.has(windowId) || starters.has(windowId)) {
     const [selected] = await chrome.tabs.query({ windowId, active: true }).catch(() => [])
-    if (selected?.id !== undefined && !selections.has(windowId)) selections.set(windowId, { current: selected.id })
+    if (selected?.id !== undefined) {
+      selections.set(windowId, { current: selected.id })
+      replaceStarter = inAgentWindow && selected.id === starters.get(windowId) &&
+        selected.url === "about:blank" && !selected.pendingUrl
+    }
   }
-  // In Nestor's own window the new tab may be active there (it renders normally); anywhere else it stays behind. A tab
-  // with a URL opens straight at it: opening about:blank and then navigating races the blank document's own load,
-  // which can abort the real page.
-  const tab = await chrome.tabs.create({ url: url ?? "about:blank", active: inAgentWindow, windowId })
+  const tab = await chrome.tabs.create({ url: url ?? "about:blank", active: replaceStarter, windowId })
   if (tab.id === undefined) throw new CompanionError("Chrome did not return the new tab.", "tab_failed")
   const tabId = tab.id
   // Chromium cancels a navigation that hasn't committed yet when a debugger attaches to the tab, and Nestor attaches as
   // soon as this answers: so answer once the page has committed (or failed, or the wait ran out).
   const committed = url ? waitForCommit(tabId, CREATE_COMMIT_TIMEOUT_MS) : Promise.resolve()
+  if (params.personalHandoff === true) {
+    personalHandoffs.add(tabId)
+    persistOwned()
+    await committed
+    return { tabId, windowId: tab.windowId }
+  }
   owned.add(tabId)
   persistOwned()
   await chrome.tabs.update(tabId, { autoDiscardable: false, ...(muted ? { muted: true } : {}) }).catch(() => undefined)
@@ -272,19 +306,46 @@ async function closeStarterTab(windowId: number, keep: number): Promise<void> {
 // reclaim a page someone selected or took over while Chrome was loading.
 export async function discardUnclaimedTab(tabId: number): Promise<boolean> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined)
-  if (!tab || tab.active || !owned.has(tabId) || DebuggerHub.isAttached(tabId) ||
-    DebuggerHub.isHeld(tabId) || isWaiting(tabId)) return false
+  if (!tab || tab.active || DebuggerHub.isAttached(tabId) || isWaiting(tabId)) return false
+  return closeOwnedTab(tab, true)
+}
+
+async function closeOwnedTab(tab: chrome.tabs.Tab, onlyUnclaimed = false): Promise<boolean> {
+  const tabId = tab.id
+  if (tabId === undefined || !owned.has(tabId) || DebuggerHub.isHeld(tabId)) return false
+  // Closing a saved group can leave a shortcut in Chrome. Ungroup our
+  // own tabs first so the final removal dissolves the temporary group.
+  if (ownedGroups.has(tab.groupId)) {
+    const tabs = await chrome.tabs.query({ windowId: tab.windowId }).catch(() => [])
+    const current = tabs.find(item => item.id === tabId)
+    if (onlyUnclaimed && (current?.active || DebuggerHub.isAttached(tabId) || isWaiting(tabId))) return false
+    if (current?.groupId === tab.groupId && exclusivelyOwned(tab.groupId, tabs))
+      await chrome.tabs.ungroup([tabId]).catch(() => undefined)
+  }
+  if (onlyUnclaimed) {
+    const latest = await chrome.tabs.get(tabId).catch(() => undefined)
+    if (!latest || latest.active || DebuggerHub.isAttached(tabId) || isWaiting(tabId)) return false
+  }
+  if (!owned.has(tabId) || DebuggerHub.isHeld(tabId)) return false
   await chrome.tabs.remove(tabId)
   return true
 }
 
 export async function removeTab(tabId: number): Promise<void> {
-  await chrome.tabs.remove(tabId)
+  if (!(await isOwned(tabId))) return
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+  if (tab) await closeOwnedTab(tab)
 }
 
-export async function focusTab(tabId: number): Promise<void> {
+export async function focusTab(tabId: number): Promise<{ windowId: number; title: string } | null> {
   const tab = await chrome.tabs.update(tabId, { active: true })
-  if (tab) await chrome.windows.update(tab.windowId, { focused: true })
+  if (!tab) return null
+  const win = await chrome.windows.get(tab.windowId).catch(() => undefined)
+  await chrome.windows.update(tab.windowId, {
+    focused: true,
+    ...(win?.state === "minimized" ? { state: "normal" } : {}),
+  })
+  return { windowId: tab.windowId, title: tab.title ?? "" }
 }
 
 export async function tabPages(tabIds: unknown): Promise<Record<string, { url: string; title: string }>> {
@@ -308,7 +369,7 @@ export async function windowsList(): Promise<Array<{ id: number; focused: boolea
 /** A popup (target=_blank, window.open) a Nestor tab opened: it belongs with Nestor's tabs. */
 async function adoptPopup(details: chrome.webNavigation.CreatedNavigationTargetDetails): Promise<void> {
   const opener = details.sourceTabId
-  if (!(await isNestorTab(opener)) || DebuggerHub.isHeld(opener)) return
+  if (!(await isOwned(opener)) || DebuggerHub.isHeld(opener) || isWaiting(opener)) return
   const id = details.tabId
   owned.add(id)
   persistOwned()
@@ -325,8 +386,10 @@ async function adoptPopup(details: chrome.webNavigation.CreatedNavigationTargetD
   ])
   if (!tab || !parent) return
   const collapsed = collapsedAtPress.get(opener)
-  const shared = parent.windowId === tab.windowId && parent.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE
-  if (shared && tab.active && !parent.active && !isWaiting(opener) && !DebuggerHub.isHeld(opener)) {
+  const sameWindow = parent.windowId === tab.windowId
+  const shared = sameWindow && ownedGroups.has(parent.groupId) &&
+    exclusivelyOwned(parent.groupId, await chrome.tabs.query({windowId: parent.windowId}))
+  if (sameWindow && tab.active && !parent.active && !isWaiting(opener) && !DebuggerHub.isHeld(opener)) {
     const last = selections.get(tab.windowId)
     const previous = last?.current === id ? last.previous : last?.current
     if (previous !== undefined && previous !== opener && !owned.has(previous)) {
@@ -351,6 +414,11 @@ async function adoptPopup(details: chrome.webNavigation.CreatedNavigationTargetD
 }
 
 export function installTabListeners(onClosed: (tabId: number) => void): void {
+  chrome.tabGroups.onRemoved.addListener(({ id }) => {
+    void restoreOwned().then(() => {
+      if (ownedGroups.delete(id)) persistOwned()
+    })
+  })
   chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
     const selection = selections.get(windowId)
     if (selection && selection.current !== tabId)
@@ -362,7 +430,8 @@ export function installTabListeners(onClosed: (tabId: number) => void): void {
   const closed = (tabId: number) => {
     void restoreOwned().then(() => {
       collapsedAtPress.delete(tabId)
-      const nestor = owned.delete(tabId) || DebuggerHub.isAttached(tabId) || DebuggerHub.isHeld(tabId)
+      const nestor = owned.delete(tabId) || personalHandoffs.delete(tabId) ||
+        DebuggerHub.isAttached(tabId) || DebuggerHub.isHeld(tabId)
       if (!nestor) return
       persistOwned()
       DebuggerHub.forgetTab(tabId)

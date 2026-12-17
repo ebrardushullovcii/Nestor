@@ -20,7 +20,10 @@ import {
   scoreEducationRecordCompleteness,
   scoreExperienceRecordCompleteness,
 } from "./resume-record-identity";
-import { inferAdministrativeAreaCountry } from "./location-normalization";
+import {
+  inferAdministrativeAreaCountry,
+  resolveCountryName,
+} from "./location-normalization";
 import { partitionStrengthsAndSkills } from "./profile-setup-strengths-partition";
 import { normalizeText, uniqueStrings } from "./shared";
 
@@ -284,9 +287,18 @@ export function parseLocationParts(location: string | null | undefined): {
   }
 
   if (parts.length === 2) {
-    const normalizedSecondPart = parts[1]?.toLowerCase() ?? "";
+    const secondPart = parts[1] ?? "";
+    const normalizedSecondPart = secondPart.toLowerCase();
+    const region = stripPostalCodeSuffix(secondPart);
+    const administrativeCountry = inferAdministrativeAreaCountry([region]);
 
-    if (KNOWN_COUNTRY_LIKE_LOCATION_PARTS.has(normalizedSecondPart)) {
+    if (
+      KNOWN_COUNTRY_LIKE_LOCATION_PARTS.has(normalizedSecondPart) ||
+      (!administrativeCountry &&
+        normalizedSecondPart !== "georgia" &&
+        !/^[a-z]{2}$/i.test(normalizedSecondPart) &&
+        resolveCountryName(secondPart) !== null)
+    ) {
       return {
         currentCity: parts[0] ?? null,
         currentRegion: null,
@@ -294,12 +306,10 @@ export function parseLocationParts(location: string | null | undefined): {
       };
     }
 
-    const region = stripPostalCodeSuffix(parts[1]);
-
     return {
       currentCity: parts[0] ?? null,
       currentRegion: region,
-      currentCountry: inferAdministrativeAreaCountry([region]),
+      currentCountry: administrativeCountry,
     };
   }
 

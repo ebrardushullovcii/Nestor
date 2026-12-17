@@ -1,0 +1,51 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 1018 >>
+stream
+BT
+/F1 11 Tf
+1 0 0 1 48 750 Tm (Marta Kovalenko) Tj
+1 0 0 1 48 734 Tm (Product Data Analyst) Tj
+1 0 0 1 48 718 Tm (Berlin, Germany) Tj
+1 0 0 1 48 702 Tm (Address: Torstrasse 112, 10119) Tj
+1 0 0 1 48 686 Tm (marta.kovalenko@example.test | Alt: marta.work@example.test) Tj
+1 0 0 1 48 670 Tm (+49 30 5550 1842 | Backup: +48 500 555 014) Tj
+1 0 0 1 48 654 Tm (https://linkedin.com/in/marta-kovalenko-synthetic) Tj
+1 0 0 1 48 622 Tm (SUMMARY) Tj
+1 0 0 1 48 606 Tm (Analytics engineer with 6 years of experience turning product telemetry into revenue reporting.) Tj
+1 0 0 1 48 574 Tm (EXPERIENCE) Tj
+1 0 0 1 48 558 Tm (Spree Analytics GmbH - Senior Product Data Analyst) Tj
+1 0 0 1 48 542 Tm (2021-04 - Present | Berlin, Germany) Tj
+1 0 0 1 48 526 Tm (- Built dbt and SQL attribution models used across EU growth teams.) Tj
+1 0 0 1 48 494 Tm (EDUCATION) Tj
+1 0 0 1 48 478 Tm (Humboldt University of Berlin - BSc Economics, 2019) Tj
+1 0 0 1 48 446 Tm (SKILLS) Tj
+1 0 0 1 48 430 Tm (SQL, dbt, Python, Looker, BigQuery) Tj
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000311 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1380
+%%EOF

@@ -258,6 +258,8 @@ export const CandidateReusableAnswerSchema = z.object({
       givenBy: z.string().optional(),
       country: z.string().optional(),
       formContext: z.string().optional(),
+      /** The asking model's canonical fact, e.g. salary_expectation_eur_gross_year. */
+      factKey: z.string().optional(),
       /** Past forms for this question in the saved scope, newest first. */
       askedBy: z
         .array(

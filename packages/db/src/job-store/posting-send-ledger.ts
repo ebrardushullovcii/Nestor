@@ -1,5 +1,6 @@
 import type { JobStore } from "./job-store";
 import {
+  isApiEndpointPath,
   isSpecificApplyUrl,
   normalizeUrl,
   sanitizeRecordedUrl,
@@ -43,9 +44,23 @@ function extractAuthoritativeLedgerUrls(source: {
     try {
       const execution = JSON.parse(source.executionJson) as {
         stepReceipts?: { kind?: string; url?: string | null }[];
+        replay?: { lastUrl?: string | null } | null;
+        blocker?: { url?: string | null } | null;
       };
       for (const step of [...(execution.stepReceipts ?? [])].reverse()) {
         if (step.kind === "final" && step.url) candidates.push(step.url);
+      }
+      if (
+        typeof execution.replay?.lastUrl === "string" &&
+        execution.replay.lastUrl
+      ) {
+        candidates.push(execution.replay.lastUrl);
+      }
+      if (
+        typeof execution.blocker?.url === "string" &&
+        execution.blocker.url
+      ) {
+        candidates.push(execution.blocker.url);
       }
     } catch {
       // Ignore malformed legacy execution JSON.
@@ -65,7 +80,12 @@ function extractAuthoritativeLedgerUrls(source: {
   const valid: string[] = [];
   for (const raw of candidates) {
     const sanitized = sanitizeRecordedUrl(raw);
-    if (!sanitized || !isSpecificApplyUrl(sanitized)) continue;
+    if (
+      !sanitized ||
+      !isSpecificApplyUrl(sanitized) ||
+      isApiEndpointPath(sanitized)
+    )
+      continue;
     const norm = normalizeUrl(sanitized);
     if (seen.has(norm)) continue;
     seen.add(norm);

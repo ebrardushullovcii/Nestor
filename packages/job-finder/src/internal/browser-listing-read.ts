@@ -9,6 +9,7 @@ import {
   browserAgentPermissionsOf,
   intendedAccountEmail,
   toJobSearchGoals,
+  type AtsAvailabilityEvidence,
   type BrowserAgentPermissions,
   type CandidateProfile,
   type DiscoveryAccessBlockerReason,
@@ -308,6 +309,11 @@ export function createBrowserPostingReader(
       job: JobDetail,
       settings: JobFinderSettings,
     ) => EligibilityConflictBehavior;
+    /** Optional hook invoked when a live structured ATS probe observes unavailability. */
+    onUnavailableEvidence?: (
+      jobId: number,
+      evidence: AtsAvailabilityEvidence,
+    ) => void;
   },
 ): PostingReader {
   let sharedHttpPageReader: ReadDiscoveryPostingPage | null =
@@ -450,6 +456,10 @@ export function createBrowserPostingReader(
     const locationFacts: Record<string, unknown> = {
       location: job.location,
       ...(job.workModes.length > 0 ? { workModes: job.workModes } : {}),
+      ...(job.postedAt ? { postedAt: job.postedAt } : {}),
+      ...(job.facts.sourcePostingDates?.length
+        ? { sourcePostingDates: job.facts.sourcePostingDates }
+        : {}),
       ...(job.facts.listingLocation
         ? { listingLocation: job.facts.listingLocation }
         : {}),
@@ -461,6 +471,15 @@ export function createBrowserPostingReader(
         : {}),
       ...(job.facts.employerPosting
         ? { employerPosting: job.facts.employerPosting }
+        : {}),
+      ...(job.facts.atsAvailabilityEvidence
+        ? { atsAvailabilityEvidence: job.facts.atsAvailabilityEvidence }
+        : {}),
+      ...(job.facts.applyLinkRedirectEvidence
+        ? { applyLinkRedirectEvidence: job.facts.applyLinkRedirectEvidence }
+        : {}),
+      ...(job.facts.activeFeedEvidence?.absentFromLatestCompleteRead
+        ? { activeFeedEvidence: job.facts.activeFeedEvidence }
         : {}),
     };
     extraInstructions.push(
@@ -495,6 +514,9 @@ export function createBrowserPostingReader(
     const fitParts: string[] = [];
     if (job.fitScore !== null) fitParts.push(`fitScore=${job.fitScore}`);
     if (job.fitStale) fitParts.push("fitStale=true");
+    if (job.fit?.closed) fitParts.push("fitClosed=true");
+    if (job.fit?.eligibility)
+      fitParts.push(`fitEligibility=${JSON.stringify(job.fit.eligibility)}`);
     if (job.fit?.limit)
       fitParts.push(`fitLimit=${JSON.stringify(job.fit.limit)}`);
     if (job.fitShort?.trim())
@@ -504,7 +526,9 @@ export function createBrowserPostingReader(
     if (fitParts.length > 0) {
       const flaggedEligibility =
         job.fit?.limit?.kind === "eligibility" ||
-        job.fit?.limit?.kind === "eligibility_unconfirmed";
+        job.fit?.limit?.kind === "eligibility_unconfirmed" ||
+        job.fit?.eligibility?.assessment === "blocked" ||
+        job.fit?.eligibility?.assessment === "review";
       extraInstructions.push(
         flaggedEligibility
           ? conflictSettledAtApply
@@ -551,6 +575,10 @@ export function createBrowserPostingReader(
           ? {
               ...(job.fitScore !== null ? { fitScore: job.fitScore } : {}),
               ...(job.fitStale ? { fitStale: true } : {}),
+              ...(job.fit?.closed ? { fitClosed: true } : {}),
+              ...(job.fit?.eligibility
+                ? { fitEligibility: job.fit.eligibility }
+                : {}),
               ...(job.fit?.limit ? { fitLimit: job.fit.limit } : {}),
               ...(job.fitShort?.trim()
                 ? { fitShort: job.fitShort.trim() }
@@ -558,6 +586,7 @@ export function createBrowserPostingReader(
               ...(fitSummary ? { fitSummary } : {}),
             }
           : undefined;
+      const liveUnavailableEvidence: AtsAvailabilityEvidence[] = [];
       for (const atsUrl of candidateAtsUrls) {
         signal.throwIfAborted();
         const probed = await probeStructuredAtsPosting(
@@ -566,6 +595,11 @@ export function createBrowserPostingReader(
           { companyHint: job.company },
         );
         if (probed.status === "unavailable") {
+          liveUnavailableEvidence.push(probed.evidence);
+          locationFacts.liveAtsAvailabilityEvidence = [
+            ...liveUnavailableEvidence,
+          ];
+          deps.onUnavailableEvidence?.(job.id, probed.evidence);
           extraInstructions.push(
             `Live structured ATS check: ${probed.evidence.detail} Verify on the employer page whether this vacancy is closed.`,
           );

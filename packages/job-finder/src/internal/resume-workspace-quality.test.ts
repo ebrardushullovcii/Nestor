@@ -186,6 +186,17 @@ function createBaseDraft(): ResumeDraft {
   };
 }
 
+test("carries manual placement through draft parsing to the render document", () => {
+  const draft = createBaseDraft();
+  draft.sections[0]!.sortOrder = 3;
+  const parsed = ResumeDraftSchema.parse({ ...draft, sectionOrder: "manual" });
+  const output = buildResumeRenderDocument(createSeed().profile, parsed);
+  expect(output.sectionOrder).toBe("manual");
+  expect(output.sections.map((section) => section.kind)).toEqual([
+    "skills", "experience", "summary",
+  ]);
+});
+
 function updateSection(
   draft: ResumeDraft,
   sectionId: string,

@@ -211,8 +211,26 @@ it("leaves a drafted or parked question for the person when re-checking", () => 
     .run(Date.now());
   const result = memory.recheckItems({ taskIds: [notice.id] });
   expect(result.resolved).toBe(0);
+  expect(result.rechecking).toBe(0);
+  expect(result.waiting).toBe(0);
+  expect(result.undoId).toBeNull();
   expect(memory.details(notice.id)?.draft?.answer).toBe("Mine");
   expect(applications.getApplication(acme!.id)?.state).toBe("needs_you");
+});
+
+it("reports a recheck held by another draft separately from a ready application", () => {
+  const store = open();
+  const { applications } = store;
+  const [acme, globex] = running(store, ["Acme", "Globex"]);
+  const memory = applications.needsYou;
+  const first = ask(applications, acme!);
+  const draft = ask(applications, acme!, { key: "note", prompt: "A note to Acme?" });
+  const other = ask(applications, globex!, { key: "other", prompt: "Your preferred language?" });
+  memory.saveDraft({ id: draft.id, answer: "Mine", remember: false, revision: 0 });
+  expect(memory.recheckItems({ taskIds: [first.id, other.id] })).toMatchObject({
+    resolved: 0, queued: 0, rechecking: 1, waiting: 1,
+  });
+  expect(memory.details(draft.id)?.draft?.answer).toBe("Mine");
 });
 
 it("marks a shared card's newest member so the Workbench can tell fresh from older backlog", () => {

@@ -110,6 +110,14 @@ export function resolveModelProgressIdleTimeoutMs(input: {
 }
 export const DEFAULT_MODEL_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_MODEL_RETRY_MAX_DELAY_MS = 20_000;
+/**
+ * Sustained-outage backoff ceiling when a route fails continuously past the
+ * short-outage window and no explicit `retryMaxDelayMs` was pinned. Keeps
+ * probing without retry budgets or lost work (ADR 0079) while preventing
+ * 20s-interval retry storms across multi-minute provider outages.
+ */
+export const DEFAULT_MODEL_RETRY_SUSTAINED_MAX_DELAY_MS = 120_000;
+const SUSTAINED_RETRY_ESCALATION_ATTEMPT = 6;
 
 const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([
   408, 409, 425, 429,
@@ -487,22 +495,30 @@ export function computeRetryDelayMs(input: {
   attempt: number;
   baseDelayMs: number;
   maxDelayMs: number;
+  sustainedMaxDelayMs?: number | undefined;
   retryAfterMs?: number | null | undefined;
   random?: () => number;
 }): number {
   const random = input.random ?? Math.random;
-  if (
-    input.retryAfterMs != null &&
-    (input.retryAfterMs > 0 || input.attempt === 0)
-  ) {
-    return Math.max(0, input.retryAfterMs);
-  }
+  const effectiveMaxDelayMs =
+    input.sustainedMaxDelayMs !== undefined &&
+    input.attempt >= SUSTAINED_RETRY_ESCALATION_ATTEMPT
+      ? Math.max(input.maxDelayMs, input.sustainedMaxDelayMs)
+      : input.maxDelayMs;
   const exponential = Math.min(
-    input.maxDelayMs,
+    effectiveMaxDelayMs,
     input.baseDelayMs === 0 ? 0 : input.baseDelayMs * 2 ** input.attempt,
   );
   const jitter = Math.floor(random() * Math.min(250, input.baseDelayMs));
-  return Math.min(input.maxDelayMs, exponential + jitter);
+  const backoff = Math.min(effectiveMaxDelayMs, exponential + jitter);
+  if (input.retryAfterMs != null && Number.isFinite(input.retryAfterMs)) {
+    const advised = Math.max(0, input.retryAfterMs);
+    // Honor Retry-After verbatim on the first retry; once repeated retries
+    // still fail, treat Retry-After as a floor so small values (e.g. 0s..5s)
+    // cannot override exponential backoff and drive a retry storm.
+    return input.attempt === 0 ? advised : Math.max(advised, backoff);
+  }
+  return backoff;
 }
 
 /** Some gateways give their delay only in the error body. */
@@ -1323,6 +1339,10 @@ async function performModelRequestAttempts(
   const baseDelayMs =
     input.retryBaseDelayMs ?? DEFAULT_MODEL_RETRY_BASE_DELAY_MS;
   const maxDelayMs = input.retryMaxDelayMs ?? DEFAULT_MODEL_RETRY_MAX_DELAY_MS;
+  const sustainedMaxDelayMs =
+    input.retryMaxDelayMs === undefined
+      ? DEFAULT_MODEL_RETRY_SUSTAINED_MAX_DELAY_MS
+      : maxDelayMs;
   // The Anthropic SDK serializes its own body; avoid a duplicate full-history
   // JSON.stringify on every Messages turn when tracing is off.
   const requestPayload =
@@ -1850,7 +1870,8 @@ async function performModelRequestAttempts(
         retry.reason === "http_status" ||
         retry.reason === "transient_message" ||
         retry.reason === "incomplete_stream" ||
-        retry.reason === "network";
+        retry.reason === "network" ||
+        retry.reason === "idle_timeout";
       const routeAttempt = isRouteFailure
         ? generation === route.generation
           ? route.consecutiveFailures
@@ -1864,6 +1885,7 @@ async function performModelRequestAttempts(
         attempt: backoffAttempt,
         baseDelayMs,
         maxDelayMs,
+        sustainedMaxDelayMs,
         retryAfterMs: retry.retryAfterMs,
       });
       retryAt = Date.now() + delayMs;

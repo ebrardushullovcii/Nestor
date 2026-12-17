@@ -526,23 +526,8 @@ function createAutonomousEnvelope(mods, jobId, sha256, allowedOrigins) {
     version: 1,
     answerPolicy: {
       approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
-      unknownRequiredQuestion: "pause_for_user",
-      unknownEligibility: "pause_for_user",
-      unknownLegalRequirement: "pause_for_user",
       preApprovedAttestationKinds: [],
       salaryDisclosure: "pause_for_user",
-    },
-    stopConditions: {
-      unavailableCredentials: "pause_for_user",
-      loginRequired: "pause_for_user",
-      mfaRequired: "pause_for_user",
-      captcha: "pause_for_user",
-      antiBot: "pause_for_user",
-      accountCreation: "pause_for_user",
-      staleObservation: "pause_for_user",
-      ambiguousFinalControl: "pause_for_user",
-      originDrift: "pause_for_user",
-      outcomeUncertain: "stop_no_retry",
     },
   };
   return mods.ApplicationAuthorityEnvelopeSchema.parse({
@@ -553,7 +538,6 @@ function createAutonomousEnvelope(mods, jobId, sha256, allowedOrigins) {
     scope: { campaignId: null, jobIds: [String(jobId)] },
     maxApplicationsPerRun: 1,
     intermediateMutationsAuthorized: true,
-    accountCreationAuthorized: false,
     revokedAt: null,
     allowedResumeSha256: [sha256],
     allowedOrigins,

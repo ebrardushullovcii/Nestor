@@ -199,17 +199,38 @@ export function getReviewItemScrollTargetId(
       case "fullName":
       case "firstName":
         return "profile-setup-field-identity-first-name";
+      case "middleName":
+        return "profile-setup-field-identity-middle-name";
       case "lastName":
         return "profile-setup-field-identity-last-name";
       case "headline":
         return "profile-setup-field-identity-headline";
       case "currentLocation":
+      case "currentCity":
         return "profile-setup-field-identity-city";
+      case "currentRegion":
+        return "profile-setup-field-identity-region";
+      case "currentCountry":
+        return "profile-setup-field-identity-country";
+      case "streetAddress":
+        return "profile-setup-field-identity-street-address";
+      case "postalCode":
+        return "profile-setup-field-identity-postal-code";
+      case "timeZone":
+        return "profile-setup-field-identity-time-zone";
+      case "dateOfBirth":
+        return "profile-setup-field-identity-date-of-birth";
+      case "citizenshipCountries":
+        return "profile-setup-field-identity-citizenship";
       case "contactPath":
       case "email":
         return "profile-setup-field-identity-email";
+      case "secondaryEmail":
+        return "profile-setup-field-identity-secondary-email";
       case "phone":
         return "profile-setup-field-identity-phone";
+      case "backupPhone":
+        return "profile-setup-field-identity-backup-phone";
       case "portfolioUrl":
       case "personalWebsiteUrl":
         return "profile-setup-field-identity-website";

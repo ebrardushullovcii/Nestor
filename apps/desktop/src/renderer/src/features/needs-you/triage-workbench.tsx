@@ -42,6 +42,7 @@ import {
 } from "./older-waiting";
 import { SettledCard, useSettledCards } from "./settled-cards";
 import { AnswerProgress, type AnswerFollowUp } from "./answer-progress";
+import { employerRows, EmployerReviewCard, type WorkbenchItem } from "./employer-review-card";
 import { AnswerTogether } from "./answer-together";
 import { PageGroup, useOpenPageTasks } from "./page-steps";
 import {
@@ -60,14 +61,21 @@ import {
 function recheckLine(
   r: NeedsYouTriageCommandOutput<"recheck_needs_you">,
 ): string {
-  if (!r.resolved && !r.rechecking)
-    return "Nothing new to check: no saved answer covers these yet.";
+  if (r.applyStartError) return `Saved. Apply couldn’t start. ${r.applyStartError}`;
+  if (!r.resolved && !r.rechecking && !r.waiting)
+    return "No questions were answered or queued for a recheck.";
   return [
     r.resolved
       ? `${plural(r.resolved, "question", "questions")} answered from your saved answers.`
       : "",
     r.rechecking
       ? `${plural(r.rechecking, "application", "applications")} will read your Profile again.`
+      : "",
+    r.queued
+      ? `${plural(r.queued, "application queued", "applications queued")} to continue.`
+      : "",
+    r.waiting
+      ? `${plural(r.waiting, "application is", "applications are")} still waiting on another step before the recheck.`
       : "",
   ]
     .filter(Boolean)
@@ -116,7 +124,7 @@ const olderItem = (item: NeedsYouTriageItem, now: number) =>
   isOlderItem(item.task.openedAt, now);
 
 /** Every unit on the workbench, as the bulk bar and quick chips see them. */
-function units(triage: NeedsYouTriage, now: number) {
+function units(triage: NeedsYouTriage, writes: WorkbenchItem[], now: number) {
   const answer = triage.answerOnce.map((group) => ({
     ids: group.taskIds,
     roles: group.applications.map((role) => role.id),
@@ -124,14 +132,15 @@ function units(triage: NeedsYouTriage, now: number) {
     closed: group.closed,
     antiBot: false,
     roleSpecific: group.suggestedScope === "employer",
-    question: true,
+    question: !group.closed && !group.draft?.answer.trim(),
+    rechecking: group.rechecking,
     older: olderGroup(group, now),
   }));
   const items = [
     ...triage.onPage.flatMap((group) => group.items),
-    ...triage.writeUpload,
-  ].map((item) => ({
-    ids: [item.task.id],
+    ...writes,
+  ].map((item: WorkbenchItem) => ({
+    ids: item.review?.taskIds ?? [item.task.id],
     roles: item.applications.map((role) => role.id),
     waiting: item.waiting,
     closed: item.closed,
@@ -139,7 +148,16 @@ function units(triage: NeedsYouTriage, now: number) {
     // An eligibility decision is a choice about applying, not an answer.
     roleSpecific:
       item.bucket === "write_upload" && !isEligibilityChoice(item),
-    question: item.task.kind === "question",
+    question:
+      item.bucket === "write_upload" &&
+      item.task.kind === "question" &&
+      !item.closed &&
+      !item.draft?.answer.trim() &&
+      item.task.input !== "file" &&
+      !isStepHandoverPrompt(item.task.prompt) &&
+      !isUploadRepairPrompt(item.task.prompt) &&
+      !isEligibilityChoice(item),
+    rechecking: item.rechecking,
     older: olderItem(item, now),
   }));
   return [...answer, ...items];
@@ -170,12 +188,12 @@ const isEligibilityChoice = (item: NeedsYouTriageItem) =>
 const isWritingOrUpload = (item: NeedsYouTriageItem) =>
   !isEligibilityChoice(item) && !isEmployerChoice(item);
 
-function cardOrder(triage: NeedsYouTriage): string[] {
+function cardOrder(triage: NeedsYouTriage, writes: WorkbenchItem[]): string[] {
   return [
     ...triage.answerOnce.map((group) => group.key),
-    ...triage.writeUpload.filter(isEmployerChoice).map(writeKey),
-    ...triage.writeUpload.filter(isEligibilityChoice).map(writeKey),
-    ...triage.writeUpload.filter(isWritingOrUpload).map(writeKey),
+    ...writes.filter(isEmployerChoice).map(writeKey),
+    ...writes.filter(isEligibilityChoice).map(writeKey),
+    ...writes.filter(isWritingOrUpload).map(writeKey),
   ];
 }
 
@@ -218,11 +236,12 @@ export function TriageWorkbench(props: {
   } | null>(null);
   // Read once per inbox: a card never jumps between sections while open.
   const now = useMemo(() => Date.now(), [triage]);
-  const all = useMemo(() => units(triage, now), [triage, now]);
+  const writes = useMemo(() => employerRows(triage), [triage]);
+  const all = useMemo(() => units(triage, writes, now), [triage, now, writes]);
   const recentGroups = triage.answerOnce.filter((g) => !olderGroup(g, now));
   const olderGroups = triage.answerOnce.filter((g) => olderGroup(g, now));
-  const recentWrites = triage.writeUpload.filter((i) => !olderItem(i, now));
-  const olderWrites = triage.writeUpload.filter((i) => olderItem(i, now));
+  const recentWrites = writes.filter((i) => !olderItem(i, now));
+  const olderWrites = writes.filter((i) => olderItem(i, now));
   const recentPages = triage.onPage.filter(
     (group) => !group.items.every((item) => olderItem(item, now)),
   );
@@ -233,7 +252,7 @@ export function TriageWorkbench(props: {
   const eligibilityChoices = recentWrites.filter(isEligibilityChoice);
   const writeItems = recentWrites.filter(isWritingOrUpload);
   // Cards in the order they are shown, for moving focus to the next one.
-  const order = cardOrder(triage);
+  const order = cardOrder(triage, writes);
   const nextAfter = (key: string) => {
     const index = order.indexOf(key);
     return order[index + 1] ?? order[index - 1] ?? null;
@@ -281,15 +300,15 @@ export function TriageWorkbench(props: {
     if (!focusNext) return;
     setFocusNext(null);
     // A card still waiting on other roles keeps the person where they are.
-    if (cardOrder(triage).includes(focusNext.from)) return;
+    if (cardOrder(triage, writes).includes(focusNext.from)) return;
     // The next card, or the first one left when it closed too (a linked
     // question answered along with this one).
-    const first = cardOrder(triage).find((key) => inputs.current.has(key));
+    const first = cardOrder(triage, writes).find((key) => inputs.current.has(key));
     const target =
       (focusNext.to ? inputs.current.get(focusNext.to) : undefined) ??
       (first ? inputs.current.get(first) : undefined);
     target?.focus();
-  }, [focusNext, triage]);
+  }, [focusNext, triage, writes]);
 
   /** Takes items off the screen at once; the next read confirms it. */
   const drop = (ids: readonly number[]) => {
@@ -376,23 +395,22 @@ export function TriageWorkbench(props: {
       }
       return done !== null;
     });
-  // Older backlog, in bulk: check it again with what is saved now, or stop
-  // the applications waiting on it. Both keep their Undo in place.
-  const olderBulk = async (action: OlderAction, ids: readonly number[]) => {
+  const recheckQuestions = async (ids: readonly number[]) => {
+    const result = await undoable(
+      () => runTriage("recheck_needs_you", { taskIds: [...ids] }),
+      (r) =>
+        r.resolved || r.rechecking
+          ? recheckLine(r)
+          : { title: recheckLine(r), tone: "warning" },
+    );
+    if (!result) return null;
+    toggle(ids, false);
+    return { label: recheckLine(result), undoId: result.undoId };
+  };
+  const bulkAction = async (action: OlderAction, ids: readonly number[]) => {
     setBusy(true);
     try {
-      if (action === "recheck") {
-        const result = await undoable(
-          () => runTriage("recheck_needs_you", { taskIds: [...ids] }),
-          (r) =>
-            r.resolved || r.rechecking
-              ? `Re-checked. ${recheckLine(r)}`
-              : { title: recheckLine(r), tone: "warning" },
-        );
-        return result
-          ? { label: recheckLine(result), undoId: result.undoId }
-          : null;
-      }
+      if (action === "recheck") return await recheckQuestions(ids);
       const result = await undoable(
         () => runTriage("skip_needs_you", { taskIds: [...ids] }),
         (r) =>
@@ -545,9 +563,13 @@ export function TriageWorkbench(props: {
   ];
   const olderUnits = all.filter((unit) => unit.older);
   const olderIds = olderUnits.flatMap((unit) => unit.ids);
-  const olderQuestionIds = olderUnits
-    .filter((unit) => unit.question)
-    .flatMap((unit) => unit.ids);
+  // A question can still be useful as a saved answer after its last form
+  // stopped. There is then no waiting application to run a recheck on.
+  const recheckable = all.filter(
+    (unit) => unit.question && unit.waiting > 0 && !unit.rechecking,
+  );
+  const olderQuestions = recheckable.filter((unit) => unit.older);
+  const olderQuestionIds = olderQuestions.flatMap((unit) => unit.ids);
   const olderRoles = new Set(olderUnits.flatMap((unit) => unit.roles)).size;
   const quickGroups = QUICK.map(({ key, label }) => ({
     key,
@@ -555,23 +577,16 @@ export function TriageWorkbench(props: {
     ids: all.filter((unit) => unit[key]).flatMap((unit) => unit.ids),
   })).filter(({ ids }) => ids.length > 0);
   const archivable = chosen.length ? closedChosen : closedAll;
-  const questions = [
-    ...triage.answerOnce.flatMap((group) =>
-      group.closed || group.draft?.answer.trim() ? [] : group.taskIds,
-    ),
-    ...triage.writeUpload
-      .filter(
-        ({ task, closed, draft }) =>
-          task.kind === "question" &&
-          !closed &&
-          !draft?.answer.trim() &&
-          task.input !== "file" &&
-          !isStepHandoverPrompt(task.prompt) &&
-          !isUploadRepairPrompt(task.prompt) &&
-          !isEligibilityConflictConfirmKey(task.key),
-      )
-      .map((item) => item.task.id),
-  ].filter((id) => !chosen.length || selected.has(id));
+  const questionUnits = all.filter((unit) => unit.question);
+  const questions = questionUnits
+    .flatMap((unit) => unit.ids)
+    .filter((id) => !chosen.length || selected.has(id));
+  const selectedQuestionUnits = recheckable.filter(
+    (unit) => unit.ids.some((id) => selected.has(id)),
+  );
+  const selectedQuestions = selectedQuestionUnits
+    .flatMap((unit) => unit.ids)
+    .filter((id) => selected.has(id));
   // One question can cover several forms, each with a different reply.
   const [firstQuestion] = questions;
   const canAnswerTogether =
@@ -581,7 +596,7 @@ export function TriageWorkbench(props: {
   const relatedReview = (id: number) => {
     if (chosen.length) return null;
     const match = triage.relatedChoices?.find((group) => group.taskIds.includes(id));
-    if (!match || !questions.includes(id)) return null;
+    if (!match || match.sharedCard || !questions.includes(id)) return null;
     const taskIds = match.taskIds.filter((taskId) => questions.includes(taskId));
     if (taskIds.length < 2) return null;
     return (
@@ -595,7 +610,7 @@ export function TriageWorkbench(props: {
       </button>
     );
   };
-  const writeCard = (item: NeedsYouTriageItem) => (
+  const individualCard = (item: NeedsYouTriageItem) => (
     <WriteCard
       busy={busy}
       inputRef={(element) => {
@@ -615,6 +630,26 @@ export function TriageWorkbench(props: {
       settling={settling}
     />
   );
+  const writeCard = (item: WorkbenchItem) => {
+    const review = item.review;
+    if (!review) return individualCard(item);
+    return (
+      <EmployerReviewCard
+        key={item.task.id}
+        item={item}
+        review={review}
+        busy={busy}
+        inputRef={(element) => {
+          if (element) inputs.current.set(writeKey(item), element);
+          else inputs.current.delete(writeKey(item));
+        }}
+        onReview={() => setTogether({ taskIds: review.taskIds, formText: review.formText })}
+        onSelect={(on) => toggle(review.taskIds, on)}
+        selected={isOn(review.taskIds)}
+        renderMember={individualCard}
+      />
+    );
+  };
   const answerCard = (group: NeedsYouAnswerGroup) => (
     <AnswerCard
       busy={busy}
@@ -711,7 +746,7 @@ export function TriageWorkbench(props: {
       questions.length ? (
         <div
           aria-label="Bulk actions"
-          className="sticky top-0 z-10 -mx-1 grid gap-3 border-b border-(--surface-panel-border) bg-background px-1 py-3"
+          className="sticky top-0 z-10 grid gap-3 border-b border-(--surface-panel-border) bg-background py-3"
           role="toolbar"
         >
           {quickGroups.length || questions.length ? (
@@ -761,6 +796,17 @@ export function TriageWorkbench(props: {
                   >
                     {plural(chosen.length, "item", "items")} selected
                   </span>
+                  {selectedQuestions.length > 0 && (
+                    <Button
+                      disabled={busy}
+                      size="sm"
+                      variant="outline"
+                      title="Check your current Profile and saved answers. Applications can continue when their questions are answered."
+                      onClick={() => void bulkAction("recheck", selectedQuestions)}
+                    >
+                      Re-check {plural(selectedQuestionUnits.length, "selected question", "selected questions")}
+                    </Button>
+                  )}
                   {canAnswerTogether && (
                     <Button
                       disabled={busy}
@@ -867,13 +913,13 @@ export function TriageWorkbench(props: {
           busy={busy}
           count={olderUnits.length}
           onlyOlder={recentEmpty}
-          questionCards={olderUnits.filter((unit) => unit.question).length}
+          questionCards={olderQuestions.length}
           questionIds={olderQuestionIds}
           result={olderResult}
           roles={olderRoles}
           setResult={setOlderResult}
           taskIds={olderIds}
-          onAction={olderBulk}
+          onAction={bulkAction}
           onUndo={(undoId) => runUndo(undoId)}
         >
           {withSettled("older-answer", olderGroups, (g) => g.key, answerCard)}

@@ -93,6 +93,7 @@ function setup(first: NeedsYouTriage) {
           resolved: 1,
           queued: 1,
           rechecking: 2,
+          waiting: 0,
           undoId: 72,
         });
       case "skip_needs_you":
@@ -194,6 +195,43 @@ it("re-checks older items with the current profile and keeps the result and its 
   });
   expect(triage).toHaveBeenLastCalledWith("undo_needs_you_bulk", { undoId: 72 });
   expect(within(toolbar).queryByRole("status")).toBeNull();
+});
+
+it("can recheck one selected question without clearing the rest of the inbox", async () => {
+  const { triage } = setup(inbox([group(fresh), group(older)]));
+  fireEvent.click(screen.getByRole("checkbox", { name: `Select ${fresh.prompt}` }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Re-check 1 selected question" }));
+    await Promise.resolve();
+  });
+  expect(triage).toHaveBeenCalledWith("recheck_needs_you", { taskIds: [fresh.id] });
+  expect(screen.queryByRole("button", { name: "Skip selected" })).toBeNull();
+  expect(screen.getByRole("article", { name: fresh.prompt })).toBeTruthy();
+});
+
+it("distinguishes a linked form recheck from an application that can continue", () => {
+  setup(inbox([group(fresh, { waiting: 2, unlocks: 1, linkedRechecks: 1 })]));
+  expect(screen.getByText(/1 can continue · 1 needs a recheck/)).toBeTruthy();
+  expect(screen.queryByText(/Continues 2 applications/)).toBeNull();
+});
+
+it("keeps an unanswered question visible when its last form failed but offers no recheck", () => {
+  setup(inbox([group(older, { waiting: 0, unlocks: 0, applications: [] })]));
+  const section = screen.getByRole("region", { name: "Older waiting items" });
+  fireEvent.click(section.querySelector("summary")!);
+  expect(within(section).getByRole("article", { name: older.prompt })).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: `Select ${older.prompt}` }));
+  expect(screen.queryByRole("button", { name: /Re-check/ })).toBeNull();
+});
+
+it("does not offer rechecks for drafts, closed roles or questions already being checked", () => {
+  setup(inbox([
+    group(older, { draft: { answer: "My draft", revision: 1, remember: false } }),
+    group({ ...older, id: 3 }, { closed: true }),
+    group({ ...older, id: 4 }, { rechecking: true }),
+  ]));
+  const toolbar = screen.getByRole("toolbar", { name: "Older waiting actions" });
+  expect(within(toolbar).queryByRole("button", { name: /Re-check/ })).toBeNull();
 });
 
 it("stops only the older applications, with the exact count, and never touches fresh ones", async () => {

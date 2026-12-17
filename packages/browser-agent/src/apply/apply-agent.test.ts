@@ -6,7 +6,7 @@ import {
   type RawApplyControl,
   type RawApplyPage,
 } from "@nestor/contracts";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -964,9 +964,15 @@ test.each([
     expect(prompt).toContain(mode);
     expect(prompt).toContain("Original imported resume");
     expect(prompt).toContain("8 years of platform engineering");
+    expect(prompt).toContain("Resume selected for this application.");
+    expect(prompt).not.toContain("resume attachment submitted");
+    expect(prompt).toContain("Attribute imported jobs and titles to the site");
+    expect(prompt).toContain("Use action receipts and the live page");
     expect(prompt).toContain(
-      "Selected tailored resume attachment submitted with this application",
+      "Use selected skills for this application's skill list",
     );
+    expect(prompt).toContain("production use, proficiency or tenure");
+    expect(prompt).toContain("ask only for the missing fact");
     expect(prompt).toContain("Optimizely and A/B testing");
     expect(prompt).toContain('"skills":["TypeScript","Rust","GraphQL"');
     expect(prompt).toContain('"source":"tailored_export"');
@@ -4241,6 +4247,42 @@ test("only an explicit model handoff creates an on-page passkey request without 
   });
 });
 
+test("an explicit browser continuation can name a blank verification step without inventing a server rejection", async () => {
+  const input = config(page(), { companion: { state: "available" } });
+  const reason = "The next verification page stayed blank after the previous page completed.";
+  const result = await runApplyAgent(input, model([{
+    name: "finish",
+    args: {
+      needsPerson: true, reason, continueInCompanion: true,
+      forPerson: [{ onPage: "captcha", instructions: "Open the application to review the blank step." }],
+    },
+  }]));
+  expect(result.pauses[0]?.blocker?.code).toBe("security_challenge");
+  expect(result.companionContinuation).toEqual({ failedSendIds: [] });
+});
+
+test("an uncertain send remains a receipt check even when a browser switch is requested", async () => {
+  const input = config(page(), {
+    companion: { state: "available" },
+    priorUncertainSendIds: ["uncertain-press"],
+  });
+  const instructions = "Check the employer's receipt in your browser.";
+  const result = await runApplyAgent(
+    input,
+    model([{
+      name: "finish",
+      args: {
+        reason: instructions,
+        needsPerson: true,
+        continueInCompanion: true,
+        forPerson: [{ onPage: "own_browser", instructions }],
+      },
+    }]),
+  );
+  expect(result.companionContinuation).toBe("keep_page");
+  expect(result.pauses[0]?.blocker?.code).toBe("browser_blocked");
+});
+
 test("the model can hand a refused submission to the person's own browser", async () => {
   const instructions =
     "Verification failed. Finish this posting in your browser.";
@@ -5525,6 +5567,10 @@ test("records a waiting send and its redrawn verification press under the same c
         requests: [],
         headings: ["Verify the application"],
         sendControlPresent: true,
+        observedAt: expect.any(String) as unknown,
+        pageUrl: "https://apply.example.test/form",
+        title: "Apply",
+        pageText: "Apply for the role",
       },
     ],
     [
@@ -5540,9 +5586,388 @@ test("records a waiting send and its redrawn verification press under the same c
         ],
         headings: ["Something went wrong"],
         sendControlPresent: false,
+        observedAt: expect.any(String) as unknown,
+        pageUrl: "https://apply.example.test/form",
+        title: "Apply",
+        pageText: "Apply for the role",
       },
     ],
   ]);
+});
+
+// The owner: "our agent can try to see from final screen if it says thank you
+// or whatever and verify on its own". The model decides from the page; Nestor
+// keeps each page it read after the send so a restart or a receipt check sees
+// what the site said. No mail is involved in any of these.
+describe("employer page evidence after a send", () => {
+  const sendHarness = (sendCallId: string, afterPress: () => void) => {
+    const source = page();
+    const saveSendObservation =
+      vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => {
+      afterPress();
+      return Promise.resolve({
+        sendCallId,
+        outcome: "outcome_uncertain" as const,
+        content: "The click ran.",
+      });
+    });
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(({ sendCallId: id }) =>
+      Promise.resolve({ recorded: true, sendCallId: id, content: "Recorded" }),
+    );
+    const input = config(source, {
+      submitApplication,
+      saveSendObservation,
+      recordSendOutcome,
+    });
+    input.authority.mode = "autonomous_submit";
+    const pages = () =>
+      saveSendObservation.mock.calls.map(([id, facts]) => ({
+        id,
+        tool: facts.tool,
+        pageUrl: facts.pageUrl,
+        pageText: facts.pageText,
+        ...(facts.validationErrors
+          ? { validationErrors: facts.validationErrors }
+          : {}),
+        ...(facts.otherTab ? { otherTab: facts.otherTab } : {}),
+      }));
+    return {
+      source,
+      input,
+      submitApplication,
+      recordSendOutcome,
+      saveSendObservation,
+      pages,
+    };
+  };
+
+  test("explicit success after a delayed redirect: the later thank-you page is kept with the send", async () => {
+    const h = sendHarness("delayed-send", () => {
+      h.source.actions = [];
+      h.source.controls = [];
+      h.source.headings = [{ level: 1, text: "Submitting your application" }];
+      h.source.bodyText =
+        "Submitting your application… Please do not close this page.";
+    });
+    h.input.hands.wait = vi.fn<ApplyPageHands["wait"]>(() => {
+      h.source.url = "https://apply.example.test/thank-you";
+      h.source.headings = [{ level: 1, text: "Thank you for applying" }];
+      h.source.bodyText =
+        "Thank you for applying. We received your application for Senior Engineer.";
+      return Promise.resolve();
+    });
+    const result = await runApplyAgent(
+      h.input,
+      model([
+        { name: "submit_application", id: "delayed-send", args: { ref: "a0" } },
+        { name: "wait", args: { milliseconds: 5000 } },
+        // An unchanged page is not stored twice.
+        { name: "observe", args: {} },
+        {
+          name: "finish",
+          args: {
+            reason: "The site confirmed the application.",
+            sendOutcome: {
+              outcome: "confirmed",
+              evidence:
+                "Thank you for applying. We received your application for Senior Engineer.",
+            },
+          },
+        },
+      ]),
+    );
+    expect(result.outcome).toBe("submitted");
+    expect(h.submitApplication).toHaveBeenCalledOnce();
+    expect(h.pages()).toEqual([
+      {
+        id: "delayed-send",
+        tool: "submit_application",
+        pageUrl: "https://apply.example.test/form",
+        pageText: "Submitting your application… Please do not close this page.",
+      },
+      {
+        id: "delayed-send",
+        tool: "observe",
+        pageUrl: "https://apply.example.test/thank-you",
+        pageText:
+          "Thank you for applying. We received your application for Senior Engineer.",
+      },
+    ]);
+    expect(h.recordSendOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendCallId: "delayed-send",
+        outcome: "confirmed",
+      }),
+    );
+  });
+
+  test("still processing: the model records uncertain, the processing page is kept once and nothing is sent again", async () => {
+    const h = sendHarness("processing-send", () => {
+      h.source.actions = [];
+      h.source.controls = [];
+      h.source.headings = [{ level: 1, text: "Processing" }];
+      h.source.bodyText =
+        "Your application is being processed. This can take a few minutes.";
+    });
+    const result = await runApplyAgent(
+      h.input,
+      model([
+        {
+          name: "submit_application",
+          id: "processing-send",
+          args: { ref: "a0" },
+        },
+        { name: "wait", args: { milliseconds: 20000 } },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "processing-send",
+            outcome: "uncertain",
+            evidence:
+              "The page still says the application is being processed; no receipt yet.",
+          },
+        },
+        done,
+      ]),
+    );
+    expect(result.outcome).toBe("uncertain");
+    expect(h.submitApplication).toHaveBeenCalledOnce();
+    expect(h.pages()).toEqual([
+      {
+        id: "processing-send",
+        tool: "submit_application",
+        pageUrl: "https://apply.example.test/form",
+        pageText:
+          "Your application is being processed. This can take a few minutes.",
+      },
+    ]);
+    expect(h.recordSendOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendCallId: "processing-send",
+        outcome: "uncertain",
+      }),
+    );
+  });
+
+  test("explicit failure: the site's error and the still-present form are kept with the send", async () => {
+    const h = sendHarness("rejected-send", () => {
+      h.source.validationErrors = ["Phone number is invalid"];
+      h.source.bodyText = "Apply for the role\nPhone number is invalid";
+    });
+    await runApplyAgent(
+      h.input,
+      model([
+        { name: "submit_application", id: "rejected-send", args: { ref: "a0" } },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "rejected-send",
+            outcome: "failed",
+            evidence: "The form shows 'Phone number is invalid' and stayed open.",
+          },
+        },
+        done,
+      ]),
+    );
+    expect(h.pages()).toEqual([
+      {
+        id: "rejected-send",
+        tool: "submit_application",
+        pageUrl: "https://apply.example.test/form",
+        pageText: "Apply for the role\nPhone number is invalid",
+        validationErrors: ["Phone number is invalid"],
+      },
+    ]);
+    expect(h.saveSendObservation.mock.calls[0]?.[1].sendControlPresent).toBe(
+      true,
+    );
+    expect(h.recordSendOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({ sendCallId: "rejected-send", outcome: "failed" }),
+    );
+  });
+
+  test("Wellfound-style follow-up: the model skips the optional step and the page behind it is kept, with no second send", async () => {
+    const h = sendHarness("easy-apply", () => {
+      h.source.controls = [];
+      h.source.headings = [{ level: 2, text: "Application scheduled" }];
+      h.source.bodyText =
+        "Your application to Acme is scheduled to send in 5 minutes. Undo\nWant to stand out? Add a short intro video. Skip";
+      h.source.actions = [
+        { index: 1, label: "Undo", visible: true, disabled: false },
+        { index: 2, label: "Skip", visible: true, disabled: false },
+      ];
+    });
+    h.input.hands.clickElement = vi.fn<ApplyPageHands["clickElement"]>(
+      (ref) => {
+        expect(ref).toBe("a2");
+        h.source.actions = [];
+        h.source.headings = [{ level: 1, text: "Applied" }];
+        h.source.bodyText =
+          "Applied to Acme · Senior Engineer on Dec 16. Browse similar jobs";
+        return Promise.resolve({ ok: true, observedValue: "clicked" });
+      },
+    );
+    const result = await runApplyAgent(
+      h.input,
+      model([
+        { name: "submit_application", id: "easy-apply", args: { ref: "a0" } },
+        { name: "click", args: { ref: "a2" } },
+        {
+          name: "finish",
+          args: {
+            reason: "Acme's page lists the application as applied.",
+            sendOutcome: {
+              sendCallId: "easy-apply",
+              outcome: "confirmed",
+              evidence: "Applied to Acme · Senior Engineer on Dec 16.",
+            },
+          },
+        },
+      ]),
+    );
+    expect(result.outcome).toBe("submitted");
+    expect(h.submitApplication).toHaveBeenCalledOnce();
+    expect(h.input.hands.clickElement).toHaveBeenCalledOnce();
+    expect(h.pages()).toEqual([
+      {
+        id: "easy-apply",
+        tool: "submit_application",
+        pageUrl: "https://apply.example.test/form",
+        pageText:
+          "Your application to Acme is scheduled to send in 5 minutes. Undo\nWant to stand out? Add a short intro video. Skip",
+      },
+      {
+        id: "easy-apply",
+        tool: "observe",
+        pageUrl: "https://apply.example.test/form",
+        pageText:
+          "Applied to Acme · Senior Engineer on Dec 16. Browse similar jobs",
+      },
+    ]);
+  });
+
+  test("a confirmation the press opened in another tab is kept; a mailbox tab never is", async () => {
+    const formUrl = "https://apply.example.test/form";
+    const popupUrl = "https://apply.example.test/confirmation";
+    const popup = {
+      url: popupUrl,
+      headings: [{ level: 1, text: "Application received" }],
+      bodyText: "Application received. Your reference is AB-123.",
+      tabs: [
+        { id: "main", url: formUrl, title: "Apply", active: false, primary: true },
+        {
+          id: "popup",
+          url: popupUrl,
+          title: "Confirmation",
+          active: true,
+          primary: false,
+        },
+      ],
+    };
+    const h = sendHarness("popup-send", () => Object.assign(h.source, popup));
+    let waits = 0;
+    h.input.hands.wait = vi.fn<ApplyPageHands["wait"]>(() => {
+      waits += 1;
+      if (waits === 1)
+        Object.assign(h.source, {
+          url: "https://mail.google.com/mail/u/0/#inbox",
+          headings: [{ level: 1, text: "Inbox" }],
+          bodyText: "Inbox private message from a friend",
+          tabs: [
+            { ...popup.tabs[0] },
+            { ...popup.tabs[1], active: false },
+            {
+              id: "mail",
+              url: "https://mail.google.com/mail/u/0/#inbox",
+              title: "Inbox",
+              active: true,
+              primary: false,
+            },
+          ],
+        });
+      else Object.assign(h.source, popup);
+      return Promise.resolve();
+    });
+    await runApplyAgent(
+      h.input,
+      model([
+        { name: "submit_application", id: "popup-send", args: { ref: "a0" } },
+        { name: "wait", args: { milliseconds: 1000 } },
+        { name: "wait", args: { milliseconds: 1000 } },
+        {
+          name: "finish",
+          args: {
+            reason: "The confirmation tab shows the application was received.",
+            sendOutcome: {
+              outcome: "confirmed",
+              evidence: "Application received. Your reference is AB-123.",
+            },
+          },
+        },
+      ]),
+    );
+    expect(h.submitApplication).toHaveBeenCalledOnce();
+    expect(h.pages()).toEqual([
+      {
+        id: "popup-send",
+        tool: "submit_application",
+        pageUrl: popupUrl,
+        pageText: "Application received. Your reference is AB-123.",
+        otherTab: true,
+      },
+    ]);
+    expect(h.saveSendObservation.mock.calls[0]?.[1].sendControlPresent).toBe(
+      null,
+    );
+    expect(JSON.stringify(h.saveSendObservation.mock.calls)).not.toMatch(
+      /mail\.google|private message/u,
+    );
+  });
+
+  test("after a restart the model reads the kept page text of an uncertain send", async () => {
+    const input = config(page(), {
+      uncertainSendObservations: [
+        {
+          sendCallId: "earlier-send",
+          observation: {
+            pageUrl: "https://apply.example.test/form",
+            headings: ["Apply"],
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Full name"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          afterPress: [
+            {
+              tool: "observe",
+              requests: [],
+              headings: ["Processing"],
+              sendControlPresent: false,
+              observedAt: "2026-09-14T10:01:00.000Z",
+              pageUrl: "https://apply.example.test/status",
+              title: "Status",
+              pageText:
+                "Your application is being processed. Check back in a few minutes.",
+            },
+          ],
+        },
+      ],
+    });
+    const client = model([done]);
+    await runApplyAgent(input, client);
+    const opening = (vi.mocked(client.chatWithTools).mock.calls[0]?.[0] ?? [])
+      .map((message) => String(message.content ?? ""))
+      .join("\n");
+    expect(opening).toContain(
+      "Your application is being processed. Check back in a few minutes.",
+    );
+    expect(opening).toContain("Its entries with a pageUrl also keep");
+  });
 });
 
 test.each([
@@ -8163,6 +8588,7 @@ test("own_browser handoff preserves Full Name, Email, and HTTP-400-wiped fields 
     ],
   });
   const input = config(employerPage());
+  input.companion = { state: "available" };
   input.sources.profile.email = "robin@example.test";
   input.authority.mode = "autonomous_submit";
   input.sources.documents = [
@@ -8284,6 +8710,7 @@ test("own_browser handoff preserves Full Name, Email, and HTTP-400-wiped fields 
         reason:
           "Lever rejected submission with HTTP 400: There was an error verifying your application.",
         needsPerson: true,
+        continueInCompanion: true,
         forPerson: [
           {
             onPage: "own_browser",
@@ -8350,6 +8777,9 @@ test("own_browser handoff preserves Full Name, Email, and HTTP-400-wiped fields 
   expect(result.reviewAttachments?.map((a) => a.fileName)).toEqual([
     "candidate-resume.pdf",
   ]);
+  expect(result.companionContinuation).toEqual({
+    failedSendIds: ["creatio-send-1"],
+  });
   const afterRecordOutcome = String(
     vi.mocked(client.chatWithTools).mock.calls.at(-1)?.[0]?.at(-1)?.content ??
       "",
@@ -14375,6 +14805,34 @@ test("auxiliary webmail PDF upload confirms retained across progressbar flicker,
   });
   expect(durable).not.toContain("mail.google.com");
   expect(durable).not.toContain("#inbox?compose=");
+});
+
+test("Companion preserves the employer popup, answer and consent step through cleanup", async () => {
+  const url = "https://careers.example.test/jobs/1234/apply";
+  const source = page({
+    url,
+    tabs: [
+      { id: "1", primary: true, active: false, title: "Board", url: "https://board.example.test/job" },
+      { id: "2", primary: false, active: true, title: "Application", url },
+    ],
+  });
+  const input = config(source, { companion: { state: "active" } });
+  const cleanup = vi.fn<(keepTabId?: string) => Promise<void>>().mockResolvedValue(undefined);
+  input.hands.closeAuxiliaryTabs = cleanup;
+  const result = await runApplyAgent(input, model([
+    { name: "type", args: { ref: "c0", text: "Robin Ashford" } },
+    { name: "finish", args: {
+      reason: "The site requires a consent step.",
+      needsPerson: true,
+      forPerson: [{ onPage: "other", instructions: "Complete this step on the form." }],
+    } },
+  ]));
+  expect(result.outcome).toBe("paused");
+  expect(result.finalUrl).toBe(url);
+  expect(result.reviewFilled).toContainEqual(
+    expect.objectContaining({ answer: expect.objectContaining({ value: "Robin Ashford" }) as unknown }),
+  );
+  expect(cleanup).toHaveBeenCalledExactlyOnceWith("2");
 });
 
 test("own_browser handoff from an auxiliary employer ATS tab preserves employer URL, answers, and CV without aggregator rows", async () => {
@@ -22375,4 +22833,469 @@ test("preserves monotonic historyChars and frozen opening history blocks when un
   expect(requestChars).toHaveLength(3);
   expect(requestChars[1]).toBeGreaterThanOrEqual(requestChars[0] ?? 0);
   expect(requestChars[2]).toBeGreaterThanOrEqual(requestChars[1] ?? 0);
+});
+
+test("multi-step async multipart chooser upload with cleared input preserves file_uploaded proof across screening-questions while unconfirmed upload stays upload_unconfirmed", async () => {
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+  const resumeBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 42]);
+  const resumeSha = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "candidate-resume.pdf";
+  const documentId = "document_resume_sr_multistep";
+
+  for (const scenario of ["accepted", "unconfirmed"] as const) {
+    const step1Url =
+      "https://jobs.ats-multistep.test/oneclick-ui/company/demo/publication/posting-sr-1";
+    const step2Url = `${step1Url}/screening-questions`;
+    const hiddenFile: RawApplyControl = {
+      ...nameControl(),
+      index: 0,
+      id: "resume-input",
+      name: "file",
+      inputType: "file",
+      label: "Resume",
+      value: "",
+      upload: {
+        described: "",
+        nearby: "Drop your resume here or browse files",
+        shown: false,
+        inputFiles: [],
+      },
+    };
+    const current = page({
+      url: step1Url,
+      headings: [{ level: 1, text: "Personal Information" }],
+      controls: [hiddenFile],
+      actions: [
+        { index: 0, label: "Browse files", visible: true, disabled: false },
+        { index: 1, label: "Next", visible: true, disabled: false },
+      ],
+    });
+    const captured: CapturedSnapshot[] = [];
+    const input = config(current, {
+      submitApplication: (_decision, snapshot) => {
+        captured.push(snapshot);
+        return Promise.resolve({
+          outcome: "submitted" as const,
+          sendCallId: `send-sr-${scenario}`,
+          content: "Submitted.",
+        });
+      },
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = step1Url;
+    input.sources.documents = [
+      {
+        id: documentId,
+        fileName,
+        label: "Tailored resume",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(resumeBytes),
+      },
+    ];
+    input.hands.uploadFile = () => {
+      // Widget clears input.value = "" synchronously after picking the file.
+      hiddenFile.upload = {
+        described: "",
+        nearby: "Drop your resume here or browse files",
+        shown: false,
+        selectedFileName: fileName,
+        selectedFileSize: resumeBytes.length,
+        inputFiles: [],
+        ...(scenario === "accepted"
+          ? {
+              network: "accepted" as const,
+              requests: [
+                {
+                  endpoint: "jobs.ats-multistep.test/oneclick-ui/api/v1/attachments",
+                  status: 201,
+                  blocked: false,
+                },
+              ],
+            }
+          : {}),
+      };
+      current.uploads = [{ fileName, network: scenario }];
+      return Promise.resolve({
+        ok: true,
+        observedValue: `${fileName} was selected, then the page cleared the input. Check the site's upload response.`,
+        attachedControlRef: "c0",
+      });
+    };
+    input.hands.clickElement = () => {
+      current.url = step2Url;
+      current.headings = [{ level: 1, text: "Preliminary questions" }];
+      current.controls = [
+        {
+          ...nameControl(),
+          index: 0,
+          label: "Are you eligible to work remotely?",
+          value: "Yes",
+        },
+      ];
+      current.actions = [
+        { index: 0, label: "Submit", visible: true, disabled: false },
+      ];
+      return Promise.resolve({ ok: true, observedValue: "Next" });
+    };
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        {
+          name: "upload",
+          args: { ref: "a0", documentId, method: "chooser" },
+        },
+        { name: "click", args: { ref: "a1" } },
+        {
+          name: "submit_application",
+          id: `send-sr-${scenario}`,
+          args: { ref: "a0" },
+        },
+        done,
+      ]),
+    );
+    expect(captured).toHaveLength(1);
+    if (scenario === "accepted") {
+      expect(captured[0]?.review.reviewAttachments).toEqual([
+        expect.objectContaining({
+          fileName,
+          documentId,
+          savedSha256: resumeSha,
+        }),
+      ]);
+      expect(captured[0]?.review.attachmentReceipt).toEqual({
+        mode: "file_uploaded",
+        fileInputObserved: true,
+        uploadsAttempted: 1,
+      });
+      expect(result.attachmentReceipt).toEqual({
+        mode: "file_uploaded",
+        fileInputObserved: true,
+        uploadsAttempted: 1,
+      });
+    } else {
+      expect(captured[0]?.review.reviewAttachments).toEqual([]);
+      expect(captured[0]?.review.attachmentReceipt).toEqual({
+        mode: "upload_unconfirmed",
+        fileInputObserved: true,
+        uploadsAttempted: 1,
+      });
+      expect(result.attachmentReceipt).toEqual({
+        mode: "upload_unconfirmed",
+        fileInputObserved: true,
+        uploadsAttempted: 1,
+      });
+    }
+  }
+});
+
+test("no-file quick-apply modal records no_file_input or stored_profile without taint from profile routes or off-form background file inputs", async () => {
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+
+  // Case 1: Primary tab visits profile route with file input, then submits a
+  // zero-input <form> modal while an off-form <form> file input sits behind it.
+  const profileUrl = "https://board.nofile.test/profile/edit";
+  const jobUrl = "https://board.nofile.test/jobs/5314677-software-engineer";
+  const bgFileControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    formIndex: 0,
+    scopeKey: "scope:profile",
+    inputType: "file",
+    label: "Profile Resume",
+    value: "",
+    upload: {
+      described: "",
+      nearby: "Upload profile resume",
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const current = page({
+    url: profileUrl,
+    controls: [bgFileControl],
+    actions: [
+      {
+        index: 0,
+        label: "Open role",
+        visible: true,
+        disabled: false,
+      },
+    ],
+  });
+  const captured: CapturedSnapshot[] = [];
+  const input = config(current, {
+    submitApplication: (_decision, snapshot) => {
+      captured.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-nofile-modal-1",
+        content: "Submitted.",
+      });
+    },
+  });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = profileUrl;
+  input.hands.clickElement = () => {
+    current.url = jobUrl;
+    current.controls = [bgFileControl];
+    current.actions = [
+      {
+        index: 0,
+        formIndex: 1,
+        scopeKey: "scope:apply-modal",
+        label: "Send application",
+        visible: true,
+        disabled: false,
+      },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "Open role" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "click", args: { ref: "a0" } },
+      {
+        name: "submit_application",
+        id: "send-nofile-modal-1",
+        args: { ref: "a0" },
+      },
+      done,
+    ]),
+  );
+  expect(result.reviewAttachments).toEqual([]);
+  expect(captured[0]?.review.attachmentReceipt).toEqual({
+    mode: "no_file_input",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+  expect(result.attachmentReceipt).toEqual({
+    mode: "no_file_input",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+
+  // Case 2: Auxiliary tab modal with note textarea + off-form background file
+  // input + read-only savedResume records stored_profile with fileInputObserved: false.
+  const auxModalUrl = "https://board.nofile.test/jobs/5314677-staff-engineer";
+  const auxPage = page({
+    url: "https://board.nofile.test/jobs",
+    controls: [],
+    actions: [{ index: 0, label: "Apply", visible: true, disabled: false }],
+    tabs: [
+      {
+        id: "primary",
+        url: "https://board.nofile.test/jobs",
+        title: "Jobs",
+        primary: true,
+        active: true,
+      },
+    ],
+  });
+  const auxCaptured: CapturedSnapshot[] = [];
+  const auxInput = config(auxPage, {
+    submitApplication: (_decision, snapshot) => {
+      auxCaptured.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-aux-nofile-1",
+        content: "Submitted.",
+      });
+    },
+  });
+  auxInput.authority.mode = "autonomous_submit";
+  auxInput.hands.openTab = (url: string) => {
+    auxPage.url = url;
+    auxPage.controls = [
+      bgFileControl,
+      {
+        ...nameControl(),
+        index: 1,
+        formIndex: 1,
+        scopeKey: "scope:apply-modal",
+        tagName: "textarea",
+        inputType: "textarea",
+        label: "What interests you about working for this company?",
+        value: "Building developer infrastructure.",
+      },
+    ];
+    auxPage.actions = [
+      {
+        index: 0,
+        formIndex: 1,
+        scopeKey: "scope:apply-modal",
+        label: "Send application",
+        visible: true,
+        disabled: false,
+      },
+    ];
+    auxPage.tabs = [
+      {
+        id: "primary",
+        url: "https://board.nofile.test/jobs",
+        title: "Jobs",
+        primary: true,
+        active: false,
+      },
+      {
+        id: "aux-modal",
+        url,
+        title: "Apply",
+        primary: false,
+        active: true,
+      },
+    ];
+    return Promise.resolve({ ok: true as const, url });
+  };
+  const auxResult = await runApplyAgent(
+    auxInput,
+    model([
+      { name: "open_tab", args: { url: auxModalUrl } },
+      {
+        name: "submit_application",
+        id: "send-aux-nofile-1",
+        args: { ref: "a0", savedResume: "Candidate_Profile_Resume.pdf" },
+      },
+      done,
+    ]),
+  );
+  expect(auxResult.reviewAttachments).toEqual([]);
+  expect(auxCaptured[0]?.review.attachmentReceipt).toEqual({
+    mode: "stored_profile",
+    selectedResumeLabel: "Candidate_Profile_Resume.pdf",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+  expect(auxResult.attachmentReceipt).toEqual({
+    mode: "stored_profile",
+    selectedResumeLabel: "Candidate_Profile_Resume.pdf",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+});
+
+test("post-Submit blank hCaptcha with zero employer POST settles failed and switches to paired Chrome, while an uncertain POST stays put", async () => {
+  const employerUrl = "https://jobs.lever.co/acme/role-42/apply";
+  const blankForm = () =>
+    page({
+      url: employerUrl,
+      actions: [
+        {
+          index: 0,
+          label: "Submit application",
+          visible: true,
+          disabled: false,
+        },
+      ],
+    });
+
+  // Case 1: Zero employer POST + unsent form remains + blank post-Submit challenge.
+  // Model settles failed in finish.sendOutcome and switches with onPage: captcha + continueInCompanion: true.
+  const noPostInput = config(blankForm(), {
+    companion: { state: "available" },
+  });
+  noPostInput.authority.mode = "autonomous_submit";
+  noPostInput.submitApplication = vi.fn(() =>
+    Promise.resolve({
+      outcome: "not_submitted" as const,
+      content: "Send press recorded. No request reached the employer host.",
+      requestsAfterClick: [],
+    }),
+  );
+  noPostInput.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+
+  const switched = await runApplyAgent(
+    noPostInput,
+    model([
+      { name: "submit_application", id: "lever-blank-send-1", args: { ref: "a0" } },
+      {
+        name: "finish",
+        args: {
+          reason:
+            "Post-Submit hCaptcha stayed blank in Nestor's browser; zero requests reached the employer and the unsent form remains.",
+          needsPerson: true,
+          continueInCompanion: true,
+          sendOutcome: {
+            sendCallId: "lever-blank-send-1",
+            outcome: "failed",
+            evidence:
+              "No POST/PUT/PATCH reached jobs.lever.co and the unsent application form remained open behind the blank hCaptcha.",
+          },
+          forPerson: [
+            {
+              onPage: "captcha",
+              instructions:
+                "Complete the hCaptcha in your paired browser and submit the form.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+  expect(switched.pauses[0]?.blocker?.code).toBe("security_challenge");
+  expect(switched.companionContinuation).toEqual({
+    failedSendIds: ["lever-blank-send-1"],
+  });
+  expect(switched.handoffEntryUrl).toBe(employerUrl);
+
+  // Case 2: A POST reached the employer and outcome stays uncertain -> never switch (no double-send).
+  const uncertainInput = config(blankForm(), {
+    companion: { state: "available" },
+  });
+  uncertainInput.authority.mode = "autonomous_submit";
+  uncertainInput.submitApplication = vi.fn(() =>
+    Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      content: "Send press recorded. Request reached the employer.",
+      requestsAfterClick: [
+        {
+          method: "POST",
+          host: "jobs.lever.co",
+          path: "/acme/role-42/apply",
+          status: 200,
+          finalSubmit: true,
+          failure: null,
+        },
+      ],
+    }),
+  );
+  uncertainInput.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+
+  const stayed = await runApplyAgent(
+    uncertainInput,
+    model([
+      { name: "submit_application", id: "lever-posted-send-1", args: { ref: "a0" } },
+      {
+        name: "finish",
+        args: {
+          reason: "Request reached jobs.lever.co; outcome is uncertain.",
+          needsPerson: true,
+          continueInCompanion: true,
+          sendOutcome: {
+            sendCallId: "lever-posted-send-1",
+            outcome: "uncertain",
+            evidence: "POST to jobs.lever.co returned 200 without visible receipt.",
+          },
+          forPerson: [
+            {
+              onPage: "captcha",
+              instructions: "Verify whether the application was received.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+  expect(stayed.companionContinuation).toBe("keep_page");
 });

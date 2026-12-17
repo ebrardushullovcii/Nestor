@@ -11,6 +11,8 @@ export interface RecordActiveFeedReadInput {
 export interface RecordActiveFeedReadResult {
   seenJobIds: number[];
   absentJobIds: number[];
+  /** Jobs whose `absentFromLatestCompleteRead` status changed on this read. */
+  changedJobIds: number[];
 }
 
 /**
@@ -46,7 +48,7 @@ export function recordActiveFeedRead(
     facts_json: string;
   }[];
 
-  if (!rows.length) return { seenJobIds: [], absentJobIds: [] };
+  if (!rows.length) return { seenJobIds: [], absentJobIds: [], changedJobIds: [] };
 
   const byJob = new Map<
     number,
@@ -87,6 +89,7 @@ export function recordActiveFeedRead(
 
   const seenJobIds: number[] = [];
   const absentJobIds: number[] = [];
+  const changedJobIds: number[] = [];
 
   for (const [jobId, info] of byJob) {
     let present = info.urls.some((url) => normalizedLive.has(normalizeUrl(url)));
@@ -144,10 +147,18 @@ export function recordActiveFeedRead(
       absentJobIds.push(jobId);
     }
 
+    const previouslyAbsent =
+      existingEvidence?.sourceId === input.sourceId
+        ? Boolean(existingEvidence.absentFromLatestCompleteRead)
+        : false;
+    if (previouslyAbsent !== nextEvidence.absentFromLatestCompleteRead) {
+      changedJobIds.push(jobId);
+    }
+
     if (JSON.stringify(existingEvidence) !== JSON.stringify(nextEvidence)) {
       updateFacts.run(JSON.stringify(nextEvidence), jobId);
     }
   }
 
-  return { seenJobIds, absentJobIds };
+  return { seenJobIds, absentJobIds, changedJobIds };
 }

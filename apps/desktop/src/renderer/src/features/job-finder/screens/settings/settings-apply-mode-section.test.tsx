@@ -96,3 +96,33 @@ it("a failed pay save restores the saved choice and explains the failure", async
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(screen.getByRole("alert").textContent).toContain("did not save");
 });
+
+it("defaults salary currency conversion to on and saves changes beside salary disclosure", async () => {
+  const onSaveConvertSalaryCurrency = vi.fn(() => Promise.resolve());
+  renderSection({ onSaveConvertSalaryCurrency });
+  const toggle = screen.getByRole("switch", {
+    name: "Convert saved pay to the employer’s currency",
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(onSaveConvertSalaryCurrency).toHaveBeenCalledWith(false),
+  );
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+});
+
+it("restores the salary currency conversion toggle when saving fails", async () => {
+  renderSection({
+    convertSalaryCurrency: true,
+    onSaveConvertSalaryCurrency: () => Promise.reject(new Error("Failed")),
+  });
+  const toggle = screen.getByRole("switch", {
+    name: "Convert saved pay to the employer’s currency",
+  });
+  fireEvent.click(toggle);
+  await screen.findByRole("alert");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain(
+    "currency conversion choice did not save",
+  );
+});

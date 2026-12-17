@@ -131,6 +131,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     definition: "TEXT CHECK (disposition IN ('skipped', 'blocked'))",
   },
   { table: "form_answers", column: "option_fallback_json", definition: "TEXT" },
+  { table: "form_answers", column: "fact_key", definition: "TEXT" },
   { table: "needs_you", column: "blocked_url", definition: "TEXT" },
   { table: "needs_you_drafts", column: "workbench_json", definition: "TEXT" },
   { table: "needs_you", column: "page_url", definition: "TEXT" },
@@ -179,7 +180,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "speed_limits_waiting_pages",
     definition: "INTEGER",
   },
-  // Empty means off, as in a file from before the browser permissions.
+  // Unset legacy browser-permission columns default on unless explicitly saved off (0).
   {
     table: "profile_settings",
     column: "ai_behavior_browser_permissions_solve_captchas",
@@ -400,6 +401,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "ai_behavior_applying_eligibility_conflict_behavior",
     definition: "TEXT DEFAULT 'ask_once'",
   },
+  // Optional "My CV history is complete — answer No for unlisted employers" instruction (NULL -> false).
+  {
+    table: "profile_settings",
+    column: "ai_behavior_applying_work_history_complete",
+    definition: "INTEGER",
+  },
   // 1 when the person confirmed applying to this specific job despite a hard eligibility conflict.
   {
     table: "applications",
@@ -522,6 +529,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "external_browser_preferred_profile_label",
     definition: "TEXT",
   },
+  // Optional salary currency conversion during Apply; NULL in older files defaults to true (convert).
+  {
+    table: "profile_settings",
+    column: "convert_salary_currency",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS_TABLE = `
@@ -559,14 +572,14 @@ CREATE TABLE IF NOT EXISTS jobs (
 );`;
 
 const JOBS = `${JOBS_TABLE}
-CREATE INDEX IF NOT EXISTS jobs_by_fit ON jobs (stage, fit_score DESC, found_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS jobs_by_fit ON jobs (stage, fit_score DESC, CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END DESC, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_found ON jobs (stage, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_posted ON jobs (stage, posted_at DESC, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_stage_at ON jobs (stage, stage_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS jobs_by_search ON jobs (found_by, stage, fit_score DESC, found_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS jobs_by_search ON jobs (found_by, stage, fit_score DESC, CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END DESC, found_at DESC, id DESC);
 -- A work-mode filter reads one range per stored mask in each order
 -- (job-list.ts toFilterRanges), never the whole stage.
-CREATE INDEX IF NOT EXISTS jobs_by_mode_fit ON jobs (stage, work_modes, fit_score DESC, found_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS jobs_by_mode_fit ON jobs (stage, work_modes, fit_score DESC, CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END DESC, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_mode_found ON jobs (stage, work_modes, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_mode_posted ON jobs (stage, work_modes, posted_at DESC, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_mode_stage_at ON jobs (stage, work_modes, stage_at DESC, id DESC);
@@ -640,6 +653,18 @@ WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.f
  OR json_extract(OLD.facts_json, '$.postingDateEvidence.detail.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.detail.text')
  OR json_extract(OLD.facts_json, '$.employerPosting') IS NOT json_extract(NEW.facts_json, '$.employerPosting')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.reason') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.reason')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.status') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.status')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.requestedUrl') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.requestedUrl')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.observedUrl') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.observedUrl')
+ OR json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.requestedUrl') IS NOT json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.requestedUrl')
+ OR json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.landedUrl') IS NOT json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.landedUrl')
+ OR coalesce(json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.differentHost'), 0) IS NOT coalesce(json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.differentHost'), 0)
+ OR coalesce(json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.genericOrNonPosting'), 0) IS NOT coalesce(json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.genericOrNonPosting'), 0)
+ OR (json_extract(NEW.facts_json, '$.activeFeedEvidence.absentFromLatestCompleteRead') = 1
+     AND json_extract(OLD.facts_json, '$.activeFeedEvidence.sourceId') IS NOT json_extract(NEW.facts_json, '$.activeFeedEvidence.sourceId'))
+ OR coalesce(json_extract(OLD.facts_json, '$.activeFeedEvidence.absentFromLatestCompleteRead'), 0) IS NOT coalesce(json_extract(NEW.facts_json, '$.activeFeedEvidence.absentFromLatestCompleteRead'), 0)
+ OR json_extract(OLD.facts_json, '$.sourcePostingDates') IS NOT json_extract(NEW.facts_json, '$.sourcePostingDates')
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER IF NOT EXISTS listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
 WHEN OLD.apply_url IS NOT NEW.apply_url
@@ -777,8 +802,11 @@ function reconcileNormJobKey(raw: unknown): string | null {
     if (afterHash === "/" || afterHash === "!") return null;
   }
   const lower = raw.toLowerCase();
+  const hasWww =
+    lower.startsWith("url:www.") || lower.startsWith("alias:www.");
   if (
     raw === lower &&
+    !hasWww &&
     !lower.includes("/application") &&
     hashIdx < 0 &&
     !raw.endsWith("/")
@@ -790,7 +818,9 @@ function reconcileNormJobKey(raw: unknown): string | null {
   const restHash = rest.indexOf("#");
   const body = restHash >= 0 ? rest.slice(0, restHash) : rest;
   const qIdx = body.indexOf("?");
-  let base = (qIdx >= 0 ? body.slice(0, qIdx) : body).replace(/\/+$/u, "");
+  let base = (qIdx >= 0 ? body.slice(0, qIdx) : body)
+    .replace(/^www\.(?=[^/])/iu, "")
+    .replace(/\/+$/u, "");
   const query = qIdx >= 0 ? body.slice(qIdx) : "";
   if (base.toLowerCase().endsWith("/application")) {
     let slashes = 0;
@@ -1642,6 +1672,18 @@ WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.f
  OR json_extract(OLD.facts_json, '$.postingDateEvidence.detail.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.detail.text')
  OR json_extract(OLD.facts_json, '$.employerPosting') IS NOT json_extract(NEW.facts_json, '$.employerPosting')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.reason') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.reason')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.status') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.status')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.requestedUrl') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.requestedUrl')
+ OR json_extract(OLD.facts_json, '$.atsAvailabilityEvidence.observedUrl') IS NOT json_extract(NEW.facts_json, '$.atsAvailabilityEvidence.observedUrl')
+ OR json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.requestedUrl') IS NOT json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.requestedUrl')
+ OR json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.landedUrl') IS NOT json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.landedUrl')
+ OR coalesce(json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.differentHost'), 0) IS NOT coalesce(json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.differentHost'), 0)
+ OR coalesce(json_extract(OLD.facts_json, '$.applyLinkRedirectEvidence.genericOrNonPosting'), 0) IS NOT coalesce(json_extract(NEW.facts_json, '$.applyLinkRedirectEvidence.genericOrNonPosting'), 0)
+ OR (json_extract(NEW.facts_json, '$.activeFeedEvidence.absentFromLatestCompleteRead') = 1
+     AND json_extract(OLD.facts_json, '$.activeFeedEvidence.sourceId') IS NOT json_extract(NEW.facts_json, '$.activeFeedEvidence.sourceId'))
+ OR coalesce(json_extract(OLD.facts_json, '$.activeFeedEvidence.absentFromLatestCompleteRead'), 0) IS NOT coalesce(json_extract(NEW.facts_json, '$.activeFeedEvidence.absentFromLatestCompleteRead'), 0)
+ OR json_extract(OLD.facts_json, '$.sourcePostingDates') IS NOT json_extract(NEW.facts_json, '$.sourcePostingDates')
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
 WHEN OLD.apply_url IS NOT NEW.apply_url
@@ -1673,12 +1715,42 @@ function upgradeListingFitStaleTriggers(db: DatabaseSync): void {
              sql NOT LIKE '%$.employerPosting%'
              OR sql NOT LIKE '%$.postingDateEvidence.card.text%'
              OR sql NOT LIKE '%$.postingDateEvidence.detail.text%'
+             OR sql NOT LIKE '%$.atsAvailabilityEvidence.reason%'
+             OR sql NOT LIKE '%$.atsAvailabilityEvidence.requestedUrl%'
+             OR sql NOT LIKE '%$.applyLinkRedirectEvidence.requestedUrl%'
+             OR sql NOT LIKE '%$.applyLinkRedirectEvidence.differentHost%'
+             OR sql NOT LIKE '%$.applyLinkRedirectEvidence.genericOrNonPosting%'
+             OR sql NOT LIKE '%$.activeFeedEvidence.sourceId%'
+             OR sql NOT LIKE '%$.activeFeedEvidence.absentFromLatestCompleteRead'') = 1%'
+             OR sql NOT LIKE '%$.sourcePostingDates%'
            ))
          )
        LIMIT 1`,
     )
     .get();
   if (outdated) db.exec(LISTING_FIT_STALE_TRIGGERS_SQL);
+}
+
+const JOB_FIT_ORDER_INDEXES_SQL = `
+DROP INDEX IF EXISTS jobs_by_fit;
+DROP INDEX IF EXISTS jobs_by_search;
+DROP INDEX IF EXISTS jobs_by_mode_fit;
+CREATE INDEX jobs_by_fit ON jobs (stage, fit_score DESC, CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END DESC, found_at DESC, id DESC);
+CREATE INDEX jobs_by_search ON jobs (found_by, stage, fit_score DESC, CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END DESC, found_at DESC, id DESC);
+CREATE INDEX jobs_by_mode_fit ON jobs (stage, work_modes, fit_score DESC, CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END DESC, found_at DESC, id DESC);
+`;
+
+function upgradeJobFitOrderIndexes(db: DatabaseSync): void {
+  const outdated = db
+    .prepare(
+      `SELECT 1 FROM sqlite_master
+       WHERE type = 'index'
+         AND name IN ('jobs_by_fit', 'jobs_by_search', 'jobs_by_mode_fit')
+         AND sql NOT LIKE '%CASE WHEN posted_at > 0 THEN posted_at ELSE found_at END%'
+       LIMIT 1`,
+    )
+    .get();
+  if (outdated) db.exec(JOB_FIT_ORDER_INDEXES_SQL);
 }
 
 /**
@@ -1688,6 +1760,7 @@ function upgradeListingFitStaleTriggers(db: DatabaseSync): void {
  */
 export function reconcileLegacyJobStore(db: DatabaseSync): void {
   upgradeListingFitStaleTriggers(db);
+  upgradeJobFitOrderIndexes(db);
   const hasJobs = tableHasRows(db, "jobs");
   const hasApplications = tableHasRows(db, "applications");
   const hasNeedsYou = tableHasRows(db, "needs_you");

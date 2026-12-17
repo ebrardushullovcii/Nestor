@@ -8,13 +8,11 @@ import {
   buildReviewQueue,
   compareDiscoveryJobs,
   isApprovedTailoredResumeReadyForApply,
-  isLikelyEmptyNonDetailPosting,
-  isLikelyUtilityShortlistJob,
   resolveApprovedResumeExportForApply,
 } from "./matching-review-queue";
 
 describe("discovery result fit ordering", () => {
-  test("excludes Wellfound navigation utility titles from discovery display", () => {
+  test("keeps every discovery-visible job without keyword or path vetoes", () => {
     const base = createSeed().savedJobs[0]!;
     const jobs = buildDiscoveryJobs([
       {
@@ -26,280 +24,45 @@ describe("discovery result fit ordering", () => {
       },
       {
         ...base,
-        id: "job_utility",
-        sourceJobId: "job_utility",
-        title: "View all engineering jobs",
+        id: "job_section_path",
+        sourceJobId: "job_section_path",
+        title: "Customer Support Engineer",
+        canonicalUrl: "https://jobs.acme.com/support/1234",
         status: "discovered",
       },
-    ]);
-
-    expect(jobs.map((job) => job.id)).toEqual(["job_real"]);
-  });
-
-  test("keeps a job the user acted on even when it trips the chrome heuristic", () => {
-    // The chrome heuristic is discovery intake triage. Once the user has
-    // shortlisted a row it is curated work — dropping it would delete the
-    // user's own choice with no message and no undo.
-    const base = createSeed().savedJobs[0]!;
-    const jobs = buildDiscoveryJobs([
       {
         ...base,
-        id: "job_shortlisted_chrome_title",
-        sourceJobId: "job_shortlisted_chrome_title",
-        title: "View all engineering jobs",
+        id: "job_role_path",
+        sourceJobId: "job_role_path",
+        title: "Pricing Analyst",
+        canonicalUrl: "https://careers.acme.com/role",
+        status: "discovered",
+      },
+      {
+        ...base,
+        id: "job_shortlisted",
+        sourceJobId: "job_shortlisted",
+        title: "Senior Backend Engineer",
         status: "shortlisted",
       },
       {
         ...base,
-        id: "job_approved_chrome_path",
-        sourceJobId: "job_approved_chrome_path",
-        title: "Customer Support Engineer",
-        canonicalUrl: "https://jobs.acme.com/support/1234",
-        status: "approved",
-      },
-      {
-        ...base,
-        id: "job_discovered_chrome",
-        sourceJobId: "job_discovered_chrome",
-        title: "View all engineering jobs",
-        status: "discovered",
+        id: "job_applied_excluded",
+        sourceJobId: "job_applied_excluded",
+        title: "Staff Engineer",
+        status: "submitted",
       },
     ]);
 
     expect(jobs.map((job) => job.id).sort()).toEqual([
-      "job_approved_chrome_path",
-      "job_shortlisted_chrome_title",
+      "job_real",
+      "job_role_path",
+      "job_section_path",
+      "job_shortlisted",
     ]);
   });
 
-  test("filters Wellfound footer and pagination junk from discovery display", () => {
-    expect(isLikelyUtilityShortlistJob({ title: "Sign up with Google" })).toBe(
-      true,
-    );
-    expect(isLikelyUtilityShortlistJob({ title: "11 open positions" })).toBe(
-      true,
-    );
-    expect(isLikelyUtilityShortlistJob({ title: "Pricing" })).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({ title: "Software Engineer, Robotics" }),
-    ).toBe(false);
-  });
-
-  test("filters pagination titles and an empty non-detail site section", () => {
-    for (const title of ["Go to page 1000", "Next", "Previous", "Page 12"]) {
-      expect(
-        isLikelyUtilityShortlistJob({
-          canonicalUrl: "https://example.com/jobs?page=12",
-          company: "Employer not listed",
-          description: "",
-          title,
-        }),
-      ).toBe(true);
-    }
-    expect(
-      isLikelyEmptyNonDetailPosting({
-        canonicalUrl: "https://example.com/content/descriptions",
-        company: "Employer not listed",
-        description: "",
-        title: "Content Descriptions",
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyEmptyNonDetailPosting({
-        canonicalUrl: "https://example.com/jobs/4815162342",
-        company: "Employer not listed",
-        description: "",
-        title: "Senior Platform Engineer",
-      }),
-    ).toBe(false);
-  });
-
-  test("filters KosovaJob Albanian nav titles and social chrome", () => {
-    for (const title of [
-      "Kontakt",
-      "Krijo CV",
-      "Llogarite Pagën",
-      "PRODUKTET",
-      "Publiko Konkurs",
-      "www.fb.com/kosovajob",
-      "Politikë e Privatësisë",
-      "Politike e Privatesise",
-      "Privacy Policy",
-      "Cookie Policy",
-    ]) {
-      expect(isLikelyUtilityShortlistJob({ title })).toBe(true);
-    }
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "KosovaJob Social",
-        canonicalUrl: "https://fb.com/kosovajob",
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Legal notice",
-        canonicalUrl: "https://kosovajob.com/privacy-policy",
-      }),
-    ).toBe(true);
-  });
-
-  test("filters live Maya KosovaJob compound privacy page by title and path", () => {
-    const mayaLiveTitle =
-      "Politikë e Privatësisë dhe Mbrojtjes së të Dhënave Personale";
-    const mayaLiveUrl = "https://kosovajob.com/politika-e-privatesise";
-
-    expect(isLikelyUtilityShortlistJob({ title: mayaLiveTitle })).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Legal notice",
-        canonicalUrl: mayaLiveUrl,
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: mayaLiveTitle,
-        canonicalUrl: mayaLiveUrl,
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Legal notice",
-        canonicalUrl: "https://kosovajob.com/politike-e-privatesise",
-      }),
-    ).toBe(true);
-  });
-
-  test("filters Wellfound company hubs and marketing pages", () => {
-    expect(isLikelyUtilityShortlistJob({ title: "Why Wellfound" })).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Lamatic.ai",
-        canonicalUrl: "https://wellfound.com/company/lamatic",
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Collinear.ai",
-        canonicalUrl: "https://wellfound.com/company/collinear-ai",
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Software Engineer",
-        canonicalUrl:
-          "https://wellfound.com/company/signal-systems/jobs/123-software-engineer",
-      }),
-    ).toBe(false);
-  });
-
-  test("filters generic browse and hiring-data index paths", () => {
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Remote jobs",
-        canonicalUrl: "https://jobs.example.com/browse/remote",
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Hiring trends",
-        canonicalUrl: "https://jobs.example.com/hiring-data",
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Data Engineer",
-        canonicalUrl: "https://wellfound.com/jobs",
-      }),
-    ).toBe(true);
-    expect(
-      isLikelyUtilityShortlistJob({
-        title: "Software Engineer",
-        canonicalUrl: "https://jobs.example.com/jobs/123456-engineer",
-      }),
-    ).toBe(false);
-  });
-
-  test("keeps a real posting whose route word doubles as a site section", () => {
-    // A site-section word is only chrome when the path stops there. Career
-    // sites route real postings under the same words, so a path that also
-    // carries a posting identifier is a listing, not an index.
-    for (const canonicalUrl of [
-      "https://careers.example.com/role/1234-senior-engineer",
-      "https://support.example.com/support/4821-support-engineer",
-      "https://careers.example.com/location/berlin/7781-backend-engineer",
-      "https://careers.example.com/about/team/5540-platform-engineer",
-      "https://boards.example.com/candidates/9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
-    ]) {
-      expect(
-        isLikelyUtilityShortlistJob({
-          title: "Senior Engineer",
-          canonicalUrl,
-        }),
-        canonicalUrl,
-      ).toBe(false);
-    }
-
-    // The bare section index carries no posting identifier and stays chrome,
-    // so the escape hatch is not a blanket relaxation.
-    for (const canonicalUrl of [
-      "https://careers.example.com/role",
-      "https://support.example.com/support",
-      "https://careers.example.com/location/berlin",
-      "https://careers.example.com/about/team",
-      "https://careers.example.com/news/2026/hiring-update",
-    ]) {
-      expect(
-        isLikelyUtilityShortlistJob({
-          title: "Senior Engineer",
-          canonicalUrl,
-        }),
-        canonicalUrl,
-      ).toBe(true);
-    }
-
-    // Credential, consent, and legal routes never describe a posting, so a
-    // numeric sibling must not rescue them.
-    for (const canonicalUrl of [
-      "https://jobs.example.com/login/12345",
-      "https://jobs.example.com/sign-up/12345",
-      "https://jobs.example.com/privacy-policy/2026001",
-      "https://jobs.example.com/browse/123456-remote",
-    ]) {
-      expect(
-        isLikelyUtilityShortlistJob({
-          title: "Senior Engineer",
-          canonicalUrl,
-        }),
-        canonicalUrl,
-      ).toBe(true);
-    }
-  });
-
-  test("lets an id-bearing section-word posting reach discovery intake", () => {
-    const base = createSeed().savedJobs[0]!;
-    const jobs = buildDiscoveryJobs([
-      {
-        ...base,
-        id: "job_role_posting",
-        sourceJobId: "job_role_posting",
-        title: "Senior Backend Engineer",
-        canonicalUrl: "https://careers.example.com/role/1234-senior-engineer",
-        status: "discovered",
-      },
-      {
-        ...base,
-        id: "job_role_index",
-        sourceJobId: "job_role_index",
-        title: "Open roles",
-        canonicalUrl: "https://careers.example.com/role",
-        status: "discovered",
-      },
-    ]);
-
-    expect(jobs.map((job) => job.id)).toEqual(["job_role_posting"]);
-  });
-
-  test("excludes utility titles from discovery and mismatch-visible pools", () => {
+  test("retains mismatches and their model assessments regardless of the link or title", () => {
     const base = createSeed().savedJobs[0]!;
     const jobs = buildDiscoveryJobs([
       {
@@ -338,7 +101,9 @@ describe("discovery result fit ordering", () => {
       },
     ]);
 
-    expect(jobs.map((job) => job.id)).toEqual(["job_real"]);
+    expect(jobs[0]?.id).toBe("job_real");
+    expect(jobs.slice(1).map((job) => job.id).sort()).toEqual(["job_hub", "job_kontakt"]);
+    expect(jobs.slice(1).every((job) => job.matchAssessment.recommendation === "skip")).toBe(true);
   });
 
   test("recovers employer from company-path URLs when stored as absence label", () => {
@@ -968,9 +733,5 @@ describe("approved tailored resume apply readiness", () => {
       "job_chrome_title",
       "job_real",
     ]);
-    // The heuristic itself is unchanged; only where it is applied changed.
-    expect(
-      isLikelyUtilityShortlistJob({ title: "View all engineering jobs" }),
-    ).toBe(true);
   });
 });

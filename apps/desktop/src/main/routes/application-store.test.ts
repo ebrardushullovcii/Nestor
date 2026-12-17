@@ -17,11 +17,13 @@ const mocks = vi.hoisted(() => ({
   answerGroup: vi.fn(),
   stopApplication: vi.fn(),
   openApplication: vi.fn(),
+  refillForReview: vi.fn(),
   sendPrepared: vi.fn(),
   reportSendByPerson: vi.fn(),
   browserCommand: vi.fn(),
   getApplication: vi.fn(),
   getWork: vi.fn(),
+  hasFailedQuestionReview: vi.fn(() => false),
   getResumeArtifact: vi.fn(),
   findResumeArtifact: vi.fn(),
   getSendResumeHash: vi.fn(),
@@ -63,6 +65,8 @@ vi.mock("../services/job-finder/application-store", () => ({
     listApplications: mocks.listApplications,
     getApplication: mocks.getApplication,
     getWork: mocks.getWork,
+    hasFailedQuestionReview: mocks.hasFailedQuestionReview,
+    waitsOnFile: () => false,
     getResumeArtifact: mocks.getResumeArtifact,
     findResumeArtifact: mocks.findResumeArtifact,
     getSendResumeHash: mocks.getSendResumeHash,
@@ -75,6 +79,7 @@ vi.mock("../services/job-finder/application-store", () => ({
     getAttemptProgress: mocks.getAttemptProgress,
     earlierAttemptProgress: mocks.earlierAttemptProgress,
     needsYou: {
+      accessForApplication: () => [],
       details: mocks.needDetails,
       answeredFields: mocks.answeredFields,
       answer: mocks.answer,
@@ -105,6 +110,7 @@ vi.mock("../services/applications", () => ({
     Promise.resolve({
       stopApplication: mocks.stopApplication,
       open: mocks.openApplication,
+      refillForReview: mocks.refillForReview,
       sendPrepared: mocks.sendPrepared,
       reportSendByPerson: mocks.reportSendByPerson,
     }),
@@ -162,7 +168,7 @@ it("distinguishes Workbench answer-and-resume from just saving a profile fact", 
 it("routes a blocked posting to the system browser or to its retained application on request", async () => {
   const blockedUrl = "https://apply.example.test/posting/apply";
   mocks.needDetails.mockReturnValue({
-    task: { blockedUrl },
+    task: { blockedUrl: `${blockedUrl}?token=expired#challenge` },
     applications: [{ id: 9 }],
   });
   mocks.openApplication.mockResolvedValue({ opened: true, retained: true });
@@ -172,7 +178,7 @@ it("routes a blocked posting to the system browser or to its retained applicatio
   await expect(
     runNeedsYouCommand("open_need", { id: 3, browser: "nestor" }),
   ).resolves.toBe(true);
-  expect(mocks.openApplication).toHaveBeenCalledExactlyOnceWith(9);
+  expect(mocks.openApplication).toHaveBeenCalledExactlyOnceWith(9, 3);
   expect(mocks.openExternal).toHaveBeenCalledOnce();
 });
 
@@ -296,6 +302,45 @@ describe("application commands in main", () => {
       mocks.openPath.mockResolvedValue("");
     });
 
+    it("keeps review recovery available for a failed start with an unanswered earlier draft", async () => {
+      mocks.getApplication.mockReturnValue({
+        ...ApplicationRowSchema.parse(mocks.getApplication()),
+        state: "failed",
+        submittedAt: null,
+      });
+      mocks.getSubmissionReceipt.mockReturnValue(null);
+      mocks.getWork.mockReturnValue({
+        attempt: 1,
+        execution: { state: "paused" },
+        reviewCard: { siteLabel: "Replica", preparedAt: at, attachments: [attachment] },
+      });
+      mocks.hasFailedQuestionReview.mockReturnValueOnce(true);
+      const read = async () => (await readApplicationRecord(getApplicationStore(), target.id))?.details;
+      expect((await read())?.failedQuestionReview).toBe(true);
+      expect(mocks.hasFailedQuestionReview).toHaveBeenCalledWith(target.id, 2);
+      expect((await read())?.failedQuestionReview).toBeUndefined();
+    });
+
+    it("shows only the numeric position of the current handoff before any send", async () => {
+      mocks.getApplication.mockReturnValue({
+        ...ApplicationRowSchema.parse(mocks.getApplication()),
+        state: "needs_you",
+        submittedAt: null,
+      });
+      mocks.getSubmissionReceipt.mockReturnValue(null);
+      mocks.getAttemptProgress.mockReturnValueOnce({
+        step: { index: 3, total: 4, label: "Private page text" },
+      });
+      const details = (await readApplicationRecord(getApplicationStore(), target.id))?.details;
+      expect(details?.handoffStep).toEqual({ index: 3, total: 4 });
+      expect(mocks.getAttemptProgress).toHaveBeenCalledWith(target.id, 2);
+      mocks.getAttemptProgress.mockReturnValueOnce({
+        step: { index: null, total: null, label: "Review" },
+      });
+      expect((await readApplicationRecord(getApplicationStore(), target.id))?.details.handoffStep)
+        .toBeUndefined();
+    });
+
     it("reports the saved instruction of the exact send, never a later choice", async () => {
       const review = { siteLabel: "Replica", preparedAt: at };
       const first = { sendCallId: "press", review };
@@ -390,6 +435,57 @@ describe("application commands in main", () => {
           resumeFileName: null,
           resumeFilePath: null,
           sentResume: null,
+        });
+      },
+    );
+
+    it.each(["pdf", "docx"])(
+      "offers the exact %s file in a rejected-send handoff only while its bytes match",
+      async (format) => {
+        const pdf = await writePdf("resume.pdf", "selected for this application");
+        const docx = await writeDocx("resume.docx", "Word copy of the same resume");
+        const uploaded = format === "pdf" ? pdf : docx;
+        const fileName = `resume.${format}`;
+        const application = ApplicationRowSchema.parse(mocks.getApplication());
+        mocks.getApplication.mockReturnValue({
+          ...application,
+          state: "needs_you",
+          submittedAt: null,
+        });
+        const receipt = SubmissionOutcomeRecordSchema.parse(mocks.getSubmissionReceipt());
+        mocks.getSubmissionReceipt.mockReturnValue({
+          ...receipt,
+          outcome: "not_submitted",
+          resultId: "application_5_attempt_2",
+          retry: { eligible: false, blockReason: "policy_decision" },
+        });
+        mocks.getResumeArtifact.mockReturnValue({
+          ...pdf,
+          id: "current",
+          fileName: "resume.pdf",
+          docx: { ...docx, fileName: "resume.docx" },
+        });
+        const review = {
+          siteLabel: "Replica",
+          preparedAt: at,
+          attachments: [{ ...attachment, fileName, savedSha256: uploaded.sha256 }],
+        };
+        mocks.getAttemptProgress.mockReturnValue({
+          sends: [{ sendCallId: receipt.idempotencyKey, review }],
+        });
+        const details = () => executeApplicationStoreCommand("get-application-details", target);
+        await expect(details()).resolves.toMatchObject({
+          resumeFileName: fileName,
+          resumeFilePath: await realpath(uploaded.filePath),
+          resumeAttachmentIndexes: [0],
+          sentResume: null,
+        });
+        expect(mocks.getResumeArtifact).toHaveBeenCalledWith(5, 2);
+        await writeFile(uploaded.filePath, "different draft");
+        await expect(details()).resolves.toMatchObject({
+          resumeFileName: null,
+          resumeFilePath: null,
+          reviewCard: { attachments: review.attachments },
         });
       },
     );
@@ -2678,4 +2774,14 @@ it("exposes structured refusal and blocker fields on ApplicationDetails without 
       scope: "employer",
     },
   });
+});
+
+it("only an explicit refill request can restore the specified attempt for review", async () => {
+  mocks.refillForReview.mockReturnValue(true);
+  await expect(executeApplicationStoreCommand("refill-application", { id: 9 }))
+    .rejects.toThrow();
+  await expect(executeApplicationStoreCommand("refill-application", { id: 9, attempt: 2 }))
+    .resolves.toBe(true);
+  expect(mocks.refillForReview).toHaveBeenCalledExactlyOnceWith(9, 2);
+  expect(mocks.sendPrepared).not.toHaveBeenCalled();
 });

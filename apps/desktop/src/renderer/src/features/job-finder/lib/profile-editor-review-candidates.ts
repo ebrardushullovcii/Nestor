@@ -471,6 +471,30 @@ export function applyReviewCandidates(
           nextValues.identity.yearsExperience = String(candidate.value);
         }
         break;
+      case "identity.dateOfBirth":
+        if (
+          !profile.dateOfBirth?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.dateOfBirth = candidate.value;
+        }
+        break;
+      case "identity.citizenshipCountries":
+        if (
+          profile.citizenshipCountries.length === 0 &&
+          Array.isArray(candidate.value)
+        ) {
+          const countries = candidate.value
+            .filter(
+              (entry): entry is string =>
+                typeof entry === "string" && entry.trim().length > 0,
+            )
+            .map((entry) => entry.trim());
+          if (countries.length > 0) {
+            nextValues.identity.citizenshipCountries = countries.join(", ");
+          }
+        }
+        break;
       case "location.currentLocation":
         if (
           (profile.currentLocation === null ||
@@ -483,14 +507,76 @@ export function applyReviewCandidates(
           nextValues.identity.currentLocation = candidate.value;
         }
         break;
+      case "location.currentCity":
+        if (
+          !profile.currentCity?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.currentCity = candidate.value;
+        }
+        break;
+      case "location.currentRegion":
+        if (
+          !profile.currentRegion?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.currentRegion = candidate.value;
+        }
+        break;
+      case "location.currentCountry":
+        if (
+          !profile.currentCountry?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.currentCountry = candidate.value;
+        }
+        break;
+      case "location.streetAddress":
+        if (
+          !profile.streetAddress?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.streetAddress = candidate.value;
+        }
+        break;
+      case "location.postalCode":
+        if (
+          !profile.postalCode?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.postalCode = candidate.value;
+        }
+        break;
+      case "location.timeZone":
+      case "identity.timeZone":
+        if (!profile.timeZone?.trim() && typeof candidate.value === "string") {
+          nextValues.identity.timeZone = candidate.value;
+        }
+        break;
       case "contact.email":
         if (!profile.email?.trim() && typeof candidate.value === "string") {
           nextValues.identity.email = candidate.value;
         }
         break;
+      case "contact.secondaryEmail":
+        if (
+          !profile.secondaryEmail?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.secondaryEmail = candidate.value;
+        }
+        break;
       case "contact.phone":
         if (!profile.phone?.trim() && typeof candidate.value === "string") {
           nextValues.identity.phone = candidate.value;
+        }
+        break;
+      case "contact.backupPhone":
+        if (
+          !profile.backupPhone?.trim() &&
+          typeof candidate.value === "string"
+        ) {
+          nextValues.identity.backupPhone = candidate.value;
         }
         break;
       case "contact.linkedinUrl":
