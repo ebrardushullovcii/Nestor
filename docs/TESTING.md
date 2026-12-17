@@ -35,13 +35,13 @@ Builds and full suites are the slowest part of most changes. CI runs lint, typec
 - Build first in a worktree: `pnpm --filter @nestor/desktop build`. Do not overwrite the owner's running main-checkout build. Scripts that launch `out/main/index.cjs` run whatever was last built; rebuild after changing build inputs.
 - Automated harnesses use a temporary user-data directory and synthetic data (`apps/desktop/test-fixtures/job-finder/resume-import-sample.txt`, or the synthetic personas in `apps/desktop/test-fixtures/job-finder/resume-import-personas/` in PDF, DOCX, TXT and Markdown). Authorized live runs use the owner's real profile (see Real-site runs).
 - Serialize isolated Electron launches unless a coordinated parallel run explicitly uses the QA launcher's shared `--parallel-group` with distinct `--session-id` values (see [Agent development QA](AGENT_QA.md)). Build once before starting the group and audit only the processes you own.
-- Harness commands live in `apps/desktop/package.json` (`ui:*`, `test:embedded-browser`, `test:live-assistant-*`). `:built` variants use the existing build; the others rebuild.
+- Harness commands live in `apps/desktop/package.json` (`ui:*`, `test:embedded-browser`, `test:live-assistant-e2e`). `:built` variants use the existing build; the others rebuild.
 - For an isolated production import without a native picker: `node apps/desktop/scripts/seed-product-quality-audit.mjs --user-data-dir <dir> --resume <synthetic-resume>`.
 
 ## Safety rules
 
 - CI and synthetic regression tests send applications only to the local replica job sites (below). Never send a synthetic applicant to a real employer. Without an owner grant, real-site runs stay prepare-only; authorized live runs follow Real-site runs.
-- Live Assistant harnesses default to deterministic providers with AI credentials blanked. Live providers require `UI_LIVE_ASSISTANT_PROVIDER_MODE=configured` (see `docs/AI_PROVIDER_SETUP.md`).
+- The Live Assistant e2e (`test:live-assistant-e2e`, macOS) uses the configured AI key and a local transcription command, plays a short quiet clip to check call-audio loopback, and otherwise feeds generated speech through the bridge; it uses throwaway user data (see `docs/modules/LIVE_ASSISTANT.md`).
 - Never add personal resumes, live workspaces, credentials, or authenticated browser state to benchmark corpora.
 - Apply takes ready resumes approved or not (ADR 0079). When Apply is the behavior under test, cover both an unapproved ready resume and one approved through `approve_resume` (or the store test seed for a precondition).
 

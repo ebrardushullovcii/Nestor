@@ -18,7 +18,7 @@ import {
   type RecommendationDrafts,
 } from "./recommended-sources-card";
 import { SuggestedAnswersCard } from "./suggested-answers-card";
-import { AssistantMarkdown } from "./assistant-markdown";
+import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 
 /**
  * Compact results: a change summary with Undo, a small diff, rows that open

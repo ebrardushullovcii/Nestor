@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useWorkspaceShortcuts } from "@renderer/components/workspace/use-workspace-shortcuts";
+import { useEffect } from "react";
 import {
   eventMatchesJobFinderShortcut,
   isEditableShortcutTarget,
@@ -7,16 +8,6 @@ import {
 } from "./job-finder-shortcuts";
 import { useHasOpenJobFinderOverlays } from "./job-finder-overlay-ownership";
 import { focusVisibleListSearch } from "./list-search-focus";
-
-const WIDE_LAYOUT_MEDIA_QUERY = "(min-width: 1200px)";
-
-function getInitialWideLayout(): boolean {
-  try {
-    return window.matchMedia?.(WIDE_LAYOUT_MEDIA_QUERY).matches ?? false;
-  } catch {
-    return false;
-  }
-}
 
 export interface UseJobFinderShellShortcutsInput {
   isOverlayOpen: boolean;
@@ -41,8 +32,7 @@ export interface UseJobFinderShellShortcutsInput {
  */
 export function useJobFinderShellShortcuts(
   input: UseJobFinderShellShortcutsInput,
-): boolean {
-  const [isWideLayout, setIsWideLayout] = useState(getInitialWideLayout);
+): void {
   const {
     isOverlayOpen,
     isSearchOpen,
@@ -54,20 +44,11 @@ export function useJobFinderShellShortcuts(
   const hasRegisteredOverlays = useHasOpenJobFinderOverlays();
   const isAnyOverlayOpen = isOverlayOpen || hasRegisteredOverlays;
 
-  useEffect(() => {
-    const mediaQueryList = window.matchMedia?.(WIDE_LAYOUT_MEDIA_QUERY);
-    if (!mediaQueryList) {
-      return;
-    }
-    const handleChange = (event: MediaQueryListEvent) => {
-      setIsWideLayout(event.matches);
-    };
-    setIsWideLayout(mediaQueryList.matches);
-    mediaQueryList.addEventListener?.("change", handleChange);
-    return () => {
-      mediaQueryList.removeEventListener?.("change", handleChange);
-    };
-  }, []);
+  useWorkspaceShortcuts({
+    blocked: isAnyOverlayOpen || isSearchOpen,
+    onOpenShortcuts,
+    onToggleSidebar,
+  });
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -104,43 +85,11 @@ export function useJobFinderShellShortcuts(
           return;
         }
       }
-
-      if (
-        eventMatchesJobFinderShortcut(event, "?") &&
-        !isAnyOverlayOpen &&
-        !isEditableShortcutTarget(event.target) &&
-        !isInteractiveShortcutTarget(event.target)
-      ) {
-        event.preventDefault();
-        onOpenShortcuts();
-        return;
-      }
-
-      if (
-        eventMatchesJobFinderShortcut(event, "mod+b") &&
-        !isSearchOpen &&
-        !isAnyOverlayOpen &&
-        isWideLayout &&
-        !isEditableShortcutTarget(event.target)
-      ) {
-        event.preventDefault();
-        onToggleSidebar();
-      }
     };
 
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [
-    isAnyOverlayOpen,
-    isSearchOpen,
-    isWideLayout,
-    onOpenGlobalSearch,
-    onOpenShortcuts,
-    onToggleAssistant,
-    onToggleSidebar,
-  ]);
-
-  return isWideLayout;
+  }, [isAnyOverlayOpen, onOpenGlobalSearch, onToggleAssistant]);
 }

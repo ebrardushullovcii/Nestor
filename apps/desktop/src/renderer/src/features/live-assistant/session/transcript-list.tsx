@@ -1,0 +1,110 @@
+import type { LiveTranscriptLine } from "@nestor/contracts";
+import { SpeakerEdit } from "./speaker-edit";
+import { memo, useEffect, useRef } from "react";
+
+const SPEAKER_LABEL = { me: "You", them: "Them" } as const;
+
+/** The call so far, newest at the bottom, following new lines. */
+export function TranscriptList(props: {
+  lines: readonly LiveTranscriptLine[];
+  empty: string;
+  speakerName?: string | null | undefined;
+  captions?: Partial<Record<keyof typeof SPEAKER_LABEL, string>> | undefined;
+}) {
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    // History starts at the summary. Only the live transcript follows speech.
+    const pane = list.current?.parentElement;
+    if (pane && props.captions) pane.scrollTop = pane.scrollHeight;
+  }, [props.lines.at(-1)?.id, props.captions]);
+  if (props.lines.length === 0 && !props.captions?.me && !props.captions?.them)
+    return <p className="text-sm text-muted-foreground">{props.empty}</p>;
+  return (
+    <ol ref={list} className="grid gap-4" aria-label="Transcript">
+      <FinishedLines lines={props.lines} />
+      {(["me", "them"] as const).map((speaker) =>
+        props.captions?.[speaker] ? (
+          <li
+            key={speaker}
+            className="grid gap-1 text-[13px] leading-5 text-muted-foreground"
+          >
+            <Speaker
+              speaker={speaker}
+              name={
+                speaker === "them"
+                  ? (props.speakerName ?? undefined)
+                  : undefined
+              }
+            />
+            <em>{props.captions[speaker]}</em>
+          </li>
+        ) : null,
+      )}
+    </ol>
+  );
+}
+
+// The lines array stays stable while the live captions change.
+const FinishedLines = memo(function FinishedLines(props: {
+  lines: readonly LiveTranscriptLine[];
+}) {
+  return props.lines.map((line) => (
+    <li
+      key={line.id}
+      className="grid gap-1 text-[13px] leading-5"
+      data-speaker={line.speaker}
+    >
+      <div className="flex items-center gap-1">
+        <Speaker
+          name={
+            line.speakerName ??
+            (line.engine.endsWith("· separated")
+              ? "Them · separated, check wording"
+              : undefined)
+          }
+          speaker={line.speaker}
+          at={line.startedAt}
+        />
+        {line.speaker === "them" ? <SpeakerEdit line={line} /> : null}
+      </div>
+      <span className="text-foreground">{line.text}</span>
+    </li>
+  ));
+});
+
+const clock = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+function Speaker({
+  name,
+  speaker,
+  at,
+}: {
+  speaker: LiveTranscriptLine["speaker"];
+  name?: string | undefined;
+  at?: string;
+}) {
+  const time = at ? Date.parse(at) : NaN;
+  return (
+    <div className="flex items-baseline gap-2 text-xs">
+      <span
+        className={
+          speaker === "me"
+            ? "font-semibold text-foreground-soft"
+            : "font-semibold text-primary"
+        }
+      >
+        {name ?? SPEAKER_LABEL[speaker]}
+      </span>
+      {Number.isFinite(time) ? (
+        <time
+          dateTime={at}
+          className="text-[11px] text-muted-foreground tabular-nums"
+        >
+          {clock.format(time)}
+        </time>
+      ) : null}
+    </div>
+  );
+}

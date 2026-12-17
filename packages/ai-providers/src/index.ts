@@ -3,7 +3,7 @@ export * from "./ai-provider-access-failure";
 export * from "./resume-import";
 export * from "./resume-vision";
 export * from "./browser-visual-analysis";
-export * from "./live-assistant";
+export * from "./live-assistant/index";
 export * from "./resume-import-helpers";
 export * from "./resume-import-fixtures";
 export * from "./resume-generation-grounding";

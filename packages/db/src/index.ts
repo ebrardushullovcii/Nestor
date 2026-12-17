@@ -30,9 +30,9 @@ export type {
   SubmissionPreflightQuery,
 } from "./application-authority-repository-types";
 export {
-  createFileLiveAssistantRepository,
-  type LiveAssistantRepository,
-} from "./live-assistant-repository";
+  createLiveAssistantStore,
+  type LiveAssistantStore,
+} from "./live-assistant/live-assistant-store";
 export {
   createAssistantRepository,
   type AssistantRepository,

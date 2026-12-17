@@ -4,8 +4,6 @@ import {
   DEFERRED_BACKGROUND_INIT_DELAY_MS,
   type DeferredBackgroundInitOptions,
 } from "./deferred-background-init";
-import type * as InterviewOverlayApi from "./interview-overlay-windows";
-import type * as InterviewSessionControlsApi from "./interview-session-controls";
 
 function createManualPromise<T>() {
   let resolve!: (value: T) => void;
@@ -20,22 +18,13 @@ const flushMicrotasks = () => vi.advanceTimersByTimeAsync(0);
 
 function createOptions() {
   const calls: string[] = [];
-  const surfaceInitializations: boolean[] = [];
   const errors: Array<{ message: string; error: unknown }> = [];
   const counts = {
     jobFinderServices: 0,
     candidateAssetLibrary: 0,
-    liveAssistant: 0,
-    interviewOverlay: 0,
-    interviewSessionControls: 0,
   };
 
-  const overlayModuleStub = {} as unknown as typeof InterviewOverlayApi;
-  const sessionControlsStub =
-    {} as unknown as typeof InterviewSessionControlsApi;
-
   const options: DeferredBackgroundInitOptions = {
-    advancedInterviewSurfacesEnabled: true,
     loadJobFinderServices: () => {
       counts.jobFinderServices += 1;
       return Promise.resolve({
@@ -56,26 +45,6 @@ function createOptions() {
         }),
       });
     },
-    loadLiveAssistantModule: () => {
-      counts.liveAssistant += 1;
-      return Promise.resolve({
-        getLiveAssistantService: () => {
-          calls.push("live-assistant");
-          return Promise.resolve(undefined);
-        },
-      });
-    },
-    loadInterviewOverlayModule: () => {
-      counts.interviewOverlay += 1;
-      return Promise.resolve(overlayModuleStub);
-    },
-    loadInterviewSessionControlsModule: () => {
-      counts.interviewSessionControls += 1;
-      return Promise.resolve(sessionControlsStub);
-    },
-    initializeInterviewSurfaces: (overlay, sessionControls) => {
-      surfaceInitializations.push(Boolean(overlay) && Boolean(sessionControls));
-    },
     onDiagnostic: (message) => {
       calls.push(`diagnostic:${message}`);
     },
@@ -88,7 +57,6 @@ function createOptions() {
     options,
     calls,
     counts,
-    surfaceInitializations,
     errors,
   };
 }
@@ -100,8 +68,7 @@ describe("deferred background initialization", () => {
 
   test("runs the background loads only after the schedule delay elapses", async () => {
     vi.useFakeTimers();
-    const { options, calls, counts, surfaceInitializations, errors } =
-      createOptions();
+    const { options, calls, counts, errors } = createOptions();
     const controller = createDeferredBackgroundInitController(options);
 
     controller.schedule();
@@ -114,8 +81,6 @@ describe("deferred background initialization", () => {
     expect(counts.jobFinderServices).toBe(1);
     expect(calls).toContain("runtime");
     expect(calls).toContain("asset-lifecycle");
-    expect(calls).toContain("live-assistant");
-    expect(surfaceInitializations).toEqual([true]);
     expect(errors).toEqual([]);
   });
 
@@ -130,7 +95,6 @@ describe("deferred background initialization", () => {
 
     expect(counts.jobFinderServices).toBe(0);
     expect(counts.candidateAssetLibrary).toBe(0);
-    expect(counts.liveAssistant).toBe(0);
     expect(controller.isQuitTeardownStarted()).toBe(true);
   });
 
@@ -226,35 +190,6 @@ describe("deferred background initialization", () => {
     await flushMicrotasks();
 
     expect(calls).not.toContain("asset-lifecycle");
-  });
-
-  test("gates interview surfaces behind quit and honors the enabled flag", async () => {
-    vi.useFakeTimers();
-    const disabled = createOptions();
-    disabled.options.advancedInterviewSurfacesEnabled = false;
-    const disabledController = createDeferredBackgroundInitController(
-      disabled.options,
-    );
-    disabledController.schedule();
-    await vi.advanceTimersByTimeAsync(DEFERRED_BACKGROUND_INIT_DELAY_MS);
-    await flushMicrotasks();
-
-    expect(disabled.counts.interviewOverlay).toBe(0);
-    expect(disabled.surfaceInitializations).toEqual([]);
-
-    const { options, surfaceInitializations } = createOptions();
-    const overlayLoad = createManualPromise<unknown>();
-    options.loadInterviewOverlayModule = () =>
-      overlayLoad.promise as Promise<typeof InterviewOverlayApi>;
-    const controller = createDeferredBackgroundInitController(options);
-
-    controller.schedule();
-    await vi.advanceTimersByTimeAsync(DEFERRED_BACKGROUND_INIT_DELAY_MS);
-    controller.beginQuitTeardown();
-    overlayLoad.resolve({});
-    await flushMicrotasks();
-
-    expect(surfaceInitializations).toEqual([]);
   });
 
   test("reports chain failures through the error hook instead of crashing", async () => {

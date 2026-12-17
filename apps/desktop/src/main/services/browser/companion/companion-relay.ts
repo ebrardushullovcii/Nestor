@@ -1,6 +1,7 @@
 import type { CompanionPinnedState } from "@nestor/browser-runtime";
 import {
   NESTOR_COMPANION_PROTOCOL_VERSION as protocolVersion,
+  type LiveTabCommand,
   type CompanionLaunchProfileInput,
   type CompanionLaunchResult,
   type CompanionPairedBrowser,
@@ -49,6 +50,62 @@ export class CompanionRelay {
   private server: Awaited<ReturnType<typeof serveCompanion>> | null = null;
   private reconnecting?: { browserId: string; until: number } | undefined;
   private connections = new Map<string, CompanionConnection>();
+  // Private media never enters Job Finder's browser-event fanout.
+  private meeting:
+    | {
+        connection: CompanionConnection;
+        id: string;
+        receive: (value: unknown) => void;
+        end: () => void;
+      }
+    | undefined;
+
+  // A Live Assistant session may be the first use of the lazy relay.
+  // Give an already open browser time to reconnect without launching one.
+  async waitForMeetingBrowser(signal: AbortSignal) {
+    const { pinnedBrowserId, connected } = this.getPinnedState();
+    if (pinnedBrowserId && !connected)
+      await this.waitForPinnedBrowser(
+        pinnedBrowserId,
+        Date.now() + STARTUP_RECONNECT_MS,
+        signal,
+      );
+    if (this.getPinnedState().pinnedBrowserId !== pinnedBrowserId)
+      throw new Error("The selected browser changed.");
+  }
+
+  openMeeting(id: string, receive: (value: unknown) => void) {
+    const { pinnedBrowserId, browserName } = this.getPinnedState();
+    const connection = pinnedBrowserId && this.connections.get(pinnedBrowserId);
+    if (!connection || this.meeting)
+      throw new Error("Connect and pin your browser in Settings first.");
+    const request = (command: LiveTabCommand) =>
+      connection.request("meeting.control", { id, command }, 4000);
+    const close = () => {
+      if (this.meeting?.id !== id) return;
+      this.meeting = undefined;
+      if (this.connections.get(pinnedBrowserId) === connection)
+        void request({ type: "stop" }).catch(() => undefined);
+    };
+    this.meeting = {
+      id,
+      connection,
+      receive,
+      end: () => {
+        close();
+        receive({ type: "closed" });
+      },
+    };
+    return {
+      browserName,
+      close,
+      send: async (command: LiveTabCommand) => {
+        if (this.meeting?.id !== id) throw new Error("Meeting ended.");
+        await request(command);
+      },
+    };
+  }
+
   private handoffs = new WeakMap<
     CompanionConnection,
     Map<number, { url: string; page: Promise<number>; tabId?: number }>
@@ -102,6 +159,7 @@ export class CompanionRelay {
     const connection = this.connections.get(id);
     if (!connection) return;
     this.connections.delete(id);
+    if (this.meeting?.connection === connection) this.meeting.end();
     connection.disconnect();
     this.emit(id, "browser.disconnected", {});
     this.notify();
@@ -146,6 +204,14 @@ export class CompanionRelay {
         if (id) {
           const connection = this.connections.get(id);
           if (connection?.socket !== socket) return;
+          if (message.type === "meeting") {
+            if (
+              this.meeting?.connection === connection &&
+              message.id === this.meeting.id
+            )
+              this.meeting.receive(message.payload);
+            return;
+          }
           if (message.type === "rpc_result") connection.receive(message);
           if (
             message.type === "event" &&
@@ -711,6 +777,12 @@ export class CompanionRelay {
     return () => this.changes.delete(listener);
   }
   notify() {
+    const pinned = this.options.preference().pinnedBrowserId;
+    if (
+      this.meeting &&
+      (!pinned || this.connections.get(pinned) !== this.meeting.connection)
+    )
+      this.meeting.end();
     this.wakeStaleConnectionWaiters();
     // Consuming a code, saving the pin and installing the socket happen in
     // one turn. Settings must see them together to identify the new browser.

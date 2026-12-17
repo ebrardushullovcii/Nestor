@@ -1,11 +1,8 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import {
-  createSharedRouteLoader,
-  lazyScreen,
-  preloadWhenIdle,
-} from "@renderer/lib/lazy-screen";
+import { useLocation, useNavigate } from "react-router-dom";
+import { createSharedRouteLoader, lazyScreen } from "@renderer/lib/lazy-screen";
 import { JobFinderRouteErrorBoundary } from "./job-finder-route-error-boundary";
+import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import {
@@ -32,15 +29,22 @@ const loadSettingsScreen = createSharedRouteLoader(async () => ({
   ).StoredSettingsScreen,
 }));
 
-preloadWhenIdle([
+export const profileScreenLoaders = [
   loadProfileScreen,
   loadSettingsScreen,
   loadProfileSetupScreen,
-]);
+];
 
 const StoredProfileScreen = lazyScreen(loadProfileScreen);
 const ProfileSetupScreen = lazyScreen(loadProfileSetupScreen);
-const SettingsScreen = lazyScreen(loadSettingsScreen);
+export const JobDefaults = lazyScreen(loadSettingsScreen);
+const CallDefaults = lazyScreen(
+  createSharedRouteLoader(async () => ({
+    default: (
+      await import("@renderer/features/live-assistant/settings/live-defaults")
+    ).LiveDefaults,
+  })),
+);
 
 export { JobFinderRouteErrorBoundary };
 
@@ -52,8 +56,8 @@ export function JobFinderHomeRoute() {
   const navigate = useNavigate();
   const shouldRedirect = Boolean(
     launched &&
-      launched.workspace !== "unreadable" &&
-      shouldAutoOpenGuidedSetup(launched.profileSetupState),
+    launched.workspace !== "unreadable" &&
+    shouldAutoOpenGuidedSetup(launched.profileSetupState),
   );
   const [redirecting, setRedirecting] = useState(shouldRedirect);
 
@@ -92,5 +96,12 @@ export function JobFinderProfileSetupRoute() {
 }
 
 export function JobFinderSettingsRoute() {
-  return <SettingsScreen />;
+  const location = useLocation();
+  return (
+    <WorkspaceSettings
+      key={location.key}
+      jobs={<JobDefaults />}
+      calls={<CallDefaults />}
+    />
+  );
 }

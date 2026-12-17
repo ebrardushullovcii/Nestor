@@ -208,6 +208,10 @@ const workspaceAliases = {
 };
 
 const mainWorkspaceAliases = {
+  "@nestor/job-finder/company-openings": path.resolve(
+    currentDir,
+    "../../packages/job-finder/src/company-openings.ts",
+  ),
   "@nestor/job-finder/discovery-cpu": path.resolve(
     currentDir,
     "../../packages/job-finder/src/discovery-cpu.ts",
@@ -229,6 +233,14 @@ const mainConfig = {
     rollupOptions: {
       input: {
         index: path.resolve(currentDir, "src/main/bootstrap.ts"),
+        "overlap-worker": path.resolve(
+          currentDir,
+          "src/main/live-assistant/overlap-worker.ts",
+        ),
+        "speech-worker": path.resolve(
+          currentDir,
+          "src/main/live-assistant/speech-worker.ts",
+        ),
         "discovery-cpu-worker": path.resolve(
           currentDir,
           "src/main/services/job-finder/discovery-cpu-worker.ts",
@@ -239,6 +251,8 @@ const mainConfig = {
         ),
       },
       external: [
+        "onnxruntime-node",
+        "transcribe-cpp",
         "playwright",
         "playwright-core",
         "chromium-bidi",
@@ -267,6 +281,8 @@ const preloadConfig = {
     rollupOptions: {
       input: {
         index: path.resolve(currentDir, "src/preload/index.ts"),
+        pin: path.resolve(currentDir, "src/preload/pin.ts"),
+        popup: path.resolve(currentDir, "src/preload/popup.ts"),
         // Bridge-free page preload for the embedded browser (ADR 0017).
         "browser-page": path.resolve(currentDir, "src/preload/browser-page.ts"),
       },
@@ -395,6 +411,13 @@ function rendererConfig(plugins: PluginOption[]): ViteUserConfig {
     // error stacks still read, and the stylesheet is left as Tailwind
     // writes it.
     build: {
+      rollupOptions: {
+        input: {
+          index: path.resolve(currentDir, "src/renderer/index.html"),
+          pin: path.resolve(currentDir, "src/renderer/pin.html"),
+          popup: path.resolve(currentDir, "src/renderer/popup.html"),
+        },
+      },
       cssMinify: false,
       minify: "esbuild",
     },

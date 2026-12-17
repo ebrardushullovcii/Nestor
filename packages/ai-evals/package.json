@@ -24,6 +24,7 @@
     "@nestor/core": "workspace:*",
     "@nestor/db": "workspace:*",
     "@nestor/job-finder": "workspace:*",
+    "@nestor/live-assistant": "workspace:*",
     "playwright": "^1.63.0",
     "zod": "3.25.76"
   },

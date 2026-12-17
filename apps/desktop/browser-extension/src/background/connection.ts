@@ -9,6 +9,7 @@ import { normalizePairingCode } from "../shared/pairing"
 import {
   CONNECT_TIMEOUT_MS,
   decodeFrame,
+  isJsonObject,
   decodeRpcRequest,
   PROTOCOL_VERSION,
   relaySocketUrl,
@@ -46,6 +47,15 @@ let attempt = 0
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let keepalive: ReturnType<typeof setInterval> | undefined
 let stableTimer: ReturnType<typeof setTimeout> | undefined
+
+// Never queue a stream behind a stalled browser command. The meeting
+// controller releases its media tracks if this transport disappears.
+export function sendMeeting(id: string, payload: unknown): boolean {
+  if (!authenticated || !socket || socket.readyState !== WebSocket.OPEN) return false
+  if (socket.bufferedAmount > 512_000 && !(isJsonObject(payload) && payload.type === "closed")) return false
+  socket.send(JSON.stringify({ type: "meeting", id, payload }))
+  return true
+}
 
 export function isConnected(): boolean {
   return authenticated

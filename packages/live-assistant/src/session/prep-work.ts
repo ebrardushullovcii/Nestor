@@ -1,0 +1,65 @@
+import type {
+  LiveInterviewBrief,
+  LiveJobFacts,
+  LiveOpening,
+} from "@nestor/contracts";
+
+import { isoAt, type LiveServices } from "../live-services";
+
+export interface JobPreparation {
+  facts: LiveJobFacts;
+  posting: string;
+  openings: (
+    signal: AbortSignal,
+  ) => Promise<{ roles: LiveOpening[]; source: string; partial: boolean }>;
+}
+type Update = Partial<LiveInterviewBrief>;
+type Publish = (patch: Update) => void;
+export function worker(publish: Publish, kind: "model" | "board") {
+  let pending: AbortController | undefined;
+  return {
+    cancel: () => pending?.abort(),
+    async run(start: Update, work: (signal: AbortSignal) => Promise<Update>) {
+      pending?.abort();
+      pending = new AbortController();
+      const { signal } = pending;
+      publish(start);
+      try {
+        const result = await work(signal);
+        if (!signal.aborted) publish(result);
+      } catch (reason) {
+        const error = reason instanceof Error ? reason.message : String(reason);
+        if (!signal.aborted)
+          publish(
+            kind === "model"
+              ? { generating: null, pendingChat: null, error }
+              : { searching: false, searchError: error },
+          );
+      }
+    },
+  };
+}
+
+export function lookup(
+  job: JobPreparation,
+  region: string,
+  clock: LiveServices["clock"],
+) {
+  return async (signal: AbortSignal): Promise<Update> => {
+    const { roles, source, partial } = await job.openings(signal);
+    const matches = roles.filter((role) =>
+      role.location.toLowerCase().includes(region.toLowerCase()),
+    );
+    return {
+      comparison: null,
+      searching: false,
+      openings: {
+        roles: matches.slice(0, 12),
+        region,
+        source,
+        checkedAt: isoAt(clock()),
+        more: partial || matches.length > 12,
+      },
+    };
+  };
+}

@@ -1,0 +1,66 @@
+import { toLine, toTurn } from "./rows";
+import type { DatabaseSync } from "node:sqlite";
+
+/** Keyset reads keep the cost independent of call length. No attachments,
+ * profile data, pending turns or failed answers enter the summary request. */
+export function contextBatch(database: DatabaseSync) {
+  const batch = (remote: boolean) =>
+    database.prepare(
+      `SELECT seq, speaker, speaker_name, text FROM transcript_lines WHERE session_id = ? AND seq >= ? ${remote ? "AND speaker = 'them'" : ""} ORDER BY seq LIMIT ?`,
+    );
+  const lines = batch(false),
+    remoteLines = batch(true);
+  const turns = database.prepare(
+    "SELECT seq, question, answer FROM turns WHERE session_id = ? AND seq >= ? AND status = 'done' ORDER BY seq LIMIT ?",
+  );
+  return (
+    id: string,
+    next: { line: number; turn: number },
+    limit: { lines: number; turns: number; remoteOnly?: boolean },
+  ) => ({
+    lines: (limit.remoteOnly ? remoteLines : lines)
+      .all(id, next.line, limit.lines)
+      .map((row) => ({
+        seq: Number(row.seq),
+        speaker: String(row.speaker),
+        ...(row.speaker_name ? { speakerName: String(row.speaker_name) } : {}),
+        text: String(row.text),
+      })),
+    turns: turns.all(id, next.turn, limit.turns).map((row) => ({
+      seq: Number(row.seq),
+      question: String(row.question),
+      draft: String(row.answer),
+    })),
+  });
+}
+
+interface TailLimits {
+  lines: number;
+  turns: number;
+  completedOnly?: boolean;
+  remoteOnly?: boolean;
+  fromTurn?: number;
+}
+export function tailQuery(database: DatabaseSync) {
+  const tail = (remote: boolean) =>
+    database.prepare(
+      `SELECT * FROM (SELECT * FROM transcript_lines WHERE session_id = ? ${remote ? "AND speaker = 'them'" : ""} ORDER BY seq DESC LIMIT ?) ORDER BY seq`,
+    );
+  const lines = tail(false),
+    remoteLines = tail(true);
+  const completed = database.prepare(
+    "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? AND seq >= ? AND status = 'done' ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+  );
+  const turns = database.prepare(
+    "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+  );
+  return (id: string, limits: TailLimits) => ({
+    lines: (limits.remoteOnly ? remoteLines : lines)
+      .all(id, limits.lines)
+      .map(toLine),
+    turns: (limits.completedOnly
+      ? completed.all(id, limits.fromTurn ?? 0, limits.turns)
+      : turns.all(id, limits.turns)
+    ).map(toTurn),
+  });
+}

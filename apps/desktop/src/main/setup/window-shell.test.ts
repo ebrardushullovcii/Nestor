@@ -1,3 +1,4 @@
+import type { BrowserWindowConstructorOptions } from "electron";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -62,6 +63,9 @@ describe("desktop window controls state", () => {
 // every window/webContents listener registration is captured in call order, so
 // a reorder of the zoom binders inside createMainWindow fails these tests.
 interface RecordedMainWindow {
+  options: BrowserWindowConstructorOptions;
+  setBounds: ReturnType<typeof vi.fn>;
+  setMinimumSize: ReturnType<typeof vi.fn>;
   currentZoomFactor(): number;
   emitWebContents(eventName: string, ...args: unknown[]): void;
   emitWindow(eventName: string, ...args: unknown[]): void;
@@ -71,7 +75,8 @@ interface RecordedMainWindow {
   zoomWrites: number[];
 }
 
-const electronMock = vi.hoisted(() => {
+const electronMock = await vi.hoisted(async () => {
+  const { EventEmitter } = await import("node:events");
   interface FakeRegistration {
     event: string;
     listener: (...args: unknown[]) => void;
@@ -79,6 +84,8 @@ const electronMock = vi.hoisted(() => {
   }
 
   const display = {
+    id: 1,
+    scaleFactor: 1,
     bounds: { x: 0, y: 0, width: 1920, height: 1080 },
     workArea: { x: 0, y: 0, width: 1920, height: 1080 },
   };
@@ -104,8 +111,9 @@ const electronMock = vi.hoisted(() => {
     controller.registrations.push({ event: eventName, listener, target });
   }
 
-  function createWindow(options: unknown): Record<string, unknown> {
-    void options;
+  function createWindow(
+    options: BrowserWindowConstructorOptions,
+  ): Record<string, unknown> {
     const windowEventListeners = new Map<
       string,
       Array<(...args: unknown[]) => void>
@@ -117,6 +125,9 @@ const electronMock = vi.hoisted(() => {
     let zoomFactor = 1;
     const zoomWrites: number[] = [];
     const instance: RecordedMainWindow = {
+      options,
+      setBounds: vi.fn(),
+      setMinimumSize: vi.fn(),
       currentZoomFactor: () => zoomFactor,
       emitWebContents(eventName: string, ...args: unknown[]) {
         for (const listener of [
@@ -176,6 +187,9 @@ const electronMock = vi.hoisted(() => {
     return {
       getBounds: () => ({ x: 10, y: 20, height: 920, width: 1440 }),
       isClosable: () => true,
+      setMinimumSize: instance.setMinimumSize,
+      setBounds: instance.setBounds,
+      isMinimized: () => false,
       isMinimizable: () => true,
       isDestroyed: () => false,
       isFullScreen: () => false,
@@ -196,11 +210,13 @@ const electronMock = vi.hoisted(() => {
     };
   }
 
-  return { controller, createWindow, display };
+  return { controller, createWindow, display, events: new EventEmitter() };
 });
 
 vi.mock("electron", () => ({
-  BrowserWindow: function FakeBrowserWindow(options: unknown) {
+  BrowserWindow: function FakeBrowserWindow(
+    options: BrowserWindowConstructorOptions,
+  ) {
     return electronMock.createWindow(options);
   },
   app: {
@@ -214,8 +230,12 @@ vi.mock("electron", () => ({
     setApplicationMenu: vi.fn(),
   },
   screen: {
-    getAllDisplays: () => [electronMock.display],
-    getPrimaryDisplay: () => electronMock.display,
+    on: electronMock.events.on.bind(electronMock.events),
+    removeListener: electronMock.events.removeListener.bind(
+      electronMock.events,
+    ),
+    getDisplayMatching: () => ({ ...electronMock.display }),
+    getPrimaryDisplay: () => ({ ...electronMock.display }),
   },
 }));
 
@@ -689,7 +709,7 @@ describe("startup window geometry", () => {
   });
 });
 
-describe("createMainWindow zoom wiring order", () => {
+describe("createMainWindow wiring", () => {
   const geometryEnvironmentNames = [
     "ELECTRON_RENDERER_URL",
     "NESTOR_STARTUP_WINDOW_HEIGHT",
@@ -733,6 +753,73 @@ describe("createMainWindow zoom wiring order", () => {
     }
     return instance;
   }
+
+  test.each([
+    [1.25, 1536, 826],
+    [1.5, 1280, 688],
+    [2, 960, 516],
+  ])(
+    "fits the native minimum to the usable display at %sx",
+    (scaleFactor, width, height) => {
+      const { display } = electronMock;
+      const original = { ...display };
+      try {
+        display.scaleFactor = scaleFactor;
+        display.workArea = { x: 0, y: 0, width, height };
+        const options = createWiredMainWindow().options;
+        expect(options.width).toBeLessThanOrEqual(width);
+        expect(options.height).toBeLessThanOrEqual(height);
+        expect(options.minWidth).toBeLessThanOrEqual(width);
+        expect(options.minHeight).toBeLessThanOrEqual(height);
+      } finally {
+        Object.assign(display, original);
+      }
+    },
+  );
+
+  test("keeps the regular size and minimum on a roomy display", () => {
+    expect(createWiredMainWindow().options).toMatchObject({
+      width: 1440,
+      height: 920,
+      minWidth: 1024,
+      minHeight: 720,
+    });
+  });
+
+  test("refits on a scale change or monitor move and removes global listeners on close", () => {
+    const { display, events } = electronMock;
+    const original = { ...display };
+    const instance = createWiredMainWindow();
+    const { setBounds, setMinimumSize } = instance;
+    try {
+      instance.emitWindow("moved");
+      expect(setBounds).not.toHaveBeenCalled();
+      display.scaleFactor = 2;
+      display.workArea = { x: 0, y: 0, width: 960, height: 516 };
+      events.emit("display-metrics-changed");
+      const inset = process.platform === "win32" ? 8 : 0;
+      const width = 960 - 2 * inset;
+      const height = 516 - 2 * inset;
+      expect(setMinimumSize).toHaveBeenCalledWith(width, height);
+      expect(setBounds).toHaveBeenCalledWith({
+        x: inset,
+        y: inset,
+        width,
+        height,
+      });
+      display.id = 2;
+      display.workArea = original.workArea;
+      instance.emitWindow("moved");
+      expect(setMinimumSize).toHaveBeenLastCalledWith(1024, 720);
+      events.emit("display-metrics-changed");
+      expect(setBounds).toHaveBeenCalledTimes(2);
+      instance.emitWindow("closed");
+      expect(events.listenerCount("display-metrics-changed")).toBe(0);
+      expect(events.listenerCount("display-removed")).toBe(0);
+    } finally {
+      Object.assign(display, original);
+    }
+  });
 
   function registeredWebContentsListeners(
     eventName: string,

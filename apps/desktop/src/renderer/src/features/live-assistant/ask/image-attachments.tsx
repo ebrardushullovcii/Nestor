@@ -1,0 +1,191 @@
+import { shortcutHint } from "../settings/shortcut-labels";
+import { LIVE_IMAGE_MAX_BYTES, type LiveImageInput } from "@nestor/contracts";
+import { ImageOff, ImagePlus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { Dialog } from "@renderer/components/ui/dialog";
+
+type DraftImage = { id: number; file: File; input: LiveImageInput };
+
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+async function toImage(file: File): Promise<LiveImageInput> {
+  return {
+    name: file.name || "pasted-image.png",
+    mimeType: file.type as LiveImageInput["mimeType"],
+    bytes: new Uint8Array(await file.arrayBuffer()),
+  };
+}
+
+/** Images waiting to be sent with the next question. */
+export function useImages() {
+  const [images, setImages] = useState<DraftImage[]>([]);
+  const nextId = useRef(0);
+  const [pending, setPending] = useState(0);
+  const queue = useRef(Promise.resolve());
+  function attach(files: readonly File[]) {
+    const selected = files.filter((file) => IMAGE_TYPES.has(file.type));
+    if (!selected.length) return Promise.resolve();
+    if (selected.some((file) => file.size > LIVE_IMAGE_MAX_BYTES))
+      return Promise.reject(new Error("Each image must be 12 MiB or smaller."));
+    setPending((count) => count + 1);
+    // Preserve selection order across successive pastes and avoid starting
+    // a file read for every image in a large batch at once.
+    const read = queue.current.then(async () => {
+      const added: DraftImage[] = [];
+      for (const file of selected)
+        added.push({ id: nextId.current++, file, input: await toImage(file) });
+      setImages((current) => [...current, ...added]);
+    });
+    queue.current = read.catch(() => {});
+    return read.finally(() => setPending((count) => count - 1));
+  }
+  return { images, setImages, attach, reading: pending > 0 };
+}
+
+export function AttachedImages(props: {
+  images: readonly DraftImage[];
+  onRemove: (index: number) => void;
+}) {
+  if (props.images.length === 0) return null;
+  return (
+    <ul
+      className="call-attachments flex min-w-0 gap-2 overflow-x-auto overscroll-contain px-1.5 pt-1.5 pb-0.5"
+      aria-label="Attached images"
+    >
+      {props.images.map((image, index) => (
+        <ImageTile
+          key={image.id}
+          image={image}
+          remove={() => props.onRemove(index)}
+        />
+      ))}
+    </ul>
+  );
+}
+
+// Use the local file for both views. Its URL lives only as long as this attachment.
+function ImageTile({
+  image,
+  remove,
+}: {
+  image: DraftImage;
+  remove: () => void;
+}) {
+  const [url, setUrl] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const name = image.input.name;
+  useEffect(() => {
+    const source = URL.createObjectURL(image.file);
+    setUrl(source);
+    return () => URL.revokeObjectURL(source);
+  }, [image.file]);
+  return (
+    <li className="relative shrink-0">
+      <button
+        type="button"
+        className="call-image-preview grid size-16 place-items-center overflow-hidden rounded-lg border border-(--control-border) bg-(--surface-muted) text-muted-foreground hover:border-primary focus-ring"
+        aria-label={failed ? "Cannot preview " + name : "Preview " + name}
+        title={failed ? "Cannot preview " + name : name}
+        disabled={!url || failed}
+        onClick={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key !== "Delete" && event.key !== "Backspace") return;
+          event.preventDefault();
+          focusAfterRemoval(event.currentTarget);
+          remove();
+        }}
+      >
+        {failed ? (
+          <ImageOff className="size-4" />
+        ) : url ? (
+          <img
+            src={url}
+            loading="lazy"
+            decoding="async"
+            alt=""
+            draggable={false}
+            onError={() => setFailed(true)}
+            className="size-full min-h-0 object-cover"
+          />
+        ) : null}
+        <span className="sr-only">{name}</span>
+      </button>
+      <button
+        type="button"
+        className="group absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full focus-ring"
+        aria-label={"Remove " + name}
+        title={"Remove " + name}
+        onClick={(event) => {
+          if (event.detail === 0) focusAfterRemoval(event.currentTarget);
+          remove();
+        }}
+      >
+        <span className="grid size-4 place-items-center rounded-full border border-(--control-border) bg-(--surface-panel) text-foreground shadow-sm group-hover:bg-accent">
+          <X className="size-2.5" strokeWidth={2.25} />
+        </span>
+      </button>
+      {open ? (
+        <Dialog
+          open
+          title={name}
+          closeLabel="Close preview"
+          className="max-w-4xl gap-2 p-3 [&_h2]:min-w-0 [&_h2]:truncate [&_h2]:text-sm"
+          onClose={() => setOpen(false)}
+        >
+          <img
+            src={url}
+            alt={name}
+            className="mx-auto max-h-[calc(100dvh-8rem)] max-w-full rounded-lg object-contain"
+          />
+        </Dialog>
+      ) : null}
+    </li>
+  );
+}
+
+function focusAfterRemoval(button: HTMLButtonElement) {
+  const tile = button.closest("li");
+  const sibling = tile?.nextElementSibling ?? tile?.previousElementSibling;
+  const next =
+    sibling?.querySelector<HTMLButtonElement>("button:not(:disabled)") ??
+    button.form?.querySelector("textarea");
+  next?.focus();
+}
+
+export function AttachImageButton(props: {
+  disabled: boolean;
+  onFiles: (files: File[]) => void;
+}) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input
+        ref={fileInput}
+        hidden
+        multiple
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        onChange={(event) => {
+          props.onFiles([...(event.target.files ?? [])]);
+          event.target.value = "";
+        }}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Attach image"
+        title={shortcutHint(
+          "Attach an image or paste in the question box",
+          "CmdOrCtrl+V",
+        )}
+        disabled={props.disabled}
+        onClick={() => fileInput.current?.click()}
+      >
+        <ImagePlus />
+      </Button>
+    </>
+  );
+}

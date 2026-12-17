@@ -587,3 +587,27 @@ export const clearAiProviderApiKey = (input: ClearAiProviderApiKeyInput) =>
   defaultService.clearApiKey(input);
 export const testDesktopAiConnection = (input?: TestAiConnectionInput) =>
   defaultService.testConnection(input);
+
+/**
+ * The endpoint and key for one provider, for a module with its own model
+ * route (Live Assistant). Only the credential is shared with Job Finder.
+ */
+export function resolveAiProviderCredential(
+  providerId: AiProviderPresetId,
+  explicitBaseUrl: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): { baseUrl: string; apiKey: string | null } {
+  const envSummary = resolveEnvSummary(env);
+  const baseUrl = resolveProviderBaseUrl(
+    providerId,
+    explicitBaseUrl,
+    envSummary.baseUrl,
+  );
+  const { apiKey } = resolveProviderApiKey(
+    providerId,
+    getDefaultVault(),
+    envSummary,
+    baseUrl,
+  );
+  return { baseUrl, apiKey };
+}

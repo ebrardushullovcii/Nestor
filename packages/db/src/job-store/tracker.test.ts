@@ -13,6 +13,7 @@ import {
   createSendGuards,
   openJobStore,
   seedTrackerDemo,
+  readInterviews,
   type JobStore,
 } from "./job-store";
 import { createTrackerStore, trackerPageSql } from "./tracker";
@@ -1373,4 +1374,56 @@ describe("applications tracker", () => {
       manual_status_at: null,
     });
   });
+});
+
+it("lists open interview rounds and undated interview jobs independently of reminders", () => {
+  const { store, tracker, ids, send } = sent(4);
+  send(ids);
+  const jobId = ids[0]!;
+  const dueAt = "2027-03-11T08:30:00.000Z";
+  const later = "2027-03-12T09:30:00.000Z";
+  tracker.setStatus([ids[1]!], "interview");
+  tracker.addEvent({
+    jobId: ids[1]!,
+    kind: "reminder",
+    title: "Check email",
+    dueAt,
+  });
+  tracker.addEvent({
+    jobId: ids[2]!,
+    kind: "reminder",
+    title: "Follow up",
+    dueAt,
+  });
+  const panel = tracker.addEvent({
+    jobId,
+    kind: "interview",
+    title: "Panel",
+    dueAt: later,
+    place: "Room 1",
+  });
+  const first = tracker.addEvent({
+    jobId,
+    kind: "interview",
+    title: "Intro",
+    dueAt,
+  });
+  tracker.setStatus([jobId], "assessment");
+  expect(readInterviews(store)).toMatchObject([
+    { job: { id: jobId }, eventId: first.id, round: "Intro", dueAt },
+    {
+      job: { id: jobId },
+      eventId: panel.id,
+      round: "Panel",
+      dueAt: later,
+      place: "Room 1",
+    },
+    { job: { id: ids[1] }, eventId: null, dueAt: null },
+  ]);
+  tracker.updateEvent({ id: first.id, done: true });
+  tracker.updateEvent({ id: panel.id, dueAt });
+  expect(readInterviews(store).map((row) => row.dueAt)).toEqual([dueAt, null]);
+  tracker.setStatus([jobId], "withdrawn");
+  tracker.setStatus([ids[1]!], "applied");
+  expect(readInterviews(store)).toEqual([]);
 });

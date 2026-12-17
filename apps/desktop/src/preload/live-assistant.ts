@@ -1,0 +1,137 @@
+import {
+  LIVE_ASSISTANT_CHANNELS as CHANNEL,
+  type DesktopLiveAssistantBridge,
+  type LiveCoachingBridge,
+  type LiveAssistantEvent,
+  type LiveApplicationPacket,
+} from "@nestor/contracts";
+
+type Listener = (event: unknown, payload: unknown) => void;
+
+interface LiveIpc {
+  invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+  on: (channel: string, listener: Listener) => void;
+  removeListener: (channel: string, listener: Listener) => void;
+}
+
+function listen<T>(
+  ipc: LiveIpc,
+  channel: string,
+  listener: (value: T) => void,
+) {
+  const receive: Listener = (_event, value) => listener(value as T);
+  ipc.on(channel, receive);
+  return () => ipc.removeListener(channel, receive);
+}
+
+function listenForFinish(
+  ipc: LiveIpc,
+  listener: (id: string) => Promise<void>,
+) {
+  const finish: Listener = (_event, id) => {
+    if (typeof id !== "string") return;
+    void listener(id)
+      .finally(() => ipc.invoke(CHANNEL.finishCapture, id))
+      .catch(() => undefined);
+  };
+  ipc.on(CHANNEL.finishCapture, finish);
+  return () => ipc.removeListener(CHANNEL.finishCapture, finish);
+}
+
+/** `window.nestor.liveAssistant`: typed calls plus one shared event listener. */
+export function createLiveAssistantBridge(
+  ipc: LiveIpc,
+): DesktopLiveAssistantBridge {
+  const listeners = new Set<(event: LiveAssistantEvent) => void>();
+  const relay: Listener = (_event, payload) => {
+    for (const listener of [...listeners])
+      listener(payload as LiveAssistantEvent);
+  };
+  let subscribed: Promise<unknown> | null = null;
+  const call = <T>(channel: string, input?: unknown) =>
+    ipc.invoke(channel, input) as Promise<T>;
+
+  return {
+    ...coachingBridge(call),
+    testModel: (task) => call(CHANNEL.testModel, task),
+    cancelAudioTest: () => call(CHANNEL.cancelAudioTest),
+    testAudio: (input) => call(CHANNEL.testAudio, input),
+    listAudioApplications: () => call(CHANNEL.listAudioApplications),
+    captureApplication(input, listener) {
+      const { token } = input;
+      const receive: Listener = (_event, value) => {
+        const packet = value as LiveApplicationPacket;
+        if (packet.token === token) listener(packet);
+      };
+      ipc.on(CHANNEL.captureApplication, receive);
+      void call(CHANNEL.captureApplication, input).catch((reason: unknown) => {
+        listener({
+          token,
+          error: reason instanceof Error ? reason.message : String(reason),
+        });
+      });
+      return () => {
+        ipc.removeListener(CHANNEL.captureApplication, receive);
+        void call(CHANNEL.stopApplication, token).catch(() => undefined);
+      };
+    },
+    setPopupView: (command) => call(CHANNEL.popupView, command),
+    onPopupView: (listener) => listen(ipc, CHANNEL.popupView, listener),
+    pauseForSwitch: (id) => call(CHANNEL.pauseForSwitch, id),
+    pin: (input) => call(CHANNEL.pin, input),
+    onPinChange: (listener) => listen(ipc, CHANNEL.readPins, listener),
+    readPins: () => call(CHANNEL.readPins),
+    prepare: (input) => call(CHANNEL.prepare, input),
+    openPosting: (url) => call(CHANNEL.openPosting, url),
+    enableStreaming: (model) => call(CHANNEL.enableStreaming, model),
+    linkJob: (input) => call(CHANNEL.linkJob, input),
+    listInterviews: () => call(CHANNEL.listInterviews),
+    searchJobs: (input) => call(CHANNEL.searchJobs, input),
+    summarize: (id) => call(CHANNEL.summarize, id),
+    getState: () => call(CHANNEL.getState),
+    onEvent(listener) {
+      subscribed ??= call(CHANNEL.subscribe).catch(() => (subscribed = null));
+      if (listeners.size === 0) ipc.on(CHANNEL.event, relay);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) ipc.removeListener(CHANNEL.event, relay);
+      };
+    },
+    updateSettings: (patch) => call(CHANNEL.updateSettings, patch),
+    startSession: (input) => call(CHANNEL.startSession, input),
+    onFinishCapture: (listener) => listenForFinish(ipc, listener),
+    endSession: (input) => call(CHANNEL.endSession, input),
+    runAction: (action) => call(CHANNEL.runAction, action),
+    updateDraft: (input) => call(CHANNEL.updateDraft, input),
+    ask: (input) => call(CHANNEL.ask, input),
+    sendAudio: (input) => call(CHANNEL.sendAudio, input),
+    attachMeetingWindow: (input) => call(CHANNEL.attachMeetingWindow, input),
+    meetingTab: (action) => call(CHANNEL.meetingTab, action),
+    listMeetingWindows: () => call(CHANNEL.listMeetingWindows),
+    selectMeetingWindow: (token) => call(CHANNEL.selectMeetingWindow, token),
+    sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
+    dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),
+    listSessions: (query) => call(CHANNEL.listSessions, query),
+    getSession: (sessionId, page) =>
+      call(CHANNEL.getSession, { sessionId, page }),
+    addNote: (input) => call(CHANNEL.addNote, input),
+    deleteSession: (sessionId) => call(CHANNEL.deleteSession, sessionId),
+    exportSession: (input) => call(CHANNEL.exportSession, input),
+  };
+}
+
+function coachingBridge(
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): LiveCoachingBridge {
+  return {
+    markPart: (input) => call(CHANNEL.markPart, input),
+    editSpeaker: (input) => call(CHANNEL.editSpeaker, input),
+    practice: (input) => call(CHANNEL.practice, input),
+    answerAction: (input) => call(CHANNEL.answerAction, input),
+    reflect: (input) => call(CHANNEL.reflect, input),
+    progress: () => call(CHANNEL.progress),
+    draftEmail: (input) => call(CHANNEL.draftEmail, input),
+    readiness: () => call(CHANNEL.readiness),
+  };
+}

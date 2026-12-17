@@ -12,6 +12,7 @@ import {
   type RpcRequest,
   type RpcResult,
 } from "../shared/protocol"
+import { meetingCommand } from "../meeting/worker.mjs"
 import * as DebuggerHub from "./debugger-hub"
 import { CompanionError, errorText } from "./link"
 import type { NetQuiet } from "./net-quiet"
@@ -24,6 +25,7 @@ const OK = { ok: true } as const
 
 export function createRpcHandlers(deps: { netQuiet: NetQuiet }): Record<RpcMethod, Handler> {
   return {
+    "meeting.control": (params) => meetingCommand(params),
     ping: () => Promise.resolve({ ok: true }),
     "tabs.create": async (params) => ({ ...(await createTab(params)), guardedDiscard: true }),
     "tabs.remove": async (params) => {
