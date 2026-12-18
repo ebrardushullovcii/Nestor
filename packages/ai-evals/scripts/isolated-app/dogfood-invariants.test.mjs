@@ -469,7 +469,7 @@ test("computeSmoothnessFrameMetrics includes trailing held-frame gap in maxGapMs
 
 test("toFileImportHref converts Windows and POSIX module paths into file:// URLs", () => {
   const posixUrl = toFileImportHref("/Users/test/node_modules/pdfjs-dist/legacy/build/pdf.mjs");
-  assert.match(posixUrl, /^file:\/\/\/Users\/test\/.*pdf\.mjs$/);
+  assert.match(posixUrl, /^file:\/\/\/(?:[A-Za-z]:\/)?Users\/test\/.*pdf\.mjs$/);
 
   const winUrl = toFileImportHref(
     "D:\\Projects-Personal\\Nestor\\node_modules\\pdfjs-dist\\legacy\\build\\pdf.mjs",

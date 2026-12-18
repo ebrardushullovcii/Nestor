@@ -1479,9 +1479,9 @@ it("redacts observed mailbox headers, URLs, and body excerpts in place across al
     jobCount: 2,
   });
   let flowCount = 0;
-  (
-    env.browser.executeApplicationFlow as ReturnType<typeof vi.fn>
-  ).mockImplementation(async (_source, flowInput) => {
+  env.browser.executeApplicationFlow = vi.fn<
+    NonNullable<BrowserSessionRuntime["executeApplicationFlow"]>
+  >(async (_source, flowInput): Promise<ApplyExecutionResult> => {
     activeJobIndex = flowCount++;
     onMailbox = false;
     const baseSession = {

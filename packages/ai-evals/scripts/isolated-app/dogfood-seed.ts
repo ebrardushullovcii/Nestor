@@ -1933,7 +1933,7 @@ export async function seedDogfoodWorkspace(input: {
       }): number => {
         const appId = insertApp(jobId, "uncertain", {
           attempt: 1,
-          queuedAt,
+          ...(queuedAt !== undefined ? { queuedAt } : {}),
           updatedAt,
           error,
         });
