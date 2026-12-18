@@ -387,8 +387,8 @@ async function ensureShortlistedPopulatedTab(page) {
 
   let changed = false;
   const tabCandidates = [
-    { label: "To review", re: /^To review(?:\s+(\d[\d,]*))?$/i },
-    { label: "Approved", re: /^Approved(?:\s+(\d[\d,]*))?$/i },
+    { label: "To review", re: /^To review\s*(\d[\d,]*)/i },
+    { label: "Approved", re: /^Approved\s*(\d[\d,]*)/i },
   ];
   let bestTab = null;
   let bestCount = 0;
@@ -398,7 +398,11 @@ async function ensureShortlistedPopulatedTab(page) {
       .filter({ hasText: cand.re })
       .first();
     if ((await loc.count().catch(() => 0)) === 0) continue;
-    const text = ((await loc.innerText().catch(() => "")) || "").trim();
+    const rawLabel =
+      (await loc.getAttribute("aria-label").catch(() => null)) ||
+      (await loc.innerText().catch(() => "")) ||
+      "";
+    const text = rawLabel.replace(/\s+/g, " ").trim();
     const match = text.match(cand.re);
     const parsedCount = match?.[1] ? Number(match[1].replaceAll(",", "")) : 0;
     const isActive =
