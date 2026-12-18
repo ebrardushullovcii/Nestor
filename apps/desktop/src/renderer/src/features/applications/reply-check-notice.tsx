@@ -48,14 +48,14 @@ export function ReplyCheckNotice(props: {
 
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-2 text-xs text-foreground-soft"
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1.5 text-xs text-foreground-soft"
       data-reply-check-notice
       role="status"
     >
       {changed && !errored ? (
-        <MailCheck aria-hidden className="size-4 shrink-0 text-primary" />
+        <MailCheck aria-hidden className="size-3.5 shrink-0 text-primary" />
       ) : (
-        <AlertCircle aria-hidden className="size-4 shrink-0 text-(--warning-text)" />
+        <AlertCircle aria-hidden className="size-3.5 shrink-0 text-(--warning-text)" />
       )}
       <p className="min-w-0 flex-1 break-words text-foreground">{message}</p>
       {/* The fix comes first: a check that could not run because AI is
@@ -63,7 +63,7 @@ export function ReplyCheckNotice(props: {
       {aiUnavailable ? (
         <Button
           onClick={() => void navigate("/job-finder/settings#settings-ai-behavior")}
-          size="compact"
+          size="xs"
           type="button"
           variant="outline"
         >
@@ -91,7 +91,7 @@ export function ReplyCheckNotice(props: {
       {needsBrowser ? (
         <Button
           onClick={openBrowser}
-          size="compact"
+          size="xs"
           type="button"
           variant="outline"
         >
@@ -102,7 +102,7 @@ export function ReplyCheckNotice(props: {
       <Button
         aria-label="Dismiss reply check notice"
         onClick={onDismiss}
-        size="icon-sm"
+        size="icon-xs"
         type="button"
         variant="ghost"
       >

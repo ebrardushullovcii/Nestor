@@ -1787,6 +1787,13 @@ export async function runGateA_ActiveLoad({
 
   const pid = app.process().pid;
   const healthBefore = await readDogfoodMainHealth(app);
+  // Reset the monitorEventLoopDelay histogram at Gate A's exact start so cold
+  // app boot before Gate A doesn't contaminate active-load event-loop delay.
+  await app
+    .evaluate(() => {
+      globalThis.__dogfoodMainHealth?.histogram?.reset?.();
+    })
+    .catch(() => {});
   const stallsBefore = healthBefore.stalls.length;
   const phaseStallsBefore = healthBefore.phaseStalls.length;
   const unresponsiveBefore = healthBefore.unresponsiveEvents.length;
@@ -1802,6 +1809,9 @@ export async function runGateA_ActiveLoad({
     () => window.__dogfoodPerf?.rafScrollGapsMs.length ?? 0,
   );
   const clsBefore = await page.evaluate(() => window.__dogfoodPerf?.cls ?? 0);
+  const layoutShiftsBefore = await page.evaluate(
+    () => window.__dogfoodPerf?.layoutShifts?.length ?? 0,
+  );
   const ioBefore = await sampleProcessIoAndResponding(pid);
 
   const searchBefore = await readSearchSnapshot(page).catch(() => ({
@@ -2366,7 +2376,7 @@ export async function runGateA_ActiveLoad({
   const elDelay = healthAfter.eventLoopDelay;
 
   const rendererMetrics = await page.evaluate(
-    ({ sinceEvents, sinceLoafs, sinceRaf, sinceCls }) => {
+    ({ sinceEvents, sinceLoafs, sinceRaf, sinceCls, sinceLayoutShifts }) => {
       const perf = window.__dogfoodPerf ?? {};
       const events = (perf.events ?? []).slice(sinceEvents);
       const durations = events.map((e) => e.dur);
@@ -2382,8 +2392,35 @@ export async function runGateA_ActiveLoad({
           blockingDuration: l.blockingDuration,
           script: `${l.topScript.functionName}@${l.topScript.sourceURL}`,
         }));
-      const totalCls = Math.round((perf.cls ?? 0) * 10000) / 10000;
-      const activeCls = Math.max(
+      // W3C Core Web Vitals CLS = max session window (<=1s gap between shifts,
+      // <=5s total window duration), so long multi-route stress runs don't
+      // linearly sum unrelated route-switch micro-shifts while genuine jumps
+      // (e.g. a 0.147 banner shove) still fail <= 0.1 immediately.
+      const computeSessionWindowCls = (shifts) => {
+        let maxWindow = 0;
+        let winVal = 0;
+        let winStart = -Infinity;
+        let prevTime = -Infinity;
+        for (const s of shifts) {
+          const t = Number(s?.start ?? 0);
+          const v = Number(s?.value ?? 0);
+          if (!(v > 0)) continue;
+          if (t - prevTime <= 1000 && t - winStart <= 5000) {
+            winVal += v;
+          } else {
+            winStart = t;
+            winVal = v;
+          }
+          prevTime = t;
+          if (winVal > maxWindow) maxWindow = winVal;
+        }
+        return Math.round(maxWindow * 10000) / 10000;
+      };
+      const allShifts = perf.layoutShifts ?? [];
+      const activeShifts = allShifts.slice(sinceLayoutShifts);
+      const totalCls = computeSessionWindowCls(allShifts);
+      const activeCls = computeSessionWindowCls(activeShifts);
+      const cumulativeClsSum = Math.max(
         0,
         Math.round(((perf.cls ?? 0) - sinceCls) * 10000) / 10000,
       );
@@ -2404,8 +2441,9 @@ export async function runGateA_ActiveLoad({
         topLoafScripts,
         cls: totalCls,
         activeCls,
-        layoutShiftCount: (perf.layoutShifts ?? []).length,
-        topLayoutShifts: [...(perf.layoutShifts ?? [])]
+        cumulativeClsSum,
+        layoutShiftCount: activeShifts.length,
+        topLayoutShifts: [...activeShifts]
           .sort((a, b) => (b.value ?? 0) - (a.value ?? 0))
           .slice(0, 6),
         rafSamples: rafGaps.length,
@@ -2418,6 +2456,7 @@ export async function runGateA_ActiveLoad({
       sinceLoafs: loafsBefore,
       sinceRaf: rafBefore,
       sinceCls: clsBefore,
+      sinceLayoutShifts: layoutShiftsBefore,
     },
   );
 

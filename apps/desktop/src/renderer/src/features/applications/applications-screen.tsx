@@ -639,10 +639,14 @@ export function ApplicationsScreen() {
   };
   const filters = (
     <div
-      className="@container/filters flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2"
+      // One flowing wrap: the quick filters, stages, Quiet, Archived and
+      // Save view pack into two rows at 1280px instead of each group opening
+      // its own row. The groups keep their roles and names (`contents` only
+      // drops their box).
+      className="@container/filters flex min-w-0 flex-wrap items-center gap-1.5"
       data-application-filters
     >
-      <div className="flex w-full flex-wrap items-center gap-1" role="group" aria-label="Quick filters">
+      <div className="contents" role="group" aria-label="Quick filters">
         <FilterChip
           label="All"
           active={!filter.archived && !filter.statuses.length && !filter.activity && !filter.due && !filter.quietForDays && !filter.tag && !filter.text}
@@ -672,7 +676,7 @@ export function ApplicationsScreen() {
           // this one compact menu at every width, never a second row of the
           // same stages as chips above the columns. The list shows every stage
           // as a chip instead.
-          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small)"
+          className="h-7 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) => {
             const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
             setFilter((f) => ({
@@ -707,7 +711,7 @@ export function ApplicationsScreen() {
       {prefs.layout !== "board" ? (
         <div
           aria-label="Which applications"
-          className="flex min-w-0 flex-wrap items-center gap-1"
+          className="contents"
           role="group"
         >
           {customStages && !rejectedOnly ? (
@@ -784,7 +788,7 @@ export function ApplicationsScreen() {
       {tags.length > 0 ? (
         <select
           aria-label="Tag"
-          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-7 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) =>
             setFilter((f) => ({ ...f, tag: event.target.value || null }))
           }
@@ -803,7 +807,7 @@ export function ApplicationsScreen() {
           aria-label={`Open view ${singleView.name}`}
           className="max-w-56 min-w-0 shrink"
           onClick={() => applyView(singleView)}
-          size="toolbar"
+          size="xs"
           title={singleView.name}
           variant="outline"
         >
@@ -812,7 +816,7 @@ export function ApplicationsScreen() {
       ) : views.length > 1 ? (
         <select
           aria-label="Saved views"
-          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-7 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) => {
             const view = views.find((v) => String(v.id) === event.target.value);
             if (view) applyView(view);
@@ -830,7 +834,7 @@ export function ApplicationsScreen() {
       {naming === null ? (
         <Button
           aria-label="Save view"
-          className="ml-auto shrink-0"
+          className="ml-auto h-7 shrink-0 px-2.5 text-xs has-[>svg]:px-2"
           data-save-view
           onClick={() => setNaming("")}
           size="toolbar"
@@ -851,7 +855,7 @@ export function ApplicationsScreen() {
           <Input
             aria-label="Name this view"
             autoFocus
-            className="h-8 w-40 text-xs"
+            className="h-7 w-40 text-xs"
             onChange={(event) => setNaming(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") setNaming(null);
@@ -912,8 +916,9 @@ export function ApplicationsScreen() {
       }
       lockContentHeight
       lockStacked={prefs.layout !== "board"}
+      topClassName="pb-1.5"
       topContent={
-        <div className="flex min-w-0 flex-col gap-3" ref={headerRef}>
+        <div className="flex min-w-0 flex-col gap-2" ref={headerRef}>
           {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={
@@ -1309,6 +1314,8 @@ function FilterChip(props: {
       title={props.title}
       className={cn(
         FILTER_CHIP_CLASS,
+        // A compact pill: every stage stays inline in two rows at 1280px.
+        "h-7 gap-1 px-2.5 text-xs",
         props.active && FILTER_CHIP_ACTIVE_CLASS,
       )}
       onClick={props.onClick}

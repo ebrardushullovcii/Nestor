@@ -373,18 +373,22 @@ export function ShortlistedScreen() {
   const unblockedBulkTotal =
     list.bulkApplyReadyWithoutEmployerBlockersCount ?? bulkReadyTotal;
   const blockedBulkCount = Math.max(0, bulkReadyTotal - unblockedBulkTotal);
+  // The dismissal follows the blocked employers and their open Needs-you
+  // tasks only. Bulk totals and waiting counts move whenever background
+  // Search, Daily Run or resume writing finishes another job, and must not
+  // reopen a banner the person closed.
   const employerBlockerKey =
     employerBlockers.length > 0 && blockedBulkCount > 0
-      ? `${blockedBulkCount}:${unblockedBulkTotal}:${employerBlockers
+      ? employerBlockers
           .map((b) => {
             const taskIds = [...(b.taskIds ?? [])]
               .sort((left, right) => left - right)
               .join(",");
             const prompts = [...(b.samplePrompts ?? [])].sort().join("\u001f");
-            return `${b.employerKey}:${b.openTaskCount}:${b.waitingApplicationCount}:${taskIds}:${prompts}`;
+            return `${b.employerKey}:${b.openTaskCount}:${taskIds}:${prompts}`;
           })
           .sort()
-          .join("|")}`
+          .join("|")
       : null;
   useEffect(() => {
     if (employerBlockers.length === 0 || employerBlockerKey === null) {
