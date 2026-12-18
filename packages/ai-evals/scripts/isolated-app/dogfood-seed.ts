@@ -1,12 +1,13 @@
 // Seeds synthetic Job Finder workspaces for `pnpm dogfood` across multiple
-// scale & state presets (`quick`, `scale`, `needs-you-storm`, `daily-run`).
-// Every preset preserves the core kitchen-sink scenario rows (all simultaneous
+// scale & state presets (`quick`, `scale`, `needs-you-storm`, `daily-run`, `fresh-start`).
+// Every populated preset preserves the core kitchen-sink scenario rows (all simultaneous
 // Shortlisted banners including employerNeedsYou + staleQueued sibling, every
 // Applications stage, Needs you uppercase YES/NO choice + uncertain sends, and
 // Profile import suggestions) while layering realistic scale or state stress.
 // Synthetic names and local/example.test URLs only.
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   JobFinderSettingsSchema,
   JobSearchPreferencesSchema,
@@ -32,9 +33,30 @@ export const DOGFOOD_PRESETS = [
   "scale",
   "needs-you-storm",
   "daily-run",
+  "fresh-start",
 ] as const;
 
 export type DogfoodPreset = (typeof DOGFOOD_PRESETS)[number];
+
+export interface StaleCompanionSeed {
+  id: string;
+  browserName: string;
+  browserFamily: "chrome";
+  profileLabel: string;
+  extensionVersion: string;
+  extensionBuildId: string;
+  capabilities: string[];
+}
+
+export const DEFAULT_STALE_COMPANION_SEED: StaleCompanionSeed = {
+  id: "dogfood-stale-chrome",
+  browserName: "Chrome (Dogfood Stale)",
+  browserFamily: "chrome",
+  profileLabel: "Dogfood",
+  extensionVersion: "0.1.0",
+  extensionBuildId: "stale-000",
+  capabilities: [],
+};
 
 interface PresetConfig {
   totalJobs: number;
@@ -47,6 +69,8 @@ interface PresetConfig {
   extraUncertain: number;
   partialSearchSites: number;
   seedDailyRun: boolean;
+  freshStart?: boolean;
+  deferredFitStaleCount?: number;
 }
 
 const PRESET_CONFIGS: Record<DogfoodPreset, PresetConfig> = {
@@ -73,6 +97,7 @@ const PRESET_CONFIGS: Record<DogfoodPreset, PresetConfig> = {
     extraUncertain: 6,
     partialSearchSites: 6,
     seedDailyRun: false,
+    deferredFitStaleCount: 400,
   },
   "needs-you-storm": {
     totalJobs: 420,
@@ -97,6 +122,19 @@ const PRESET_CONFIGS: Record<DogfoodPreset, PresetConfig> = {
     extraUncertain: 3,
     partialSearchSites: 8,
     seedDailyRun: true,
+  },
+  "fresh-start": {
+    totalJobs: 0,
+    totalSites: 0,
+    unratedTarget: 0,
+    hiddenCount: 0,
+    extraShortlisted: 0,
+    extraApplications: 0,
+    extraNeedsYou: 0,
+    extraUncertain: 0,
+    partialSearchSites: 0,
+    seedDailyRun: false,
+    freshStart: true,
   },
 };
 
@@ -423,7 +461,37 @@ export interface DogfoodSeedResult {
   applyingAppId: number;
   uncertainAppIds: number[];
   needsYouTaskIds: number[];
+  staleCompanionSeed: StaleCompanionSeed;
   seedMs: number;
+}
+
+/**
+ * Writes the stale Companion browser descriptor sidecar next to `job-finder.sqlite`.
+ * Note: `CompanionStore` requires Electron `safeStorage` encryption for
+ * `browser-companion-store.json` (plaintext throws on unlock) and clears live
+ * `connected` state on cold open. Keeping the stale-browser fixture in
+ * `dogfood-companion-seed.json` lets `gate_f_companion_sync_and_staleness`
+ * pair a real local WebSocket client advertising `extensionBuildId: "stale-000"`,
+ * which writes the genuine encrypted `browser-companion-store.json` and triggers
+ * both the global `CompanionUpdateBanner` and Settings `CompanionUpdateCallout`.
+ */
+async function writeCompanionSeedSidecar(sqliteFile: string): Promise<StaleCompanionSeed> {
+  const dataDir = path.dirname(sqliteFile);
+  const seed: StaleCompanionSeed = { ...DEFAULT_STALE_COMPANION_SEED };
+  await writeFile(
+    path.join(dataDir, "dogfood-companion-seed.json"),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        note: "Used by dogfood Gate F to pair a local stale companion client (CompanionStore encrypts browser-companion-store.json via Electron safeStorage).",
+        staleBrowser: seed,
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+  return seed;
 }
 
 export async function seedDogfoodWorkspace(input: {
@@ -445,6 +513,67 @@ export async function seedDogfoodWorkspace(input: {
   try {
     const repository = createJobFinderRepository(store);
     const fresh = createFreshStartCandidateProfile();
+    const staleCompanionSeed = await writeCompanionSeedSidecar(input.file);
+
+    // -------------------------------------------------------------------------
+    // `fresh-start` preset: authentic day-1 empty onboarding state
+    // (0 jobs, 0 sites, no resume, no API key, incomplete guided setup)
+    // -------------------------------------------------------------------------
+    if (cfg.freshStart) {
+      await repository.saveProfileAndSearchPreferences(
+        fresh,
+        JobSearchPreferencesSchema.parse({
+          targetRoles: [],
+          locations: [],
+          workModes: [],
+          minimumSalaryUsd: null,
+          approvalMode: "review_before_submit",
+          tailoringMode: "balanced",
+        }),
+      );
+      await repository.saveSettings(
+        JobFinderSettingsSchema.parse({
+          resumeTemplateId: "classic_ats",
+          resumeFormat: "pdf",
+          fontPreset: "inter_requisite",
+          appearanceTheme: "system",
+          humanReviewRequired: true,
+          allowAutoSubmitOverride: false,
+          writeResumesOnShortlist: true,
+        }),
+      );
+      await repository.saveProfileSetupState(
+        ProfileSetupStateSchema.parse({
+          status: "in_progress",
+          currentStep: "import",
+          completedAt: null,
+          reviewItems: [],
+          lastResumedAt: null,
+        }),
+      );
+
+      return {
+        preset,
+        jobs: 0,
+        sites: 0,
+        unratedJobs: 0,
+        shortlistedJobs: 0,
+        applications: 0,
+        openNeedsYouTasks: 0,
+        partialSearchSites: 0,
+        dailyRunEnabled: false,
+        kitchenSinkJobId: 0,
+        changesSecondJobId: 0,
+        staleQueuedJobId: 0,
+        auroraSiblingJobId: 0,
+        applyingJobId: 0,
+        applyingAppId: 0,
+        uncertainAppIds: [],
+        needsYouTaskIds: [],
+        staleCompanionSeed,
+        seedMs: Math.round(performance.now() - started),
+      };
+    }
     const resumeSha = input.resumeFile
       ? createHash("sha256")
           .update(await readFile(input.resumeFile))
@@ -805,10 +934,96 @@ export async function seedDogfoodWorkspace(input: {
     );
     if (hiddenIds.length > 0) {
       store.moveJobs({ selection: { ids: hiddenIds }, to: "hidden" });
+      // Layer explicit hide_owner edge states (`ineligible_listing`, `closed_listing`)
+      // so `scale` and `quick` mirror real-world hidden distributions.
+      store.transaction(() => {
+        const updateHideOwner = store.sql(
+          `UPDATE jobs SET hide_owner = ?, stage_note = ? WHERE id = ?`,
+        );
+        for (let i = 0; i < hiddenIds.length; i += 1) {
+          const id = hiddenIds[i]!;
+          const mod = i % 3;
+          if (mod === 0) {
+            updateHideOwner.run(
+              "ineligible_listing",
+              "Hidden: listing requires local onsite work authorization outside your profile.",
+              id,
+            );
+          } else if (mod === 1) {
+            updateHideOwner.run(
+              "closed_listing",
+              "Hidden: employer posting is no longer accepting applications.",
+              id,
+            );
+          } else {
+            updateHideOwner.run("person", null, id);
+          }
+        }
+      });
     }
 
     const extraShortlistedIds = takeRated(cfg.extraShortlisted);
     const extraApplicationIds = takeRated(cfg.extraApplications);
+
+    // Mark deferred `fit_stale = 4` found rows on `scale` to mirror real-DB deferred rescore state
+    const deferredTarget = cfg.deferredFitStaleCount ?? 0;
+    if (deferredTarget > 0) {
+      const remainingFoundIds = ratedIds.slice(cursor, cursor + deferredTarget);
+      if (remainingFoundIds.length > 0) {
+        store.transaction(() => {
+          const markDeferred = store.sql(
+            `UPDATE jobs SET fit_stale = 4 WHERE id = ? AND stage = 'found'`,
+          );
+          for (const id of remainingFoundIds) {
+            markDeferred.run(id);
+          }
+        });
+      }
+    }
+
+    // Add 1 ultra-long company/title/URL stress row to `found` so truncation & horizontal-overflow
+    // invariants always exercise worst-case string geometry on `quick` and `scale`.
+    const stressFound = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title:
+            "Principal Distributed Desktop Runtime & Cross-Platform Accessibility Architecture Engineer (Electron / SQLite / Chromium)",
+          company:
+            "Northwind-Intercontinental Enterprise Cloud Platform & Developer Infrastructure Solutions GmbH",
+          location: "Remote (European Union / UK / Atlantic Time Overlap)",
+          workModes: ["remote"],
+          url: `${replicaOrigin}/greenhouse/jobs/ultra-long-stress-listing-for-overflow-and-wrapping-verification-2026`,
+          applyUrl: `${replicaOrigin}/greenhouse/apply/1`,
+          sourceId: "dogfood-stress",
+          sourceLabel:
+            "careers.northwind-intercontinental-platform-solutions.example.test",
+          sourceJobId: "dogfood-stress-long-1",
+          postedAt: BASE_ISO,
+          salaryText: "€125,000 - €155,000 + equity",
+          salaryMin: 125000,
+          salaryMax: 155000,
+          salaryCurrency: "EUR",
+          seniority: "Principal",
+          employmentType: "Full-time",
+          summary:
+            "Long-title/long-company/long-URL stress row to verify layout wrapping and 0 horizontal overflow.",
+          description: buildDescription(999, true),
+        },
+      ],
+    });
+    if (stressFound.ids.length > 0) {
+      store.setFit([
+        {
+          id: stressFound.ids[0]!,
+          score: 86,
+          summary:
+            "Strong fit (86): direct match on desktop runtime and accessibility architecture.",
+          reasons: ["Electron & SQLite depth", "Remote EU compatible"],
+          gaps: [],
+        },
+      ]);
+    }
 
     // -------------------------------------------------------------------------
     // Shortlisted worst-case kitchen-sink jobs (ALWAYS at top of Shortlisted
@@ -1875,7 +2090,11 @@ export async function seedDogfoodWorkspace(input: {
         const jobId = stormNySaved.ids[i]!;
         const company = STORM_EMPLOYERS[i % STORM_EMPLOYERS.length]!;
         const empKey = normalizeEmployerKey(company) || company.toLowerCase();
-        const ts = nowMs - (i + 10) * 60_000;
+        // Make every 5th storm item 6 days old to exercise "Older waiting items" grouping
+        const ts =
+          i % 5 === 4
+            ? nowMs - 6 * 86_400_000 - i * 60_000
+            : nowMs - (i + 10) * 60_000;
         const appId = insertApp(jobId, "needs_you", {
           queuedAt: ts - 120_000,
           updatedAt: ts,
@@ -1981,24 +2200,27 @@ export async function seedDogfoodWorkspace(input: {
           for (let i = 0; i < siteRows.length; i += 1) {
             const site = siteRows[i]!;
             const isPartial = i < partialSliceCount;
+            const isFailed = !isPartial && i === partialSliceCount;
             if (isPartial) seededPartialSites += 1;
             insertSource.run(
               search.id,
               String(site.id),
               site.label,
               site.url,
-              isPartial ? "partial" : "done",
-              isPartial ? 44 : 28,
-              isPartial ? 18 : 14,
-              isPartial ? 14 : 10,
-              isPartial ? 12 : 4,
-              isPartial ? 6 : 14,
+              isPartial ? "partial" : isFailed ? "failed" : "done",
+              isPartial ? 44 : isFailed ? 0 : 28,
+              isPartial ? 18 : isFailed ? 0 : 14,
+              isPartial ? 14 : isFailed ? 0 : 10,
+              isPartial ? 12 : isFailed ? 0 : 4,
+              isPartial ? 6 : isFailed ? 0 : 14,
               isPartial ? 4 : 0,
-              isPartial ? 18 : 14,
-              isPartial ? 12 : 10,
+              isPartial ? 18 : isFailed ? 0 : 14,
+              isPartial ? 12 : isFailed ? 0 : 10,
               isPartial
                 ? "Quick pass finished page 1; more listings remain to read."
-                : null,
+                : isFailed
+                  ? "Board returned HTTP 503 during quick pass; will retry on next run."
+                  : null,
             );
           }
         });
@@ -2039,6 +2261,7 @@ export async function seedDogfoodWorkspace(input: {
           .run(nowMs + 3_600_000, nowMs - 1_800_000, nowMs);
 
         const prevCycleId = "dogfood_daily_cycle_prev";
+        const stoppedCycleId = "dogfood_daily_cycle_stopped";
         store
           .sql(
             `INSERT OR REPLACE INTO daily_run_cycles
@@ -2051,6 +2274,17 @@ export async function seedDogfoodWorkspace(input: {
             nowMs - 1_800_000,
             seededSearchId,
           );
+        store
+          .sql(
+            `INSERT OR REPLACE INTO daily_run_cycles
+               (id, trigger, status, phase, started_at, finished_at, search_id, found_count, shortlisted_count, applied_count, sent_count, needs_you_count, skipped_blocked_employers_count, skipped_cap_count, error)
+             VALUES (?, 'manual', 'stopped', 'idle', ?, ?, NULL, 64, 9, 4, 2, 1, 1, 0, NULL)`,
+          )
+          .run(
+            stoppedCycleId,
+            nowMs - 86_400_000,
+            nowMs - 85_500_000,
+          );
 
         for (const appId of dailyRunAppIds.slice(0, 12)) {
           store
@@ -2060,19 +2294,127 @@ export async function seedDogfoodWorkspace(input: {
             )
             .run(prevCycleId, appId);
         }
-        for (const jobId of extraShortlistedIds.slice(0, 8)) {
+        for (const [idx, jobId] of extraShortlistedIds.slice(0, 8).entries()) {
+          const reason = idx % 2 === 0 ? "waiting_resume" : "needs_approval";
+          const detail =
+            reason === "waiting_resume"
+              ? "Tailored draft queued for Daily Run wave."
+              : "Aggressive draft awaiting your review before Daily Run sends.";
           store
             .sql(
               `INSERT OR IGNORE INTO daily_run_preparations (cycle_id, job_id, reason, detail)
-               VALUES (?, ?, 'waiting_resume', 'Tailored draft queued for Daily Run wave.')`,
+               VALUES (?, ?, ?, ?)`,
             )
-            .run(prevCycleId, jobId);
+            .run(prevCycleId, jobId, reason, detail);
         }
+
+        // Seed an employer-scoped site quota cooldown row
+        store
+          .sql(
+            `INSERT INTO site_quota_cooldowns
+               (origin, quote, scope, reset_hint, recorded_at, expires_at, source_application_id, employer_key, employer, reset_kind, reset_at, window_hours)
+             VALUES (?, ?, 'employer', ?, ?, ?, NULL, ?, ?, 'rolling_window', ?, 24)`,
+          )
+          .run(
+            replicaOrigin,
+            "You have reached the maximum number of applications to this employer today.",
+            "Try again in 24 hours",
+            nowMs - 1_800_000,
+            nowMs + 22 * 3_600_000,
+            normalizeEmployerKey("Aurora Systems") || "aurora systems",
+            "Aurora Systems",
+            nowMs + 22 * 3_600_000,
+          );
       });
     }
 
+    // -------------------------------------------------------------------------
+    // Seed reusable form_answers (global + site-scoped + EUR salary + country)
+    // and realistic `ai_usage` ledger rows so Profile > Answers and Settings >
+    // AI behavior render real persisted data cleanly!
+    // -------------------------------------------------------------------------
+    store.transaction(() => {
+      const insertFormAnswer = store.sql(
+        `INSERT OR IGNORE INTO form_answers
+           (answer_key, country, site_origin, prompt, prompt_key, answer, kind, label, role_families_json, proof_entry_ids_json, needs_confirmation, input, options_json, updated_at, fact_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', 0, ?, ?, ?, ?)`,
+      );
+      insertFormAnswer.run(
+        "dogfood:saved_years_ts",
+        "",
+        "",
+        "How many years of production TypeScript experience do you have?",
+        "years production typescript",
+        "7",
+        "experience",
+        "Years of TypeScript",
+        "number",
+        "[]",
+        nowMs - 86_400_000,
+        "years_experience:typescript",
+      );
+      insertFormAnswer.run(
+        "dogfood:saved_salary_eur",
+        "PT",
+        "",
+        "What is your expected annual base salary in EUR?",
+        "expected annual salary eur",
+        "105000",
+        "compensation",
+        "Expected salary (EUR)",
+        "number",
+        "[]",
+        nowMs - 43_200_000,
+        "salary_expectation:EUR:annual:gross",
+      );
+      insertFormAnswer.run(
+        "dogfood:saved_notice_period",
+        "",
+        replicaOrigin,
+        "What is your current notice period?",
+        "notice period",
+        "30 days",
+        "availability",
+        "Notice period",
+        "text",
+        "[]",
+        nowMs - 21_600_000,
+        "availability:notice_period",
+      );
+      insertFormAnswer.run(
+        "dogfood:saved_country_fallback",
+        "XK",
+        "",
+        "Country of residence (when Kosovo is absent from dropdown)",
+        "country residence fallback",
+        "Portugal",
+        "location",
+        "Country fallback",
+        "text",
+        "[]",
+        nowMs - 10_800_000,
+        "location:country_residence",
+      );
+
+      const insertAiUsage = store.sql(
+        `INSERT OR IGNORE INTO ai_usage
+           (request_id, attempt, created_at, purpose, provider, model, reasoning_effort, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, estimated_cost_usd, search_id, site_id, job_id, application_id, status)
+         VALUES (?, 1, ?, ?, 'openai', 'gpt-5-mini', 'medium', ?, ?, ?, 0, ?, ?, NULL, ?, NULL, 'ok')`,
+      );
+      const usageSamples: Array<[string, number, string, number, number, number, number, number | null]> = [
+        ["dogfood-usage-1", nowMs - 7_200_000, "listing_screen", 18400, 14200, 1120, 0.0124, null],
+        ["dogfood-usage-2", nowMs - 5_400_000, "fit", 24600, 19800, 1650, 0.0185, kitchenSinkJobId],
+        ["dogfood-usage-3", nowMs - 3_600_000, "resume", 31200, 22400, 2890, 0.0312, kitchenSinkJobId],
+        ["dogfood-usage-4", nowMs - 1_800_000, "apply", 42800, 35100, 1940, 0.0276, changesSecondJobId],
+      ];
+      for (const [reqId, at, purpose, inp, cached, out, cost, jId] of usageSamples) {
+        insertAiUsage.run(reqId, at, purpose, inp, cached, out, cost, seededSearchId, jId);
+      }
+    });
+
     const totalJobsSeeded =
       allIds.length +
+      stressFound.ids.length +
       specialShortlisted.ids.length +
       appScenarioJobs.ids.length +
       stormNySaved.ids.length +
@@ -2097,6 +2439,7 @@ export async function seedDogfoodWorkspace(input: {
       applyingAppId,
       uncertainAppIds,
       needsYouTaskIds,
+      staleCompanionSeed,
       seedMs: Math.round(performance.now() - started),
     };
   } finally {

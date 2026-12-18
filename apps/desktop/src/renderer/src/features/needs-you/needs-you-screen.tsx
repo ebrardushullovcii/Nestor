@@ -451,7 +451,7 @@ function Workbench(
                 <h2 className="font-medium">
                   Ready to send · {ready.rows.length}
                 </h2>
-                <ul className="grid max-h-[min(22rem,40vh)] min-w-0 divide-y divide-(--surface-panel-border) overflow-y-auto">
+                <ul className="grid min-w-0 divide-y divide-(--surface-panel-border)">
                   {queues.ready.map((row) => (
                     <li
                       key={row.id}
@@ -861,7 +861,7 @@ function UncertainSendsCard(props: {
       </div>
       {showReceipts ? (
       <ul
-        className="m-0 flex max-h-[min(28rem,50vh)] list-none flex-col divide-y divide-(--surface-panel-border) overflow-y-auto p-0 pr-1"
+        className="m-0 flex list-none flex-col divide-y divide-(--surface-panel-border) p-0"
         data-uncertain-list
       >
         {props.rows.map((row) => {
@@ -880,13 +880,13 @@ function UncertainSendsCard(props: {
           return (
             <li
               key={row.id}
-              className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
+              className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
               data-uncertain-application-id={row.id}
               data-answer-application={
                 props.answered.has(row.id) ? row.id : undefined
               }
             >
-              <div className="grid min-w-0 flex-[1_1_16rem] gap-0.5">
+              <div className="grid min-w-0 gap-0.5">
                 <span
                   className="break-words text-sm font-medium text-foreground"
                   title={itemLabel}
@@ -907,27 +907,13 @@ function UncertainSendsCard(props: {
                     )}
                   </span>
                 ) : null}
-                {checkDescription && !finding ? (
-                  <span className="text-xs text-foreground-soft">
-                    {checkDescription}
-                  </span>
-                ) : null}
-                {row.receiptCheckNote && !finding && !row.receiptCheckInterruption ? (
-                  <span className="break-words text-xs text-foreground-soft">
-                    AI’s note: {row.receiptCheckNote}
-                  </span>
-                ) : null}
-                {finding ? (
-                  <span className="text-xs text-foreground-soft">
-                    {finding}
-                  </span>
-                ) : null}
               </div>
-              {/* One button order on every row, so the actions line up from
-                  row to row. A row the AI already checked only dims its
-                  Check with AI button. */}
+              {/* One button order and one button style on every row, top-
+                  aligned with the row's name, so the actions line up from
+                  row to row. A row the AI already checked keeps the same
+                  outlined Check with AI button; its note below says so. */}
               <div
-                className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5"
+                className="flex min-w-0 flex-wrap items-center justify-end gap-1.5"
                 data-uncertain-actions
               >
                 <Button
@@ -936,7 +922,7 @@ function UncertainSendsCard(props: {
                   onClick={() => void checkOneWithAi(row.id)}
                   pending={rowChecking}
                   size="toolbar"
-                  variant={aiAlreadyChecked ? "ghost" : "outline"}
+                  variant="outline"
                 >
                   <Sparkles aria-hidden />
                   Check with AI
@@ -966,6 +952,23 @@ function UncertainSendsCard(props: {
                 >
                   Not sent
                 </Button>
+              </div>
+              <div className="col-span-full grid min-w-0 gap-0.5 empty:hidden">
+                {checkDescription && !finding ? (
+                  <span className="text-xs text-foreground-soft">
+                    {checkDescription}
+                  </span>
+                ) : null}
+                {row.receiptCheckNote && !finding && !row.receiptCheckInterruption ? (
+                  <span className="break-words text-xs text-foreground-soft">
+                    AI’s note: {row.receiptCheckNote}
+                  </span>
+                ) : null}
+                {finding ? (
+                  <span className="text-xs text-foreground-soft">
+                    {finding}
+                  </span>
+                ) : null}
               </div>
             </li>
           );

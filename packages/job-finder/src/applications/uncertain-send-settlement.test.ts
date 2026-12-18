@@ -1383,3 +1383,195 @@ it("reopenConfirmedSend and settleAllUnsettledApplicationSends handle legacy row
     n: 0,
   });
 });
+
+it("redacts observed mailbox headers, URLs, and body excerpts in place across alreadyApplied, skipReason, error, and send-ledger evidence", async () => {
+  const bareSender = "apply@lemon.io";
+  const bareSubject = "Application to Lemon.io platform";
+  const bareBody =
+    "Thank you for applying to Lemon.io. Your profile is under review.";
+  const mailboxUrl = "https://mail.google.com/mail/u/0/#inbox/msg-99";
+  const mailboxBody = [
+    `From: ${bareSender}`,
+    `Subject: ${bareSubject}`,
+    bareBody,
+  ].join("\n");
+
+  let onMailbox = false;
+  let activeJobIndex = 0;
+  const currentPage = (): RawApplyPage =>
+    onMailbox
+      ? makeRawPage({
+          url: mailboxUrl,
+          title: "Inbox",
+          bodyText: mailboxBody,
+          controls: [],
+          actions: [],
+          tabs: [
+            {
+              id: "primary",
+              url: `https://replica.test/jobs/${activeJobIndex}/apply`,
+              title: "Apply",
+              active: false,
+              primary: true,
+            },
+            {
+              id: "mail",
+              url: mailboxUrl,
+              title: "Inbox",
+              active: true,
+              primary: false,
+            },
+          ],
+        })
+      : makeRawPage({
+          url: `https://replica.test/jobs/${activeJobIndex}/apply`,
+          tabs: [
+            {
+              id: "primary",
+              url: `https://replica.test/jobs/${activeJobIndex}/apply`,
+              title: "Apply",
+              active: true,
+              primary: true,
+            },
+          ],
+        });
+
+  const aiClient = scriptedAiClient([
+    // Job 0: visit mailbox, then report alreadyApplied with raw header + URL + observed subject.
+    { name: "open_tab", args: { url: mailboxUrl } },
+    {
+      name: "finish",
+      args: {
+        reason: `Checked ${mailboxUrl}: From: ${bareSender} | Subject: ${bareSubject} — ${bareBody}`,
+        alreadyApplied: {
+          appliedDate: "November 28, 2026",
+          evidence: `Already applied on November 28, 2026 per ${bareSender} ("${bareSubject}")`,
+        },
+      },
+    },
+    // Job 1: submit_application, visit mailbox, record_send_outcome with mailbox body, then finish.
+    { name: "submit_application", args: { ref: "a0" } },
+    { name: "open_tab", args: { url: mailboxUrl } },
+    {
+      name: "record_send_outcome",
+      args: (messages) => {
+        const sendCallId = /sendCallId=([a-zA-Z0-9_-]+)/u.exec(
+          JSON.stringify(messages),
+        )?.[1];
+        return {
+          sendCallId,
+          outcome: "confirmed",
+          evidence: `Confirmed by email from ${bareSender}: "${bareSubject}" — ${bareBody}`,
+        };
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason: `Receipt seen at ${mailboxUrl}: ${bareBody}`,
+      },
+    },
+  ]);
+
+  const env = await setupUnmockedEnv({
+    rawPage: makeRawPage(),
+    aiClient,
+    jobCount: 2,
+  });
+  let flowCount = 0;
+  (
+    env.browser.executeApplicationFlow as ReturnType<typeof vi.fn>
+  ).mockImplementation(async (_source, flowInput) => {
+    activeJobIndex = flowCount++;
+    onMailbox = false;
+    const baseSession = {
+      readPage: () => Promise.resolve(currentPage()),
+      navigate: (url: string) => Promise.resolve({ ok: true as const, url }),
+      clickElement: env.clickElement,
+      pressKey: () =>
+        Promise.resolve({ ok: true as const, observedValue: "pressed" }),
+      scroll: () => Promise.resolve({ ok: true as const, observedValue: "ok" }),
+      wait: () => Promise.resolve({ ok: true as const, observedValue: "ok" }),
+      goBack: () =>
+        Promise.resolve({ ok: true as const, url: currentPage().url }),
+      readText: () => Promise.resolve({ ok: true as const, text: "" }),
+      fillText: (_ref: string, value: string) =>
+        Promise.resolve({ ok: true as const, observedValue: value }),
+      chooseOption: (_ref: string, value: string) =>
+        Promise.resolve({ ok: true as const, observedValue: value }),
+      setToggle: (_ref: string, checked: boolean) =>
+        Promise.resolve({ ok: true as const, observedValue: String(checked) }),
+      uploadFile: () =>
+        Promise.resolve({ ok: true as const, observedValue: "resume.pdf" }),
+      clickAction: () =>
+        Promise.resolve({ ok: true as const, observedValue: "clicked" }),
+      followLink: () =>
+        Promise.resolve({ ok: true as const, url: currentPage().url }),
+      openTab: (url: string) => {
+        onMailbox = url.includes("mail.google.com");
+        return Promise.resolve({ ok: true as const, url });
+      },
+      switchTab: (tabId: string) => {
+        onMailbox = tabId === "mail";
+        return Promise.resolve({ ok: true as const, url: currentPage().url });
+      },
+      readIntermediateWriteCount: () => 0,
+      assertUrlAllowed: () => {},
+    };
+    return await flowInput.prepareApplicationForm({
+      session: baseSession as never,
+      currentUrl: `https://replica.test/jobs/${activeJobIndex}/apply`,
+      startedAt: new Date().toISOString(),
+      signal: new AbortController().signal,
+      onProgress: () => {},
+    });
+  });
+
+  await env.service.start();
+  env.applications.applyJobs({ selection: { ids: [env.ids[0]!, env.ids[1]!] } });
+
+  await vi.waitFor(() => {
+    const rows = env.applications.listApplications().rows;
+    expect(
+      rows.filter((r) => r.state === "skipped" || r.state === "submitted"),
+    ).toHaveLength(2);
+  });
+
+  const rows = env.applications.listApplications().rows;
+  const alreadyRow = rows.find((r) => r.jobId === env.ids[0])!;
+  const submittedRow = rows.find((r) => r.jobId === env.ids[1])!;
+
+  for (const row of [alreadyRow, submittedRow]) {
+    const serialized = JSON.stringify({
+      row,
+      work: env.applications.getWork(row.id),
+    });
+    expect(serialized).not.toContain(bareSender);
+    expect(serialized).not.toContain(bareSubject);
+    expect(serialized).not.toContain("mail.google.com");
+    expect(serialized).not.toContain("Thank you for applying to Lemon.io");
+  }
+  const alreadyWork = env.applications.getWork(alreadyRow.id);
+  expect(alreadyWork?.execution.alreadyApplied?.appliedDate).toBe(
+    "November 28, 2026",
+  );
+  expect(alreadyWork?.execution.alreadyApplied?.evidence).toContain("@lemon.io");
+  expect(alreadyWork?.execution.alreadyApplied?.evidence).toContain(
+    "[mailbox text omitted]",
+  );
+  expect(alreadyWork?.execution.skipReason).toContain("@lemon.io");
+  expect(alreadyRow.error).toContain("@lemon.io");
+
+  const ledgerOutcomes = (await env.guards.listSubmissionOutcomeRecords()).filter(
+    (entry) => entry.jobId === String(env.ids[1]),
+  );
+  const confirmedEvidence = ledgerOutcomes
+    .find((entry) => entry.outcome === "submitted")
+    ?.evidence[0]?.summary;
+  expect(confirmedEvidence).toBeTruthy();
+  expect(confirmedEvidence).not.toContain(bareSender);
+  expect(confirmedEvidence).not.toContain(bareSubject);
+  expect(confirmedEvidence).not.toContain("Thank you for applying to Lemon.io");
+  expect(confirmedEvidence).toContain("@lemon.io");
+  expect(confirmedEvidence).toContain("[mailbox text omitted]");
+});

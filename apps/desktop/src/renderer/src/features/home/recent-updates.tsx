@@ -108,7 +108,9 @@ export function RecentUpdates({
                 {TRACKER_STATUS_LABEL[change.statusBefore]} →{" "}
                 {TRACKER_STATUS_LABEL[change.statusAfter]}
                 {" · "}
-                <time dateTime={change.at}>{formatDateTime(change.at)}</time>
+                <time className="whitespace-nowrap" dateTime={change.at}>
+                  {formatDateTime(change.at)}
+                </time>
               </span>
             </button>
             <Button

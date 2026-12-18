@@ -1817,6 +1817,16 @@ export function ListPane<Row extends { id: number }>(props: {
   // rapid consecutive J/K jumps compute visibility from the latest scrollTop
   // without forcing a synchronous layout read on every key.
   const pendingScrollTopRef = useRef<number | null>(null);
+  const lastUserWheelAtRef = useRef(0);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return undefined;
+    const onWheel = () => {
+      lastUserWheelAtRef.current = performance.now();
+    };
+    scroller.addEventListener("wheel", onWheel, { passive: true });
+    return () => scroller.removeEventListener("wheel", onWheel);
+  }, []);
   // A replacement page can open the same first job. The ordinary effect
   // only runs when the open ID changes, leaving a deeply scrolled list
   // beside details for an invisible job. Reset only on that replacement,
@@ -1901,6 +1911,18 @@ export function ListPane<Row extends { id: number }>(props: {
   useEffect(() => {
     if (props.activeId === null || !activePresent || visibility.isHidden())
       return;
+    // Never yank a person back to row 0 while they are actively wheel-scrolling
+    // if background work (search/fit/daily run) swapped the open row.
+    const focusInsideList =
+      typeof document !== "undefined" &&
+      document.activeElement instanceof Node &&
+      Boolean(listRef.current?.contains(document.activeElement));
+    if (
+      !focusInsideList &&
+      performance.now() - lastUserWheelAtRef.current < 1000
+    ) {
+      return;
+    }
     if (drawWindow) {
       const index = activeIndexRef.current;
       if (index < 0) return;

@@ -11,6 +11,7 @@ import type {
 
 import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
 import { aiAccessWait } from "../applications/ai-access-wait";
+import { plainBrowserFailureText } from "@renderer/features/job-finder/lib/describe-failure";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 
 export const LEVELS: readonly ResumeLevel[] = [
@@ -93,7 +94,11 @@ export function describeResume(
   onDemand = false,
 ): { label: string; tone: BadgeTone; detail: string | null } {
   if (resume?.state === "queued" && resume.error)
-    return { label: "Writing paused", tone: "warning", detail: resume.error };
+    return {
+      label: "Writing paused",
+      tone: "warning",
+      detail: plainBrowserFailureText(resume.error).message,
+    };
   if (canApply && (!resume || resume.state === "queued")) {
     return { label: "Ready to apply", tone: "neutral", detail: null };
   }

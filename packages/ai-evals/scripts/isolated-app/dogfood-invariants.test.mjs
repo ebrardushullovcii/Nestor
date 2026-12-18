@@ -4,13 +4,25 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
-import { buildLaunchEnv, extractAllowedAiHosts } from "./dogfood.mjs";
+import {
+  DOGFOOD_PRESETS,
+  buildLaunchEnv,
+  extractAllowedAiHosts,
+  parseDogfoodArgs,
+} from "./dogfood.mjs";
 import {
   DOGFOOD_INVARIANT_IDS,
   DOGFOOD_INVARIANTS,
   DOGFOOD_STATUSES,
+  auditBannerButtons,
   auditResumeText,
   buildFfmpegSmoothnessArgs,
+  computeHeaderDriftPx,
+  computeSmoothnessFrameMetrics,
+  createCompanionPairingClientCrypto,
+  isAppGeneratedResumePdf,
+  scanForRawDevText,
+  toFileImportHref,
 } from "./dogfood-invariants.mjs";
 
 function runInstancePatchWithFetch({
@@ -353,6 +365,23 @@ test("buildFfmpegSmoothnessArgs adds even-dimension scale filter right before li
 test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   assert.equal(DOGFOOD_INVARIANTS.length, DOGFOOD_INVARIANT_IDS.length);
   assert.equal(new Set(DOGFOOD_INVARIANT_IDS).size, DOGFOOD_INVARIANT_IDS.length);
+  assert.equal(DOGFOOD_INVARIANTS.length, 28);
+  for (const requiredId of [
+    "gate_a_memory_and_process_ceiling",
+    "gate_a_no_focus_theft",
+    "gate_a_cls_and_header_stability",
+    "gate_c_no_raw_dev_text",
+    "gate_c_count_agreement_and_banners",
+    "gate_c_overflow_and_wheel_scroll",
+    "gate_f_restart_persistence",
+    "gate_f_companion_sync_and_staleness",
+    "gate_f_live_assistant_shell",
+  ]) {
+    assert.ok(
+      DOGFOOD_INVARIANT_IDS.includes(requiredId),
+      `Missing required invariant ID: ${requiredId}`,
+    );
+  }
   assert.deepEqual(DOGFOOD_STATUSES, [
     "PASS",
     "FAIL",
@@ -362,4 +391,236 @@ test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   ]);
   const bad = auditResumeText("Summary\nApplying recorded experience to systems originally helped");
   assert.equal(bad.hardFailures.length, 2);
+});
+
+test("DOGFOOD_PRESETS and parseDogfoodArgs support fresh-start preset", () => {
+  assert.ok(DOGFOOD_PRESETS.includes("fresh-start"));
+  const parsed = parseDogfoodArgs(["--preset", "fresh-start"]);
+  assert.equal(parsed.preset, "fresh-start");
+  assert.equal(parsed.mode, "quick");
+  assert.equal(parsed.explicitPreset, true);
+});
+
+test("computeSmoothnessFrameMetrics includes trailing held-frame gap in maxGapMs", () => {
+  // 4 frames spaced 33ms apart, then 3,200ms stationary trailing freeze before clip ends!
+  const startedAt = 1_700_000_000_000;
+  const frames = [
+    { tsMs: startedAt + 20, receivedAtMs: startedAt + 20 },
+    { tsMs: startedAt + 53, receivedAtMs: startedAt + 53 },
+    { tsMs: startedAt + 86, receivedAtMs: startedAt + 86 },
+    { tsMs: startedAt + 119, receivedAtMs: startedAt + 119 },
+  ];
+  const endedAt = startedAt + 3_319;
+  const metrics = computeSmoothnessFrameMetrics(frames, startedAt, endedAt);
+  assert.equal(metrics.interFrameMaxGapMs, 33);
+  assert.equal(metrics.trailingGapMs, 3200);
+  assert.equal(metrics.maxGapMs, 3200);
+  assert.ok(metrics.maxGapMs > 1500);
+});
+
+test("toFileImportHref converts Windows and POSIX module paths into file:// URLs", () => {
+  const posixUrl = toFileImportHref("/Users/test/node_modules/pdfjs-dist/legacy/build/pdf.mjs");
+  assert.match(posixUrl, /^file:\/\/\/Users\/test\/.*pdf\.mjs$/);
+
+  const winUrl = toFileImportHref(
+    "D:\\Projects-Personal\\Nestor\\node_modules\\pdfjs-dist\\legacy\\build\\pdf.mjs",
+  );
+  assert.match(winUrl, /^file:\/\/\/D:\/Projects-Personal\/Nestor\/.*pdf\.mjs$/i);
+
+  assert.equal(
+    toFileImportHref("file:///C:/already/url.mjs"),
+    "file:///C:/already/url.mjs",
+  );
+});
+
+test("isAppGeneratedResumePdf audits only app-generated resumes and skips imported base CVs", () => {
+  const dataDir = "/tmp/nestor-profile";
+  const dbGenerated = new Set([
+    "/tmp/nestor-profile/custom-generated/role-42-resume.pdf",
+  ]);
+  const baseResumes = new Set([
+    "/tmp/nestor-profile/documents/resumes/1793953887560_Ebrar-Dushullovci-Resume.pdf",
+  ]);
+
+  // App-generated PDFs MUST be included
+  assert.equal(
+    isAppGeneratedResumePdf(
+      "/tmp/nestor-profile/documents/resumes/applications/1793999_abc/aurora-resume.pdf",
+      dataDir,
+      dbGenerated,
+      baseResumes,
+    ),
+    true,
+  );
+  assert.equal(
+    isAppGeneratedResumePdf(
+      "/tmp/nestor-profile/documents/resumes/generated/1793999_xyz/tailored.pdf",
+      dataDir,
+      dbGenerated,
+      baseResumes,
+    ),
+    true,
+  );
+  assert.equal(
+    isAppGeneratedResumePdf(
+      "/tmp/nestor-profile/custom-generated/role-42-resume.pdf",
+      dataDir,
+      dbGenerated,
+      baseResumes,
+    ),
+    true,
+  );
+
+  // Imported original CVs and synthetic base fixture MUST be excluded
+  assert.equal(
+    isAppGeneratedResumePdf(
+      "/tmp/nestor-profile/documents/resumes/1793953887560_Ebrar-Dushullovci-Resume.pdf",
+      dataDir,
+      dbGenerated,
+      baseResumes,
+    ),
+    false,
+  );
+  assert.equal(
+    isAppGeneratedResumePdf(
+      "/tmp/nestor-profile/documents/resumes/1799999999999_Imported-CV.pdf",
+      dataDir,
+      dbGenerated,
+      baseResumes,
+    ),
+    false,
+  );
+  assert.equal(
+    isAppGeneratedResumePdf(
+      "/tmp/nestor-profile/riley-okafor-resume.pdf",
+      dataDir,
+      dbGenerated,
+      baseResumes,
+    ),
+    false,
+  );
+});
+
+test("scanForRawDevText catches machine/dev leaks without false-positiving on ordinary prose", () => {
+  const cleanProse =
+    "Senior Systems Engineer\nPrevent undefined behavior and null pointer bugs in TypeScript.\nSalary: €110,000 - €130,000";
+  assert.deepEqual(scanForRawDevText(cleanProse), []);
+
+  const leaks = [
+    "Failed to open page: net::ERR_CONNECTION_REFUSED",
+    "Error: page.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to ...",
+    "TypeError: Cannot read properties of undefined\n    at Object.run (/app/main.js:12)",
+    "ReferenceError: foo is not defined",
+    "Employer: [object Object]",
+    "Fit score: NaN%",
+    "Location: undefined",
+    "Header\nnull\nFooter",
+  ];
+  for (const sample of leaks) {
+    assert.ok(
+      scanForRawDevText(sample).length > 0,
+      `Expected raw dev text hit for: ${sample}`,
+    );
+  }
+});
+
+test("auditBannerButtons rejects AI-unavailable banners pointing to Review changes", () => {
+  const bad = auditBannerButtons([
+    {
+      screen: "Applications",
+      text: "AI was unavailable. Check your AI connection in Settings.",
+      buttons: ["Review changes", "Dismiss"],
+    },
+  ]);
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].rule, "ai_unavailable_points_to_review_changes");
+
+  const good = auditBannerButtons([
+    {
+      screen: "Home",
+      text: "AI service is temporarily unavailable.",
+      buttons: ["Open Settings", "Dismiss"],
+    },
+  ]);
+  assert.deepEqual(good, []);
+});
+
+test("computeHeaderDriftPx measures horizontal button drift across routes", () => {
+  const stable = computeHeaderDriftPx([
+    {
+      route: "Home",
+      buttons: [
+        { key: "search", left: 820, right: 900 },
+        { key: "needs you", left: 1120, right: 1240 },
+      ],
+    },
+    {
+      route: "Find jobs",
+      buttons: [
+        { key: "search", left: 821, right: 901 },
+        { key: "needs you", left: 1120, right: 1240 },
+      ],
+    },
+  ]);
+  assert.equal(stable.maxDriftPx, 1);
+
+  const drifting = computeHeaderDriftPx([
+    {
+      route: "Home",
+      buttons: [{ key: "search", left: 820, right: 900 }],
+    },
+    {
+      route: "Find jobs",
+      buttons: [{ key: "search", left: 804, right: 884 }],
+    },
+  ]);
+  assert.equal(drifting.maxDriftPx, 16);
+});
+
+test("createCompanionPairingClientCrypto derives valid P-256 key and matching proofs", async () => {
+  const { createECDH, createHmac, pbkdf2Sync } = await import("node:crypto");
+  const code = "ABCD-2345";
+  const endpoint = "127.0.0.1:19978/extension";
+  const client = await createCompanionPairingClientCrypto({ code, endpoint });
+
+  const pubBytes = Buffer.from(client.extensionKey, "base64url");
+  assert.equal(pubBytes.length, 65);
+  assert.equal(pubBytes[0], 4);
+
+  // Simulate CompanionRelay server-side pairingChallenge() math
+  const material = pbkdf2Sync(
+    "ABCD2345",
+    "nestor-browser-pairing-v1|code",
+    100000,
+    32,
+    "sha256",
+  ).toString("hex");
+  const serverDh = createECDH("prime256v1");
+  const relayKey = serverDh.generateKeys("base64url", "uncompressed");
+  const relayNonce = "relay-nonce-test-value";
+  const hmac = (key, data) =>
+    createHmac("sha256", key).update(`nestor-browser-pairing-v1|${data}`);
+  const sessionKey = hmac(
+    material,
+    [
+      "session",
+      endpoint,
+      client.extensionNonce,
+      relayNonce,
+      client.extensionKey,
+      relayKey,
+      "",
+    ].join("|"),
+  )
+    .update(serverDh.computeSecret(pubBytes))
+    .digest();
+  const serverRelayProof = hmac(sessionKey, "proof|relay").digest("base64url");
+  const serverExpectedExtensionProof = hmac(
+    sessionKey,
+    "proof|extension",
+  ).digest("base64url");
+
+  const clientProofs = client.computeProofs({ relayNonce, relayKey });
+  assert.equal(clientProofs.expectedRelayProof, serverRelayProof);
+  assert.equal(clientProofs.extensionProof, serverExpectedExtensionProof);
 });

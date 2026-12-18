@@ -15,16 +15,21 @@ import { formatHomePercent } from "./home-percent";
 const formatDay = (day: string) => formatDate(new Date(`${day}T12:00:00`));
 
 /**
- * A clean top for the axis: 1, 2 or 5 times a power of ten, from the data
+ * A clean top for the axis: a round step times a power of ten, from the data
  * (at least 1). A floor of 4 drew one sent application as a stub on an
  * empty 0–4 scale, which read as an unfinished chart.
  */
 export function niceMax(value: number): number {
   const target = Math.max(1, value);
   const power = 10 ** Math.floor(Math.log10(target));
+  // Finer steps than 1-2-5: a peak of 105 topped a 0-200 axis and a peak of
+  // 21 a 0-50 one, flattening every bar into the bottom half. These keep the
+  // tallest bar above three quarters of the chart height for counts above 10
+  // (whole numbers only, since the data is whole counts).
   return (
-    [1, 2, 5, 10].map((step) => step * power).find((n) => n >= target) ??
-    10 * power
+    [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]
+      .map((step) => step * power)
+      .find((n) => n >= target && Number.isInteger(n)) ?? 10 * power
   );
 }
 
@@ -281,7 +286,7 @@ const STANDING: readonly {
   {
     label: "Withdrawn or no reply",
     statuses: ["withdrawn", "no_reply"],
-    fill: "var(--chart-closed)",
+    fill: "repeating-linear-gradient(135deg, var(--chart-closed) 0 2px, var(--chart-closed-edge) 2px 3.5px)",
     edge: "var(--chart-closed-edge)",
   },
 ];
@@ -410,8 +415,9 @@ function SingleStandingBar(props: {
   const { group } = props;
   // A split mark (the merged stage) tints and edges the bar in its first
   // colour; its dot keeps both.
-  const solid = group.fill.startsWith("linear-gradient")
-    ? "var(--chart-assessment)"
+  // A hatched mark (withdrawn) uses its edge colour.
+  const solid = group.fill.includes("gradient(")
+    ? (group.edge ?? "var(--chart-assessment)")
     : group.fill;
   return (
     <div

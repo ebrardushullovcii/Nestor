@@ -1403,14 +1403,17 @@ export function ShortlistedScreen() {
       <>
         {bulkReadyTotal > bulkReadyRows.length &&
         bulkReadyRows.length > 0 ? (
-          // More jobs match than this page shows.
+          // More jobs match than this page shows. The short label keeps the
+          // header one row at 1280px; the full sentence is its name.
           <Button
+            aria-label={`Apply to the ${jobsText(bulkReadyRows.length)} on this page`}
             disabled={busy !== null || list.loading}
             onClick={() => void apply("page")}
             size="toolbar"
+            title={`Apply to the ${jobsText(bulkReadyRows.length)} on this page`}
             variant="outline"
           >
-            {`Apply to the ${jobsText(bulkReadyRows.length)} on this page`}
+            {`Apply to this page (${bulkReadyRows.length.toLocaleString()})`}
           </Button>
         ) : null}
         <Button
@@ -1446,6 +1449,119 @@ export function ShortlistedScreen() {
           )}
         </Button>
       </>
+    ) : null;
+
+  // Retry and Recheck act on the list (all, matching or selected jobs), so
+  // they sit at the head of the list beside its other notices. In the page
+  // header they pushed bulk Apply onto a second row at 1280x720.
+  const listMaintenance =
+    tab === "shortlisted" &&
+    !list.loading &&
+    (retryCounts.failures > 0 || retryCounts.postings > 0) ? (
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-foreground-soft"
+        data-shortlisted-list-maintenance
+      >
+        <span className="mr-0.5">
+          {selecting
+            ? "Selected jobs"
+            : filtered
+              ? "Matching jobs"
+              : "All jobs in this tab"}
+        </span>
+        {retryCounts.failures > 0 ? (
+          <Button
+            disabled={busy !== null || counting}
+            onClick={() => void retryResumes("failures")}
+            pending={busy === "failures"}
+            size="xs"
+            title="Retry failed resume writes. Posting checks are separate."
+            variant="outline"
+          >
+            {`Retry ${plural(retryCounts.failures, "failure")}`}
+          </Button>
+        ) : null}
+        {retryCounts.postings > 0 ? (
+          unverifiedPostings > 0 && settledExcludedPostings > 0 ? (
+            <>
+              <Button
+                disabled={busy !== null || counting}
+                onClick={() => {
+                  if (unverifiedPostings >= 10) {
+                    setRecheckConfirm({
+                      scope: "unverified",
+                      count: unverifiedPostings,
+                      unverified: unverifiedPostings,
+                      excluded: 0,
+                    });
+                  } else {
+                    void retryResumes("postings", {
+                      scope: "unverified",
+                    });
+                  }
+                }}
+                pending={busy === "postings"}
+                size="xs"
+                title="Recheck postings that couldn’t be read yet. Closed and restricted postings stay untouched."
+                variant="outline"
+              >
+                {`Recheck ${plural(unverifiedPostings, "unverified posting")}`}
+              </Button>
+              <Button
+                disabled={busy !== null || counting}
+                onClick={() => {
+                  if (settledExcludedPostings > 1) {
+                    setRecheckConfirm({
+                      scope: "settled",
+                      count: settledExcludedPostings,
+                      unverified: 0,
+                      excluded: settledExcludedPostings,
+                    });
+                  } else {
+                    void retryResumes("postings", { scope: "settled" });
+                  }
+                }}
+                pending={busy === "postings"}
+                size="xs"
+                title="Check already-closed or location/eligibility-restricted postings again."
+                variant="ghost"
+              >
+                {`Recheck ${settledExcludedPostings.toLocaleString()} closed or restricted`}
+              </Button>
+            </>
+          ) : (
+            <Button
+              disabled={busy !== null || counting}
+              onClick={() => {
+                const needsConfirm =
+                  retryCounts.postings > 1 &&
+                  (settledExcludedPostings > 0 ||
+                    retryCounts.postings >= 10);
+                if (needsConfirm) {
+                  setRecheckConfirm({
+                    scope: "all",
+                    count: retryCounts.postings,
+                    unverified: unverifiedPostings,
+                    excluded: settledExcludedPostings,
+                  });
+                } else {
+                  void retryResumes("postings");
+                }
+              }}
+              pending={busy === "postings"}
+              size="xs"
+              title={
+                settledExcludedPostings > 0 && unverifiedPostings === 0
+                  ? "Check these closed or restricted postings again. You’ll confirm before bulk rechecking."
+                  : "Check these postings again and write resumes if the reader finds they are available."
+              }
+              variant="outline"
+            >
+              {`Recheck ${plural(retryCounts.postings, "posting")}`}
+            </Button>
+          )
+        ) : null}
+      </div>
     ) : null;
 
   return (
@@ -1548,111 +1664,6 @@ export function ShortlistedScreen() {
                 onChange={setShortlistStatus}
               />
             </div>
-            {tab === "shortlisted" &&
-            !list.loading &&
-            (retryCounts.failures > 0 || retryCounts.postings > 0) ? (
-              <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-soft">
-                <span>
-                  {selecting
-                    ? "Selected jobs"
-                    : filtered
-                      ? "Matching jobs"
-                      : "All jobs in this tab"}
-                </span>
-                {retryCounts.failures > 0 ? (
-                  <Button
-                    disabled={busy !== null || counting}
-                    onClick={() => void retryResumes("failures")}
-                    pending={busy === "failures"}
-                    size="toolbar"
-                    title="Retry failed resume writes. Posting checks are separate."
-                    variant="outline"
-                  >
-                    {`Retry ${plural(retryCounts.failures, "failure")}`}
-                  </Button>
-                ) : null}
-                {retryCounts.postings > 0 ? (
-                  unverifiedPostings > 0 && settledExcludedPostings > 0 ? (
-                    <>
-                      <Button
-                        disabled={busy !== null || counting}
-                        onClick={() => {
-                          if (unverifiedPostings >= 10) {
-                            setRecheckConfirm({
-                              scope: "unverified",
-                              count: unverifiedPostings,
-                              unverified: unverifiedPostings,
-                              excluded: 0,
-                            });
-                          } else {
-                            void retryResumes("postings", {
-                              scope: "unverified",
-                            });
-                          }
-                        }}
-                        pending={busy === "postings"}
-                        size="toolbar"
-                        title="Recheck postings that couldn’t be read yet. Closed and restricted postings stay untouched."
-                        variant="outline"
-                      >
-                        {`Recheck ${plural(unverifiedPostings, "unverified posting")}`}
-                      </Button>
-                      <Button
-                        disabled={busy !== null || counting}
-                        onClick={() => {
-                          if (settledExcludedPostings > 1) {
-                            setRecheckConfirm({
-                              scope: "settled",
-                              count: settledExcludedPostings,
-                              unverified: 0,
-                              excluded: settledExcludedPostings,
-                            });
-                          } else {
-                            void retryResumes("postings", { scope: "settled" });
-                          }
-                        }}
-                        pending={busy === "postings"}
-                        size="toolbar"
-                        title="Check already-closed or location/eligibility-restricted postings again."
-                        variant="ghost"
-                      >
-                        {`Recheck ${settledExcludedPostings.toLocaleString()} closed or restricted`}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      disabled={busy !== null || counting}
-                      onClick={() => {
-                        const needsConfirm =
-                          retryCounts.postings > 1 &&
-                          (settledExcludedPostings > 0 ||
-                            retryCounts.postings >= 10);
-                        if (needsConfirm) {
-                          setRecheckConfirm({
-                            scope: "all",
-                            count: retryCounts.postings,
-                            unverified: unverifiedPostings,
-                            excluded: settledExcludedPostings,
-                          });
-                        } else {
-                          void retryResumes("postings");
-                        }
-                      }}
-                      pending={busy === "postings"}
-                      size="toolbar"
-                      title={
-                        settledExcludedPostings > 0 && unverifiedPostings === 0
-                          ? "Check these closed or restricted postings again. You’ll confirm before bulk rechecking."
-                          : "Check these postings again and write resumes if the reader finds they are available."
-                      }
-                      variant="outline"
-                    >
-                      {`Recheck ${plural(retryCounts.postings, "posting")}`}
-                    </Button>
-                  )
-                ) : null}
-              </div>
-            ) : null}
             {pageActions ? (
               <div
                 className="ml-auto flex shrink-0 items-center gap-2"
@@ -1708,7 +1719,9 @@ export function ShortlistedScreen() {
           </div>
         }
         list={
-          <ListPane<ShortlistedRow>
+          <div className="flex h-full min-h-0 min-w-0 flex-col">
+            <div className="min-h-0 flex-1">
+              <ListPane<ShortlistedRow>
             activeId={activeId}
             bulkActions={
               <>
@@ -2074,6 +2087,13 @@ export function ShortlistedScreen() {
             totalCapped={totalCapped}
             windowed
           />
+            </div>
+            {listMaintenance ? (
+              <div className="mt-2 shrink-0 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-2">
+                {listMaintenance}
+              </div>
+            ) : null}
+          </div>
         }
       />
       <Dialog

@@ -546,7 +546,7 @@ describe("@media print pagination and entry headers", () => {
     expect(bodyHtml).toContain("entry-grouped-role");
     expect(bodyHtml).toContain('data-resume-entry-id="role_ap_2"');
     expect(bodyHtml).toContain(
-      'data-resume-target-id="section:section_experience:entry:role_ap_2:title"',
+      'data-resume-target-id="entry:section_experience:role_ap_2:title"',
     );
     // Zero-bullet earlier roles are distinct heading-only block articles separated by newlines.
     expect(bodyHtml.match(/entry-heading-only/gu)).toHaveLength(2);
@@ -554,7 +554,7 @@ describe("@media print pagination and entry headers", () => {
     expect(bodyHtml).toContain("</span> <span class=\"entry-meta\">");
     // Project status renders inline in heading meta with summary click target preserved.
     expect(bodyHtml).toContain(
-      '<span class="entry-status" data-resume-section-id="section_projects" data-resume-entry-id="proj_dev" data-resume-target-id="section:section_projects:entry:proj_dev:summary" role="button" tabindex="0">In development</span>',
+      '<span class="entry-status" data-resume-section-id="section_projects" data-resume-entry-id="proj_dev" data-resume-target-id="entry:section_projects:proj_dev:summary" role="button" tabindex="0">In development</span>',
     );
     expect(bodyHtml).not.toContain("<br />In development");
   });

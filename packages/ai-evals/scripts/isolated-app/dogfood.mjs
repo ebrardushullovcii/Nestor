@@ -42,6 +42,8 @@ import {
   runGateC_GeometryVisual,
   runGateD_SmoothnessClip,
   runGateE_OutputAudit,
+  runGateF_RestartPersistence,
+  runGateF_ShellAndCompanion,
 } from "./dogfood-invariants.mjs";
 import { pickSites, startReplicaSites } from "./perf-load.mjs";
 import { startPerfModel } from "./perf-model.mjs";
@@ -51,6 +53,7 @@ export const DOGFOOD_PRESETS = Object.freeze([
   "scale",
   "needs-you-storm",
   "daily-run",
+  "fresh-start",
 ]);
 
 const PRESET_REPLICA_SITE_COUNTS = Object.freeze({
@@ -58,6 +61,7 @@ const PRESET_REPLICA_SITE_COUNTS = Object.freeze({
   scale: 48,
   "needs-you-storm": 18,
   "daily-run": 24,
+  "fresh-start": 0,
 });
 
 const HELP = `dogfood: automated whole-app verification gate & preset launcher for Nestor Desktop
@@ -70,7 +74,7 @@ Usage:
 
 Modes:
   --quick             Fast automated gate (default preset: quick)
-  --full              Full pre-install gate + AI visual evidence bundle (default preset: scale when --data is omitted)
+  --full              Full pre-install gate + AI visual evidence bundle + restart persistence (default preset: scale when --data is omitted)
   --open              Launch an isolated interactive Nestor window in any preset state (network stays blocked; never touches real profile)
   --seed-only         Seed a synthetic preset workspace on disk and print its path without launching Electron
 
@@ -79,6 +83,7 @@ Presets (--preset <name>):
   scale               Big fake-data stress seed (2,500+ jobs, 48 replica sites, 250+ shortlisted, 220+ applications, 25+ Needs you)
   needs-you-storm     Heavy Needs You (45+ open tasks), multi-job sibling-employer blockers, and 12+ uncertain sends
   daily-run           Daily Run enabled + cycle history + interrupted search sites (Continue reading) + live mid-cycle run
+  fresh-start         Empty day-1 onboarding state (0 jobs, 0 sites, no resume, no API key)
 
 Options:
   --preset <name>     Synthetic scale/state preset (${DOGFOOD_PRESETS.join(", ")})
@@ -278,6 +283,15 @@ function createIsolatedAppCopy(sourceOutDir) {
     : path.join(desktopDir, "node_modules");
   cpSync(pkgSrc, path.join(dir, "package.json"));
   symlinkSync(nmSrc, path.join(dir, "node_modules"), "junction");
+  // Expose bundled browser-extension/dist so Companion sync & build-info.json work in isolated runs
+  const extSrc = existsSync(path.join(candidateDesktop, "browser-extension"))
+    ? path.join(candidateDesktop, "browser-extension")
+    : existsSync(path.join(desktopDir, "browser-extension"))
+      ? path.join(desktopDir, "browser-extension")
+      : null;
+  if (extSrc) {
+    symlinkSync(extSrc, path.join(dir, "browser-extension"), "junction");
+  }
   return dir;
 }
 
@@ -565,15 +579,18 @@ function buildEvidenceManifest({
       frames: metrics?.frames ?? 0,
       wallDurationMs: metrics?.wallDurationMs ?? 0,
       capturedSpanMs: metrics?.capturedSpanMs ?? 0,
+      interFrameMaxGapMs: metrics?.interFrameMaxGapMs ?? null,
+      trailingGapMs: metrics?.trailingGapMs ?? null,
       maxGapMs: metrics?.maxGapMs ?? 0,
       stutterPct: metrics?.stutterPct ?? 0,
+      scrollMotionByScreen: metrics?.scrollMotionByScreen ?? [],
       encoderNote: metrics?.encoderNote ?? null,
     });
   }
 
   const samplesPath = path.join(outDir, "generated-samples.md");
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     sha: verdict.sha,
     dirty: verdict.dirty,
@@ -625,7 +642,8 @@ async function runSeedOnly(options) {
     options.out ??
     mkdtempSync(path.join(tempRoot, `nestor-dogfood-seed-${preset}-`));
   mkdirSync(targetDir, { recursive: true });
-  const resumeFile = copySyntheticBaseResume(targetDir);
+  const resumeFile =
+    preset === "fresh-start" ? undefined : copySyntheticBaseResume(targetDir);
   const seedInfo = await seedPresetWorkspace(targetDir, {
     preset,
     resumeFile,
@@ -672,6 +690,12 @@ async function runOpenInteractive(options) {
     let seedInfo = null;
     if (isRealData) {
       cloneProfileDataDir(options.data, dataDir);
+    } else if (preset === "fresh-start") {
+      seedInfo = await seedPresetWorkspace(dataDir, {
+        preset,
+        siteUrls: [],
+        resumeFile: undefined,
+      });
     } else {
       replica = await startReplicaSites(appDir);
       if (!options.liveAi) {
@@ -815,6 +839,14 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     if (isRealData) {
       const cloned = cloneProfileDataDir(options.data, dataDir);
       dbBytes = cloned.dbBytes;
+    } else if (preset === "fresh-start") {
+      seedInfo = await seedPresetWorkspace(dataDir, {
+        preset,
+        siteUrls: [],
+        resumeFile: undefined,
+      });
+      const sqlitePath = path.join(dataDir, "job-finder.sqlite");
+      dbBytes = existsSync(sqlitePath) ? statSync(sqlitePath).size : 0;
     } else {
       replica = await startReplicaSites(appDir);
       if (!options.liveAi) {
@@ -832,38 +864,49 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     }
 
     const { _electron } = requireDesktop("playwright");
-    app = await _electron.launch({
-      executablePath: requireDesktop("electron"),
-      args: ["-r", path.join(import.meta.dirname, "instance-patch.cjs"), appDir],
-      cwd: desktopDir,
-      env: buildLaunchEnv(appDir, dataDir, {
-        liveAi: options.liveAi,
-        modelEnv: model?.env,
-      }),
-      timeout: 60_000,
-    });
-
-    const page = await app.firstWindow();
-    page.on("pageerror", (error) => {
-      rendererErrors.pageErrors.push(
-        error instanceof Error ? error.message : String(error),
+    const launchElectronInstance = async (errorBucket) => {
+      const launchedApp = await _electron.launch({
+        executablePath: requireDesktop("electron"),
+        args: ["-r", path.join(import.meta.dirname, "instance-patch.cjs"), appDir],
+        cwd: desktopDir,
+        env: buildLaunchEnv(appDir, dataDir, {
+          liveAi: options.liveAi,
+          modelEnv: preset === "fresh-start" ? undefined : model?.env,
+        }),
+        timeout: 60_000,
+      });
+      const launchedPage = await launchedApp.firstWindow();
+      launchedPage.on("pageerror", (error) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        errorBucket.pageErrors.push(msg);
+        if (errorBucket !== rendererErrors) {
+          rendererErrors.pageErrors.push(msg);
+        }
+      });
+      launchedPage.on("console", (msg) => {
+        if (msg.type() === "error") {
+          const text = msg.text().slice(0, 300);
+          errorBucket.consoleErrors.push(text);
+          if (errorBucket !== rendererErrors) {
+            rendererErrors.consoleErrors.push(text);
+          }
+        }
+      });
+      await launchedPage.waitForLoadState("domcontentloaded");
+      await launchedPage.waitForFunction(
+        () =>
+          Boolean(window.nestor?.jobFinder) &&
+          (performance.getEntriesByName("job-finder:shell:mounted").length > 0 ||
+            Boolean(document.querySelector("nav"))),
+        null,
+        { timeout: 60_000 },
       );
-    });
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        rendererErrors.consoleErrors.push(msg.text().slice(0, 300));
-      }
-    });
+      return { app: launchedApp, page: launchedPage };
+    };
 
-    await page.waitForLoadState("domcontentloaded");
-    await page.waitForFunction(
-      () =>
-        Boolean(window.nestor?.jobFinder) &&
-        (performance.getEntriesByName("job-finder:shell:mounted").length > 0 ||
-          Boolean(document.querySelector("nav"))),
-      null,
-      { timeout: 60_000 },
-    );
+    const initialLaunch = await launchElectronInstance(rendererErrors);
+    app = initialLaunch.app;
+    let page = initialLaunch.page;
 
     // Save a Cover Letter on Shortlisted Job 1 so ALL simultaneous banners + cover letter are active!
     if (seedInfo?.kitchenSinkJobId) {
@@ -877,7 +920,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         .catch(() => {});
     }
 
-    // Gate A — Active-Load Responsiveness, Disk I/O & Dropdown Stability
+    // Gate A — Active-Load Responsiveness, Memory, Focus, CLS & Dropdown Stability
     gates.push(
       ...(await runGateA_ActiveLoad({
         app,
@@ -885,6 +928,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         mode: options.mode,
         minutes: options.minutes,
         isSyntheticSeed: !isRealData,
+        preset,
         rendererErrors,
         screenshotsDir,
       })),
@@ -901,7 +945,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       })),
     );
 
-    // Gate C — Worst-Case Geometry & Visual Invariants
+    // Gate C — Worst-Case Geometry, Raw-Text, Overflow, Wheel & Banner Invariants
     gates.push(
       ...(await runGateC_GeometryVisual({
         app,
@@ -911,7 +955,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       })),
     );
 
-    // Full AI Visual Evidence Bundle (--full): multi-state screenshots at 1280x720 + 1440x900
+    // Full AI Visual Evidence Bundle (--full): light + dark + narrow + Live Assistant + Assistant history
     if (options.mode === "full") {
       if (preset === "daily-run") {
         await page
@@ -940,6 +984,39 @@ export async function runDogfood(argv = process.argv.slice(2)) {
           durationSeconds: 10,
         })),
       );
+    }
+
+    // Gate F (Part 1) — Companion Sync/Staleness & Live Assistant Shell (runs in --quick & --full)
+    gates.push(
+      ...(await runGateF_ShellAndCompanion({
+        app,
+        page,
+        dataDir,
+        appDir,
+        isSyntheticSeed: !isRealData,
+        seedInfo,
+        rendererErrors,
+        screenshotsDir,
+      })),
+    );
+
+    // Gate F (Part 2) — Clean Shutdown SQLite Integrity + Full Relaunch Persistence (--full)
+    if (options.mode === "full") {
+      const restartOutcome = await runGateF_RestartPersistence({
+        app,
+        page,
+        dataDir,
+        isSyntheticSeed: !isRealData,
+        preset,
+        relaunchApp: async () => {
+          const relaunchErrors = { pageErrors: [], consoleErrors: [] };
+          const relaunched = await launchElectronInstance(relaunchErrors);
+          return { ...relaunched, relaunchErrors };
+        },
+      });
+      app = restartOutcome.app;
+      page = restartOutcome.page;
+      gates.push(...restartOutcome.results);
     }
 
     // Gate E — Real Output & Copy Audit (--live-ai)

@@ -1355,7 +1355,11 @@ function AssistantSidebarPanel() {
               <div className="flex flex-wrap gap-1.5" data-assistant-starters>
                 {starters.map((starter) => (
                   <button
-                    className="rounded-full border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-primary/40 hover:bg-accent focus-ring"
+                    className="rounded-full border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-primary/40 hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-muted-foreground disabled:opacity-60 disabled:hover:border-(--surface-panel-border) disabled:hover:bg-(--surface-panel)"
+                    // While the AI service is unreachable (the banner above
+                    // says so) a starter could only fail; it comes back
+                    // when the service does.
+                    disabled={Boolean(state.status && !state.status.available)}
                     key={starter}
                     onClick={() => {
                       if (hasUnsentWork(active.current.draft)) {

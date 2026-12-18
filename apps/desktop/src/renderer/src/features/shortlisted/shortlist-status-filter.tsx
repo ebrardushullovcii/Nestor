@@ -62,7 +62,7 @@ export function ShortlistStatusFilter({
   return (
     <select
       aria-label="Filter by status"
-      className="h-8 min-w-0 max-w-full rounded-(--radius-button) border border-(--field-border) bg-transparent px-2 text-xs text-foreground"
+      className="h-8 w-40 min-w-0 max-w-full shrink truncate rounded-(--radius-button) border border-(--field-border) bg-transparent px-2 text-xs text-foreground"
       data-shortlist-status
       data-shortlist-status-held={held ? "true" : undefined}
       onBlur={release}

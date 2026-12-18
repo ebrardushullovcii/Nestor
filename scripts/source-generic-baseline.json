@@ -2,31 +2,10 @@
   "version": 1,
   "entries": [
     {
-      "rule": "branded-identifier",
-      "file": "packages/browser-agent/src/agent.test-fixtures.ts",
-      "context": "createProfile",
-      "hash": "0deb263417adfa802c4b4ca22ac7883feb2c4049f336157281d7639a4b80cb11",
-      "count": 1
-    },
-    {
       "rule": "import-direction:runtime-to-agent-import",
       "file": "packages/browser-runtime/src/playwright-browser-runtime.ts",
       "context": "@nestor/browser-agent",
       "hash": "8b10284483d2810e7af9dc7d4bca047c3c3000734792733c329d229bb2447c0f",
-      "count": 1
-    },
-    {
-      "rule": "provider-host-literal",
-      "file": "packages/browser-agent/src/agent.test-fixtures.ts",
-      "context": "createConfig",
-      "hash": "077af68a6c172523223bf403112a81913163e945a55ad1460b2928482712dee1",
-      "count": 1
-    },
-    {
-      "rule": "provider-host-literal",
-      "file": "packages/browser-agent/src/agent.test-fixtures.ts",
-      "context": "createConfig",
-      "hash": "eef6d0f15c97a6272449040df18cd4ae01ff91b73d7303adb68751c30402fe32",
       "count": 1
     }
   ]
