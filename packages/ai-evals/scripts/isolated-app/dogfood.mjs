@@ -36,6 +36,7 @@ import {
   DOGFOOD_INVARIANT_IDS,
   DOGFOOD_STATUSES,
   captureFullVisualEvidence,
+  closeElectronAppSafely,
   collectPdfEvidenceBundle,
   runGateA_ActiveLoad,
   runGateB_ControlCrawler,
@@ -575,6 +576,8 @@ function buildEvidenceManifest({
         .replaceAll("\\", "/"),
       metricsAbsolutePath: metricsPath,
       encodedMp4: Boolean(mp4Path),
+      encodedMp4Bytes:
+        metrics?.encodedMp4Bytes ?? (mp4Path ? statSync(mp4Path).size : 0),
       ffmpegBin: metrics?.ffmpegBin ?? null,
       frames: metrics?.frames ?? 0,
       wallDurationMs: metrics?.wallDurationMs ?? 0,
@@ -583,7 +586,10 @@ function buildEvidenceManifest({
       trailingGapMs: metrics?.trailingGapMs ?? null,
       maxGapMs: metrics?.maxGapMs ?? 0,
       stutterPct: metrics?.stutterPct ?? 0,
+      perFrameGapsMs: metrics?.perFrameGapsMs ?? null,
       scrollMotionByScreen: metrics?.scrollMotionByScreen ?? [],
+      workloadDuringClip: metrics?.workloadDuringClip ?? [],
+      searchStartError: metrics?.searchStartError ?? null,
       encoderNote: metrics?.encoderNote ?? null,
     });
   }
@@ -782,7 +788,7 @@ async function runOpenInteractive(options) {
 
     return { exitCode: 0, verdict: null, dataDir, seedInfo };
   } finally {
-    await app?.close().catch(() => {});
+    await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
     await model?.close().catch(() => {});
     await replica?.stop().catch(() => {});
     rmSync(appDir, { recursive: true, force: true });
@@ -1053,7 +1059,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       evidence: null,
     });
   } finally {
-    await app?.close().catch(() => {});
+    await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
     await model?.close().catch(() => {});
     await replica?.stop().catch(() => {});
     rmSync(appDir, { recursive: true, force: true });

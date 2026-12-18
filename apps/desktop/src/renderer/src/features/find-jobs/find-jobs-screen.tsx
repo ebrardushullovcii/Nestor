@@ -551,12 +551,24 @@ export function FindJobsScreen() {
   // the tab is empty, as a move on this screen does. A linked job that isn't
   // among the loaded rows stays open.
   const shownRows = useRef<readonly JobRow[]>([]);
+  const verifyingActiveId = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const activeCheckStateRef = useRef({ activeId, stage, rows: list.rows });
+  activeCheckStateRef.current = { activeId, stage, rows: list.rows };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      verifyingActiveId.current = null;
+    };
+  }, []);
   useEffect(() => {
     // The outgoing page can still be rendered when this effect runs. Let
     // the incoming page choose its own first row, even if no row was open.
     if (previousReview.current !== review) {
       previousReview.current = review;
       shownRows.current = [];
+      verifyingActiveId.current = null;
       return;
     }
     const before = shownRows.current;
@@ -566,13 +578,53 @@ export function FindJobsScreen() {
     if (list.loading || activeId === null || before === list.rows) return;
     const at = before.findIndex((row) => row.id === activeId);
     if (at < 0 && !review) return;
-    if (list.rows.some((row) => row.id === activeId)) return;
+    if (list.rows.some((row) => row.id === activeId)) {
+      if (verifyingActiveId.current === activeId) {
+        verifyingActiveId.current = null;
+      }
+      return;
+    }
     const still = new Set(list.rows.map((row) => row.id));
     const next =
       before.slice(at + 1).find((row) => still.has(row.id)) ??
       list.rows[Math.min(at, list.rows.length - 1)];
-    setActiveId(next?.id ?? null);
-  }, [activeId, list.loading, list.rows, review]);
+    if (list.nextCursor === null && (review || list.rows.length === 0)) {
+      verifyingActiveId.current = null;
+      setActiveId(next?.id ?? null);
+      return;
+    }
+    // When more rows exist past the loaded prefix (or a live Search/Fit
+    // refresh re-sorted rows above the open job), verify the job actually
+    // left this tab before replacing `activeId`.
+    if (verifyingActiveId.current === activeId) return;
+    const checkId = activeId;
+    const checkStage = stage;
+    const fallbackId = next?.id ?? null;
+    verifyingActiveId.current = checkId;
+    void window.nestor.jobs
+      .run("get_job", { id: checkId })
+      .then((job) => {
+        if (verifyingActiveId.current === checkId) {
+          verifyingActiveId.current = null;
+        }
+        if (!mountedRef.current) return;
+        const current = activeCheckStateRef.current;
+        if (current.activeId !== checkId || current.stage !== checkStage) return;
+        if (job && job.stage === checkStage) return;
+        if (current.rows.some((row) => row.id === checkId)) return;
+        const nextRow =
+          (fallbackId !== null
+            ? current.rows.find((row) => row.id === fallbackId)
+            : undefined) ??
+          current.rows[Math.max(0, Math.min(at, current.rows.length - 1))];
+        setActiveId((id) => (id === checkId ? (nextRow?.id ?? null) : id));
+      })
+      .catch(() => {
+        if (verifyingActiveId.current === checkId) {
+          verifyingActiveId.current = null;
+        }
+      });
+  }, [activeId, list.loading, list.nextCursor, list.rows, review, stage]);
 
   // Prefetch adjacent job details after the active frame paints so keyboard
   // triage (`j`/`k` and next-after-hide/shortlist) hits the cache on frame 0
@@ -1791,7 +1843,7 @@ export function FindJobsScreen() {
     <div
       // The same stable scrollbar lane as every other route, so the page's
       // right edge does not jump between routes.
-      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto pt-2 [scrollbar-gutter:stable]"
       ref={screenRef}
     >
       {pageHeader}

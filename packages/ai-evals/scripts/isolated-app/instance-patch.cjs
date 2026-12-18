@@ -8,10 +8,26 @@
 //    active), or refuses only non-GET requests to non-loopback hosts
 //    (NESTOR_VERIFY_NET=web). Explicitly authorized live mode allows writes;
 //    the app's own permissions and Send rules still apply.
+// 4. Offline external browser spawn guard: whenever netMode !== "live",
+//    intercepts `child_process.spawn` / `execFile` targeting real external
+//    desktop browsers (Chrome, Edge, Brave, Arc, Chromium outside
+//    Electron/Playwright) or real user `--profile-directory=` profiles,
+//    returning a harmless NESTOR_EXTERNAL_BROWSER_BLOCKED error instead of
+//    spawning the owner's real browser or deadlocking `app.close()`.
 const Module = require("node:module");
 const fs = require("node:fs");
 const path = require("node:path");
 const electron = require("electron");
+const optionalRequire = (id) => {
+  try {
+    return require(id);
+  } catch {
+    return null;
+  }
+};
+const childProcess = optionalRequire("node:child_process");
+const eventsMod = optionalRequire("node:events");
+const utilMod = optionalRequire("node:util");
 
 const stateDir = process.env.NESTOR_VERIFY_STATE;
 const evidenceDir = process.env.NESTOR_VERIFY_EVIDENCE;
@@ -260,6 +276,12 @@ const patched = new Proxy(electron, {
 const originalLoad = Module._load;
 Module._load = function load(request, ...rest) {
   if (request === "electron") return patched;
+  if (
+    childProcess &&
+    (request === "child_process" || request === "node:child_process")
+  ) {
+    return childProcess;
+  }
   return originalLoad.call(this, request, ...rest);
 };
 
@@ -445,6 +467,283 @@ if (netMode !== "live" && typeof globalThis.fetch === "function") {
     }
     return innerFetch.call(this, input, options);
   };
+}
+
+// --- 4. Offline external desktop browser spawn guard ----------------------
+// Prevent offline dogfood / replica runs from launching the owner's real
+// desktop browser (e.g. Windows `chrome.exe --profile-directory=Profile 6`),
+// which touches live profiles, balloons child processes, and inherits
+// Electron's DevTools socket (deadlocking `app.close()`). NEVER active in
+// `live` mode; Electron & Playwright subprocesses continue normally.
+if (
+  netMode !== "live" &&
+  childProcess &&
+  (typeof childProcess.spawn === "function" ||
+    typeof childProcess.execFile === "function")
+) {
+  const ELECTRON_OR_PLAYWRIGHT_PATH_RE =
+    /(?:^|[\\/])(?:ms-playwright|playwright|electron(?:\.app|\.exe)?|chromium_headless_shell|chrome-headless-shell|chrome-for-testing|headless_shell)(?:$|[\\/])/i;
+  const EXTERNAL_BROWSER_BASENAME_RE =
+    /^(?:chrome(?:\.exe)?|google\s+chrome|google-chrome(?:-stable|-beta|-unstable)?|msedge(?:\.exe)?|microsoft\s+edge|microsoft-edge(?:-stable|-beta|-dev)?|brave(?:\.exe)?|brave\s+browser|brave-browser(?:-stable)?|arc(?:\.exe)?|helium(?:\.exe)?|helium-browser|vivaldi(?:\.exe)?|vivaldi-stable|chromium(?:\.exe)?|chromium-browser)$/i;
+  const MAC_BROWSER_APP_RE =
+    /(?:^|[\\/])(?:Google Chrome|Microsoft Edge|Brave Browser|Arc|Helium|Vivaldi|Chromium)(?:\.app)?(?:$|[\\/])/i;
+
+  const crossPlatformBasename = (value) =>
+    String(value ?? "")
+      .trim()
+      .replace(/[\\/]+$/, "")
+      .split(/[\\/]/)
+      .at(-1) ?? "";
+
+  const normalizeSlashes = (value) =>
+    String(value ?? "")
+      .trim()
+      .replaceAll("\\", "/")
+      .replace(/\/+$/, "")
+      .toLowerCase();
+
+  const isolatedUserDataRoot = process.env.NESTOR_USER_DATA_DIR
+    ? normalizeSlashes(process.env.NESTOR_USER_DATA_DIR)
+    : "";
+
+  const extractUserDataDirArg = (args) => {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (/^--user-data-dir=/i.test(arg)) {
+        return arg.slice("--user-data-dir=".length);
+      }
+      if (/^--user-data-dir$/i.test(arg) && i + 1 < args.length) {
+        return args[i + 1];
+      }
+    }
+    return "";
+  };
+
+  const matchExternalDesktopBrowser = (command, rawArgs) => {
+    const cmd = String(command ?? "").trim();
+    if (!cmd) return null;
+    const args = Array.isArray(rawArgs) ? rawArgs.map((a) => String(a ?? "")) : [];
+    const base = crossPlatformBasename(cmd);
+    const isElectronOrPlaywright = ELECTRON_OR_PLAYWRIGHT_PATH_RE.test(cmd);
+
+    const hasProfileDirFlag = args.some((arg) =>
+      /^--profile-directory(?:=|$)/i.test(arg),
+    );
+    if (hasProfileDirFlag) {
+      const userDataArg = normalizeSlashes(extractUserDataDirArg(args));
+      const inIsolatedUserData =
+        Boolean(isolatedUserDataRoot) &&
+        Boolean(userDataArg) &&
+        (userDataArg === isolatedUserDataRoot ||
+          userDataArg.startsWith(`${isolatedUserDataRoot}/`));
+      if (!inIsolatedUserData && !isElectronOrPlaywright) {
+        return { reason: "profile_directory_arg", base };
+      }
+    }
+
+    if (!isElectronOrPlaywright && EXTERNAL_BROWSER_BASENAME_RE.test(base)) {
+      return { reason: "external_browser_executable", base };
+    }
+
+    // macOS `/usr/bin/open -a "/Applications/Google Chrome.app" ...`
+    if (base.toLowerCase() === "open") {
+      for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === "-a" && i + 1 < args.length) {
+          const appArg = String(args[i + 1] ?? "");
+          if (
+            MAC_BROWSER_APP_RE.test(appArg) &&
+            !ELECTRON_OR_PLAYWRIGHT_PATH_RE.test(appArg)
+          ) {
+            return { reason: "mac_open_external_browser", base: crossPlatformBasename(appArg) };
+          }
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const sanitizeArgsForLog = (args) =>
+    (Array.isArray(args) ? args : []).slice(0, 12).map((a) => {
+      const text = String(a ?? "");
+      return /^https?:\/\//i.test(text)
+        ? text.replace(/[?#].*$/, "")
+        : text.slice(0, 120);
+    });
+
+  const makeBlockedBrowserError = (match) => {
+    const error = new Error(
+      `Blocked external desktop browser spawn (${netMode}): ${match.base} (${match.reason})`,
+    );
+    error.code = "NESTOR_EXTERNAL_BROWSER_BLOCKED";
+    return error;
+  };
+
+  const scheduleMicrotask =
+    typeof queueMicrotask === "function"
+      ? queueMicrotask
+      : (fn) => Promise.resolve().then(fn);
+
+  const createBlockedChildProcess = (error, callback) => {
+    let child;
+    if (eventsMod && typeof eventsMod.EventEmitter === "function") {
+      child = new eventsMod.EventEmitter();
+    } else {
+      const listeners = new Map();
+      child = {
+        on(event, fn) {
+          const list = listeners.get(event) ?? [];
+          list.push({ fn, once: false });
+          listeners.set(event, list);
+          return this;
+        },
+        addListener(event, fn) {
+          return this.on(event, fn);
+        },
+        once(event, fn) {
+          const list = listeners.get(event) ?? [];
+          list.push({ fn, once: true });
+          listeners.set(event, list);
+          return this;
+        },
+        off(event, fn) {
+          const list = listeners.get(event);
+          if (list) listeners.set(event, list.filter((e) => e.fn !== fn));
+          return this;
+        },
+        removeListener(event, fn) {
+          return this.off(event, fn);
+        },
+        listenerCount(event) {
+          return (listeners.get(event) ?? []).length;
+        },
+        emit(event, ...eventArgs) {
+          const list = listeners.get(event);
+          if (!list || list.length === 0) return false;
+          listeners.set(event, list.filter((e) => !e.once));
+          for (const entry of [...list]) entry.fn(...eventArgs);
+          return true;
+        },
+      };
+    }
+    child.pid = undefined;
+    child.killed = true;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.stdin = null;
+    child.stdout = null;
+    child.stderr = null;
+    child.stdio = [null, null, null];
+    child.unref = () => child;
+    child.ref = () => child;
+    child.kill = () => false;
+
+    scheduleMicrotask(() => {
+      if (typeof callback === "function") {
+        callback(error, "", "");
+      } else if (child.listenerCount("error") > 0) {
+        child.emit("error", error);
+      }
+      if (child.listenerCount("close") > 0) {
+        child.emit("close", null, null);
+      }
+    });
+    return child;
+  };
+
+  if (typeof childProcess.spawn === "function") {
+    const origSpawn = childProcess.spawn.bind(childProcess);
+    childProcess.spawn = function guardedSpawn(command, args, options) {
+      const argList = Array.isArray(args) ? args : [];
+      const match = matchExternalDesktopBrowser(command, argList);
+      if (match) {
+        log("blocked-requests.jsonl", {
+          type: "external-browser-spawn",
+          api: "spawn",
+          command: String(command),
+          args: sanitizeArgsForLog(argList),
+          reason: match.reason,
+          mode: netMode,
+        });
+        return createBlockedChildProcess(makeBlockedBrowserError(match));
+      }
+      return origSpawn(command, args, options);
+    };
+  }
+
+  if (typeof childProcess.execFile === "function") {
+    const origExecFile = childProcess.execFile;
+    const promisifyCustom = utilMod?.promisify?.custom;
+    const origPromisified = promisifyCustom ? origExecFile[promisifyCustom] : null;
+
+    const parseExecFileArgs = (file, rest) => {
+      let args = [];
+      let callback = null;
+      let idx = 0;
+      if (Array.isArray(rest[idx])) {
+        args = rest[idx];
+        idx += 1;
+      }
+      if (typeof rest[idx] === "function") {
+        callback = rest[idx];
+      } else if (typeof rest[idx + 1] === "function") {
+        callback = rest[idx + 1];
+      }
+      return { file, args, callback };
+    };
+
+    function guardedExecFile(file, ...rest) {
+      const parsed = parseExecFileArgs(file, rest);
+      const match = matchExternalDesktopBrowser(parsed.file, parsed.args);
+      if (match) {
+        log("blocked-requests.jsonl", {
+          type: "external-browser-spawn",
+          api: "execFile",
+          command: String(parsed.file),
+          args: sanitizeArgsForLog(parsed.args),
+          reason: match.reason,
+          mode: netMode,
+        });
+        return createBlockedChildProcess(
+          makeBlockedBrowserError(match),
+          parsed.callback,
+        );
+      }
+      return origExecFile.call(this, file, ...rest);
+    }
+
+    if (promisifyCustom && typeof origPromisified === "function") {
+      Object.defineProperty(guardedExecFile, promisifyCustom, {
+        value: async function guardedExecFileAsync(file, ...rest) {
+          const parsed = parseExecFileArgs(file, rest);
+          const match = matchExternalDesktopBrowser(parsed.file, parsed.args);
+          if (match) {
+            log("blocked-requests.jsonl", {
+              type: "external-browser-spawn",
+              api: "execFile",
+              command: String(parsed.file),
+              args: sanitizeArgsForLog(parsed.args),
+              reason: match.reason,
+              mode: netMode,
+            });
+            throw makeBlockedBrowserError(match);
+          }
+          return origPromisified.call(this, file, ...rest);
+        },
+        configurable: true,
+      });
+    }
+
+    childProcess.execFile = guardedExecFile;
+  }
+
+  if (typeof Module.syncBuiltinESMExports === "function") {
+    try {
+      Module.syncBuiltinESMExports();
+    } catch {
+      /* ignore when running inside VM sandbox */
+    }
+  }
 }
 app.on("session-created", guard);
 app.on("ready", () => {

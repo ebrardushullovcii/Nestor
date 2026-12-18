@@ -3,6 +3,7 @@ import { cn } from "@renderer/lib/cn";
 import {
   HEADER_TOOL_COUNT_ATTENTION_CLASS,
   HEADER_TOOL_COUNT_NEUTRAL_CLASS,
+  HEADER_TOOL_COUNT_OVERLAY_CLASS,
   HEADER_TOOL_COUNT_SLOT_CLASS,
   HEADER_TOOL_INLINE_COUNT_CLASS,
   formatHeaderToolCount,
@@ -13,7 +14,8 @@ import {
  * after the icon when the label folds away), so it never covers the icon.
  * The pill sits in a fixed slot that stays in place when the count is zero, so
  * a count appearing, disappearing or going from 9 to 10 never moves the
- * header's other tools sideways.
+ * header's other tools sideways; a two-digit pill overlays the slot's end
+ * padding instead of widening it.
  * The figure is announced through the button's own name, never twice.
  */
 export function HeaderToolCount(props: {
@@ -24,18 +26,23 @@ export function HeaderToolCount(props: {
     props.tone === "attention"
       ? HEADER_TOOL_COUNT_ATTENTION_CLASS
       : HEADER_TOOL_COUNT_NEUTRAL_CLASS;
+  const figure = props.count > 0 ? formatHeaderToolCount(props.count) : null;
   return (
     <span
       aria-hidden="true"
       className={HEADER_TOOL_COUNT_SLOT_CLASS}
       data-header-tool-count-slot
     >
-      {props.count > 0 ? (
+      {figure !== null ? (
         <span
-          className={cn(HEADER_TOOL_INLINE_COUNT_CLASS, toneClass)}
+          className={cn(
+            HEADER_TOOL_INLINE_COUNT_CLASS,
+            toneClass,
+            figure.length <= 2 && HEADER_TOOL_COUNT_OVERLAY_CLASS,
+          )}
           data-header-tool-count={props.tone}
         >
-          {formatHeaderToolCount(props.count)}
+          {figure}
         </span>
       ) : null}
     </span>

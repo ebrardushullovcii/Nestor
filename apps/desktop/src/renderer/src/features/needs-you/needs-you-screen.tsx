@@ -53,7 +53,8 @@ import {
   besideList,
 } from "@renderer/features/job-lists";
 import { handoffText } from "./handoff-text";
-import { TaskPane, describeError, type AnswerReceipt } from "./task-pane";
+import { TaskPane, type AnswerReceipt } from "./task-pane";
+import { describeFailure } from "../job-finder/lib/describe-failure";
 import {
   AnswerProgressRows,
   useAnswerProgress,
@@ -252,6 +253,15 @@ function toWorkItem(row: NeedsYouTask | SiteRow): WorkItem {
 const plural = (count: number, one: string, many: string) =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
 
+function failureToast(error: unknown, action: string): ToastInput {
+  const failure = describeFailure(error, { action });
+  return {
+    title: failure.headline ?? failure.sentence,
+    ...(failure.headline ? { description: failure.sentence } : {}),
+    tone: "warning",
+  };
+}
+
 /** The list and workbench share these application queues. A late read
  * must not bring a settled send or a closed form back onto the screen. */
 function useApplicationNeeds(state: "ready" | "uncertain") {
@@ -289,7 +299,8 @@ function useApplicationNeeds(state: "ready" | "uncertain") {
       setRows([...next.values()]);
       setError(null);
     } catch (failure) {
-      if (read === latest.current) setError(describeError(failure));
+      if (read === latest.current)
+        setError(describeFailure(failure).sentence);
     } finally {
       if (read === latest.current) setLoading(false);
     }
@@ -323,7 +334,7 @@ function useOpenReady() {
           tone: "warning",
         });
     } catch (error) {
-      showToast({ title: describeError(error), tone: "warning" });
+      showToast(failureToast(error, "open this application form"));
     } finally {
       setOpening(null);
     }
@@ -583,7 +594,7 @@ function UncertainSendsCard(props: {
       }
       props.onRefresh();
     } catch (error) {
-      showToast({ title: describeError(error), tone: "warning" });
+      showToast(failureToast(error, "update this application"));
     } finally {
       inFlightRef.current.delete(id);
       if (mountedRef.current) {
@@ -700,7 +711,7 @@ function UncertainSendsCard(props: {
       return "uncertain";
     } catch (error) {
       if (!options.silentToast) {
-        showToast({ title: describeError(error), tone: "warning" });
+        showToast(failureToast(error, "check this application"));
       }
       return "error";
     } finally {
@@ -1098,11 +1109,7 @@ export function NeedsYouScreen() {
       await refresh();
     };
     void hide().catch((reason: unknown) =>
-      showToast({
-        title:
-          "Couldn’t dismiss application progress. " + describeError(reason),
-        tone: "warning",
-      }),
+      showToast(failureToast(reason, "dismiss application progress")),
     );
   };
   // Partial answers have no durable queue row. A delayed Undo must remove
@@ -1630,7 +1637,10 @@ function NeedsYouList(
       try {
         rows = await readEveryMatchingTask({ text, kind, employer });
       } catch (error) {
-        setWorkError(describeError(error));
+        setWorkError(
+          describeFailure(error, { action: "read every selected item" })
+            .userMessage,
+        );
         return;
       } finally {
         setResolvingWork(false);
@@ -2231,7 +2241,9 @@ function NeedsYouList(
               list.totalCapped || sites.totalCapped || sitesUnresolved
             }
             loading={list.loading}
-            error={list.error}
+            error={
+              list.error ? describeFailure(list.error).sentence : null
+            }
             onRetry={() => {
               // List, site rows and counts recover together: the summary
               // and tabs never stay behind the rows they describe.
@@ -2281,7 +2293,13 @@ function NeedsYouList(
                     <Button
                       onClick={() => void sites.loadMore()}
                       size="toolbar"
-                      title={sites.error ?? undefined}
+                      title={
+                        sites.error
+                          ? describeFailure(sites.error, {
+                              action: "read every job site",
+                            }).userMessage
+                          : undefined
+                      }
                       variant="outline"
                     >
                       Try again
@@ -2342,10 +2360,7 @@ function NeedsYouList(
                       selection.all,
                     )
                       .catch((error) =>
-                        showToast({
-                          title: describeError(error),
-                          tone: "warning",
-                        }),
+                        showToast(failureToast(error, "forget saved answers")),
                       )
                       .finally(() => setBusy(false));
                   }}

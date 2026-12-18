@@ -895,6 +895,10 @@ const RAW_DEV_TEXT_PATTERNS = [
     name: "standalone_null_or_undefined_value",
     re: /(?:[:|·–—(\[]\s*)(?:undefined|null)(?=\s*(?:$|\n|[|·–—)\],]))/gm,
   },
+  {
+    name: "internal_resume_field_key",
+    re: /\b(?:section|entry|identity):[a-z_]+(?::[a-z0-9_]+)+\b/gi,
+  },
 ];
 
 /**
@@ -994,6 +998,55 @@ export function computeSmoothnessFrameMetrics(
     ? Math.round((stutterFrames / allGapsMs.length) * 1000) / 10
     : 0;
 
+  const sortedGaps = [...allGapsMs].sort((a, b) => a - b);
+  const percentile = (vals, q) => {
+    if (!vals.length) return 0;
+    const idx = Math.min(
+      vals.length - 1,
+      Math.max(0, Math.ceil(vals.length * q) - 1),
+    );
+    return vals[idx];
+  };
+  const firstFrameTsMs = sorted.length > 0 ? sorted[0].tsMs : startedAtMs;
+  const over100msTimestamps = [];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const gapMs = gapsMs[i - 1];
+    if (gapMs > 100) {
+      const eventTimeMs =
+        typeof sorted[i].receivedAtMs === "number" &&
+        Number.isFinite(sorted[i].receivedAtMs)
+          ? sorted[i].receivedAtMs
+          : sorted[i].tsMs;
+      over100msTimestamps.push({
+        frameIndex: i,
+        gapMs,
+        offsetMs: Math.max(0, Math.round(sorted[i - 1].tsMs - firstFrameTsMs)),
+        atIso: new Date(eventTimeMs).toISOString(),
+        trailing: false,
+      });
+    }
+  }
+  if (trailingGapMs > 100) {
+    const lastFrame = sorted.at(-1);
+    over100msTimestamps.push({
+      frameIndex: sorted.length,
+      gapMs: trailingGapMs,
+      offsetMs: lastFrame
+        ? Math.max(0, Math.round(lastFrame.tsMs - firstFrameTsMs))
+        : 0,
+      atIso: new Date(endedAtMs || Date.now()).toISOString(),
+      trailing: true,
+    });
+  }
+  const perFrameGapsMs = {
+    count: allGapsMs.length,
+    p50Ms: percentile(sortedGaps, 0.5),
+    p95Ms: percentile(sortedGaps, 0.95),
+    maxMs: maxGapMs,
+    over100msCount: over100msTimestamps.length,
+    over100msTimestamps: over100msTimestamps.slice(0, 50),
+  };
+
   return {
     sorted,
     frames: sorted.length,
@@ -1004,6 +1057,153 @@ export function computeSmoothnessFrameMetrics(
     maxGapMs,
     stutterFrames,
     stutterPct,
+    perFrameGapsMs,
+  };
+}
+
+/**
+ * Pure boundary-aware wheel scroll direction helper for Gate D smoothness clips.
+ * Reverses wheel direction cleanly BEFORE reaching `0` or `maxScrollTop` so a
+ * shorter pane (like Shortlisted with ~479px travel) never jams against the
+ * top/bottom stops for dozens of static frames.
+ */
+export function computeNextScrollDirection({
+  scrollTop = 0,
+  maxScrollTop = 0,
+  direction = 1,
+  stepPx = 24,
+  marginPx,
+} = {}) {
+  const step = Math.max(1, Math.abs(Number(stepPx) || 24));
+  const curDir = direction < 0 ? -1 : 1;
+  const max = Math.max(0, Number(maxScrollTop) || 0);
+  const top = Math.max(0, Number(scrollTop) || 0);
+
+  if (max <= 0) {
+    return {
+      direction: curDir,
+      deltaY: curDir * step,
+      reversed: false,
+      lowerTurn: 0,
+      upperTurn: 0,
+      effectiveMargin: 0,
+    };
+  }
+
+  const requestedMargin =
+    typeof marginPx === "number" && Number.isFinite(marginPx) && marginPx >= 0
+      ? marginPx
+      : Math.max(step * 3, 64);
+  const effectiveMargin = Math.min(
+    requestedMargin,
+    Math.max(1, Math.floor(max * 0.25)),
+  );
+  const lowerTurn = max >= 4 ? effectiveMargin : 0;
+  const upperTurn = max >= 4 ? Math.max(lowerTurn + 1, max - effectiveMargin) : max;
+
+  let nextDir = curDir;
+  if (curDir > 0 && (top >= upperTurn || top + step >= max)) {
+    nextDir = -1;
+  } else if (curDir < 0 && (top <= lowerTurn || top - step <= 0)) {
+    nextDir = 1;
+  }
+
+  return {
+    direction: nextDir,
+    deltaY: nextDir * step,
+    reversed: nextDir !== curDir,
+    lowerTurn,
+    upperTurn,
+    effectiveMargin,
+  };
+}
+
+/**
+ * Closes a Playwright-launched Electron app gracefully with a bounded timeout.
+ * If graceful `close()` hangs beyond `timeoutMs` (e.g. a lingering child handle
+ * on Windows), terminates ONLY the exact launched `electronPid` we started
+ * (never `pkill` or image-name kills).
+ */
+export async function closeElectronAppSafely(
+  electronApp,
+  { timeoutMs = 15_000 } = {},
+) {
+  if (!electronApp) {
+    return {
+      closedCleanly: true,
+      timedOut: false,
+      forcedKill: false,
+      electronPid: null,
+      closeError: null,
+    };
+  }
+  let proc = null;
+  let electronPid = null;
+  try {
+    proc = electronApp.process?.() ?? null;
+    electronPid =
+      typeof proc?.pid === "number" && Number.isInteger(proc.pid) && proc.pid > 0
+        ? proc.pid
+        : null;
+  } catch {
+    proc = null;
+    electronPid = null;
+  }
+
+  let timedOut = false;
+  let closeError = null;
+  let timer = null;
+  try {
+    await Promise.race([
+      Promise.resolve(electronApp.close()).catch((err) => {
+        closeError = err instanceof Error ? err.message : String(err);
+      }),
+      new Promise((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  let forcedKill = false;
+  if (timedOut && electronPid) {
+    forcedKill = true;
+    try {
+      if (process.platform === "win32") {
+        execFileSync("taskkill", ["/PID", String(electronPid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+          timeout: 5_000,
+        });
+      } else {
+        try {
+          proc?.kill?.("SIGKILL");
+        } catch {
+          /* fall through to process.kill */
+        }
+        try {
+          process.kill(electronPid, "SIGKILL");
+        } catch {
+          /* process already exited */
+        }
+      }
+    } catch {
+      /* best-effort tracked-PID termination */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+
+  return {
+    closedCleanly: !timedOut && !closeError,
+    timedOut,
+    forcedKill,
+    electronPid,
+    closeError,
   };
 }
 
@@ -1660,15 +1860,21 @@ async function installRendererPerfObservers(page) {
             perf.cls += entry.value;
             const sources = Array.isArray(entry.sources)
               ? entry.sources.slice(0, 3).map((src) => {
+                  const pr = src?.previousRect;
+                  const cr = src?.currentRect;
+                  const rectTag =
+                    pr && cr
+                      ? ` (${Math.round(pr.x)},${Math.round(pr.y)} ${Math.round(pr.width)}x${Math.round(pr.height)} -> ${Math.round(cr.x)},${Math.round(cr.y)} ${Math.round(cr.width)}x${Math.round(cr.height)})`
+                      : "";
                   const n = src?.node;
-                  if (!n || n.nodeType !== 1) return "unknown";
+                  if (!n || n.nodeType !== 1) return `unknown${rectTag}`;
                   const dataAttrs = [...(n.attributes ?? [])]
                     .filter((a) => a.name.startsWith("data-") || a.name === "id" || a.name === "role")
                     .slice(0, 3)
                     .map((a) => `${a.name}=${String(a.value).slice(0, 24)}`)
                     .join(" ");
                   const text = String(n.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
-                  return `${n.tagName.toLowerCase()}${dataAttrs ? `[${dataAttrs}]` : ""}${text ? `("${text}")` : ""}`;
+                  return `${n.tagName.toLowerCase()}${dataAttrs ? `[${dataAttrs}]` : ""}${text ? `("${text}")` : ""}${rectTag}`;
                 })
               : [];
             perf.layoutShifts.push({
@@ -1735,7 +1941,7 @@ async function measureMainIpcPing(page) {
   };
 }
 
-/** Reads search progress counters directly from `window.nestor.jobs.run("search_status", {})`. */
+/** Reads search & fit progress counters directly from `window.nestor.jobs.run("search_status", {})`. */
 async function readSearchSnapshot(page) {
   return page.evaluate(async () => {
     if (typeof window.nestor?.jobs?.run !== "function") {
@@ -1746,11 +1952,18 @@ async function readSearchSnapshot(page) {
         sourcesTotal: 0,
         found: 0,
         added: 0,
+        scored: 0,
+        fitRunning: false,
+        fitCounts: { checking: 0, rechecking: 0, deferred: 0 },
         detail: "unavailable",
       };
     }
     const status = await window.nestor.jobs.run("search_status", {});
     const search = status?.search ?? null;
+    const fitChecking = Number(status?.fitChecking ?? 0);
+    const fitRechecking = Number(status?.fitRechecking ?? 0);
+    const fitDeferred = Number(status?.fitDeferred ?? 0);
+    const fitRunning = Boolean(status?.fitRunning);
     return {
       running: search?.state === "running",
       state: search?.state ?? "idle",
@@ -1758,9 +1971,16 @@ async function readSearchSnapshot(page) {
       sourcesTotal: Number(search?.sourcesTotal ?? 0),
       found: Number(search?.found ?? 0),
       added: Number(search?.added ?? 0),
+      scored: Number(search?.scored ?? 0),
+      fitRunning,
+      fitCounts: {
+        checking: fitChecking,
+        rechecking: fitRechecking,
+        deferred: fitDeferred,
+      },
       detail: search
-        ? `${search.state} ${search.sourcesDone}/${search.sourcesTotal} sites, ${search.found} found, ${search.added} added`
-        : "no search",
+        ? `${search.state} ${search.sourcesDone}/${search.sourcesTotal} sites, ${search.found} found, ${search.added} added, fit(running=${fitRunning}, checking=${fitChecking}, rechecking=${fitRechecking})`
+        : `no search, fit(running=${fitRunning}, checking=${fitChecking}, rechecking=${fitRechecking})`,
     };
   });
 }
@@ -2026,7 +2246,14 @@ export async function runGateA_ActiveLoad({
       }
     }
 
-    const selectLocator = page.locator("main select:visible").first();
+    const preferShortlistStatus = targetScreen === "Shortlisted";
+    const shortlistStatusSelect = page
+      .locator("main select[data-shortlist-status]:visible")
+      .first();
+    const selectLocator =
+      preferShortlistStatus && (await shortlistStatusSelect.count()) > 0
+        ? shortlistStatusSelect
+        : page.locator("main select:visible").first();
     if ((await selectLocator.count()) === 0) {
       dropdownScreens.push({
         screen: targetScreen,
@@ -2034,21 +2261,33 @@ export async function runGateA_ActiveLoad({
         ok: false,
         blurCount: 0,
         selectionStuck: null,
+        hasShortlistStatusAttr: false,
+        heldInitially: null,
+        heldAtEnd: null,
+        optionMutations: null,
+        optionsStable: null,
         detail: `${targetScreen}: no visible <select> found`,
       });
       continue;
     }
 
-    const holdCheck = await page.evaluate(async () => {
+    const holdCheck = await page.evaluate(async (preferStatus) => {
       const selects = [...document.querySelectorAll("main select")].filter(
         (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
       );
-      const sel = selects[0];
+      const sel =
+        (preferStatus
+          ? selects.find((el) => el.hasAttribute("data-shortlist-status"))
+          : null) ?? selects[0];
       if (!sel) return null;
       const initialValue = sel.value;
       const enabledOptions = [...sel.options]
         .filter((opt) => !opt.disabled)
         .map((opt) => opt.value);
+      const snapshotOptions = () =>
+        [...sel.options].map(
+          (opt) => `${opt.value}::${(opt.textContent ?? "").trim()}`,
+        );
       let blurCount = 0;
       const onBlur = () => {
         blurCount += 1;
@@ -2056,9 +2295,31 @@ export async function runGateA_ActiveLoad({
       sel.addEventListener("blur", onBlur);
       sel.focus();
       const focusedInitially = document.activeElement === sel;
+      // Allow React `onFocus` hold state (`data-shortlist-status-held="true"`) to commit before observing mutations.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const hasShortlistStatusAttr = sel.hasAttribute("data-shortlist-status");
+      const heldInitially =
+        sel.getAttribute("data-shortlist-status-held") === "true";
+      const optionsBefore = snapshotOptions();
+      let optionMutations = 0;
+      const observer = new MutationObserver((records) => {
+        optionMutations += records.length;
+      });
+      observer.observe(sel, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
       await new Promise((resolve) => setTimeout(resolve, 3500));
+      observer.disconnect();
       const stillConnected = sel.isConnected;
       const stillFocused = document.activeElement === sel;
+      const heldAtEnd =
+        sel.getAttribute("data-shortlist-status-held") === "true";
+      const optionsAfter = snapshotOptions();
+      const optionsStable =
+        optionMutations === 0 &&
+        JSON.stringify(optionsBefore) === JSON.stringify(optionsAfter);
       sel.removeEventListener("blur", onBlur);
       return {
         focusedInitially,
@@ -2067,9 +2328,15 @@ export async function runGateA_ActiveLoad({
         blurCount,
         initialValue,
         enabledOptions,
+        hasShortlistStatusAttr,
+        heldInitially,
+        heldAtEnd,
+        optionMutations,
+        optionsStable,
+        optionCount: optionsBefore.length,
         label: sel.getAttribute("aria-label") || sel.name || "select",
       };
-    });
+    }, preferShortlistStatus);
 
     if (!holdCheck) {
       dropdownScreens.push({
@@ -2078,6 +2345,11 @@ export async function runGateA_ActiveLoad({
         ok: false,
         blurCount: 0,
         selectionStuck: null,
+        hasShortlistStatusAttr: false,
+        heldInitially: null,
+        heldAtEnd: null,
+        optionMutations: null,
+        optionsStable: null,
         detail: `${targetScreen}: <select> vanished before probe`,
       });
       continue;
@@ -2103,11 +2375,16 @@ export async function runGateA_ActiveLoad({
       }
     }
 
+    const shortlistHoldOk =
+      !holdCheck.hasShortlistStatusAttr ||
+      (holdCheck.heldInitially && holdCheck.heldAtEnd);
     const screenOk =
       holdCheck.focusedInitially &&
       holdCheck.stillConnected &&
       holdCheck.stillFocused &&
       holdCheck.blurCount === 0 &&
+      holdCheck.optionsStable &&
+      shortlistHoldOk &&
       selectionStuck;
 
     dropdownScreens.push({
@@ -2116,7 +2393,12 @@ export async function runGateA_ActiveLoad({
       ok: screenOk,
       blurCount: holdCheck.blurCount,
       selectionStuck,
-      detail: `${targetScreen} <select "${holdCheck.label}">: focus=${holdCheck.focusedInitially}->${holdCheck.stillFocused}, connected=${holdCheck.stillConnected}, blurs=${holdCheck.blurCount}, stick=${selectionStuck}`,
+      hasShortlistStatusAttr: holdCheck.hasShortlistStatusAttr,
+      heldInitially: holdCheck.heldInitially,
+      heldAtEnd: holdCheck.heldAtEnd,
+      optionMutations: holdCheck.optionMutations,
+      optionsStable: holdCheck.optionsStable,
+      detail: `${targetScreen} <select "${holdCheck.label}">: focus=${holdCheck.focusedInitially}->${holdCheck.stillFocused}, connected=${holdCheck.stillConnected}, blurs=${holdCheck.blurCount}, held=${holdCheck.hasShortlistStatusAttr ? `${holdCheck.heldInitially}->${holdCheck.heldAtEnd}` : "n/a"}, optMut=${holdCheck.optionMutations} (stable=${holdCheck.optionsStable}), stick=${selectionStuck}`,
     });
   }
 
@@ -2652,7 +2934,7 @@ export async function runGateA_ActiveLoad({
         screens: dropdownScreens,
       },
       threshold:
-        "both Applications and Shortlisted <select> keep focus 3.5s under load and selection sticks",
+        "both Applications and Shortlisted <select> keep focus, data-shortlist-status-held, and stable option text for 3.5s under load and selection sticks",
       detail: dropdownScreens.map((s) => s.detail).join(" | "),
     }),
   );
@@ -2863,18 +3145,86 @@ export async function runGateB_ControlCrawler({
       ).catch(() => {});
     }
 
-    // #8: Skip status text grammar check (read-only; runs on all modes)
-    const bodyText = await page.locator("main").innerText().catch(() => "");
-    const hasBadGrammar = /1 application is left as they are/i.test(bodyText);
+    // #8: Skip status text grammar check (exercise live singular Skip job + Undo on synthetic seeds; read-only on real data)
+    const initialBodyText = await page.locator("main").innerText().catch(() => "");
+    const badGrammarRe =
+      /1 application is left as they are|\b1 applications\b|\b1 jobs\b|\b1 application were\b/i;
+    let hasBadGrammar = badGrammarRe.test(initialBodyText);
+    let skipExercised = false;
+    let sawCleanSingularCopy = null;
+    let undoClicked = false;
+    let skipCopyExcerpt = null;
+
+    if (isSyntheticSeed) {
+      const singularSkipBtn = page
+        .locator("main")
+        .getByRole("button", { name: /^Skip job$/i })
+        .first();
+      if (
+        (await singularSkipBtn.count().catch(() => 0)) > 0 &&
+        (await singularSkipBtn.isVisible().catch(() => false))
+      ) {
+        await singularSkipBtn.click({ timeout: 5_000 });
+        skipExercised = true;
+        await page.waitForTimeout(550);
+        const afterSkipText = await page.locator("body").innerText().catch(() => "");
+        if (badGrammarRe.test(afterSkipText)) {
+          hasBadGrammar = true;
+        }
+        const cleanMatch =
+          /(?:Skipped\s+(?:1\s+application|1\s+job|this\s+job)(?:\.[^.\n]*)?)/i.exec(
+            afterSkipText,
+          );
+        sawCleanSingularCopy = Boolean(cleanMatch);
+        skipCopyExcerpt = cleanMatch ? cleanMatch[0].trim().slice(0, 140) : null;
+
+        // Cleanly click Undo so seeded Needs you state remains intact for downstream gates!
+        const inlineUndoBtn = page
+          .locator('main button[aria-label^="Undo:"]:visible')
+          .first();
+        const fallbackUndoBtn = page
+          .getByRole("button", { name: /^Undo$/i })
+          .first();
+        if (
+          (await inlineUndoBtn.count().catch(() => 0)) > 0 &&
+          (await inlineUndoBtn.isVisible().catch(() => false))
+        ) {
+          await inlineUndoBtn.click({ timeout: 5_000 }).catch(() => {});
+          undoClicked = true;
+        } else if (
+          (await fallbackUndoBtn.count().catch(() => 0)) > 0 &&
+          (await fallbackUndoBtn.isVisible().catch(() => false))
+        ) {
+          await fallbackUndoBtn.click({ timeout: 5_000 }).catch(() => {});
+          undoClicked = true;
+        }
+        if (undoClicked) {
+          await page.waitForTimeout(650);
+        }
+      }
+    }
+
+    const grammarOk =
+      !hasBadGrammar &&
+      (!skipExercised || (sawCleanSingularCopy === true && undoClicked));
     results.push(
       makeGateResult("gate_b_08_needs_you_skip_grammar", {
-        status: hasBadGrammar ? "FAIL" : "PASS",
+        status: grammarOk ? "PASS" : "FAIL",
         required: true,
-        metric: { hasBadGrammar },
-        threshold: 'never renders "1 application is left as they are"',
+        metric: {
+          hasBadGrammar,
+          skipExercised,
+          sawCleanSingularCopy,
+          undoClicked,
+          skipCopyExcerpt,
+        },
+        threshold:
+          'never renders "1 application is left as they are"; on synthetic seeds clicks singular "Skip job", verifies clean singular copy, and clicks Undo cleanly',
         detail: hasBadGrammar
-          ? 'Found ungrammatical "1 application is left as they are" on Needs you'
-          : "No ungrammatical singular/plural skip status copy observed",
+          ? 'Found ungrammatical singular/plural skip status copy (e.g. "1 application is left as they are") on Needs you'
+          : skipExercised
+            ? `Clicked singular Skip job -> cleanSingular=${sawCleanSingularCopy} (${skipCopyExcerpt ?? "none"}), undoClicked=${undoClicked}`
+            : "No ungrammatical singular/plural skip status copy observed (read-only / no visible singular Skip job button)",
       }),
     );
 
@@ -3541,6 +3891,52 @@ export async function runGateB_ControlCrawler({
       });
       tabOutcomes.push({ label, ok: current === label, current });
     }
+
+    // After clicking Resumes, Applying, and App & device, scroll cleanly back to the top
+    // (`scrollTop = 0`, releasing the click-hold via a genuine wheel event) and verify the
+    // scroll-spy highlight returns to `AI behavior`.
+    const topTarget = await page
+      .evaluate(() => {
+        const scroller =
+          document.querySelector(".screen-scroll-area") ??
+          document.querySelector("main");
+        if (!scroller) return { x: 640, y: 360 };
+        const rect = scroller.getBoundingClientRect();
+        return {
+          x: Math.round(rect.left + rect.width * 0.5),
+          y: Math.round(rect.top + Math.min(rect.height * 0.5, 240)),
+        };
+      })
+      .catch(() => ({ x: 640, y: 360 }));
+    await page.mouse.move(topTarget.x, topTarget.y).catch(() => {});
+    await page.mouse.wheel(0, -120).catch(() => {});
+    await page.waitForTimeout(100);
+    const scrollTopAfterReset = await page
+      .evaluate(() => {
+        const scroller =
+          document.querySelector(".screen-scroll-area") ??
+          document.querySelector("main");
+        if (!scroller) return null;
+        scroller.scrollTop = 0;
+        scroller.dispatchEvent(new Event("scroll"));
+        return Math.round(scroller.scrollTop);
+      })
+      .catch(() => null);
+    await page.waitForTimeout(450);
+    const currentAtTop = await page.evaluate(() => {
+      const active = document.querySelector(
+        'nav[aria-label="Settings sections"] a[aria-current="location"]',
+      );
+      return active?.textContent?.trim() ?? null;
+    });
+    tabOutcomes.push({
+      label: "AI behavior (scrollTop=0)",
+      expected: "AI behavior",
+      ok: scrollTopAfterReset === 0 && currentAtTop === "AI behavior",
+      current: currentAtTop,
+      scrollTopAfter: scrollTopAfterReset,
+    });
+
     if (screenshotsDir) {
       await captureWindowPng(
         app,
@@ -3555,7 +3951,7 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: tabOutcomes,
         threshold:
-          'each clicked Settings section keeps aria-current="location" 1.5s after scroll settles',
+          'each clicked Settings section keeps aria-current="location" 1.5s after scroll settles, and scrolling cleanly back to scrollTop=0 restores "AI behavior"',
         detail: tabOutcomes
           .map((t) => `${t.label}->${t.current ?? "none"}`)
           .join(", "),
@@ -4114,6 +4510,33 @@ export async function runGateC_GeometryVisual({
 
       await inspectScreen(screenName);
 
+      // Also scan Shortlisted -> Changes tab so raw internal resume field keys can never slip past Gate C
+      if (screenName === "Shortlisted") {
+        const changesTab = page
+          .locator("main")
+          .getByRole("button", { name: /^Changes\b/i })
+          .first();
+        if (
+          (await changesTab.count().catch(() => 0)) > 0 &&
+          (await changesTab.isVisible().catch(() => false))
+        ) {
+          await changesTab.click().catch(() => {});
+          await page.waitForTimeout(350);
+          await inspectScreen("Shortlisted:Changes");
+          const resumeTab = page
+            .locator("main")
+            .getByRole("button", { name: /^Resume$/i })
+            .first();
+          if (
+            (await resumeTab.count().catch(() => 0)) > 0 &&
+            (await resumeTab.isVisible().catch(() => false))
+          ) {
+            await resumeTab.click().catch(() => {});
+            await page.waitForTimeout(300);
+          }
+        }
+      }
+
       // Expand details / additional Profile tabs where present
       if (screenName === "Profile") {
         for (const tabLabel of ["Background", "Preferences"]) {
@@ -4221,7 +4644,7 @@ export async function runGateC_GeometryVisual({
           findings: devTextFindings.slice(0, 10),
         },
         threshold:
-          "0 raw machine/dev error tokens (net::ERR_, page.goto:, Call log:, at Object., TypeError:, ReferenceError:, [object Object], NaN, standalone null/undefined)",
+          "0 raw machine/dev error tokens (net::ERR_, page.goto:, Call log:, at Object., TypeError:, ReferenceError:, [object Object], NaN, standalone null/undefined, or internal resume field keys like section:summary:text / entry:experience:exp_1:bullet:b_1)",
         detail:
           devTextFindings.length === 0
             ? `0 raw dev-text leaks across ${overflowScreens.length} screens/tabs`
@@ -5126,15 +5549,18 @@ export async function runGateD_SmoothnessClip({
   await setWindowContentSize(app, page, 1280, 720);
 
   // Kick background search so video captures smoothness under active load
-  await page
-    .evaluate(async () => {
+  let searchStartError = null;
+  try {
+    await page.evaluate(async () => {
       await window.nestor?.jobs?.run?.("start_search", {
         depth: "quick",
         postedWithin: "any",
         sites: { all: true, except: [] },
       });
-    })
-    .catch(() => {});
+    });
+  } catch (err) {
+    searchStartError = err instanceof Error ? err.message : String(err);
+  }
 
   // Position on Find jobs BEFORE starting screencast so frame 0 begins immediately in motion
   await navTo(page, "Find jobs").catch(() => {});
@@ -5176,26 +5602,82 @@ export async function runGateD_SmoothnessClip({
   const startedAt = Date.now();
   const targetMs = Math.max(8, Math.min(12, durationSeconds)) * 1000;
   const scrollMotionByScreen = [];
+  const workloadDuringClip = [];
+  const fallbackWorkload = () => ({
+    running: false,
+    state: "unavailable",
+    sourcesDone: 0,
+    sourcesTotal: 0,
+    found: 0,
+    added: 0,
+    scored: 0,
+    fitRunning: false,
+    fitCounts: { checking: 0, rechecking: 0, deferred: 0 },
+    detail: "unavailable",
+  });
 
-  // Smooth continuous 60 Hz wheel motion (~24px every 16ms) with real scrollTop tracking!
+  // Smooth continuous 60 Hz wheel motion (~24px every 16ms) with dynamic
+  // boundary-reversing scrollTop tracking and per-screen workload sampling!
   const scrollSmoothlyUntil = async (screenLabel, deadlineMs) => {
+    const startWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
     const startSnap = await readPrimaryScrollTop(page);
     let minScrollTop = startSnap.scrollTop;
     let maxScrollTopObserved = startSnap.scrollTop;
     let maxScrollHeight = startSnap.maxScrollTop;
+    let curScrollTop = startSnap.scrollTop;
+    let curMaxScrollTop = startSnap.maxScrollTop;
+    let prevSampledTop = startSnap.scrollTop;
+    let sameTopStreak = 0;
+    let direction = computeNextScrollDirection({
+      scrollTop: curScrollTop,
+      maxScrollTop: curMaxScrollTop,
+      direction: 1,
+      stepPx: 24,
+    }).direction;
+    let reversals = 0;
     let step = 0;
 
     while (Date.now() < deadlineMs) {
       const tickStart = Date.now();
-      // 42 steps * 24px (~1008px over ~0.67s) down, then smoothly back up
-      const deltaY = Math.floor(step / 42) % 2 === 0 ? 24 : -24;
-      await page.mouse.wheel(0, deltaY).catch(() => {});
+      const decision = computeNextScrollDirection({
+        scrollTop: curScrollTop,
+        maxScrollTop: curMaxScrollTop,
+        direction,
+        stepPx: 24,
+      });
+      if (decision.reversed) {
+        reversals += 1;
+      }
+      direction = decision.direction;
+      await page.mouse.wheel(0, decision.deltaY).catch(() => {});
       step += 1;
-      if (step % 15 === 0) {
+      // Estimate incremental scroll between DOM reads so we react immediately
+      // while re-syncing against real DOM scrollTop every 2 wheel steps.
+      curScrollTop = Math.max(
+        0,
+        Math.min(
+          curMaxScrollTop > 0 ? curMaxScrollTop : curScrollTop + Math.max(0, decision.deltaY),
+          curScrollTop + decision.deltaY,
+        ),
+      );
+      if (step % 2 === 0) {
         const cur = await readPrimaryScrollTop(page);
+        curScrollTop = cur.scrollTop;
+        curMaxScrollTop = cur.maxScrollTop;
         minScrollTop = Math.min(minScrollTop, cur.scrollTop);
         maxScrollTopObserved = Math.max(maxScrollTopObserved, cur.scrollTop);
         maxScrollHeight = Math.max(maxScrollHeight, cur.maxScrollTop);
+        if (cur.maxScrollTop > 20 && cur.scrollTop === prevSampledTop) {
+          sameTopStreak += 1;
+          if (sameTopStreak >= 2) {
+            direction = -direction;
+            reversals += 1;
+            sameTopStreak = 0;
+          }
+        } else {
+          sameTopStreak = 0;
+        }
+        prevSampledTop = cur.scrollTop;
       }
       const elapsed = Date.now() - tickStart;
       const waitMs = Math.min(Math.max(0, 16 - elapsed), Math.max(0, deadlineMs - Date.now()));
@@ -5205,25 +5687,53 @@ export async function runGateD_SmoothnessClip({
     }
 
     const endSnap = await readPrimaryScrollTop(page);
+    const endWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
     minScrollTop = Math.min(minScrollTop, endSnap.scrollTop);
     maxScrollTopObserved = Math.max(maxScrollTopObserved, endSnap.scrollTop);
     maxScrollHeight = Math.max(maxScrollHeight, endSnap.maxScrollTop);
     scrollMotionByScreen.push({
       screen: screenLabel,
       wheelSteps: step,
+      reversals,
       scrollable: maxScrollHeight > 20,
       maxScrollablePx: maxScrollHeight,
       minScrollTop,
       maxScrollTop: maxScrollTopObserved,
       displacementPx: Math.max(0, maxScrollTopObserved - minScrollTop),
     });
+    workloadDuringClip.push({
+      screen: screenLabel,
+      start: startWorkload,
+      end: endWorkload,
+      activeDuringScreen: Boolean(
+        startWorkload.running ||
+          endWorkload.running ||
+          startWorkload.fitRunning ||
+          endWorkload.fitRunning ||
+          endWorkload.sourcesDone !== startWorkload.sourcesDone ||
+          endWorkload.found !== startWorkload.found ||
+          endWorkload.added !== startWorkload.added ||
+          endWorkload.scored !== startWorkload.scored ||
+          endWorkload.fitCounts.checking !== startWorkload.fitCounts.checking ||
+          endWorkload.fitCounts.rechecking !== startWorkload.fitCounts.rechecking,
+      ),
+      deltas: {
+        sourcesDone: endWorkload.sourcesDone - startWorkload.sourcesDone,
+        found: endWorkload.found - startWorkload.found,
+        added: endWorkload.added - startWorkload.added,
+        scored: endWorkload.scored - startWorkload.scored,
+        fitChecking: endWorkload.fitCounts.checking - startWorkload.fitCounts.checking,
+        fitRechecking:
+          endWorkload.fitCounts.rechecking - startWorkload.fitCounts.rechecking,
+      },
+    });
   };
 
   try {
-    // 1) Find jobs (35% continuous 60 Hz scrolling down & back up)
+    // 1) Find jobs (35% continuous 60 Hz scrolling with boundary-aware reversal)
     await scrollSmoothlyUntil("Find jobs", startedAt + Math.round(targetMs * 0.35));
 
-    // 2) Shortlisted (30% continuous 60 Hz scrolling)
+    // 2) Shortlisted (30% continuous 60 Hz scrolling with boundary-aware reversal)
     if (Date.now() - startedAt < targetMs) {
       await clickNavFast(page, "Shortlisted");
       await resetPrimaryScrollTop(page);
@@ -5255,6 +5765,7 @@ export async function runGateD_SmoothnessClip({
     maxGapMs,
     stutterFrames,
     stutterPct,
+    perFrameGapsMs,
   } = metrics;
 
   // Preserve real wall-clock timestamps via FFmpeg concat demuxer + `-fps_mode cfr -r 30`
@@ -5262,6 +5773,7 @@ export async function runGateD_SmoothnessClip({
   const mp4Path = path.join(clipsDir, "smoothness-10s-30fps.mp4");
   const concatPath = path.join(framesDir, "frames.txt");
   const ffmpegBin = resolveFfmpegPath();
+  let encodedMp4Bytes = 0;
   let encodedMp4 = false;
   let encoderNote = ffmpegBin
     ? `ffmpeg resolved at ${ffmpegBin} but no frames were captured`
@@ -5298,12 +5810,13 @@ export async function runGateD_SmoothnessClip({
           timeout: 30_000,
         },
       );
-      encodedMp4 = existsSync(mp4Path);
+      encodedMp4Bytes = existsSync(mp4Path) ? statSync(mp4Path).size : 0;
+      encodedMp4 = encodedMp4Bytes > 0;
       if (encodedMp4) {
-        encoderNote = `encoded timestamp-accurate 30fps CFR clip via ${ffmpegBin}: ${mp4Path}`;
+        encoderNote = `encoded timestamp-accurate 30fps CFR clip (${encodedMp4Bytes} bytes) via ${ffmpegBin}: ${mp4Path}`;
         rmSync(framesDir, { recursive: true, force: true });
       } else {
-        encoderNote = `ffmpeg (${ffmpegBin}) exited without producing ${mp4Path}; kept timestamped JPEG frames`;
+        encoderNote = `ffmpeg (${ffmpegBin}) exited without producing a non-empty ${mp4Path} (bytes=${encodedMp4Bytes}); kept timestamped JPEG frames`;
       }
     } catch (error) {
       const stderrTail =
@@ -5328,8 +5841,12 @@ export async function runGateD_SmoothnessClip({
         maxGapMs,
         stutterFrames,
         stutterPct,
+        perFrameGapsMs,
         scrollMotionByScreen,
+        workloadDuringClip,
+        searchStartError,
         ffmpegBin,
+        encodedMp4Bytes,
         mp4Path: encodedMp4 ? mp4Path : null,
         encoderNote,
       },
@@ -5338,15 +5855,27 @@ export async function runGateD_SmoothnessClip({
     ),
   );
 
-  const scrollableScreens = scrollMotionByScreen.filter((s) => s.scrollable);
-  const movedScreens = scrollableScreens.filter((s) => s.displacementPx > 0);
+  const expectedPaneNames = new Set(["Find jobs", "Shortlisted", "Applications"]);
+  const targetPaneMotion = scrollMotionByScreen.filter((s) =>
+    expectedPaneNames.has(s.screen),
+  );
+  const scrollableScreens = targetPaneMotion.filter((s) => s.scrollable);
+  const stalledScrollableScreens = scrollableScreens.filter(
+    (s) => !(s.displacementPx > 0),
+  );
   const minExpectedSpanMs = Math.round(targetMs * 0.6);
   let clipStatus = "PASS";
   if (maxGapMs > 1500) {
     clipStatus = "FAIL";
-  } else if (scrollableScreens.length > 0 && movedScreens.length === 0) {
+  } else if (encodedMp4Bytes <= 0) {
     clipStatus = "FAIL";
-  } else if (sortedFrames.length < 30 || capturedSpanMs < minExpectedSpanMs) {
+  } else if (stalledScrollableScreens.length > 0) {
+    clipStatus = "FAIL";
+  } else if (
+    sortedFrames.length < 30 ||
+    capturedSpanMs < minExpectedSpanMs ||
+    scrollableScreens.length === 0
+  ) {
     clipStatus = "INCONCLUSIVE";
   }
 
@@ -5362,12 +5891,17 @@ export async function runGateD_SmoothnessClip({
         trailingGapMs,
         maxGapMs,
         stutterPct,
+        perFrameGapsMs,
         scrollMotionByScreen,
+        stalledScrollableScreens: stalledScrollableScreens.map((s) => s.screen),
+        workloadDuringClip,
+        searchStartError,
         encodedMp4,
+        encodedMp4Bytes,
         ffmpegBin,
       },
-      threshold: `frames >= 30, capturedSpan >= ${minExpectedSpanMs}ms, maxGap (incl. trailing held gap) <= 1500ms, and real scrollTop motion on scrollable panes`,
-      detail: `${sortedFrames.length} frames over ${capturedSpanMs}ms (wall ${wallDurationMs}ms), maxGap=${maxGapMs}ms (interFrame=${interFrameMaxGapMs}ms, trailing=${trailingGapMs}ms), stutter(>100ms)=${stutterPct}%, scroll=[${scrollMotionByScreen.map((s) => `${s.screen}:${s.displacementPx}px`).join(", ")}] (${encoderNote})`,
+      threshold: `frames >= 30, capturedSpan >= ${minExpectedSpanMs}ms, maxGap (incl. trailing held gap) <= 1500ms, encodedMp4Bytes > 0, and every scrollable pane among [Find jobs, Shortlisted, Applications] moves (displacementPx > 0)`,
+      detail: `${sortedFrames.length} frames over ${capturedSpanMs}ms (wall ${wallDurationMs}ms), gaps(p50=${perFrameGapsMs.p50Ms}ms, p95=${perFrameGapsMs.p95Ms}ms, max=${maxGapMs}ms, interFrame=${interFrameMaxGapMs}ms, trailing=${trailingGapMs}ms), stutter(>100ms)=${stutterPct}%, mp4Bytes=${encodedMp4Bytes}, scroll=[${scrollMotionByScreen.map((s) => `${s.screen}:${s.displacementPx}px(rev=${s.reversals})`).join(", ")}]${stalledScrollableScreens.length ? ` [STALLED: ${stalledScrollableScreens.map((s) => s.screen).join(", ")}]` : ""} (${encoderNote})`,
       evidence: encodedMp4 ? mp4Path : manifestPath,
     }),
   ];
@@ -6068,11 +6602,45 @@ export async function runGateF_RestartPersistence({
     // 2) On synthetic non-fresh-start seeds, perform a real Profile edit + banner/suggestion dismissal before closing!
     let editedHeadline = null;
     let dismissedTarget = null;
+    const findVisibleDismissButtons = (p) =>
+      p
+        .locator('main button[aria-label^="Dismiss"]:visible')
+        .or(
+          p
+            .locator("main button:visible")
+            .filter({ hasText: /^Dismiss(?:\s+for\s+now)?$/i }),
+        );
+
+    const tryDismissVisibleNotice = async (p, screenName) => {
+      const locator = findVisibleDismissButtons(p);
+      const countBefore = await locator.count().catch(() => 0);
+      if (countBefore <= 0) return null;
+      const firstDismiss = locator.first();
+      const ariaLabel = await firstDismiss
+        .getAttribute("aria-label")
+        .catch(() => null);
+      const textLabel = (
+        await firstDismiss.innerText().catch(() => "Dismiss")
+      ).trim();
+      await firstDismiss.click({ timeout: 5_000 }).catch(() => {});
+      await p.waitForTimeout(600);
+      return {
+        screen: screenName,
+        label: ariaLabel || textLabel || "Dismiss",
+        ariaLabel,
+        countBefore,
+      };
+    };
+
     if (isSyntheticSeed && !isFreshStart) {
       await ensureAssistantClosed(activePage);
       await navTo(activePage, "Profile").catch(() => {});
       await activePage.waitForTimeout(450);
       await clickProfileTab(activePage, /^Basics$/i);
+
+      // Dismiss a persistent Profile import suggestion / notice BEFORE editing
+      // `identity.headline` (editing headline auto-resolves its pending suggestion).
+      dismissedTarget = await tryDismissVisibleNotice(activePage, "Profile");
 
       const headlineInput = activePage
         .locator('main input[name="identity.headline"]:visible')
@@ -6088,26 +6656,18 @@ export async function runGateF_RestartPersistence({
         await activePage.waitForTimeout(1500);
       }
 
-      // Dismiss a persistent Profile import suggestion / notice (if visible)
-      const dismissLocator = activePage
-        .locator('main button[aria-label^="Dismiss"]:visible')
-        .or(
-          activePage
-            .locator("main button:visible")
-            .filter({ hasText: /^Dismiss$/i }),
-        );
-      const dismissCountBefore = await dismissLocator.count().catch(() => 0);
-      if (dismissCountBefore > 0) {
-        const firstDismiss = dismissLocator.first();
-        const ariaLabel = await firstDismiss.getAttribute("aria-label").catch(() => null);
-        const textLabel = (await firstDismiss.innerText().catch(() => "Dismiss")).trim();
-        await firstDismiss.click({ timeout: 5_000 }).catch(() => {});
-        dismissedTarget = {
-          label: ariaLabel || textLabel || "Dismiss",
-          ariaLabel,
-          countBefore: dismissCountBefore,
-        };
-        await activePage.waitForTimeout(500);
+      // If Profile had no visible dismissible item, dismiss a real visible
+      // dismissible banner on Shortlisted (e.g., employer Needs-you notice) or Home.
+      if (!dismissedTarget) {
+        for (const fallbackScreen of ["Shortlisted", "Home"]) {
+          await navTo(activePage, fallbackScreen).catch(() => {});
+          await activePage.waitForTimeout(450);
+          dismissedTarget = await tryDismissVisibleNotice(
+            activePage,
+            fallbackScreen,
+          );
+          if (dismissedTarget) break;
+        }
       }
     }
 
@@ -6119,8 +6679,10 @@ export async function runGateF_RestartPersistence({
       .catch(() => {});
     await activePage.waitForTimeout(600);
 
-    // 3) Close Electron cleanly
-    await activeApp.close();
+    // 3) Close Electron cleanly with a 15s fallback timeout killing ONLY our tracked electronPid
+    const closeOutcome = await closeElectronAppSafely(activeApp, {
+      timeoutMs: 15_000,
+    });
     activeApp = null;
     activePage = null;
 
@@ -6173,13 +6735,11 @@ export async function runGateF_RestartPersistence({
       }
 
       if (dismissedTarget) {
-        const dismissLocatorAfter = activePage
-          .locator('main button[aria-label^="Dismiss"]:visible')
-          .or(
-            activePage
-              .locator("main button:visible")
-              .filter({ hasText: /^Dismiss$/i }),
-          );
+        if (dismissedTarget.screen !== "Profile") {
+          await navTo(activePage, dismissedTarget.screen).catch(() => {});
+          await activePage.waitForTimeout(500);
+        }
+        const dismissLocatorAfter = findVisibleDismissButtons(activePage);
         const countAfter = await dismissLocatorAfter.count().catch(() => 0);
         if (dismissedTarget.ariaLabel) {
           const exactAfter = await activePage
@@ -6188,11 +6748,17 @@ export async function runGateF_RestartPersistence({
             )
             .count()
             .catch(() => 0);
-          dismissedStayedHidden =
-            exactAfter === 0 || countAfter < dismissedTarget.countBefore;
+          dismissedStayedHidden = Boolean(
+            exactAfter === 0 || countAfter < dismissedTarget.countBefore,
+          );
         } else {
-          dismissedStayedHidden = countAfter < dismissedTarget.countBefore;
+          dismissedStayedHidden = Boolean(
+            countAfter < dismissedTarget.countBefore,
+          );
         }
+      } else {
+        // Report honestly as boolean `false` (never silently `null`) when no dismissible target was exercised!
+        dismissedStayedHidden = false;
       }
     }
 
@@ -6204,7 +6770,8 @@ export async function runGateF_RestartPersistence({
       !isSyntheticSeed ||
       isFreshStart ||
       (persistedHeadlineMatches === true &&
-        (dismissedTarget === null || dismissedStayedHidden === true));
+        dismissedTarget !== null &&
+        dismissedStayedHidden === true);
     const ok =
       productNameOk &&
       sqliteOk &&
@@ -6221,6 +6788,9 @@ export async function runGateF_RestartPersistence({
           metric: {
             productName,
             productNameOk,
+            closeTimedOut: closeOutcome.timedOut,
+            closeForcedKill: closeOutcome.forcedKill,
+            closedElectronPid: closeOutcome.electronPid,
             integrityCheck,
             orphanRunningSearches,
             orphanRunningApps,
@@ -6233,8 +6803,8 @@ export async function runGateF_RestartPersistence({
             dismissedStayedHidden,
           },
           threshold:
-            'productName === "Nestor", PRAGMA integrity_check === "ok", 0 orphan running searches/applications, 0 relaunch pageErrors, and synthetic Profile edit + dismissal survive relaunch',
-          detail: `productName=${productName}, integrity=${integrityCheck}, orphans(searches=${orphanRunningSearches}, apps=${orphanRunningApps}), relaunchPageErrors=${relaunchPageErrors.length}${editedHeadline ? `, headlinePersisted=${persistedHeadlineMatches}` : ""}${dismissedTarget ? `, dismissedStayedHidden=${dismissedStayedHidden}` : ""}`,
+            'productName === "Nestor", PRAGMA integrity_check === "ok", 0 orphan running searches/applications, 0 relaunch pageErrors, and synthetic Profile edit + real banner/suggestion dismissal survive relaunch',
+          detail: `productName=${productName}, integrity=${integrityCheck}, orphans(searches=${orphanRunningSearches}, apps=${orphanRunningApps}), relaunchPageErrors=${relaunchPageErrors.length}${closeOutcome.timedOut ? `, closeTimedOut=true(forcedKillPid=${closeOutcome.electronPid})` : ""}${editedHeadline ? `, headlinePersisted=${persistedHeadlineMatches}` : ""}${isSyntheticSeed && !isFreshStart ? `, dismissedStayedHidden=${dismissedStayedHidden}${dismissedTarget ? ` (${dismissedTarget.screen}:${dismissedTarget.label})` : " (no_dismissible_found)"}` : ""}`,
         }),
       ],
     };

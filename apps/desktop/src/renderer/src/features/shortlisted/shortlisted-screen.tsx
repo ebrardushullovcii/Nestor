@@ -408,6 +408,16 @@ export function ShortlistedScreen() {
   }, [dismissedBlockerKey, employerBlockerKey]);
   const singleApplyReadyRows = list.rows.filter(canApplyToJob);
   const activeRow = list.rows.find((row) => row.id === activeId);
+  const lastDisplayedRowRef = useRef<ShortlistedRow | undefined>(undefined);
+  // Keep ResumePane's row-derived notices (application failure, employer Needs you)
+  // matched to `view.job.id` across list reloads or filter switches so banners
+  // never flicker out for a frame and reflow CompactNoteStrip / the paper.
+  const displayedRow =
+    (view.job ? list.rows.find((row) => row.id === view.job!.id) : activeRow) ??
+    (view.job && lastDisplayedRowRef.current?.id === view.job.id
+      ? lastDisplayedRowRef.current
+      : undefined);
+  if (displayedRow) lastDisplayedRowRef.current = displayedRow;
   // Explicit selections and exclusions only come from loaded rows.
   const readySelected = selection.all
     ? Math.max(
@@ -1698,9 +1708,9 @@ export function ShortlistedScreen() {
           <div className="flex h-full min-h-0 min-w-0 flex-col">
             <div className="min-h-0 flex-1">
               <ResumePane
-                application={activeRow?.application ?? null}
-                canApply={activeRow ? canApplyToJob(activeRow) : undefined}
-                employerNeedsYou={activeRow?.employerNeedsYou ?? null}
+                application={displayedRow?.application ?? null}
+                canApply={displayedRow ? canApplyToJob(displayedRow) : undefined}
+                employerNeedsYou={displayedRow?.employerNeedsYou ?? null}
                 applying={busy === "apply"}
                 approving={busy === "approve"}
                 approvingAndApplying={busy === "approve_apply"}
@@ -1724,7 +1734,9 @@ export function ShortlistedScreen() {
         }
         list={
           <div className="flex h-full min-h-0 min-w-0 flex-col">
-            <div className="min-h-0 flex-1">
+            {/* Job titles get two lines in the narrow list column so similar
+                roles stay distinguishable; rows still share one measured height. */}
+            <div className="min-h-0 flex-1 [&_li[data-list-row-id]_strong[title]]:line-clamp-2 [&_li[data-list-row-id]_strong[title]]:whitespace-normal [&_li[data-list-row-id]_strong[title]]:break-words">
               <ListPane<ShortlistedRow>
             activeId={activeId}
             bulkActions={
@@ -1939,13 +1951,13 @@ export function ShortlistedScreen() {
                       role="status"
                     >
                       <div className="flex min-w-0 items-start gap-1">
-                        <p className="min-w-0 flex-1 py-0.5">
-                          {`${plural(blockedBulkCount, "ready job")} ${blockedBulkCount === 1 ? "belongs" : "belong"} to ${employerBlockers.length === 1 ? "an employer" : "employers"} with unresolved Needs you items: `}
-                          {employerBlockers.slice(0, 5).map((blocker, index) => (
+                        <p className="max-h-28 min-w-0 flex-1 overflow-y-auto py-0.5 [overflow-wrap:anywhere]">
+                          {`${plural(blockedBulkCount, "ready job")} blocked by Needs you: `}
+                          {employerBlockers.slice(0, 3).map((blocker, index) => (
                             <Fragment key={blocker.employerKey}>
                               {index > 0 ? ", " : null}
                               <button
-                                className="max-w-full text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                                className="inline p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
                                 onClick={() =>
                                   void navigate(
                                     `/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`,
@@ -1957,6 +1969,18 @@ export function ShortlistedScreen() {
                               </button>
                             </Fragment>
                           ))}
+                          {employerBlockers.length > 3 ? (
+                            <>
+                              {" and "}
+                              <button
+                                className="inline p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                                onClick={() => void navigate("/job-finder/actions")}
+                                type="button"
+                              >
+                                {`${(employerBlockers.length - 3).toLocaleString()} more`}
+                              </button>
+                            </>
+                          ) : null}
                         </p>
                         <Button
                           aria-label="Dismiss employer Needs you notice"

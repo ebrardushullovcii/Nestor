@@ -1232,15 +1232,17 @@ export function BrowserPeek(props: {
             never covers the glyph. With its label and nothing to show, the
             slot's width comes back as even padding and the label stays
             centred. */}
-        {!quietTrigger && (
-          <span
-            className="browser-trigger-badge"
-            aria-hidden="true"
-            data-browser-trigger-status
-          >
-            {triggerState === "needs-you" ? "!" : ""}
-          </span>
-        )}
+        {/* The slot is always drawn at one width (empty when there is
+            nothing to say), so closed ↔ ready ↔ working never moves the
+            header's other tools sideways. */}
+        <span
+          className={`browser-trigger-badge${quietTrigger ? " is-empty" : ""}`}
+          aria-hidden="true"
+          data-browser-trigger-slot
+          data-browser-trigger-status={quietTrigger ? undefined : true}
+        >
+          {triggerState === "needs-you" ? "!" : ""}
+        </span>
       </button>
       {shown &&
         createPortal(

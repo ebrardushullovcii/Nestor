@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import util from "node:util";
 import vm from "node:vm";
 import {
   DOGFOOD_PRESETS,
@@ -18,6 +20,7 @@ import {
   auditResumeText,
   buildFfmpegSmoothnessArgs,
   computeHeaderDriftPx,
+  computeNextScrollDirection,
   computeSmoothnessFrameMetrics,
   createCompanionPairingClientCrypto,
   isAppGeneratedResumePdf,
@@ -112,6 +115,45 @@ function runInstancePatchWithFetch({
       : {}),
   };
 
+  const forwardedSpawns = [];
+  const forwardedExecFiles = [];
+  const mockExecFile = function mockExecFile(file, ...rest) {
+    const args = Array.isArray(rest[0]) ? rest[0] : [];
+    const cb =
+      typeof rest[0] === "function"
+        ? rest[0]
+        : typeof rest[1] === "function"
+          ? rest[1]
+          : typeof rest[2] === "function"
+            ? rest[2]
+            : null;
+    forwardedExecFiles.push({ file, args });
+    if (cb) queueMicrotask(() => cb(null, "ok", ""));
+    const emitter = new EventEmitter();
+    emitter.pid = 4242;
+    return emitter;
+  };
+  Object.defineProperty(mockExecFile, util.promisify.custom, {
+    value: async (file, ...rest) => {
+      const args = Array.isArray(rest[0]) ? rest[0] : [];
+      forwardedExecFiles.push({ file, args });
+      return { stdout: "ok", stderr: "" };
+    },
+    configurable: true,
+  });
+  const childProcessMock = {
+    spawn(command, args = [], options = {}) {
+      forwardedSpawns.push({ command, args, options });
+      const emitter = new EventEmitter();
+      emitter.pid = 4242;
+      emitter.unref = () => emitter;
+      emitter.kill = () => true;
+      queueMicrotask(() => emitter.emit("spawn"));
+      return emitter;
+    },
+    execFile: mockExecFile,
+  };
+
   const sandbox = {
     require: (id) =>
       ({
@@ -121,6 +163,9 @@ function runInstancePatchWithFetch({
           join: (...parts) => parts.join("/"),
           basename: (value) => value.split("/").at(-1),
         },
+        "node:child_process": childProcessMock,
+        "node:events": { EventEmitter },
+        "node:util": util,
         electron,
         "./provider-fixture.cjs": {
           loadProviderFixture: () => null,
@@ -131,6 +176,7 @@ function runInstancePatchWithFetch({
     URL,
     Request,
     fetch: mockInnerFetch,
+    queueMicrotask,
   };
   sandbox.globalThis = sandbox;
 
@@ -141,8 +187,11 @@ function runInstancePatchWithFetch({
 
   return {
     fetch: sandbox.fetch,
+    childProcess: childProcessMock,
     releaseScoreboardReads: sandbox.__nestorReleaseScoreboardReads,
     forwardedCalls,
+    forwardedSpawns,
+    forwardedExecFiles,
     logs,
   };
 }
@@ -623,4 +672,211 @@ test("createCompanionPairingClientCrypto derives valid P-256 key and matching pr
   const clientProofs = client.computeProofs({ relayNonce, relayKey });
   assert.equal(clientProofs.expectedRelayProof, serverRelayProof);
   assert.equal(clientProofs.extensionProof, serverExpectedExtensionProof);
+});
+
+test("scanForRawDevText catches internal resume field keys while ignoring ordinary colon prose", () => {
+  const cleanProse =
+    "Interview time: 10:30 CET\nSection: Summary\nEntry: Experience at Northwind Studio\nIdentity: verified";
+  assert.deepEqual(scanForRawDevText(cleanProse), []);
+
+  for (const sample of [
+    "Last revision · section:summary:text",
+    "Changed entry:experience:exp_1:bullet:b_1 in draft",
+    "Field identity:contact:email updated",
+  ]) {
+    const hits = scanForRawDevText(sample);
+    assert.ok(
+      hits.some((h) => h.rule === "internal_resume_field_key"),
+      `Expected internal_resume_field_key hit for: ${sample} (got ${JSON.stringify(hits)})`,
+    );
+  }
+});
+
+test("instance-patch blocks external system Chrome/browser spawns in replica/block mode while allowing Node/Electron/Playwright", async () => {
+  for (const netMode of ["replica", "block"]) {
+    const ctx = runInstancePatchWithFetch({ netMode });
+
+    const waitSpawnError = (child) =>
+      new Promise((resolve, reject) => {
+        child.once("error", resolve);
+        child.once("spawn", () =>
+          reject(new Error("Expected external browser spawn to be blocked")),
+        );
+      });
+
+    // External system browsers & --profile-directory= against real user profiles MUST be blocked
+    const blockedCalls = [
+      [
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        ["--profile-directory=Profile 6"],
+      ],
+      [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ["--profile-directory=Default"],
+      ],
+      [
+        "/usr/bin/open",
+        [
+          "-g",
+          "-n",
+          "-a",
+          "/Applications/Google Chrome.app",
+          "--args",
+          "--profile-directory=Profile 6",
+        ],
+      ],
+      ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", []],
+      ["C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", []],
+      ["C:\\Users\\ebrar\\AppData\\Local\\Arc\\Arc.exe", []],
+      ["/usr/bin/chromium", ["https://example.com"]],
+    ];
+
+    for (const [cmd, args] of blockedCalls) {
+      const err = await waitSpawnError(ctx.childProcess.spawn(cmd, args));
+      assert.equal(err.code, "NESTOR_EXTERNAL_BROWSER_BLOCKED");
+    }
+
+    // execFile (both callback and promisified) MUST also block external browsers
+    const execErr = await new Promise((resolve) => {
+      ctx.childProcess.execFile(
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        ["--profile-directory=Profile 6"],
+        (err) => resolve(err),
+      );
+    });
+    assert.equal(execErr?.code, "NESTOR_EXTERNAL_BROWSER_BLOCKED");
+
+    const execFileAsync = util.promisify(ctx.childProcess.execFile);
+    await assert.rejects(
+      () =>
+        execFileAsync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", []),
+      (err) => err?.code === "NESTOR_EXTERNAL_BROWSER_BLOCKED",
+    );
+
+    assert.equal(ctx.forwardedSpawns.length, 0);
+    assert.equal(ctx.forwardedExecFiles.length, 0);
+
+    const blockedLogs = ctx.logs.filter(
+      (l) =>
+        l.file.endsWith("blocked-requests.jsonl") &&
+        l.entry.type === "external-browser-spawn",
+    );
+    assert.equal(blockedLogs.length, blockedCalls.length + 2);
+
+    // Ordinary Node, Electron, Playwright isolated browsers, and OS helpers MUST pass through!
+    const allowedCalls = [
+      ["/usr/local/bin/node", ["worker.js"]],
+      [
+        "/Users/test/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+        ["--type=renderer"],
+      ],
+      [
+        "/Users/test/Library/Caches/ms-playwright/chromium-1148/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        ["--headless=new"],
+      ],
+      [
+        "powershell.exe",
+        ["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\""],
+      ],
+    ];
+    for (const [cmd, args] of allowedCalls) {
+      await new Promise((resolve, reject) => {
+        const child = ctx.childProcess.spawn(cmd, args);
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+    }
+    assert.equal(ctx.forwardedSpawns.length, allowedCalls.length);
+  }
+
+  // Live mode NEVER installs the external browser spawn guard
+  const liveCtx = runInstancePatchWithFetch({
+    netMode: "live",
+    authorized: "1",
+  });
+  await new Promise((resolve, reject) => {
+    const child = liveCtx.childProcess.spawn(
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      ["--profile-directory=Profile 6"],
+    );
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  assert.equal(liveCtx.forwardedSpawns.length, 1);
+});
+
+test("computeNextScrollDirection reverses cleanly before 0 and maxScrollTop without jamming", () => {
+  // Simulate Shortlisted pane with maxScrollTop = 479px and 24px wheel steps (Astra 6.3 regression!)
+  const maxScrollTop = 479;
+  const stepPx = 24;
+  let scrollTop = 0;
+  let direction = 1;
+  let reversals = 0;
+  let staticTicks = 0;
+  let maxObserved = 0;
+
+  for (let tick = 0; tick < 120; tick += 1) {
+    const decision = computeNextScrollDirection({
+      scrollTop,
+      maxScrollTop,
+      direction,
+      stepPx,
+    });
+    if (decision.reversed) reversals += 1;
+    direction = decision.direction;
+    const nextTop = Math.max(0, Math.min(maxScrollTop, scrollTop + decision.deltaY));
+    if (nextTop === scrollTop) staticTicks += 1;
+    scrollTop = nextTop;
+    maxObserved = Math.max(maxObserved, scrollTop);
+  }
+
+  assert.equal(staticTicks, 0, "Scroll loop must never jam against 0 or maxScrollTop");
+  assert.ok(reversals >= 4, `Expected multiple clean reversals, got ${reversals}`);
+  assert.ok(
+    maxObserved > 350 && maxObserved < maxScrollTop,
+    `Expected reversal cleanly before maxScrollTop=479 (maxObserved=${maxObserved})`,
+  );
+
+  // Starting already at maxScrollTop immediately reverses upward
+  const atBottom = computeNextScrollDirection({
+    scrollTop: 479,
+    maxScrollTop: 479,
+    direction: 1,
+    stepPx: 24,
+  });
+  assert.equal(atBottom.direction, -1);
+  assert.equal(atBottom.deltaY, -24);
+  assert.equal(atBottom.reversed, true);
+
+  // Near top while moving up reverses cleanly back down before hitting 0
+  const nearTop = computeNextScrollDirection({
+    scrollTop: 48,
+    maxScrollTop: 479,
+    direction: -1,
+    stepPx: 24,
+  });
+  assert.equal(nearTop.direction, 1);
+  assert.equal(nearTop.deltaY, 24);
+  assert.equal(nearTop.reversed, true);
+});
+
+test("computeSmoothnessFrameMetrics retains perFrameGapsMs summary and >100ms timestamps", () => {
+  const startedAt = 1_700_000_000_000;
+  const frames = [
+    { tsMs: startedAt + 0, receivedAtMs: startedAt + 0 },
+    { tsMs: startedAt + 33, receivedAtMs: startedAt + 33 },
+    { tsMs: startedAt + 66, receivedAtMs: startedAt + 66 },
+    { tsMs: startedAt + 216, receivedAtMs: startedAt + 216 }, // 150ms gap
+    { tsMs: startedAt + 250, receivedAtMs: startedAt + 250 },
+  ];
+  const endedAt = startedAt + 270; // 20ms trailing gap
+  const metrics = computeSmoothnessFrameMetrics(frames, startedAt, endedAt);
+
+  assert.equal(metrics.perFrameGapsMs.count, 5);
+  assert.equal(metrics.perFrameGapsMs.p50Ms, 33);
+  assert.equal(metrics.perFrameGapsMs.maxMs, 150);
+  assert.equal(metrics.perFrameGapsMs.over100msCount, 1);
+  assert.equal(metrics.perFrameGapsMs.over100msTimestamps.length, 1);
+  assert.equal(metrics.perFrameGapsMs.over100msTimestamps[0].gapMs, 150);
+  assert.equal(metrics.perFrameGapsMs.over100msTimestamps[0].trailing, false);
 });

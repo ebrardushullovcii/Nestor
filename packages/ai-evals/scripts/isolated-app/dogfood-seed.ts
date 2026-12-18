@@ -16,6 +16,8 @@ import {
   ResumeDraftSchema,
   ResumeImportFieldCandidateSchema,
   ResumeImportRunSchema,
+  SubmissionIdempotencyRecordSchema,
+  SubmissionOutcomeRecordSchema,
   createFreshStartCandidateProfile,
   normalizeEmployerKey,
   type FoundJob,
@@ -1898,63 +1900,155 @@ export async function seedDogfoodWorkspace(input: {
       );
 
       // 4) Two adjacent core Check uncertain sends rows (Row 1 AI-checked, Row 2 unchecked)
-      const makeCheckedOutcome = (key: string, dest: string) => ({
-        idempotencyKey: key,
-        outcome: "uncertain",
-        attemptedAt: BASE_ISO,
-        verifiedAt: BASE_ISO,
-        evidence: [
-          {
-            kind: "receipt_check",
-            observedAt: BASE_ISO,
-            destination: dest,
-            summary:
-              "AI checked the employer portal and mailbox but could not confirm whether the submission was recorded.",
-            receiptCheck: {
-              checkedAt: BASE_ISO,
-              result: "unclear",
-              summary: "No confirmation banner or receipt email observed yet.",
-            },
-          },
-        ],
-      });
-      const makeUncheckedOutcome = (key: string, dest: string) => ({
-        idempotencyKey: key,
-        outcome: "uncertain",
-        attemptedAt: BASE_ISO,
-        verifiedAt: null,
-        evidence: [
-          {
-            kind: "network_timeout",
-            observedAt: BASE_ISO,
-            destination: dest,
-            summary:
-              "Submit button was pressed before the confirmation response finished.",
-          },
-        ],
-      });
+      const insertSendKeyStmt = store.sql(
+        `INSERT INTO send_keys (id, idempotency_key, preflight_id, value)
+         VALUES (?, ?, ?, ?)`,
+      );
+      const insertSendOutcomeStmt = store.sql(
+        `INSERT INTO send_outcomes (id, job_id, value)
+         VALUES (?, ?, ?)`,
+      );
+      const attachAppOutcomeStmt = store.sql(
+        `UPDATE applications
+         SET submission_outcome_id = ?, submission_outcome_json = ?
+         WHERE id = ?`,
+      );
 
-      const checkedOutcome = makeCheckedOutcome(
-        "dogfood-uncertain-checked-1",
-        `${replicaOrigin}/greenhouse/apply/9`,
-      );
-      const uncheckedOutcome = makeUncheckedOutcome(
-        "dogfood-uncertain-unchecked-2",
-        `${replicaOrigin}/greenhouse/apply/10`,
-      );
-      const u1 = insertApp(uncertainCheckedJobId!, "uncertain", {
-        attempt: 1,
+      const seedUncertainSendApplication = ({
+        jobId,
+        key,
+        dest,
+        checked,
+        queuedAt,
+        updatedAt,
+        error,
+      }: {
+        jobId: number;
+        key: string;
+        dest: string;
+        checked: boolean;
+        queuedAt?: number;
+        updatedAt: number;
+        error: string;
+      }): number => {
+        const appId = insertApp(jobId, "uncertain", {
+          attempt: 1,
+          queuedAt,
+          updatedAt,
+          error,
+        });
+        const parsedDest = new URL(dest);
+        const destination = {
+          origin: parsedDest.origin,
+          safePath: parsedDest.pathname || "/",
+        };
+        const lineage = {
+          preflightId: `preflight_${key}`,
+          idempotencyKey: key,
+          authorityEnvelopeId: `application_${appId}`,
+          authorityRevision: 1,
+          runId: `application_run_${appId}`,
+          jobId: String(jobId),
+          resultId: `application_${appId}_attempt_1`,
+          applicationRecordId: `application_${appId}`,
+        };
+        const receipt = SubmissionOutcomeRecordSchema.parse({
+          id: `outcome_${key}`,
+          ...lineage,
+          outcome: "outcome_uncertain",
+          attemptedAt: BASE_ISO,
+          verifiedAt: null,
+          evidence: [
+            checked
+              ? {
+                  id: `ev_${key}_1`,
+                  kind: "employer_site_state",
+                  observedAt: BASE_ISO,
+                  destination,
+                  receiptCheck: {
+                    automatic: false,
+                    investigations: [
+                      {
+                        channel: "employer_site",
+                        result: "inconclusive",
+                        observedPage: destination,
+                      },
+                      {
+                        channel: "mailbox",
+                        result: "no_receipt_observed",
+                      },
+                    ],
+                  },
+                  artifactRefId: null,
+                  summary:
+                    "AI checked the employer portal and mailbox but could not confirm whether the submission was recorded.",
+                }
+              : {
+                  id: `ev_${key}_1`,
+                  kind: "employer_site_state",
+                  observedAt: BASE_ISO,
+                  destination,
+                  artifactRefId: null,
+                  summary:
+                    "Submit button was pressed before the confirmation response finished.",
+                },
+          ],
+          retry: {
+            eligible: false,
+            blockReason: "outcome_uncertain",
+          },
+          ...(checked
+            ? {}
+            : {
+                browserAction: {
+                  reason: "network_timeout",
+                  detail:
+                    "Submit button was pressed before the confirmation response finished.",
+                  actionAttempted: true,
+                  actionIssued: true,
+                  actionCompleted: false,
+                },
+              }),
+        });
+        const keyRecord = SubmissionIdempotencyRecordSchema.parse({
+          id: `send_key_${key}`,
+          ...lineage,
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: BASE_ISO,
+          updatedAt: BASE_ISO,
+          armedAt: BASE_ISO,
+          outcomeId: receipt.id,
+          outcome: "outcome_uncertain",
+          revokedAt: null,
+        });
+        const receiptJson = JSON.stringify(receipt);
+        insertSendKeyStmt.run(
+          keyRecord.id,
+          keyRecord.idempotencyKey,
+          keyRecord.preflightId,
+          JSON.stringify(keyRecord),
+        );
+        insertSendOutcomeStmt.run(receipt.id, receipt.jobId, receiptJson);
+        attachAppOutcomeStmt.run(receipt.id, receiptJson, appId);
+        return appId;
+      };
+
+      const u1 = seedUncertainSendApplication({
+        jobId: uncertainCheckedJobId!,
+        key: "dogfood-uncertain-checked-1",
+        dest: `${replicaOrigin}/greenhouse/apply/9`,
+        checked: true,
         updatedAt: nowMs - 1_000,
         error: "Submission confirmation could not be verified automatically.",
-        outcomeId: checkedOutcome.idempotencyKey,
-        outcomeJson: JSON.stringify(checkedOutcome),
       });
-      const u2 = insertApp(uncertainUncheckedJobId!, "uncertain", {
-        attempt: 1,
+      const u2 = seedUncertainSendApplication({
+        jobId: uncertainUncheckedJobId!,
+        key: "dogfood-uncertain-unchecked-2",
+        dest: `${replicaOrigin}/greenhouse/apply/10`,
+        checked: false,
         updatedAt: nowMs - 2_000,
         error: "Submission timed out after pressing Submit.",
-        outcomeId: uncheckedOutcome.idempotencyKey,
-        outcomeJson: JSON.stringify(uncheckedOutcome),
       });
       uncertainAppIds.push(u1, u2);
 
@@ -2141,20 +2235,17 @@ export async function seedDogfoodWorkspace(input: {
         const ts = nowMs - (i + 5) * 30_000;
         const key = `dogfood-storm-uncertain-${i + 3}`;
         const dest = `${replicaOrigin}/greenhouse/apply/${1 + (i % 10)}`;
-        const outcome =
-          i % 2 === 0
-            ? makeCheckedOutcome(key, dest)
-            : makeUncheckedOutcome(key, dest);
-        const uId = insertApp(jobId, "uncertain", {
-          attempt: 1,
+        const checked = i % 2 === 0;
+        const uId = seedUncertainSendApplication({
+          jobId,
+          key,
+          dest,
+          checked,
           queuedAt: ts - 180_000,
           updatedAt: ts,
-          error:
-            i % 2 === 0
-              ? "AI receipt check remained inconclusive; verify manually."
-              : "Network interrupted immediately after pressing Submit.",
-          outcomeId: key,
-          outcomeJson: JSON.stringify(outcome),
+          error: checked
+            ? "AI receipt check remained inconclusive; verify manually."
+            : "Network interrupted immediately after pressing Submit.",
         });
         uncertainAppIds.push(uId);
       }

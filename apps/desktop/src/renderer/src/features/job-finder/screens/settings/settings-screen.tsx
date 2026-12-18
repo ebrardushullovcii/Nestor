@@ -181,6 +181,12 @@ export const SETTINGS_SCROLL_SPY_TOLERANCE_PX = 4;
 
 // Scroll input that means the person is moving the page themselves, which
 // ends the hold a tab click puts on the current-tab marker.
+/**
+ * How long after a tab click a scroll position at the very top still counts
+ * as the click's own scroll not having started yet.
+ */
+const SETTINGS_HOLD_TOP_RELEASE_MS = 400;
+
 const SETTINGS_USER_SCROLL_EVENTS = [
   "wheel",
   "touchstart",
@@ -261,6 +267,13 @@ export function SettingsScreen(props: {
   // line, and the scroll that a click causes must not move the marker off
   // the tab that was clicked.
   const heldTabIdRef = useRef<string | null>(null);
+  // When the hold began, so a scroll back to the very top that no click
+  // caused (a programmatic `scrollTop = 0`, a scrollbar drag) can end it.
+  const heldAtRef = useRef(0);
+  const holdTab = (tabId: string) => {
+    heldTabIdRef.current = tabId;
+    heldAtRef.current = performance.now();
+  };
 
   useLayoutEffect(() => {
     // A hash names a whole section or one group inside it (Find jobs links to
@@ -280,7 +293,7 @@ export function SettingsScreen(props: {
           document.getElementById(section.id)?.contains(target) === true),
     );
     if (owningSection && focusSettingsSection(targetId)) {
-      heldTabIdRef.current = owningSection.tabId;
+      holdTab(owningSection.tabId);
       setActiveSectionId(owningSection.tabId);
     }
   }, [location.hash, location.key]);
@@ -296,10 +309,31 @@ export function SettingsScreen(props: {
     const scroller = root ? scrollParentOf(root) : null;
     if (!root || !scroller) return undefined;
     let frame = 0;
+    let recheck = 0;
     const update = () => {
       frame = 0;
       const held = heldTabIdRef.current;
-      if (held) {
+      const heldFor = performance.now() - heldAtRef.current;
+      // Back at the very top, the first section is in view whatever was
+      // clicked before: a held later tab is let go once the click's own
+      // scroll has had time to leave the top (it starts within a frame).
+      if (
+        held &&
+        held !== settingsTabs[0]?.id &&
+        scroller.scrollTop <= 1 &&
+        heldFor > SETTINGS_HOLD_TOP_RELEASE_MS
+      ) {
+        heldTabIdRef.current = null;
+      } else if (held) {
+        // At the top too soon to tell: look again once the window has passed,
+        // since a page that stays at the top sends no further scroll event.
+        if (held !== settingsTabs[0]?.id && scroller.scrollTop <= 1) {
+          window.clearTimeout(recheck);
+          recheck = window.setTimeout(
+            schedule,
+            SETTINGS_HOLD_TOP_RELEASE_MS - heldFor + 16,
+          );
+        }
         setActiveSectionId(held);
         return;
       }
@@ -333,8 +367,12 @@ export function SettingsScreen(props: {
     // At scrollTop 0 the first section is already active. When returning to
     // a kept Settings page at the top without a hash, reset the active tab.
     if (scroller.scrollTop > 0) schedule();
-    else if (!locationHashRef.current) setActiveSectionId(settingsTabs[0]!.id);
+    else if (!locationHashRef.current) {
+      heldTabIdRef.current = null;
+      setActiveSectionId(settingsTabs[0]!.id);
+    }
     return () => {
+      window.clearTimeout(recheck);
       scroller.removeEventListener("scroll", schedule);
       for (const type of SETTINGS_USER_SCROLL_EVENTS)
         scroller.removeEventListener(type, releaseHeldTab);
@@ -451,7 +489,7 @@ export function SettingsScreen(props: {
       return;
     }
 
-    heldTabIdRef.current = sectionId;
+    holdTab(sectionId);
     setActiveSectionId(sectionId);
   };
 

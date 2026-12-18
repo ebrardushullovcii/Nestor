@@ -1132,7 +1132,7 @@ export function ResumePane(props: {
           you and out-of-date notices never crush the resume below 55%
           viewport height at 1280x720. Each is one line; its full sentence is
           in the tooltip and its action and dismiss stay on the line. */}
-      <CompactNoteStrip>
+      <CompactNoteStrip key={`notes:${job.id}`}>
         {props.eligibilityNote ? (
           <CompactNote
             dataAttributes={{ "data-shortlist-eligibility": "" }}
@@ -1168,6 +1168,7 @@ export function ResumePane(props: {
             className="flex min-w-0 flex-1 items-center gap-1.5 bg-(--warning-surface) px-2.5 py-0.5 text-xs leading-5 text-(--warning-text)"
             data-aggressive-approval-banner
             data-aggressive-approval-compact={showChanges ? "true" : undefined}
+            key={`aggressive:${job.id}`}
             role="status"
           >
             <span
@@ -1214,6 +1215,7 @@ export function ResumePane(props: {
           <div
             className="flex min-w-0 flex-1 items-center gap-1.5 bg-(--warning-surface) px-2.5 py-0.5 text-xs leading-5 text-(--warning-text)"
             data-employer-needs-you-callout={props.employerNeedsYou.employerKey}
+            key={`employer:${job.id}`}
             role="status"
           >
             <span className="min-w-0 flex-1 truncate" title={employerText}>
@@ -1242,6 +1244,7 @@ export function ResumePane(props: {
           <div
             className="flex min-w-0 flex-1 items-center gap-1.5 bg-(--warning-surface) px-2.5 py-0.5 text-xs leading-5 text-(--warning-text)"
             data-resume-stale-banner
+            key={`stale:${job.id}`}
             role="status"
           >
             <span className="min-w-0 flex-1 truncate" title={staleText}>
@@ -1324,6 +1327,7 @@ export function ResumePane(props: {
           showLetter && "hidden",
         )}
         data-resume-content
+        key={`content:${job.id}`}
       >
         {writing && level !== "original" && pendingLevel !== "original" ? (
           // The written page's frame, kept while it is written, so the page

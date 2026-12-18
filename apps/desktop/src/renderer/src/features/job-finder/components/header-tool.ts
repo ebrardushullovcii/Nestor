@@ -43,12 +43,17 @@ export const HEADER_TOOL_ICON_CLASS = "relative inline-flex size-4 shrink-0";
 export const HEADER_TOOL_INLINE_COUNT_CLASS =
   "inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs leading-none font-medium tabular-nums";
 /**
- * The fixed room a count takes in its tool's row: wide enough for a
- * two-digit pill, so 0 → 1 → 99 keeps every tool where it was. Longer
- * figures (rare) grow the slot rather than clip.
+ * The fixed room a count takes in its tool's row: one 20px slot, so 0 → 1 →
+ * 99 keeps every tool where it was. A two-digit pill (about 26px) is drawn
+ * from the slot's start and runs into the button's own 8px end padding
+ * instead of widening the slot, so an empty slot leaves a small blank
+ * rather than a wide gap before the next tool. Longer figures (rare) sit
+ * in the row and grow the slot rather than clip.
  */
 export const HEADER_TOOL_COUNT_SLOT_CLASS =
-  "inline-flex h-4.5 min-w-7 shrink-0 items-center justify-start";
+  "relative inline-flex h-4.5 min-w-5 shrink-0 items-center justify-start";
+/** A count of up to two characters, drawn over the slot (see above). */
+export const HEADER_TOOL_COUNT_OVERLAY_CLASS = "absolute top-0 left-0";
 export const HEADER_TOOL_COUNT_NEUTRAL_CLASS =
   "border border-(--border-strong) bg-(--shell-header-bg) text-foreground";
 export const HEADER_TOOL_COUNT_ATTENTION_CLASS =
