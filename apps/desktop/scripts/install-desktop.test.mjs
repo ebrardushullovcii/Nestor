@@ -1,4 +1,15 @@
 import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
   buildInstallPlan,
@@ -8,6 +19,7 @@ import {
   parseHdiutilMountPoint,
   parseInstallArgs,
   parseWindowsUninstallInstallLocation,
+  prepareExecutablePnpmShim,
   resolveSigningEnv,
   selectInstallerArtifact,
 } from "./install-desktop.mjs";
@@ -227,4 +239,62 @@ test("process and platform output parsers handle macOS and Windows formats", () 
     parseWindowsUninstallInstallLocation(regOutput),
     "D:\\Apps\\Nestor",
   );
+});
+
+test("prepareExecutablePnpmShim wraps shebang-less pnpm shims on POSIX and leaves shebang/native binaries untouched", () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), "install-desktop-test-"));
+  try {
+    const shebanglessDir = path.join(tempRoot, "shebangless");
+    const shebangDir = path.join(tempRoot, "shebang");
+    const binaryDir = path.join(tempRoot, "binary");
+    mkdirSync(shebanglessDir);
+    mkdirSync(shebangDir);
+    mkdirSync(binaryDir);
+
+    const shebanglessPnpm = path.join(shebanglessDir, "pnpm");
+    writeFileSync(shebanglessPnpm, "# comment\necho ok\n", "utf8");
+    chmodSync(shebanglessPnpm, 0o755);
+
+    const shebangPnpm = path.join(shebangDir, "pnpm");
+    writeFileSync(shebangPnpm, "#!/bin/sh\necho ok\n", "utf8");
+    chmodSync(shebangPnpm, 0o755);
+
+    const binaryPnpm = path.join(binaryDir, "pnpm");
+    writeFileSync(binaryPnpm, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00]));
+    chmodSync(binaryPnpm, 0o755);
+
+    const wrapped = prepareExecutablePnpmShim(
+      { PATH: shebanglessDir },
+      { platform: "darwin" },
+    );
+    try {
+      assert.equal(wrapped.shimmed, true);
+      assert.ok(wrapped.shimPath && existsSync(wrapped.shimPath));
+      assert.match(readFileSync(wrapped.shimPath, "utf8"), /^#!\/bin\/sh\n/);
+      assert.ok(wrapped.env.PATH.startsWith(path.dirname(wrapped.shimPath)));
+    } finally {
+      wrapped.cleanup();
+    }
+    assert.equal(existsSync(wrapped.shimPath), false);
+
+    const alreadyShebang = prepareExecutablePnpmShim(
+      { PATH: shebangDir },
+      { platform: "darwin" },
+    );
+    assert.equal(alreadyShebang.shimmed, false);
+
+    const nativeBinary = prepareExecutablePnpmShim(
+      { PATH: binaryDir },
+      { platform: "darwin" },
+    );
+    assert.equal(nativeBinary.shimmed, false);
+
+    const winNoop = prepareExecutablePnpmShim(
+      { PATH: shebanglessDir },
+      { platform: "win32" },
+    );
+    assert.equal(winNoop.shimmed, false);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
