@@ -48,13 +48,13 @@ export function BoardCheckNotice({ onReview }: { onReview: () => void }) {
     <div
       inert={!visible}
       aria-hidden={!visible}
-      className={`-mt-2 grid min-w-0 transition-[grid-template-rows,opacity] duration-(--duration-base) ease-(--ease-standard) motion-reduce:transition-none ${visible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
+      className={`-mt-1.5 grid min-w-0 transition-[grid-template-rows,opacity] duration-(--duration-base) ease-(--ease-standard) motion-reduce:transition-none ${visible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
     >
       <div className="min-h-0 overflow-clip">
         {count ? (
           <div
             role="status"
-            className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1.5 text-xs text-foreground-soft"
+            className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1 text-xs text-foreground-soft"
           >
             <ListChecks aria-hidden className="size-3.5 shrink-0 text-primary" />
             <p className="min-w-0 flex-1 text-foreground">

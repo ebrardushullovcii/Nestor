@@ -643,7 +643,7 @@ export function ApplicationsScreen() {
       // Save view pack into two rows at 1280px instead of each group opening
       // its own row. The groups keep their roles and names (`contents` only
       // drops their box).
-      className="@container/filters flex min-w-0 flex-wrap items-center gap-1.5"
+      className="@container/filters flex min-w-0 flex-wrap items-center gap-1"
       data-application-filters
     >
       <div className="contents" role="group" aria-label="Quick filters">
@@ -834,7 +834,7 @@ export function ApplicationsScreen() {
       {naming === null ? (
         <Button
           aria-label="Save view"
-          className="ml-auto h-7 shrink-0 px-2.5 text-xs has-[>svg]:px-2"
+          className="ml-auto h-6 shrink-0 px-2 text-xs has-[>svg]:px-1.5"
           data-save-view
           onClick={() => setNaming("")}
           size="toolbar"
@@ -916,9 +916,9 @@ export function ApplicationsScreen() {
       }
       lockContentHeight
       lockStacked={prefs.layout !== "board"}
-      topClassName="pb-1.5"
+      topClassName="pb-1"
       topContent={
-        <div className="flex min-w-0 flex-col gap-2" ref={headerRef}>
+        <div className="flex min-w-0 flex-col gap-1.5" ref={headerRef}>
           {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={
@@ -1315,7 +1315,7 @@ function FilterChip(props: {
       className={cn(
         FILTER_CHIP_CLASS,
         // A compact pill: every stage stays inline in two rows at 1280px.
-        "h-7 gap-1 px-2.5 text-xs",
+        "h-6 gap-1 px-2 text-xs",
         props.active && FILTER_CHIP_ACTIVE_CLASS,
       )}
       onClick={props.onClick}

@@ -830,7 +830,7 @@ export function SearchStatus(props: {
         </p>
       ) : progress ? (
         <FitText
-          boxClassName="min-w-0 flex-[1_1_10rem]"
+          boxClassName="min-w-0 flex-1"
           candidates={[
             progress.text,
             progressParts.slice(0, 2).join(" · "),
@@ -847,7 +847,7 @@ export function SearchStatus(props: {
         <span className="flex-1" data-status-spacer />
       ) : (
         <FitText
-          boxClassName="min-w-0 flex-[1_1_10rem]"
+          boxClassName="min-w-0 flex-1"
           candidates={[...new Set(idle)]}
           className={cn(
             "text-(length:--text-small)",
@@ -897,7 +897,7 @@ export function SearchStatus(props: {
       ) : scoreDeferred && props.onRescoreMissingStale ? (
         <Button
           className="shrink-0"
-          size="toolbar"
+          size="xs"
           type="button"
           variant="outline"
           onClick={props.onRescoreMissingStale}

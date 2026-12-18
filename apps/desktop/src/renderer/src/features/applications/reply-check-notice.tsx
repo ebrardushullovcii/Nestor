@@ -48,7 +48,7 @@ export function ReplyCheckNotice(props: {
 
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1.5 text-xs text-foreground-soft"
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1 text-xs text-foreground-soft"
       data-reply-check-notice
       role="status"
     >
