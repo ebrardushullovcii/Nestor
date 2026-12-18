@@ -2,14 +2,20 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
+  closeSync,
+  readSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -502,6 +508,103 @@ function assertNotRunning(platform, installTarget) {
   }
 }
 
+function isShebanglessTextScript(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+    const header = Buffer.alloc(4);
+    const bytesRead = readSync(fd, header, 0, 4, 0);
+    if (bytesRead < 2) return false;
+    // Direct shebang script (`#!`)
+    if (header[0] === 0x23 && header[1] === 0x21) return false;
+    // ELF binary (`\x7fELF`)
+    if (
+      bytesRead >= 4 &&
+      header[0] === 0x7f &&
+      header[1] === 0x45 &&
+      header[2] === 0x4c &&
+      header[3] === 0x46
+    ) {
+      return false;
+    }
+    // Mach-O / fat universal binary magics
+    if (bytesRead >= 4) {
+      const magicBe = header.readUInt32BE(0);
+      if (
+        magicBe === 0xfeedface ||
+        magicBe === 0xfeedfacf ||
+        magicBe === 0xcefaedfe ||
+        magicBe === 0xcffaedfe ||
+        magicBe === 0xcafebabe ||
+        magicBe === 0xbebafeca
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* Ignore close error. */
+      }
+    }
+  }
+}
+
+function findCommandOnPath(commandName, pathValue) {
+  for (const dir of String(pathValue ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, commandName);
+    try {
+      if (statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      /* Entry missing or unreadable. */
+    }
+  }
+  return null;
+}
+
+/**
+ * pnpm 11's fallback bin shim is intentionally shebang-less so native binaries
+ * can replace it cleanly, but macOS execve() returns ENOEXEC when spawned
+ * directly without a shell (affecting both this script and electron-builder's
+ * PnpmNodeModulesCollector). Wrap it in a temporary #!/bin/sh launcher on PATH.
+ */
+export function prepareExecutablePnpmShim(
+  env = process.env,
+  { platform = process.platform } = {},
+) {
+  const noop = { env, shimmed: false, cleanup: () => {} };
+  if (platform === "win32") return noop;
+
+  const pnpmPath = findCommandOnPath("pnpm", env.PATH);
+  if (!pnpmPath || !isShebanglessTextScript(pnpmPath)) return noop;
+
+  const shimDir = mkdtempSync(path.join(os.tmpdir(), "nestor-pnpm-shim-"));
+  const shimPath = path.join(shimDir, "pnpm");
+  const escaped = pnpmPath.replaceAll("'", "'\\''");
+  writeFileSync(shimPath, `#!/bin/sh\nexec /bin/sh '${escaped}' "$@"\n`, "utf8");
+  chmodSync(shimPath, 0o755);
+
+  return {
+    env: {
+      ...env,
+      PATH: env.PATH ? `${shimDir}${path.delimiter}${env.PATH}` : shimDir,
+    },
+    shimmed: true,
+    shimPath,
+    cleanup: () => {
+      rmSync(shimDir, { recursive: true, force: true });
+    },
+  };
+}
+
 async function runProcess(command, args, options = {}) {
   const needsShell =
     process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command);
@@ -729,13 +832,20 @@ export async function main(argv = process.argv.slice(2)) {
 
   if (plan.buildCommand) {
     const signing = resolveSigningEnv(options, process.env);
+    const pnpmShim = prepareExecutablePnpmShim(signing.env, {
+      platform: plan.platform,
+    });
     process.stdout.write(
       `Building Nestor via ${plan.packageScript} (${signing.signingDisabled ? "unsigned local build" : "signing enabled"})...\n`,
     );
-    await runProcess(plan.buildCommand.command, plan.buildCommand.args, {
-      cwd: plan.repoRoot,
-      env: signing.env,
-    });
+    try {
+      await runProcess(plan.buildCommand.command, plan.buildCommand.args, {
+        cwd: plan.repoRoot,
+        env: pnpmShim.env,
+      });
+    } finally {
+      pnpmShim.cleanup();
+    }
   }
 
   const selectedArtifact = selectInstallerArtifact(
