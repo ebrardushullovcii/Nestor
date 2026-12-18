@@ -24,10 +24,55 @@ export type ProfileSetupReviewItemDisplay = ProfileSetupReviewItem & {
   statusSource: "saved" | "draft";
 };
 
+/**
+ * Reasons stored with older review items, in the system's words rather than
+ * the person's. Items saved before the rewording still carry them, so they
+ * are shown in the current wording.
+ */
+const LEGACY_IMPORT_REVIEW_REASONS: Readonly<Record<string, string>> = {
+  "Imported profile details need confirmation before discovery, resumes, and applications rely on them everywhere.":
+    "Found in your resume — confirm if this matches your profile.",
+  "Targeting details need review so discovery avoids generic or mismatched searches.":
+    "Found in your resume — check if you want to use this for job searches.",
+  "This imported suggestion should be reviewed before setup is complete.":
+    "Found in your resume — check it before saving.",
+};
+
+/**
+ * A resume suggestion that suggests nothing: the import found no value for
+ * the field. Older imports stored these as review items, which showed an
+ * empty card whose Confirm saved nothing. A choice between readings still
+ * has something to pick, so it stays.
+ */
+export function isEmptyImportSuggestionItem(
+  item: Pick<ProfileSetupReviewItem, "proposedValue"> &
+    Partial<Pick<ProfileSetupReviewItem, "sourceCandidateId">>,
+  candidate?: { conflictChoices?: readonly unknown[] | null } | null,
+): boolean {
+  return (
+    Boolean(item.sourceCandidateId) &&
+    !item.proposedValue?.trim() &&
+    (candidate?.conflictChoices?.length ?? 0) < 2
+  );
+}
+
 export function getProfileSetupReviewItemCopy(
   item: Pick<ProfileSetupReviewItem, "label" | "reason" | "target"> &
     Partial<Pick<ProfileSetupReviewItem, "sourceCandidateId">>,
 ): { label: string; reason: string } {
+  const reason = LEGACY_IMPORT_REVIEW_REASONS[item.reason];
+  if (reason) {
+    return getProfileSetupReviewItemCopy({ ...item, reason });
+  }
+  // The control is called Hours (the person's word for part-time or full
+  // time); a suggestion for it says the same, so card and field match.
+  if (
+    item.target.domain === "search_preferences" &&
+    item.target.key === "employmentTypes" &&
+    item.label !== "Hours"
+  ) {
+    return getProfileSetupReviewItemCopy({ ...item, label: "Hours" });
+  }
   if (item.target.domain === "work_eligibility") {
     if (item.sourceCandidateId) {
       return { label: item.label, reason: item.reason };

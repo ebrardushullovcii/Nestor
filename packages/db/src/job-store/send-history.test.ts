@@ -10,7 +10,10 @@ import {
 } from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
 
-import { createApplicationStore } from "./applications";
+import {
+  createApplicationStore,
+  readFitCompanyApplicationHistory,
+} from "./applications";
 import { createDailyRunStore } from "./daily-run";
 import { createHomeStore } from "./home";
 import {
@@ -1154,4 +1157,65 @@ it("projects operator not_submitted to stopped with APPLICATION_NOT_SENT_BY_PERS
   });
   expect(restartedApps.getApplication(inconclusive.row.id)?.receiptCheckPending).toBeUndefined();
   expect(restartedApps.hasPendingReceiptCheck()).toBe(false);
+});
+
+it("never falls back to raw unsanitized jobs.url in applications.history or readFitCompanyApplicationHistory when sanitizeRecordedUrl rejects the URL", async () => {
+  const db = await onDisk();
+  const { added } = db.store.saveFoundJobs({
+    searchId: null,
+    jobs: [job(91), job(92)],
+  });
+  const [mailboxJob, jsJob] = added as [number, number];
+  const timestamp = Date.parse("2026-12-01T12:00:00.000Z");
+
+  db.store
+    .sql("UPDATE jobs SET company=?, title=?, url=? WHERE id=?")
+    .run(
+      "LeakGuardCo",
+      "Security Engineer",
+      "https://mail.google.com/mail/u/0/#inbox/private-token-123",
+      mailboxJob,
+    );
+  db.store
+    .sql("UPDATE jobs SET company=?, title=?, url=? WHERE id=?")
+    .run("LeakGuardCo", "AppSec Engineer", "javascript:alert(1)", jsJob);
+
+  db.store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+       VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?),
+              (?, 'autonomous_submit', 'failed', 1, ?, ?, NULL)`,
+    )
+    .run(mailboxJob, timestamp, timestamp, timestamp, jsJob, timestamp, timestamp);
+
+  const applications = createApplicationStore(db.store);
+  const appHistory = applications.history();
+  expect(
+    appHistory.applications.map((entry) => ({
+      jobId: entry.jobId,
+      url: entry.url,
+    })),
+  ).toEqual([
+    { jobId: mailboxJob, url: "" },
+    { jobId: jsJob, url: "" },
+  ]);
+
+  const fitHistory = readFitCompanyApplicationHistory(db.store, [
+    "LeakGuardCo",
+  ]);
+  const serialized = JSON.stringify(fitHistory.get("leakguardco"));
+  expect(serialized).not.toContain("mail.google.com");
+  expect(serialized).not.toContain("private-token-123");
+  expect(serialized).not.toContain("javascript:alert(1)");
+  expect(serialized).not.toContain('"url":""');
+  expect(fitHistory.get("leakguardco")?.priorSends[0]?.url).toBeUndefined();
+  expect("url" in (fitHistory.get("leakguardco")?.priorSends[0] ?? {})).toBe(
+    false,
+  );
+  expect(
+    fitHistory.get("leakguardco")?.recordedOutcomes?.[0]?.url,
+  ).toBeUndefined();
+  expect(
+    "url" in (fitHistory.get("leakguardco")?.recordedOutcomes?.[0] ?? {}),
+  ).toBe(false);
 });

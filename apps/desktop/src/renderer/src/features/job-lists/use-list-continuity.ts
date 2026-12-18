@@ -179,9 +179,15 @@ export function useListContinuity(options: {
       return;
     }
     pending.current = null;
-    offset.current = saved.top;
     const node = getScroller();
-    if (node) node.scrollTop = saved.top;
+    // If the person already scrolled while saved rows were replaying,
+    // keep their live scroll position instead of yanking them back.
+    if (node && node.scrollTop > 0 && saved.top === 0) {
+      offset.current = node.scrollTop;
+    } else {
+      offset.current = saved.top;
+      if (node) node.scrollTop = saved.top;
+    }
     if (saved.id && saved.sheet) actions.current.openSheet();
   }, [
     activeId,

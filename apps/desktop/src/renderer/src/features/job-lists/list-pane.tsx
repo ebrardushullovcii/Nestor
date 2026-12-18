@@ -1223,6 +1223,10 @@ const SKELETON_ROWS = 8;
 const EXIT_MS = 200;
 /** More rows than this leaving at once just go. */
 const MAX_EXITING = 40;
+/** More rows than this moving at once in a windowed list snap instead of sliding. */
+const MAX_WINDOWED_MOTION_ROWS = 3;
+/** Suppress row slide & auto-scroll for this long after user wheel/touch scroll. */
+const WHEEL_SUPPRESS_MS = 1000;
 
 interface ExitingRow<Row> {
   row: Row;
@@ -1313,6 +1317,8 @@ function useRowMotion<Row extends { id: number }>(
   windowed: boolean,
   drawnTops: { current: ReadonlyMap<number, number> },
   visibleRange: { current: { start: number; end: number } },
+  lastUserWheelAt: { current: number },
+  scrollRef: { current: HTMLDivElement | null },
   rowHeight: number,
   listKey: string,
 ): ReadonlyMap<number, RowMotionState> {
@@ -1321,32 +1327,28 @@ function useRowMotion<Row extends { id: number }>(
     motion: ReadonlyMap<number, RowMotionState>;
     generation: number;
     listKey: string;
-  }>({ rows, motion: EMPTY_MOTION, generation: 0, listKey });
+    rowHeight: number;
+  }>({ rows, motion: EMPTY_MOTION, generation: 0, listKey, rowHeight });
   const [clearedGen, setClearedGen] = useState(0);
 
   const computed = useMemo(() => {
     const prev = prevRef.current;
+    const wheeling =
+      performance.now() - lastUserWheelAt.current < WHEEL_SUPPRESS_MS;
     if (
       prev.listKey !== listKey ||
-      (prev.rows !== rows && (!windowed || loading || !prefersMotion()))
+      prev.rowHeight !== rowHeight ||
+      (prev.motion.size > 0 && wheeling) ||
+      (prev.rows !== rows && (!windowed || loading || !prefersMotion() || wheeling))
     ) {
-      return {
-        rows,
-        motion: EMPTY_MOTION,
-        generation: prev.generation + 1,
-        listKey,
-      };
+      return { rows, motion: EMPTY_MOTION, generation: prev.generation + 1, listKey, rowHeight };
     }
     if (prev.rows === rows) return prev;
 
     const before = new Map<number, number>();
-    for (let i = 0; i < prev.rows.length; i += 1) {
-      before.set(prev.rows[i]!.id, i);
-    }
+    for (let i = 0; i < prev.rows.length; i += 1) before.set(prev.rows[i]!.id, i);
     const still = new Set<number>();
-    for (let i = 0; i < rows.length; i += 1) {
-      still.add(rows[i]!.id);
-    }
+    for (let i = 0; i < rows.length; i += 1) still.add(rows[i]!.id);
     let left = 0;
     for (let i = 0; i < prev.rows.length; i += 1) {
       if (!still.has(prev.rows[i]!.id)) left += 1;
@@ -1355,8 +1357,7 @@ function useRowMotion<Row extends { id: number }>(
     let ordered = true;
     let last = -1;
     for (let i = 0; i < rows.length; i += 1) {
-      const id = rows[i]!.id;
-      const was = before.get(id);
+      const was = before.get(rows[i]!.id);
       if (was === undefined) {
         if (i < prev.rows.length) returned += 1;
         continue;
@@ -1366,60 +1367,48 @@ function useRowMotion<Row extends { id: number }>(
     }
     // The store can confirm a hide or shortlist while the rows are still
     // sliding. A refresh or an append leaves every existing slot intact.
-    // Keep the animation and its original expiry, but use the latest rows.
     if (ordered && left === 0 && returned === 0) return { ...prev, rows };
     const generation = prev.generation + 1;
     const motion = new Map<number, RowMotionState>();
-    if (
-      ordered &&
-      (left > 0 || returned > 0) &&
-      left <= MAX_EXITING &&
-      returned <= MAX_EXITING
-    ) {
+    // Animate only pure single-direction small moves (Shortlist/Hide or Undo
+    // of 1–3 rows). Background Search/Fit refreshes swap rows in and out,
+    // reorder, or shift bulk batches and must snap cleanly to item.start.
+    const singleDirection = (left > 0) !== (returned > 0);
+    const { start: visStart, end: visEnd } = visibleRange.current;
+    const hasVisibleRange = visEnd > visStart;
+    const maxShift = hasVisibleRange
+      ? Math.min(MAX_WINDOWED_MOTION_ROWS, Math.max(1, visEnd - visStart - 1))
+      : MAX_WINDOWED_MOTION_ROWS;
+    if (ordered && singleDirection && left <= maxShift && returned <= maxShift) {
       const tops = drawnTops.current;
-      const { start: visStart, end: visEnd } = visibleRange.current;
-      const hasVisibleRange = visEnd > visStart;
-      for (let index = 0; index < rows.length; index += 1) {
+      const bandStart = hasVisibleRange ? Math.max(0, visStart - OVERSCAN) : 0;
+      const bandEnd = hasVisibleRange ? Math.min(rows.length, visEnd + OVERSCAN) : rows.length;
+      let coherent = true;
+      for (let index = bandStart; index < bandEnd; index += 1) {
         const id = rows[index]!.id;
         const was = before.get(id);
         if (was === undefined) {
-          if (
-            index < prev.rows.length &&
-            (!hasVisibleRange || (index >= visStart && index < visEnd))
-          ) {
+          if (index < prev.rows.length && (!hasVisibleRange || (index >= visStart && index < visEnd))) {
             motion.set(id, { kind: "enter" });
           }
           continue;
         }
         if (was === index) continue;
-        // Skip animating off-screen overscan rows: only rows starting or
-        // landing inside the visible viewport need CSS slide animations.
-        if (
-          hasVisibleRange &&
-          !(
-            (index >= visStart && index < visEnd) ||
-            (was >= visStart && was < visEnd)
-          )
-        ) {
-          continue;
-        }
+        const expectedFrom = was * rowHeight;
         const drawnTop = tops.get(id);
-        if (drawnTop !== undefined || tops.size === 0) {
-          motion.set(id, {
-            kind: "move",
-            from: drawnTop ?? was * rowHeight,
-            generation,
-          });
+        if (
+          (drawnTop !== undefined && Math.abs(drawnTop - expectedFrom) > 1) ||
+          (tops.size > 0 && drawnTop === undefined && hasVisibleRange && index >= visStart && index < visEnd)
+        ) {
+          coherent = false;
+          break;
         }
+        motion.set(id, { kind: "move", from: expectedFrom, generation });
       }
+      if (!coherent) motion.clear();
     }
-    return {
-      rows,
-      motion: motion.size === 0 ? EMPTY_MOTION : motion,
-      generation,
-      listKey,
-    };
-  }, [rows, loading, windowed, drawnTops, visibleRange, rowHeight, listKey]);
+    return { rows, motion: motion.size === 0 ? EMPTY_MOTION : motion, generation, listKey, rowHeight };
+  }, [rows, loading, windowed, drawnTops, visibleRange, lastUserWheelAt, rowHeight, listKey]);
 
   useLayoutEffect(() => {
     prevRef.current = computed;
@@ -1431,13 +1420,18 @@ function useRowMotion<Row extends { id: number }>(
   useEffect(() => {
     if (activeMotion.size === 0) return undefined;
     const gen = computed.generation;
-    // The slide, then the fade-in after it, then a frame.
-    const timer = window.setTimeout(
-      () => setClearedGen((current) => (current < gen ? gen : current)),
-      EXIT_MS * 2,
-    );
-    return () => window.clearTimeout(timer);
-  }, [activeMotion, computed.generation]);
+    const clear = () =>
+      setClearedGen((current) => (current < gen ? gen : current));
+    const timer = window.setTimeout(clear, EXIT_MS * 2);
+    const scroller = scrollRef.current;
+    scroller?.addEventListener("wheel", clear, { passive: true, once: true });
+    scroller?.addEventListener("touchmove", clear, { passive: true, once: true });
+    return () => {
+      window.clearTimeout(timer);
+      scroller?.removeEventListener("wheel", clear);
+      scroller?.removeEventListener("touchmove", clear);
+    };
+  }, [activeMotion, computed.generation, scrollRef]);
 
   return activeMotion;
 }
@@ -1720,6 +1714,20 @@ export function ListPane<Row extends { id: number }>(props: {
   const mountedRowsRef = useRef<readonly Row[]>(rows);
   const [overscanTick, setOverscanTick] = useState(0);
   const consumedOverscanTickRef = useRef(0);
+  const lastUserWheelAtRef = useRef(-Infinity);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return undefined;
+    const onUserScroll = () => {
+      lastUserWheelAtRef.current = performance.now();
+    };
+    scroller.addEventListener("wheel", onUserScroll, { passive: true });
+    scroller.addEventListener("touchmove", onUserScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("wheel", onUserScroll);
+      scroller.removeEventListener("touchmove", onUserScroll);
+    };
+  }, []);
   const { drawnWindowItems, hasDeferredOverscan } = useMemo(() => {
     if (!drawWindow) {
       return { drawnWindowItems: windowItems, hasDeferredOverscan: false };
@@ -1728,10 +1736,14 @@ export function ListPane<Row extends { id: number }>(props: {
     const sameList = mountedListKeyRef.current === listKey;
     const rowsChanged = mountedRowsRef.current !== rows;
     const isRefillRender = overscanTick !== consumedOverscanTickRef.current;
+    const wheeling =
+      performance.now() - lastUserWheelAtRef.current < WHEEL_SUPPRESS_MS;
     const canDeferOuter =
       typeof ResizeObserver !== "undefined" &&
       sameList &&
       rowsChanged &&
+      !revealFirst &&
+      !wheeling &&
       mountedIds.size > 0 &&
       !isRefillRender &&
       visibleEnd > visibleStart;
@@ -1744,7 +1756,7 @@ export function ListPane<Row extends { id: number }>(props: {
       const row = rows[item.index];
       if (!row) continue;
       const nearViewport =
-        item.index >= visibleStart - 1 && item.index <= visibleEnd;
+        item.index >= visibleStart - 1 && item.index <= visibleEnd + 1;
       if (nearViewport || item.index === activeIndex || mountedIds.has(row.id)) {
         kept.push(item);
       } else {
@@ -1752,7 +1764,7 @@ export function ListPane<Row extends { id: number }>(props: {
       }
     }
     return { drawnWindowItems: kept, hasDeferredOverscan: deferred };
-  }, [drawWindow, windowItems, listKey, visibleStart, visibleEnd, rows, activeIndex, overscanTick]);
+  }, [drawWindow, windowItems, listKey, visibleStart, visibleEnd, rows, activeIndex, overscanTick, revealFirst]);
 
   const exiting = useExitingRows(rows, props.loading, drawWindow, listKey);
   const motion = useRowMotion(
@@ -1761,6 +1773,8 @@ export function ListPane<Row extends { id: number }>(props: {
     drawWindow,
     drawnTops,
     visibleRangeRef,
+    lastUserWheelAtRef,
+    scrollRef,
     rowHeight,
     listKey,
   );
@@ -1901,6 +1915,18 @@ export function ListPane<Row extends { id: number }>(props: {
   useEffect(() => {
     if (props.activeId === null || !activePresent || visibility.isHidden())
       return;
+    // Never yank a person back to row 0 while they are actively wheel-scrolling
+    // if background work (search/fit/daily run) swapped the open row.
+    const focusInsideList =
+      typeof document !== "undefined" &&
+      document.activeElement instanceof Node &&
+      Boolean(listRef.current?.contains(document.activeElement));
+    if (
+      !focusInsideList &&
+      performance.now() - lastUserWheelAtRef.current < WHEEL_SUPPRESS_MS
+    ) {
+      return;
+    }
     if (drawWindow) {
       const index = activeIndexRef.current;
       if (index < 0) return;
@@ -2034,7 +2060,9 @@ export function ListPane<Row extends { id: number }>(props: {
   // it: the list scrolls by however far the row moved. A row already out of
   // view, a new list and the person's own scrolling are left alone. The order
   // itself stays live, so the list never shows a stale sort.
-  const anchor = useRef<{ id: number; offset: number } | null>(null);
+  const anchor = useRef<{ id: number; offset: number; listKey: string } | null>(
+    null,
+  );
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const id = props.activeId;
@@ -2043,6 +2071,8 @@ export function ListPane<Row extends { id: number }>(props: {
       return;
     }
     if (isInHiddenKeptRoute(scroller)) return;
+    let offset: number;
+    let height: number;
     // Windowed lists know every row's exact offset from its index and shared
     // rowHeight — no synchronous getBoundingClientRect() layout thrash needed.
     if (drawWindow) {
@@ -2050,33 +2080,36 @@ export function ListPane<Row extends { id: number }>(props: {
         anchor.current = null;
         return;
       }
-      const offset = activeIndex * rowHeight;
-      const before = anchor.current;
-      anchor.current = { id, offset };
-      if (!before || before.id !== id || before.offset === offset) return;
-      const shownAt = before.offset - scroller.scrollTop;
-      if (shownAt + rowHeight <= 0 || shownAt >= scroller.clientHeight) return;
-      scroller.scrollTop += offset - before.offset;
-      return;
+      offset = activeIndex * rowHeight;
+      height = rowHeight;
+    } else {
+      const row = listRef.current?.querySelector<HTMLElement>(
+        `[data-list-row-id="${id}"]:not([data-exiting])`,
+      );
+      if (!row) {
+        anchor.current = null;
+        return;
+      }
+      offset =
+        row.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top +
+        scroller.scrollTop;
+      height = row.offsetHeight;
     }
-    const row = listRef.current?.querySelector<HTMLElement>(
-      `[data-list-row-id="${id}"]:not([data-exiting])`,
-    );
-    if (!row) {
-      anchor.current = null;
-      return;
-    }
-    const box = scroller.getBoundingClientRect();
-    const offset =
-      row.getBoundingClientRect().top - box.top + scroller.scrollTop;
     const before = anchor.current;
-    anchor.current = { id, offset };
-    if (!before || before.id !== id || before.offset === offset) return;
-    const shownAt = before.offset - scroller.scrollTop;
-    if (shownAt + row.offsetHeight <= 0 || shownAt >= scroller.clientHeight)
+    anchor.current = { id, offset, listKey };
+    if (
+      !before ||
+      before.id !== id ||
+      before.listKey !== listKey ||
+      before.offset === offset ||
+      performance.now() - lastUserWheelAtRef.current < WHEEL_SUPPRESS_MS
+    )
       return;
+    const shownAt = before.offset - scroller.scrollTop;
+    if (shownAt + height <= 0 || shownAt >= scroller.clientHeight) return;
     scroller.scrollTop += offset - before.offset;
-  }, [rows, props.activeId, rowHeight, drawWindow, activeIndex]);
+  }, [rows, props.activeId, rowHeight, drawWindow, activeIndex, listKey]);
 
   // A windowed list never draws its leaving rows, so they hold nothing up.
   const leaving = drawWindow ? 0 : exiting.length;

@@ -177,9 +177,19 @@ function readReview(stage: TriageStage) {
  * never shows a dot in front of it, and no line ends in one. The text stays
  * in the DOM, so the summary still reads "5 jobs · Show all".
  */
-function SummaryPart(props: { children: ReactNode; first?: boolean }) {
+function SummaryPart(props: {
+  children: ReactNode;
+  className?: string;
+  first?: boolean;
+}) {
   return (
-    <span className="relative max-w-full">
+    <span
+      className={
+        props.className
+          ? `relative max-w-full ${props.className}`
+          : "relative max-w-full"
+      }
+    >
       {props.first ? null : (
         <span
           aria-hidden="true"
@@ -551,12 +561,24 @@ export function FindJobsScreen() {
   // the tab is empty, as a move on this screen does. A linked job that isn't
   // among the loaded rows stays open.
   const shownRows = useRef<readonly JobRow[]>([]);
+  const verifyingActiveId = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const activeCheckStateRef = useRef({ activeId, stage, rows: list.rows });
+  activeCheckStateRef.current = { activeId, stage, rows: list.rows };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      verifyingActiveId.current = null;
+    };
+  }, []);
   useEffect(() => {
     // The outgoing page can still be rendered when this effect runs. Let
     // the incoming page choose its own first row, even if no row was open.
     if (previousReview.current !== review) {
       previousReview.current = review;
       shownRows.current = [];
+      verifyingActiveId.current = null;
       return;
     }
     const before = shownRows.current;
@@ -566,13 +588,53 @@ export function FindJobsScreen() {
     if (list.loading || activeId === null || before === list.rows) return;
     const at = before.findIndex((row) => row.id === activeId);
     if (at < 0 && !review) return;
-    if (list.rows.some((row) => row.id === activeId)) return;
+    if (list.rows.some((row) => row.id === activeId)) {
+      if (verifyingActiveId.current === activeId) {
+        verifyingActiveId.current = null;
+      }
+      return;
+    }
     const still = new Set(list.rows.map((row) => row.id));
     const next =
       before.slice(at + 1).find((row) => still.has(row.id)) ??
       list.rows[Math.min(at, list.rows.length - 1)];
-    setActiveId(next?.id ?? null);
-  }, [activeId, list.loading, list.rows, review]);
+    if (list.nextCursor === null && (review || list.rows.length === 0)) {
+      verifyingActiveId.current = null;
+      setActiveId(next?.id ?? null);
+      return;
+    }
+    // When more rows exist past the loaded prefix (or a live Search/Fit
+    // refresh re-sorted rows above the open job), verify the job actually
+    // left this tab before replacing `activeId`.
+    if (verifyingActiveId.current === activeId) return;
+    const checkId = activeId;
+    const checkStage = stage;
+    const fallbackId = next?.id ?? null;
+    verifyingActiveId.current = checkId;
+    void window.nestor.jobs
+      .run("get_job", { id: checkId })
+      .then((job) => {
+        if (verifyingActiveId.current === checkId) {
+          verifyingActiveId.current = null;
+        }
+        if (!mountedRef.current) return;
+        const current = activeCheckStateRef.current;
+        if (current.activeId !== checkId || current.stage !== checkStage) return;
+        if (job && job.stage === checkStage) return;
+        if (current.rows.some((row) => row.id === checkId)) return;
+        const nextRow =
+          (fallbackId !== null
+            ? current.rows.find((row) => row.id === fallbackId)
+            : undefined) ??
+          current.rows[Math.max(0, Math.min(at, current.rows.length - 1))];
+        setActiveId((id) => (id === checkId ? (nextRow?.id ?? null) : id));
+      })
+      .catch(() => {
+        if (verifyingActiveId.current === checkId) {
+          verifyingActiveId.current = null;
+        }
+      });
+  }, [activeId, list.loading, list.nextCursor, list.rows, review, stage]);
 
   // Prefetch adjacent job details after the active frame paints so keyboard
   // triage (`j`/`k` and next-after-hide/shortlist) hits the cache on frame 0
@@ -1291,9 +1353,17 @@ export function FindJobsScreen() {
             : checkingFit > 0
               ? `Checking fit for ${checkingFit.toLocaleString()} more…`
               : null;
+    const hasLatestToggle =
+      showDates && Boolean(status.search) && counts.found > 0;
+    const hasReviewToggle = !review && stage === "found" && counts.found > 0;
+    const hasActionRow =
+      hasLatestToggle || Boolean(review) || hasReviewToggle || fitStatus !== null;
     return (
       <span className={SUMMARY_LINE_CLASS}>
-        <span className="contents tabular-nums" data-list-scope>
+        <span
+          className="flex basis-full min-w-0 items-center gap-x-3.5 whitespace-nowrap tabular-nums"
+          data-list-scope
+        >
           {floorScope && floorScope.unscored > 0 ? (
             <>
               <span className="hidden @lg/listbar:contents">
@@ -1319,7 +1389,7 @@ export function FindJobsScreen() {
             scopeParts([scopeText, belowPart])
           )}
           {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
-            <SummaryPart>
+            <SummaryPart className="shrink-0">
               <button
                 // A link in a 20px line: its own box is 24px tall (2px above
                 // and below the text), and the negative margin keeps the line
@@ -1332,85 +1402,104 @@ export function FindJobsScreen() {
               </button>
             </SummaryPart>
           ) : null}
-          {fitStatus === null ? null : (
-            <SummaryPart>
-              <span className="inline-block" role="status">
-                {fitStatus}
-              </span>
-            </SummaryPart>
-          )}
         </span>
-        {showDates && status.search && counts.found > 0 ? (
-          <SummaryPart>
-            <button
-              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
-              data-find-jobs-latest
-              onClick={() => setLatestOnly((value) => !value)}
-              aria-pressed={latestOnly}
-              title="Filter by when Nestor first found the job, regardless of when the employer posted it"
-              type="button"
-            >
-              {latestOnly ? "Latest search only · Clear" : "New in latest search"}
-            </button>
-          </SummaryPart>
-        ) : null}
-        {review ? (
-          <>
-            <SummaryPart>
-              {review === "new_good"
-                ? `Rose to ${JOB_FIT_BANDS.good}+`
-                : review === "changes"
-                  ? "Score or reasons changed"
-                  : review === "unconfirmed"
-                    ? "Eligibility unclear at any score"
-                    : "All scores"}
-            </SummaryPart>
-            <SummaryPart>Browsing uses no AI</SummaryPart>
-            {eligibilityReview.length > 0 ? (
-              <span
-                className="mt-1 flex basis-full flex-wrap items-center gap-x-2 gap-y-1"
-                data-review-eligibility
-              >
-                <span>
-                  {eligibilityReview.length.toLocaleString()} with unclear
-                  eligibility
-                  {list.nextCursor ||
-                  list.totalCapped ||
-                  list.total > list.rows.length
-                    ? ` among ${list.rows.length.toLocaleString()} loaded`
-                    : ""}
-                </span>
-                <AskAssistantButton
-                  label={`Check ${plural(eligibilityReview.length, "job")} with Assistant`}
-                  mentions={eligibilityReview.map(
-                    ({ id, title, company, location }) => ({
-                      kind: "job",
-                      id: String(id),
-                      label: [company, title, location]
-                        .filter(Boolean)
-                        .join(" · ")
-                        .slice(0, 300),
-                    }),
-                  )}
-                  prompt="Can I work in each of the jobs attached to this message? Compare my location, relocation choices and work permission with current employer evidence, including hiring regions, time zones and onsite requirements. Distinguish confirmed matches, conflicts and anything still unclear. Give the reason and source for each role. Keep this research read-only."
-                />
-              </span>
+        {hasActionRow ? (
+          <span
+            className={
+              review
+                ? "flex basis-full min-w-0 flex-wrap items-center gap-x-3.5"
+                : "flex basis-full min-w-0 items-center gap-x-3.5"
+            }
+          >
+            {hasLatestToggle ? (
+              <SummaryPart className="shrink-0" first>
+                <button
+                  className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+                  data-find-jobs-latest
+                  onClick={() => setLatestOnly((value) => !value)}
+                  aria-pressed={latestOnly}
+                  title="Filter by when Nestor first found the job, regardless of when the employer posted it"
+                  type="button"
+                >
+                  {latestOnly
+                    ? "Latest search only · Clear"
+                    : "New in latest search"}
+                </button>
+              </SummaryPart>
             ) : null}
-          </>
-        ) : stage === "found" && counts.found > 0 ? (
-          <SummaryPart>
-            <button
-              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
-              onClick={() => {
-                setReviewText(normalText);
-                setReview("all");
-              }}
-              title="Search every fit level, full descriptions and past fit reasons without using AI"
-              type="button"
-            >
-              Review saved jobs
-            </button>
-          </SummaryPart>
+            {review ? (
+              <>
+                <SummaryPart first={!hasLatestToggle}>
+                  {review === "new_good"
+                    ? `Rose to ${JOB_FIT_BANDS.good}+`
+                    : review === "changes"
+                      ? "Score or reasons changed"
+                      : review === "unconfirmed"
+                        ? "Eligibility unclear at any score"
+                        : "All scores"}
+                </SummaryPart>
+                <SummaryPart>Browsing uses no AI</SummaryPart>
+                {eligibilityReview.length > 0 ? (
+                  <span
+                    className="mt-1 flex basis-full flex-wrap items-center gap-x-2 gap-y-1"
+                    data-review-eligibility
+                  >
+                    <span>
+                      {eligibilityReview.length.toLocaleString()} with unclear
+                      eligibility
+                      {list.nextCursor ||
+                      list.totalCapped ||
+                      list.total > list.rows.length
+                        ? ` among ${list.rows.length.toLocaleString()} loaded`
+                        : ""}
+                    </span>
+                    <AskAssistantButton
+                      label={`Check ${plural(eligibilityReview.length, "job")} with Assistant`}
+                      mentions={eligibilityReview.map(
+                        ({ id, title, company, location }) => ({
+                          kind: "job",
+                          id: String(id),
+                          label: [company, title, location]
+                            .filter(Boolean)
+                            .join(" · ")
+                            .slice(0, 300),
+                        }),
+                      )}
+                      prompt="Can I work in each of the jobs attached to this message? Compare my location, relocation choices and work permission with current employer evidence, including hiring regions, time zones and onsite requirements. Distinguish confirmed matches, conflicts and anything still unclear. Give the reason and source for each role. Keep this research read-only."
+                    />
+                  </span>
+                ) : null}
+              </>
+            ) : hasReviewToggle ? (
+              <SummaryPart className="shrink-0" first={!hasLatestToggle}>
+                <button
+                  className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+                  onClick={() => {
+                    setReviewText(normalText);
+                    setReview("all");
+                  }}
+                  title="Search every fit level, full descriptions and past fit reasons without using AI"
+                  type="button"
+                >
+                  Review saved jobs
+                </button>
+              </SummaryPart>
+            ) : null}
+            {fitStatus === null ? null : (
+              <SummaryPart
+                className="min-w-0 flex-1"
+                first={!hasLatestToggle && !review && !hasReviewToggle}
+              >
+                <span
+                  className="block truncate"
+                  role="status"
+                  title={fitStatus}
+                >
+                  {fitStatus}
+                </span>
+              </SummaryPart>
+            )}
+          </span>
         ) : null}
       </span>
     );
@@ -1791,7 +1880,7 @@ export function FindJobsScreen() {
     <div
       // The same stable scrollbar lane as every other route, so the page's
       // right edge does not jump between routes.
-      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto pt-2 [scrollbar-gutter:stable]"
       ref={screenRef}
     >
       {pageHeader}

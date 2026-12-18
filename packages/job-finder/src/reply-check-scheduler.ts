@@ -29,8 +29,11 @@ export function createReplyCheckScheduler(deps: {
   let suspended = false;
   let browserClosed = false;
   let boardActivity = false;
+  let boardActivityTimer: ReturnType<typeof setTimeout> | undefined;
 
   function refreshBoardActivity() {
+    clearTimeout(boardActivityTimer);
+    boardActivityTimer = undefined;
     if (closed || current || !boardActivity) return;
     boardActivity = false;
     if (schedule.advanceAfterBoardActivity(Date.now())) {
@@ -41,11 +44,23 @@ export function createReplyCheckScheduler(deps: {
 
   // Delivery and site changes can arrive in one transaction. Read its
   // committed state once, after any in-flight sweep has saved its timing.
+  // Site-only sweeps during a 100+ source search coalesce over 250ms so
+  // boardCheckTargets does not rescan on every individual source write.
   const unsubscribeBoards = deps.source === "board"
     ? deps.store.onChange((change) => {
-        if (boardActivity || (change.cause !== "sites" && !change.deliveryChanged)) return;
+        if (change.cause !== "sites" && !change.deliveryChanged) return;
+        if (change.deliveryChanged) {
+          clearTimeout(boardActivityTimer);
+          boardActivityTimer = undefined;
+          if (!boardActivity) {
+            boardActivity = true;
+            queueMicrotask(refreshBoardActivity);
+          }
+          return;
+        }
+        if (boardActivity) return;
         boardActivity = true;
-        queueMicrotask(refreshBoardActivity);
+        boardActivityTimer = setTimeout(refreshBoardActivity, 250);
       })
     : undefined;
 
@@ -174,6 +189,7 @@ export function createReplyCheckScheduler(deps: {
       closed = true;
       unsubscribeBoards?.();
       unsubscribe();
+      clearTimeout(boardActivityTimer);
       clearTimeout(timer);
       current?.abort();
     },

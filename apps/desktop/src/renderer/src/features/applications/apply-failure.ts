@@ -1,6 +1,9 @@
 import type { ApplicationDetails } from "@nestor/contracts";
 import { aiAccessWait } from "./ai-access-wait";
-import { classifyFailure } from "@renderer/features/job-finder/lib/describe-failure";
+import {
+  classifyFailure,
+  plainBrowserFailureText,
+} from "@renderer/features/job-finder/lib/describe-failure";
 
 export interface StructuredOutcomeCopy {
   kind: "employer_refusal" | "software_error" | "person_not_sent" | "checked_not_sent" | "ai_access";
@@ -163,8 +166,12 @@ export function applyFailureCause(reason: string | null | undefined): string {
   if (!text) return GENERIC;
   const coded = machineReason(text, "failed");
   if (coded) return coded.cause;
+  const browser = browserReason(text);
+  if (browser) return browser;
+  if (unreadable(text)) return GENERIC;
   // A domain or URL in a recorded stop is part of the sentence.
   const first = text.split(/(?<=[.!?])\s+|\n/u, 1)[0]!.trim();
+  if (unreadable(first)) return GENERIC;
   if (PAGE_NOT_OPENED.test(first)) return "Apply couldn’t open this job’s page.";
   // A timeout can be the model or a form control. A missing file needn't
   // be a resume, and a missing record needn't be the employer's page.
@@ -179,6 +186,30 @@ export function applyFailureLine(reason: string | null | undefined): string {
 }
 
 const GENERIC = "Apply couldn’t finish this application.";
+
+/**
+ * A recorded error that is a data dump rather than a sentence: a JSON or
+ * schema-validation payload (`[\n  {\n    "code": …`), a lone bracket, or a
+ * fragment with too few letters or digits to say anything. Its first line
+ * is not a cause ("[." on the card), so the caller says so plainly.
+ */
+function unreadable(text: string): boolean {
+  const trimmed = text.trim();
+  if (/^[[{]/u.test(trimmed)) return true;
+  if (/^[[\]{}()\s.,:;!?"'`-]*$/u.test(trimmed)) return true;
+  return (trimmed.match(/[\p{L}\p{N}]/gu)?.length ?? 0) < 3;
+}
+
+/**
+ * A raw Playwright/Chromium error (`page.goto: net::ERR_…`, `Timeout 30000ms
+ * exceeded`, a call log) in plain words: the first sentence of the same
+ * wording the posting check uses, without its Recheck advice.
+ */
+function browserReason(text: string): string | null {
+  const plain = plainBrowserFailureText(text);
+  if (!plain.technicalDetails) return null;
+  return plain.message.split(/(?<=[.!?])\s+/u, 1)[0]!.trim() || GENERIC;
+}
 
 export interface ApplyReasonCopy {
   cause: string;
@@ -290,13 +321,30 @@ export function describeApplyReason(
 ): ApplyReasonCopy | null {
   const text = reason?.trim() ?? "";
   if (!text) return null;
-  return machineReason(text, state) ?? { cause: text, recovery: null };
+  const coded = machineReason(text, state);
+  if (coded) return coded;
+  const browser = browserReason(text);
+  if (browser)
+    return { cause: browser, recovery: "Use Apply again, or Apply by hand." };
+  if (unreadable(text))
+    return {
+      cause:
+        state === "stopped"
+          ? "Apply stopped, and no readable reason was recorded."
+          : "Apply couldn’t finish, and no readable reason was recorded.",
+      recovery: "Use Apply again, or Apply by hand.",
+    };
+  return { cause: text, recovery: null };
 }
 
 /** A recorded reason in any state, with a machine code in plain words. */
 export function plainApplyReason(reason: string): string {
   const text = reason.trim();
-  if (!MACHINE_CODE.test(text)) return text;
+  if (!MACHINE_CODE.test(text)) {
+    const browser = browserReason(text);
+    if (browser) return browser;
+    return text && unreadable(text) ? "Nestor recorded no readable reason." : text;
+  }
   return (
     CODE_COPY[text.replace(/\.$/u, "")]?.cause ??
     "Nestor recorded no readable reason."

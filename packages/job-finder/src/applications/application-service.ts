@@ -1538,10 +1538,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
     if (stopped) return false;
     try {
-      if (
-        applications.listWorkInState("running", 1).length > 0 ||
-        applications.listWorkInState("submitting", 1).length > 0
-      ) {
+      if (applications.hasActiveExecution()) {
         return true;
       }
       if (

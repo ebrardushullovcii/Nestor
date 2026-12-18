@@ -178,7 +178,10 @@ export function NeedsYouWorkbenchScreen(props: {
         </div>
       }
     >
-      <div className="mx-auto grid w-full max-w-3xl">
+      {/* Left-aligned with the page title and as wide as the pane allows
+          (capped for very wide windows), so notes read in long lines
+          instead of a narrow centred column. */}
+      <div className="grid w-full min-w-0 max-w-6xl">
         {!triage && !props.byApplication ? props.applicationNeeds : null}
         {error && !triage ? (
           <div className="grid justify-items-start gap-3 py-10" role="alert">

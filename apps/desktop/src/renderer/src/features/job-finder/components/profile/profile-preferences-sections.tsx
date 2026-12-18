@@ -1,4 +1,5 @@
 import { ProfileHoursField } from "./profile-hours-field";
+import { PROFILE_SUGGESTION_FIELD_IDS } from "./profile-import-suggestion-navigation";
 import { workModeValues } from "@nestor/contracts";
 import type { UseFormReturn } from "react-hook-form";
 import { Controller } from "react-hook-form";
@@ -62,6 +63,7 @@ export function ProfilePreferencesTargetingSection(props: {
             values={parseListInput(watch("targetRoles"))}
           />
           <ProfileListEditor
+            inputId={PROFILE_SUGGESTION_FIELD_IDS.jobFamilies}
             label="Related role areas"
             onChange={(values) =>
               setValue("jobFamilies", joinListInput(values), listFieldOptions)
@@ -70,6 +72,7 @@ export function ProfilePreferencesTargetingSection(props: {
             values={parseListInput(watch("jobFamilies"))}
           />
           <ProfileListEditor
+            inputId={PROFILE_SUGGESTION_FIELD_IDS.seniorityLevels}
             label="Seniority levels"
             onChange={(values) =>
               setValue(

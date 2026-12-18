@@ -239,13 +239,13 @@ function buildCandidateReason(candidate: ResumeImportFieldCandidate): string {
     case "contact":
     case "location":
     case "skill":
-      return "Imported profile details need confirmation before discovery, resumes, and applications rely on them everywhere.";
+      return "Found in your resume — confirm if this matches your profile.";
     case "experience":
       return "Check the employer, title and dates before adding this role to your work history.";
     case "education":
       return "Check the school and qualification before saving this entry.";
     case "search_preferences":
-      return "Targeting details need review so discovery avoids generic or mismatched searches.";
+      return "Found in your resume — check if you want to use this for job searches.";
     case "work_eligibility":
       return "Your resume says this about where you can work. It differs from what you saved, so confirm which one application forms should use.";
     case "narrative":
@@ -257,7 +257,7 @@ function buildCandidateReason(candidate: ResumeImportFieldCandidate): string {
     case "application_identity":
       return "Check which contact details to use on application forms.";
     default:
-      return "This imported suggestion should be reviewed before setup is complete.";
+      return "Found in your resume — check it before saving.";
   }
 }
 
@@ -325,6 +325,36 @@ export function shouldIncludeCandidateInSetupReview(
   }
 }
 
+function proposedReviewValue(
+  candidate: ResumeImportFieldCandidate,
+): string | null {
+  if (
+    candidate.target.section === "proof_point" &&
+    candidate.value &&
+    typeof candidate.value === "object" &&
+    !Array.isArray(candidate.value)
+  ) {
+    return (
+      [
+        candidate.value.claim,
+        candidate.value.heroMetric,
+        candidate.value.supportingContext,
+      ]
+        .filter(
+          (value): value is string =>
+            typeof value === "string" && value.length > 0,
+        )
+        .filter((value, index, values) => values.indexOf(value) === index)
+        .join(" · ") || null
+    );
+  }
+  return summarizeValue(
+    isSearchLocationCandidateTarget(candidate.target)
+      ? sanitizeSearchLocationCandidateValue(candidate.value)
+      : candidate.value,
+  );
+}
+
 export function toReviewDraft(
   candidate: ResumeImportFieldCandidate,
   documentBundle: ResumeDocumentBundle | null,
@@ -333,6 +363,13 @@ export function toReviewDraft(
   const domain = mapTargetDomain(candidate);
 
   if (!step || !domain) {
+    return null;
+  }
+
+  const proposedValue = proposedReviewValue(candidate);
+  // Nothing to suggest: the import found no value for this field. A card for
+  // it showed an empty suggestion with a Confirm button that saved nothing.
+  if (proposedValue === null) {
     return null;
   }
 
@@ -346,27 +383,7 @@ export function toReviewDraft(
     label: candidate.label,
     reason: buildCandidateReason(candidate),
     severity: mapCandidateToSeverity(candidate),
-    proposedValue:
-      candidate.target.section === "proof_point" &&
-      candidate.value &&
-      typeof candidate.value === "object" &&
-      !Array.isArray(candidate.value)
-        ? [
-            candidate.value.claim,
-            candidate.value.heroMetric,
-            candidate.value.supportingContext,
-          ]
-            .filter(
-              (value): value is string =>
-                typeof value === "string" && value.length > 0,
-            )
-            .filter((value, index, values) => values.indexOf(value) === index)
-            .join(" · ") || null
-        : summarizeValue(
-            isSearchLocationCandidateTarget(candidate.target)
-              ? sanitizeSearchLocationCandidateValue(candidate.value)
-              : candidate.value,
-          ),
+    proposedValue,
     sourceSnippet: getSourceSnippet(candidate, documentBundle),
     sourceCandidateId: candidate.id,
     sourceRunId: candidate.runId,

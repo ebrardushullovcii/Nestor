@@ -13,6 +13,7 @@ import path from "node:path";
 import { test } from "node:test";
 import {
   buildInstallPlan,
+  findDogfoodVerdict,
   findRunningMacAppPids,
   findRunningWindowsPids,
   formatDryRunPlan,
@@ -22,6 +23,7 @@ import {
   prepareExecutablePnpmShim,
   resolveSigningEnv,
   selectInstallerArtifact,
+  verifyDogfoodGate,
 } from "./install-desktop.mjs";
 
 test("parseInstallArgs parses supported flags and rejects invalid combinations", () => {
@@ -32,6 +34,7 @@ test("parseInstallArgs parses supported flags and rejects invalid combinations",
     noSign: false,
     sign: false,
     installDir: null,
+    withoutDogfood: false,
     help: false,
   });
 
@@ -42,6 +45,7 @@ test("parseInstallArgs parses supported flags and rejects invalid combinations",
       "--skip-build",
       "--silent",
       "--no-sign",
+      "--without-dogfood",
       "--install-dir",
       "/tmp/custom",
     ]),
@@ -52,6 +56,7 @@ test("parseInstallArgs parses supported flags and rejects invalid combinations",
       noSign: true,
       sign: false,
       installDir: "/tmp/custom",
+      withoutDogfood: true,
       help: false,
     },
   );
@@ -294,6 +299,197 @@ test("prepareExecutablePnpmShim wraps shebang-less pnpm shims on POSIX and leave
       { platform: "win32" },
     );
     assert.equal(winNoop.shimmed, false);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("verifyDogfoodGate enforces latest clean full passing verdict.json receipts and supports --without-dogfood override", () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), "install-dogfood-test-"));
+  try {
+    const dogfoodDir = path.join(tempRoot, "dogfood");
+    const runPassDir = path.join(dogfoodDir, "dogfood-pass");
+    const runFailDir = path.join(dogfoodDir, "dogfood-fail");
+    const runQuickDir = path.join(dogfoodDir, "dogfood-quick");
+    const runDirtyDir = path.join(dogfoodDir, "dogfood-dirty");
+    mkdirSync(runPassDir, { recursive: true });
+    mkdirSync(runFailDir, { recursive: true });
+    mkdirSync(runQuickDir, { recursive: true });
+    mkdirSync(runDirtyDir, { recursive: true });
+
+    const headSha = "abcdef1234567890abcdef1234567890abcdef12";
+
+    // 1) Missing receipt fails loudly with exact dogfood command
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [dogfoodDir],
+        }),
+      /pnpm dogfood --full/,
+    );
+
+    // 2) Mode "quick" PASS receipt is rejected for installs requiring "full"
+    const quickPath = path.join(runQuickDir, "verdict.json");
+    writeFileSync(
+      quickPath,
+      JSON.stringify({
+        sha: headSha,
+        platform: "darwin",
+        mode: "quick",
+        dirty: false,
+        passed: true,
+        finishedAt: "2026-12-18T11:30:00.000Z",
+      }),
+      "utf8",
+    );
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [dogfoodDir],
+        }),
+      /No "full" verdict\.json found/,
+    );
+
+    // 3) Matching clean "full" PASS receipt succeeds
+    const passPath = path.join(runPassDir, "verdict.json");
+    writeFileSync(
+      passPath,
+      JSON.stringify({
+        sha: headSha,
+        platform: "darwin",
+        mode: "full",
+        dirty: false,
+        passed: true,
+        finishedAt: "2026-12-18T12:00:00.000Z",
+      }),
+      "utf8",
+    );
+    const verified = verifyDogfoodGate({
+      options: { withoutDogfood: false },
+      headSha,
+      isDirty: false,
+      platform: "darwin",
+      env: {},
+      searchDirs: [dogfoodDir],
+    });
+    assert.equal(verified.bypassed, false);
+    assert.equal(verified.verdictPath, passPath);
+
+    // 4) Dirty working tree blocks install even with matching HEAD full PASS receipt
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: true,
+          platform: "darwin",
+          env: {},
+          searchDirs: [dogfoodDir],
+        }),
+      /uncommitted changes/,
+    );
+
+    // 5) Newer FAIL overrides older PASS (NEVER accept an older PASS!)
+    const failPath = path.join(runFailDir, "verdict.json");
+    writeFileSync(
+      failPath,
+      JSON.stringify({
+        sha: headSha,
+        platform: "darwin",
+        mode: "full",
+        dirty: false,
+        passed: false,
+        finishedAt: "2026-12-18T13:00:00.000Z",
+      }),
+      "utf8",
+    );
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [dogfoodDir],
+        }),
+      /Latest matching verdict FAILED/,
+    );
+
+    // 6) Even newer dirty PASS verdict is rejected
+    const dirtyPath = path.join(runDirtyDir, "verdict.json");
+    writeFileSync(
+      dirtyPath,
+      JSON.stringify({
+        sha: headSha,
+        platform: "darwin",
+        mode: "full",
+        dirty: true,
+        passed: true,
+        finishedAt: "2026-12-18T14:00:00.000Z",
+      }),
+      "utf8",
+    );
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [dogfoodDir],
+        }),
+      /dirty worktree/,
+    );
+
+    // Wrong platform still fails
+    const wrongPlatform = findDogfoodVerdict({
+      headSha,
+      platform: "win32",
+      env: {},
+      searchDirs: [dogfoodDir],
+    });
+    assert.equal(wrongPlatform.ok, false);
+
+    // Explicit NESTOR_DOGFOOD_VERDICT env var pointing to clean full PASS succeeds
+    const viaEnv = verifyDogfoodGate({
+      options: { withoutDogfood: false },
+      headSha,
+      isDirty: false,
+      platform: "darwin",
+      env: { NESTOR_DOGFOOD_VERDICT: passPath },
+    });
+    assert.equal(viaEnv.bypassed, false);
+    assert.equal(viaEnv.verdictPath, passPath);
+
+    // 7) --without-dogfood override prints a loud warning banner and proceeds
+    let warned = "";
+    const bypassed = verifyDogfoodGate({
+      options: { withoutDogfood: true },
+      headSha,
+      isDirty: true,
+      platform: "win32",
+      env: {},
+      searchDirs: [dogfoodDir],
+      stderr: {
+        write(chunk) {
+          warned += String(chunk);
+        },
+      },
+    });
+    assert.equal(bypassed.bypassed, true);
+    assert.match(warned, /WARNING: Installing Nestor WITHOUT a passing pnpm dogfood verdict/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

@@ -163,6 +163,8 @@ export function ApplicationWork(props: {
   showStop: boolean;
   /** The job's application page, for Apply by hand after a failure or Stop. */
   applyUrl?: string | null;
+  /** Off when the detail header already displays the formatted blocked handoff. */
+  hideActionNeededLine?: boolean;
 }) {
   const { dismissToast } = useToast();
   const { details } = props;
@@ -203,6 +205,7 @@ export function ApplicationWork(props: {
       <ApplyActions
         applyUrl={props.applyUrl ?? null}
         details={details}
+        hideActionNeededLine={props.hideActionNeededLine ?? false}
         showStop={props.showStop}
       />
       {showDetailParagraph ? (
@@ -387,6 +390,7 @@ function ApplyActions(props: {
   details: ApplicationDetails;
   showStop: boolean;
   applyUrl: string | null;
+  hideActionNeededLine: boolean;
 }) {
   const { showToast, dismissToast } = useToast();
   const navigate = useNavigate();
@@ -448,6 +452,12 @@ function ApplyActions(props: {
   const canOpen =
     !unfilledDeclined &&
     (unconfirmed || ["ready", "needs_you"].includes(application.state));
+  const canWatchBrowser =
+    !confirmedSent &&
+    !unconfirmed &&
+    !canOpen &&
+    ["queued", "running", "submitting"].includes(application.state) &&
+    typeof window.nestor.browser?.command === "function";
   const canRefill =
     ((state === "needs_you" && waiting?.kind === "question" && waiting.input !== "file") ||
       (state === "failed" && props.details.failedQuestionReview)) && !receipt &&
@@ -506,6 +516,7 @@ function ApplyActions(props: {
     typeof window.nestor.jobFinder?.reopenConfirmedSend === "function";
   if (
     !canOpen &&
+    !canWatchBrowser &&
     !canStop &&
     !canRetry &&
     !canSettle &&
@@ -765,7 +776,7 @@ function ApplyActions(props: {
             ? "Use Check with AI to try again without resending."
             : "Check the employer’s site or your email, then mark what you find. Checking again won’t resend the application."}
         </p>
-      ) : line ? <ActionNeededLine line={line} /> : null}
+      ) : line && !props.hideActionNeededLine ? <ActionNeededLine line={line} /> : null}
       {application.resumeApprovalRequired && needsAggressiveResumeReview ? (
         <p className="text-sm text-foreground-soft">
           {application.state === "needs_you"
@@ -936,6 +947,18 @@ function ApplyActions(props: {
           >
             <ExternalLink aria-hidden />
             Open application
+          </Button>
+        ) : null}
+        {canWatchBrowser ? (
+          <Button
+            data-open-browser
+            onClick={() => void window.nestor.browser.command({ type: "open" })}
+            size="toolbar"
+            type="button"
+            variant="outline"
+          >
+            <ExternalLink aria-hidden />
+            Open browser
           </Button>
         ) : null}
         {canStop ? (

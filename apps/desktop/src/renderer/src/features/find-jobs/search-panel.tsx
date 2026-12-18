@@ -1,6 +1,7 @@
 import {
   AI_MODEL_NOT_CONFIGURED_MESSAGE,
   NESTOR_REQUEST_REJECTED_MESSAGE,
+  type DailyRunState,
   type JobSearchSettings,
   type JobSearchStatus,
   type JobSiteSelection,
@@ -523,6 +524,52 @@ export const SearchPanel = memo(function SearchPanel(props: {
   );
 });
 
+export function continueReadingTooltip(
+  status: JobSearchStatus,
+  dailyRunActive = false,
+): string {
+  if (dailyRunActive) {
+    return "Daily run is active — wait for it to finish or stop it first";
+  }
+  const unfinishedNames: string[] = [];
+  const seen = new Set<string>();
+  for (const source of status.sources) {
+    if (
+      source.state === "partial" ||
+      source.state === "failed" ||
+      source.state === "stopped" ||
+      source.state === "waiting"
+    ) {
+      const label = source.label.trim();
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        unfinishedNames.push(label);
+      }
+    }
+  }
+  const partial = status.progress?.partial ?? 0;
+  const failed = status.progress?.failed ?? 0;
+  const stoppedCount = stoppedSearch(status)?.unfinished ?? 0;
+  const total = Math.max(
+    unfinishedNames.length,
+    stoppedCount > 0 ? stoppedCount : partial + failed,
+  );
+  if (unfinishedNames.length > 0) {
+    const shown = unfinishedNames.slice(0, 5).join(", ");
+    const moreCount = Math.max(
+      0,
+      total - Math.min(unfinishedNames.length, 5),
+    );
+    return moreCount > 0
+      ? `Finish reading ${plural(total, "site")} from the last search: ${shown}, and ${moreCount} more`
+      : `Finish reading ${plural(total, "site")} from the last search: ${shown}`;
+  }
+  if (total > 0) {
+    return `Finish reading ${plural(total, "site")} that didn't complete in the last search`;
+  }
+  return "Finish reading unfinished sites from the last search";
+}
+
 /**
  * The search's one status line: an error, this search's progress while it
  * runs, or the last search's outcome; then Keep reading and "What each site
@@ -538,11 +585,37 @@ export function SearchStatus(props: {
 }) {
   const more = useKeepReading();
   const navigate = useNavigate();
+  const dailyBridge = window.nestor?.dailyRun;
+  const [dailyRunActive, setDailyRunActive] = useState(false);
   const [fitPending, setFitPending] = useState(false);
   const [fitError, setFitError] = useState<string | null>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
   const dismissButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusRestoreRef = useRef(false);
+  useEffect(() => {
+    if (!dailyBridge) {
+      setDailyRunActive(false);
+      return undefined;
+    }
+    let cancelled = false;
+    const isCycleActive = (next: DailyRunState) =>
+      next.activeCycle !== null &&
+      (next.activeCycle.status === "running" ||
+        next.activeCycle.status === "paused");
+    void dailyBridge
+      .getState()
+      .then((initial) => {
+        if (!cancelled) setDailyRunActive(isCycleActive(initial));
+      })
+      .catch(() => undefined);
+    const unsub = dailyBridge.onChange((next) => {
+      if (!cancelled) setDailyRunActive(isCycleActive(next));
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [dailyBridge]);
   const partial = props.status.progress?.partial ?? 0;
   const running = props.status.search?.state === "running";
   const stoppedWithSites = stoppedSearch(props.status) !== null;
@@ -757,7 +830,7 @@ export function SearchStatus(props: {
         </p>
       ) : progress ? (
         <FitText
-          boxClassName="min-w-0 flex-[1_1_10rem]"
+          boxClassName="min-w-0 flex-1"
           candidates={[
             progress.text,
             progressParts.slice(0, 2).join(" · "),
@@ -774,7 +847,7 @@ export function SearchStatus(props: {
         <span className="flex-1" data-status-spacer />
       ) : (
         <FitText
-          boxClassName="min-w-0 flex-[1_1_10rem]"
+          boxClassName="min-w-0 flex-1"
           candidates={[...new Set(idle)]}
           className={cn(
             "text-(length:--text-small)",
@@ -824,7 +897,7 @@ export function SearchStatus(props: {
       ) : scoreDeferred && props.onRescoreMissingStale ? (
         <Button
           className="shrink-0"
-          size="toolbar"
+          size="xs"
           type="button"
           variant="outline"
           onClick={props.onRescoreMissingStale}
@@ -847,12 +920,13 @@ export function SearchStatus(props: {
       {canContinue ? (
         <Button
           className="shrink-0"
+          disabled={dailyRunActive}
           pending={more.pending}
           size="toolbar"
           type="button"
           variant="outline"
           onClick={() => more.keepReading()}
-          title={more.error ?? undefined}
+          title={continueReadingTooltip(props.status, dailyRunActive)}
         >
           {running || failed || stoppedWithSites
             ? "Continue unfinished sites"

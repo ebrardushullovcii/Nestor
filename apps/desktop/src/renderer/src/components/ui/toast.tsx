@@ -266,6 +266,11 @@ function useToastLayout(
           bottom = window.innerHeight - rect.top + CONTENT_GAP;
         }
       }
+      const maxBottom = Math.max(
+        EDGE_GAP,
+        window.innerHeight - height - EDGE_GAP,
+      );
+      if (bottom > maxBottom) bottom = maxBottom;
       const top = window.innerHeight - bottom - height;
       const owners = Array.from(
         document.querySelectorAll<HTMLElement>(SCROLL_OWNERS),
@@ -839,7 +844,7 @@ function ToastCard({
       aria-atomic="true"
       aria-live="polite"
       className={cn(
-        "pointer-events-auto flex items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow)",
+        "pointer-events-auto flex max-h-[40vh] items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow)",
         // Its entrance (a fade and a 2 px drift, 160 ms) is in globals.css.
         compact ? "max-w-full py-1.5" : "py-3",
         hidden && "hidden",
@@ -868,7 +873,16 @@ function ToastCard({
               : "text-muted-foreground",
         )}
       />
-      <div className="grid min-w-0 flex-1 gap-0.5" data-toast-body>
+      <div
+        className={cn(
+          "-m-1 grid min-h-0 min-w-0 flex-1 gap-0.5 overflow-y-auto p-1 [overflow-wrap:anywhere]",
+          compact
+            ? "max-h-[calc(40vh-0.75rem)]"
+            : "max-h-[calc(40vh-1.5rem)]",
+        )}
+        data-scroll-gutter="none"
+        data-toast-body
+      >
         {/* Keep the action mounted when an Activity badge changes the header
             width. Even a fit probe before paint can otherwise drop focus. */}
         <div
@@ -908,7 +922,7 @@ function ToastCard({
       </div>
       <Button
         aria-label="Dismiss"
-        className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+        className="sticky top-0 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
         onClick={leave}
         size="icon-xs"
         type="button"

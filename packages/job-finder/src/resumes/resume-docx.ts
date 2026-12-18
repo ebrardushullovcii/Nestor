@@ -36,6 +36,88 @@ const CONTENT_WIDTH_TWIPS = PAGE_WIDTH_TWIPS - PAGE_MARGIN_TWIPS * 2;
 
 const LEADING_BULLET_PATTERN = /^[\s●•▪◦‣\-–—*]+/u;
 const LABELED_SKILL_LINE_PATTERN = /^([^:]{1,40}):\s+(.+)$/u;
+const LABELED_PROJECT_TECH_STACK_PATTERN =
+  /^(Skills used|Skills|Tech stack|Stack|Technologies|Tools|Technologien|Kenntnisse|Tecnolog[ií]as|Comp[eé]tences)\s*:\s*(.+)$/iu;
+const PROJECT_PROSE_LIST_ITEM_PREFIX_PATTERN =
+  /^(?:and|or|which|that|with|for|to|in|from|while|where|when)\s+/iu;
+const PROJECT_STATUS_LINE_PATTERN =
+  /^(?:(?:status|outcome)\s*:\s*)?(?:live(?:\s+on\s+(?:the\s+)?[\w\s./+-]+|\s+in\s+production)?|in\s+(?:active\s+)?(?:development|progress|production|beta|alpha)|active\s+development|under\s+development|work\s+in\s+progress|shipped(?:\s*[·•|-]\s*v?\d[\w.-]*)?|released(?:\s*[·•|-]?\s*v?\d[\w.-]*)?|launched|published|open[\s-]source|public\s+beta|private\s+beta|beta|alpha|prototype|archived|in\s+maintenance)$/iu;
+
+function looksLikeProjectTechStackLine(
+  line: string,
+  allowUnlabeled: boolean,
+): boolean {
+  const cleaned = stripLeadingBullet(line);
+  if (!cleaned) return false;
+  if (LABELED_PROJECT_TECH_STACK_PATTERN.test(cleaned)) return true;
+  if (!allowUnlabeled) return false;
+  const withoutTrailingPeriod = cleaned.replace(/\.+$/u, "").trim();
+  if (!withoutTrailingPeriod.includes(",")) return false;
+  if (
+    /[!?]/u.test(withoutTrailingPeriod) ||
+    /\.\s+/u.test(withoutTrailingPeriod)
+  ) {
+    return false;
+  }
+  const items = withoutTrailingPeriod
+    .split(/\s*,\s*/u)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return (
+    items.length >= 2 &&
+    items.every(
+      (item) =>
+        item.length <= 45 &&
+        item.split(/\s+/u).length <= 4 &&
+        !PROJECT_PROSE_LIST_ITEM_PREFIX_PATTERN.test(item),
+    )
+  );
+}
+
+function extractProjectStatus(
+  summary: string | null,
+  hasBullets: boolean,
+): { status: string | null; summary: string | null } {
+  const rawSummary = summary?.trim() ?? "";
+  if (!rawSummary) return { status: null, summary };
+  const lines = normalizeLineBreaks(rawSummary)
+    .split(/\s*\n\s*/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return { status: null, summary };
+  let techStackLine: string | null = null;
+  if (
+    lines.length >= 2 &&
+    looksLikeProjectTechStackLine(lines[lines.length - 1]!, true)
+  ) {
+    techStackLine = lines.pop() ?? null;
+  }
+  if (lines.length === 0 || (lines.length === 1 && !hasBullets && !techStackLine)) {
+    return { status: null, summary };
+  }
+  const candidate = stripLeadingBullet(lines[lines.length - 1]!)
+    .replace(/\.+$/u, "")
+    .trim();
+  if (
+    !candidate ||
+    candidate.length > 48 ||
+    /[!?]/u.test(candidate) ||
+    /\.\s+/u.test(candidate) ||
+    !PROJECT_STATUS_LINE_PATTERN.test(candidate)
+  ) {
+    return { status: null, summary };
+  }
+  const status = candidate.replace(/^(?:status|outcome)\s*:\s*/iu, "").trim();
+  if (!status) return { status: null, summary };
+  lines.pop();
+  if (techStackLine) {
+    lines.push(techStackLine);
+  }
+  return {
+    status,
+    summary: lines.length > 0 ? lines.join("\n") : null,
+  };
+}
 
 /**
  * Strips characters that XML 1.0 forbids (NUL and other C0 control codes,
@@ -360,16 +442,23 @@ function renderSkillsSection(section: ResumeRenderSection): string[] {
   return paragraphs;
 }
 
-function renderEntryParagraphs(entry: ResumeRenderSectionEntry): string[] {
+function renderEntryParagraphs(
+  entry: ResumeRenderSectionEntry,
+  options?: { isProject?: boolean },
+): string[] {
   const paragraphs: string[] = [];
   const title = entry.title?.trim() || null;
   const subtitle = entry.subtitle?.trim() || null;
   const location = entry.location?.trim() || null;
   const dateRange = formatEntryDateRange(entry);
-  const summary = entry.summary?.trim() || null;
   const bullets = entry.bullets
     .map((bullet) => stripLeadingBullet(bullet.text))
     .filter(Boolean);
+  const extracted = options?.isProject
+    ? extractProjectStatus(entry.summary ?? null, bullets.length > 0)
+    : { status: null, summary: entry.summary ?? null };
+  const summary = extracted.summary?.trim() || null;
+  const projectStatus = extracted.status;
 
   const leftRuns: string[] = [];
   const singlePrimary = title ?? subtitle;
@@ -389,7 +478,9 @@ function renderEntryParagraphs(entry: ResumeRenderSectionEntry): string[] {
     );
   }
 
-  const metaText = [location, dateRange].filter(Boolean).join(" · ");
+  const metaText = [location, dateRange, projectStatus]
+    .filter(Boolean)
+    .join(" · ");
   const headerRuns = [...leftRuns];
   if (metaText) {
     headerRuns.push("<w:r><w:tab/></w:r>");
@@ -433,7 +524,11 @@ function renderSectionParagraphs(section: ResumeRenderSection): string[] {
           ...(section.text?.trim()
             ? renderBodyParagraphs(section.text, "ResumeBody")
             : []),
-          ...section.entries.flatMap(renderEntryParagraphs),
+          ...section.entries.flatMap((entry) =>
+            renderEntryParagraphs(entry, {
+              isProject: section.kind === "projects",
+            }),
+          ),
           ...section.bullets
             .map((bullet) => stripLeadingBullet(bullet.text))
             .filter(Boolean)

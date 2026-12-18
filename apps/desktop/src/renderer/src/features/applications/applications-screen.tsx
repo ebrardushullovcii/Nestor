@@ -160,9 +160,6 @@ const NO_FILTER: FilterState = {
   sort: "recent",
 };
 
-/** Stages always shown inline as chips (even at 0) when the filter bar uses chips. */
-const PRIMARY_CHIP_GROUPS = new Set(["applying", "applied", "needs_you", "not_sent", "ready"]);
-
 /**
  * Applications: every application from the moment Apply takes it, where it
  * stands, what is next, its replies, interviews, reminders and notes. A list
@@ -526,15 +523,11 @@ export function ApplicationsScreen() {
   const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
+  // Every stage in pipeline order, each one chip in one place: Applying
+  // through Awaiting reply, then Heard back, Assessment, Interview, Offer and
+  // Closed. The row wraps on a narrow window instead of folding the hiring
+  // stages into a menu.
   const visibleGroups = shownGroups(counts);
-  // Keep work in progress separate from hiring outcomes at every volume.
-  const inlineGroups = visibleGroups.filter(
-    (group) => PRIMARY_CHIP_GROUPS.has(group.id) ||
-      (group.id === groupId && group.id !== "interview"),
-  );
-  const foldedGroups = visibleGroups.filter(
-    (group) => !inlineGroups.some((item) => item.id === group.id),
-  );
   const showQuickNoReply =
     filter.quietForDays !== null && !filter.archived && !selecting;
   const showBulkArchive =
@@ -646,10 +639,14 @@ export function ApplicationsScreen() {
   };
   const filters = (
     <div
-      className="@container/filters flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2"
+      // One flowing wrap: the quick filters, stages, Quiet, Archived and
+      // Save view pack into two rows at 1280px instead of each group opening
+      // its own row. The groups keep their roles and names (`contents` only
+      // drops their box).
+      className="@container/filters flex min-w-0 flex-wrap items-center gap-1"
       data-application-filters
     >
-      <div className="flex w-full flex-wrap items-center gap-1" role="group" aria-label="Quick filters">
+      <div className="contents" role="group" aria-label="Quick filters">
         <FilterChip
           label="All"
           active={!filter.archived && !filter.statuses.length && !filter.activity && !filter.due && !filter.quietForDays && !filter.tag && !filter.text}
@@ -660,9 +657,6 @@ export function ApplicationsScreen() {
         <FilterChip label="Needs follow-up" active={filter.due}
           count={dueCount} countKnown={list.countsKnown}
           onClick={() => quickView({ due: true, sort: "next" })} />
-        <FilterChip label="Interviews" active={groupId === "interview"}
-          count={counts.interview} countKnown={list.countsKnown}
-          onClick={() => quickView({ statuses: ["interview"], sort: "next" })} />
         <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
           onClick={() => quickView({ activity: "unconfirmed" })} />
         <FilterChip label="Rejected" active={rejectedOnly}
@@ -675,117 +669,87 @@ export function ApplicationsScreen() {
       {prefs.layout === "board" ? (
         <div className="min-w-40">{searchInput}</div>
       ) : null}
-      <select
-        aria-label="Stage"
-        // On the board the columns are the stages, so the stage filter is
-        // this one compact menu at every width, never a second row of the
-        // same stages as chips above the columns.
-        className={cn(
-          "h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small)",
-          prefs.layout !== "board" && "@4xl/filters:hidden",
-        )}
-        onChange={(event) => {
-          const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
-          setFilter((f) => ({
-            ...f,
-            archived: false,
-            activity: null,
-            due: false,
-            quietForDays: null,
-            statuses: group ? [...group.statuses] : [],
-          }));
-        }}
-        value={
-          filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
-        }
-      >
-        <option value="">
-          All stages ({countText(total, list.countsKnown)})
-        </option>
-        {customStages ? (
-          <option disabled value="custom">
-            {customStages}
+      {prefs.layout === "board" ? (
+        <select
+          aria-label="Stage"
+          // On the board the columns are the stages, so the stage filter is
+          // this one compact menu at every width, never a second row of the
+          // same stages as chips above the columns. The list shows every stage
+          // as a chip instead.
+          className="h-7 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          onChange={(event) => {
+            const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
+            setFilter((f) => ({
+              ...f,
+              archived: false,
+              activity: null,
+              due: false,
+              quietForDays: null,
+              statuses: group ? [...group.statuses] : [],
+            }));
+          }}
+          value={
+            filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
+          }
+        >
+          <option value="">
+            All stages ({countText(total, list.countsKnown)})
           </option>
-        ) : null}
-        {visibleGroups.map((group) => (
-          <option key={group.id} value={group.id}>
-            {group.label} (
-            {countText(countGroup(counts, group.statuses), list.countsKnown)})
-          </option>
-        ))}
-      </select>
-      <div
-        aria-label="Which applications"
-        className={cn(
-          "hidden min-w-0 flex-wrap items-center gap-1",
-          prefs.layout !== "board" && "@4xl/filters:flex",
-        )}
-        role="group"
-      >
-        {customStages && !rejectedOnly ? (
-          <FilterChip
-            active
-            label={customStages}
-            onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
-          />
-        ) : null}
-        {inlineGroups.map((group) => (
-          <FilterChip
-            active={!filter.archived && groupId === group.id}
-            count={countGroup(counts, group.statuses)}
-            countKnown={list.countsKnown}
-            key={group.id}
-            label={group.label}
-            {...(group.hint ? { title: group.hint } : {})}
-            onClick={() =>
-              setFilter((f) => ({
-                ...f,
-                archived: false,
-                activity: null,
-                due: false,
-                quietForDays: null,
-                statuses:
-                  !f.archived && groupId === group.id
-                    ? []
-                    : [...group.statuses],
-              }))
-            }
-          />
-        ))}
-        {foldedGroups.length > 0 ? (
-          <select
-            aria-label="More stages"
-            className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs text-foreground-soft"
-            onChange={(event) => {
-              const group = foldedGroups.find(
-                (item) => item.id === event.target.value,
-              );
-              if (!group) return;
-              setFilter((f) => ({
-                ...f,
-                archived: false,
-                activity: null,
-                due: false,
-                quietForDays: null,
-                statuses: [...group.statuses],
-              }));
-            }}
-            value=""
-          >
-            <option value="">More stages…</option>
-            {foldedGroups.map((group) => (
-              <option key={group.id} value={group.id}>
-                {group.label} (
-                {countText(
-                  countGroup(counts, group.statuses),
-                  list.countsKnown,
-                )}
-                )
-              </option>
-            ))}
-          </select>
-        ) : null}
-      </div>
+          {customStages ? (
+            <option disabled value="custom">
+              {customStages}
+            </option>
+          ) : null}
+          {visibleGroups.map((group) => (
+            <option key={group.id} value={group.id}>
+              {group.label} (
+              {countText(countGroup(counts, group.statuses), list.countsKnown)})
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {prefs.layout !== "board" ? (
+        <div
+          aria-label="Which applications"
+          className="contents"
+          role="group"
+        >
+          {customStages && !rejectedOnly ? (
+            <FilterChip
+              active
+              label={customStages}
+              onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
+            />
+          ) : null}
+          {visibleGroups.map((group) => (
+            <FilterChip
+              active={!filter.archived && groupId === group.id}
+              count={countGroup(counts, group.statuses)}
+              countKnown={list.countsKnown}
+              key={group.id}
+              label={group.label}
+              {...(group.hint ? { title: group.hint } : {})}
+              onClick={() =>
+                setFilter((f) => {
+                  const leaving = !f.archived && groupId === group.id;
+                  return {
+                    ...f,
+                    archived: false,
+                    activity: null,
+                    due: false,
+                    quietForDays: null,
+                    statuses: leaving ? [] : [...group.statuses],
+                    // Interviews read best soonest first.
+                    ...(group.id === "interview" && !leaving
+                      ? { sort: "next" as const }
+                      : {}),
+                  };
+                })
+              }
+            />
+          ))}
+        </div>
+      ) : null}
       <FilterChip
         active={filter.quietForDays !== null}
         label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
@@ -824,7 +788,7 @@ export function ApplicationsScreen() {
       {tags.length > 0 ? (
         <select
           aria-label="Tag"
-          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-7 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) =>
             setFilter((f) => ({ ...f, tag: event.target.value || null }))
           }
@@ -843,7 +807,7 @@ export function ApplicationsScreen() {
           aria-label={`Open view ${singleView.name}`}
           className="max-w-56 min-w-0 shrink"
           onClick={() => applyView(singleView)}
-          size="toolbar"
+          size="xs"
           title={singleView.name}
           variant="outline"
         >
@@ -852,7 +816,7 @@ export function ApplicationsScreen() {
       ) : views.length > 1 ? (
         <select
           aria-label="Saved views"
-          className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-7 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
           onChange={(event) => {
             const view = views.find((v) => String(v.id) === event.target.value);
             if (view) applyView(view);
@@ -870,7 +834,7 @@ export function ApplicationsScreen() {
       {naming === null ? (
         <Button
           aria-label="Save view"
-          className="ml-auto shrink-0"
+          className="ml-auto h-6 shrink-0 px-2 text-xs has-[>svg]:px-1.5"
           data-save-view
           onClick={() => setNaming("")}
           size="toolbar"
@@ -891,7 +855,7 @@ export function ApplicationsScreen() {
           <Input
             aria-label="Name this view"
             autoFocus
-            className="h-8 w-40 text-xs"
+            className="h-7 w-40 text-xs"
             onChange={(event) => setNaming(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") setNaming(null);
@@ -952,8 +916,9 @@ export function ApplicationsScreen() {
       }
       lockContentHeight
       lockStacked={prefs.layout !== "board"}
+      topClassName="pb-1"
       topContent={
-        <div className="flex min-w-0 flex-col gap-3" ref={headerRef}>
+        <div className="flex min-w-0 flex-col gap-1.5" ref={headerRef}>
           {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={
@@ -1349,6 +1314,8 @@ function FilterChip(props: {
       title={props.title}
       className={cn(
         FILTER_CHIP_CLASS,
+        // A compact pill: every stage stays inline in two rows at 1280px.
+        "h-6 gap-1 px-2 text-xs",
         props.active && FILTER_CHIP_ACTIVE_CLASS,
       )}
       onClick={props.onClick}

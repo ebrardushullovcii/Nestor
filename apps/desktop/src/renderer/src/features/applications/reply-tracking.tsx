@@ -795,7 +795,7 @@ export function ReplyTracking(props: {
         aria-haspopup="dialog"
         aria-label={name}
         title={name}
-        size={props.review ? "compact" : props.adjacent ? "icon-sm" : "toolbar"}
+        size={props.review ? "xs" : props.adjacent ? "icon-sm" : "toolbar"}
         variant="outline"
         onClick={() => setOpen(true)}
         className={props.adjacent ? "-ml-px rounded-l-none" : undefined}

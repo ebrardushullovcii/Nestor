@@ -1,4 +1,5 @@
 import { CheckboxField } from "../checkbox-field";
+import { PROFILE_SUGGESTION_FIELD_IDS } from "./profile-import-suggestion-navigation";
 
 const EMPLOYMENT_TYPES = [
   "Full-time",
@@ -9,6 +10,8 @@ const EMPLOYMENT_TYPES = [
 ];
 
 export function ProfileHoursField(props: {
+  /** Where Edit this on an employment-type suggestion lands. */
+  id?: string;
   values: readonly string[];
   onChange: (values: string[]) => void;
 }) {
@@ -23,7 +26,10 @@ export function ProfileHoursField(props: {
     ),
   ];
   return (
-    <fieldset className="grid gap-2">
+    <fieldset
+      className="grid gap-2"
+      id={props.id ?? PROFILE_SUGGESTION_FIELD_IDS.employmentTypes}
+    >
       <legend className="text-(length:--text-field-label) font-medium tracking-(--tracking-label) text-muted-foreground">
         Hours
       </legend>

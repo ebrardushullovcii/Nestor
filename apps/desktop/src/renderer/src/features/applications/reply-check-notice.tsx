@@ -1,5 +1,6 @@
 import type { ReplyCheckAmbiguous, ReplyCheckState } from "@nestor/contracts";
-import { AlertCircle, ExternalLink, MailCheck, X } from "lucide-react";
+import { AlertCircle, ExternalLink, MailCheck, Settings, X } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 
@@ -20,17 +21,20 @@ export function ReplyCheckNotice(props: {
   const toReview = state.changesToReview?.count ?? 0;
   const changedNow = state.status === "completed" && state.undoId !== null && state.updatedApplications > 0;
   const changed = changedNow || toReview > 0;
+  const errored = state.status === "unavailable" || state.status === "failed";
+  const aiUnavailable = state.availability === "ai_unavailable";
+  const navigate = useNavigate();
   const earlier = !changedNow && toReview > 0
     ? ` ${toReview} earlier ${toReview === 1 ? "update" : "updates"} from email to review.`
     : "";
   const needsBrowser =
-    state.availability === "signed_out" || state.availability === "unavailable";
+    !aiUnavailable && (state.availability === "signed_out" || state.availability === "unavailable");
   const openBrowser = () => {
     void window.nestor.browser.command({ type: "open" });
   };
   const message =
-    state.status === "unavailable" || state.status === "failed"
-      ? (state.summary ?? state.error ?? "Couldn't check your mailbox right now.")
+    errored
+      ? `${state.summary ?? state.error ?? "Couldn't check your mailbox right now."}${earlier}`.trim()
       : ambiguous.length > 0
         ? ambiguous
             .map((entry) => `${entry.company}: ${entry.reason}`)
@@ -44,16 +48,29 @@ export function ReplyCheckNotice(props: {
 
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-2 text-xs text-foreground-soft"
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1 text-xs text-foreground-soft"
       data-reply-check-notice
       role="status"
     >
-      {changed ? (
-        <MailCheck aria-hidden className="size-4 shrink-0 text-primary" />
+      {changed && !errored ? (
+        <MailCheck aria-hidden className="size-3.5 shrink-0 text-primary" />
       ) : (
-        <AlertCircle aria-hidden className="size-4 shrink-0 text-(--warning-text)" />
+        <AlertCircle aria-hidden className="size-3.5 shrink-0 text-(--warning-text)" />
       )}
       <p className="min-w-0 flex-1 break-words text-foreground">{message}</p>
+      {/* The fix comes first: a check that could not run because AI is
+          unavailable leads with the way to AI settings. */}
+      {aiUnavailable ? (
+        <Button
+          onClick={() => void navigate("/job-finder/settings#settings-ai-behavior")}
+          size="xs"
+          type="button"
+          variant="outline"
+        >
+          <Settings aria-hidden />
+          AI settings
+        </Button>
+      ) : null}
       {changed || state.possibleMatches?.length ? (
         <ReplyTracking
           review
@@ -74,7 +91,7 @@ export function ReplyCheckNotice(props: {
       {needsBrowser ? (
         <Button
           onClick={openBrowser}
-          size="compact"
+          size="xs"
           type="button"
           variant="outline"
         >
@@ -85,7 +102,7 @@ export function ReplyCheckNotice(props: {
       <Button
         aria-label="Dismiss reply check notice"
         onClick={onDismiss}
-        size="icon-sm"
+        size="icon-xs"
         type="button"
         variant="ghost"
       >

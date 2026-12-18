@@ -632,7 +632,10 @@ export function JobFinderShell({
         // outcomes across every status (awaiting reply, interview, offer, closed).
         count: toDestinationBadgeCount(stageCounts?.applied ?? 0),
         countKind: "inventory",
-        countNoun: "total",
+        // "sent", as Home's "407 sent in all": Applications' "All" chip also
+        // counts unsent, queued and failed ones, so "total" read as a
+        // contradiction of it.
+        countNoun: "sent",
         carriesCount: true,
         countScoped: true,
         icon: FileText,

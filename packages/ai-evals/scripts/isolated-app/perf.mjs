@@ -116,6 +116,8 @@ Options:
             timings only: never commit or share anything from it
   --seed-into <dir>  only seed that (empty) data folder with the first size and
             stop; launch it yourself with NESTOR_USER_DATA_DIR=<dir>
+  --fail-on-targets  exit with code 1 when measured launch, interaction, stall,
+            or page-release targets fail (default exits 0 for reporting)
   --help      this text
 
 Machine load skews every number: run it on a quiet machine, alone, and say so
@@ -157,6 +159,7 @@ function parseArgs(argv) {
     else if (arg === "--shortlist-resumes") options.shortlistResumes = value();
     else if (arg === "--cpu-profile") options.cpuProfile = true;
     else if (arg === "--seed-into") options.seedInto = path.resolve(value());
+    else if (arg === "--fail-on-targets") options.failOnTargets = true;
     else throw new Error(`Unknown option ${arg}; see --help`);
   }
   if (options.sizes.some((n) => !Number.isInteger(n) || n < 0))
@@ -890,6 +893,24 @@ if (options.load || options.chromium || options.observe) {
   );
   writeFileSync(file, JSON.stringify({ at, results }, null, 2));
   console.log(`\nfull results: ${file}`);
+  if (options.failOnTargets && options.load) {
+    const failures = [];
+    for (const r of results) {
+      if (!r?.kinds) continue;
+      if (r.finished === false) failures.push(`${r.kinds.join("+")}: work did not finish`);
+      if (typeof r.longestMainStallMs === "number" && r.longestMainStallMs > 500)
+        failures.push(`${r.kinds.join("+")}: longestMainStallMs ${r.longestMainStallMs}ms > 500ms`);
+      if (typeof r.interactionP95Ms === "number" && r.interactionP95Ms > 200)
+        failures.push(`${r.kinds.join("+")}: interactionP95Ms ${r.interactionP95Ms}ms > 200ms`);
+      if (typeof r.pagesAfter === "number" && r.pagesAfter > 0)
+        failures.push(`${r.kinds.join("+")}: ${r.pagesAfter} browser pages left open after finish`);
+    }
+    if (failures.length > 0) {
+      console.error("\nperf --fail-on-targets FAILED:");
+      for (const f of failures) console.error(`  - ${f}`);
+      process.exit(1);
+    }
+  }
   process.exit(0);
 }
 if (!existsSync(path.join(desktopDir, "out", "main"))) {
@@ -942,3 +963,32 @@ const file = path.join(
 );
 writeFileSync(file, JSON.stringify(report, null, 2));
 console.log(`\nfull results: ${file}`);
+if (options.failOnTargets) {
+  const failures = [];
+  for (const s of report.sizes) {
+    if (s.launch?.warm?.length && median(s.launch.warm) > 1000) {
+      failures.push(`${s.jobs} jobs: warm launch median ${median(s.launch.warm)}ms > 1000ms`);
+    }
+    if (s.screens) {
+      for (const v of [...s.screens.firstVisits, ...s.screens.switches]) {
+        if (typeof v.ms !== "number") {
+          failures.push(`${s.jobs} jobs: ${v.name} ${v.ms}`);
+        }
+      }
+      const switchP95 = p95(timed(s.screens.switches));
+      if (switchP95 !== null && switchP95 > 100) {
+        failures.push(`${s.jobs} jobs: switch p95 ${switchP95}ms > 100ms`);
+      }
+      for (const [phaseName, phaseStats] of Object.entries(s.screens.phases ?? {})) {
+        if (typeof phaseStats.p95Ms === "number" && phaseStats.p95Ms > 200) {
+          failures.push(`${s.jobs} jobs: phase ${phaseName} p95 ${phaseStats.p95Ms}ms > 200ms`);
+        }
+      }
+    }
+  }
+  if (failures.length > 0) {
+    console.error("\nperf --fail-on-targets FAILED:");
+    for (const f of failures) console.error(`  - ${f}`);
+    process.exit(1);
+  }
+}

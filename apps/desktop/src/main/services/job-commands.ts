@@ -7,6 +7,7 @@ import {
   JOBS_SUBSCRIBE_CHANNEL,
   JobChangeSchema,
   JobSearchStatusSchema,
+  type JobChange,
   type JobCommandName,
   type JobCommandOutputs,
   type JobSearchStatus,
@@ -39,8 +40,98 @@ let closing = false;
 let searchStopGeneration = 0;
 let startupScoreTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeStoreChanges: (() => void) | null = null;
+let jobChangeCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingCoalescedChanges = new Map<JobChange["cause"], JobChange>();
+let pendingPersistedStatusBroadcast = false;
 const subscribers = new Set<WebContents>();
 const searchStatusListeners = new Set<(status: JobSearchStatus) => void>();
+
+export const JOBS_CHANGED_COALESCE_MS = 100;
+const COALESCED_CHANGE_ID_LIMIT = 100;
+const COALESCED_JOB_CHANGE_CAUSES: ReadonlySet<JobChange["cause"]> = new Set([
+  "found",
+  "fit",
+  "application_fit",
+  "application_progress",
+]);
+
+function mergeJobChange(existing: JobChange, incoming: JobChange): JobChange {
+  const stages = [...new Set([...existing.stages, ...incoming.stages])];
+  let ids: JobChange["ids"];
+  if (existing.ids === null || incoming.ids === null) {
+    ids = null;
+  } else {
+    const merged = [...new Set([...existing.ids, ...incoming.ids])];
+    ids = merged.length > COALESCED_CHANGE_ID_LIMIT ? null : merged;
+  }
+  const searchId =
+    existing.searchId === incoming.searchId
+      ? incoming.searchId
+      : (existing.searchId ?? incoming.searchId ?? null);
+  return {
+    cause: incoming.cause,
+    ...(existing.deliveryChanged || incoming.deliveryChanged
+      ? { deliveryChanged: true as const }
+      : {}),
+    stages,
+    ids,
+    searchId,
+  };
+}
+
+function clearPendingJobChanges(): void {
+  if (jobChangeCoalesceTimer) {
+    clearTimeout(jobChangeCoalesceTimer);
+    jobChangeCoalesceTimer = null;
+  }
+  pendingCoalescedChanges = new Map();
+  pendingPersistedStatusBroadcast = false;
+}
+
+function broadcastPersistedSearchStatus(): void {
+  if (
+    closing ||
+    searchService ||
+    (subscribers.size === 0 && searchStatusListeners.size === 0)
+  ) {
+    return;
+  }
+  const persisted = JobSearchStatusSchema.safeParse(
+    readPersistedJobSearchStatus(getJobStore()),
+  );
+  if (persisted.success) {
+    broadcastToJobSubscribers(JOBS_SEARCH_STATUS_CHANNEL, persisted.data);
+    for (const listener of [...searchStatusListeners]) {
+      try {
+        listener(persisted.data);
+      } catch {
+        // Isolate main-process listener errors.
+      }
+    }
+  }
+}
+
+function flushPendingJobChanges(): void {
+  if (jobChangeCoalesceTimer) {
+    clearTimeout(jobChangeCoalesceTimer);
+    jobChangeCoalesceTimer = null;
+  }
+  if (closing) {
+    pendingCoalescedChanges = new Map();
+    pendingPersistedStatusBroadcast = false;
+    return;
+  }
+  const batch = [...pendingCoalescedChanges.values()];
+  const emitStatus = pendingPersistedStatusBroadcast;
+  pendingCoalescedChanges = new Map();
+  pendingPersistedStatusBroadcast = false;
+  for (const item of batch) {
+    broadcastToJobSubscribers(JOBS_CHANGED_CHANNEL, item);
+  }
+  if (emitStatus) {
+    broadcastPersistedSearchStatus();
+  }
+}
 
 /** Subscribes main-process listeners to search status without starting a runner. */
 export function onJobSearchStatus(
@@ -72,6 +163,7 @@ function clearStartupScoreTimer(): void {
 export function beginJobSearchShutdown(): void {
   closing = true;
   clearStartupScoreTimer();
+  clearPendingJobChanges();
   unsubscribeStoreChanges?.();
   unsubscribeStoreChanges = null;
   createSearchService = null;
@@ -290,6 +382,7 @@ function fromMainFrame(event: IpcMainInvokeEvent): boolean {
 export function attachJobStoreWatchers(): void {
   closing = false;
   clearStartupScoreTimer();
+  clearPendingJobChanges();
   unsubscribeStoreChanges?.();
   const store = getJobStore();
   const hasSavedFits = () => {
@@ -321,12 +414,7 @@ export function attachJobStoreWatchers(): void {
     // Checked here, since the preload passes it through. A bad change is
     // dropped rather than thrown into the write that made it.
     const checked = JobChangeSchema.safeParse(change);
-    if (checked.success)
-      broadcastToJobSubscribers(JOBS_CHANGED_CHANNEL, checked.data);
-    else
-      console.warn("[Desktop] Dropped a malformed job change.", checked.error);
-    // Keep search/fit status truthful before the runner has booted.
-    if (
+    const shouldBroadcastColdStatus =
       !searchService &&
       (subscribers.size > 0 || searchStatusListeners.size > 0) &&
       (change.cause === "found" ||
@@ -337,21 +425,37 @@ export function attachJobStoreWatchers(): void {
         change.cause === "profile" ||
         change.cause === "settings" ||
         change.cause === "saved_answers" ||
-        change.cause === "application_fit")
-    ) {
-      const persisted = JobSearchStatusSchema.safeParse(
-        readPersistedJobSearchStatus(store),
-      );
-      if (persisted.success) {
-        broadcastToJobSubscribers(JOBS_SEARCH_STATUS_CHANNEL, persisted.data);
-        for (const listener of [...searchStatusListeners]) {
-          try {
-            listener(persisted.data);
-          } catch {
-            // Isolate main-process listener errors.
-          }
+        change.cause === "application_fit");
+    if (checked.success) {
+      if (COALESCED_JOB_CHANGE_CAUSES.has(checked.data.cause)) {
+        const prior = pendingCoalescedChanges.get(checked.data.cause);
+        pendingCoalescedChanges.set(
+          checked.data.cause,
+          prior ? mergeJobChange(prior, checked.data) : checked.data,
+        );
+        if (shouldBroadcastColdStatus) pendingPersistedStatusBroadcast = true;
+        if (!jobChangeCoalesceTimer) {
+          jobChangeCoalesceTimer = setTimeout(
+            flushPendingJobChanges,
+            JOBS_CHANGED_COALESCE_MS,
+          );
+          jobChangeCoalesceTimer.unref?.();
         }
+        return;
       }
+      // Flush any queued background burst first so interactive mutations
+      // (move, undo, stage, application, resume, settings, profile) arrive
+      // immediately and in causal order.
+      if (pendingCoalescedChanges.size > 0 || pendingPersistedStatusBroadcast) {
+        flushPendingJobChanges();
+      }
+      broadcastToJobSubscribers(JOBS_CHANGED_CHANNEL, checked.data);
+    } else {
+      console.warn("[Desktop] Dropped a malformed job change.", checked.error);
+    }
+    // Keep search/fit status truthful before the runner has booted.
+    if (shouldBroadcastColdStatus) {
+      broadcastPersistedSearchStatus();
     }
   });
   if (

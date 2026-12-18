@@ -1990,8 +1990,23 @@ export function SentReview(props: { details: ApplicationDetails }) {
         <SendHistory details={props.details} />
         <PostSendPageEvidence details={props.details} />
         {filledLine}
+        {resume && resume.provenance !== "unavailable" ? (
+          <ResumeFile
+            key={`${props.details.application.id}:${resume.provenance}:${resume.fileName ?? ""}`}
+            attachmentReceipt={card?.attachmentReceipt}
+            attachment={resumeAttachment}
+            reportedWithoutSnapshot={false}
+            id={props.details.application.id}
+            resume={resume}
+            earlierPdfUpload={props.details.earlierPdfUpload}
+            host={recordedHost}
+            sent={false}
+          />
+        ) : null}
         {otherFilesList}
-        {profileDetails.length && props.details.resumeFileName ? (
+        {(!resume || resume.provenance === "unavailable") &&
+        profileDetails.length &&
+        props.details.resumeFileName ? (
           <p className="break-words text-foreground-soft" data-selected-resume>
             Selected resume · {props.details.resumeFileName}
           </p>

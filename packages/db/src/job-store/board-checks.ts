@@ -1,4 +1,5 @@
 import type { JobStore } from "./job-store";
+import type { Statements } from "./statements";
 
 export type BoardSignInState = "unknown" | "not_required" | "required" | "signed_in";
 
@@ -61,12 +62,151 @@ function mergeSignInState(
   return "unknown";
 }
 
+interface BoardCheckTargetsCache {
+  revision: string;
+  targets: readonly BoardCheckTarget[];
+}
+
+const boardCheckTargetsCaches = new WeakMap<
+  Statements,
+  BoardCheckTargetsCache
+>();
+const boardCheckTargetsEpochs = new WeakMap<Statements, number>();
+let nextBoardCheckTargetsEpoch = 1;
+
+export function releaseBoardCheckTargetsCache(sql: Statements): void {
+  boardCheckTargetsCaches.delete(sql);
+}
+
+function boardCheckTargetsRevision(store: JobStore): string {
+  const { sql, db } = store;
+  if (
+    !sql(
+      "SELECT 1 FROM sqlite_temp_master WHERE type='trigger' AND name='board_check_targets_details_update'",
+    ).get()
+  ) {
+    const inTracked = (col: string) =>
+      `EXISTS(SELECT 1 FROM main.tracker t WHERE t.job_id = ${col} AND t.status NOT IN ('applying', 'not_sent'))`;
+    db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS board_check_targets_revision (revision INTEGER NOT NULL);
+      DELETE FROM temp.board_check_targets_revision;
+      INSERT INTO temp.board_check_targets_revision VALUES (total_changes() + 1);
+
+      DROP TRIGGER IF EXISTS temp.board_check_targets_tracker_insert;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_tracker_delete;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_tracker_update;
+      CREATE TEMP TRIGGER board_check_targets_tracker_insert AFTER INSERT ON main.tracker
+        WHEN NEW.status NOT IN ('applying', 'not_sent')
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_tracker_delete AFTER DELETE ON main.tracker
+        WHEN OLD.status NOT IN ('applying', 'not_sent')
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_tracker_update
+        AFTER UPDATE OF job_id, status, rowid, _rowid_, oid ON main.tracker
+        WHEN (OLD.job_id IS NOT NEW.job_id OR OLD.status IS NOT NEW.status)
+          AND (OLD.status NOT IN ('applying', 'not_sent') OR NEW.status NOT IN ('applying', 'not_sent'))
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.board_check_targets_jobs_delete;
+      CREATE TEMP TRIGGER board_check_targets_jobs_delete BEFORE DELETE ON main.jobs
+        WHEN ${inTracked("OLD.id")}
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.board_check_targets_sightings_insert;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_sightings_delete;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_sightings_update;
+      CREATE TEMP TRIGGER board_check_targets_sightings_insert AFTER INSERT ON main.job_sightings
+        WHEN ${inTracked("NEW.job_id")}
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_sightings_delete AFTER DELETE ON main.job_sightings
+        WHEN ${inTracked("OLD.job_id")}
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_sightings_update
+        AFTER UPDATE OF job_id, url, source_id, source_label ON main.job_sightings
+        WHEN (OLD.job_id IS NOT NEW.job_id OR OLD.url IS NOT NEW.url
+          OR OLD.source_id IS NOT NEW.source_id OR OLD.source_label IS NOT NEW.source_label)
+          AND (${inTracked("OLD.job_id")} OR ${inTracked("NEW.job_id")})
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.board_check_targets_sites_insert;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_sites_delete;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_sites_update;
+      CREATE TEMP TRIGGER board_check_targets_sites_insert AFTER INSERT ON main.job_sites
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_sites_delete AFTER DELETE ON main.job_sites
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_sites_update
+        AFTER UPDATE OF id, label, url, enabled, lane, sign_in_state, last_verified_at, site_profile_json, rowid, _rowid_, oid ON main.job_sites
+        WHEN OLD.id IS NOT NEW.id
+          OR OLD.label IS NOT NEW.label
+          OR OLD.url IS NOT NEW.url
+          OR OLD.enabled IS NOT NEW.enabled
+          OR OLD.lane IS NOT NEW.lane
+          OR OLD.sign_in_state IS NOT NEW.sign_in_state
+          OR OLD.last_verified_at IS NOT NEW.last_verified_at
+          OR OLD.site_profile_json IS NOT NEW.site_profile_json
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.board_check_targets_apps_insert;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_apps_delete;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_apps_update;
+      CREATE TEMP TRIGGER board_check_targets_apps_insert AFTER INSERT ON main.applications
+        WHEN NEW.state = 'submitted'
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_apps_delete AFTER DELETE ON main.applications
+        WHEN OLD.state = 'submitted'
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_apps_update
+        AFTER UPDATE OF id, job_id, state, attempt, submitted_at, rowid, _rowid_, oid ON main.applications
+        WHEN OLD.state = 'submitted' OR NEW.state = 'submitted'
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.board_check_targets_details_insert;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_details_delete;
+      DROP TRIGGER IF EXISTS temp.board_check_targets_details_update;
+      CREATE TEMP TRIGGER board_check_targets_details_insert AFTER INSERT ON main.application_details
+        WHEN NEW.review_json IS NOT NULL
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_details_delete AFTER DELETE ON main.application_details
+        WHEN OLD.review_json IS NOT NULL
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER board_check_targets_details_update
+        AFTER UPDATE OF application_id, attempt, review_json, rowid, _rowid_, oid ON main.application_details
+        WHEN OLD.application_id IS NOT NEW.application_id
+          OR OLD.attempt IS NOT NEW.attempt
+          OR OLD.review_json IS NOT NEW.review_json
+        BEGIN UPDATE board_check_targets_revision SET revision = total_changes() + 1; END;
+    `);
+    boardCheckTargetsEpochs.set(sql, nextBoardCheckTargetsEpoch++);
+  }
+  const row = sql(
+    "SELECT r.revision || ':' || data_version AS version FROM temp.board_check_targets_revision r, pragma_data_version",
+  ).get() as { version: string };
+  const epoch = boardCheckTargetsEpochs.get(sql) ?? 0;
+  return `${epoch}:${row.version}`;
+}
+
+function cloneBoardCheckTargets(
+  targets: readonly BoardCheckTarget[],
+): BoardCheckTarget[] {
+  return targets.map((target) => ({
+    ...target,
+    listings: new Map(target.listings),
+  }));
+}
+
 /**
  * A public search page can have a private application history. Use evidence
  * of an on-site application as well as the saved account state. An external
  * form by itself doesn't make an employer's ATS a signed-in job board.
  */
-export function boardCheckTargets({ sql }: JobStore): BoardCheckTarget[] {
+export function boardCheckTargets(store: JobStore): BoardCheckTarget[] {
+  const { sql } = store;
+  const revision = boardCheckTargetsRevision(store);
+  const existing = boardCheckTargetsCaches.get(sql);
+  if (existing && existing.revision === revision) {
+    return cloneBoardCheckTargets(existing.targets);
+  }
   const rows = sql(`
     SELECT DISTINCT t.job_id AS jobId, s.url AS boardUrl, x.url AS listingUrl, s.lane,
            s.sign_in_state AS signInState,
@@ -148,7 +288,7 @@ export function boardCheckTargets({ sql }: JobStore): BoardCheckTarget[] {
     board.listings.set(row.jobId, row.listingUrl);
     boards.set(host, board);
   }
-  return [...boards.values()]
+  const targets = [...boards.values()]
     .filter((board) => board.signedIn || board.native.size)
     .sort((a, b) => b.native.size - a.native.size)
     .map(
@@ -170,4 +310,6 @@ export function boardCheckTargets({ sql }: JobStore): BoardCheckTarget[] {
         latestNativeSubmittedAt,
       }),
     );
+  boardCheckTargetsCaches.set(sql, { revision, targets });
+  return cloneBoardCheckTargets(targets);
 }

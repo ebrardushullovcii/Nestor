@@ -108,9 +108,9 @@ export function createScaleRouter(options) {
   };
   const active = new Map(),
     limited = new Set();
-  const origin = (req) => `http://${req.headers.host}`;
+  let aliasHostsAvailable = false;
   const jobUrl = (job, port) =>
-    `http://127.0.0.${(job.employer % 12) + 1}:${port}/scale-jobs/${job.id}`;
+    `http://127.0.0.${aliasHostsAvailable ? (job.employer % 12) + 1 : 1}:${port}/scale-jobs/${job.id}`;
   const structured = (job, port) => ({
     "@context": "https://schema.org",
     "@type": "JobPosting",
@@ -153,13 +153,26 @@ export function createScaleRouter(options) {
     (initializing ??= Promise.all(
       Array.from({ length: 11 }, async (_, i) => {
         const server = http.createServer(options.dispatch);
-        aliases.push(server);
         await new Promise((resolve, reject) => {
           server.once("error", reject);
-          server.listen(options.port(), `127.0.0.${i + 2}`, resolve);
+          server.listen(options.port(), `127.0.0.${i + 2}`, () => {
+            aliases.push(server);
+            resolve();
+          });
         });
       }),
-    ));
+    )
+      .then(() => {
+        aliasHostsAvailable = true;
+      })
+      .catch((error) => {
+        for (const server of aliases.splice(0)) server.close();
+        if (error?.code === "EADDRNOTAVAIL") {
+          aliasHostsAvailable = false;
+          return;
+        }
+        throw error;
+      }));
   return {
     close() {
       for (const server of aliases) server.close();
@@ -199,7 +212,7 @@ export function createScaleRouter(options) {
             sources: Array.from({ length: 900 }, (_, id) => ({
               id,
               label: `${kind(id)} ${String(id).padStart(3, "0")}`,
-              url: `http://127.0.0.${(id % 12) + 1}:${port}/scale-${String(id).padStart(3, "0")}/`,
+              url: `http://127.0.0.${aliasHostsAvailable ? (id % 12) + 1 : 1}:${port}/scale-${String(id).padStart(3, "0")}/`,
               kind: kind(id),
               listings: boardJobs(id).length,
             })),
