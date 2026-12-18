@@ -91,145 +91,242 @@ function redactLinkTokens(url) {
   );
   return origin + segments.join("/") + tail;
 }
-/** Never retain authentication material or private model continuation state. */
-export function traceSafe(value) {
-  const secrets = Object.entries(process.env)
-    .filter(
-      ([key, val]) =>
-        /(?:KEY|TOKEN|SECRET|PASSWORD|MFA_CODE)$/i.test(key) &&
-        val &&
-        val.length > 3,
-    )
+const SECRET_ENV_KEY = /(?:KEY|TOKEN|SECRET|PASSWORD|MFA_CODE)$/i;
+const REGEX_META = /[.*+?^${}()|[\]\\]/g;
+const BEARER_TOKEN = /Bearer\s+[^\s"']+/gi;
+const QUERY_SECRET =
+  /([?&](?:access_token|id_token|token|code|key|api_key|password)=)(?!\[(?:secret|code) omitted\])[^&#\s"']*/gi;
+// URL userinfo only: never span quotes or JSON punctuation into a
+// neighbouring field such as an email address.
+const URL_USERINFO = /(https?:\/\/)[^\s/@:"'<>{},]+:[^\s/@"'<>{},]+@/gi;
+const JSON_LEADING = /^\s*[[{]/;
+const REASONING_EVENT = /reasoning.*(?:delta|done)/i;
+const SECRET_CONTROL =
+  /password|one.time|(?:verification|authentication|security|email(?:ed)?)[\W_]+code|\d+[ -]character code|mfa|otp|token|csrf|sessionid/i;
+const ENTER_CODE = /enter (?:the|your) code/i;
+const OMITTED_KEY = /^(?:reasoning_content|encrypted_content)$/i;
+const SECRET_KEY =
+  /^(?:authorization|cookies?|set-cookie|password|passwd|token|access_token|refresh_token|id_token|api_key|apiKey|secret|mfaCode|otp)$/i;
+const SECRET_VALUE_KEY = /^(?:value|nativeValue|text|answer)$/i;
+const JSON_SCHEMA_TYPES = new Set([
+  "string",
+  "object",
+  "array",
+  "number",
+  "boolean",
+]);
+
+const secretKeyCache = new Map();
+const secretRegexCache = new Map();
+let cachedEnvObject = null;
+let cachedEnvKeys = null;
+let cachedSecretKeys = [];
+let cachedSecretEntries = [];
+
+function isSecretEnvKey(key) {
+  let matched = secretKeyCache.get(key);
+  if (matched === undefined) {
+    matched = SECRET_ENV_KEY.test(key);
+    if (secretKeyCache.size >= 4096) secretKeyCache.clear();
+    secretKeyCache.set(key, matched);
+  }
+  return matched;
+}
+
+function secretRegexFor(val) {
+  let regex = secretRegexCache.get(val);
+  if (!regex) {
     // A value counts where it stands as its own token, never inside a longer
     // word: Windows CI sets PGPASSWORD=root, which must not turn "shadow-root"
     // in a tool description into "shadow-[secret omitted]".
-    .map(
-      ([, val]) =>
-        new RegExp(
-          `(?<![\\p{L}\\p{N}_-])${val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_-])`,
-          "gu",
-        ),
+    regex = new RegExp(
+      `(?<![\\p{L}\\p{N}_-])${val.replace(REGEX_META, "\\$&")}(?![\\p{L}\\p{N}_-])`,
+      "gu",
     );
-  const cleanText = (text) => {
+    if (secretRegexCache.size >= 1024) secretRegexCache.clear();
+    secretRegexCache.set(val, regex);
+  }
+  return regex;
+}
+
+function getEnvSecrets() {
+  const env = process.env;
+  if (env !== cachedEnvObject) {
+    cachedEnvObject = env;
+    cachedEnvKeys = null;
+  }
+  const keys = Object.getOwnPropertyNames(env);
+  let sameKeys =
+    cachedEnvKeys !== null && cachedEnvKeys.length === keys.length;
+  if (sameKeys) {
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i] !== cachedEnvKeys[i]) {
+        sameKeys = false;
+        break;
+      }
+    }
+  }
+  if (!sameKeys) {
+    cachedEnvKeys = keys;
+    const nextSecretKeys = [];
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (isSecretEnvKey(key)) nextSecretKeys.push(key);
+    }
+    cachedSecretKeys = nextSecretKeys;
+  }
+
+  let activeIdx = 0;
+  let sameValues = sameKeys;
+  if (sameValues) {
+    for (let i = 0; i < cachedSecretKeys.length; i++) {
+      const key = cachedSecretKeys[i];
+      const val = env[key];
+      if (!val || val.length <= 3) continue;
+      const existing = cachedSecretEntries[activeIdx];
+      if (!existing || existing.key !== key || existing.val !== val) {
+        sameValues = false;
+        break;
+      }
+      activeIdx++;
+    }
+    if (sameValues && activeIdx === cachedSecretEntries.length) {
+      return cachedSecretEntries;
+    }
+  }
+
+  const nextEntries = [];
+  for (let i = 0; i < cachedSecretKeys.length; i++) {
+    const key = cachedSecretKeys[i];
+    const val = env[key];
+    if (!val || val.length <= 3) continue;
+    nextEntries.push({ key, val, regex: secretRegexFor(val) });
+  }
+  cachedSecretEntries = nextEntries;
+  return nextEntries;
+}
+
+function cleanTraceText(text, secrets) {
+  if (text.includes("://")) {
     text = text.replace(TRACE_URL, (url) =>
       isVerificationMailboxUrl(url)
         ? "[mailbox address omitted]"
         : redactLinkTokens(url),
     );
-    text = redactRememberedTraceValues(
-      redactVerificationText(redactObservedMailboxText(text)),
-    );
-    for (const secret of secrets)
-      text = text.replace(secret, "[secret omitted]");
-    return (
-      text
-        .replace(/Bearer\s+[^\s"']+/gi, "Bearer [secret omitted]")
-        .replace(
-          /([?&](?:access_token|id_token|token|code|key|api_key|password)=)(?!\[(?:secret|code) omitted\])[^&#\s"']*/gi,
-          "$1[secret omitted]",
-        )
-        // URL userinfo only: never span quotes or JSON punctuation into a
-        // neighbouring field such as an email address.
-        .replace(
-          /(https?:\/\/)[^\s/@:"'<>{},]+:[^\s/@"'<>{},]+@/gi,
-          "$1[secret omitted]@",
-        )
-    );
-  };
-  const visit = (item) => {
-    if (typeof item === "string") {
-      // Tool arguments and DB JSON columns are often serialized JSON.
-      if (/^\s*[[{]/.test(item)) {
-        try {
-          const parsed = JSON.parse(item);
-          const cleaned = visit(parsed);
-          return JSON.stringify(parsed) === JSON.stringify(cleaned)
-            ? cleanText(item)
-            : JSON.stringify(cleaned);
-        } catch {
-          /* prose */
-        }
-      }
-      return cleanText(item);
+  }
+  text = redactRememberedTraceValues(
+    redactVerificationText(redactObservedMailboxText(text)),
+  );
+  for (let i = 0; i < secrets.length; i++) {
+    const secret = secrets[i];
+    if (text.includes(secret.val)) {
+      text = text.replace(secret.regex, OMITTED);
     }
-    if (Array.isArray(item))
-      return item
-        .filter(
-          (v) =>
-            !v ||
-            typeof v !== "object" ||
-            !("type" in v) ||
-            v.type !== "reasoning",
-        )
-        .map(visit);
-    if (!item || typeof item !== "object") return item;
-    if (item instanceof Error)
-      return { name: item.name, message: cleanText(item.message) };
-    const record = item;
-    if (
-      typeof record.type === "string" &&
-      /reasoning.*(?:delta|done)/i.test(record.type)
-    )
-      return { type: record.type, omitted: "private reasoning" };
-    // A fill command naming a secret control must not record its value.
-    const secretControl =
-      /password|one.time|(?:verification|authentication|security|email(?:ed)?)[\W_]+code|\d+[ -]character code|mfa|otp|token|csrf|sessionid/i.test(
-        [
-          record.name,
-          record.label,
-          record.autocomplete,
-          record.credentialRole,
-          record.fieldKey != null ? record.groupLabel : undefined,
-          record.fieldKey != null ? record.hint : undefined,
-          typeof record.fieldKey === "string"
-            ? record.fieldKey.split("|").at(-1)
-            : undefined,
-          record.type,
-          record.kind,
-        ]
-          .filter((v) => typeof v === "string")
-          .join(" "),
-      ) ||
-      (typeof record.fieldKey === "string" &&
-        typeof record.nativeValue === "string" &&
-        record.nativeValue.length === 1 &&
-        /enter (?:the|your) code/i.test(record.groupLabel ?? ""));
-    return Object.fromEntries(
-      Object.entries(record)
-        .filter(([key, val]) => {
-          if (/^(?:reasoning_content|encrypted_content)$/i.test(key))
-            return false;
-          return !(
-            key === "continuation" &&
+  }
+  text = text.replace(BEARER_TOKEN, "Bearer [secret omitted]");
+  if (text.includes("=")) {
+    text = text.replace(QUERY_SECRET, "$1[secret omitted]");
+  }
+  if (text.includes("://") && text.includes("@")) {
+    text = text.replace(URL_USERINFO, "$1[secret omitted]@");
+  }
+  return text;
+}
+
+function visitTraceValue(item, secrets) {
+  if (typeof item === "string") {
+    // Tool arguments and DB JSON columns are often serialized JSON.
+    if (JSON_LEADING.test(item)) {
+      try {
+        const parsed = JSON.parse(item);
+        const cleaned = visitTraceValue(parsed, secrets);
+        return JSON.stringify(parsed) === JSON.stringify(cleaned)
+          ? cleanTraceText(item, secrets)
+          : JSON.stringify(cleaned);
+      } catch {
+        /* prose */
+      }
+    }
+    return cleanTraceText(item, secrets);
+  }
+  if (Array.isArray(item))
+    return item
+      .filter(
+        (v) =>
+          !v ||
+          typeof v !== "object" ||
+          !("type" in v) ||
+          v.type !== "reasoning",
+      )
+      .map((entry) => visitTraceValue(entry, secrets));
+  if (!item || typeof item !== "object") return item;
+  if (item instanceof Error)
+    return { name: item.name, message: cleanTraceText(item.message, secrets) };
+  const record = item;
+  if (typeof record.type === "string" && REASONING_EVENT.test(record.type))
+    return { type: record.type, omitted: "private reasoning" };
+  // A fill command naming a secret control must not record its value.
+  const secretControl =
+    SECRET_CONTROL.test(
+      [
+        record.name,
+        record.label,
+        record.autocomplete,
+        record.credentialRole,
+        record.fieldKey != null ? record.groupLabel : undefined,
+        record.fieldKey != null ? record.hint : undefined,
+        typeof record.fieldKey === "string"
+          ? record.fieldKey.split("|").at(-1)
+          : undefined,
+        record.type,
+        record.kind,
+      ]
+        .filter((v) => typeof v === "string")
+        .join(" "),
+    ) ||
+    (typeof record.fieldKey === "string" &&
+      typeof record.nativeValue === "string" &&
+      record.nativeValue.length === 1 &&
+      ENTER_CODE.test(record.groupLabel ?? ""));
+  return Object.fromEntries(
+    Object.entries(record)
+      .filter(([key, val]) => {
+        if (OMITTED_KEY.test(key)) return false;
+        return !(
+          key === "continuation" &&
+          val &&
+          typeof val === "object" &&
+          val.kind === "reasoning_content"
+        );
+      })
+      .map(([key, val]) => [
+        key,
+        (SECRET_KEY.test(key) &&
+          !(
             val &&
             typeof val === "object" &&
-            val.kind === "reasoning_content"
-          );
-        })
-        .map(([key, val]) => [
-          key,
-          (/^(?:authorization|cookies?|set-cookie|password|passwd|token|access_token|refresh_token|id_token|api_key|apiKey|secret|mfaCode|otp)$/i.test(
-            key,
-          ) &&
-            !(
-              val &&
-              typeof val === "object" &&
-              typeof val.type === "string" &&
-              ["string", "object", "array", "number", "boolean"].includes(
-                val.type,
-              )
-            )) ||
-          (secretControl && /^(?:value|nativeValue|text|answer)$/i.test(key)) ||
-          ((key === "text" || key === "key") &&
-            isVerificationBoxWrite(record.ref, val)) ||
-          (record.name === "open_tab" &&
-            key === "arguments" &&
-            typeof val === "string" &&
-            (val.match(TRACE_URL) ?? []).some(isVerificationMailboxUrl))
-            ? "[secret omitted]"
-            : visit(val),
-        ]),
-    );
-  };
-  return visit(value);
+            typeof val.type === "string" &&
+            JSON_SCHEMA_TYPES.has(val.type)
+          )) ||
+        (secretControl && SECRET_VALUE_KEY.test(key)) ||
+        ((key === "text" || key === "key") &&
+          isVerificationBoxWrite(record.ref, val)) ||
+        (record.name === "open_tab" &&
+          key === "arguments" &&
+          typeof val === "string" &&
+          (val.match(TRACE_URL) ?? []).some(isVerificationMailboxUrl))
+          ? OMITTED
+          : visitTraceValue(val, secrets),
+      ]),
+  );
+}
+
+/** Never retain authentication material or private model continuation state. */
+export function traceSafe(value) {
+  if (
+    value === null ||
+    (typeof value !== "string" && typeof value !== "object")
+  )
+    return value;
+  return visitTraceValue(value, getEnvSecrets());
 }

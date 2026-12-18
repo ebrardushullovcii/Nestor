@@ -44,7 +44,9 @@ export function CompactNote(props: {
     <div
       className={cn(
         "flex min-w-0 flex-1 items-start gap-2 px-2.5 py-0.5 text-xs leading-5",
-        props.tone === "warning" && "text-(--warning-text)",
+        props.tone === "warning"
+          ? "bg-(--warning-surface) text-(--warning-text)"
+          : "bg-(--surface-panel-shell)",
       )}
       data-compact-note
       data-compact-note-expanded={expanded ? "true" : "false"}
@@ -96,12 +98,18 @@ export function CompactNote(props: {
 
 /**
  * The quiet strip that holds the pane's notes on hairlines, one line each.
- * It draws nothing while none of its notes has anything to say.
+ * It draws nothing while none of its notes has anything to say. A wide pane
+ * lays the notes two to a row (an odd last one takes the whole row), so five
+ * notices at once cost the paper three 24px lines, not five, and none is
+ * squeezed to a few words. The hairlines are the strip's own colour showing
+ * through a 1px gap, so each note carries its own background.
+ * Its dismiss buttons are 20px, as tall as the line's text and actions, so
+ * a row stays 24px instead of growing to 28px around a 24px ×.
  */
 export function CompactNoteStrip(props: { children: ReactNode }) {
   return (
     <div
-      className="flex shrink-0 flex-col divide-y divide-(--surface-panel-border) overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) empty:hidden @2xl/resume:flex-row @2xl/resume:items-stretch @2xl/resume:divide-x @2xl/resume:divide-y-0"
+      className="grid shrink-0 grid-cols-1 gap-px overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-panel-border) empty:hidden @2xl/resume:grid-cols-2 @2xl/resume:[&>*:last-child:nth-child(odd)]:col-span-2 [&_[data-resume-notice-dismiss]]:size-5"
       data-resume-note-strip
     >
       {props.children}

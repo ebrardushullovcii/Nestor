@@ -12,6 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { requireDesktop } from "./common.mjs";
@@ -245,6 +246,195 @@ async function setWindowContentSize(app, page, width, height) {
     { w: width, h: height },
   );
   await page.waitForTimeout(450);
+}
+
+/**
+ * Closes the Assistant sidebar cleanly when open (real profiles often persist it
+ * open by default, which narrows `<main>` at 1280x720 into stacked detail-sheet mode).
+ */
+async function ensureAssistantClosed(page) {
+  const toggle = page
+    .locator(
+      '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
+    )
+    .first();
+  const sidebar = page
+    .locator('aside[data-assistant-sidebar], aside[aria-label="Assistant"]')
+    .first();
+
+  const isOpen = async () => {
+    const pressed =
+      (await toggle.count().catch(() => 0)) > 0 &&
+      (await toggle.getAttribute("aria-pressed").catch(() => null)) === "true";
+    const visible =
+      (await sidebar.count().catch(() => 0)) > 0 &&
+      (await sidebar.isVisible().catch(() => false));
+    return pressed || visible;
+  };
+
+  if (!(await isOpen())) return false;
+
+  const closeBtn = sidebar
+    .getByRole("button", { name: /Close the assistant|Close/i })
+    .first();
+  if (
+    (await closeBtn.count().catch(() => 0)) > 0 &&
+    (await closeBtn.isVisible().catch(() => false))
+  ) {
+    await closeBtn.click({ timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(350);
+  }
+
+  if (
+    (await isOpen()) &&
+    (await toggle.count().catch(() => 0)) > 0 &&
+    (await toggle.isVisible().catch(() => false))
+  ) {
+    await toggle.click({ timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(350);
+  }
+
+  return true;
+}
+
+/**
+ * Inspects whether a stacked detail sheet (`[data-detail-sheet-panel]`) is currently
+ * overlaid on top of list rows and whether it already renders a resume preview.
+ */
+async function getDetailSheetOverlayState(page) {
+  return page
+    .evaluate(() => {
+      const panel = document.querySelector("[data-detail-sheet-panel]");
+      const panelVisible = Boolean(
+        panel && (panel.checkVisibility?.() ?? panel.offsetParent !== null),
+      );
+      const pos = panel ? getComputedStyle(panel).position : "";
+      const covering = panelVisible && (pos === "absolute" || pos === "fixed");
+      const hasIframe = Boolean(
+        panel &&
+          [...panel.querySelectorAll("iframe")].some(
+            (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+          ),
+      );
+      const hasResumeWriting = Boolean(
+        panel && panel.querySelector("[data-resume-writing]"),
+      );
+      const hasResumeBtn = Boolean(
+        panel &&
+          [...panel.querySelectorAll("button")].some(
+            (b) =>
+              /^Resume$/i.test((b.textContent ?? "").trim()) &&
+              (b.checkVisibility?.() ?? b.offsetParent !== null),
+          ),
+      );
+      return {
+        covering,
+        hasPreview: hasIframe || hasResumeWriting,
+        hasIframe,
+        hasResumeBtn,
+      };
+    })
+    .catch(() => ({
+      covering: false,
+      hasPreview: false,
+      hasIframe: false,
+      hasResumeBtn: false,
+    }));
+}
+
+async function dismissDetailSheetIfCovering(page) {
+  const state = await getDetailSheetOverlayState(page);
+  if (!state.covering) return false;
+  const backBtn = page
+    .locator(
+      '[data-detail-sheet-panel] [data-detail-sheet-back] button, [data-detail-sheet-panel] button:has-text("Back to")',
+    )
+    .first();
+  if (
+    (await backBtn.count().catch(() => 0)) > 0 &&
+    (await backBtn.isVisible().catch(() => false))
+  ) {
+    await backBtn.click({ timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(250);
+    return true;
+  }
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(250);
+  return true;
+}
+
+async function clickNavFast(page, name) {
+  const pattern = new RegExp(
+    `^${escapeRegex(name)}(?:[:\\s]+\\d[\\d,]*(?:\\s+.*)?)?$`,
+    "i",
+  );
+  const shellChrome = page.locator(
+    'aside[aria-label="Job Finder sidebar"], header:not(main header)',
+  );
+  const button = shellChrome.getByRole("button", { name: pattern }).first();
+  if (
+    (await button.count().catch(() => 0)) > 0 &&
+    (await button.isVisible().catch(() => false))
+  ) {
+    await button.click({ timeout: 2_500 }).catch(() => {});
+    await page.waitForTimeout(60);
+    return true;
+  }
+  return false;
+}
+
+async function moveMouseToScrollableMain(page) {
+  const pt = await page
+    .evaluate(() => {
+      const main = document.querySelector("main");
+      if (!main) return { x: 640, y: 360 };
+      const candidates = [main, ...main.querySelectorAll("*")].filter((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 120 || rect.height < 120) return false;
+        const style = getComputedStyle(el);
+        return (
+          /(auto|scroll)/.test(style.overflowY) &&
+          el.scrollHeight > el.clientHeight + 20
+        );
+      });
+      candidates.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return rb.width * rb.height - ra.width * ra.height;
+      });
+      const target = candidates[0] ?? main;
+      const rect = target.getBoundingClientRect();
+      return {
+        x: Math.round(rect.left + rect.width * 0.5),
+        y: Math.round(rect.top + rect.height * 0.5),
+      };
+    })
+    .catch(() => ({ x: 640, y: 360 }));
+  await page.mouse.move(pt.x, pt.y).catch(() => {});
+}
+
+/** Pure helper building FFmpeg args for timestamp-accurate 30fps smoothness clips. */
+export function buildFfmpegSmoothnessArgs(concatPath, mp4Path) {
+  return [
+    "-y",
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    concatPath,
+    "-fps_mode",
+    "cfr",
+    "-r",
+    "30",
+    "-vf",
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    mp4Path,
+  ];
 }
 
 /**
@@ -1488,6 +1678,7 @@ export async function runGateB_ControlCrawler({
 
   // --- #7 & #9: Shortlisted click-to-edit + Changes tab persistence ---
   try {
+    await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
     await page.waitForTimeout(550);
 
@@ -1501,11 +1692,64 @@ export async function runGateB_ControlCrawler({
       await page.waitForTimeout(400);
     }
 
-    // #7: Real pointer click (NO `{ force: true }`) on `[data-resume-target-id]` inside preview iframe
-    const previewIframe = page.locator("main iframe:visible").first();
-    const hasIframe = (await previewIframe.count()) > 0;
+    // #7: Real pointer click (NO `{ force: true }`) on `[data-resume-target-id]` inside preview iframe.
+    // On real-profile clones, row #0 can be Waiting/queued (no iframe) while other shortlisted rows
+    // have ready rendered resume previews — inspect up to the first 5 visible rows before reporting UNEXERCISED.
+    // If a stacked detail sheet is already showing a preview iframe, inspect it directly instead of clicking behind it.
+    const findIframeTarget = async () => {
+      const hasVisibleIframe = async () =>
+        (await page.locator("main iframe:visible").count()) > 0;
+      const activateResumeTabIfVisible = async () => {
+        const tab = page
+          .locator("main")
+          .getByRole("button", { name: /^Resume$/i })
+          .first();
+        if ((await tab.count()) > 0 && (await tab.isVisible())) {
+          await tab.click();
+          await page.waitForTimeout(400);
+        }
+      };
+
+      if (await hasVisibleIframe()) {
+        return { hasIframe: true, rowsChecked: 1, matchedRowIndex: 0 };
+      }
+
+      const sheetState = await getDetailSheetOverlayState(page);
+      if (sheetState.covering) {
+        if (sheetState.hasResumeBtn) {
+          await activateResumeTabIfVisible();
+          if (await hasVisibleIframe()) {
+            return { hasIframe: true, rowsChecked: 1, matchedRowIndex: 0 };
+          }
+        }
+        await dismissDetailSheetIfCovering(page);
+      }
+
+      const candidateRows = page.locator("main [data-list-row-id]:visible");
+      const totalVisible = await candidateRows.count().catch(() => 0);
+      const maxCheck = Math.min(5, totalVisible);
+      let rowsChecked = 0;
+      for (let idx = 0; idx < maxCheck; idx += 1) {
+        rowsChecked = idx + 1;
+        await dismissDetailSheetIfCovering(page);
+        await candidateRows.nth(idx).click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(450);
+        await activateResumeTabIfVisible();
+        if (await hasVisibleIframe()) {
+          return { hasIframe: true, rowsChecked, matchedRowIndex: idx };
+        }
+      }
+      return {
+        hasIframe: false,
+        rowsChecked: Math.max(rowsChecked, totalVisible > 0 ? 1 : 0),
+        matchedRowIndex: null,
+      };
+    };
+
+    const iframeSearch = await findIframeTarget();
+    const hasIframe = iframeSearch.hasIframe;
     let clickToEditStatus = hasIframe ? "FAIL" : isSyntheticSeed ? "FAIL" : "UNEXERCISED";
-    let clickToEditDetail = "No visible resume preview iframe on Shortlisted";
+    let clickToEditDetail = `No visible resume preview iframe on Shortlisted (checked ${iframeSearch.rowsChecked} visible row(s))`;
     if (hasIframe) {
       const frame = page.frameLocator("main iframe:visible").first();
       const targetEl = frame.locator("[data-resume-target-id]").first();
@@ -1565,7 +1809,7 @@ export async function runGateB_ControlCrawler({
           editorCheck.hasMatchingTarget &&
           editorCheck.focusedMatches;
         clickToEditStatus = ok ? "PASS" : "FAIL";
-        clickToEditDetail = `real-click targetId=${targetId}, editModeActive=${editorCheck.editModeActive}, hasMatchingTarget=${editorCheck.hasMatchingTarget}, detailsOpen=${editorCheck.detailsOpen}, targetDisabled=${editorCheck.targetDisabled}, box=${editorCheck.targetBox}, focusedMatches=${editorCheck.focusedMatches} (active=${editorCheck.activeTag}, log=${JSON.stringify(editorCheck.focusLog)})`;
+        clickToEditDetail = `row[${iframeSearch.matchedRowIndex}] real-click targetId=${targetId}, editModeActive=${editorCheck.editModeActive}, hasMatchingTarget=${editorCheck.hasMatchingTarget}, detailsOpen=${editorCheck.detailsOpen}, targetDisabled=${editorCheck.targetDisabled}, box=${editorCheck.targetBox}, focusedMatches=${editorCheck.focusedMatches} (active=${editorCheck.activeTag}, log=${JSON.stringify(editorCheck.focusLog)})`;
       } else {
         clickToEditStatus = "FAIL";
         clickToEditDetail =
@@ -1577,7 +1821,12 @@ export async function runGateB_ControlCrawler({
       makeGateResult("gate_b_07_shortlisted_click_to_edit", {
         status: clickToEditStatus,
         required: isSyntheticSeed || hasIframe,
-        metric: { hasIframe, status: clickToEditStatus },
+        metric: {
+          hasIframe,
+          rowsChecked: iframeSearch.rowsChecked,
+          matchedRowIndex: iframeSearch.matchedRowIndex,
+          status: clickToEditStatus,
+        },
         threshold:
           "real pointer click on [data-resume-target-id] -> Edit + focused matching target",
         detail: clickToEditDetail,
@@ -1589,13 +1838,17 @@ export async function runGateB_ControlCrawler({
       .locator("main")
       .getByRole("button", { name: /^Changes\b/i })
       .first();
-    const listRows = page.locator("main [data-list-row-id]:visible");
-    const hasChangesTab = (await changesTab.count()) > 0;
-    const rowCount = await listRows.count();
-    if (hasChangesTab && rowCount >= 2) {
+    const hasChangesTab =
+      (await changesTab.count()) > 0 && (await changesTab.isVisible());
+    if (hasChangesTab) {
       await changesTab.click();
       await page.waitForTimeout(300);
-      await listRows.nth(1).click();
+      await dismissDetailSheetIfCovering(page);
+    }
+    const listRows = page.locator("main [data-list-row-id]:visible");
+    const rowCount = await listRows.count();
+    if (hasChangesTab && rowCount >= 2) {
+      await listRows.nth(1).click({ timeout: 5_000 });
       await page.waitForTimeout(450);
       const changesStillActive = await page
         .locator("main")
@@ -1825,8 +2078,9 @@ export async function runGateC_GeometryVisual({
 }) {
   const results = [];
 
-  // Capture Home & Find jobs baseline at 1280x720
+  // Capture Home & Find jobs baseline at 1280x720 with Assistant sidebar closed
   await setWindowContentSize(app, page, 1280, 720);
+  await ensureAssistantClosed(page);
   if (screenshotsDir) {
     await navTo(page, "Home").catch(() => {});
     await captureWindowPng(
@@ -1844,33 +2098,66 @@ export async function runGateC_GeometryVisual({
 
   // --- #10: Shortlisted worst-case paper visible height at 1280x720 & 1440x900 ---
   try {
+    await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
     await page.waitForTimeout(500);
 
-    // Explicitly click Aurora Systems (the kitchen-sink job with all banners) when on synthetic seed
-    const auroraRow = page
-      .locator("main [data-list-row-id]:visible")
-      .filter({ hasText: /Aurora Systems/i })
-      .first();
-    const targetRow =
-      isSyntheticSeed && (await auroraRow.count()) > 0
-        ? auroraRow
-        : page.locator("main [data-list-row-id]:visible").first();
-    if ((await targetRow.count()) > 0) {
-      await targetRow.click();
-      await page.waitForTimeout(450);
-    }
+    const activateResumeTab = async () => {
+      const resumeBtn = page
+        .locator("main")
+        .getByRole("button", { name: /^Resume$/i })
+        .first();
+      if ((await resumeBtn.count()) > 0 && (await resumeBtn.isVisible())) {
+        await resumeBtn.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(400);
+      }
+    };
 
-    const resumeBtn = page
-      .locator("main")
-      .getByRole("button", { name: /^Resume$/i })
-      .first();
-    if ((await resumeBtn.count()) > 0 && (await resumeBtn.isVisible())) {
-      await resumeBtn.click();
-      await page.waitForTimeout(400);
+    const hasVisiblePaperTarget = async () =>
+      (await page.locator("main iframe:visible").count()) > 0 ||
+      (await page.locator("main [data-resume-writing]:visible").count()) > 0;
+
+    // If a stacked detail sheet is already open with a resume preview, measure it
+    // directly instead of trying to click list rows behind the overlay.
+    const sheetState = await getDetailSheetOverlayState(page);
+    if (sheetState.covering && !isSyntheticSeed && (sheetState.hasPreview || sheetState.hasResumeBtn)) {
+      await activateResumeTab();
+    } else {
+      if (sheetState.covering) {
+        await dismissDetailSheetIfCovering(page);
+      }
+      // Explicitly click Aurora Systems (the kitchen-sink job with all banners) when on synthetic seed
+      const auroraRow = page
+        .locator("main [data-list-row-id]:visible")
+        .filter({ hasText: /Aurora Systems/i })
+        .first();
+      const targetRow =
+        isSyntheticSeed && (await auroraRow.count()) > 0
+          ? auroraRow
+          : page.locator("main [data-list-row-id]:visible").first();
+      if ((await targetRow.count()) > 0) {
+        await targetRow.click({ timeout: 5_000 });
+        await page.waitForTimeout(450);
+      }
+      await activateResumeTab();
+
+      // On real-profile clones, row #0 can be queued/waiting without an iframe;
+      // check up to 5 visible rows so we measure an actual rendered resume preview.
+      if (!isSyntheticSeed && !(await hasVisiblePaperTarget())) {
+        const candidateRows = page.locator("main [data-list-row-id]:visible");
+        const maxCheck = Math.min(5, await candidateRows.count().catch(() => 0));
+        for (let idx = 1; idx < maxCheck; idx += 1) {
+          await dismissDetailSheetIfCovering(page);
+          await candidateRows.nth(idx).click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(450);
+          await activateResumeTab();
+          if (await hasVisiblePaperTarget()) break;
+        }
+      }
     }
 
     // Verify worst-case banners are actually rendered on Aurora Systems in synthetic seed
+    // (eligibility + stopReason + aggressiveReview + employerNeedsYou + cover letter!)
     const banners = await page.evaluate(() => {
       const vis = (sel) => {
         const el = document.querySelector(sel);
@@ -1881,6 +2168,8 @@ export async function runGateC_GeometryVisual({
         eligibility: vis("main [data-shortlist-eligibility]"),
         stopReason: vis("main [data-apply-failed]"),
         aggressiveReview: vis("main [data-aggressive-approval-banner]"),
+        employerNeedsYou: vis("main [data-employer-needs-you-callout]"),
+        staleQueued: vis("main [data-resume-stale-banner]"),
         coverLetterMentioned: /Cover letter/i.test(mainText),
       };
     });
@@ -1940,7 +2229,10 @@ export async function runGateC_GeometryVisual({
       (m) => m.found && m.visibleHeight >= 380 && m.ratio >= 0.55,
     );
     const bannersAllActive =
-      banners.eligibility && banners.stopReason && banners.aggressiveReview;
+      banners.eligibility &&
+      banners.stopReason &&
+      banners.aggressiveReview &&
+      banners.employerNeedsYou;
 
     let paperStatus = "PASS";
     if (!anyFound) {
@@ -1971,7 +2263,7 @@ export async function runGateC_GeometryVisual({
             (m) =>
               `${m.viewport}: ${m.visibleHeight}px / ${m.vh}px (${Math.round(m.ratio * 100)}%)`,
           )
-          .join("; ")} | banners(elig=${banners.eligibility}, stop=${banners.stopReason}, aggr=${banners.aggressiveReview}, cover=${banners.coverLetterMentioned})`,
+          .join("; ")} | banners(elig=${banners.eligibility}, stop=${banners.stopReason}, aggr=${banners.aggressiveReview}, empNY=${banners.employerNeedsYou}, stale=${banners.staleQueued}, cover=${banners.coverLetterMentioned})`,
         evidence: measurements[0]?.screenshot ?? null,
       }),
     );
@@ -2167,6 +2459,423 @@ export async function runGateC_GeometryVisual({
 }
 
 // ============================================================================
+// Cross-platform Media & PDF Binary Resolution (Mac Homebrew / stripped PATH /
+// Windows Chocolatey, Scoop, Winget)
+// ============================================================================
+function isRunnableBinary(binPath, probeArgs = ["-version"]) {
+  try {
+    execFileSync(binPath, probeArgs, { stdio: "ignore", timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findWingetBinary(exeName, packagePrefixes) {
+  const localAppData =
+    process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const linksCandidate = path.join(
+    localAppData,
+    "Microsoft",
+    "WinGet",
+    "Links",
+    exeName,
+  );
+  if (existsSync(linksCandidate)) return linksCandidate;
+
+  const pkgsDir = path.join(localAppData, "Microsoft", "WinGet", "Packages");
+  if (!existsSync(pkgsDir)) return null;
+  try {
+    for (const pkg of readdirSync(pkgsDir)) {
+      if (
+        !packagePrefixes.some((prefix) =>
+          pkg.toLowerCase().startsWith(prefix.toLowerCase()),
+        )
+      ) {
+        continue;
+      }
+      const pkgRoot = path.join(pkgsDir, pkg);
+      const directBin = path.join(pkgRoot, "bin", exeName);
+      if (existsSync(directBin)) return directBin;
+      for (const sub of readdirSync(pkgRoot, { withFileTypes: true })) {
+        if (!sub.isDirectory()) continue;
+        const nestedBin = path.join(pkgRoot, sub.name, "bin", exeName);
+        if (existsSync(nestedBin)) return nestedBin;
+        const deepBin = path.join(
+          pkgRoot,
+          sub.name,
+          "Library",
+          "bin",
+          exeName,
+        );
+        if (existsSync(deepBin)) return deepBin;
+      }
+    }
+  } catch {
+    /* ignore inaccessible WinGet directories */
+  }
+  return null;
+}
+
+/**
+ * Resolves `ffmpeg` reliably even under stripped non-interactive PATHs (e.g.
+ * macOS Apple Silicon `/opt/homebrew/bin/ffmpeg` or Windows Chocolatey/Scoop/Winget).
+ */
+export function resolveFfmpegPath() {
+  const envPath = process.env.FFMPEG_PATH?.trim();
+  if (envPath && existsSync(envPath) && isRunnableBinary(envPath)) {
+    return envPath;
+  }
+
+  if (isRunnableBinary("ffmpeg")) {
+    return "ffmpeg";
+  }
+
+  const candidates =
+    process.platform === "win32"
+      ? [
+          "C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe",
+          "C:\\ffmpeg\\bin\\ffmpeg.exe",
+          path.join(os.homedir(), "scoop", "shims", "ffmpeg.exe"),
+          findWingetBinary("ffmpeg.exe", ["Gyan.FFmpeg", "BtbN.FFmpeg", "FFmpeg"]),
+        ]
+      : [
+          "/opt/homebrew/bin/ffmpeg",
+          "/usr/local/bin/ffmpeg",
+          "/opt/local/bin/ffmpeg",
+          "/usr/bin/ffmpeg",
+        ];
+
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate) && isRunnableBinary(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** Resolves `pdftoppm` (Poppler) for rendering PDF pages to PNGs in visual evidence bundles. */
+export function resolvePdftoppmPath() {
+  const envPath = process.env.PDFTOPPM_PATH?.trim();
+  if (envPath && existsSync(envPath) && isRunnableBinary(envPath, ["-v"])) {
+    return envPath;
+  }
+
+  if (isRunnableBinary("pdftoppm", ["-v"])) {
+    return "pdftoppm";
+  }
+
+  const candidates =
+    process.platform === "win32"
+      ? [
+          "C:\\ProgramData\\chocolatey\\bin\\pdftoppm.exe",
+          path.join(os.homedir(), "scoop", "shims", "pdftoppm.exe"),
+          findWingetBinary("pdftoppm.exe", ["oschwartz10612.Poppler", "Poppler"]),
+        ]
+      : [
+          "/opt/homebrew/bin/pdftoppm",
+          "/usr/local/bin/pdftoppm",
+          "/opt/local/bin/pdftoppm",
+          "/usr/bin/pdftoppm",
+        ];
+
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate) && isRunnableBinary(candidate, ["-v"])) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+// ============================================================================
+// AI Visual Evidence Bundle Collector (`--full` multi-state screenshots)
+// ============================================================================
+export async function captureFullVisualEvidence({
+  app,
+  page,
+  outDir,
+  screenshotsDir,
+  isSyntheticSeed = true,
+}) {
+  mkdirSync(screenshotsDir, { recursive: true });
+  const records = [];
+  const recordShot = async ({ id, screen, state, viewport, fileName }) => {
+    const absPath = path.join(screenshotsDir, fileName);
+    await captureWindowPng(app, page, absPath).catch(() => {});
+    if (existsSync(absPath)) {
+      records.push({
+        id,
+        screen,
+        state,
+        viewport,
+        relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
+        absolutePath: absPath,
+        bytes: statSync(absPath).size,
+      });
+    }
+  };
+
+  const viewports = [
+    [1280, 720],
+    [1440, 900],
+  ];
+
+  // Keep Assistant sidebar closed for standard full-screen evidence; step 8 opens it explicitly.
+  await ensureAssistantClosed(page);
+
+  // 1) Home (1280x720 + 1440x900)
+  await navTo(page, "Home").catch(() => {});
+  await page.waitForTimeout(350);
+  for (const [w, h] of viewports) {
+    await setWindowContentSize(app, page, w, h);
+    await recordShot({
+      id: `home-${w}x${h}`,
+      screen: "Home",
+      state: "default",
+      viewport: `${w}x${h}`,
+      fileName: `evidence-home-${w}x${h}.png`,
+    });
+  }
+
+  // 2) Find jobs — active search / loading state + scrolled state at 1280x720, plus 1440x900
+  await setWindowContentSize(app, page, 1280, 720);
+  await navTo(page, "Find jobs").catch(() => {});
+  await page
+    .evaluate(async () => {
+      await window.nestor?.jobs?.run?.("start_search", {
+        depth: "quick",
+        postedWithin: "any",
+        sites: { all: true, except: [] },
+      });
+    })
+    .catch(() => {});
+  await page.waitForTimeout(350);
+  await recordShot({
+    id: "find-jobs-active-1280x720",
+    screen: "Find jobs",
+    state: "active-search",
+    viewport: "1280x720",
+    fileName: "evidence-find-jobs-active-1280x720.png",
+  });
+  await page.mouse.wheel(0, 900).catch(() => {});
+  await page.waitForTimeout(350);
+  await recordShot({
+    id: "find-jobs-scrolled-1280x720",
+    screen: "Find jobs",
+    state: "scrolled",
+    viewport: "1280x720",
+    fileName: "evidence-find-jobs-scrolled-1280x720.png",
+  });
+  await setWindowContentSize(app, page, 1440, 900);
+  await recordShot({
+    id: "find-jobs-1440x900",
+    screen: "Find jobs",
+    state: "active-search",
+    viewport: "1440x900",
+    fileName: "evidence-find-jobs-1440x900.png",
+  });
+
+  // 3) Shortlisted — worst-case banners (Resume), Changes view, and Edit view at 1280x720 & 1440x900
+  await navTo(page, "Shortlisted").catch(() => {});
+  await page.waitForTimeout(450);
+  if (isSyntheticSeed) {
+    const auroraRow = page
+      .locator("main [data-list-row-id]:visible")
+      .filter({ hasText: /Aurora Systems/i })
+      .first();
+    if ((await auroraRow.count()) > 0) {
+      await auroraRow.click().catch(() => {});
+      await page.waitForTimeout(400);
+    }
+  }
+  const clickShortlistMode = async (pattern) => {
+    const btn = page.locator("main").getByRole("button", { name: pattern }).first();
+    if ((await btn.count()) > 0 && (await btn.isVisible())) {
+      await btn.click().catch(() => {});
+      await page.waitForTimeout(350);
+      return true;
+    }
+    return false;
+  };
+  for (const [w, h] of viewports) {
+    await setWindowContentSize(app, page, w, h);
+    await clickShortlistMode(/^Resume$/i);
+    await recordShot({
+      id: `shortlisted-banners-${w}x${h}`,
+      screen: "Shortlisted",
+      state: "worst-case-banners",
+      viewport: `${w}x${h}`,
+      fileName: `evidence-shortlisted-banners-${w}x${h}.png`,
+    });
+    if (await clickShortlistMode(/^Changes\b/i)) {
+      await recordShot({
+        id: `shortlisted-changes-${w}x${h}`,
+        screen: "Shortlisted",
+        state: "changes-view",
+        viewport: `${w}x${h}`,
+        fileName: `evidence-shortlisted-changes-${w}x${h}.png`,
+      });
+    }
+    if (await clickShortlistMode(/^Edit$/i)) {
+      await recordShot({
+        id: `shortlisted-edit-${w}x${h}`,
+        screen: "Shortlisted",
+        state: "edit-view",
+        viewport: `${w}x${h}`,
+        fileName: `evidence-shortlisted-edit-${w}x${h}.png`,
+      });
+    }
+    await clickShortlistMode(/^Resume$/i);
+  }
+
+  // 4) Needs you — open choices + expanded uncertain sends at 1280x720 & 1440x900
+  await navTo(page, "Needs you").catch(() => {});
+  await page.waitForTimeout(450);
+  const showReceiptsBtn = page
+    .getByRole("region", { name: /Check uncertain sends/i })
+    .getByRole("button", { name: /Show receipts/i })
+    .first();
+  if ((await showReceiptsBtn.count()) > 0 && (await showReceiptsBtn.isVisible())) {
+    await showReceiptsBtn.click().catch(() => {});
+    await page.waitForTimeout(300);
+  }
+  for (const [w, h] of viewports) {
+    await setWindowContentSize(app, page, w, h);
+    await recordShot({
+      id: `needs-you-${w}x${h}`,
+      screen: "Needs you",
+      state: "open-choices-and-uncertain-sends",
+      viewport: `${w}x${h}`,
+      fileName: `evidence-needs-you-${w}x${h}.png`,
+    });
+  }
+
+  // 5) Applications — inline stages + open/focused status dropdown at 1280x720 & 1440x900
+  await navTo(page, "Applications").catch(() => {});
+  await page.waitForTimeout(450);
+  await setWindowContentSize(app, page, 1280, 720);
+  await recordShot({
+    id: "applications-1280x720",
+    screen: "Applications",
+    state: "inline-stages",
+    viewport: "1280x720",
+    fileName: "evidence-applications-1280x720.png",
+  });
+  const firstAppRow = page.locator("main [data-list-row-id]:visible").first();
+  if ((await firstAppRow.count()) > 0) {
+    await firstAppRow.click().catch(() => {});
+    await page.waitForTimeout(300);
+  }
+  const appSelect = page.locator("main select:visible").first();
+  if ((await appSelect.count()) > 0) {
+    await appSelect.focus().catch(() => {});
+    await page.waitForTimeout(250);
+    await recordShot({
+      id: "applications-dropdown-1280x720",
+      screen: "Applications",
+      state: "status-dropdown-focused",
+      viewport: "1280x720",
+      fileName: "evidence-applications-dropdown-1280x720.png",
+    });
+  }
+  await setWindowContentSize(app, page, 1440, 900);
+  await recordShot({
+    id: "applications-1440x900",
+    screen: "Applications",
+    state: "inline-stages",
+    viewport: "1440x900",
+    fileName: "evidence-applications-1440x900.png",
+  });
+
+  // 6) Profile — Basics + Background at 1280x720 & 1440x900
+  await navTo(page, "Profile").catch(() => {});
+  await page.waitForTimeout(400);
+  const basicsTab = page
+    .locator("main")
+    .getByRole("tab", { name: /^Basics$/i })
+    .or(page.locator("main").getByRole("button", { name: /^Basics$/i }))
+    .first();
+  if ((await basicsTab.count()) > 0 && (await basicsTab.isVisible())) {
+    await basicsTab.click().catch(() => {});
+    await page.waitForTimeout(300);
+  }
+  for (const [w, h] of viewports) {
+    await setWindowContentSize(app, page, w, h);
+    await recordShot({
+      id: `profile-basics-${w}x${h}`,
+      screen: "Profile",
+      state: "basics",
+      viewport: `${w}x${h}`,
+      fileName: `evidence-profile-basics-${w}x${h}.png`,
+    });
+  }
+  const bgTab = page
+    .locator("main")
+    .getByRole("tab", { name: /^Background$/i })
+    .or(page.locator("main").getByRole("button", { name: /^Background$/i }))
+    .first();
+  if ((await bgTab.count()) > 0 && (await bgTab.isVisible())) {
+    await bgTab.click().catch(() => {});
+    await page.waitForTimeout(350);
+  }
+  for (const [w, h] of viewports) {
+    await setWindowContentSize(app, page, w, h);
+    await recordShot({
+      id: `profile-background-${w}x${h}`,
+      screen: "Profile",
+      state: "background",
+      viewport: `${w}x${h}`,
+      fileName: `evidence-profile-background-${w}x${h}.png`,
+    });
+  }
+
+  // 7) Settings — tabs settled at 1280x720 & 1440x900
+  await navTo(page, "Settings").catch(() => {});
+  await page.waitForTimeout(450);
+  for (const [w, h] of viewports) {
+    await setWindowContentSize(app, page, w, h);
+    await recordShot({
+      id: `settings-${w}x${h}`,
+      screen: "Settings",
+      state: "tabs-settled",
+      viewport: `${w}x${h}`,
+      fileName: `evidence-settings-${w}x${h}.png`,
+    });
+  }
+
+  // 8) Assistant panel open at 1280x720 & 1440x900 (open explicitly for this shot, then close cleanly)
+  await navTo(page, "Home").catch(() => {});
+  await page.waitForTimeout(300);
+  const assistantToggle = page
+    .locator(
+      '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
+    )
+    .first();
+  if ((await assistantToggle.count()) > 0 && (await assistantToggle.isVisible())) {
+    const isOpenNow =
+      (await assistantToggle.getAttribute("aria-pressed")) === "true";
+    if (!isOpenNow) {
+      await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
+      await page.waitForTimeout(450);
+    }
+    for (const [w, h] of viewports) {
+      await setWindowContentSize(app, page, w, h);
+      await recordShot({
+        id: `assistant-open-${w}x${h}`,
+        screen: "Assistant",
+        state: "panel-open",
+        viewport: `${w}x${h}`,
+        fileName: `evidence-assistant-open-${w}x${h}.png`,
+      });
+    }
+    await ensureAssistantClosed(page);
+  }
+
+  await setWindowContentSize(app, page, 1280, 720);
+  return records;
+}
+
+// ============================================================================
 // Gate D — Short 30fps Smoothness Video Clip (--video)
 // ============================================================================
 export async function runGateD_SmoothnessClip({
@@ -2180,9 +2889,10 @@ export async function runGateD_SmoothnessClip({
   rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
 
+  await ensureAssistantClosed(page);
   await setWindowContentSize(app, page, 1280, 720);
 
-  // Kick background search so video captures smoothness under load
+  // Kick background search so video captures smoothness under active load
   await page
     .evaluate(async () => {
       await window.nestor?.jobs?.run?.("start_search", {
@@ -2192,6 +2902,10 @@ export async function runGateD_SmoothnessClip({
       });
     })
     .catch(() => {});
+
+  // Position on Find jobs BEFORE starting screencast so frame 0 begins immediately in motion
+  await navTo(page, "Find jobs").catch(() => {});
+  await moveMouseToScrollableMain(page);
 
   const cdp = await page.context().newCDPSession(page);
   const capturedFrames = [];
@@ -2227,48 +2941,36 @@ export async function runGateD_SmoothnessClip({
   const startedAt = Date.now();
   const targetMs = Math.max(8, Math.min(12, durationSeconds)) * 1000;
 
+  const scrollSmoothlyUntil = async (deadlineMs) => {
+    let step = 0;
+    while (Date.now() < deadlineMs) {
+      // Smooth continuous scroll down (8 steps) then back up (8 steps) every ~85ms
+      const deltaY = Math.floor(step / 8) % 2 === 0 ? 140 : -140;
+      await page.mouse.wheel(0, deltaY).catch(() => {});
+      step += 1;
+      const waitMs = Math.min(85, Math.max(0, deadlineMs - Date.now()));
+      if (waitMs > 0) {
+        await page.waitForTimeout(waitMs);
+      }
+    }
+  };
+
   try {
-    // Exercise scrolling Find jobs, switching Shortlisted jobs, focusing dropdown, clicking Settings tabs
-    await navTo(page, "Find jobs").catch(() => {});
-    for (let i = 0; i < 14 && Date.now() - startedAt < targetMs * 0.4; i += 1) {
-      await page.mouse.wheel(0, i % 2 === 0 ? 450 : -200).catch(() => {});
-      await page.waitForTimeout(140);
+    // 1) Find jobs (3.5s continuous smooth scrolling down & back up)
+    await scrollSmoothlyUntil(startedAt + Math.round(targetMs * 0.35));
+
+    // 2) Shortlisted (3.0s continuous smooth scrolling)
+    if (Date.now() - startedAt < targetMs) {
+      await clickNavFast(page, "Shortlisted");
+      await moveMouseToScrollableMain(page);
+      await scrollSmoothlyUntil(startedAt + Math.round(targetMs * 0.65));
     }
 
-    await navTo(page, "Shortlisted").catch(() => {});
-    const rows = page.locator("main [data-list-row-id]");
-    const count = await rows.count().catch(() => 0);
-    for (
-      let i = 0;
-      i < Math.min(3, count) && Date.now() - startedAt < targetMs * 0.7;
-      i += 1
-    ) {
-      await rows.nth(i).click().catch(() => {});
-      await page.waitForTimeout(400);
-    }
-
-    await navTo(page, "Applications").catch(() => {});
-    const sel = page.locator("main select:visible").first();
-    if ((await sel.count()) > 0) {
-      await sel.focus().catch(() => {});
-      await page.waitForTimeout(450);
-    }
-
-    await navTo(page, "Settings").catch(() => {});
-    for (const label of ["Resumes", "Applying", "App & device"]) {
-      if (Date.now() - startedAt >= targetMs) break;
-      await page
-        .locator('nav[aria-label="Settings sections"]')
-        .getByRole("link", { name: label, exact: true })
-        .first()
-        .click()
-        .catch(() => {});
-      await page.waitForTimeout(400);
-    }
-
-    const remaining = targetMs - (Date.now() - startedAt);
-    if (remaining > 0) {
-      await page.waitForTimeout(remaining);
+    // 3) Applications (3.5s continuous smooth scrolling, then stop screencast cleanly right away)
+    if (Date.now() - startedAt < targetMs) {
+      await clickNavFast(page, "Applications");
+      await moveMouseToScrollableMain(page);
+      await scrollSmoothlyUntil(startedAt + targetMs);
     }
   } finally {
     await cdp.send("Page.stopScreencast").catch(() => {});
@@ -2300,14 +3002,17 @@ export async function runGateD_SmoothnessClip({
     ? Math.round((stutterFrames / gapsMs.length) * 1000) / 10
     : 0;
 
-  // Preserve real wall-clock timestamps via FFmpeg concat demuxer + `-vsync cfr -r 30`
+  // Preserve real wall-clock timestamps via FFmpeg concat demuxer + `-fps_mode cfr -r 30`
   // so a genuine UI freeze is NEVER compressed out of the video!
   const mp4Path = path.join(clipsDir, "smoothness-10s-30fps.mp4");
   const concatPath = path.join(framesDir, "frames.txt");
+  const ffmpegBin = resolveFfmpegPath();
   let encodedMp4 = false;
-  let encoderNote = "ffmpeg not found on PATH; kept timestamped JPEG frames";
+  let encoderNote = ffmpegBin
+    ? `ffmpeg resolved at ${ffmpegBin} but no frames were captured`
+    : "ffmpeg not found (checked FFMPEG_PATH, PATH, /opt/homebrew/bin, /usr/local/bin, Windows common paths); kept timestamped JPEG frames";
 
-  if (capturedFrames.length > 0) {
+  if (capturedFrames.length > 0 && ffmpegBin) {
     const concatLines = [];
     for (let i = 0; i < capturedFrames.length; i += 1) {
       const escapedFile = capturedFrames[i].file
@@ -2330,34 +3035,29 @@ export async function runGateD_SmoothnessClip({
 
     try {
       execFileSync(
-        "ffmpeg",
-        [
-          "-y",
-          "-f",
-          "concat",
-          "-safe",
-          "0",
-          "-i",
-          concatPath,
-          "-vsync",
-          "cfr",
-          "-r",
-          "30",
-          "-c:v",
-          "libx264",
-          "-pix_fmt",
-          "yuv420p",
-          mp4Path,
-        ],
-        { stdio: "ignore", timeout: 30_000 },
+        ffmpegBin,
+        buildFfmpegSmoothnessArgs(concatPath, mp4Path),
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8",
+          maxBuffer: 8 * 1024 * 1024,
+          timeout: 30_000,
+        },
       );
       encodedMp4 = existsSync(mp4Path);
       if (encodedMp4) {
-        encoderNote = `encoded timestamp-accurate 30fps CFR clip: ${mp4Path}`;
+        encoderNote = `encoded timestamp-accurate 30fps CFR clip via ${ffmpegBin}: ${mp4Path}`;
         rmSync(framesDir, { recursive: true, force: true });
+      } else {
+        encoderNote = `ffmpeg (${ffmpegBin}) exited without producing ${mp4Path}; kept timestamped JPEG frames`;
       }
-    } catch {
-      /* ffmpeg unavailable or failed; keep frames + manifest */
+    } catch (error) {
+      const stderrTail =
+        error && typeof error === "object" && "stderr" in error && error.stderr
+          ? String(error.stderr).trim().split(/\r?\n/).slice(-6).join(" | ")
+          : "";
+      const baseMsg = error instanceof Error ? error.message : String(error);
+      encoderNote = `ffmpeg (${ffmpegBin}) encoding failed (${stderrTail ? `${baseMsg}: ${stderrTail}` : baseMsg}); kept timestamped JPEG frames`;
     }
   }
 
@@ -2372,6 +3072,7 @@ export async function runGateD_SmoothnessClip({
         maxGapMs,
         stutterFrames,
         stutterPct,
+        ffmpegBin,
         mp4Path: encodedMp4 ? mp4Path : null,
         encoderNote,
       },
@@ -2399,6 +3100,7 @@ export async function runGateD_SmoothnessClip({
         maxGapMs,
         stutterPct,
         encodedMp4,
+        ffmpegBin,
       },
       threshold: `frames >= 30, capturedSpan >= ${minExpectedSpanMs}ms, and max frame gap <= 1500ms`,
       detail: `${capturedFrames.length} frames over ${capturedSpanMs}ms (wall ${wallDurationMs}ms), maxGap=${maxGapMs}ms, stutter(>100ms)=${stutterPct}% (${encoderNote})`,
@@ -2506,6 +3208,109 @@ async function extractPdfText(pdfPath) {
   return pages.join("\n\n");
 }
 
+function renderPdfPagesToPngs(pdfPath, pdfsDir, stem, outDir) {
+  const pdftoppmBin = resolvePdftoppmPath();
+  if (!pdftoppmBin) {
+    return {
+      pagePngs: [],
+      renderNote: "pdftoppm not found; kept extracted text only",
+    };
+  }
+  mkdirSync(pdfsDir, { recursive: true });
+  const prefix = path.join(pdfsDir, `${stem}-page`);
+  try {
+    execFileSync(pdftoppmBin, ["-png", "-r", "150", pdfPath, prefix], {
+      stdio: "ignore",
+      timeout: 30_000,
+    });
+    const pngFiles = readdirSync(pdfsDir)
+      .filter((f) => f.startsWith(`${stem}-page-`) && f.endsWith(".png"))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    return {
+      pagePngs: pngFiles.map((fileName, idx) => {
+        const absPath = path.join(pdfsDir, fileName);
+        return {
+          page: idx + 1,
+          relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
+          absolutePath: absPath,
+          bytes: statSync(absPath).size,
+        };
+      }),
+      renderNote: `rendered ${pngFiles.length} page PNG(s) via ${pdftoppmBin}`,
+    };
+  } catch (error) {
+    return {
+      pagePngs: [],
+      renderNote: `pdftoppm failed: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/**
+ * Extracts text and renders page PNGs for generated PDFs into `<out>/pdfs/`
+ * for multimodal AI reviewers and councils. Clearly marks `fresh: true/false`.
+ */
+export async function collectPdfEvidenceBundle({
+  dataDir,
+  outDir,
+  runStartedAtMs = 0,
+  maxPdfs = 8,
+}) {
+  const allPdfs = collectPdfFiles(dataDir)
+    .map((p) => {
+      let mtimeMs = 0;
+      try {
+        mtimeMs = statSync(p).mtimeMs;
+      } catch {
+        /* ignore */
+      }
+      return {
+        path: p,
+        mtimeMs,
+        fresh: mtimeMs >= runStartedAtMs,
+        isBaseFixture: path.basename(p).toLowerCase() === "riley-okafor-resume.pdf",
+      };
+    })
+    .sort((a, b) => Number(b.fresh) - Number(a.fresh) || b.mtimeMs - a.mtimeMs);
+
+  const selected = allPdfs
+    .filter((item) => item.fresh || !item.isBaseFixture)
+    .slice(0, maxPdfs);
+
+  const pdfsDir = path.join(outDir, "pdfs");
+  const records = [];
+  for (let i = 0; i < selected.length; i += 1) {
+    const item = selected[i];
+    const base = path.basename(item.path, ".pdf").replace(/[^A-Za-z0-9._-]+/g, "_");
+    const stem = `${String(i + 1).padStart(2, "0")}-${base}`;
+    mkdirSync(pdfsDir, { recursive: true });
+    let text = "";
+    let extractionError = null;
+    try {
+      text = await extractPdfText(item.path);
+    } catch (error) {
+      extractionError = error instanceof Error ? error.message : String(error);
+    }
+    const textPath = path.join(pdfsDir, `${stem}.txt`);
+    writeFileSync(textPath, text, "utf8");
+    const audit = auditResumeText(text);
+    const rendered = renderPdfPagesToPngs(item.path, pdfsDir, stem, outDir);
+    records.push({
+      fileName: path.basename(item.path),
+      sourcePath: item.path,
+      fresh: item.fresh,
+      textRelativePath: path.relative(outDir, textPath).replaceAll("\\", "/"),
+      textAbsolutePath: textPath,
+      extractionError,
+      pagePngs: rendered.pagePngs,
+      renderNote: rendered.renderNote,
+      hardFailures: audit.hardFailures,
+      councilFlags: audit.councilFlags,
+    });
+  }
+  return records;
+}
+
 export async function runGateE_OutputAudit({
   dataDir,
   outDir,
@@ -2524,6 +3329,7 @@ export async function runGateE_OutputAudit({
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
     .slice(0, 10);
 
+  const pdfsDir = path.join(outDir, "pdfs");
   const sampleSections = [
     "# Generated Resume Output Audit",
     "",
@@ -2534,12 +3340,18 @@ export async function runGateE_OutputAudit({
   const allFailures = [];
   const allFlags = [];
   let extractedCount = 0;
+  let renderedPageCount = 0;
 
-  for (const pdfPath of freshPdfs) {
+  for (let idx = 0; idx < freshPdfs.length; idx += 1) {
+    const pdfPath = freshPdfs[idx];
+    const base = path.basename(pdfPath, ".pdf").replace(/[^A-Za-z0-9._-]+/g, "_");
+    const stem = `fresh-${String(idx + 1).padStart(2, "0")}-${base}`;
     try {
       const text = await extractPdfText(pdfPath);
       extractedCount += 1;
       const audit = auditResumeText(text);
+      const rendered = renderPdfPagesToPngs(pdfPath, pdfsDir, stem, outDir);
+      renderedPageCount += rendered.pagePngs.length;
       for (const f of audit.hardFailures) {
         allFailures.push({ file: path.basename(pdfPath), ...f });
       }
@@ -2551,6 +3363,7 @@ export async function runGateE_OutputAudit({
         "",
         `- Hard failures: ${audit.hardFailures.length ? audit.hardFailures.map((f) => `${f.rule} ("${f.excerpt}")`).join(", ") : "none"}`,
         `- Council review flags: ${audit.councilFlags.length ? audit.councilFlags.map((f) => `${f.rule} ("${f.excerpt}")`).join(", ") : "none"}`,
+        `- Page PNGs: ${rendered.pagePngs.length ? rendered.pagePngs.map((p) => `\`${p.relativePath}\``).join(", ") : rendered.renderNote}`,
         "",
         "```text",
         text.slice(0, 4000),
@@ -2585,6 +3398,7 @@ export async function runGateE_OutputAudit({
         totalPdfsFound: allPdfs.length,
         freshPdfsScanned: freshPdfs.length,
         extractedCount,
+        renderedPageCount,
         hardFailures: allFailures.length,
         councilFlags: allFlags.length,
       },
@@ -2595,7 +3409,7 @@ export async function runGateE_OutputAudit({
           ? `FAIL: ${allFailures.map((f) => `${f.file}: ${f.rule} ("${f.excerpt}")`).join("; ")}`
           : freshPdfs.length === 0 || extractedCount === 0
             ? `UNEXERCISED: 0 fresh PDFs generated/extracted after run start (${allPdfs.length} pre-existing PDFs ignored)`
-            : `Scanned ${extractedCount}/${freshPdfs.length} fresh PDFs; 0 hard failures, ${allFlags.length} council review flag(s)`,
+            : `Scanned ${extractedCount}/${freshPdfs.length} fresh PDFs (${renderedPageCount} page PNGs); 0 hard failures, ${allFlags.length} council review flag(s)`,
       evidence: samplesPath,
     }),
   ];

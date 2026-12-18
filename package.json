@@ -39,7 +39,8 @@
     "test:coverage": "vitest run --coverage --maxWorkers=4 --minWorkers=4",
     "search:eval": "node packages/ai-evals/scripts/run-search-relevance.mjs",
     "perf": "node packages/ai-evals/scripts/isolated-app/perf.mjs",
-    "dogfood": "node packages/ai-evals/scripts/isolated-app/dogfood.mjs"
+    "dogfood": "node packages/ai-evals/scripts/isolated-app/dogfood.mjs",
+    "dogfood:scale": "node packages/ai-evals/scripts/isolated-app/dogfood.mjs --full --preset scale --video"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",

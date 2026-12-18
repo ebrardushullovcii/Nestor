@@ -425,6 +425,25 @@ export function ResumePane(props: {
   const staleQueued =
     onDemand && Boolean(staleReason) && !writing &&
     (!props.application || waitingForApproval);
+  // The one-line notices carry their whole sentence in the tooltip.
+  const employerNeedsYou = props.employerNeedsYou;
+  const employerText = employerNeedsYou
+    ? `${employerNeedsYou.company} already has ${employerNeedsYou.openTaskCount.toLocaleString()} unresolved Needs you ${
+        employerNeedsYou.openTaskCount === 1 ? "item" : "items"
+      } blocking ${employerNeedsYou.waitingApplicationCount.toLocaleString()} sibling ${
+        employerNeedsYou.waitingApplicationCount === 1
+          ? "application"
+          : "applications"
+      }. Answering once in Needs you reuses across sibling postings.`
+    : "";
+  const staleText =
+    writeRequested === job.id
+      ? "Fresh resume requested. You can review and approve it here when it’s ready."
+      : staleReason
+        ? `${staleReason} ${level === "aggressive" ? "Write a fresh Aggressive draft to review and approve before applying." : "Write a fresh draft now, or let Apply refresh it on demand."}`
+        : level === "aggressive"
+          ? "This Aggressive draft is out of date and needs a fresh write and approval before applying."
+          : "This draft is out of date. Write a fresh resume now, or let Apply refresh it on demand.";
   // Each notice's key names what it says now (see resume-notice-dismissal):
   // closing one hides only that notice, and a changed one shows again.
   const employerNoticeKey = props.employerNeedsYou
@@ -655,8 +674,16 @@ export function ResumePane(props: {
       )}
       id={detailId}
     >
-      {props.onBack && !reviewing ? <DetailSheetBack onBack={props.onBack} /> : null}
-      <header className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+      {/* The way back sits at the start of the title line, not on a row of
+          its own above it, so a stacked sheet gives that height to the
+          paper. Its own hairline and padding are dropped here. */}
+      {/* The pane's controls are 28px, not the page bar's 32px: header and
+          toolbar each give 4px to the paper (the 2px-a-side difference is
+          below what a pointer notices). */}
+      <header className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 [&_[data-slot=button].h-8]:h-7 [&>[data-detail-sheet-back]]:-ml-2 [&>[data-detail-sheet-back]]:border-b-0 [&>[data-detail-sheet-back]]:p-0">
+        {props.onBack && !reviewing ? (
+          <DetailSheetBack onBack={props.onBack} />
+        ) : null}
         <div className="min-w-40 flex-1">
           {/* In a wide pane the company sits beside the title, so the job
               takes one line above the toolbar and the paper keeps the
@@ -704,6 +731,7 @@ export function ResumePane(props: {
                 aria-label="Undo resume edit"
                 disabled={busy || !ready || !view.undo}
                 onClick={() => view.undo?.()}
+                className="size-7"
                 size="icon-sm"
                 title={`Undo resume edit (${modShortcut("Z")})`}
                 type="button"
@@ -715,6 +743,7 @@ export function ResumePane(props: {
                 aria-label="Redo resume edit"
                 disabled={busy || !ready || !view.redo}
                 onClick={() => view.redo?.()}
+                className="size-7"
                 size="icon-sm"
                 title={`Redo resume edit (${modShortcut("Shift + Z")})`}
                 type="button"
@@ -756,15 +785,22 @@ export function ResumePane(props: {
       </header>
 
       {/* Two rows at most at 1280×720: the level, its status and the view
-          on the first; the letter, the files and the actions on the second.
-          One row that wrapped where it liked took three and cost the paper
-          a fifth of the pane. */}
+          first; the letter, the files and the actions after them. When the
+          actions fit beside the view (a job still waiting to be written has
+          only the letter) they share its line instead of taking one of
+          their own; otherwise they wrap whole to a second, right-aligned
+          row. One row that wrapped where it liked took three and cost the
+          paper a fifth of the pane. */}
       <div
-        className={reviewing ? "hidden" : "grid min-w-0 gap-1"}
+        className={
+          reviewing
+            ? "hidden"
+            : "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [&_[data-slot=button].h-8]:h-7 [&_[data-slot=segmented-control].h-8]:h-7"
+        }
         data-resume-toolbar
       >
         <div
-          className="flex min-w-0 flex-wrap items-center gap-2"
+          className="flex min-w-0 grow flex-wrap items-center gap-2"
           data-resume-toolbar-row="view"
         >
           <SegmentedControl<ResumeLevel | "">
@@ -847,7 +883,7 @@ export function ResumePane(props: {
           </div>
         </div>
         <div
-          className="flex min-w-0 flex-wrap items-center gap-2"
+          className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2"
           data-resume-toolbar-row="actions"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
@@ -1092,8 +1128,10 @@ export function ResumePane(props: {
       </div>
 
       {/* The job's notes, sharing one compact strip above the paper so even
-          simultaneous eligibility, stop-reason, and Aggressive notices never
-          crush the resume below 55% viewport height at 1280x720. */}
+          simultaneous eligibility, stop-reason, Aggressive, employer Needs
+          you and out-of-date notices never crush the resume below 55%
+          viewport height at 1280x720. Each is one line; its full sentence is
+          in the tooltip and its action and dismiss stay on the line. */}
       <CompactNoteStrip>
         {props.eligibilityNote ? (
           <CompactNote
@@ -1172,76 +1210,61 @@ export function ResumePane(props: {
             />
           </div>
         ) : null}
-      </CompactNoteStrip>
-
-      {props.employerNeedsYou && !notices.isDismissed(employerNoticeKey) ? (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
-          data-employer-needs-you-callout={props.employerNeedsYou.employerKey}
-          role="status"
-        >
-          <span className="min-w-0 flex-1">
-            <strong>{props.employerNeedsYou.company}</strong> already has{" "}
-            {props.employerNeedsYou.openTaskCount.toLocaleString()} unresolved
-            Needs you{" "}
-            {props.employerNeedsYou.openTaskCount === 1 ? "item" : "items"}{" "}
-            blocking{" "}
-            {props.employerNeedsYou.waitingApplicationCount.toLocaleString()}{" "}
-            sibling{" "}
-            {props.employerNeedsYou.waitingApplicationCount === 1
-              ? "application"
-              : "applications"}
-            . Answering once in Needs you reuses across sibling postings.
-          </span>
-          <Button
-            onClick={() =>
-              void navigate(
-                `/job-finder/actions?employer=${encodeURIComponent(props.employerNeedsYou!.company)}`,
-              )
-            }
-            size="toolbar"
-            variant="outline"
+        {props.employerNeedsYou && !notices.isDismissed(employerNoticeKey) ? (
+          <div
+            className="flex min-w-0 flex-1 items-center gap-1.5 bg-(--warning-surface) px-2.5 py-0.5 text-xs leading-5 text-(--warning-text)"
+            data-employer-needs-you-callout={props.employerNeedsYou.employerKey}
+            role="status"
           >
-            Open in Needs you
-          </Button>
-          <ResumeNoticeDismissButton
-            label="this employer’s Needs you notice"
-            onDismiss={() => notices.dismiss(employerNoticeKey!)}
-          />
-        </div>
-      ) : null}
-
-      {staleQueued && !notices.isDismissed(staleNoticeKey) ? (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-xs leading-snug text-(--warning-text)"
-          data-resume-stale-banner
-          role="status"
-        >
-          <span className="min-w-0 flex-1 leading-snug">
-            {writeRequested === job.id
-              ? "Fresh resume requested. You can review and approve it here when it’s ready."
-              : staleReason
-                ? `${staleReason} ${level === "aggressive" ? "Write a fresh Aggressive draft to review and approve before applying." : "Write a fresh draft now, or let Apply refresh it on demand."}`
-                : level === "aggressive"
-                  ? "This Aggressive draft is out of date and needs a fresh write and approval before applying."
-                  : "This draft is out of date. Write a fresh resume now, or let Apply refresh it on demand."}
-          </span>
-          {writeRequested !== job.id ? (
+            <span className="min-w-0 flex-1 truncate" title={employerText}>
+              <strong>{props.employerNeedsYou.company}</strong>
+              {employerText.slice(props.employerNeedsYou.company.length)}
+            </span>
             <Button
-              disabled={busy || props.applying}
-              onClick={() => void requestResume()}
-              size="toolbar"
+              className="h-5 px-1.5 text-xs"
+              onClick={() =>
+                void navigate(
+                  `/job-finder/actions?employer=${encodeURIComponent(props.employerNeedsYou!.company)}`,
+                )
+              }
+              size="xs"
               variant="outline"
             >
-              Write fresh resume
+              Open in Needs you
             </Button>
-          ) : null}
-          <ResumeNoticeDismissButton
-            label="out-of-date resume notice"
-            onDismiss={() => notices.dismiss(staleNoticeKey)}
-          />
-        </div>
-      ) : null}
+            <ResumeNoticeDismissButton
+              label="this employer’s Needs you notice"
+              onDismiss={() => notices.dismiss(employerNoticeKey!)}
+            />
+          </div>
+        ) : null}
+        {staleQueued && !notices.isDismissed(staleNoticeKey) ? (
+          <div
+            className="flex min-w-0 flex-1 items-center gap-1.5 bg-(--warning-surface) px-2.5 py-0.5 text-xs leading-5 text-(--warning-text)"
+            data-resume-stale-banner
+            role="status"
+          >
+            <span className="min-w-0 flex-1 truncate" title={staleText}>
+              {staleText}
+            </span>
+            {writeRequested !== job.id ? (
+              <Button
+                className="h-5 px-1.5 text-xs"
+                disabled={busy || props.applying}
+                onClick={() => void requestResume()}
+                size="xs"
+                variant="outline"
+              >
+                Write fresh resume
+              </Button>
+            ) : null}
+            <ResumeNoticeDismissButton
+              label="out-of-date resume notice"
+              onDismiss={() => notices.dismiss(staleNoticeKey)}
+            />
+          </div>
+        ) : null}
+      </CompactNoteStrip>
 
       {view.loadError && !notices.isDismissed(loadErrorKey) ? (
         <div className="flex min-w-0 items-start gap-2" data-resume-load-error>

@@ -90,6 +90,8 @@ import {
   hasSavedJobsToRescore,
   previewSavedJobsRescore,
   queueSavedJobsRescore,
+  registerFitCountsCache,
+  releaseFitCountsCache,
   restoreAgeHidden,
   restoreAgeHiddenUrls,
   migrateHideOwners,
@@ -98,6 +100,8 @@ import {
   type LegacyFitContextInput,
   type RescorePreviewRouteInfo,
 } from "./fit";
+import { releaseBoardCheckTargetsCache } from "./board-checks";
+import { releaseSameUrlSendLedgerCache } from "./posting-send-ledger";
 import { importLegacyWorkspace } from "./legacy-workspace";
 import { rebaseStoredDocumentPaths } from "./document-paths";
 import {
@@ -478,6 +482,7 @@ export function openJobStore(
     }
     const statements = createStatements(db);
     registerReviewCache(statements, db);
+    registerFitCountsCache(statements, db);
     registerShortlistReads(db);
     migrateHideOwners(statements);
     return statements;
@@ -1052,12 +1057,18 @@ export function openJobStore(
 
     releaseMemory() {
       releaseReviewCache(sql);
+      releaseFitCountsCache(sql);
+      releaseSameUrlSendLedgerCache(sql);
+      releaseBoardCheckTargetsCache(sql);
       if (db.isOpen && !db.isTransaction) db.exec("PRAGMA shrink_memory");
     },
 
     close() {
       listeners.clear();
       releaseReviewCache(sql);
+      releaseFitCountsCache(sql);
+      releaseSameUrlSendLedgerCache(sql);
+      releaseBoardCheckTargetsCache(sql);
       if (db.isOpen) db.close();
     },
   };

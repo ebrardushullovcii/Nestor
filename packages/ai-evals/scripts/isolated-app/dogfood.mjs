@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// `pnpm dogfood`: automated whole-app verification gate for Nestor Desktop.
+// `pnpm dogfood`: automated whole-app verification gate & isolated preset
+// launcher for Nestor Desktop.
 // Exercises active background load, permanent UI/state invariants, worst-case
-// geometry, optional 30fps smoothness clip, and optional live-AI output audit.
+// geometry, optional 30fps smoothness clip, optional live-AI output audit, and
+// organized multi-state AI visual evidence bundles (`evidence-manifest.json`).
 // Exits non-zero (1) on ANY failing gate and writes `<out>/verdict.json` +
 // `<out>/report.md` (consumed by `pnpm desktop:install`).
 import {
@@ -10,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -32,6 +35,8 @@ import {
 import {
   DOGFOOD_INVARIANT_IDS,
   DOGFOOD_STATUSES,
+  captureFullVisualEvidence,
+  collectPdfEvidenceBundle,
   runGateA_ActiveLoad,
   runGateB_ControlCrawler,
   runGateC_GeometryVisual,
@@ -41,25 +46,50 @@ import {
 import { pickSites, startReplicaSites } from "./perf-load.mjs";
 import { startPerfModel } from "./perf-model.mjs";
 
-const HELP = `dogfood: automated whole-app verification gate for Nestor Desktop
+export const DOGFOOD_PRESETS = Object.freeze([
+  "quick",
+  "scale",
+  "needs-you-storm",
+  "daily-run",
+]);
+
+const PRESET_REPLICA_SITE_COUNTS = Object.freeze({
+  quick: 18,
+  scale: 48,
+  "needs-you-storm": 18,
+  "daily-run": 24,
+});
+
+const HELP = `dogfood: automated whole-app verification gate & preset launcher for Nestor Desktop
 
 Usage:
-  pnpm dogfood --quick [--out <dir>] [--app-dir <path>]
-  pnpm dogfood --full [--data <real-profile-dir>] [--live-ai] [--video] [--minutes 5] [--out <dir>] [--app-dir <path>]
+  pnpm dogfood --quick [--preset <name>] [--out <dir>] [--app-dir <path>]
+  pnpm dogfood --full [--preset <name> | --data <real-profile-dir>] [--live-ai] [--video] [--minutes 5] [--out <dir>] [--app-dir <path>]
+  pnpm dogfood --open [--preset <name> | --data <real-profile-dir>] [--live-ai] [--keep] [--out <dir>] [--app-dir <path>]
+  pnpm dogfood --seed-only [--preset <name>] [--out <dir>]
 
 Modes:
-  --quick             Fast automated gate on worst-case kitchen-sink seed + active replica load
-  --full              Full pre-install gate (uses --data clone when provided, else kitchen-sink seed)
+  --quick             Fast automated gate (default preset: quick)
+  --full              Full pre-install gate + AI visual evidence bundle (default preset: scale when --data is omitted)
+  --open              Launch an isolated interactive Nestor window in any preset state (network stays blocked; never touches real profile)
+  --seed-only         Seed a synthetic preset workspace on disk and print its path without launching Electron
+
+Presets (--preset <name>):
+  quick               Worst-case kitchen-sink seed (~255 jobs, 18 replica sites, all simultaneous Shortlisted banners)
+  scale               Big fake-data stress seed (2,500+ jobs, 48 replica sites, 250+ shortlisted, 220+ applications, 25+ Needs you)
+  needs-you-storm     Heavy Needs You (45+ open tasks), multi-job sibling-employer blockers, and 12+ uncertain sends
+  daily-run           Daily Run enabled + cycle history + interrupted search sites (Continue reading) + live mid-cycle run
 
 Options:
+  --preset <name>     Synthetic scale/state preset (${DOGFOOD_PRESETS.join(", ")})
   --data <dir>        Safe private clone of a real profile data folder (VACUUM INTO snapshot;
                       network stays blocked and synthetic mutations are disabled)
   --load              Enable active background Search/Fit/Resume load (on by default)
   --live-ai           Use configured live AI provider (.env) and run Gate E PDF copy audit
   --video             Record 8-12s 30fps smoothness clip (Gate D) into <out>/clips/
   --minutes <n>       Active-load duration budget in minutes for --full (default 5)
-  --out <dir>         Output directory for verdict.json, report.md, screenshots, clips
-                      (default <workRoot>/dogfood/dogfood-<timestamp>-<sha>)
+  --out <dir>         Output directory for verdict.json, report.md, evidence-manifest.json, screenshots, clips
+                      (or target data directory for --seed-only)
   --app-dir <path>    Path to built apps/desktop/out directory (default apps/desktop/out)
   --keep              Keep temporary cloned/seeded data directory for debugging
   -h, --help          Show this help text
@@ -68,7 +98,11 @@ Options:
 export function parseDogfoodArgs(argv = []) {
   const options = {
     mode: null,
+    preset: null,
+    explicitPreset: false,
     data: null,
+    open: false,
+    seedOnly: false,
     load: true,
     liveAi: false,
     video: false,
@@ -92,11 +126,19 @@ export function parseDogfoodArgs(argv = []) {
     if (arg === "-h" || arg === "--help") options.help = true;
     else if (arg === "--quick") options.mode = "quick";
     else if (arg === "--full") options.mode = "full";
+    else if (arg === "--open") options.open = true;
+    else if (arg === "--seed-only") options.seedOnly = true;
     else if (arg === "--load") options.load = true;
     else if (arg === "--live-ai") options.liveAi = true;
     else if (arg === "--video") options.video = true;
     else if (arg === "--keep") options.keep = true;
-    else if (arg === "--data") options.data = path.resolve(takeValue());
+    else if (arg === "--preset") {
+      options.preset = takeValue();
+      options.explicitPreset = true;
+    } else if (arg.startsWith("--preset=")) {
+      options.preset = arg.slice("--preset=".length);
+      options.explicitPreset = true;
+    } else if (arg === "--data") options.data = path.resolve(takeValue());
     else if (arg === "--out") options.out = path.resolve(takeValue());
     else if (arg === "--app-dir") options.appDir = path.resolve(takeValue());
     else if (arg === "--minutes") {
@@ -122,8 +164,35 @@ export function parseDogfoodArgs(argv = []) {
     }
   }
 
-  if (!options.help && !options.mode) {
-    options.mode = options.data || options.video || options.liveAi ? "full" : "quick";
+  if (options.help) return options;
+
+  if (options.seedOnly && options.open) {
+    throw new Error("--seed-only and --open are mutually exclusive");
+  }
+  if (options.data && options.explicitPreset) {
+    throw new Error("--preset cannot be combined with --data");
+  }
+  if (options.seedOnly && options.data) {
+    throw new Error("--seed-only uses a synthetic --preset, not --data");
+  }
+  if (options.explicitPreset && !DOGFOOD_PRESETS.includes(options.preset)) {
+    throw new Error(
+      `Unknown preset "${options.preset}". Valid presets: ${DOGFOOD_PRESETS.join(", ")}`,
+    );
+  }
+
+  if (!options.mode) {
+    options.mode =
+      options.data ||
+      options.video ||
+      options.liveAi ||
+      options.preset === "scale"
+        ? "full"
+        : "quick";
+  }
+
+  if (!options.data && !options.preset) {
+    options.preset = options.mode === "full" ? "scale" : "quick";
   }
 
   return options;
@@ -212,7 +281,10 @@ function createIsolatedAppCopy(sourceOutDir) {
   return dir;
 }
 
-async function seedKitchenSink(dataDir, { siteUrls, resumeFile }) {
+async function seedPresetWorkspace(
+  dataDir,
+  { preset = "quick", siteUrls, resumeFile },
+) {
   const { createServer } = requireDesktop("vite");
   const src = (dir) => path.join(checkout, "packages", dir, "src");
   const server = await createServer({
@@ -247,6 +319,7 @@ async function seedKitchenSink(dataDir, { siteUrls, resumeFile }) {
     );
     return await seedDogfoodWorkspace({
       file: path.join(dataDir, "job-finder.sqlite"),
+      preset,
       siteUrls,
       resumeFile,
     });
@@ -255,7 +328,115 @@ async function seedKitchenSink(dataDir, { siteUrls, resumeFile }) {
   }
 }
 
-function buildLaunchEnv(appDir, dataDir, { liveAi, modelEnv }) {
+function copySyntheticBaseResume(dataDir) {
+  const resumeFile = path.join(dataDir, "riley-okafor-resume.pdf");
+  copyFileSync(
+    path.join(
+      desktopDir,
+      "test-fixtures/job-finder/resume-import-personas/priya-raman.pdf",
+    ),
+    resumeFile,
+  );
+  return resumeFile;
+}
+
+const PROVIDER_DEFAULT_HOSTS = Object.freeze({
+  openai: "api.openai.com",
+  anthropic: "api.anthropic.com",
+  gemini: "generativelanguage.googleapis.com",
+  google: "generativelanguage.googleapis.com",
+  opencode: "opencode.ai",
+  opencode_go: "opencode.ai",
+  opencode_zen: "opencode.ai",
+  meta_ai: "api.meta.ai",
+  openrouter: "openrouter.ai",
+  deepseek: "api.deepseek.com",
+});
+
+const AI_BASE_URL_ENV_KEYS = [
+  "NESTOR_AI_BASE_URL",
+  "NESTOR_AI_ASSISTANT_BASE_URL",
+  "NESTOR_AI_VISION_BASE_URL",
+  "NESTOR_RESUME_VISION_BASE_URL",
+  "NESTOR_BROWSER_VISION_BASE_URL",
+  "OPENAI_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "GEMINI_BASE_URL",
+  "OPENROUTER_BASE_URL",
+  "DEEPSEEK_BASE_URL",
+];
+
+/**
+ * Extracts explicit remote AI API hostnames from `aiEnv` for `--live-ai` runs.
+ * Standard provider hostnames are added ONLY for the configured provider when
+ * no custom base URL is set.
+ */
+export function extractAllowedAiHosts(aiEnv = {}) {
+  const hosts = new Set();
+  const addUrlHost = (raw) => {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) return false;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname) {
+        hosts.add(parsed.hostname.toLowerCase());
+        return true;
+      }
+    } catch {
+      /* ignore invalid URL */
+    }
+    return false;
+  };
+
+  let hasCustomBaseUrl = false;
+  for (const key of AI_BASE_URL_ENV_KEYS) {
+    if (addUrlHost(aiEnv[key])) {
+      hasCustomBaseUrl = true;
+    }
+  }
+  for (const [key, value] of Object.entries(aiEnv ?? {})) {
+    if (
+      /^(?:NESTOR_.*|OPENAI|ANTHROPIC|GEMINI|GOOGLE|OPENROUTER|DEEPSEEK|OPENCODE|META_AI)_BASE_URL$/i.test(
+        key,
+      )
+    ) {
+      if (addUrlHost(value)) {
+        hasCustomBaseUrl = true;
+      }
+    }
+  }
+
+  if (!hasCustomBaseUrl) {
+    const providerHint = String(
+      aiEnv.NESTOR_AI_PROVIDER ?? aiEnv.AI_PROVIDER ?? "",
+    )
+      .trim()
+      .toLowerCase();
+    if (providerHint && PROVIDER_DEFAULT_HOSTS[providerHint]) {
+      hosts.add(PROVIDER_DEFAULT_HOSTS[providerHint]);
+    } else {
+      if (aiEnv.OPENAI_API_KEY?.trim()) hosts.add(PROVIDER_DEFAULT_HOSTS.openai);
+      if (aiEnv.ANTHROPIC_API_KEY?.trim())
+        hosts.add(PROVIDER_DEFAULT_HOSTS.anthropic);
+      if (aiEnv.GEMINI_API_KEY?.trim() || aiEnv.GOOGLE_API_KEY?.trim())
+        hosts.add(PROVIDER_DEFAULT_HOSTS.gemini);
+      if (aiEnv.OPENROUTER_API_KEY?.trim())
+        hosts.add(PROVIDER_DEFAULT_HOSTS.openrouter);
+      if (aiEnv.DEEPSEEK_API_KEY?.trim())
+        hosts.add(PROVIDER_DEFAULT_HOSTS.deepseek);
+      if (aiEnv.NESTOR_AI_API_KEY?.trim())
+        hosts.add(PROVIDER_DEFAULT_HOSTS.opencode_go);
+    }
+  }
+
+  return [...hosts];
+}
+
+export function buildLaunchEnv(
+  appDir,
+  dataDir,
+  { liveAi, modelEnv, aiEnvOverride } = {},
+) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (
@@ -271,12 +452,16 @@ function buildLaunchEnv(appDir, dataDir, { liveAi, modelEnv }) {
     }
   }
 
-  const aiEnv = liveAi ? loadAiEnv().loaded : (modelEnv ?? {});
+  const aiEnv = liveAi
+    ? (aiEnvOverride ?? loadAiEnv().loaded)
+    : (modelEnv ?? {});
+  const allowAiHosts = liveAi ? extractAllowedAiHosts(aiEnv) : [];
 
   // DATA SAFETY: `pnpm dogfood` NEVER enables live web networking on a disposable
-  // clone or synthetic workspace. `instance-patch.cjs` enforces `"replica"` by
-  // cancelling ALL non-loopback requests (GET and non-GET alike).
-  return {
+  // clone or synthetic workspace. `instance-patch.cjs` enforces `"replica"` across
+  // both Chromium webRequest and Node `globalThis.fetch`, blocking ALL non-loopback
+  // requests (GET and non-GET alike) except explicit AI API hosts when `--live-ai` is active.
+  const launchEnv = {
     ...env,
     ...aiEnv,
     NESTOR_USER_DATA_DIR: dataDir,
@@ -285,6 +470,11 @@ function buildLaunchEnv(appDir, dataDir, { liveAi, modelEnv }) {
     NESTOR_VERIFY_STATE: mkdtempSync(path.join(appDir, "state-")),
     NESTOR_VERIFY_EVIDENCE: mkdtempSync(path.join(appDir, "evidence-")),
   };
+  delete launchEnv.NESTOR_VERIFY_ALLOW_AI_HOSTS;
+  if (liveAi && allowAiHosts.length > 0) {
+    launchEnv.NESTOR_VERIFY_ALLOW_AI_HOSTS = allowAiHosts.join(",");
+  }
+  return launchEnv;
 }
 
 function summarizeGateStatuses(gates) {
@@ -315,12 +505,15 @@ function renderReportMarkdown(verdict) {
     `# Nestor Dogfood Verdict — ${verdict.passed ? "PASS" : "FAIL"}`,
     "",
     `- **Commit SHA:** \`${verdict.sha}\` (dirty: \`${verdict.dirty}\`)`,
-    `- **Mode:** \`${verdict.mode}\` | **Network:** \`${verdict.network}\``,
+    `- **Mode:** \`${verdict.mode}\` | **Preset:** \`${verdict.preset ?? "real-profile"}\` | **Network:** \`${verdict.network}\``,
     `- **Host:** \`${verdict.host}\` (\`${verdict.platform}\`)`,
     `- **Data:** \`${verdict.dataKind}\` (DB: ${Math.round((verdict.dbBytes / (1024 * 1024)) * 100) / 100} MB)`,
     `- **AI Mode:** \`${verdict.aiMode}\` | **Active Load:** \`${verdict.loadOn}\``,
     `- **Window:** ${verdict.startedAt} → ${verdict.finishedAt}`,
     `- **Counts:** PASS=${s.PASS}, FAIL=${s.FAIL}, UNEXERCISED=${s.UNEXERCISED}, INCONCLUSIVE=${s.INCONCLUSIVE}, HARNESS_ERROR=${s.HARNESS_ERROR} (registered: ${DOGFOOD_INVARIANT_IDS.length})`,
+    ...(verdict.evidenceManifest
+      ? [`- **Evidence Manifest:** \`${verdict.evidenceManifest}\``]
+      : []),
     "",
     "## Gate Results",
     "",
@@ -336,11 +529,258 @@ function renderReportMarkdown(verdict) {
   return lines.join("\n");
 }
 
+function buildEvidenceManifest({
+  verdict,
+  outDir,
+  screenshots,
+  clipsDir,
+  pdfs,
+  seedInfo,
+}) {
+  const clips = [];
+  const metricsPath = path.join(clipsDir, "smoothness-metrics.json");
+  if (existsSync(metricsPath)) {
+    let metrics = null;
+    try {
+      metrics = JSON.parse(readFileSync(metricsPath, "utf8"));
+    } catch {
+      /* ignore */
+    }
+    const mp4Path =
+      metrics?.mp4Path && existsSync(metrics.mp4Path) ? metrics.mp4Path : null;
+    clips.push({
+      id: "smoothness-10s-30fps",
+      description:
+        "Timestamp-accurate 30fps smoothness clip (scrolling + switching screens under active Search/Fit load)",
+      mp4RelativePath: mp4Path
+        ? path.relative(outDir, mp4Path).replaceAll("\\", "/")
+        : null,
+      mp4AbsolutePath: mp4Path,
+      metricsRelativePath: path
+        .relative(outDir, metricsPath)
+        .replaceAll("\\", "/"),
+      metricsAbsolutePath: metricsPath,
+      encodedMp4: Boolean(mp4Path),
+      ffmpegBin: metrics?.ffmpegBin ?? null,
+      frames: metrics?.frames ?? 0,
+      wallDurationMs: metrics?.wallDurationMs ?? 0,
+      capturedSpanMs: metrics?.capturedSpanMs ?? 0,
+      maxGapMs: metrics?.maxGapMs ?? 0,
+      stutterPct: metrics?.stutterPct ?? 0,
+      encoderNote: metrics?.encoderNote ?? null,
+    });
+  }
+
+  const samplesPath = path.join(outDir, "generated-samples.md");
+  return {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    sha: verdict.sha,
+    dirty: verdict.dirty,
+    mode: verdict.mode,
+    preset: verdict.preset,
+    dataKind: verdict.dataKind,
+    network: verdict.network,
+    platform: verdict.platform,
+    host: verdict.host,
+    outDir,
+    seedSummary: seedInfo
+      ? {
+          preset: seedInfo.preset,
+          jobs: seedInfo.jobs,
+          sites: seedInfo.sites,
+          unratedJobs: seedInfo.unratedJobs,
+          shortlistedJobs: seedInfo.shortlistedJobs,
+          applications: seedInfo.applications,
+          openNeedsYouTasks: seedInfo.openNeedsYouTasks,
+          partialSearchSites: seedInfo.partialSearchSites,
+          dailyRunEnabled: seedInfo.dailyRunEnabled,
+          seedMs: seedInfo.seedMs,
+        }
+      : null,
+    summary: {
+      passed: verdict.passed,
+      counts: verdict.summary,
+      rendererErrors: {
+        pageErrorCount: verdict.rendererErrors.pageErrorCount,
+        consoleErrorCount: verdict.rendererErrors.consoleErrorCount,
+      },
+    },
+    reports: {
+      verdictJson: "verdict.json",
+      reportMd: "report.md",
+      generatedSamplesMd: existsSync(samplesPath)
+        ? "generated-samples.md"
+        : null,
+    },
+    screenshots,
+    clips,
+    pdfs,
+  };
+}
+
+async function runSeedOnly(options) {
+  const preset = options.preset ?? "quick";
+  const targetDir =
+    options.out ??
+    mkdtempSync(path.join(tempRoot, `nestor-dogfood-seed-${preset}-`));
+  mkdirSync(targetDir, { recursive: true });
+  const resumeFile = copySyntheticBaseResume(targetDir);
+  const seedInfo = await seedPresetWorkspace(targetDir, {
+    preset,
+    resumeFile,
+  });
+  const sqlitePath = path.join(targetDir, "job-finder.sqlite");
+  const dbBytes = existsSync(sqlitePath) ? statSync(sqlitePath).size : 0;
+  const summary = {
+    preset,
+    dataDir: targetDir,
+    sqlitePath,
+    dbBytes,
+    ...seedInfo,
+  };
+  const summaryPath = path.join(targetDir, "seed-summary.json");
+  writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+  process.stdout.write(
+    `Seeded dogfood preset "${preset}" in ${seedInfo.seedMs}ms\n` +
+      `  dataDir:     ${targetDir}\n` +
+      `  sqlite:      ${sqlitePath} (${Math.round((dbBytes / (1024 * 1024)) * 100) / 100} MB)\n` +
+      `  jobs:        ${seedInfo.jobs} (unrated=${seedInfo.unratedJobs}, shortlisted=${seedInfo.shortlistedJobs})\n` +
+      `  sites:       ${seedInfo.sites} (partial=${seedInfo.partialSearchSites})\n` +
+      `  apps:        ${seedInfo.applications} | open Needs you: ${seedInfo.openNeedsYouTasks}\n` +
+      `  summaryJson: ${summaryPath}\n`,
+  );
+  return { exitCode: 0, verdict: null, dataDir: targetDir, seedInfo };
+}
+
+async function runOpenInteractive(options) {
+  const isRealData = Boolean(options.data);
+  const preset = isRealData ? null : (options.preset ?? "scale");
+  const dataDir =
+    options.out ??
+    mkdtempSync(
+      path.join(tempRoot, `nestor-dogfood-open-${preset ?? "real"}-`),
+    );
+  mkdirSync(dataDir, { recursive: true });
+  const appDir = createIsolatedAppCopy(options.appDir);
+
+  let replica = null;
+  let model = null;
+  let app = null;
+
+  try {
+    let seedInfo = null;
+    if (isRealData) {
+      cloneProfileDataDir(options.data, dataDir);
+    } else {
+      replica = await startReplicaSites(appDir);
+      if (!options.liveAi) {
+        model = await startPerfModel();
+      }
+      const resumeFile = copySyntheticBaseResume(dataDir);
+      const siteCount = PRESET_REPLICA_SITE_COUNTS[preset] ?? 18;
+      seedInfo = await seedPresetWorkspace(dataDir, {
+        preset,
+        siteUrls: pickSites(replica.manifest, siteCount),
+        resumeFile,
+      });
+    }
+
+    const { _electron } = requireDesktop("playwright");
+    app = await _electron.launch({
+      executablePath: requireDesktop("electron"),
+      args: ["-r", path.join(import.meta.dirname, "instance-patch.cjs"), appDir],
+      cwd: desktopDir,
+      env: buildLaunchEnv(appDir, dataDir, {
+        liveAi: options.liveAi,
+        modelEnv: model?.env,
+      }),
+      timeout: 60_000,
+    });
+
+    const page = await app.firstWindow();
+    await page.waitForLoadState("domcontentloaded");
+    await page.waitForFunction(
+      () =>
+        Boolean(window.nestor?.jobFinder) &&
+        (performance.getEntriesByName("job-finder:shell:mounted").length > 0 ||
+          Boolean(document.querySelector("nav"))),
+      null,
+      { timeout: 60_000 },
+    );
+
+    if (seedInfo?.kitchenSinkJobId) {
+      await page
+        .evaluate(async (jobId) => {
+          await window.nestor?.jobFinder?.saveJobCoverLetter?.({
+            jobId,
+            text: "Dear Aurora Systems hiring team,\n\nI have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your Staff Platform Engineer role.\n\nBest,\nRiley Okafor",
+          });
+        }, seedInfo.kitchenSinkJobId)
+        .catch(() => {});
+    }
+
+    if (preset === "daily-run") {
+      await page
+        .evaluate(async () => {
+          await window.nestor?.dailyRun?.action?.({ action: "run_now" });
+        })
+        .catch(() => {});
+    }
+
+    process.stdout.write(
+      `\nOpened isolated Nestor window (network=block; real profile untouched)\n` +
+        `  preset:  ${preset ?? "real_profile_clone"}\n` +
+        `  dataDir: ${dataDir}\n` +
+        (seedInfo
+          ? `  seeded:  ${seedInfo.jobs} jobs, ${seedInfo.sites} sites, ${seedInfo.shortlistedJobs} shortlisted, ${seedInfo.applications} apps, ${seedInfo.openNeedsYouTasks} Needs you (${seedInfo.seedMs}ms)\n`
+          : "") +
+        `  Close the Nestor window or press Ctrl+C to stop and clean up.\n`,
+    );
+
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        process.off("SIGINT", onSignal);
+        process.off("SIGTERM", onSignal);
+        resolve();
+      };
+      const onSignal = () => {
+        void app?.close().catch(() => {});
+        finish();
+      };
+      process.on("SIGINT", onSignal);
+      process.on("SIGTERM", onSignal);
+      app.on("close", finish);
+    });
+
+    return { exitCode: 0, verdict: null, dataDir, seedInfo };
+  } finally {
+    await app?.close().catch(() => {});
+    await model?.close().catch(() => {});
+    await replica?.stop().catch(() => {});
+    rmSync(appDir, { recursive: true, force: true });
+    if (options.keep || options.out) {
+      process.stdout.write(`Kept isolated dogfood data dir: ${dataDir}\n`);
+    } else {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+}
+
 export async function runDogfood(argv = process.argv.slice(2)) {
   const options = parseDogfoodArgs(argv);
   if (options.help) {
     process.stdout.write(HELP);
     return { exitCode: 0, verdict: null };
+  }
+  if (options.seedOnly) {
+    return runSeedOnly(options);
+  }
+  if (options.open) {
+    return runOpenInteractive(options);
   }
 
   const runStartedAtMs = Date.now();
@@ -357,6 +797,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   mkdirSync(screenshotsDir, { recursive: true });
 
   const isRealData = Boolean(options.data);
+  const preset = isRealData ? null : (options.preset ?? "quick");
   const dataDir = mkdtempSync(path.join(tempRoot, "nestor-dogfood-data-"));
   const appDir = createIsolatedAppCopy(options.appDir);
 
@@ -366,9 +807,11 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   const gates = [];
   const rendererErrors = { pageErrors: [], consoleErrors: [] };
   let dbBytes = 0;
+  let seedInfo = null;
+  let evidenceScreenshots = [];
+  let pdfEvidence = [];
 
   try {
-    let seedInfo = null;
     if (isRealData) {
       const cloned = cloneProfileDataDir(options.data, dataDir);
       dbBytes = cloned.dbBytes;
@@ -377,16 +820,11 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       if (!options.liveAi) {
         model = await startPerfModel();
       }
-      const resumeFile = path.join(dataDir, "riley-okafor-resume.pdf");
-      copyFileSync(
-        path.join(
-          desktopDir,
-          "test-fixtures/job-finder/resume-import-personas/priya-raman.pdf",
-        ),
-        resumeFile,
-      );
-      seedInfo = await seedKitchenSink(dataDir, {
-        siteUrls: pickSites(replica.manifest, 18),
+      const resumeFile = copySyntheticBaseResume(dataDir);
+      const siteCount = PRESET_REPLICA_SITE_COUNTS[preset] ?? 18;
+      seedInfo = await seedPresetWorkspace(dataDir, {
+        preset,
+        siteUrls: pickSites(replica.manifest, siteCount),
         resumeFile,
       });
       const sqlitePath = path.join(dataDir, "job-finder.sqlite");
@@ -427,7 +865,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       { timeout: 60_000 },
     );
 
-    // Save a Cover Letter on Shortlisted Job 1 so all 4 banners are active simultaneously!
+    // Save a Cover Letter on Shortlisted Job 1 so ALL simultaneous banners + cover letter are active!
     if (seedInfo?.kitchenSinkJobId) {
       await page
         .evaluate(async (jobId) => {
@@ -473,6 +911,25 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       })),
     );
 
+    // Full AI Visual Evidence Bundle (--full): multi-state screenshots at 1280x720 + 1440x900
+    if (options.mode === "full") {
+      if (preset === "daily-run") {
+        await page
+          .evaluate(async () => {
+            await window.nestor?.dailyRun?.action?.({ action: "run_now" });
+          })
+          .catch(() => {});
+        await page.waitForTimeout(450);
+      }
+      evidenceScreenshots = await captureFullVisualEvidence({
+        app,
+        page,
+        outDir,
+        screenshotsDir,
+        isSyntheticSeed: !isRealData,
+      });
+    }
+
     // Gate D — Short 30fps Smoothness Video Clip (--video)
     if (options.video) {
       gates.push(
@@ -495,6 +952,15 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         })),
       );
     }
+
+    // Collect rendered PDF page PNGs + extracted text for `--full` evidence manifest
+    if (options.mode === "full") {
+      pdfEvidence = await collectPdfEvidenceBundle({
+        dataDir,
+        outDir,
+        runStartedAtMs,
+      }).catch(() => []);
+    }
   } catch (error) {
     gates.push({
       id: "dogfood_harness_runtime",
@@ -505,7 +971,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       required: true,
       metric: null,
       threshold: "dogfood harness completes without uncaught error",
-      detail: error instanceof Error ? error.stack || error.message : String(error),
+      detail:
+        error instanceof Error ? error.stack || error.message : String(error),
       evidence: null,
     });
   } finally {
@@ -523,22 +990,49 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   const finishedAt = new Date().toISOString();
   const summary = summarizeGateStatuses(gates);
   const blockingGates = gates.filter(
-    (g) => g.status !== "PASS" && !(g.required === false && g.status === "UNEXERCISED"),
+    (g) =>
+      g.status !== "PASS" && !(g.required === false && g.status === "UNEXERCISED"),
   );
   const passed = gates.length > 0 && blockingGates.length === 0;
+  const dataKind = isRealData
+    ? "real_profile_clone"
+    : preset === "quick"
+      ? "synthetic_kitchen_sink"
+      : `synthetic_${preset.replaceAll("-", "_")}`;
+
+  const manifestPath =
+    options.mode === "full" ? path.join(outDir, "evidence-manifest.json") : null;
+
   const verdict = {
     sha,
     dirty,
     mode: options.mode,
+    preset,
     network: "block",
     host: os.hostname(),
     platform: process.platform,
-    dataKind: isRealData ? "real_profile_clone" : "synthetic_kitchen_sink",
+    dataKind,
     dbBytes,
     aiMode: options.liveAi ? "live" : "scripted",
     loadOn: options.load,
     passed,
     summary,
+    ...(manifestPath ? { evidenceManifest: "evidence-manifest.json" } : {}),
+    ...(seedInfo
+      ? {
+          seedSummary: {
+            preset: seedInfo.preset,
+            jobs: seedInfo.jobs,
+            sites: seedInfo.sites,
+            unratedJobs: seedInfo.unratedJobs,
+            shortlistedJobs: seedInfo.shortlistedJobs,
+            applications: seedInfo.applications,
+            openNeedsYouTasks: seedInfo.openNeedsYouTasks,
+            partialSearchSites: seedInfo.partialSearchSites,
+            seedMs: seedInfo.seedMs,
+          },
+        }
+      : {}),
     rendererErrors: {
       pageErrorCount: rendererErrors.pageErrors.length,
       consoleErrorCount: rendererErrors.consoleErrors.length,
@@ -555,11 +1049,24 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   writeFileSync(verdictPath, JSON.stringify(verdict, null, 2), "utf8");
   writeFileSync(reportPath, renderReportMarkdown(verdict), "utf8");
 
+  if (manifestPath) {
+    const manifest = buildEvidenceManifest({
+      verdict,
+      outDir,
+      screenshots: evidenceScreenshots,
+      clipsDir,
+      pdfs: pdfEvidence,
+      seedInfo,
+    });
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+  }
+
   process.stdout.write(
     `\nDogfood ${passed ? "PASSED" : "FAILED"} ` +
       `(PASS=${summary.PASS}, FAIL=${summary.FAIL}, UNEXERCISED=${summary.UNEXERCISED}, INCONCLUSIVE=${summary.INCONCLUSIVE}, HARNESS_ERROR=${summary.HARNESS_ERROR})\n` +
-      `  verdict: ${verdictPath}\n` +
-      `  report:  ${reportPath}\n`,
+      `  verdict:  ${verdictPath}\n` +
+      `  report:   ${reportPath}\n` +
+      (manifestPath ? `  manifest: ${manifestPath}\n` : ""),
   );
   if (!passed) {
     for (const failed of blockingGates) {
@@ -569,14 +1076,22 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     }
   }
 
-  return { exitCode: passed ? 0 : 1, verdict, verdictPath, reportPath };
+  return {
+    exitCode: passed ? 0 : 1,
+    verdict,
+    verdictPath,
+    reportPath,
+    manifestPath,
+  };
 }
 
 const invokedDirectly = (() => {
   const entryPath = process.argv[1];
   if (!entryPath) return false;
   try {
-    return path.resolve(fileURLToPath(import.meta.url)) === path.resolve(entryPath);
+    return (
+      path.resolve(fileURLToPath(import.meta.url)) === path.resolve(entryPath)
+    );
   } catch {
     return false;
   }

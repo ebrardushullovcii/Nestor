@@ -321,9 +321,13 @@ export function createResumeService(deps: ResumeServiceDeps) {
   }): boolean =>
     row.failure?.kind === "ai_access" || isAiProviderAccessMessage(row.error);
 
+  type StageActivityLookup = {
+    searchRunning: () => boolean;
+    applyRunning: () => boolean;
+  };
   type StageWaiter = {
     jobId: number;
-    tryTake: () => boolean;
+    tryTake: (activity: StageActivityLookup) => boolean;
     promoteImmediate: () => void;
     defer: () => void;
   };
@@ -359,48 +363,82 @@ export function createResumeService(deps: ResumeServiceDeps) {
   const isApplyRunning = () =>
     deps.isApplyActive ? deps.isApplyActive() : hasActiveApplyWork(store);
 
-  const effectiveVerifyAutoLimit = (): number => {
+  const createStageActivityLookup = (): StageActivityLookup => {
+    let search: boolean | null = null;
+    let apply: boolean | null = null;
+    return {
+      searchRunning: () => (search ??= isSearchRunning()),
+      applyRunning: () => (apply ??= isApplyRunning()),
+    };
+  };
+
+  const effectiveVerifyAutoLimit = (
+    activity?: StageActivityLookup,
+  ): number => {
     const limits = RESUME_PIPELINE_LIMITS[currentSpeedLevel];
     let cap = verifiers.capacity();
-    if (isSearchRunning()) cap = Math.min(cap, limits.verifyDuringSearch);
-    if (isApplyRunning()) cap = Math.min(cap, limits.verifyDuringApply);
+    const searchRunning = activity
+      ? activity.searchRunning()
+      : isSearchRunning();
+    const applyRunning = activity ? activity.applyRunning() : isApplyRunning();
+    if (searchRunning) cap = Math.min(cap, limits.verifyDuringSearch);
+    if (applyRunning) cap = Math.min(cap, limits.verifyDuringApply);
     return cap;
   };
 
-  const effectiveWriteAutoLimit = (): number => {
+  const effectiveWriteAutoLimit = (
+    activity?: StageActivityLookup,
+  ): number => {
     const limits = RESUME_PIPELINE_LIMITS[currentSpeedLevel];
     let cap = writers.capacity();
-    if (isSearchRunning()) cap = Math.min(cap, limits.writeDuringSearch);
-    if (isApplyRunning()) cap = Math.min(cap, limits.writeDuringApply);
+    const searchRunning = activity
+      ? activity.searchRunning()
+      : isSearchRunning();
+    const applyRunning = activity ? activity.applyRunning() : isApplyRunning();
+    if (searchRunning) cap = Math.min(cap, limits.writeDuringSearch);
+    if (applyRunning) cap = Math.min(cap, limits.writeDuringApply);
     return cap;
   };
 
-  const freeAutoWriteSlots = (): number =>
+  const freeAutoWriteSlots = (activity?: StageActivityLookup): number =>
     Math.max(
       0,
       Math.min(
-        effectiveWriteAutoLimit() - activeAutoWriters,
+        effectiveWriteAutoLimit(activity) - activeAutoWriters,
         writers.capacity() - writers.active() - pendingWriteAcquires,
       ),
     );
 
-  const canStartAutoVerify = (): boolean =>
-    !stopped &&
-    !retryTimer &&
-    access.status() !== "blocked" &&
-    writeOnShortlist === true &&
-    activeAutoVerifiers < effectiveVerifyAutoLimit() &&
-    verifiers.active() + pendingVerifyAcquires < verifiers.capacity() &&
-    verifiedAwaitingWriter + activeAutoVerifiers <
-      freeAutoWriteSlots() + WRITER_BUFFER_SIZE;
+  const canStartAutoVerify = (activity?: StageActivityLookup): boolean => {
+    if (
+      stopped ||
+      retryTimer ||
+      access.status() === "blocked" ||
+      writeOnShortlist !== true ||
+      verifiers.active() + pendingVerifyAcquires >= verifiers.capacity()
+    ) {
+      return false;
+    }
+    const lookup = activity ?? createStageActivityLookup();
+    return (
+      activeAutoVerifiers < effectiveVerifyAutoLimit(lookup) &&
+      verifiedAwaitingWriter + activeAutoVerifiers <
+        freeAutoWriteSlots(lookup) + WRITER_BUFFER_SIZE
+    );
+  };
 
-  const canStartAutoWrite = (): boolean =>
-    !stopped &&
-    !retryTimer &&
-    access.status() !== "blocked" &&
-    writeOnShortlist === true &&
-    activeAutoWriters < effectiveWriteAutoLimit() &&
-    writers.active() + pendingWriteAcquires < writers.capacity();
+  const canStartAutoWrite = (activity?: StageActivityLookup): boolean => {
+    if (
+      stopped ||
+      retryTimer ||
+      access.status() === "blocked" ||
+      writeOnShortlist !== true ||
+      writers.active() + pendingWriteAcquires >= writers.capacity()
+    ) {
+      return false;
+    }
+    return activeAutoWriters < effectiveWriteAutoLimit(activity);
+  };
 
   const scheduleQueueRecheck = () => {
     if (stopped || searchRecheckTimer || retryTimer) return;
@@ -414,24 +452,27 @@ export function createResumeService(deps: ResumeServiceDeps) {
     searchRecheckTimer.unref();
   };
 
-  const drainWaiters = (queue: StageWaiter[]) => {
-    for (let index = 0; index < queue.length; ) {
-      if (queue[index]!.tryTake()) {
-        queue.splice(index, 1);
-      } else {
-        index += 1;
-      }
+  const drainWaiters = (
+    queue: StageWaiter[],
+    activity: StageActivityLookup,
+  ) => {
+    let taken = 0;
+    while (taken < queue.length && queue[taken]!.tryTake(activity)) {
+      taken += 1;
     }
+    if (taken > 0) queue.splice(0, taken);
   };
 
   const wakeStageGates = () => {
-    if (stopped) return;
-    drainWaiters(writeWaiters);
-    drainWaiters(verifyWaiters);
+    if (stopped || (writeWaiters.length === 0 && verifyWaiters.length === 0))
+      return;
+    const activity = createStageActivityLookup();
+    drainWaiters(writeWaiters, activity);
+    drainWaiters(verifyWaiters, activity);
     if (
       !retryTimer &&
-      isSearchRunning() &&
-      (verifyWaiters.length > 0 || writeWaiters.length > 0)
+      (verifyWaiters.length > 0 || writeWaiters.length > 0) &&
+      activity.searchRunning()
     ) {
       scheduleQueueRecheck();
     }
@@ -493,16 +534,18 @@ export function createResumeService(deps: ResumeServiceDeps) {
             "Deferred while automatic writing is paused.",
           );
         }
-        if (canStartAuto()) {
+        const initialActivity = createStageActivityLookup();
+        if (canStartAuto(initialActivity)) {
           takeAuto();
           countedAsAuto = true;
         } else {
-          if (isSearchRunning() && !retryTimer) scheduleQueueRecheck();
+          if (!retryTimer && initialActivity.searchRunning())
+            scheduleQueueRecheck();
           await new Promise<void>((resolve, reject) => {
             const entry: StageWaiter = {
               jobId,
-              tryTake: () => {
-                if (!canStartAuto()) return false;
+              tryTake: (activity) => {
+                if (!canStartAuto(activity)) return false;
                 takeAuto();
                 countedAsAuto = true;
                 takePending();
@@ -576,11 +619,12 @@ export function createResumeService(deps: ResumeServiceDeps) {
             "Deferred while automatic writing is paused.",
           );
         }
+        const recheckActivity = createStageActivityLookup();
         const exceedsCap = isVerify
-          ? activeAutoVerifiers > effectiveVerifyAutoLimit() ||
+          ? activeAutoVerifiers > effectiveVerifyAutoLimit(recheckActivity) ||
             verifiedAwaitingWriter + activeAutoVerifiers >
-              freeAutoWriteSlots() + WRITER_BUFFER_SIZE
-          : activeAutoWriters > effectiveWriteAutoLimit();
+              freeAutoWriteSlots(recheckActivity) + WRITER_BUFFER_SIZE
+          : activeAutoWriters > effectiveWriteAutoLimit(recheckActivity);
         if (writeOnShortlist !== true || retryTimer !== null || exceedsCap) {
           releaseAuto();
           releaseLimiter();
@@ -1176,24 +1220,30 @@ export function createResumeService(deps: ResumeServiceDeps) {
 
   /** A job moved off Shortlisted mid-write stops writing; it resumes if it comes back. */
   function stopWritesThatLeft() {
-    for (const id of deferredManual.keys()) {
-      if (store.getJob(id)?.stage !== "shortlisted") deferredManual.delete(id);
-    }
-    for (const [jobId, timer] of scheduled) {
-      if (store.getJob(jobId)?.stage === "shortlisted") continue;
-      clearTimeout(timer);
-      scheduled.delete(jobId);
-    }
-    if (running.size === 0) return;
+    if (deferredManual.size === 0 && scheduled.size === 0 && running.size === 0)
+      return;
+    const activeIds = new Set<number>([
+      ...deferredManual.keys(),
+      ...scheduled.keys(),
+      ...running.keys(),
+    ]);
     const shortlisted = new Set(
       store
         .sql(
           `SELECT id FROM jobs WHERE stage = 'shortlisted'
          AND id IN (SELECT value FROM json_each(?))`,
         )
-        .all(JSON.stringify([...running.keys()]))
+        .all(JSON.stringify([...activeIds]))
         .map((row) => (row as { id: number }).id),
     );
+    for (const id of [...deferredManual.keys()]) {
+      if (!shortlisted.has(id)) deferredManual.delete(id);
+    }
+    for (const [jobId, timer] of [...scheduled]) {
+      if (shortlisted.has(jobId)) continue;
+      clearTimeout(timer);
+      scheduled.delete(jobId);
+    }
     for (const [jobId, controller] of running) {
       if (!shortlisted.has(jobId)) controller.abort();
     }

@@ -280,7 +280,7 @@ export function ResumePaper(
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--resume-preview-frame)">
       <div
         aria-label="Resume zoom"
-        className="flex min-h-7 flex-wrap items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-2 py-0"
+        className="flex min-h-6 flex-wrap items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-2 py-0"
         role="toolbar"
       >
         <span
@@ -298,7 +298,7 @@ export function ResumePaper(
           {/* One current figure: the two presets are the shared segmented
               choice, and the percentage beside − and + is the only number. */}
           <SegmentedControl
-            className="h-7"
+            className="h-6"
             label="Zoom preset"
             onValueChange={(value) => setZoom(value === "fit" ? "fit" : 1)}
             options={ZOOM_PRESETS}

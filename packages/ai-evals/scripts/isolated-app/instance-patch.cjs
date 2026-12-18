@@ -2,9 +2,11 @@
 // 1. Focus: windows show without activating and never stay on top, so the owner's
 //    front app stays in front.
 // 2. Native pickers and links: answered from files in the state folder, logged to evidence.
-// 3. Send guard: every Electron session refuses requests to anywhere but loopback
-//    (NESTOR_VERIFY_NET=replica), or refuses only non-GET requests to non-loopback
-//    hosts (NESTOR_VERIFY_NET=web). Explicitly authorized live mode allows writes;
+// 3. Send guard: every Electron session and Node `globalThis.fetch` refuses
+//    requests to anywhere but loopback (NESTOR_VERIFY_NET=replica, plus
+//    explicit NESTOR_VERIFY_ALLOW_AI_HOSTS for Node fetch when --live-ai is
+//    active), or refuses only non-GET requests to non-loopback hosts
+//    (NESTOR_VERIFY_NET=web). Explicitly authorized live mode allows writes;
 //    the app's own permissions and Send rules still apply.
 const Module = require("node:module");
 const fs = require("node:fs");
@@ -346,6 +348,12 @@ const LOOPBACK = new Set([
   ...Array.from({ length: 12 }, (_, index) => `127.0.0.${index + 1}`),
 ]);
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+const ALLOW_AI_HOSTS = new Set(
+  String(process.env.NESTOR_VERIFY_ALLOW_AI_HOSTS ?? "")
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean),
+);
 const guarded = new WeakSet();
 function guard(ses) {
   if (!ses || guarded.has(ses)) return;
@@ -365,7 +373,8 @@ function guard(ses) {
       url.pathname === "/__nestor_probe/" + providerFixture.nonce;
     const synthetic = provider && (probe || providerSessions.has(ses));
     const remote =
-      /^(https?|wss?):$/.test(url.protocol) && !LOOPBACK.has(url.hostname);
+      /^(https?|wss?):$/.test(url.protocol) &&
+      !LOOPBACK.has(url.hostname.toLowerCase());
     const syntheticLive =
       netMode === "live" && readProvenance().kind === "synthetic";
     const blocked =
@@ -384,6 +393,58 @@ function guard(ses) {
       });
     callback(blocked ? { cancel: true } : {});
   });
+}
+// Close the Node `globalThis.fetch` leak: `session.webRequest` only guards
+// Chromium traffic, not Node main-process `fetch()` calls (e.g. public board
+// feeds). Installed after any scoreboard read-hold wrapper so blocked remote
+// calls reject immediately while loopback passes straight through.
+if (netMode !== "live" && typeof globalThis.fetch === "function") {
+  const innerFetch = globalThis.fetch;
+  globalThis.fetch = async function guardedFetch(input, options) {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input && typeof input === "object" && typeof input.url === "string"
+            ? input.url
+            : String(input);
+    let url;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      return innerFetch.call(this, input, options);
+    }
+    const hostname = url.hostname.toLowerCase();
+    const method = String(
+      options?.method ??
+        (input && typeof input === "object" && typeof input.method === "string"
+          ? input.method
+          : "GET"),
+    ).toUpperCase();
+    const remote =
+      /^(https?|wss?):$/.test(url.protocol) && !LOOPBACK.has(hostname);
+    const allowedAiHost = ALLOW_AI_HOSTS.has(hostname);
+    const blocked =
+      remote &&
+      !allowedAiHost &&
+      (netMode === "replica" || !READS.has(method));
+    if (blocked) {
+      log("blocked-requests.jsonl", {
+        method,
+        origin: url.origin,
+        path: url.pathname,
+        type: "node-fetch",
+        mode: netMode,
+      });
+      const error = new Error(
+        `Blocked outbound fetch (${netMode}): ${method} ${url.origin}${url.pathname}`,
+      );
+      error.code = "NESTOR_NET_BLOCKED";
+      throw error;
+    }
+    return innerFetch.call(this, input, options);
+  };
 }
 app.on("session-created", guard);
 app.on("ready", () => {

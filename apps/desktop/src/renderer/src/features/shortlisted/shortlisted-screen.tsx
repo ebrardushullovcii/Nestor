@@ -13,6 +13,7 @@ import {
 } from "@nestor/contracts";
 import { X } from "lucide-react";
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -80,6 +81,13 @@ import { aiAccessWait } from "../applications/ai-access-wait";
 
 type RetryGroup = "failures" | "postings";
 type RecheckScope = "all" | "unverified" | "settled";
+
+/**
+ * A list notice's button: the whole width of the list column, its words
+ * wrapping inside it, so a 240px column never pushes it past its edge.
+ */
+const LIST_NOTICE_ACTION_CLASS =
+  "h-auto min-h-6 w-full whitespace-normal py-1 leading-4";
 
 function isUnverifiedPostingRetry(row: ShortlistedRow): boolean {
   return (
@@ -1445,6 +1453,7 @@ export function ShortlistedScreen() {
       contentClassName="flex flex-col overflow-hidden"
       lockContentHeight
       lockStacked
+      topClassName="pb-1.5"
       topContent={
         // A resume open as a sheet over the list (1024, or beside the
         // docked assistant) folds the page title and tabs away: the paper
@@ -1479,6 +1488,9 @@ export function ShortlistedScreen() {
             </p>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <SegmentedControl<Tab>
+                // Tabs as tall as the bar's 32px controls, so they no
+                // longer set the header's height.
+                className="h-8"
                 label="Which shortlisted jobs"
                 variant="tabs"
                 onValueChange={(tab) => {
@@ -1650,169 +1662,6 @@ export function ShortlistedScreen() {
               </div>
             ) : null}
           </header>
-          {overLimit.length > 0 ? (
-            <p
-              className="max-h-20 overflow-y-auto text-sm text-(--warning-text)"
-              role="status"
-            >
-              Weekly employer limits for this batch.{" "}
-              {overLimit
-                .map(({ company, count, remaining }) =>
-                  `${company} has ${plural(remaining, "slot")} left for ${plural(count, "selected job")}`,
-                )
-                .join(". ")}.
-            </p>
-          ) : null}
-          {employerBlockerKey !== null &&
-          dismissedBlockerKey !== employerBlockerKey ? (
-            <div
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-xs text-(--warning-text)"
-              data-shortlisted-employer-blockers
-              role="status"
-            >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                <span>
-                  {`${plural(blockedBulkCount, "ready job")} ${blockedBulkCount === 1 ? "belongs" : "belong"} to ${employerBlockers.length === 1 ? "an employer" : "employers"} with unresolved Needs you items:`}
-                </span>
-                {employerBlockers.slice(0, 5).map((blocker) => (
-                  <button
-                    key={blocker.employerKey}
-                    className="underline decoration-current/50 underline-offset-2 hover:decoration-current"
-                    onClick={() =>
-                      void navigate(
-                        `/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`,
-                      )
-                    }
-                    type="button"
-                  >
-                    {`${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`}
-                  </button>
-                ))}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {selectedCount === 0 && unblockedBulkTotal > 0 ? (
-                  <Button
-                    disabled={busy !== null || list.loading}
-                    onClick={() =>
-                      void apply("all", { skipEmployersWithOpenNeedsYou: true })
-                    }
-                    size="toolbar"
-                    variant="outline"
-                  >
-                    {`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
-                  </Button>
-                ) : null}
-                <Button
-                  aria-label="Dismiss employer Needs you notice"
-                  onClick={() => {
-                    pendingBlockerFocusRef.current = "show";
-                    setDismissedBlockerKey(employerBlockerKey);
-                  }}
-                  ref={dismissBlockersButtonRef}
-                  size="icon-xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <X aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          ) : employerBlockerKey !== null ? (
-            <div
-              className="flex min-w-0 flex-wrap items-center justify-end gap-2 text-xs text-foreground-soft"
-              data-shortlisted-employer-blockers-collapsed
-            >
-              {selectedCount === 0 && unblockedBulkTotal > 0 ? (
-                <Button
-                  disabled={busy !== null || list.loading}
-                  onClick={() =>
-                    void apply("all", { skipEmployersWithOpenNeedsYou: true })
-                  }
-                  size="toolbar"
-                  variant="outline"
-                >
-                  {`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
-                </Button>
-              ) : null}
-              <Button
-                onClick={() => {
-                  pendingBlockerFocusRef.current = "dismiss";
-                  setDismissedBlockerKey(null);
-                }}
-                ref={showBlockersButtonRef}
-                size="toolbar"
-                type="button"
-                variant="ghost"
-              >
-                {`Show blocked ${employerBlockers.length === 1 ? "employer" : "employers"} (${blockedBulkCount.toLocaleString()})`}
-              </Button>
-            </div>
-          ) : null}
-          {applyEmployerNotices.length > 0 ? (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2 text-xs text-foreground-soft"
-              data-shortlisted-apply-employer-notices
-              role="status"
-            >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                <span>
-                  Queued sibling roles for employers with open Needs you items:
-                </span>
-                {applyEmployerNotices.map((notice) => (
-                  <button
-                    key={notice.employerKey}
-                    className="font-medium text-foreground underline decoration-current/50 underline-offset-2 hover:decoration-current"
-                    onClick={() =>
-                      void navigate(
-                        `/job-finder/actions?employer=${encodeURIComponent(notice.company)}`,
-                      )
-                    }
-                    type="button"
-                  >
-                    {`${notice.company} (${notice.openTaskCount} open)`}
-                  </button>
-                ))}
-              </div>
-              <Button
-                onClick={() => setApplyEmployerNotices([])}
-                size="toolbar"
-                variant="ghost"
-              >
-                Dismiss
-              </Button>
-            </div>
-          ) : null}
-          {applySkips.length > 0 ? (
-            <div className="flex min-w-0 items-start justify-between gap-2 text-sm">
-              <details className="min-w-0 flex-1">
-                <summary className="w-fit cursor-pointer text-foreground">
-                  {`${jobsText(applySkips.length)} ${applySkips.length === 1 ? "wasn’t" : "weren’t"} queued`}
-                </summary>
-                <ul className="mt-1 grid max-h-36 gap-2 overflow-auto pl-4">
-                  {applySkips.map((job) => (
-                    <li key={job.jobId}>
-                      <strong>
-                        {job.title ?? `Job #${job.jobId}`}
-                        {job.company ? ` at ${job.company}` : ""}
-                      </strong>
-                      <p className="text-foreground-muted">
-                        {skippedApplyReason(job)}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-              <Button
-                aria-label="Dismiss skipped jobs notice"
-                onClick={() => setApplySkips([])}
-                size="icon-xs"
-                type="button"
-                variant="ghost"
-              >
-                <X aria-hidden="true" />
-              </Button>
-            </div>
-          ) : null}
         </div>
       }
     >
@@ -2045,6 +1894,180 @@ export function ShortlistedScreen() {
                   <option value="best_fit">Best fit</option>
                   <option value="recent">Recent</option>
                 </select>
+                {/* The list's own notices sit at the head of the list they are
+                    about (bulk Apply, the batch), not over the whole split:
+                    there they took their height from the resume paper. */}
+                <div
+                  className="grid min-w-0 basis-full gap-2 empty:hidden"
+                  data-shortlisted-list-notices
+                >
+                  {overLimit.length > 0 ? (
+                    <p
+                      className="max-h-20 overflow-y-auto text-xs leading-4 text-(--warning-text)"
+                      role="status"
+                    >
+                      Weekly employer limits for this batch.{" "}
+                      {overLimit
+                        .map(({ company, count, remaining }) =>
+                          `${company} has ${plural(remaining, "slot")} left for ${plural(count, "selected job")}`,
+                        )
+                        .join(". ")}.
+                    </p>
+                  ) : null}
+                  {employerBlockerKey !== null &&
+                  dismissedBlockerKey !== employerBlockerKey ? (
+                    <div
+                      className="grid min-w-0 gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) py-1.5 pr-1 pl-2.5 text-xs leading-4 text-(--warning-text)"
+                      data-shortlisted-employer-blockers
+                      role="status"
+                    >
+                      <div className="flex min-w-0 items-start gap-1">
+                        <p className="min-w-0 flex-1 py-0.5">
+                          {`${plural(blockedBulkCount, "ready job")} ${blockedBulkCount === 1 ? "belongs" : "belong"} to ${employerBlockers.length === 1 ? "an employer" : "employers"} with unresolved Needs you items: `}
+                          {employerBlockers.slice(0, 5).map((blocker, index) => (
+                            <Fragment key={blocker.employerKey}>
+                              {index > 0 ? ", " : null}
+                              <button
+                                className="max-w-full text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                                onClick={() =>
+                                  void navigate(
+                                    `/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`,
+                                  )
+                                }
+                                type="button"
+                              >
+                                {`${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`}
+                              </button>
+                            </Fragment>
+                          ))}
+                        </p>
+                        <Button
+                          aria-label="Dismiss employer Needs you notice"
+                          onClick={() => {
+                            pendingBlockerFocusRef.current = "show";
+                            setDismissedBlockerKey(employerBlockerKey);
+                          }}
+                          ref={dismissBlockersButtonRef}
+                          size="icon-xs"
+                          type="button"
+                          variant="ghost"
+                        >
+                          <X aria-hidden="true" />
+                        </Button>
+                      </div>
+                      {selectedCount === 0 && unblockedBulkTotal > 0 ? (
+                        <Button
+                          className={LIST_NOTICE_ACTION_CLASS}
+                          disabled={busy !== null || list.loading}
+                          onClick={() =>
+                            void apply("all", { skipEmployersWithOpenNeedsYou: true })
+                          }
+                          size="xs"
+                          variant="outline"
+                        >
+                          {`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : employerBlockerKey !== null ? (
+                    <div
+                      className="grid min-w-0 gap-1.5 text-xs text-foreground-soft"
+                      data-shortlisted-employer-blockers-collapsed
+                    >
+                      {selectedCount === 0 && unblockedBulkTotal > 0 ? (
+                        <Button
+                          className={LIST_NOTICE_ACTION_CLASS}
+                          disabled={busy !== null || list.loading}
+                          onClick={() =>
+                            void apply("all", { skipEmployersWithOpenNeedsYou: true })
+                          }
+                          size="xs"
+                          variant="outline"
+                        >
+                          {`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
+                        </Button>
+                      ) : null}
+                      <Button
+                        onClick={() => {
+                          pendingBlockerFocusRef.current = "dismiss";
+                          setDismissedBlockerKey(null);
+                        }}
+                        className={LIST_NOTICE_ACTION_CLASS}
+                        ref={showBlockersButtonRef}
+                        size="xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        {`Show blocked ${employerBlockers.length === 1 ? "employer" : "employers"} (${blockedBulkCount.toLocaleString()})`}
+                      </Button>
+                    </div>
+                  ) : null}
+                  {applyEmployerNotices.length > 0 ? (
+                    <div
+                      className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) py-1.5 pr-1 pl-2.5 text-xs leading-4 text-foreground-soft"
+                      data-shortlisted-apply-employer-notices
+                      role="status"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>
+                          Queued sibling roles for employers with open Needs you items:
+                        </span>
+                        {applyEmployerNotices.map((notice) => (
+                          <button
+                            key={notice.employerKey}
+                            className="max-w-full text-left font-medium text-foreground underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                            onClick={() =>
+                              void navigate(
+                                `/job-finder/actions?employer=${encodeURIComponent(notice.company)}`,
+                              )
+                            }
+                            type="button"
+                          >
+                            {`${notice.company} (${notice.openTaskCount} open)`}
+                          </button>
+                        ))}
+                      </div>
+                      <Button
+                        onClick={() => setApplyEmployerNotices([])}
+                        size="xs"
+                        variant="ghost"
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                  ) : null}
+                  {applySkips.length > 0 ? (
+                    <div className="flex min-w-0 items-start justify-between gap-2 text-xs">
+                      <details className="min-w-0 flex-1">
+                        <summary className="w-fit cursor-pointer text-foreground">
+                          {`${jobsText(applySkips.length)} ${applySkips.length === 1 ? "wasn’t" : "weren’t"} queued`}
+                        </summary>
+                        <ul className="mt-1 grid max-h-36 gap-2 overflow-auto pl-4">
+                          {applySkips.map((job) => (
+                            <li key={job.jobId}>
+                              <strong>
+                                {job.title ?? `Job #${job.jobId}`}
+                                {job.company ? ` at ${job.company}` : ""}
+                              </strong>
+                              <p className="text-foreground-muted">
+                                {skippedApplyReason(job)}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                      <Button
+                        aria-label="Dismiss skipped jobs notice"
+                        onClick={() => setApplySkips([])}
+                        size="icon-xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <X aria-hidden="true" />
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             }
             total={matching}
