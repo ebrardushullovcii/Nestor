@@ -963,4 +963,22 @@ describe("following the latest", () => {
       screen.queryByText("Hide job #1523 (Payhawk) from my jobs..."),
     ).toBeNull();
   });
+
+  it("stacks the chat history menu and its header above the thread's sticky top edge", async () => {
+    const bridge = fakeBridge(() => Promise.reject(new Error("unused")));
+    await renderSidebar(bridge);
+
+    fireEvent.click(screen.getByRole("button", { name: "Chat history" }));
+    const historyMenu = await screen.findByRole("dialog", {
+      name: "Chat history",
+    });
+    const header = historyMenu.closest("header");
+    const threadEdge = document.querySelector("[data-assistant-thread-edge]");
+
+    expect(header).not.toBeNull();
+    expect(threadEdge).not.toBeNull();
+    expect(header?.className).toContain("z-20");
+    expect(historyMenu.className).toContain("z-30");
+    expect(threadEdge?.className).toContain("z-10");
+  });
 });
