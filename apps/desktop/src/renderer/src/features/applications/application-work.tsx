@@ -448,6 +448,12 @@ function ApplyActions(props: {
   const canOpen =
     !unfilledDeclined &&
     (unconfirmed || ["ready", "needs_you"].includes(application.state));
+  const canWatchBrowser =
+    !confirmedSent &&
+    !unconfirmed &&
+    !canOpen &&
+    ["queued", "running", "submitting"].includes(application.state) &&
+    typeof window.nestor.browser?.command === "function";
   const canRefill =
     ((state === "needs_you" && waiting?.kind === "question" && waiting.input !== "file") ||
       (state === "failed" && props.details.failedQuestionReview)) && !receipt &&
@@ -506,6 +512,7 @@ function ApplyActions(props: {
     typeof window.nestor.jobFinder?.reopenConfirmedSend === "function";
   if (
     !canOpen &&
+    !canWatchBrowser &&
     !canStop &&
     !canRetry &&
     !canSettle &&
@@ -936,6 +943,18 @@ function ApplyActions(props: {
           >
             <ExternalLink aria-hidden />
             Open application
+          </Button>
+        ) : null}
+        {canWatchBrowser ? (
+          <Button
+            data-open-browser
+            onClick={() => void window.nestor.browser.command({ type: "open" })}
+            size="toolbar"
+            type="button"
+            variant="outline"
+          >
+            <ExternalLink aria-hidden />
+            Open browser
           </Button>
         ) : null}
         {canStop ? (

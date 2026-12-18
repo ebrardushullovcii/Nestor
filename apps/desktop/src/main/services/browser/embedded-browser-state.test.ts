@@ -483,8 +483,10 @@ describe("embedded browser tab state", () => {
     }
   });
 
-  test("on macOS only the selected tab reaches the main window", async () => {
-    stubPlatform("darwin");
+  test.each(["darwin", "win32"] as const)(
+    "on %s only the selected tab reaches the main window",
+    async (platform) => {
+      stubPlatform(platform);
     const { browser, main, views } = makeBrowserWithViews();
     const backstage = makeViewHost();
     Object.assign(browser, { backstage });
@@ -517,7 +519,8 @@ describe("embedded browser tab state", () => {
     }
     await browser.command({ type: "open" });
     expect(main.children.size).toBe(0);
-  });
+    },
+  );
 
   test("on macOS an idle open drawer moves to backstage on blur and re-attaches on focus", async () => {
     stubPlatform("darwin");
@@ -564,10 +567,8 @@ describe("embedded browser tab state", () => {
     expect(backstage.children.has(views[0]!)).toBe(false);
   });
 
-  test.each(["win32", "linux"] as const)(
-    "on %s inactive tabs stay attached with usable bounds and only the panel tab is visible",
-    async (platform) => {
-      stubPlatform(platform);
+  test("on linux inactive tabs stay attached with usable bounds and only the panel tab is visible", async () => {
+    stubPlatform("linux");
       const { browser, main, views } = makeBrowserWithViews();
       const viewport = { x: 100, y: 140, width: 960, height: 580 };
       const shownViews = () =>
@@ -602,10 +603,9 @@ describe("embedded browser tab state", () => {
       expect([...main.children]).toEqual(views);
       for (const view of views)
         expect(view.bounds).toEqual({ x: 0, y: 0, width: 960, height: 580 });
-    },
-  );
+  });
 
-  test("on Windows unfocused hidden tabs park in backstage instead of attaching to the main window, then return on focus", async () => {
+  test("on Windows hidden background tabs stay in backstage even when focused, and only a visible drawer tab attaches to the main window", async () => {
     stubPlatform("win32");
     const { browser, main, views } = makeBrowserWithViews();
     const backstage = makeViewHost();
@@ -635,11 +635,18 @@ describe("embedded browser tab state", () => {
     expect(hostWindow.children.size).toBe(0);
     expect(backstage.children.size).toBe(3);
 
-    // When the user focuses Nestor, tabs re-attach cleanly to the main window.
+    // Focused with drawer minimized: background tabs stay in backstage so
+    // opening/closing automation tabs never sends WM_CANCELMODE to open <select> popups.
     focused = true;
     emit("focus");
-    expect([...hostWindow.children]).toEqual(views);
-    expect(backstage.children.size).toBe(0);
+    expect(hostWindow.children.size).toBe(0);
+    expect(backstage.children.size).toBe(3);
+
+    // Opening the browser drawer attaches only the active visible tab to the main window.
+    await browser.command({ type: "open" });
+    browser.setViewport({ ...viewport, visible: true });
+    expect([...hostWindow.children]).toEqual([views[0]]);
+    expect(backstage.children.size).toBe(2);
   });
 
   test("opening outside exports only the displayed address and keeps the waiting tab intact", async () => {

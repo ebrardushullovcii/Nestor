@@ -3884,7 +3884,7 @@ describe("the ACTION NEEDED line on an application", () => {
     );
   });
 
-  it("folds empty hiring stages into More stages, keeps Save view unclipped, opens Columns in a portalled Popover before Sort, and renders aligned column headers", async () => {
+  it("shows every hiring stage as its own chip, keeps Save view unclipped, opens Columns in a portalled Popover before Sort, and renders aligned column headers", async () => {
     renderScreen();
     const filterBar = (
       await screen.findByRole("button", { name: "Save view" })
@@ -3892,11 +3892,31 @@ describe("the ACTION NEEDED line on an application", () => {
     expect(filterBar.className).toContain("flex-wrap");
     expect(filterBar.className).not.toContain("overflow-x-auto");
 
-    // Zero-count hiring stages fold cleanly into More stages…
-    const moreStages = screen.getByRole("combobox", { name: "More stages" });
-    expect(
-      within(moreStages).getByRole("option", { name: /Interview/ }),
-    ).toBeTruthy();
+    // The hiring stages sit inline beside the send stages, in pipeline
+    // order, even at 0. Nothing folds into a More stages menu.
+    const stages = screen.getByRole("group", { name: "Which applications" });
+    expect(stages.className).toContain("flex-wrap");
+    expect(stages.className).not.toMatch(/(?:^|\s)hidden(?:\s|$)/);
+    await waitFor(() =>
+      expect(
+        within(stages)
+          .getAllByRole("button")
+          .map((button) => button.textContent?.replace(/\d+$/, "").trim()),
+      ).toEqual([
+        "Applying",
+        "Awaiting reply",
+        "Heard back",
+        "Assessment",
+        "Interview",
+        "Offer",
+        "Closed",
+      ]),
+    );
+    expect(screen.queryByRole("combobox", { name: "More stages" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Stage" })).toBeNull();
+    // Interview has one place: its stage chip, not a second Interviews quick filter.
+    const quick = screen.getByRole("group", { name: "Quick filters" });
+    expect(within(quick).queryByRole("button", { name: /^Interview/ })).toBeNull();
 
     // Columns appears BEFORE Sort in the toolbar, renders pinned aligned headers, and opens as a portalled dialog.
     const columnsBtn = screen.getByRole("button", { name: "Columns" });
@@ -3932,6 +3952,33 @@ describe("the ACTION NEEDED line on an application", () => {
       expect(
         screen.queryByRole("dialog", { name: "Columns and density" }),
       ).toBeNull(),
+    );
+  });
+
+  it("filters to a hiring stage straight from its inline chip", async () => {
+    const tracker = createTrackerStore(store);
+    applyWrites(ids[1]!, "state = 'submitted', submitted_at = updated_at");
+    tracker.setStatus([ids[0]!], "assessment");
+    renderScreen();
+    const stages = await screen.findByRole("group", {
+      name: "Which applications",
+    });
+    const assessment = await within(stages).findByRole("button", {
+      name: /^Assessment 1$/,
+    });
+    fireEvent.click(assessment);
+    const list = screen.getByRole("list", { name: "Applications" });
+    await waitFor(() => {
+      expect(within(list).getByText("Northfield 1")).toBeTruthy();
+      expect(within(list).queryByText("Northfield 2")).toBeNull();
+    });
+    // Interview sorts soonest first, as the old Interviews quick filter did.
+    fireEvent.click(within(stages).getByRole("button", { name: /^Interview/ }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLSelectElement>("combobox", { name: "Sort" })
+          .value,
+      ).toBe("next"),
     );
   });
 
@@ -5663,5 +5710,48 @@ describe("a stopped or failed application says why in plain words", () => {
         "Use Apply again to start a new attempt, or Apply by hand.",
       ),
     ).toBeTruthy();
+  });
+
+  it("offers direct Resume and Open browser actions while Applying and ignores unrelated fit broadcasts", async () => {
+    const jobId = ids[1]!;
+    applyWrites(jobId, "state = 'running'");
+    const browserCommand = vi.fn(() => Promise.resolve({} as never));
+    Object.assign(window.nestor, {
+      browser: {
+        ...window.nestor.browser,
+        command: browserCommand,
+      },
+    });
+    const getAppSpy = vi.spyOn(window.nestor.tracker, "run");
+
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+
+    expect(
+      within(detail).getByRole("button", { name: "Resume" }),
+    ).toBeTruthy();
+    const openBrowser = await within(detail).findByRole("button", {
+      name: "Open browser",
+    });
+    fireEvent.click(openBrowser);
+    expect(browserCommand).toHaveBeenCalledWith({ type: "open" });
+
+    // Background search/fit broadcasts with ids:null must not re-fetch the open application detail.
+    const callsBeforeFit = getAppSpy.mock.calls.filter(
+      ([cmd]) => cmd === "get_application",
+    ).length;
+    store.notify({
+      cause: "fit",
+      stages: ["found", "hidden"],
+      ids: null,
+      searchId: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const callsAfterFit = getAppSpy.mock.calls.filter(
+      ([cmd]) => cmd === "get_application",
+    ).length;
+    expect(callsAfterFit).toBe(callsBeforeFit);
   });
 });

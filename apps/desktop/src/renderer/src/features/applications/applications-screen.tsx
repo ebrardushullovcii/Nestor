@@ -160,9 +160,6 @@ const NO_FILTER: FilterState = {
   sort: "recent",
 };
 
-/** Stages always shown inline as chips (even at 0) when the filter bar uses chips. */
-const PRIMARY_CHIP_GROUPS = new Set(["applying", "applied", "needs_you", "not_sent", "ready"]);
-
 /**
  * Applications: every application from the moment Apply takes it, where it
  * stands, what is next, its replies, interviews, reminders and notes. A list
@@ -526,15 +523,11 @@ export function ApplicationsScreen() {
   const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
+  // Every stage in pipeline order, each one chip in one place: Applying
+  // through Awaiting reply, then Heard back, Assessment, Interview, Offer and
+  // Closed. The row wraps on a narrow window instead of folding the hiring
+  // stages into a menu.
   const visibleGroups = shownGroups(counts);
-  // Keep work in progress separate from hiring outcomes at every volume.
-  const inlineGroups = visibleGroups.filter(
-    (group) => PRIMARY_CHIP_GROUPS.has(group.id) ||
-      (group.id === groupId && group.id !== "interview"),
-  );
-  const foldedGroups = visibleGroups.filter(
-    (group) => !inlineGroups.some((item) => item.id === group.id),
-  );
   const showQuickNoReply =
     filter.quietForDays !== null && !filter.archived && !selecting;
   const showBulkArchive =
@@ -660,9 +653,6 @@ export function ApplicationsScreen() {
         <FilterChip label="Needs follow-up" active={filter.due}
           count={dueCount} countKnown={list.countsKnown}
           onClick={() => quickView({ due: true, sort: "next" })} />
-        <FilterChip label="Interviews" active={groupId === "interview"}
-          count={counts.interview} countKnown={list.countsKnown}
-          onClick={() => quickView({ statuses: ["interview"], sort: "next" })} />
         <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
           onClick={() => quickView({ activity: "unconfirmed" })} />
         <FilterChip label="Rejected" active={rejectedOnly}
@@ -675,117 +665,87 @@ export function ApplicationsScreen() {
       {prefs.layout === "board" ? (
         <div className="min-w-40">{searchInput}</div>
       ) : null}
-      <select
-        aria-label="Stage"
-        // On the board the columns are the stages, so the stage filter is
-        // this one compact menu at every width, never a second row of the
-        // same stages as chips above the columns.
-        className={cn(
-          "h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small)",
-          prefs.layout !== "board" && "@4xl/filters:hidden",
-        )}
-        onChange={(event) => {
-          const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
-          setFilter((f) => ({
-            ...f,
-            archived: false,
-            activity: null,
-            due: false,
-            quietForDays: null,
-            statuses: group ? [...group.statuses] : [],
-          }));
-        }}
-        value={
-          filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
-        }
-      >
-        <option value="">
-          All stages ({countText(total, list.countsKnown)})
-        </option>
-        {customStages ? (
-          <option disabled value="custom">
-            {customStages}
+      {prefs.layout === "board" ? (
+        <select
+          aria-label="Stage"
+          // On the board the columns are the stages, so the stage filter is
+          // this one compact menu at every width, never a second row of the
+          // same stages as chips above the columns. The list shows every stage
+          // as a chip instead.
+          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small)"
+          onChange={(event) => {
+            const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
+            setFilter((f) => ({
+              ...f,
+              archived: false,
+              activity: null,
+              due: false,
+              quietForDays: null,
+              statuses: group ? [...group.statuses] : [],
+            }));
+          }}
+          value={
+            filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
+          }
+        >
+          <option value="">
+            All stages ({countText(total, list.countsKnown)})
           </option>
-        ) : null}
-        {visibleGroups.map((group) => (
-          <option key={group.id} value={group.id}>
-            {group.label} (
-            {countText(countGroup(counts, group.statuses), list.countsKnown)})
-          </option>
-        ))}
-      </select>
-      <div
-        aria-label="Which applications"
-        className={cn(
-          "hidden min-w-0 flex-wrap items-center gap-1",
-          prefs.layout !== "board" && "@4xl/filters:flex",
-        )}
-        role="group"
-      >
-        {customStages && !rejectedOnly ? (
-          <FilterChip
-            active
-            label={customStages}
-            onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
-          />
-        ) : null}
-        {inlineGroups.map((group) => (
-          <FilterChip
-            active={!filter.archived && groupId === group.id}
-            count={countGroup(counts, group.statuses)}
-            countKnown={list.countsKnown}
-            key={group.id}
-            label={group.label}
-            {...(group.hint ? { title: group.hint } : {})}
-            onClick={() =>
-              setFilter((f) => ({
-                ...f,
-                archived: false,
-                activity: null,
-                due: false,
-                quietForDays: null,
-                statuses:
-                  !f.archived && groupId === group.id
-                    ? []
-                    : [...group.statuses],
-              }))
-            }
-          />
-        ))}
-        {foldedGroups.length > 0 ? (
-          <select
-            aria-label="More stages"
-            className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs text-foreground-soft"
-            onChange={(event) => {
-              const group = foldedGroups.find(
-                (item) => item.id === event.target.value,
-              );
-              if (!group) return;
-              setFilter((f) => ({
-                ...f,
-                archived: false,
-                activity: null,
-                due: false,
-                quietForDays: null,
-                statuses: [...group.statuses],
-              }));
-            }}
-            value=""
-          >
-            <option value="">More stages…</option>
-            {foldedGroups.map((group) => (
-              <option key={group.id} value={group.id}>
-                {group.label} (
-                {countText(
-                  countGroup(counts, group.statuses),
-                  list.countsKnown,
-                )}
-                )
-              </option>
-            ))}
-          </select>
-        ) : null}
-      </div>
+          {customStages ? (
+            <option disabled value="custom">
+              {customStages}
+            </option>
+          ) : null}
+          {visibleGroups.map((group) => (
+            <option key={group.id} value={group.id}>
+              {group.label} (
+              {countText(countGroup(counts, group.statuses), list.countsKnown)})
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {prefs.layout !== "board" ? (
+        <div
+          aria-label="Which applications"
+          className="flex min-w-0 flex-wrap items-center gap-1"
+          role="group"
+        >
+          {customStages && !rejectedOnly ? (
+            <FilterChip
+              active
+              label={customStages}
+              onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
+            />
+          ) : null}
+          {visibleGroups.map((group) => (
+            <FilterChip
+              active={!filter.archived && groupId === group.id}
+              count={countGroup(counts, group.statuses)}
+              countKnown={list.countsKnown}
+              key={group.id}
+              label={group.label}
+              {...(group.hint ? { title: group.hint } : {})}
+              onClick={() =>
+                setFilter((f) => {
+                  const leaving = !f.archived && groupId === group.id;
+                  return {
+                    ...f,
+                    archived: false,
+                    activity: null,
+                    due: false,
+                    quietForDays: null,
+                    statuses: leaving ? [] : [...group.statuses],
+                    // Interviews read best soonest first.
+                    ...(group.id === "interview" && !leaving
+                      ? { sort: "next" as const }
+                      : {}),
+                  };
+                })
+              }
+            />
+          ))}
+        </div>
+      ) : null}
       <FilterChip
         active={filter.quietForDays !== null}
         label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}

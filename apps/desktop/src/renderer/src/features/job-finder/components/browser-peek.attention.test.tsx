@@ -16,7 +16,7 @@ import type {
 } from "@nestor/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BrowserPeek } from "./browser-peek";
+import { BrowserPeek, sameCollapsedBrowserState } from "./browser-peek";
 import { workThrough } from "../../needs-you/work-through";
 
 const staleAttentionState: DesktopBrowserState = {
@@ -1734,5 +1734,75 @@ describe("BrowserPeek Windows unavailable browser session import guidance", () =
       });
       vi.unstubAllGlobals();
     }
+  });
+
+  it("ignores backstage tab churn while collapsed and updates immediately when badge, open-tab count, or presentation changes", () => {
+    const base: DesktopBrowserState = {
+      revision: 10,
+      phase: "working",
+      presentation: "minimized",
+      activeTabId: "tab-1",
+      activity: "Finding jobs",
+      attention: null,
+      automationPaused: false,
+      tabs: [
+        {
+          id: "tab-1",
+          title: "Search page 1",
+          url: "https://boards.example.test/page/1",
+          loading: true,
+          canGoBack: false,
+          canGoForward: false,
+        },
+      ],
+    };
+    const backstageChurn: DesktopBrowserState = {
+      ...base,
+      revision: 11,
+      tabs: [
+        {
+          id: "tab-1",
+          title: "Search page 2 — Senior Engineer",
+          url: "https://boards.example.test/page/2",
+          loading: false,
+          canGoBack: true,
+          canGoForward: false,
+        },
+      ],
+    };
+    expect(sameCollapsedBrowserState(base, backstageChurn)).toBe(true);
+
+    // Changing open non-blank page count, phase, activity, or opening the sheet updates immediately.
+    expect(
+      sameCollapsedBrowserState(base, {
+        ...base,
+        revision: 12,
+        tabs: [
+          ...base.tabs,
+          {
+            id: "tab-2",
+            title: "Form",
+            url: "https://employer.example.test/apply",
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      sameCollapsedBrowserState(base, {
+        ...base,
+        revision: 13,
+        phase: "needs_you",
+      }),
+    ).toBe(false);
+    expect(
+      sameCollapsedBrowserState(base, {
+        ...base,
+        revision: 14,
+        presentation: "peek",
+      }),
+    ).toBe(false);
   });
 });

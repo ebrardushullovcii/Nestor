@@ -9,6 +9,7 @@ import {
 import meanings from "../../../../apps/desktop/test-fixtures/job-finder/apply-replays/saved-question-meanings.json";
 import type {
   ApplicationResumeArtifact,
+  FitCompanyApplicationHistory,
   FoundJob,
   JobChange,
   RequestNeedsYouInput,
@@ -10487,4 +10488,156 @@ it("stores single-attempt submitted snapshots in application_details + resume_pd
     path: pdf2,
     sha256: sha2,
   });
+});
+
+it("keeps applyHistory cached across unrelated saveFoundJobs inserts while invalidating immediately when an applied job updates or merges", () => {
+  const { jobs, applications } = open();
+  const [appliedJobId] = add(jobs, 1);
+  applications.applyJobs({ selection: { ids: [appliedJobId!] } });
+
+  const first = applications.applyHistory();
+  expect(applications.applyHistory()).toBe(first);
+
+  // Saving unrelated discovery jobs must not bust applyHistory().
+  jobs.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        title: "Unrelated Discovery Role",
+        company: "UnrelatedCo",
+        location: "Remote",
+        url: "https://unrelated.example.test/jobs/9001",
+        applyUrl: null,
+        sourceId: "board",
+        sourceLabel: "Board",
+        sourceJobId: "9001",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        summary: null,
+        description: "Unrelated posting",
+        workModes: ["remote"],
+        employmentType: "full_time",
+      },
+    ],
+  });
+  expect(applications.applyHistory()).toBe(first);
+
+  // Adding a sighting or board key on the applied job invalidates immediately.
+  jobs
+    .sql(
+      "INSERT INTO job_sightings (job_id, source_id, url, apply_url, seen_at) VALUES (?, 'mirror', 'https://mirror.example.test/jobs/1', NULL, 100)",
+    )
+    .run(appliedJobId!);
+  const afterSighting = applications.applyHistory();
+  expect(afterSighting).not.toBe(first);
+  expect(afterSighting.history.applications[0]?.sightings).toEqual([
+    { url: "https://mirror.example.test/jobs/1" },
+  ]);
+
+  // Updating the applied job's title invalidates immediately.
+  jobs
+    .sql("UPDATE jobs SET title = 'Principal Engineer' WHERE id = ?")
+    .run(appliedJobId!);
+  const afterTitle = applications.applyHistory();
+  expect(afterTitle).not.toBe(afterSighting);
+  expect(afterTitle.history.applications[0]?.title).toBe("Principal Engineer");
+});
+
+it("caches readFitCompanyApplicationHistory across batches and invalidates cleanly on application, tracker, and send_outcomes mutations", () => {
+  const { jobs, applications } = open();
+  const [jobId] = jobs.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        title: "Staff Platform Engineer",
+        company: "CacheCheckCo",
+        location: "Remote",
+        url: "https://cachecheck.example.test/jobs/1",
+        applyUrl: null,
+        sourceId: "board",
+        sourceLabel: "Board",
+        sourceJobId: "1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        summary: null,
+        description: "Build systems",
+        workModes: ["remote"],
+        employmentType: "full_time",
+      },
+    ],
+  }).added as [number];
+
+  // Empty initially; mutating returned map never poisons the cache.
+  const empty = readFitCompanyApplicationHistory(jobs, ["CacheCheckCo"]);
+  expect(empty.size).toBe(0);
+  empty.set("cachecheckco", { priorSends: [], priorStops: [] });
+  expect(readFitCompanyApplicationHistory(jobs, ["CacheCheckCo"]).size).toBe(0);
+
+  // Recording a stopped application invalidates the cache.
+  approveOriginalResumesForTests(jobs, [jobId]);
+  applications.applyJobs({ selection: { ids: [jobId] } });
+  const app = applications.claimNext()!;
+  jobs
+    .sql(
+      "UPDATE applications SET state = 'stopped', error = 'Role filled', updated_at = 500 WHERE id = ?",
+    )
+    .run(app.id);
+  const afterStop = readFitCompanyApplicationHistory(jobs, ["CacheCheckCo"]);
+  expect(afterStop.get("cachecheckco")?.priorStops).toHaveLength(1);
+  // Mutating the returned array must not affect subsequent cached reads.
+  (
+    afterStop.get("cachecheckco")!.priorStops as Array<
+      FitCompanyApplicationHistory["priorStops"][number]
+    >
+  ).push({
+    company: "Mutated",
+    title: "Mutated",
+    applyUrl: null,
+    updatedAt: "2026-12-18T00:00:00.000Z",
+    reason: "Mutated",
+  });
+  expect(
+    readFitCompanyApplicationHistory(jobs, ["CacheCheckCo"]).get("cachecheckco")
+      ?.priorStops,
+  ).toHaveLength(1);
+
+  // Recording a tracker stage invalidates the cache.
+  jobs
+    .sql(
+      "INSERT INTO tracker (job_id, status, status_at, applied_at) VALUES (?, 'rejected', 600, NULL)",
+    )
+    .run(jobId);
+  const afterTracker = readFitCompanyApplicationHistory(jobs, ["CacheCheckCo"]);
+  expect(
+    afterTracker
+      .get("cachecheckco")
+      ?.recordedOutcomes?.some((o) => o.state === "tracker:rejected"),
+  ).toBe(true);
+
+  // Recording a confirmed send_outcomes row invalidates the cache.
+  jobs
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(
+      "out_cache_check_1",
+      String(jobId),
+      JSON.stringify({
+        id: "out_cache_check_1",
+        idempotencyKey: "idem_cache_check_1",
+        preflightId: "pf_cache_check_1",
+        outcome: "submitted",
+        attemptedAt: "2026-12-18T10:00:00.000Z",
+        verifiedAt: "2026-12-18T10:00:05.000Z",
+        evidence: [],
+      }),
+    );
+  const afterOutcome = readFitCompanyApplicationHistory(jobs, ["CacheCheckCo"]);
+  expect(afterOutcome.get("cachecheckco")?.priorSends).toHaveLength(1);
 });

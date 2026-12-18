@@ -109,3 +109,68 @@ test("matched saved role retains its comparison and Confirm action", () => {
   expect(screen.getByText("Suggested value")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Confirm" })).toBeTruthy();
 });
+test("an older empty resume suggestion shows no card, a real one still does", () => {
+  const base = {
+    step: "targeting" as const,
+    severity: "recommended" as const,
+    status: "pending" as const,
+    reason:
+      "Targeting details need review so discovery avoids generic or mismatched searches.",
+    createdAt: "2026-12-18T00:00:00.000Z",
+  };
+  const display = (item: ReturnType<typeof ProfileReviewItemSchema.parse>) => ({
+    ...item,
+    savedStatus: item.status,
+    statusSource: "saved" as const,
+  });
+  const empty = display(
+    ProfileReviewItemSchema.parse({
+      ...base,
+      id: "employment_empty",
+      label: "Employment types",
+      target: { domain: "search_preferences", key: "employmentTypes", recordId: null },
+      proposedValue: null,
+      sourceCandidateId: "candidate_empty",
+    }),
+  );
+  const { container, rerender } = render(
+    <ProfileSetupReviewQueueCard
+      items={[empty]}
+      latestResumeImportReviewCandidates={[]}
+      isReviewItemPending={() => false}
+      onApplyReviewAction={vi.fn()}
+      onEditReviewItem={vi.fn()}
+    />,
+  );
+  expect(container.innerHTML).toBe("");
+
+  const modes = display(
+    ProfileReviewItemSchema.parse({
+      ...base,
+      id: "modes",
+      label: "Work modes",
+      target: { domain: "search_preferences", key: "workModes", recordId: null },
+      proposedValue: "remote",
+      sourceCandidateId: "candidate_modes",
+    }),
+  );
+  rerender(
+    <ProfileSetupReviewQueueCard
+      items={[empty, modes]}
+      getSavedValue={() => "Nothing saved yet."}
+      latestResumeImportReviewCandidates={[]}
+      isReviewItemPending={() => false}
+      onApplyReviewAction={vi.fn()}
+      onEditReviewItem={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText("Employment types")).toBeNull();
+  expect(screen.getByText("Work modes")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Found in your resume — check if you want to use this for job searches.",
+    ),
+  ).toBeTruthy();
+  expect(screen.getByText("Currently saved")).toBeTruthy();
+  expect(screen.getByText("Suggested value")).toBeTruthy();
+});

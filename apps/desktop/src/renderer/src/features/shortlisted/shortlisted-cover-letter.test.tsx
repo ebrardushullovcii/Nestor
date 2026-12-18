@@ -24,6 +24,7 @@ import { ToastProvider } from "@renderer/components/ui/toast";
 
 import { buildCoverLetterPdfBytes } from "../applications/sent-review";
 import {
+  CoverLetterToggle,
   jobCoverLetterFileName,
   ShortlistedCoverLetter,
 } from "./shortlisted-cover-letter";
@@ -110,25 +111,39 @@ afterEach(() => {
 
 type ShownJob = { id: number; title: string; company: string } | null;
 
-function show(job: ShownJob = NORTHFIELD) {
-  const ui = (value: ShownJob) => (
+let savedChanges: [number, boolean][] = [];
+
+function show(job: ShownJob = NORTHFIELD, opened = true) {
+  savedChanges = [];
+  const onSavedChange = (jobId: number, saved: boolean) =>
+    savedChanges.push([jobId, saved]);
+  const ui = (value: ShownJob, isOpen: boolean) => (
     <ToastProvider>
-      <ShortlistedCoverLetter job={value} />
+      <ShortlistedCoverLetter
+        job={value}
+        onSavedChange={onSavedChange}
+        open={isOpen}
+      />
     </ToastProvider>
   );
-  const view = render(ui(job));
-  return { ...view, showJob: (next: ShownJob) => view.rerender(ui(next)) };
+  let current = job;
+  let isOpen = opened;
+  const view = render(ui(job, opened));
+  return {
+    ...view,
+    showJob: (next: ShownJob) => {
+      current = next;
+      view.rerender(ui(next, isOpen));
+    },
+    setOpen: (next: boolean) => {
+      isOpen = next;
+      view.rerender(ui(current, next));
+    },
+  };
 }
 
 function section() {
   return screen.getByRole("region", { name: "Cover letter" });
-}
-
-/** Opens the collapsed section the way the person's click on its summary does. */
-function open() {
-  const details = section().querySelector("details") as HTMLDetailsElement;
-  details.open = true;
-  fireEvent(details, new Event("toggle"));
 }
 
 describe("the job's cover letter in Shortlisted", () => {
@@ -153,7 +168,6 @@ describe("the job's cover letter in Shortlisted", () => {
 
   it("offers a draft or the person's own words when nothing is saved, without a Saved badge", async () => {
     show();
-    open();
     const region = section();
     expect(
       await within(region).findByRole("button", { name: "Write draft" }),
@@ -169,7 +183,6 @@ describe("the job's cover letter in Shortlisted", () => {
     const pending = deferred<DraftJobCoverLetterResult>();
     draftJobCoverLetter.mockReturnValueOnce(pending.promise);
     show();
-    open();
     const region = section();
     fireEvent.click(
       await within(region).findByRole("button", { name: "Write draft" }),
@@ -201,7 +214,6 @@ describe("the job's cover letter in Shortlisted", () => {
       reason: AI_ACCESS_MESSAGES.authentication,
     });
     show();
-    open();
     const region = section();
     fireEvent.click(
       await within(region).findByRole("button", { name: "Write draft" }),
@@ -233,7 +245,6 @@ describe("the job's cover letter in Shortlisted", () => {
 
   it("opens a blank editor for the person's own letter and saves it", async () => {
     show();
-    open();
     const region = section();
     fireEvent.click(
       await within(region).findByRole("button", { name: "Write your own" }),
@@ -271,7 +282,6 @@ describe("the job's cover letter in Shortlisted", () => {
   it("edits a saved letter, keeps the editor with the reason when the save is refused, and cancels back", async () => {
     getJobCoverLetter.mockResolvedValueOnce(letter(SAVED));
     show();
-    open();
     const region = section();
     fireEvent.click(await within(region).findByRole("button", { name: "Edit" }));
     const box = within(region).getByRole("textbox", {
@@ -309,7 +319,6 @@ describe("the job's cover letter in Shortlisted", () => {
       .mockResolvedValueOnce(letter(SAVED, { revision: 2 }));
     draftJobCoverLetter.mockResolvedValueOnce({ drafted: false, reason: kept });
     show();
-    open();
     const region = section();
     fireEvent.click(
       await within(region).findByRole("button", { name: "Regenerate draft" }),
@@ -329,7 +338,6 @@ describe("the job's cover letter in Shortlisted", () => {
   it("regenerates a draft in place of the saved letter", async () => {
     getJobCoverLetter.mockResolvedValueOnce(letter(SAVED));
     show();
-    open();
     const region = section();
     fireEvent.click(
       await within(region).findByRole("button", { name: "Regenerate draft" }),
@@ -345,7 +353,6 @@ describe("the job's cover letter in Shortlisted", () => {
   it("copies the saved letter", async () => {
     getJobCoverLetter.mockResolvedValueOnce(letter(SAVED));
     show();
-    open();
     const region = section();
     fireEvent.click(
       await within(region).findByRole("button", { name: "Copy letter" }),
@@ -365,7 +372,6 @@ describe("the job's cover letter in Shortlisted", () => {
     );
     getJobCoverLetter.mockResolvedValueOnce(letter(SAVED));
     show();
-    open();
     const region = section();
     fireEvent.click(
       await within(region).findByRole("button", { name: "Download PDF" }),
@@ -385,7 +391,6 @@ describe("switching jobs", () => {
       jobId === NORTHFIELD.id ? northfield.promise : Promise.resolve(null),
     );
     const { showJob } = show(NORTHFIELD);
-    open();
     showJob(ACORN);
     const region = section();
     expect(
@@ -400,17 +405,14 @@ describe("switching jobs", () => {
     expect(
       within(region).getByRole("button", { name: "Write draft" }),
     ).toBeTruthy();
-    // Opened once, the section stays open from job to job.
-    expect((region.querySelector("details") as HTMLDetailsElement).open).toBe(
-      true,
-    );
+    // Acorn's own read is what the toggle hears, never Northfield's late one.
+    expect(savedChanges).toEqual([[ACORN.id, false]]);
   });
 
   it("keeps a draft that finishes after the switch with its own job", async () => {
     const drafting = deferred<DraftJobCoverLetterResult>();
     draftJobCoverLetter.mockReturnValueOnce(drafting.promise);
     const { showJob } = show(NORTHFIELD);
-    open();
     fireEvent.click(
       await within(section()).findByRole("button", { name: "Write draft" }),
     );
@@ -432,6 +434,50 @@ describe("switching jobs", () => {
     expect(draftJobCoverLetter).toHaveBeenCalledExactlyOnceWith({
       jobId: NORTHFIELD.id,
     });
+  });
+});
+
+describe("the Cover letter toggle beside Resume, Edit and Changes", () => {
+  it("reads the saved letter while closed, so the toggle can mark it, and draws nothing in the pane", async () => {
+    getJobCoverLetter.mockResolvedValueOnce(letter(SAVED));
+    const { container, setOpen } = show(NORTHFIELD, false);
+    await waitFor(() => expect(savedChanges).toEqual([[NORTHFIELD.id, true]]));
+    expect(container.querySelector("[data-shortlisted-cover-letter]")).toBeNull();
+    // Opened, the same read shows at once: no second read, no flash.
+    setOpen(true);
+    expect(section().querySelector("[data-letter-text]")?.textContent).toBe(
+      SAVED,
+    );
+    expect(getJobCoverLetter).toHaveBeenCalledOnce();
+  });
+
+  it("tells the toggle as soon as a written draft is saved", async () => {
+    show();
+    fireEvent.click(
+      await within(section()).findByRole("button", { name: "Write draft" }),
+    );
+    await waitFor(() =>
+      expect(savedChanges).toEqual([
+        [NORTHFIELD.id, false],
+        [NORTHFIELD.id, true],
+      ]),
+    );
+  });
+
+  it("is a pressed toggle with a saved dot and a spoken 'saved'", () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <CoverLetterToggle onToggle={onToggle} open={false} saved={false} />,
+    );
+    const toggle = screen.getByRole("button", { name: "Cover letter" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.querySelector("[data-cover-letter-dot]")).toBeNull();
+    fireEvent.click(toggle);
+    expect(onToggle).toHaveBeenCalledOnce();
+    rerender(<CoverLetterToggle onToggle={onToggle} open saved />);
+    const pressed = screen.getByRole("button", { name: /^Cover letter,? ?saved$/u });
+    expect(pressed.getAttribute("aria-pressed")).toBe("true");
+    expect(pressed.querySelector("[data-cover-letter-dot]")).toBeTruthy();
   });
 });
 

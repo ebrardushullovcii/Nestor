@@ -14,6 +14,7 @@ import {
   Archive,
   ArchiveRestore,
   ExternalLink,
+  FileText,
   Pencil,
   Trash2,
   X,
@@ -31,7 +32,10 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { useDetailSwitchMotion } from "@renderer/lib/motion";
 import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
-import { JOB_FINDER_SETTINGS_AI_HREF } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import {
+  JOB_FINDER_SETTINGS_AI_HREF,
+  savedJobHref,
+} from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
@@ -497,6 +501,7 @@ export function ApplicationDetail(props: {
   const regionId = useListDetailRegionId();
   const detailId = props.id ?? regionId;
   const timelineHeadingId = useId();
+  const navigate = useNavigate();
   const offline = useDeviceOffline();
   const framed = props.framed ?? true;
   const headerClass = cn(
@@ -811,17 +816,29 @@ export function ApplicationDetail(props: {
       <header className={headerClass}>
         <div className="flex min-w-0 items-start gap-3">
           <ApplicationTitle job={row} />
-          {!hideListingLink ? (
+          <div className="flex shrink-0 items-center gap-1">
             <Button
-              className="shrink-0"
-              onClick={() => openUrlInJobFinderBrowser(job.url)}
+              data-open-resume
+              onClick={() => void navigate(savedJobHref(job.id, "shortlisted"))}
               size="toolbar"
+              title="Open resume and cover letter in Shortlisted"
+              type="button"
               variant="ghost"
             >
-              <ExternalLink aria-hidden />
-              Listing
+              <FileText aria-hidden />
+              Resume
             </Button>
-          ) : null}
+            {!hideListingLink ? (
+              <Button
+                onClick={() => openUrlInJobFinderBrowser(job.url)}
+                size="toolbar"
+                variant="ghost"
+              >
+                <ExternalLink aria-hidden />
+                Listing
+              </Button>
+            ) : null}
+          </div>
         </div>
 
         {row.archivedAt ? (

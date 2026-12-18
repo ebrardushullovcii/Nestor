@@ -5089,7 +5089,7 @@ it("says nothing was skipped when every waiting application is running, and keep
   const card = await screen.findByRole("article", { name: "Can you travel?" });
   fireEvent.click(within(card).getByRole("button", { name: "Skip job" }));
   await screen.findByText(
-    /Nothing skipped\. 1 application is left as they are/u,
+    /Nothing skipped\. 1 application was left as it is/u,
   );
   expect(applications.getApplication(claimed[0]!.id)?.state).toBe("running");
   expect(screen.getByRole("article", { name: "Can you travel?" })).toBeTruthy();
@@ -5909,11 +5909,12 @@ it("keeps Workbench uncertain sends collapsed while open questions wait and demo
   const checkedButtons = within(checkedItem)
     .getAllByRole("button")
     .map((button) => button.textContent?.trim());
+  // Every row keeps one button order; a checked row only dims Check with AI.
   expect(checkedButtons).toEqual([
+    "Check with AI",
     "Open in Applications",
     "Sent",
     "Not sent",
-    "Check with AI",
   ]);
   expect(
     within(checkedItem)
@@ -5921,7 +5922,8 @@ it("keeps Workbench uncertain sends collapsed while open questions wait and demo
       .getAttribute("data-ai-check-demoted"),
   ).toBe("true");
 
-  // An unchecked row keeps Check with AI first until AI checks and cannot confirm.
+  // An unchecked row shows the same order with Check with AI at full weight,
+  // and an unclear check dims it in place instead of moving it.
   const uncheckedItem = card.querySelector<HTMLElement>(
     `[data-uncertain-application-id="${uncheckedRow.id}"]`,
   )!;
@@ -5930,15 +5932,143 @@ it("keeps Workbench uncertain sends collapsed while open questions wait and demo
       .getAllByRole("button")
       .map((button) => button.textContent?.trim()),
   ).toEqual(["Check with AI", "Open in Applications", "Sent", "Not sent"]);
+  expect(
+    within(uncheckedItem)
+      .getByRole("button", { name: "Check with AI" })
+      .getAttribute("data-ai-check-demoted"),
+  ).toBeNull();
   fireEvent.click(
     within(uncheckedItem).getByRole("button", { name: "Check with AI" }),
   );
   await waitFor(() =>
     expect(
       within(uncheckedItem)
-        .getAllByRole("button")
-        .map((button) => button.textContent?.trim()),
-    ).toEqual(["Open in Applications", "Sent", "Not sent", "Check with AI"]),
+        .getByRole("button", { name: "Check with AI" })
+        .getAttribute("data-ai-check-demoted"),
+    ).toBe("true"),
+  );
+  expect(
+    within(uncheckedItem)
+      .getAllByRole("button")
+      .map((button) => button.textContent?.trim()),
+  ).toEqual(["Check with AI", "Open in Applications", "Sent", "Not sent"]);
+  // Open in Applications looks the same on a checked and an unchecked row.
+  expect(
+    within(checkedItem).getByRole("button", { name: "Open in Applications" })
+      .className,
+  ).toBe(
+    within(uncheckedItem).getByRole("button", { name: "Open in Applications" })
+      .className,
+  );
+});
+
+it("checks one uncertain send without locking the other rows or the card controls", async () => {
+  useWorkbench();
+  request(0, { key: "notice", factKey: "notice" });
+  const rowA = {
+    ...claimed[1]!,
+    state: "uncertain" as const,
+    uncertainSendCount: 1,
+  };
+  const rowB = {
+    ...claimed[2]!,
+    state: "uncertain" as const,
+    uncertainSendCount: 1,
+  };
+  const pendingChecks = new Map<
+    number,
+    (value: {
+      checked: true;
+      state: "uncertain";
+      outcome: "outcome_uncertain";
+      summary: string;
+    }) => void
+  >();
+  const checkUncertainSend = vi.fn(
+    ({ id }: { id: number }) =>
+      new Promise((resolve) => {
+        pendingChecks.set(id, resolve);
+      }),
+  );
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: ({ state }: { state: string }) =>
+        Promise.resolve({
+          rows: state === "uncertain" ? [rowA, rowB] : [],
+          nextCursor: null,
+        }),
+      checkUncertainSend,
+      resolveUncertainSend: vi.fn().mockResolvedValue(true),
+    },
+  });
+  show("/job-finder/actions");
+  await screen.findByRole("article", { name: "What is your notice period?" });
+  const card = await screen.findByRole("region", {
+    name: "Check uncertain sends",
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Show receipts" }));
+  const isLocked = (button: HTMLElement) =>
+    (button as HTMLButtonElement).disabled ||
+    button.getAttribute("aria-disabled") === "true";
+  const itemA = card.querySelector<HTMLElement>(
+    `[data-uncertain-application-id="${rowA.id}"]`,
+  )!;
+  const itemB = card.querySelector<HTMLElement>(
+    `[data-uncertain-application-id="${rowB.id}"]`,
+  )!;
+
+  fireEvent.click(within(itemA).getByRole("button", { name: "Check with AI" }));
+  await waitFor(() =>
+    expect(
+      within(itemA)
+        .getByRole("button", { name: "Check with AI" })
+        .getAttribute("aria-busy"),
+    ).toBe("true"),
+  );
+  // Row A's own answers wait for its check.
+  for (const name of ["Sent", "Not sent"]) {
+    expect(isLocked(within(itemA).getByRole("button", { name }))).toBe(true);
+  }
+  // Row B, every Open in Applications and Hide receipts stay usable.
+  for (const name of [
+    "Check with AI",
+    "Open in Applications",
+    "Sent",
+    "Not sent",
+  ]) {
+    expect(isLocked(within(itemB).getByRole("button", { name }))).toBe(false);
+  }
+  expect(
+    isLocked(
+      within(itemA).getByRole("button", { name: "Open in Applications" }),
+    ),
+  ).toBe(false);
+  expect(
+    isLocked(within(card).getByRole("button", { name: "Hide receipts" })),
+  ).toBe(false);
+
+  // A second row can be checked while the first is still running.
+  fireEvent.click(within(itemB).getByRole("button", { name: "Check with AI" }));
+  await waitFor(() =>
+    expect(checkUncertainSend.mock.calls).toEqual([
+      [{ id: rowA.id }],
+      [{ id: rowB.id }],
+    ]),
+  );
+  await act(async () => {
+    for (const resolve of pendingChecks.values())
+      resolve({
+        checked: true,
+        state: "uncertain",
+        outcome: "outcome_uncertain",
+        summary: "Still no confirmation found.",
+      });
+    await Promise.resolve();
+  });
+  await waitFor(() =>
+    expect(isLocked(within(itemA).getByRole("button", { name: "Sent" }))).toBe(
+      false,
+    ),
   );
 });
 

@@ -22,6 +22,7 @@ import {
   getReviewItemEditActionLabel,
   getReviewItemEditHint,
   getProfileSetupReviewItemCopy,
+  isEmptyImportSuggestionItem,
   isBlockingPendingReviewItem,
   isFinishBlockingReviewItem,
   isReviewableSuggestionItem,
@@ -1552,5 +1553,76 @@ it("applies backupPhone, secondaryEmail, timeZone and structured location review
     currentCountry: "Denmark",
     streetAddress: "Bredgade 45, Apt 2",
     postalCode: "1260",
+  });
+});
+
+describe("resume suggestions on review cards", () => {
+  const searchTarget = {
+    domain: "search_preferences" as const,
+    key: "employmentTypes",
+    recordId: null,
+  };
+
+  it("has no card for a suggestion with no value", () => {
+    expect(
+      isEmptyImportSuggestionItem({
+        proposedValue: null,
+        sourceCandidateId: "candidate_1",
+      }),
+    ).toBe(true);
+    // A missing field the person must fill in is not a suggestion.
+    expect(
+      isEmptyImportSuggestionItem({
+        proposedValue: null,
+        sourceCandidateId: null,
+      }),
+    ).toBe(false);
+    expect(
+      isEmptyImportSuggestionItem({
+        proposedValue: "Contract",
+        sourceCandidateId: "candidate_1",
+      }),
+    ).toBe(false);
+    // Two readings to choose between still need the person.
+    expect(
+      isEmptyImportSuggestionItem(
+        { proposedValue: null, sourceCandidateId: "candidate_1" },
+        { conflictChoices: [{}, {}] },
+      ),
+    ).toBe(false);
+  });
+
+  it("shows older stored reasons in plain words", () => {
+    expect(
+      getProfileSetupReviewItemCopy({
+        label: "Work modes",
+        reason:
+          "Targeting details need review so discovery avoids generic or mismatched searches.",
+        target: { ...searchTarget, key: "workModes" },
+        sourceCandidateId: "candidate_1",
+      }).reason,
+    ).toBe(
+      "Found in your resume — check if you want to use this for job searches.",
+    );
+    expect(
+      getProfileSetupReviewItemCopy({
+        label: "City",
+        reason:
+          "Imported profile details need confirmation before discovery, resumes, and applications rely on them everywhere.",
+        target: { domain: "identity", key: "currentCity", recordId: null },
+        sourceCandidateId: "candidate_2",
+      }).reason,
+    ).toBe("Found in your resume — confirm if this matches your profile.");
+  });
+
+  it("names an employment type suggestion after the Hours field it changes", () => {
+    expect(
+      getProfileSetupReviewItemCopy({
+        label: "Employment types",
+        reason: "Found in your resume — check if you want to use this for job searches.",
+        target: searchTarget,
+        sourceCandidateId: "candidate_3",
+      }).label,
+    ).toBe("Hours");
   });
 });

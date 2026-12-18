@@ -425,9 +425,17 @@ test.each(listLocalResumeTemplates().map((template) => template.id))(
       const { text, links, pages } = await readPdfPage(page);
       expect(pages).toBe(1);
       expect(text.trimStart().startsWith(resume.fullName)).toBe(true);
+      const contactSeparator = templateId === "technical_matrix" ? " " : " · ";
       expect(text).toMatch(
         wrappedPhrasePattern(
-          `${resume.location} avery.quinn.engineering@example.test +351 210 000 000 avery-quinn-portfolio.example.test github.example.test/avery-quinn-dev linkedin.example.test/in/avery-quinn-platform-0000`,
+          [
+            resume.location,
+            "avery.quinn.engineering@example.test",
+            "+351 210 000 000",
+            "avery-quinn-portfolio.example.test",
+            "github.example.test/avery-quinn-dev",
+            "linkedin.example.test/in/avery-quinn-platform-0000",
+          ].join(contactSeparator),
         ),
       );
       expect(text).toMatch(/^Skills$/imu);
@@ -723,7 +731,7 @@ test.each(listLocalResumeTemplates().map((template) => template.id))(
       );
       const secondRoleIndex = indexOfWrappedPhrase(
         text,
-        "Engineering Manager — Northwind Labs",
+        "Engineering Manager",
       );
       expect(skillsIndex).toBeGreaterThanOrEqual(0);
       expect(firstRoleIndex).toBeGreaterThanOrEqual(0);

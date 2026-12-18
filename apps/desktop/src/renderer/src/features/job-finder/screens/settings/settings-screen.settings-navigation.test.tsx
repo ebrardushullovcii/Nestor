@@ -734,3 +734,102 @@ it("scrolls the last focused tab fully into view with edge clearance", () => {
   expect(row.className).toContain("px-3");
   expect(row.dataset.moreAfter).toBeUndefined();
 });
+
+describe("SettingsScreen current tab after a click", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const renderInScroller = () => {
+    // Every rect in jsdom is 0, so without the click hold the scroll-spy
+    // would mark the last tab current on the first scroll event.
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    render(
+      <MemoryRouter>
+        <main className="screen-scroll-area">
+          <SettingsScreen {...baseProps} />
+        </main>
+      </MemoryRouter>,
+    );
+    const scroller = document.querySelector<HTMLElement>(
+      "main.screen-scroll-area",
+    )!;
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    const currentTab = () =>
+      within(nav)
+        .getAllByRole("link")
+        .find((link) => link.getAttribute("aria-current") === "location")
+        ?.textContent;
+    return { nav, scroller, currentTab };
+  };
+
+  it.each(["Resumes", "Applying", "App & device"])(
+    "keeps %s current after the scroll its click causes",
+    (label) => {
+      const { nav, scroller, currentTab } = renderInScroller();
+      fireEvent.click(within(nav).getByRole("link", { name: label }));
+      expect(currentTab()).toBe(label);
+      act(() => {
+        scroller.scrollTop = 400;
+        fireEvent.scroll(scroller);
+      });
+      expect(currentTab()).toBe(label);
+    },
+  );
+
+  it("follows the page again once the person scrolls it themselves", () => {
+    const { nav, scroller, currentTab } = renderInScroller();
+    fireEvent.click(within(nav).getByRole("link", { name: "Resumes" }));
+    act(() => {
+      fireEvent.wheel(scroller);
+      scroller.scrollTop = 900;
+      fireEvent.scroll(scroller);
+    });
+    // All jsdom rects are 0, so every section has reached the landing line.
+    expect(currentTab()).toBe("App & device");
+  });
+
+  it("marks a section current at the line a click lands it on, not the bare band edge", () => {
+    const { scroller, currentTab } = renderInScroller();
+    scroller.style.paddingTop = "16px";
+    const tops: Record<string, number> = {
+      "settings-ai-behavior": -600,
+      // Exactly where focusSettingsSection puts it: scroller top + padding.
+      // The old check (band bottom + 8px) left this one unmarked.
+      "settings-application-defaults": 16,
+      "settings-application-authority": 700,
+      "settings-app-device": 1400,
+      "settings-diagnostics": 1900,
+      "settings-danger-zone": 2300,
+    };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return { top: tops[this.id] ?? 0, bottom: 0, height: 0 } as DOMRect;
+      },
+    );
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 600 },
+      scrollHeight: { configurable: true, value: 3000 },
+    });
+    act(() => {
+      scroller.scrollTop = 600;
+      fireEvent.scroll(scroller);
+    });
+    expect(currentTab()).toBe("Resumes");
+  });
+
+  it("lays out every section for real so the first click lands on it", () => {
+    renderInScroller();
+    for (const name of ["Resumes", "Applying", "App & device", "Diagnostics"]) {
+      const region = screen.getByRole("region", { name });
+      expect(region.className).not.toContain("content-visibility");
+      expect(region.className).not.toContain("contain-intrinsic-size");
+    }
+  });
+});

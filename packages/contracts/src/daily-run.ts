@@ -75,6 +75,7 @@ export type DailyRunTimeLocal = z.infer<typeof DailyRunTimeLocalSchema>;
 export const dailyRunPhaseValues = [
   "idle",
   "searching",
+  "scoring",
   "shortlisting",
   "writing_resumes",
   "applying",
@@ -247,6 +248,8 @@ export const DailyRunStateSchema = z.object({
   applyMode: ApplicationApplyModeSchema,
   /** Effective minimum fit threshold used by Daily run cycles (explicit minFit or profile selectivity default). */
   effectiveMinFit: z.number().int().min(0).max(100).default(JOB_FIT_BANDS.good),
+  /** Pending fit ratings remaining while the active Daily run cycle is in the scoring phase. */
+  scoringRemaining: z.number().int().nonnegative().optional(),
   paused: z.boolean(),
   pauseReason: z.string().nullable(),
 });

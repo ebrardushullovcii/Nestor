@@ -1210,9 +1210,15 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
     max-width: 150px;
   }
 }
+[data-kept-route="hidden"] .browser-address.is-working .browser-address-status-dot,
+[data-kept-route="hidden"] .browser-spin {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .browser-spin,
   .browser-address-status-dot,
+  .browser-address.is-working .browser-address-status-dot,
   .browser-peek-trigger.is-needs-you .browser-trigger-icon,
   .browser-peek-trigger.is-working .browser-trigger-badge::after,
   .browser-peek,

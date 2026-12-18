@@ -2781,7 +2781,7 @@ it("keeps Apply without blocked employers reachable when dismissed and resurface
   ).toBeTruthy();
 });
 
-it("shows the open job's cover letter under its resume and follows the job that is open", async () => {
+it("opens the open job's cover letter from the toggle beside the resume views and follows the job that is open", async () => {
   const [first, second] = [ids[0]!, ids[1]!];
   const getJobCoverLetter = vi.fn(({ jobId }: { jobId: number }) =>
     Promise.resolve(
@@ -2815,10 +2815,20 @@ it("shows the open job's cover letter under its resume and follows the job that 
   await waitFor(() =>
     expect(detailTitle().textContent).toBe("Instructional Designer 1"),
   );
-  const letter = await screen.findByRole("region", { name: "Cover letter" });
-  // Collapsed, it only says a letter is saved for this job.
-  expect(await within(letter).findByText("Saved")).toBeTruthy();
+  // Closed, the toggle only marks that a letter is saved for this job; the
+  // paper keeps the pane (no permanent bar under it).
+  const toggle = await screen.findByRole("button", {
+    name: /^Cover letter,? ?saved$/u,
+  });
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.queryByRole("region", { name: "Cover letter" })).toBeNull();
   expect(getJobCoverLetter).toHaveBeenCalledWith({ jobId: first });
+  fireEvent.click(toggle);
+  const letter = await screen.findByRole("region", { name: "Cover letter" });
+  expect(within(letter).getByText("Saved")).toBeTruthy();
+  expect(letter.querySelector("[data-letter-text]")?.textContent).toBe(
+    "Dear Acorn 1,\n\nMy saved letter.\n\nSam",
+  );
 
   fireEvent.click(
     document.querySelector(`[data-list-row-id="${second}"] [aria-controls]`)!,
@@ -2829,9 +2839,18 @@ it("shows the open job's cover letter under its resume and follows the job that 
   await waitFor(() =>
     expect(getJobCoverLetter).toHaveBeenLastCalledWith({ jobId: second }),
   );
-  const next = screen.getByRole("region", { name: "Cover letter" });
+  // Open from job to job, with the next job's own (missing) letter.
+  const next = await screen.findByRole("region", { name: "Cover letter" });
   await waitFor(() =>
-    expect(next.querySelector("[data-letter-text], [data-letter-editor]")).toBeNull(),
+    expect(
+      within(next).getByRole("button", { name: "Write draft" }),
+    ).toBeTruthy(),
   );
+  expect(next.querySelector("[data-letter-text], [data-letter-editor]")).toBeNull();
   expect(within(next).queryByText("Saved")).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: "Cover letter" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
 });

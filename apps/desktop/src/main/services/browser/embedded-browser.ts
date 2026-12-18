@@ -1349,6 +1349,8 @@ export class EmbeddedBrowser {
   }
 
   private siteIconsWatched = false;
+  private coalescedEmitTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly BACKSTAGE_STATE_EMIT_COALESCE_MS = 100;
   /** Tells the app window when a site's icon lands in the cache. Once. */
   watchSiteIcons(cache: SiteIconCache): void {
     if (this.siteIconsWatched) return;
@@ -1359,7 +1361,24 @@ export class EmbeddedBrowser {
     });
   }
 
+  private clearCoalescedEmit(): void {
+    if (this.coalescedEmitTimer) {
+      clearTimeout(this.coalescedEmitTimer);
+      this.coalescedEmitTimer = null;
+    }
+  }
+
+  private scheduleCoalescedEmit(): void {
+    if (this.coalescedEmitTimer) return;
+    this.coalescedEmitTimer = setTimeout(() => {
+      this.coalescedEmitTimer = null;
+      this.emit();
+    }, EmbeddedBrowser.BACKSTAGE_STATE_EMIT_COALESCE_MS);
+    this.coalescedEmitTimer.unref?.();
+  }
+
   private emit(): void {
+    this.clearCoalescedEmit();
     this.revision += 1;
     const state = this.getState();
     for (const listener of this.stateListeners) listener(state);
@@ -2662,7 +2681,14 @@ export class EmbeddedBrowser {
     const update = () => {
       if (!page.contents.isDestroyed()) {
         this.syncTabLifecycle(page);
-        this.emit();
+        if (
+          this.presentation === "minimized" ||
+          page.id !== this.activeTabId
+        ) {
+          this.scheduleCoalescedEmit();
+        } else {
+          this.emit();
+        }
       }
     };
     page.contents.on("did-start-loading", update);
@@ -3224,16 +3250,15 @@ export class EmbeddedBrowser {
       : null;
     if (bounds && isUsableViewRect(bounds)) this.lastUsableViewport = bounds;
     const isMac = process.platform === "darwin";
-    const isWinUnfocused = process.platform === "win32" && !window.isFocused();
-    const useBackstage = isMac || isWinUnfocused;
-    // On macOS, keep embedded pages in the hidden non-activating backstage
-    // panel whenever the app window is unfocused (active run or idle open
-    // drawer) so page focus or navigation cannot pull macOS out of another
-    // app or fullscreen space. On Windows, park background tabs in a hidden
-    // non-focusable backstage window while the main window is unfocused so
-    // attaching the first WebContentsView never triggers an
-    // EVENT_SYSTEM_FOREGROUND WinEvent on the main HWND. `window.on("focus")`
-    // re-runs layout() to restore.
+    const isWin = process.platform === "win32";
+    const useBackstage = isMac || isWin;
+    // Keep hidden/background tabs in the non-focusable backstage window on
+    // both macOS and Windows so page focus, navigation, or attaching/detaching
+    // background Search/Apply WebContentsViews never touches the main HWND
+    // (preventing both macOS/Windows foreground-steal when unfocused and
+    // Windows WM_CANCELMODE dismissing open native <select> popups while
+    // focused). `window.on("focus")` re-runs layout() to restore a visible
+    // drawer tab when the user returns to Nestor.
     this.backstageUntilFocus = useBackstage && !window.isFocused();
     const visibleBounds =
       !this.closed &&

@@ -12,7 +12,11 @@ import {
   type ProfileEditorValues,
 } from "../../lib/profile-editor";
 import {
+  formatDisplayUrl,
+  formatLinkKindLabel,
+  joinRecordSubtitle,
   ProfileBackgroundProofBankSection,
+  ProfileBackgroundSupportingDetailSection,
   type ProofBankExperienceOption,
 } from "./profile-background-sections";
 import { ProfileSetupExtrasStep } from "./setup/profile-setup-step-sections-extra";
@@ -353,5 +357,186 @@ describe("proof-bank experience link picker in Profile Background and Setup", ()
     expect(host.textContent).toContain(
       "Harbor Data L.L.C — Database Consultant (2023-03 – Present)",
     );
+  });
+});
+
+function SupportingDetailHarness(props: {
+  profile: ReturnType<typeof CandidateProfileSchema.parse>;
+}) {
+  const profileForm = useForm<ProfileEditorValues>({
+    defaultValues: createProfileEditorValues(props.profile),
+  });
+  const projectArray = useFieldArray({
+    control: profileForm.control,
+    keyName: "fieldKey",
+    name: "projects",
+  });
+  const linkArray = useFieldArray({
+    control: profileForm.control,
+    keyName: "fieldKey",
+    name: "links",
+  });
+  const languageArray = useFieldArray({
+    control: profileForm.control,
+    keyName: "fieldKey",
+    name: "languages",
+  });
+  return (
+    <ProfileBackgroundSupportingDetailSection
+      backgroundArrays={{ projectArray, linkArray, languageArray } as never}
+      isProfileSetupPending={false}
+      profileForm={profileForm}
+    />
+  );
+}
+
+describe("record subtitles", () => {
+  it("drops parts that repeat the title or each other", () => {
+    expect(joinRecordSubtitle("Portfolio", ["Portfolio", "a.example"])).toBe(
+      "a.example",
+    );
+    expect(
+      joinRecordSubtitle("ClipVault", [
+        "Personal project",
+        null,
+        "personal project",
+        "clipvault.example",
+      ]),
+    ).toBe("Personal project · clipvault.example");
+    expect(joinRecordSubtitle("English", [""])).toBe("");
+  });
+
+  it("names link types the way people write them", () => {
+    expect(formatLinkKindLabel("linkedin")).toBe("LinkedIn");
+    expect(formatLinkKindLabel("github")).toBe("GitHub");
+    expect(formatLinkKindLabel("case_study")).toBe("Case study");
+    expect(formatLinkKindLabel(null)).toBe("");
+  });
+
+  it("shows a URL without its scheme, www or trailing slash", () => {
+    expect(formatDisplayUrl("https://www.portfolio.example/")).toBe(
+      "portfolio.example",
+    );
+    expect(formatDisplayUrl("https://github.com/someone/app?tab=1")).toBe(
+      "github.com/someone/app",
+    );
+    expect(formatDisplayUrl(null)).toBe("");
+  });
+});
+
+describe("Projects, links and languages on Background", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  (
+    globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount();
+    });
+    container?.remove();
+    root = null;
+    container = null;
+  });
+
+  function render(node: ReactNode) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(node);
+    });
+    return container;
+  }
+
+  const cardSubtitle = (host: HTMLElement, id: string) =>
+    host
+      .querySelector(`#${id} [data-slot="disclosure-summary"]`)
+      ?.querySelector("span.grid > span:last-child")?.textContent;
+
+  it("titles each group and keeps each card subtitle free of its title", () => {
+    const host = render(
+      <SupportingDetailHarness
+        profile={createTestProfile({
+          projects: [
+            {
+              id: "project_clip",
+              name: "ClipVault",
+              projectType: "Personal project",
+              projectUrl: "https://clipvault.example/",
+            } as never,
+          ],
+          links: [
+            {
+              id: "link_portfolio",
+              label: "Portfolio",
+              kind: "portfolio",
+              url: "https://www.portfolio.example/",
+            } as never,
+            {
+              id: "link_linkedin",
+              label: "LinkedIn",
+              kind: "linkedin",
+              url: "https://linkedin.com/in/someone",
+            } as never,
+          ],
+          spokenLanguages: [
+            {
+              id: "language_en",
+              language: "English",
+              proficiency: "C2, proficient",
+            } as never,
+          ],
+        })}
+      />,
+    );
+
+    const headings = [...host.querySelectorAll("h3")].map((heading) =>
+      heading.textContent?.replace(/\d+$/, ""),
+    );
+    expect(headings).toEqual(["Projects", "Links", "Languages"]);
+    for (const id of [
+      "profile-background-projects-heading",
+      "profile-background-links-heading",
+      "profile-background-languages-heading",
+    ]) {
+      expect(
+        host.querySelector(`section[aria-labelledby="${id}"]`),
+      ).not.toBeNull();
+    }
+
+    expect(cardSubtitle(host, "project-record-project_clip")).toBe(
+      "Personal project · clipvault.example",
+    );
+    expect(cardSubtitle(host, "link-record-link_portfolio")).toBe(
+      "portfolio.example",
+    );
+    expect(cardSubtitle(host, "link-record-link_linkedin")).toBe(
+      "linkedin.com/in/someone",
+    );
+    expect(cardSubtitle(host, "language-record-language_en")).toBe(
+      "C2, proficient",
+    );
+    expect(host.textContent).not.toContain(" | ");
+    expect(host.textContent).not.toContain("Linkedin");
+  });
+
+  it("leaves out the heading of an empty group", () => {
+    const host = render(
+      <SupportingDetailHarness
+        profile={createTestProfile({
+          spokenLanguages: [
+            { id: "language_en", language: "English" } as never,
+          ],
+        })}
+      />,
+    );
+    expect(
+      [...host.querySelectorAll("h3")].map((heading) =>
+        heading.textContent?.replace(/\d+$/, ""),
+      ),
+    ).toEqual(["Languages"]);
   });
 });

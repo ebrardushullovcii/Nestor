@@ -288,3 +288,48 @@ it("renders a per-source captcha verification step honestly in the Workbench and
   fireEvent.click(retry);
   expect(jobsRun).toHaveBeenCalledWith("retry_source", { id: 42 });
 });
+
+it.each([
+  {
+    kept: 1,
+    expected:
+      "Nothing skipped. 1 application was left as it is: running or checking in the background, waiting for a sent form's proof, or closed.",
+  },
+  {
+    kept: 2,
+    expected:
+      "Nothing skipped. 2 applications were left as they are: running or checking in the background, waiting for a sent form's proof, or closed.",
+  },
+])(
+  "uses singular/plural grammar and explains background checks when skip leaves $kept application(s) untouched",
+  async ({ kept, expected }) => {
+    const triage = vi.fn(() =>
+      Promise.resolve({ skipped: 0, closedItems: 0, kept, undoId: null }),
+    );
+    vi.stubGlobal("nestor", {
+      needsYou: { triage },
+      jobs: { onChange: () => () => undefined },
+    });
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <TriageWorkbench
+            triage={inbox([questions[0]!])}
+            setTriage={vi.fn()}
+            refresh={() => Promise.resolve()}
+            followUp={{
+              recipients: [],
+              setRecipients: vi.fn(),
+              dismiss: vi.fn(),
+            }}
+          />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    const card = screen.getByRole("article", { name: questions[0]!.prompt });
+    fireEvent.click(within(card).getByRole("button", { name: "Skip job" }));
+    await waitFor(() => {
+      expect(visibleToast().textContent).toContain(expected);
+    });
+  },
+);

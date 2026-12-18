@@ -340,7 +340,7 @@ it.each([
         lengthBudget: {
           approximateWords: 320,
           firstDraftTargetLines: 68,
-          targetSummaryWords: { min: 28, max: 42, maxRenderedLines: 3 },
+          targetSummaryWords: { min: 38, max: 62, maxRenderedLines: 4 },
         },
         targetJob: { title: jobs[index]!.title },
         templateLayout: {

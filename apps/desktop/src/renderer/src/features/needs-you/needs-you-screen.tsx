@@ -509,11 +509,17 @@ function UncertainSendsCard(props: {
   onRefresh: () => void;
 }) {
   const { showToast } = useToast();
-  const [settling, setSettling] = useState<{
-    id: number;
-    sent: boolean;
-  } | null>(null);
-  const [checkingId, setCheckingId] = useState<number | null>(null);
+  // Each row tracks its own work. One shared busy flag locked every row,
+  // Open in Applications and Hide receipts while a single row was checked.
+  // The value says which answer is being saved, so only that button spins.
+  const [settlingIds, setSettlingIds] = useState<
+    ReadonlyMap<number, boolean>
+  >(() => new Map());
+  const [checkingIds, setCheckingIds] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
+  // The same in-flight rows, readable from inside a running Check all loop.
+  const inFlightRef = useRef<Set<number>>(new Set());
   const [checkingAll, setCheckingAll] = useState<{
     completed: number;
     total: number;
@@ -542,7 +548,6 @@ function UncertainSendsCard(props: {
     sendCount === props.rows.length
       ? sendCount
       : `${sendCount} across ${plural(props.rows.length, "application", "applications")}`;
-  const busy = settling !== null || checkingId !== null || checkingAll !== null;
   const [expanded, setExpanded] = useState(false);
 
   async function settle(id: number, sent: boolean) {
@@ -556,7 +561,9 @@ function UncertainSendsCard(props: {
       });
       return;
     }
-    setSettling({ id, sent });
+    if (inFlightRef.current.has(id)) return;
+    inFlightRef.current.add(id);
+    setSettlingIds((prev) => new Map(prev).set(id, sent));
     try {
       const done = await resolve({ id, sent });
       if (done) {
@@ -578,7 +585,15 @@ function UncertainSendsCard(props: {
     } catch (error) {
       showToast({ title: describeError(error), tone: "warning" });
     } finally {
-      if (mountedRef.current) setSettling(null);
+      inFlightRef.current.delete(id);
+      if (mountedRef.current) {
+        setSettlingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Map(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   }
 
@@ -598,7 +613,9 @@ function UncertainSendsCard(props: {
       }
       return "error";
     }
-    setCheckingId(id);
+    if (inFlightRef.current.has(id)) return "skipped";
+    inFlightRef.current.add(id);
+    setCheckingIds((prev) => new Set(prev).add(id));
     try {
       const result = await check({ id });
       if (!result.checked) {
@@ -687,7 +704,15 @@ function UncertainSendsCard(props: {
       }
       return "error";
     } finally {
-      if (mountedRef.current) setCheckingId(null);
+      inFlightRef.current.delete(id);
+      if (mountedRef.current) {
+        setCheckingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   }
 
@@ -700,7 +725,8 @@ function UncertainSendsCard(props: {
       });
       return;
     }
-    const targets = [...props.rows];
+    // Rows already being checked or marked on their own are left to finish.
+    const targets = props.rows.filter((row) => !inFlightRef.current.has(row.id));
     if (targets.length === 0) return;
     stopAllRef.current = false;
     setCheckingAll({ completed: 0, total: targets.length, stopping: false });
@@ -750,7 +776,7 @@ function UncertainSendsCard(props: {
     Boolean(row.receiptCheck && !row.receiptCheckInterruption);
   const allAiCheckedUnclear =
     props.rows.length > 0 && props.rows.every(isAiCheckedUnclear);
-  const showReceipts = !props.compact || expanded || busy;
+  const showReceipts = !props.compact || expanded;
   return (
     <section
       aria-label="Check uncertain sends"
@@ -787,7 +813,6 @@ function UncertainSendsCard(props: {
         {props.compact ? (
           <Button
             aria-expanded={showReceipts}
-            disabled={busy}
             size="toolbar"
             variant="ghost"
             onClick={() => setExpanded(!expanded)}
@@ -795,7 +820,7 @@ function UncertainSendsCard(props: {
             {showReceipts ? "Hide receipts" : "Show receipts"}
           </Button>
         ) : null}
-        {showReceipts && props.rows.length > 1 ? (
+        {checkingAll || (showReceipts && props.rows.length > 1) ? (
           <div className="flex shrink-0 items-center gap-2">
             {checkingAll ? (
               <>
@@ -823,7 +848,6 @@ function UncertainSendsCard(props: {
               </>
             ) : (
               <Button
-                disabled={busy}
                 onClick={() => void checkAllWithAi()}
                 size="toolbar"
                 variant={allAiCheckedUnclear ? "ghost" : "outline"}
@@ -844,36 +868,14 @@ function UncertainSendsCard(props: {
           const itemLabel = [row.company, row.title]
             .filter(Boolean)
             .join(" · ");
-          const rowBusy = settling?.id === row.id;
-          const rowChecking = checkingId === row.id;
+          const settlingSent = settlingIds.get(row.id);
+          const rowChecking = checkingIds.has(row.id);
+          const rowLocked = rowChecking || settlingSent !== undefined;
           const finding = findings[row.id];
           const aiAlreadyChecked = isAiCheckedUnclear(row);
           const checkDescription = unclearReceiptCheck(
             row.receiptCheck,
             row.receiptCheckInterruption,
-          );
-          const checkWithAiButton = (
-            <Button
-              data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
-              disabled={busy}
-              onClick={() => void checkOneWithAi(row.id)}
-              pending={rowChecking}
-              size="toolbar"
-              variant={aiAlreadyChecked ? "ghost" : "outline"}
-            >
-              <Sparkles aria-hidden />
-              Check with AI
-            </Button>
-          );
-          const openInApplicationsButton = (
-            <Button
-              disabled={busy}
-              onClick={() => props.onOpen(row.jobId)}
-              size="toolbar"
-              variant={aiAlreadyChecked ? "outline" : "ghost"}
-            >
-              Open in Applications
-            </Button>
           );
           return (
             <li
@@ -921,54 +923,49 @@ function UncertainSendsCard(props: {
                   </span>
                 ) : null}
               </div>
-              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                {aiAlreadyChecked ? (
-                  <>
-                    {openInApplicationsButton}
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, true)}
-                      pending={rowBusy && settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Sent
-                    </Button>
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, false)}
-                      pending={rowBusy && !settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Not sent
-                    </Button>
-                    {checkWithAiButton}
-                  </>
-                ) : (
-                  <>
-                    {checkWithAiButton}
-                    {openInApplicationsButton}
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, true)}
-                      pending={rowBusy && settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Sent
-                    </Button>
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, false)}
-                      pending={rowBusy && !settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Not sent
-                    </Button>
-                  </>
-                )}
+              {/* One button order on every row, so the actions line up from
+                  row to row. A row the AI already checked only dims its
+                  Check with AI button. */}
+              <div
+                className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5"
+                data-uncertain-actions
+              >
+                <Button
+                  data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
+                  disabled={rowLocked}
+                  onClick={() => void checkOneWithAi(row.id)}
+                  pending={rowChecking}
+                  size="toolbar"
+                  variant={aiAlreadyChecked ? "ghost" : "outline"}
+                >
+                  <Sparkles aria-hidden />
+                  Check with AI
+                </Button>
+                <Button
+                  onClick={() => props.onOpen(row.jobId)}
+                  size="toolbar"
+                  variant="ghost"
+                >
+                  Open in Applications
+                </Button>
+                <Button
+                  disabled={rowLocked}
+                  onClick={() => void settle(row.id, true)}
+                  pending={settlingSent === true}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  Sent
+                </Button>
+                <Button
+                  disabled={rowLocked}
+                  onClick={() => void settle(row.id, false)}
+                  pending={settlingSent === false}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  Not sent
+                </Button>
               </div>
             </li>
           );

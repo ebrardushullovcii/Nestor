@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   fitWidthScale,
   forgetResumeZoom,
+  previewTargetAt,
   ResumePaper,
   ResumePaperSkeleton,
   stepZoom,
@@ -49,9 +50,9 @@ describe("resume zoom", () => {
     expect(stepZoom(0.5, -1)).toBe(0.5);
   });
 
-  it("fits the page to the desk's width inside its 24 px padding", () => {
-    expect(fitWidthScale(816 + 48)).toBe(1);
-    expect(fitWidthScale(456)).toBeCloseTo(0.5);
+  it("fits the page to the desk's width inside its 12 px padding", () => {
+    expect(fitWidthScale(816 + 24)).toBe(1);
+    expect(fitWidthScale(432)).toBeCloseTo(0.5);
     expect(fitWidthScale(100)).toBe(0.5);
   });
 
@@ -68,7 +69,7 @@ describe("resume zoom", () => {
         .getByRole("button", { name: "Fit width" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
-    // A 900 px content box (inside the 24 px padding) over an 816 px page.
+    // A 900 px content box (inside the 12 px padding) over an 816 px page.
     expect(screen.getByText("110%")).toBeTruthy();
 
     // One current figure: the presets are words, the number is the zoom.
@@ -199,7 +200,7 @@ describe("resume zoom", () => {
       "[data-resume-paper-skeleton]",
     );
     // The loaded page's desk padding, and fit width (612 / 816 = 75%).
-    expect(desk?.style.padding).toBe("24px");
+    expect(desk?.style.padding).toBe("12px");
     expect(paper?.style.width).toBe("612px");
   });
 
@@ -228,6 +229,155 @@ describe("resume zoom", () => {
     expect(frame?.getAttribute("srcdoc")).toContain(
       "html,body.preview-body{background:transparent!important}",
     );
+    // The frame never scrolls itself: the wheel over the paper scrolls the desk.
+    expect(frame?.getAttribute("srcdoc")).toContain(
+      "html,body{overflow:hidden!important}",
+    );
     expect(screen.getByText("1 page")).toBeTruthy();
+  });
+});
+
+/**
+ * jsdom draws no srcdoc, so each test writes the renderer's preview markup
+ * into the frame's document and fires the load the browser would.
+ */
+function loadFrame(markup: string) {
+  const frame = document.querySelector("iframe")!;
+  const doc = frame.contentDocument!;
+  doc.body.innerHTML = markup;
+  fireEvent.load(frame);
+  return { frame, doc };
+}
+
+const PAGE = `
+  <header><h1 data-resume-target-id="identity:fullName" role="button" tabindex="0">Jamie Rivera</h1></header>
+  <section data-resume-section-id="roles" role="button" tabindex="0">
+    <h2>Experience</h2>
+    <article class="entry-block" data-resume-section-id="roles" data-resume-entry-id="lead" role="button" tabindex="0">
+      <h4><span data-resume-section-id="roles" data-resume-entry-id="lead" data-resume-target-id="entry:roles:lead:title" role="button" tabindex="0">Lead <em>analyst</em></span></h4>
+      <ul><li data-resume-section-id="roles" data-resume-entry-id="lead" data-resume-target-id="entry:roles:lead:bullet:b1" role="button" tabindex="0">Shipped <a href="https://example.test/">the tool</a></li></ul>
+    </article>
+  </section>`;
+
+describe("click a line on the page to edit it", () => {
+  it("reports the exact field under the click, from a nested node, and an entry's title for the entry itself", () => {
+    const onSelectTarget = vi.fn();
+    render(
+      <ResumePaper
+        html="<p>Jamie</p>"
+        onSelectTarget={onSelectTarget}
+        pageCount={1}
+      />,
+    );
+    const { doc } = loadFrame(PAGE);
+    fireEvent.click(doc.querySelector("em")!);
+    expect(onSelectTarget).toHaveBeenLastCalledWith({
+      targetId: "entry:roles:lead:title",
+      sectionId: "roles",
+      entryId: "lead",
+    });
+    fireEvent.click(doc.querySelector("h1")!);
+    expect(onSelectTarget).toHaveBeenLastCalledWith({
+      targetId: "identity:fullName",
+      sectionId: null,
+      entryId: null,
+    });
+    fireEvent.click(doc.querySelector("article")!);
+    expect(onSelectTarget).toHaveBeenLastCalledWith({
+      targetId: "entry:roles:lead:title",
+      sectionId: "roles",
+      entryId: "lead",
+    });
+    fireEvent.click(doc.querySelector("h2")!);
+    expect(onSelectTarget).toHaveBeenLastCalledWith({
+      targetId: null,
+      sectionId: "roles",
+      entryId: null,
+    });
+    expect(onSelectTarget).toHaveBeenCalledTimes(4);
+    // The paper says it can be clicked, and the frame takes the pointer.
+    expect(screen.getByText("Click any line to edit it")).toBeTruthy();
+    expect(document.querySelector("iframe")!.className).not.toContain(
+      "pointer-events-none",
+    );
+  });
+
+  it("keeps focus on the screen and never follows a link in the resume", () => {
+    const onSelectTarget = vi.fn();
+    render(
+      <ResumePaper
+        html="<p>Jamie</p>"
+        label="Tailored resume"
+        onSelectTarget={onSelectTarget}
+        pageCount={1}
+      />,
+    );
+    const { doc } = loadFrame(PAGE);
+    const link = doc.querySelector("a")!;
+    const down = new (doc.defaultView!.MouseEvent)("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    });
+    link.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    // The page region keeps focus, so its keys (and ⌘Enter) stay with the screen.
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: /^Tailored resume/ }),
+    );
+    const click = new (doc.defaultView!.MouseEvent)("click", {
+      bubbles: true,
+      cancelable: true,
+    });
+    link.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(onSelectTarget).toHaveBeenCalledWith({
+      targetId: "entry:roles:lead:bullet:b1",
+      sectionId: "roles",
+      entryId: "lead",
+    });
+  });
+
+  it("outlines the field being edited, and follows the selection as it moves", () => {
+    const ui = (selectedTargetId: string | null) => (
+      <ResumePaper
+        html="<p>Jamie</p>"
+        onSelectTarget={() => undefined}
+        pageCount={1}
+        selectedTargetId={selectedTargetId}
+      />
+    );
+    const { rerender } = render(ui("entry:roles:lead:title"));
+    const { doc } = loadFrame(PAGE);
+    const selected = () =>
+      [...doc.querySelectorAll<HTMLElement>("[data-resume-selected]")].map(
+        (node) => node.dataset.resumeTargetId,
+      );
+    expect(selected()).toEqual(["entry:roles:lead:title"]);
+    rerender(ui("entry:roles:lead:bullet:b1"));
+    expect(selected()).toEqual(["entry:roles:lead:bullet:b1"]);
+    rerender(ui(null));
+    expect(selected()).toEqual([]);
+  });
+
+  it("stays a still picture where nothing can be edited", () => {
+    render(<ResumePaper html="<p>Jamie</p>" pageCount={1} />);
+    const { doc } = loadFrame(PAGE);
+    expect(document.querySelector("iframe")!.className).toContain(
+      "pointer-events-none",
+    );
+    expect(screen.queryByText("Click any line to edit it")).toBeNull();
+    const click = new (doc.defaultView!.MouseEvent)("click", {
+      bubbles: true,
+      cancelable: true,
+    });
+    doc.querySelector("a")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+  });
+
+  it("finds nothing to edit outside the marked parts", () => {
+    const doc = document.implementation.createHTMLDocument("");
+    doc.body.innerHTML = "<p>Plain</p>";
+    expect(previewTargetAt(doc.querySelector("p"))).toBeNull();
+    expect(previewTargetAt(null)).toBeNull();
   });
 });

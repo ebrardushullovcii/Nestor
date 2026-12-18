@@ -569,19 +569,121 @@ describe("Daily Fit freshness", () => {
     expect(applyJobs).not.toHaveBeenCalled();
   });
 
-  it("yields to active Apply without spinning or moving the pending job", async () => {
-    const { store, ids, run, fitJobs, applyJobs } = dailyWithFit(
+  it("yields to active Apply without crashing or moving the pending job, then completes once Apply finishes", async () => {
+    let applyActive = true;
+    const { store, ids, run, scheduler, fitJobs, applyJobs } = dailyWithFit(
       [99],
-      () => true,
+      () => applyActive,
     );
-    expect(await run()).toMatchObject({
-      status: "failed",
-      error: "Fit scoring is deferred while other work is active.",
-      needsYouCount: 0,
-    });
+    const cycle = run();
+    await vi.waitFor(() =>
+      expect(scheduler.getState()).toMatchObject({
+        activeCycle: { status: "running", phase: "scoring" },
+        scoringRemaining: 1,
+      }),
+    );
     expect(store.unscoredJobIds(10)).toEqual(ids);
     expect(fitJobs).not.toHaveBeenCalled();
     expect(applyJobs).not.toHaveBeenCalled();
+
+    applyActive = false;
+    store.notify({
+      cause: "application",
+      stages: [],
+      ids: null,
+      searchId: null,
+    });
+    expect(await cycle).toMatchObject({
+      status: "completed",
+      appliedCount: 1,
+      needsYouCount: 0,
+    });
+    expect(fitJobs).toHaveBeenCalledOnce();
+    expect(applyJobs).toHaveBeenCalledOnce();
+  });
+
+  it("reports phase='scoring' with live scoringRemaining during fit rating and switches to shortlisting only afterward", async () => {
+    const { ids, run, fitJobs, scheduler } = dailyWithFit([90, 88]);
+    let resolveFit!: (fits: JobFitUpdate[]) => void;
+    fitJobs.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFit = resolve;
+      }),
+    );
+    const observed: Array<{
+      phase: string | undefined;
+      scoringRemaining: number | undefined;
+    }> = [];
+    const unsub = scheduler.onStateChange((state) => {
+      observed.push({
+        phase: state.activeCycle?.phase,
+        scoringRemaining: state.scoringRemaining,
+      });
+    });
+    try {
+      const cycle = run();
+      await vi.waitFor(() => expect(fitJobs).toHaveBeenCalledOnce());
+      expect(scheduler.getState()).toMatchObject({
+        activeCycle: { status: "running", phase: "scoring" },
+        scoringRemaining: 2,
+      });
+      // Never claim shortlisting while fit rating is still in flight.
+      expect(observed.some((entry) => entry.phase === "shortlisting")).toBe(
+        false,
+      );
+      resolveFit(ids.map((id) => fitUpdate(id, 90)));
+      expect(await cycle).toMatchObject({ status: "completed" });
+      const firstScoringIndex = observed.findIndex(
+        (entry) => entry.phase === "scoring",
+      );
+      const firstShortlistingIndex = observed.findIndex(
+        (entry) => entry.phase === "shortlisting",
+      );
+      expect(firstScoringIndex).toBeGreaterThanOrEqual(0);
+      expect(firstShortlistingIndex).toBeGreaterThan(firstScoringIndex);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("waits cleanly instead of failing when a concurrent manual search runs during Daily fit scoring, and stops immediately on Stop", async () => {
+    const { ids, run, runner, fitJobs, applyJobs } = dailyWithFit([95]);
+    let releaseFit!: (fits: JobFitUpdate[]) => void;
+    fitJobs.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFit = resolve;
+        }),
+    );
+
+    // Start Daily run (no enabled sites, so it enters phase="scoring" directly).
+    const cycle = run();
+    await vi.waitFor(() => expect(fitJobs).toHaveBeenCalledTimes(1));
+
+    // Triggering a manual search aborts the in-flight recovery pass and sets active.
+    // Daily must wait for the concurrent search instead of crashing with
+    // "Fit scoring is deferred while other work is active."
+    const manualSearch = runner.start({ sites: { all: true, except: [] } });
+    await manualSearch;
+    releaseFit([fitUpdate(ids[0]!, 95)]);
+    expect(await cycle).toMatchObject({
+      status: "completed",
+      error: null,
+      appliedCount: 1,
+    });
+    expect(fitJobs).toHaveBeenCalledTimes(1);
+    expect(applyJobs).toHaveBeenCalledOnce();
+
+    // Also verify Stop wakes a deferral wait immediately instead of hanging.
+    let applyBusy = true;
+    const second = dailyWithFit([92], () => applyBusy);
+    const secondCycle = second.run();
+    await vi.waitFor(() =>
+      expect(second.scheduler.getState().activeCycle?.phase).toBe("scoring"),
+    );
+    await second.scheduler.action({ action: "stop" });
+    expect(await secondCycle).toMatchObject({ status: "stopped" });
+    applyBusy = false;
   });
 
   it("stops during Fit, then joins the already sent request on restart", async () => {
@@ -4421,5 +4523,36 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
       }),
     );
     expect(daily.findEligibleFoundJobsForCycle({ minFit: 70 })).toEqual([]);
+  });
+
+  it("stops the Daily cycle cleanly when the user stops the Daily-owned search directly", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    seedDailyJobs(store, [95]);
+    const apps = createApplicationStore(store);
+    const fake = createFakeSearch(store, () => new Promise<void>(() => {}));
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications: apps,
+      search: fake.port,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() =>
+      expect(scheduler.getState().activeCycle?.phase).toBe("searching"),
+    );
+    // Simulate clicking Stop search directly on the Search panel while Daily owns it.
+    fake.port.stop();
+    await scheduler.whenIdle();
+
+    expect(scheduler.getState().activeCycle).toBeNull();
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "stopped",
+      shortlistedCount: 0,
+      appliedCount: 0,
+    });
   });
 });

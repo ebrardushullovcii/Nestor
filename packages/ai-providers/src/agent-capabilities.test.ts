@@ -1072,7 +1072,7 @@ describe("tool-using AI capabilities", () => {
       approximateLinesPerPage: 44,
       approximateTotalLines: 88,
       firstDraftTargetLines: 68,
-      targetSummaryWords: { min: 28, max: 42, maxRenderedLines: 3 },
+      targetSummaryWords: { min: 38, max: 62, maxRenderedLines: 4 },
       targetBulletWords: { min: 14, max: 20, maxRenderedLines: 2 },
       approximateMaxSkills: 16,
       approximateBulletsPerRole:
@@ -2634,6 +2634,13 @@ describe("tool-using AI capabilities", () => {
       );
       expect(prompt).toContain("careerTimeline.datedSkillSpans");
       expect(prompt).toContain("must use past tense throughout");
+      expect(prompt).toContain("2–3 sentence career overview tailored to this role");
+      expect(prompt).toContain("Never write verbless telegraphic noun fragments");
+      expect(prompt).toContain(
+        "Even when the saved Profile summary contains a third-person verb like 'ships'",
+      );
+      expect(prompt).toContain("systems originally helped build");
+      expect(prompt).toContain("applying recorded AWS...");
     }
 
     const draft = ResumeDraftSchema.parse({

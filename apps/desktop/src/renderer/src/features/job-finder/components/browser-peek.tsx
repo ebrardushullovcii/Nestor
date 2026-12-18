@@ -187,6 +187,65 @@ function importOutcomeSummary(
   return parts.length ? parts.join(" · ") : null;
 }
 
+function isCollapsedBrowserState(state: DesktopBrowserState): boolean {
+  return state.presentation === "minimized" || state.phase === "closed";
+}
+
+function sameBrowserAttention(
+  left: DesktopBrowserState["attention"],
+  right: DesktopBrowserState["attention"],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.kind === right.kind &&
+    left.title === right.title &&
+    left.detail === right.detail &&
+    left.handoff?.id === right.handoff?.id &&
+    left.handoff?.source === right.handoff?.source &&
+    left.handoff?.applicationId === right.handoff?.applicationId &&
+    left.handoff?.checkingSourceId === right.handoff?.checkingSourceId
+  );
+}
+
+/**
+ * When the browser peek sheet is collapsed/minimized, backstage tab title,
+ * URL, or loading churn does not change the visible trigger button, badge,
+ * open-tab count, or toast effects. Skip re-renders for pure backstage churn
+ * while still updating immediately when badge state, tab count, notices, or
+ * sheet visibility change.
+ */
+export function sameCollapsedBrowserState(
+  left: DesktopBrowserState,
+  right: DesktopBrowserState,
+): boolean {
+  if (
+    left.phase !== right.phase ||
+    left.presentation !== right.presentation ||
+    left.activity !== right.activity ||
+    left.automationPaused !== right.automationPaused ||
+    left.activeTabId !== right.activeTabId ||
+    left.unboundSendNotice?.id !== right.unboundSendNotice?.id ||
+    left.sentNotice?.id !== right.sentNotice?.id ||
+    left.sourceAccessNotice?.id !== right.sourceAccessNotice?.id ||
+    !sameBrowserAttention(left.attention, right.attention)
+  ) {
+    return false;
+  }
+  if (left.tabs.length !== right.tabs.length) return false;
+  for (let i = 0; i < left.tabs.length; i++) {
+    const a = left.tabs[i]!;
+    const b = right.tabs[i]!;
+    if (
+      a.id !== b.id ||
+      (a.url !== "about:blank") !== (b.url !== "about:blank")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const initialState: DesktopBrowserState = {
   revision: 0,
   phase: "closed",
@@ -494,13 +553,23 @@ export function BrowserPeek(props: {
     return () => clearTimeout(timer);
   }, [firstLoad, loadKey]);
   const overlayRequested = menuOpen || importPanel !== null || passwordPanel;
-  const accept = useCallback(
-    (next: DesktopBrowserState) =>
-      setState((current) =>
-        next.revision >= current.revision ? next : current,
-      ),
-    [],
-  );
+  const latestRevisionRef = useRef(0);
+  const accept = useCallback((next: DesktopBrowserState) => {
+    if (next.revision < latestRevisionRef.current) return;
+    latestRevisionRef.current = next.revision;
+    setState((current) => {
+      if (next.revision < current.revision) return current;
+      if (
+        current.revision > 0 &&
+        isCollapsedBrowserState(current) &&
+        isCollapsedBrowserState(next) &&
+        sameCollapsedBrowserState(current, next)
+      ) {
+        return current;
+      }
+      return next;
+    });
+  }, []);
   const command = useCallback(
     async (input: DesktopBrowserCommand) => {
       if (!bridge) return false;

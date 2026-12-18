@@ -2,7 +2,11 @@ import type { JobSearchStatus } from "@nestor/contracts";
 import { JobSearchSettingsSchema } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
 
-import { lastSearchLine, lastSearchLines } from "./search-panel";
+import {
+  continueReadingTooltip,
+  lastSearchLine,
+  lastSearchLines,
+} from "./search-panel";
 
 function status(search: {
   added: number;
@@ -103,6 +107,80 @@ describe("the last search line", () => {
       lastSearchLine(status({ added: 6, merged: 1, alreadySaved: 1 })),
     ).toBe(
       "Last search today: 6 new jobs, 1 already saved. Merged 1 duplicate sighting.",
+    );
+  });
+});
+
+describe("continueReadingTooltip", () => {
+  it("lists unfinished site names from the last search and caps overflow cleanly", () => {
+    const run = status({ added: 4, merged: 0 });
+    run.sources = [
+      {
+        sourceId: "1",
+        label: "Greenhouse",
+        state: "partial",
+        found: 20,
+        added: 2,
+        hidden: 0,
+        message: null,
+      },
+      {
+        sourceId: "2",
+        label: "Lever",
+        state: "failed",
+        found: 0,
+        added: 0,
+        hidden: 0,
+        message: "Timed out",
+      },
+      {
+        sourceId: "3",
+        label: "Ashby",
+        state: "done",
+        found: 10,
+        added: 2,
+        hidden: 0,
+        message: null,
+      },
+    ];
+    run.progress = {
+      httpQueued: 0,
+      httpActive: 0,
+      browserQueued: 0,
+      browserActive: 0,
+      processing: 0,
+      fitQueued: 0,
+      fitActive: 0,
+      needsYou: 0,
+      failed: 1,
+      partial: 4,
+    };
+
+    expect(continueReadingTooltip(run, false)).toBe(
+      "Finish reading 5 sites from the last search: Greenhouse, Lever, and 3 more",
+    );
+  });
+
+  it("explains unfinished count clearly when source names are unavailable and blocks while Daily run is active", () => {
+    const run = status({ added: 0, merged: 0 });
+    run.progress = {
+      httpQueued: 0,
+      httpActive: 0,
+      browserQueued: 0,
+      browserActive: 0,
+      processing: 0,
+      fitQueued: 0,
+      fitActive: 0,
+      needsYou: 0,
+      failed: 0,
+      partial: 5,
+    };
+
+    expect(continueReadingTooltip(run, false)).toBe(
+      "Finish reading 5 sites that didn't complete in the last search",
+    );
+    expect(continueReadingTooltip(run, true)).toBe(
+      "Daily run is active — wait for it to finish or stop it first",
     );
   });
 });

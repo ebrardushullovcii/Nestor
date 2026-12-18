@@ -3979,3 +3979,80 @@ it("updates an existing #fact: saved answer in place after the plain-key row is 
     afterUpdate[0]?.context?.askedBy?.map((item) => item.company).sort(),
   ).toEqual(["DollarPay", "SecondDollarPay"]);
 });
+
+it("accepts non-titlecase option labels like YES/NO on boolean Needs you questions and profile targets", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const memory = applications.needsYou;
+  const [frenchApp, sponsorApp] = running(store, ["Lemlist", "SponsorCo"]);
+
+  const french = ask(applications, frenchApp!, {
+    key: "french_fluency",
+    prompt: "Are you fluent in French? Choose YES or NO for your actual French fluency.",
+    input: "boolean",
+    options: ["YES", "NO"],
+    answerScope: "global",
+  });
+  const savedFrench = memory.answerGroup({
+    taskIds: [french.id],
+    answer: "NO",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  expect(savedFrench).toMatchObject({
+    resolved: 1,
+    queued: 1,
+    leftOpen: [],
+  });
+
+  const sponsor = ask(applications, sponsorApp!, {
+    key: "visa_sponsorship",
+    prompt: "Will you require visa sponsorship? Choose YES or NO.",
+    input: "boolean",
+    options: ["YES", "NO"],
+    answerScope: "global",
+    profileTarget: "workEligibility.requiresVisaSponsorship",
+  });
+  const savedSponsor = memory.answerGroup({
+    taskIds: [sponsor.id],
+    answer: "YES",
+    answerScope: "global",
+    profileTarget: "workEligibility.requiresVisaSponsorship",
+  });
+  expect(savedSponsor).toMatchObject({
+    resolved: 1,
+    queued: 1,
+    savedToProfile: true,
+    leftOpen: [],
+  });
+  expect(createProfileStore(jobs).read().workEligibility?.requiresVisaSponsorship).toBe(true);
+});
+
+it("keeps a browser step that is currently checking in the background (running) untouched when skipped while skipping idle waiting applications", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const memory = applications.needsYou;
+  const [checkingApp, idleApp] = running(store, ["CheckingCo", "IdleCo"]);
+
+  const checkingStep = ask(applications, checkingApp!, {
+    kind: "sign_in",
+    key: "sign-in-checking",
+    prompt: "Sign in to CheckingCo.",
+    scope: { siteOrigin: "https://checkingco.example.test" },
+  });
+  const idleStep = ask(applications, idleApp!, {
+    kind: "sign_in",
+    key: "sign-in-idle",
+    prompt: "Sign in to IdleCo.",
+    scope: { siteOrigin: "https://idleco.example.test" },
+  });
+  // Simulate the user clicking "Done, check now" so the background runner is Checking…
+  jobs
+    .sql("UPDATE applications SET state = 'running' WHERE id = ?")
+    .run(checkingApp!.id);
+
+  const result = memory.skip({ taskIds: [checkingStep.id, idleStep.id] });
+  expect(result).toMatchObject({ skipped: 1, kept: 1 });
+  expect(state(jobs, checkingApp!.id).state).toBe("running");
+  expect(state(jobs, idleApp!.id).state).toBe("stopped");
+});

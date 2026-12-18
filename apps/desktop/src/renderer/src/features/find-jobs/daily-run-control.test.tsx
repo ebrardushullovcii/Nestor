@@ -631,4 +631,52 @@ describe("DailyRunControl", () => {
       ),
     );
   });
+
+  it("shows live Rating jobs progress during scoring, explains background copy plainly, and clarifies when the schedule toggle is off during an active run", async () => {
+    const initial = makeState({
+      schedule: {
+        ...makeState().schedule,
+        enabled: false,
+        activeCycleId: "cycle_scoring",
+      },
+      scoringRemaining: 412,
+      activeCycle: {
+        id: "cycle_scoring",
+        trigger: "manual",
+        status: "running",
+        phase: "scoring",
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        searchId: "search_scoring",
+        foundCount: 691,
+        shortlistedCount: 0,
+        appliedCount: 0,
+        sentCount: 0,
+        needsYouCount: 0,
+        skippedBlockedEmployersCount: 0,
+        skippedCapCount: 0,
+        error: null,
+      },
+    });
+    const { push } = setupBridge(initial);
+
+    renderControl();
+    await screen.findByText(/Rating jobs \(412 left\)…/);
+    expect(screen.queryByText(/Shortlisting/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Daily run/i }));
+    expect(
+      await screen.findByText(
+        "Daily schedule is off. This run will keep going unless you click Stop.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/apply in the background/i)).toBeTruthy();
+    expect(screen.queryByText(/backstage tabs/i)).toBeNull();
+
+    // Live fit progress updates the remaining count and falls back cleanly at 0.
+    push({ ...initial, scoringRemaining: 120 });
+    await screen.findAllByText(/Rating jobs \(120 left\)…/);
+    push({ ...initial, scoringRemaining: 0 });
+    await screen.findAllByText(/Rating jobs…/);
+  });
 });

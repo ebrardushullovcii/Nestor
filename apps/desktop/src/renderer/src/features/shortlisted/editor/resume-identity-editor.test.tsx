@@ -66,6 +66,73 @@ describe("ResumeIdentityEditor", () => {
     expect(document.activeElement?.id).toBe("resume_identity_linkedin");
   });
 
+  it("opens the closed part and focuses the clicked field in the same commit, before any frame runs", () => {
+    // Real Chromium ignores focus() inside a closed <details>. A focus queued
+    // for the next frame raced the open state and left focus on the body.
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    const { container, rerender } = render(
+      <ResumeIdentityEditor
+        disabled={false}
+        identity={identity}
+        selectedTargetId={null}
+        onChange={vi.fn()}
+      />,
+    );
+    const details = container.querySelector<HTMLDetailsElement>(
+      "[data-resume-identity-details]",
+    )!;
+    expect(details.open).toBe(false);
+
+    rerender(
+      <ResumeIdentityEditor
+        disabled={false}
+        identity={identity}
+        selectedTargetId={getResumeIdentityTargetId("fullName")}
+        selectionKey={1}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(
+      container.querySelector(
+        `[data-resume-editor-target="${getResumeIdentityTargetId("fullName")}"]`,
+      ),
+    );
+
+    // A second click on the same field while it is open focuses it again.
+    (document.activeElement as HTMLElement).blur();
+    rerender(
+      <ResumeIdentityEditor
+        disabled={false}
+        identity={identity}
+        selectedTargetId={getResumeIdentityTargetId("fullName")}
+        selectionKey={2}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(document.activeElement?.id).toBe("resume_identity_full_name");
+  });
+
+  it("mounts already open when Edit is entered from a click on the header", () => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    const { container } = render(
+      <ResumeIdentityEditor
+        disabled={false}
+        identity={identity}
+        selectedTargetId={getResumeIdentityTargetId("email")}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(
+      container.querySelector<HTMLDetailsElement>(
+        "[data-resume-identity-details]",
+      )?.open,
+    ).toBe(true);
+    expect(document.activeElement?.id).toBe("resume_identity_email");
+  });
+
   it("still edits identity values after opening", () => {
     const onChange = vi.fn();
     const { container } = render(

@@ -326,6 +326,35 @@ it("says Saving… on the title line, so autosave never reflows the toolbar row"
     name: "Resume level",
   }).parentElement!;
   expect(levelRow.textContent).not.toContain("Saving…");
+
+  // Two toolbar rows, never one row that wraps where it likes: at 1280×720
+  // that took three rows and left the paper under half the window. The
+  // level and the view share the first; the files and actions the second.
+  const toolbar = document.querySelector("[data-resume-toolbar]")!;
+  const rows = toolbar.querySelectorAll(":scope > [data-resume-toolbar-row]");
+  expect(rows).toHaveLength(2);
+  const [viewRow, actionsRow] = [rows[0]!, rows[1]!];
+  expect(viewRow.getAttribute("data-resume-toolbar-row")).toBe("view");
+  expect(
+    viewRow.contains(screen.getByRole("group", { name: "Resume level" })),
+  ).toBe(true);
+  expect(
+    viewRow.contains(
+      screen.getByRole("group", { name: "Read or edit the resume" }),
+    ),
+  ).toBe(true);
+  expect(
+    actionsRow.contains(screen.getByRole("button", { name: /^PDF$/ })),
+  ).toBe(true);
+  expect(
+    actionsRow.contains(
+      screen.getByRole("button", { name: "Export Word (.docx)" }),
+    ),
+  ).toBe(true);
+  for (const action of screen.queryAllByRole("button", {
+    name: /^(Apply|Approve .+|Approve & apply)$/,
+  }))
+    expect(actionsRow.contains(action)).toBe(true);
 });
 
 it("exports Word (.docx) beside PDF, flushes edits, shows loading state and displays saved-file and cancel feedback", async () => {

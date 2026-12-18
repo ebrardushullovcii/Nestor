@@ -16,6 +16,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -29,7 +30,6 @@ import { Input } from "@renderer/components/ui/input";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
-import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import { useAssistantContextSource } from "@renderer/features/job-finder/assistant/assistant-provider";
 import {
@@ -63,7 +63,6 @@ import {
   POSTING_LABEL,
 } from "./resume-format";
 import { ResumePane } from "./resume-pane";
-import { ShortlistedCoverLetter } from "./shortlisted-cover-letter";
 import { ShortlistStatusFilter } from "./shortlist-status-filter";
 import { describeError, useResume } from "./use-resume";
 import {
@@ -1383,6 +1382,64 @@ export function ShortlistedScreen() {
     view.job?.id === activeId &&
     !activeRow.application;
 
+  const pageDescriptionId = useId();
+  const pageDescription =
+    tab === "shortlisted"
+      ? "Apply directly or review your resume first. Aggressive resumes require your approval before applying."
+      : "Approved resumes. Apply takes them from here.";
+  const pageActions =
+    list.total > 0 &&
+    selectedCount === 0 &&
+    !showsOnlyReadyJob &&
+    (!shortlistStatus || bulkReadyTotal > 0 || allApplying) ? (
+      <>
+        {bulkReadyTotal > bulkReadyRows.length &&
+        bulkReadyRows.length > 0 ? (
+          // More jobs match than this page shows.
+          <Button
+            disabled={busy !== null || list.loading}
+            onClick={() => void apply("page")}
+            size="toolbar"
+            variant="outline"
+          >
+            {`Apply to the ${jobsText(bulkReadyRows.length)} on this page`}
+          </Button>
+        ) : null}
+        <Button
+          disabled={
+            busy !== null ||
+            list.loading ||
+            counting ||
+            allApplying ||
+            bulkReadyTotal === 0
+          }
+          onClick={() =>
+            void apply(
+              "all",
+              otherReadyJob ? { namedJobId: otherReadyJob.id } : {},
+            )
+          }
+          pending={busy === "apply"}
+          size="toolbar"
+          title={
+            allApplying
+              ? `${applyLabel}. Follow these jobs in Applications.`
+              : otherReadyJob
+                ? `Apply to ${otherReadyJob.title} at ${otherReadyJob.company}`
+                : undefined
+          }
+        >
+          {otherReadyJob ? (
+            <span className="max-w-56 truncate">
+              Apply to {otherReadyJob.company || otherReadyJob.title}
+            </span>
+          ) : (
+            <span className="max-w-64 truncate">{applyLabel}</span>
+          )}
+        </Button>
+      </>
+    ) : null;
+
   return (
     <LockedScreenLayout
       contentClassName="flex flex-col overflow-hidden"
@@ -1394,134 +1451,90 @@ export function ShortlistedScreen() {
         // takes their height, and "Back to the list" brings them back.
         <div
           className={cn(
-            "grid gap-3",
+            "grid gap-2",
             reading.sheet && sheet.open && activeId !== null && "hidden",
           )}
           data-page-chrome-folded={
             reading.sheet && sheet.open && activeId !== null ? "" : undefined
           }
         >
-          <PageHeader
-            actions={
-              list.total > 0 &&
-              selectedCount === 0 &&
-              !showsOnlyReadyJob &&
-              (!shortlistStatus || bulkReadyTotal > 0 || allApplying) ? (
-                <>
-                  {bulkReadyTotal > bulkReadyRows.length &&
-                  bulkReadyRows.length > 0 ? (
-                    // More jobs match than this page shows.
-                    <Button
-                      disabled={busy !== null || list.loading}
-                      onClick={() => void apply("page")}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      {`Apply to the ${jobsText(bulkReadyRows.length)} on this page`}
-                    </Button>
-                  ) : null}
-                  <Button
-                    disabled={
-                      busy !== null ||
-                      list.loading ||
-                      counting ||
-                      allApplying ||
-                      bulkReadyTotal === 0
-                    }
-                    onClick={() =>
-                      void apply(
-                        "all",
-                        otherReadyJob ? { namedJobId: otherReadyJob.id } : {},
-                      )
-                    }
-                    pending={busy === "apply"}
-                    size="toolbar"
-                    title={
-                      allApplying
-                        ? `${applyLabel}. Follow these jobs in Applications.`
-                        : otherReadyJob
-                          ? `Apply to ${otherReadyJob.title} at ${otherReadyJob.company}`
-                          : undefined
-                    }
-                  >
-                    {otherReadyJob ? (
-                      <span className="max-w-56 truncate">
-                        Apply to {otherReadyJob.company || otherReadyJob.title}
+          {/* One bar: the title, the tabs, the status filter and the page's
+              Apply, so the resume below keeps the height a second header
+              row and its gap took. The page's sentence stays the heading's
+              accessible description and its tooltip. */}
+          <header
+            className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-2"
+            data-page-header
+            tabIndex={-1}
+          >
+            <h1
+              aria-describedby={pageDescriptionId}
+              className="shrink-0 font-display text-(length:--text-page-title-compact) font-semibold leading-none tracking-(--tracking-page-title-compact) text-(--headline-primary)"
+              title={pageDescription}
+            >
+              Shortlisted
+            </h1>
+            <p className="sr-only" id={pageDescriptionId}>
+              {pageDescription}
+            </p>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <SegmentedControl<Tab>
+                label="Which shortlisted jobs"
+                variant="tabs"
+                onValueChange={(tab) => {
+                  setSheetOpen(false);
+                  setTab(tab);
+                  setShortlistStatus(undefined);
+                }}
+                options={[
+                  {
+                    value: "shortlisted",
+                    label: (
+                      <span className="flex items-center gap-1.5">
+                        To review
+                        <CountFigure
+                          count={toReview}
+                          known={list.countsKnown}
+                          slot="shortlisted:to-review"
+                        />
+                        {list.countsKnown && withApply > 0 ? (
+                          <span
+                            className="text-xs font-normal text-foreground-muted"
+                            data-shortlisted-with-apply
+                          >
+                            {`+${withApply.toLocaleString()} with Apply`}
+                          </span>
+                        ) : null}
                       </span>
-                    ) : (
-                      <span className="max-w-64 truncate">{applyLabel}</span>
-                    )}
-                  </Button>
-                </>
-              ) : null
-            }
-            description={
-              tab === "shortlisted"
-                ? "Apply directly or review your resume first. Aggressive resumes require your approval before applying."
-                : "Approved resumes. Apply takes them from here."
-            }
-            title="Shortlisted"
-          />
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <SegmentedControl<Tab>
-              className="self-start"
-              label="Which shortlisted jobs"
-              variant="tabs"
-              onValueChange={(tab) => {
-                setSheetOpen(false);
-                setTab(tab);
-                setShortlistStatus(undefined);
-              }}
-              options={[
-                {
-                  value: "shortlisted",
-                  label: (
-                    <span className="flex items-center gap-1.5">
-                      To review
-                      <CountFigure
-                        count={toReview}
-                        known={list.countsKnown}
-                        slot="shortlisted:to-review"
-                      />
-                      {list.countsKnown && withApply > 0 ? (
-                        <span
-                          className="text-xs font-normal text-foreground-muted"
-                          data-shortlisted-with-apply
-                        >
-                          {`+${withApply.toLocaleString()} with Apply`}
-                        </span>
-                      ) : null}
-                    </span>
-                  ),
-                  ariaLabel: `To review ${countText(toReview, list.countsKnown)}${
-                    list.countsKnown && withApply > 0
-                      ? `, plus ${withApply.toLocaleString()} Apply is handling`
-                      : ""
-                  }`,
-                },
-                {
-                  value: "resume",
-                  label: (
-                    <span className="flex items-center gap-1.5">
-                      Approved
-                      <CountFigure
-                        count={approved}
-                        known={list.countsKnown}
-                        slot="shortlisted:approved"
-                      />
-                    </span>
-                  ),
-                  ariaLabel: `Approved ${countText(approved, list.countsKnown)}`,
-                },
-              ]}
-              value={tab}
-            />
-            <ShortlistStatusFilter
-              counts={list.statusCounts}
-              value={shortlistStatus}
-              onChange={setShortlistStatus}
-            />
+                    ),
+                    ariaLabel: `To review ${countText(toReview, list.countsKnown)}${
+                      list.countsKnown && withApply > 0
+                        ? `, plus ${withApply.toLocaleString()} Apply is handling`
+                        : ""
+                    }`,
+                  },
+                  {
+                    value: "resume",
+                    label: (
+                      <span className="flex items-center gap-1.5">
+                        Approved
+                        <CountFigure
+                          count={approved}
+                          known={list.countsKnown}
+                          slot="shortlisted:approved"
+                        />
+                      </span>
+                    ),
+                    ariaLabel: `Approved ${countText(approved, list.countsKnown)}`,
+                  },
+                ]}
+                value={tab}
+              />
+              <ShortlistStatusFilter
+                counts={list.statusCounts}
+                value={shortlistStatus}
+                onChange={setShortlistStatus}
+              />
             </div>
             {tab === "shortlisted" &&
             !list.loading &&
@@ -1628,7 +1641,15 @@ export function ShortlistedScreen() {
                 ) : null}
               </div>
             ) : null}
-          </div>
+            {pageActions ? (
+              <div
+                className="ml-auto flex shrink-0 items-center gap-2"
+                data-page-header-actions
+              >
+                {pageActions}
+              </div>
+            ) : null}
+          </header>
           {overLimit.length > 0 ? (
             <p
               className="max-h-20 overflow-y-auto text-sm text-(--warning-text)"
@@ -1811,15 +1832,6 @@ export function ShortlistedScreen() {
         }}
         detail={
           <div className="flex h-full min-h-0 min-w-0 flex-col">
-            {eligibilityNote && (
-              <p
-                className="mb-2 max-h-24 shrink-0 overflow-auto rounded-lg border border-(--surface-panel-border) px-4 py-2 text-sm text-foreground-soft"
-                data-shortlist-eligibility
-              >
-                <strong className="font-medium text-foreground">Work eligibility. </strong>
-                {eligibilityNote}
-              </p>
-            )}
             <div className="min-h-0 flex-1">
               <ResumePane
                 application={activeRow?.application ?? null}
@@ -1840,15 +1852,10 @@ export function ShortlistedScreen() {
                 onBack={sheet.close}
                 onMoveBack={() => void moveBack()}
                 bulkActive={selectedCount > 0}
+                eligibilityNote={eligibilityNote}
                 view={view}
               />
             </div>
-            <ShortlistedCoverLetter
-              job={
-                activeRow ??
-                (view.job && view.job.id === activeId ? view.job : null)
-              }
-            />
           </div>
         }
         list={

@@ -61,6 +61,16 @@ describe("working signals rest", () => {
       const rule = globalsCss.split(`[data-kept-route="hidden"] ${selector}`)[1];
       expect(rule?.split("}")[0]).toContain("animation: none;");
     }
+    const hiddenBrowserRule = browserPeekCss.split(
+      `[data-kept-route="hidden"] .browser-address.is-working .browser-address-status-dot`,
+    )[1];
+    expect(hiddenBrowserRule?.split("}")[0]).toContain("animation: none;");
+    const reducedBrowser = browserPeekCss.slice(
+      browserPeekCss.indexOf("@media (prefers-reduced-motion: reduce)"),
+    );
+    expect(reducedBrowser).toContain(
+      ".browser-address.is-working .browser-address-status-dot",
+    );
   });
 
   it.each(longLivedSignals)("%s uses a brief animation", (path, marker) => {

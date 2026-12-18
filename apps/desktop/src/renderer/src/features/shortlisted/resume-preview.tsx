@@ -1,5 +1,10 @@
+import {
+  getResumeEntryFieldTargetId,
+  getResumePreviewTargetContext,
+} from "@nestor/contracts";
 import { Minus, Plus } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -9,6 +14,7 @@ import {
 } from "react";
 
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/cn";
 import {
   SegmentedControl,
   type SegmentedControlOption,
@@ -17,8 +23,11 @@ import {
 /** A letter page at 96 px per inch, the size the renderer lays out. */
 export const PAGE_WIDTH = 816;
 export const PAGE_HEIGHT = 1056;
-/** The warm desk around the paper. */
-const DESK_PADDING = 24;
+/**
+ * The warm desk around the paper: enough to read as a sheet on a desk, and
+ * no more, so the paper takes the pane's width and height.
+ */
+const DESK_PADDING = 12;
 const ZOOM_STEPS: readonly number[] = [
   0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
@@ -51,6 +60,48 @@ const READING_KEYS = new Set([
   "End",
   " ",
 ]);
+
+/**
+ * A part of the rendered resume the person clicked: the field it draws
+ * (`targetId`, as `data-resume-editor-target` names it in the editor), and
+ * the section and entry it belongs to. A click on a whole section or entry
+ * has no single field.
+ */
+export interface ResumePreviewTarget {
+  targetId: string | null;
+  sectionId: string | null;
+  entryId: string | null;
+}
+
+const PREVIEW_TARGET_SELECTOR =
+  "[data-resume-target-id], [data-resume-entry-id], [data-resume-section-id]";
+
+/** The editable part under a click in the rendered resume, if any. */
+export function previewTargetAt(
+  node: EventTarget | null,
+): ResumePreviewTarget | null {
+  // The frame's nodes belong to its own window, so no `instanceof Element`.
+  const element =
+    node && typeof (node as Partial<Element>).closest === "function"
+      ? (node as Element).closest<HTMLElement>(PREVIEW_TARGET_SELECTOR)
+      : null;
+  if (!element) return null;
+  const targetId = element.dataset.resumeTargetId ?? null;
+  const context = targetId ? getResumePreviewTargetContext(targetId) : null;
+  const sectionId =
+    element.dataset.resumeSectionId ?? context?.sectionId ?? null;
+  const entryId = element.dataset.resumeEntryId ?? context?.entryId ?? null;
+  // A whole entry opens on its title, the field that names it.
+  return {
+    targetId:
+      targetId ??
+      (sectionId && entryId
+        ? getResumeEntryFieldTargetId(sectionId, entryId, "title")
+        : null),
+    sectionId,
+    entryId,
+  };
+}
 
 /** "fit" follows the pane's width; a number is a fixed scale. */
 export type ResumeZoom = "fit" | number;
@@ -161,9 +212,9 @@ function useDesk(fitOnOpen = false) {
  * default (or the person's last zoom); 100% and zoom in or out by button or
  * by key while the page has focus (+, −, 0 for fit width, 1 for 100%). The
  * page itself is in the tab order, so arrow keys and Page Up/Down read it.
- * The rendered document stays inert (clicks and keys stay with the screen,
- * so ⌘Enter still approves and a link in the resume never navigates the
- * preview).
+ * Given `onSelectTarget`, a click on any line opens that field to edit;
+ * focus and keys still stay with the screen (⌘Enter still approves), and a
+ * link in the resume never navigates the preview.
  */
 export function ResumePaper(
   props: ({ html: string } | { children: ReactNode }) & {
@@ -173,9 +224,18 @@ export function ResumePaper(
     label?: string;
     /** A quiet note at the toolbar's start, after the page count. */
     note?: ReactNode;
+    /** Click-to-edit: the part of the page the person clicked. */
+    onSelectTarget?: ((target: ResumePreviewTarget) => void) | undefined;
+    /** The field being edited, outlined on the page. */
+    selectedTargetId?: string | null | undefined;
   },
 ) {
   const { deskRef, zoom, setZoom, scale } = useDesk(props.fitOnOpen);
+  const note =
+    props.note ??
+    (props.onSelectTarget ? (
+      <span data-resume-click-hint>Click any line to edit it</span>
+    ) : null);
   // The page at the middle of the desk, for "Page 2 of 3".
   const [page, setPage] = useState(1);
 
@@ -220,7 +280,7 @@ export function ResumePaper(
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--resume-preview-frame)">
       <div
         aria-label="Resume zoom"
-        className="flex min-h-10 flex-wrap items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1"
+        className="flex min-h-7 flex-wrap items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-2 py-0"
         role="toolbar"
       >
         <span
@@ -229,15 +289,16 @@ export function ResumePaper(
         >
           {pageText}
         </span>
-        {props.note ? (
-          <span className="min-w-0 truncate text-xs text-foreground-soft">
-            {props.note}
+        {note ? (
+          <span className="min-w-0 flex-1 truncate text-xs text-foreground-soft">
+            {note}
           </span>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
           {/* One current figure: the two presets are the shared segmented
               choice, and the percentage beside − and + is the only number. */}
           <SegmentedControl
+            className="h-7"
             label="Zoom preset"
             onValueChange={(value) => setZoom(value === "fit" ? "fit" : 1)}
             options={ZOOM_PRESETS}
@@ -282,7 +343,7 @@ export function ResumePaper(
         onScroll={onScroll}
         ref={deskRef}
         role="region"
-        style={{ padding: DESK_PADDING }}
+        style={{ padding: `6px ${DESK_PADDING}px` }}
         tabIndex={0}
       >
         {/* Centred when it is smaller than the desk, scrolled when larger:
@@ -300,7 +361,12 @@ export function ResumePaper(
             <PreviewFrames
               html={props.html}
               height={height}
+              onPointerDownInside={() =>
+                deskRef.current?.focus({ preventScroll: true })
+              }
+              onSelectTarget={props.onSelectTarget}
               scale={scale}
+              selectedTargetId={props.selectedTargetId ?? null}
               title={props.label ?? "Resume preview"}
             />
           ) : (
@@ -320,17 +386,76 @@ function PreviewFrames(props: {
   height: number;
   scale: number;
   title: string;
+  onSelectTarget?: ((target: ResumePreviewTarget) => void) | undefined;
+  selectedTargetId: string | null;
+  onPointerDownInside: () => void;
 }) {
   const [visible, setVisible] = useState(props.html);
   const pages = visible === props.html ? [visible] : [visible, props.html];
+  const frames = useRef(new Map<string, HTMLIFrameElement>());
+  // Read when an event arrives, so a frame's listeners, bound once at load,
+  // always call the pane's current handlers.
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const bound = useRef(new WeakSet<Document>());
+  const clickable = Boolean(props.onSelectTarget);
+
+  const bind = useCallback((frame: HTMLIFrameElement) => {
+    const doc = frame.contentDocument;
+    if (!doc) return;
+    markSelected(doc, latest.current.selectedTargetId);
+    if (bound.current.has(doc)) return;
+    bound.current.add(doc);
+    doc.addEventListener("mousedown", (event) => {
+      if (!latest.current.onSelectTarget) return;
+      // Focus stays with the screen (its keys, ⌘Enter), never in the frame,
+      // and a click never starts a text selection on the page.
+      event.preventDefault();
+      latest.current.onPointerDownInside();
+    });
+    doc.addEventListener("click", (event) => {
+      // A link in the resume never navigates the preview.
+      event.preventDefault();
+      const select = latest.current.onSelectTarget;
+      const target = select ? previewTargetAt(event.target) : null;
+      if (select && target) {
+        window.focus();
+        select(target);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    for (const frame of frames.current.values()) {
+      const doc = frame.contentDocument;
+      if (doc) markSelected(doc, props.selectedTargetId);
+    }
+  }, [props.selectedTargetId, visible]);
+
   return (
-    <div className="relative h-full w-full">
+    <div
+      className="relative h-full w-full"
+      data-resume-preview-clickable={clickable ? "true" : undefined}
+    >
       {pages.map((html) => (
         <iframe
           key={html}
           aria-hidden={html !== visible}
-          className="pointer-events-none absolute left-0 top-0 origin-top-left border-0 bg-white"
-          onLoad={html === visible ? undefined : () => setVisible(html)}
+          className={cn(
+            "absolute left-0 top-0 origin-top-left border-0 bg-white",
+            !clickable && "pointer-events-none",
+          )}
+          onLoad={(event) => {
+            const frame = event.currentTarget;
+            bind(frame);
+            if (html !== visible) setVisible(html);
+          }}
+          ref={(node) => {
+            if (node) frames.current.set(html, node);
+            else frames.current.delete(html);
+          }}
           srcDoc={withPaperBackdrop(html)}
           style={{
             height: props.height,
@@ -346,14 +471,30 @@ function PreviewFrames(props: {
   );
 }
 
+/** Outlines the field being edited (the renderer styles `data-resume-selected`). */
+function markSelected(doc: Document, targetId: string | null) {
+  for (const node of doc.querySelectorAll<HTMLElement>(
+    "[data-resume-selected]",
+  ))
+    node.removeAttribute("data-resume-selected");
+  if (!targetId) return;
+  for (const node of doc.querySelectorAll<HTMLElement>(
+    "[data-resume-target-id]",
+  ))
+    if (node.dataset.resumeTargetId === targetId)
+      node.setAttribute("data-resume-selected", "true");
+}
+
 /**
  * The renderer's preview document paints its own canvas (a cool blue-gray
  * fallback outside the app) and pads the page. On the desk the paper is the
  * only surface, so the canvas goes transparent and the page sits flush.
  */
 function withPaperBackdrop(html: string): string {
+  // The frame is the page's full height and never scrolls itself, so the
+  // wheel over the paper scrolls the desk instead of stopping in the frame.
   const style =
-    "<style>html,body.preview-body{background:transparent!important}.preview-shell{padding:0!important}.preview-body .page{box-shadow:none!important}</style>";
+    "<style>html,body.preview-body{background:transparent!important}html,body{overflow:hidden!important}.preview-shell{padding:0!important}.preview-body .page{box-shadow:none!important}</style>";
   return html.includes("</head>")
     ? html.replace("</head>", `${style}</head>`)
     : `${style}${html}`;
@@ -369,12 +510,18 @@ export function ResumePreview(props: {
   /** Draws the preview again after it failed. */
   onRetry?: () => void;
   label?: string;
+  /** Click-to-edit: the part of the page the person clicked. */
+  onSelectTarget?: ((target: ResumePreviewTarget) => void) | undefined;
+  /** The field being edited, outlined on the page. */
+  selectedTargetId?: string | null | undefined;
 }) {
   if (props.preview)
     return (
       <ResumePaper
         html={props.preview.html}
+        onSelectTarget={props.onSelectTarget}
         pageCount={props.preview.pageCount}
+        selectedTargetId={props.selectedTargetId}
         {...(props.label ? { label: props.label } : {})}
       />
     );
@@ -424,7 +571,7 @@ export function ResumePaperSkeleton(props: { label: string }) {
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--resume-preview-frame)"
       data-resume-writing
     >
-      <div className="flex min-h-10 items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1">
+      <div className="flex min-h-8 items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-2 py-0.5">
         <p
           className="flex items-center gap-2 text-xs text-foreground-soft"
           role="status"
@@ -439,7 +586,7 @@ export function ResumePaperSkeleton(props: { label: string }) {
         className="min-h-0 flex-1 overflow-auto"
         data-resume-desk
         ref={deskRef}
-        style={{ padding: DESK_PADDING }}
+        style={{ padding: `6px ${DESK_PADDING}px` }}
       >
         <div
           aria-hidden="true"

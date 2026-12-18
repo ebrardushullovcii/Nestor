@@ -6,6 +6,7 @@ import {
   focusProfileImportSuggestion,
   getNeedsYouSuggestionPath,
   getProfileImportSuggestionDestination,
+  PROFILE_SUGGESTION_FIELD_IDS,
 } from "./profile-import-suggestion-navigation";
 
 function buildCandidate(input: {
@@ -14,9 +15,13 @@ function buildCandidate(input: {
   recordId?: string | null;
   section:
     | "identity"
+    | "contact"
+    | "location"
+    | "skill"
     | "experience"
     | "education"
     | "search_preferences"
+    | "work_eligibility"
     | "answer_bank";
 }) {
   return ResumeImportFieldCandidateSummarySchema.parse({
@@ -273,5 +278,65 @@ describe("profile import suggestion navigation", () => {
       ),
     ).toBe(true);
     expect(document.activeElement).toBe(backgroundTab);
+  });
+});
+
+describe("Edit this lands on the field a suggestion would change", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it.each([
+    ["search_preferences", "employmentTypes", PROFILE_SUGGESTION_FIELD_IDS.employmentTypes],
+    ["search_preferences", "workModes", PROFILE_SUGGESTION_FIELD_IDS.workModes],
+  ] as const)(
+    "focuses the first box in the %s.%s group, not the tab",
+    (section, key, groupId) => {
+      document.body.innerHTML = `
+        <button id="preferences-tab" role="tab">Preferences</button>
+        <fieldset id="${groupId}"><legend>Group</legend>
+          <input type="checkbox" id="first-box" />
+          <input type="checkbox" id="second-box" />
+        </fieldset>`;
+      const scrollIntoView = vi.fn();
+      const group = document.getElementById(groupId)!;
+      group.scrollIntoView = scrollIntoView;
+      expect(
+        focusProfileImportSuggestion(
+          buildCandidate({ id: `${key}-candidate`, key, section }),
+        ),
+      ).toBe(true);
+      expect(scrollIntoView).toHaveBeenCalled();
+      expect(document.activeElement?.id).toBe("first-box");
+    },
+  );
+
+  it.each([
+    ["search_preferences", "jobFamilies", PROFILE_SUGGESTION_FIELD_IDS.jobFamilies],
+    ["search_preferences", "seniorityLevels", PROFILE_SUGGESTION_FIELD_IDS.seniorityLevels],
+    ["skill", "skills", PROFILE_SUGGESTION_FIELD_IDS.skills],
+    ["work_eligibility", "requiresVisaSponsorship", PROFILE_SUGGESTION_FIELD_IDS.requiresVisaSponsorship],
+  ] as const)("focuses the %s.%s control by id", (section, key, id) => {
+    document.body.innerHTML = `<button id="tab" role="tab">Tab</button><input id="${id}" />`;
+    focusProfileImportSuggestion(buildCandidate({ id: key, key, section }));
+    expect(document.activeElement?.id).toBe(id);
+  });
+
+  it.each([
+    ["identity", "middleName", "identity.middleName"],
+    ["identity", "dateOfBirth", "identity.dateOfBirth"],
+    ["identity", "citizenshipCountries", "identity.citizenshipCountries"],
+    ["contact", "secondaryEmail", "identity.secondaryEmail"],
+    ["contact", "backupPhone", "identity.backupPhone"],
+    ["location", "currentCity", "identity.currentCity"],
+    ["location", "currentRegion", "identity.currentRegion"],
+    ["location", "currentCountry", "identity.currentCountry"],
+    ["location", "streetAddress", "identity.streetAddress"],
+    ["location", "postalCode", "identity.postalCode"],
+    ["location", "timeZone", "identity.timeZone"],
+  ] as const)("focuses the %s.%s field by name", (section, key, name) => {
+    document.body.innerHTML = `<button id="basics-tab" role="tab">Basics</button><input name="${name}" id="target" />`;
+    focusProfileImportSuggestion(buildCandidate({ id: key, key, section }));
+    expect(document.activeElement?.id).toBe("target");
   });
 });

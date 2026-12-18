@@ -127,6 +127,7 @@ import {
   reviewQueue,
 } from "./application-send-review";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+import { readCachedFitCompanyApplicationHistory } from "./fit-company-history-cache";
 import {
   createPacingAndQuotaMethods,
   findMatchingSiteQuotaCooldown,
@@ -3040,16 +3041,10 @@ function parseFitOutcomeJson(raw: string | null): ParsedFitOutcome | null {
   return parseFitOutcomeJsonWithCompact(raw, compactFitEvidenceText);
 }
 
-/**
- * Confirmed sends, stopped attempts, and recorded application/send/tracker
- * outcomes for the employers in a fit batch, including recorded form URLs
- * from application_details and send_outcomes.
- */
-export function readFitCompanyApplicationHistory(
+function buildFitCompanyApplicationHistoryMap(
   store: JobStore,
-  companies: readonly string[],
-) {
-  const names = new Set(companies.map(normalizeEmployerKey).filter(Boolean));
+  filterNames?: ReadonlySet<string>,
+): Map<string, FitCompanyApplicationHistory> {
   type MutableFitHistory = {
     priorPostingReads: Array<
       NonNullable<FitCompanyApplicationHistory["priorPostingReads"]>[number]
@@ -3092,7 +3087,8 @@ export function readFitCompanyApplicationHistory(
     }>;
   };
   const working = new Map<string, MutableFitHistory>();
-  if (!names.size) return new Map<string, FitCompanyApplicationHistory>();
+  const matchesCompany = (name: string): boolean =>
+    Boolean(name) && (!filterNames || filterNames.has(name));
 
   const getFacts = (name: string): MutableFitHistory => {
     let facts = working.get(name);
@@ -3207,7 +3203,7 @@ export function readFitCompanyApplicationHistory(
 
   for (const row of rows) {
     const name = normalizeEmployerKey(row.company);
-    if (!names.has(name)) continue;
+    if (!matchesCompany(name)) continue;
     const safeUrl = safePostingUrl(row.url);
     const safeApplyUrl = safeApplyPostingUrl(row.apply_url);
     const known = registerKnownUrls(row.job_id, safeUrl, safeApplyUrl);
@@ -3296,24 +3292,45 @@ export function readFitCompanyApplicationHistory(
   // Include effective recorded send_outcomes (submitted, not_submitted, and
   // unresolved uncertain sends) for matching employers, skipping historical
   // revisions superseded in send_keys and stale uncertain rows.
-  const readLedgerJob = store.sql(
-    "SELECT id, company, title, url, apply_url FROM jobs WHERE id = ?",
-  );
-  const ledgerRows = effectiveLedgerOutcomes(store.sql).flatMap((entry) => {
+  const effectiveOutcomes = effectiveLedgerOutcomes(store.sql);
+  const ledgerJobIds = new Set<number>();
+  for (const entry of effectiveOutcomes) {
+    const jobId = parseCanonicalJobId(entry.jobId);
+    if (jobId !== null) ledgerJobIds.add(jobId);
+  }
+  const ledgerJobsById = new Map<
+    number,
+    {
+      id: number;
+      company: string;
+      title: string;
+      url: string;
+      apply_url: string | null;
+    }
+  >();
+  if (ledgerJobIds.size > 0) {
+    const fetched = store
+      .sql(
+        `SELECT id, company, title, url, apply_url
+         FROM jobs
+         WHERE id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify([...ledgerJobIds])) as {
+      id: number;
+      company: string;
+      title: string;
+      url: string;
+      apply_url: string | null;
+    }[];
+    for (const job of fetched) ledgerJobsById.set(job.id, job);
+  }
+  const ledgerRows = effectiveOutcomes.flatMap((entry) => {
     const jobId = parseCanonicalJobId(entry.jobId);
     if (jobId === null) return [];
-    const job = readLedgerJob.get(jobId) as
-      | {
-          id: number;
-          company: string;
-          title: string;
-          url: string;
-          apply_url: string | null;
-        }
-      | undefined;
+    const job = ledgerJobsById.get(jobId);
     if (!job) return [];
     const name = normalizeEmployerKey(job.company);
-    if (!names.has(name)) return [];
+    if (!matchesCompany(name)) return [];
     const parsed = parseFitOutcomeJson(entry.value);
     if (!parsed) return [];
     if (parsed.outcome !== "outcome_uncertain") {
@@ -3456,20 +3473,34 @@ export function readFitCompanyApplicationHistory(
     applied_at: number | null;
   }[];
 
-  for (const row of trackerRows) {
+  const matchingTrackerRows = trackerRows.filter((row) =>
+    matchesCompany(normalizeEmployerKey(row.company)),
+  );
+  const trackerEventsByJobId = new Map<
+    number,
+    Array<{ kind: string; title: string; body: string | null }>
+  >();
+  if (matchingTrackerRows.length > 0) {
+    const allTrackerEvents = store
+      .sql(
+        "SELECT job_id, kind, title, body FROM tracker_events ORDER BY at DESC, id DESC",
+      )
+      .all() as {
+      job_id: number;
+      kind: string;
+      title: string;
+      body: string | null;
+    }[];
+    for (const ev of allTrackerEvents) {
+      const list = trackerEventsByJobId.get(ev.job_id);
+      if (list) list.push(ev);
+      else trackerEventsByJobId.set(ev.job_id, [ev]);
+    }
+  }
+
+  for (const row of matchingTrackerRows) {
     const name = normalizeEmployerKey(row.company);
-    if (!names.has(name)) continue;
-    const events = (
-      store
-        .sql(
-          "SELECT kind, title, body FROM tracker_events WHERE job_id = ? ORDER BY at DESC, id DESC",
-        )
-        .all(row.job_id) as {
-        kind: string;
-        title: string;
-        body: string | null;
-      }[]
-    )
+    const events = (trackerEventsByJobId.get(row.job_id) ?? [])
       .map(sanitizeTrackerEventForFit)
       .filter(Boolean);
     const facts = getFacts(name);
@@ -3543,7 +3574,7 @@ export function readFitCompanyApplicationHistory(
   }[];
   for (const row of reads) {
     const name = normalizeEmployerKey(row.company);
-    if (!names.has(name)) continue;
+    if (!matchesCompany(name)) continue;
     const result = readResumePostingResult(row.posting_result_json, row.error);
     if (!result) continue;
     const url = safePostingUrl(row.url);
@@ -3577,6 +3608,25 @@ export function readFitCompanyApplicationHistory(
     });
   }
   return history;
+}
+
+/**
+ * Confirmed sends, stopped attempts, and recorded application/send/tracker
+ * outcomes for the employers in a fit batch, including recorded form URLs
+ * from application_details and send_outcomes.
+ */
+export function readFitCompanyApplicationHistory(
+  store: JobStore,
+  companies: readonly string[],
+) {
+  const names = new Set(companies.map(normalizeEmployerKey).filter(Boolean));
+  if (!names.size) return new Map<string, FitCompanyApplicationHistory>();
+
+  return readCachedFitCompanyApplicationHistory(
+    store,
+    names,
+    buildFitCompanyApplicationHistoryMap,
+  );
 }
 
 export function readSameUrlSendLedgerMatches(

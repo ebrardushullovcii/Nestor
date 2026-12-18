@@ -57,18 +57,35 @@ const sectionDestination: Record<
   },
 };
 
+// Every field a resume suggestion can name, mapped to the control that edits
+// it, so Edit this lands on that control. A field missing here fell back to
+// the tab button the person was already on, and Edit this did nothing.
 const scalarFieldNameByTarget: Record<string, string> = {
   "identity.fullName": "identity.firstName",
+  "identity.firstName": "identity.firstName",
+  "identity.middleName": "identity.middleName",
+  "identity.lastName": "identity.lastName",
   "identity.headline": "identity.headline",
   "identity.summary": "summary.fullSummary",
   "identity.yearsExperience": "identity.yearsExperience",
+  "identity.dateOfBirth": "identity.dateOfBirth",
+  "identity.citizenshipCountries": "identity.citizenshipCountries",
+  "identity.timeZone": "identity.timeZone",
   "contact.email": "identity.email",
+  "contact.secondaryEmail": "identity.secondaryEmail",
   "contact.phone": "identity.phone",
+  "contact.backupPhone": "identity.backupPhone",
   "contact.linkedinUrl": "identity.linkedinUrl",
   "contact.portfolioUrl": "identity.portfolioUrl",
   "contact.personalWebsiteUrl": "identity.personalWebsiteUrl",
   "contact.githubUrl": "identity.githubUrl",
   "location.currentLocation": "identity.currentCity",
+  "location.currentCity": "identity.currentCity",
+  "location.currentRegion": "identity.currentRegion",
+  "location.currentCountry": "identity.currentCountry",
+  "location.streetAddress": "identity.streetAddress",
+  "location.postalCode": "identity.postalCode",
+  "location.timeZone": "identity.timeZone",
   "search_preferences.compensation": "minimumSalaryUsd",
   "search_preferences.salaryCurrency": "salaryCurrency",
   "narrative.professionalStory": "narrative.professionalStory",
@@ -80,16 +97,58 @@ const scalarFieldNameByTarget: Record<string, string> = {
   "application_identity.preferredPhone": "applicationIdentity.preferredPhone",
   "work_eligibility.authorizedWorkCountries":
     "eligibility.authorizedWorkCountries",
-  "work_eligibility.requiresVisaSponsorship":
-    "eligibility.requiresVisaSponsorship",
+  "work_eligibility.preferredRelocationRegions":
+    "eligibility.preferredRelocationRegions",
+  "work_eligibility.noticePeriodDays": "eligibility.noticePeriodDays",
+  "work_eligibility.availableStartDate": "eligibility.availableStartDate",
+  "work_eligibility.securityClearance": "eligibility.securityClearance",
+  "work_eligibility.workAuthorizationInOwnWords":
+    "eligibility.workAuthorizationInOwnWords",
 };
 
+/** Controls that carry no form `name` (lists, checkbox groups, selects). */
+export const PROFILE_SUGGESTION_FIELD_IDS = {
+  targetRoles: "profile-setup-field-search-preferences-target-roles",
+  locations: "profile-setup-field-search-preferences-locations",
+  workModes: "profile-setup-field-search-preferences-work-modes",
+  employmentTypes: "profile-field-search-preferences-employment-types",
+  jobFamilies: "profile-field-search-preferences-job-families",
+  seniorityLevels: "profile-field-search-preferences-seniority-levels",
+  skills: "profile-field-main-skills",
+  requiresVisaSponsorship:
+    "profile-setup-field-eligibility-requires-visa-sponsorship",
+  remoteEligible: "profile-setup-field-eligibility-remote-eligible",
+} as const;
+
 const fixedElementIdByTarget: Record<string, string> = {
-  "search_preferences.targetRoles":
-    "profile-setup-field-search-preferences-target-roles",
-  "search_preferences.locations":
-    "profile-setup-field-search-preferences-locations",
+  "search_preferences.targetRoles": PROFILE_SUGGESTION_FIELD_IDS.targetRoles,
+  "search_preferences.locations": PROFILE_SUGGESTION_FIELD_IDS.locations,
+  "search_preferences.workModes": PROFILE_SUGGESTION_FIELD_IDS.workModes,
+  "search_preferences.employmentTypes":
+    PROFILE_SUGGESTION_FIELD_IDS.employmentTypes,
+  "search_preferences.jobFamilies": PROFILE_SUGGESTION_FIELD_IDS.jobFamilies,
+  "search_preferences.seniorityLevels":
+    PROFILE_SUGGESTION_FIELD_IDS.seniorityLevels,
+  "skill.skills": PROFILE_SUGGESTION_FIELD_IDS.skills,
+  "work_eligibility.requiresVisaSponsorship":
+    PROFILE_SUGGESTION_FIELD_IDS.requiresVisaSponsorship,
+  "work_eligibility.remoteEligible":
+    PROFILE_SUGGESTION_FIELD_IDS.remoteEligible,
 };
+
+const FOCUSABLE_SELECTOR =
+  'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * A group (a fieldset of checkboxes) takes no focus itself; its first control
+ * does, so the keyboard lands where the person can change the value.
+ */
+function focusableWithin(target: HTMLElement): HTMLElement {
+  if (!(target instanceof HTMLFieldSetElement)) {
+    return target;
+  }
+  return target.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? target;
+}
 
 /**
  * The editor row an imported record is drafted in: its target record, or —
@@ -194,6 +253,6 @@ export function focusProfileImportSuggestion(
       block: "center",
     });
   }
-  target.focus({ preventScroll: true });
+  focusableWithin(target).focus({ preventScroll: true });
   return true;
 }

@@ -1,5 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import {
+  JOBS_CHANGED_CHANNEL,
+  JOBS_SUBSCRIBE_CHANNEL,
   JobSearchSettingsSchema,
   SelectedFitPreviewResultSchema,
 } from "@nestor/contracts";
@@ -308,5 +310,82 @@ it("stops an interrupted running search while the search service is booting and 
     expect(service.stop).toHaveBeenCalledOnce();
   } finally {
     off();
+  }
+});
+
+it("coalesces rapid background jobs:changed bursts while flushing interactive mutations immediately", async () => {
+  vi.useFakeTimers();
+  try {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const sent: Array<{ channel: string; payload: unknown }> = [];
+    const mainFrame = {};
+    const sender = {
+      mainFrame,
+      isDestroyed: () => false,
+      once: vi.fn(),
+      send: (channel: string, payload: unknown) => {
+        sent.push({ channel, payload });
+      },
+    };
+    commands.registerJobRoutes({
+      handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
+        handlers.set(channel, fn);
+      },
+    } as unknown as IpcMain);
+    const subscribe = handlers.get(JOBS_SUBSCRIBE_CHANNEL)!;
+    subscribe({ senderFrame: mainFrame, sender });
+
+    store.notify({ cause: "found", stages: ["found"], ids: [1], searchId: "s1" });
+    store.notify({ cause: "found", stages: ["hidden"], ids: [2], searchId: "s1" });
+    store.notify({ cause: "fit", stages: ["found"], ids: [1], searchId: null });
+    store.notify({ cause: "fit", stages: ["found"], ids: [2], searchId: null });
+
+    // Background bursts stay buffered within the coalesce window.
+    expect(
+      sent.filter((item) => item.channel === JOBS_CHANGED_CHANNEL),
+    ).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(commands.JOBS_CHANGED_COALESCE_MS);
+    const coalesced = sent
+      .filter((item) => item.channel === JOBS_CHANGED_CHANNEL)
+      .map((item) => item.payload);
+    expect(coalesced).toEqual([
+      {
+        cause: "found",
+        stages: ["found", "hidden"],
+        ids: [1, 2],
+        searchId: "s1",
+      },
+      {
+        cause: "fit",
+        stages: ["found"],
+        ids: [1, 2],
+        searchId: null,
+      },
+    ]);
+
+    // Interactive mutations flush any queued burst first and deliver immediately.
+    sent.length = 0;
+    store.notify({ cause: "found", stages: ["found"], ids: [3], searchId: "s1" });
+    store.notify({
+      cause: "move",
+      stages: ["found", "shortlisted"],
+      ids: [3],
+      searchId: null,
+    });
+    const immediate = sent
+      .filter((item) => item.channel === JOBS_CHANGED_CHANNEL)
+      .map((item) => item.payload);
+    expect(immediate).toEqual([
+      { cause: "found", stages: ["found"], ids: [3], searchId: "s1" },
+      {
+        cause: "move",
+        stages: ["found", "shortlisted"],
+        ids: [3],
+        searchId: null,
+      },
+    ]);
+  } finally {
+    vi.useRealTimers();
   }
 });

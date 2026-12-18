@@ -88,7 +88,7 @@ function stopLine(r: NeedsYouTriageCommandOutput<"skip_needs_you">): string {
     return `Stopped ${plural(r.skipped, "older application", "older applications")}. Nothing was sent.`;
   if (r.closedItems)
     return `Closed ${plural(r.closedItems, "older item", "older items")}.`;
-  return "Nothing stopped: these applications are running or waiting for a sent form’s proof.";
+  return "Nothing stopped: these applications are running, checking in the background, or waiting for a sent form’s proof.";
 }
 
 function answerReceipt(
@@ -340,7 +340,7 @@ export function TriageWorkbench(props: {
         () => runTriage("skip_needs_you", { taskIds: [...ids] }),
         (result) => {
           const kept = result.kept
-            ? ` ${plural(result.kept, "application is", "applications are")} left as they are: running, waiting for a sent form's proof, or closed.`
+            ? ` ${plural(result.kept, "application was left as it is", "applications were left as they are")}: running or checking in the background, waiting for a sent form's proof, or closed.`
             : "";
           if (result.skipped)
             return `Skipped ${plural(result.skipped, "application", "applications")}.${kept}`;

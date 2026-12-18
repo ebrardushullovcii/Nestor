@@ -35,6 +35,7 @@ Options:
   --no-sign             Force CSC_IDENTITY_AUTO_DISCOVERY=false (default unless CSC_LINK is set)
   --sign                Allow code-signing certificate discovery
   --install-dir <path>  Override target install directory
+  --without-dogfood     Override the required pnpm dogfood verdict check (prints warning)
   -h, --help            Show this help text
 `;
 
@@ -46,6 +47,7 @@ export function parseInstallArgs(argv = []) {
     noSign: false,
     sign: false,
     installDir: null,
+    withoutDogfood: false,
     help: false,
   };
 
@@ -62,6 +64,8 @@ export function parseInstallArgs(argv = []) {
       options.noSign = true;
     } else if (arg === "--sign") {
       options.sign = true;
+    } else if (arg === "--without-dogfood") {
+      options.withoutDogfood = true;
     } else if (arg === "-h" || arg === "--help") {
       options.help = true;
     } else if (arg === "--install-dir") {
@@ -297,6 +301,276 @@ export function readDesktopVersion(desktopDir = defaultDesktopDir) {
   return typeof pkg.version === "string" && pkg.version.trim()
     ? pkg.version.trim()
     : "0.1.0";
+}
+
+export function readGitHeadSha(repoRoot = defaultRepoRoot) {
+  try {
+    return execFileSync("git", ["-C", repoRoot, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+export function readGitWorktreeDirty(repoRoot = defaultRepoRoot) {
+  try {
+    const status = execFileSync("git", ["-C", repoRoot, "status", "--porcelain"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return status.length > 0;
+  } catch {
+    return null;
+  }
+}
+
+function defaultDogfoodSearchDirs({
+  env = process.env,
+  homeDir = os.homedir(),
+  platform = process.platform,
+} = {}) {
+  const dirs = [];
+  const workEnv = String(env.NESTOR_VERIFY_WORK ?? "").trim();
+  if (workEnv) {
+    dirs.push(path.join(workEnv, "dogfood"));
+  } else {
+    dirs.push(path.join(homeDir, "Projects", "nestor-agent-work", "dogfood"));
+    if (platform === "win32") {
+      dirs.push("D:\\Projects-Personal\\nestor-agent-work\\dogfood");
+    }
+  }
+  return [...new Set(dirs)];
+}
+
+function collectVerdictCandidates({
+  env = process.env,
+  homeDir = os.homedir(),
+  platform = process.platform,
+  searchDirs = null,
+} = {}) {
+  const explicit = String(env.NESTOR_DOGFOOD_VERDICT ?? "").trim();
+  if (explicit) {
+    return {
+      explicitPath: explicit,
+      searchedLocations: [explicit],
+      files: existsSync(explicit) ? [explicit] : [],
+    };
+  }
+
+  const dirs =
+    searchDirs ?? defaultDogfoodSearchDirs({ env, homeDir, platform });
+  const files = [];
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue;
+    const direct = path.join(dir, "verdict.json");
+    if (existsSync(direct)) files.push(direct);
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const nested = path.join(dir, entry.name, "verdict.json");
+        if (existsSync(nested)) files.push(nested);
+      }
+    } catch {
+      /* Ignore unreadable directory. */
+    }
+  }
+  return {
+    explicitPath: null,
+    searchedLocations: dirs,
+    files,
+  };
+}
+
+function hasDisqualifyingSummary(verdict) {
+  const s = verdict?.summary;
+  if (!s || typeof s !== "object") return false;
+  return (
+    Number(s.FAIL ?? 0) > 0 ||
+    Number(s.HARNESS_ERROR ?? 0) > 0 ||
+    Number(s.INCONCLUSIVE ?? 0) > 0
+  );
+}
+
+export function findDogfoodVerdict({
+  headSha,
+  platform = process.platform,
+  requiredMode = "full",
+  env = process.env,
+  homeDir = os.homedir(),
+  searchDirs = null,
+} = {}) {
+  const { searchedLocations, files } = collectVerdictCandidates({
+    env,
+    homeDir,
+    platform,
+    searchDirs,
+  });
+
+  const matching = [];
+  for (const filePath of files) {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+      if (!parsed || typeof parsed !== "object") continue;
+      if (parsed.sha !== headSha || parsed.platform !== platform) continue;
+      const finishedMs = Date.parse(String(parsed.finishedAt ?? "")) || 0;
+      let mtimeMs = 0;
+      try {
+        mtimeMs = statSync(filePath).mtimeMs;
+      } catch {
+        /* Ignore stat failure. */
+      }
+      matching.push({
+        filePath,
+        verdict: parsed,
+        sortKey: finishedMs || mtimeMs,
+      });
+    } catch {
+      /* Ignore malformed JSON. */
+    }
+  }
+
+  matching.sort((a, b) => b.sortKey - a.sortKey);
+
+  if (matching.length === 0) {
+    return {
+      ok: false,
+      verdictPath: null,
+      verdict: null,
+      reason: `No passing "${requiredMode ?? "any"}" verdict.json found for commit ${headSha} on ${platform}.`,
+      searchedLocations,
+    };
+  }
+
+  // NEVER accept an older PASS if the latest verdict for this commit + platform FAILED!
+  const latestAny = matching[0];
+  if (
+    latestAny.verdict.passed !== true ||
+    hasDisqualifyingSummary(latestAny.verdict)
+  ) {
+    return {
+      ok: false,
+      verdictPath: latestAny.filePath,
+      verdict: latestAny.verdict,
+      reason: `Latest matching verdict FAILED (${latestAny.filePath}); an older PASS cannot override a newer FAIL.`,
+      searchedLocations,
+    };
+  }
+
+  const modeMatching = requiredMode
+    ? matching.filter((entry) => entry.verdict.mode === requiredMode)
+    : matching;
+
+  if (modeMatching.length === 0) {
+    return {
+      ok: false,
+      verdictPath: latestAny.filePath,
+      verdict: latestAny.verdict,
+      reason: `No "${requiredMode}" verdict.json found for commit ${headSha} on ${platform} (latest verdict was mode="${latestAny.verdict.mode ?? "unknown"}").`,
+      searchedLocations,
+    };
+  }
+
+  const latestRequired = modeMatching[0];
+  if (
+    latestRequired.verdict.passed !== true ||
+    hasDisqualifyingSummary(latestRequired.verdict)
+  ) {
+    return {
+      ok: false,
+      verdictPath: latestRequired.filePath,
+      verdict: latestRequired.verdict,
+      reason: `Latest "${requiredMode}" verdict FAILED (${latestRequired.filePath}).`,
+      searchedLocations,
+    };
+  }
+
+  if (latestRequired.verdict.dirty === true) {
+    return {
+      ok: false,
+      verdictPath: latestRequired.filePath,
+      verdict: latestRequired.verdict,
+      reason: `Latest "${requiredMode}" verdict was recorded on a dirty worktree (${latestRequired.filePath}). Commit changes and re-run dogfood.`,
+      searchedLocations,
+    };
+  }
+
+  return {
+    ok: true,
+    verdictPath: latestRequired.filePath,
+    verdict: latestRequired.verdict,
+    searchedLocations,
+  };
+}
+
+export function verifyDogfoodGate({
+  options = {},
+  headSha,
+  isDirty = false,
+  platform = process.platform,
+  requiredMode = "full",
+  env = process.env,
+  homeDir = os.homedir(),
+  searchDirs = null,
+  stderr = process.stderr,
+} = {}) {
+  if (options.withoutDogfood) {
+    stderr.write(
+      [
+        "========================================================================",
+        "WARNING: Installing Nestor WITHOUT a passing pnpm dogfood verdict",
+        "(--without-dogfood override active). Do NOT call this build ready.",
+        "========================================================================",
+        "",
+      ].join("\n"),
+    );
+    return { bypassed: true, verdictPath: null };
+  }
+
+  if (!headSha) {
+    throw new Error(
+      [
+        "Cannot verify pnpm dogfood receipt: unable to determine git HEAD SHA.",
+        "Run `pnpm dogfood --full --data <real-profile-copy> --video` first, or pass --without-dogfood to override.",
+      ].join("\n"),
+    );
+  }
+
+  if (isDirty) {
+    throw new Error(
+      [
+        "Install blocked: git working tree has uncommitted changes (git status --porcelain is non-empty).",
+        "An uncommitted edit cannot reuse an older commit's PASS receipt.",
+        "Commit your changes and run `pnpm dogfood --full --data <real-profile-copy> --video` on the clean commit,",
+        "or pass --without-dogfood to override locally with a warning.",
+      ].join("\n"),
+    );
+  }
+
+  const result = findDogfoodVerdict({
+    headSha,
+    platform,
+    requiredMode,
+    env,
+    homeDir,
+    searchDirs,
+  });
+  if (!result.ok) {
+    throw new Error(
+      [
+        `Install blocked: ${result.reason}`,
+        `Searched: ${result.searchedLocations.join(", ")}`,
+        `Required: latest clean verdict.json with sha="${headSha}", platform="${platform}", mode="${requiredMode}", passed=true.`,
+        "Run:",
+        "  pnpm dogfood --full --data <real-profile-copy> --video",
+        "  (or set NESTOR_DOGFOOD_VERDICT=<path> to a matching full PASS receipt)",
+        "To bypass locally with a loud warning, re-run with --without-dogfood.",
+      ].join("\n"),
+    );
+  }
+
+  return { bypassed: false, verdictPath: result.verdictPath, verdict: result.verdict };
 }
 
 export function buildInstallPlan({
@@ -826,6 +1100,20 @@ export async function main(argv = process.argv.slice(2)) {
   if (options.dryRun) {
     process.stdout.write(`${formatDryRunPlan(plan)}\n`);
     return;
+  }
+
+  const dogfoodCheck = verifyDogfoodGate({
+    options,
+    headSha: readGitHeadSha(plan.repoRoot),
+    isDirty: readGitWorktreeDirty(plan.repoRoot) === true,
+    platform: plan.platform,
+    requiredMode: "full",
+    env: process.env,
+  });
+  if (!dogfoodCheck.bypassed && dogfoodCheck.verdictPath) {
+    process.stdout.write(
+      `Verified passing dogfood receipt: ${dogfoodCheck.verdictPath}\n`,
+    );
   }
 
   assertNotRunning(plan.platform, plan.installTarget);

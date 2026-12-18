@@ -27,12 +27,31 @@ import type { ProfileEditorValues } from "../../lib/profile-editor";
 import { PreferenceList } from "../preference-list";
 import { StatusBadge } from "../status-badge";
 import { ProfileImportSuggestionList } from "./profile-import-suggestion-list";
+import { formatProfileSetupReviewValue } from "./setup/profile-setup-screen-helpers";
 import { ProfileTextarea } from "./profile-form-primitives";
 import { ProfileTimelineRepairList } from "./profile-timeline-repair-list";
 import { getResumeImportStageFallbackSummary } from "./resume-import-quality-note";
 import { ResumeImportProgress } from "./resume-import-progress";
 import { resumeReadRefusedMessage } from "@renderer/features/needs-you/ai-account-import-message";
 import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
+
+/**
+ * A resume suggestion with something to confirm. Older imports stored
+ * suggestions for fields where the resume had no value; the review mapping
+ * skips them (no proposed value) and the profile tab hides their cards, so
+ * they are neither counted nor listed here. A choice between readings still
+ * has something to pick, so it stays.
+ */
+export function isActionableResumeImportCandidate(
+  candidate: Pick<ResumeImportFieldCandidateSummary, "value"> & {
+    conflictChoices?: readonly unknown[] | null;
+  },
+): boolean {
+  return (
+    (candidate.conflictChoices?.length ?? 0) >= 2 ||
+    Boolean(formatProfileSetupReviewValue(candidate.value)?.trim())
+  );
+}
 
 const PROFILE_PLACEHOLDER_HEADLINE = PROFILE_SETUP_PLACEHOLDER_HEADLINE;
 const PROFILE_PLACEHOLDER_SUMMARY = PROFILE_SETUP_PLACEHOLDER_SUMMARY;
@@ -343,7 +362,7 @@ export function ProfileResumePanel({
   isProfileReady = false,
   isAnalyzeProfilePending,
   isImportResumePending,
-  latestResumeImportReviewCandidates,
+  latestResumeImportReviewCandidates: allResumeImportReviewCandidates,
   resumeImportProgress,
   latestResumeImportRun,
   onAnalyzeProfileFromResume,
@@ -355,6 +374,9 @@ export function ProfileResumePanel({
   profile,
 }: ProfileResumePanelProps) {
   const aiAccount = useAiAccountRefusals()[0] ?? null;
+  // Count and list only the suggestions shown as cards.
+  const latestResumeImportReviewCandidates =
+    allResumeImportReviewCandidates.filter(isActionableResumeImportCandidate);
   const resumeAnalysisSummary = formatResumeAnalysisSummary(profile);
   const resumeTextReadyToAnalyze =
     sourceInfo?.hasResumeText ??

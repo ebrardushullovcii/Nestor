@@ -268,7 +268,7 @@ function finalResume(
   });
 }
 
-test("runs up to six concurrent final PDF renders by default without queuing or self-limit warnings", async () => {
+test("bounds default concurrent final PDF renders to at most 2 hidden BrowserWindows without dropping queued resumes", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const releases: Array<(buffer: Buffer) => void> = [];
   mocks.print.mockImplementation(
@@ -276,10 +276,16 @@ test("runs up to six concurrent final PDF renders by default without queuing or 
   );
   const renders = Array.from({ length: 6 }, () => finalResume());
   await flush();
-  expect(mocks.windows).toHaveLength(6);
-  expect(mocks.maximumWindows).toBe(6);
-  for (const release of releases) release(Buffer.from("synthetic PDF"));
+  expect(mocks.windows).toHaveLength(2);
+  expect(mocks.maximumWindows).toBe(2);
+  for (let i = 0; i < 6; i += 2) {
+    releases[i]!(Buffer.from(`synthetic PDF ${i}`));
+    releases[i + 1]!(Buffer.from(`synthetic PDF ${i + 1}`));
+    await flush();
+  }
   await Promise.all(renders);
+  expect(mocks.windows).toHaveLength(6);
+  expect(mocks.maximumWindows).toBe(2);
   expect(mocks.windows.every((window) => window.destroyed)).toBe(true);
   expect(
     warn.mock.calls.filter(([line]) =>
@@ -288,8 +294,8 @@ test("runs up to six concurrent final PDF renders by default without queuing or 
   ).toEqual([]);
 });
 
-test("scales PDF render concurrency dynamically with configured parallelism up to applyAtOnce", async () => {
-  let limit = 4;
+test("scales PDF render concurrency dynamically up to the 2-window UI safety cap", async () => {
+  let limit = 1;
   const scaledManager = createLocalJobFinderDocumentManager({
     outputDirectory: "/scaled-synthetic-output",
     maxConcurrentPdfRenders: () => limit,
@@ -298,25 +304,28 @@ test("scales PDF render concurrency dynamically with configured parallelism up t
   mocks.print.mockImplementation(
     () => new Promise<Buffer>((resolve) => releases.push(resolve)),
   );
-  const firstBatch = Array.from({ length: 4 }, () =>
-    finalResume(undefined, scaledManager),
-  );
-  const fifth = finalResume(undefined, scaledManager);
+  const first = finalResume(undefined, scaledManager);
+  const second = finalResume(undefined, scaledManager);
+  const third = finalResume(undefined, scaledManager);
+  await flush();
+  expect(mocks.windows).toHaveLength(1);
+  expect(mocks.maximumWindows).toBe(1);
+
+  // Raising Speed to Maximum (8) wakes queued renders up to the 2-window cap.
+  limit = 8;
+  const fourth = finalResume(undefined, scaledManager);
+  await flush();
+  expect(mocks.windows).toHaveLength(2);
+  expect(mocks.maximumWindows).toBe(2);
+
+  releases[0]!(Buffer.from("synthetic PDF 1"));
+  releases[1]!(Buffer.from("synthetic PDF 2"));
   await flush();
   expect(mocks.windows).toHaveLength(4);
-  expect(mocks.maximumWindows).toBe(4);
-
-  // Raising Speed to Maximum (8) wakes queued renders and admits new ones up to 8.
-  limit = 8;
-  const moreBatch = Array.from({ length: 3 }, () =>
-    finalResume(undefined, scaledManager),
-  );
-  await flush();
-  expect(mocks.windows).toHaveLength(8);
-  expect(mocks.maximumWindows).toBe(8);
-
-  for (const release of releases) release(Buffer.from("synthetic PDF"));
-  await Promise.all([...firstBatch, fifth, ...moreBatch]);
+  expect(mocks.maximumWindows).toBe(2);
+  releases[2]!(Buffer.from("synthetic PDF 3"));
+  releases[3]!(Buffer.from("synthetic PDF 4"));
+  await Promise.all([first, second, third, fourth]);
   expect(mocks.windows.every((window) => window.destroyed)).toBe(true);
 });
 

@@ -1740,4 +1740,95 @@ describe("daily run SQLite store", () => {
       store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(closedId),
     ).toEqual({ fit_stale: 0 });
   });
+
+  it("migrates legacy daily_run_cycles CHECK constraints to allow phase='scoring' while keeping all linked rows intact", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "daily-phase-migration-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "jobs.sqlite");
+    const store = openJobStore(file);
+    const initialDaily = createDailyRunStore(store);
+    const [queuedId, shortlistedId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(201), makeJob(202)],
+    }).added as [number, number];
+    const cycle = initialDaily.startCycle({
+      id: "legacy_cycle_1",
+      trigger: "manual",
+      startedAtMs: 1_700_000_000_000,
+    });
+    initialDaily.shortlistWave(cycle.id, [queuedId, shortlistedId]);
+    const resumes = createResumeStore(store);
+    const lease = resumes.startWritingLease(queuedId, "original")!;
+    resumes.finishWriting(queuedId, null, lease);
+    const apps = createApplicationStore(store);
+    const applied = apps.applyJobs(
+      { selection: { ids: [queuedId] }, bulk: true, quietNeedsYou: true },
+      "confirm_before_submit",
+    );
+    expect(applied.queuedJobIds).toEqual([queuedId]);
+
+    // Rewrite daily_run_cycles with the pre-scoring CHECK constraint to simulate
+    // an existing production SQLite file opened on the upgraded build.
+    store.db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN IMMEDIATE;
+      CREATE TABLE daily_run_cycles_legacy (
+        id TEXT PRIMARY KEY,
+        trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'catch_up', 'manual')),
+        status TEXT NOT NULL CHECK (status IN ('running', 'paused', 'completed', 'stopped', 'failed')),
+        phase TEXT NOT NULL CHECK (phase IN ('idle', 'searching', 'shortlisting', 'writing_resumes', 'applying', 'paused', 'stopping')),
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        search_id TEXT,
+        found_count INTEGER NOT NULL DEFAULT 0,
+        shortlisted_count INTEGER NOT NULL DEFAULT 0,
+        applied_count INTEGER NOT NULL DEFAULT 0,
+        sent_count INTEGER NOT NULL DEFAULT 0,
+        needs_you_count INTEGER NOT NULL DEFAULT 0,
+        skipped_blocked_employers_count INTEGER NOT NULL DEFAULT 0,
+        skipped_cap_count INTEGER NOT NULL DEFAULT 0,
+        error TEXT
+      );
+      INSERT INTO daily_run_cycles_legacy SELECT * FROM daily_run_cycles;
+      PRAGMA legacy_alter_table = ON;
+      DROP TABLE daily_run_cycles;
+      ALTER TABLE daily_run_cycles_legacy RENAME TO daily_run_cycles;
+      PRAGMA legacy_alter_table = OFF;
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
+    store.close();
+
+    const reopened = openJobStore(file);
+    stores.push(reopened);
+    const beforeDdl = reopened.db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='daily_run_cycles'",
+      )
+      .get() as { sql: string };
+    expect(beforeDdl.sql).not.toContain("'scoring'");
+
+    const migratedDaily = createDailyRunStore(reopened);
+    const updated = migratedDaily.updateCycle(cycle.id, { phase: "scoring" });
+    expect(updated).toMatchObject({
+      id: cycle.id,
+      phase: "scoring",
+      status: "running",
+    });
+
+    // Existing child rows and foreign keys must survive intact.
+    expect(
+      reopened.sql("SELECT COUNT(*) AS n FROM daily_run_applications WHERE cycle_id = ?").get(cycle.id),
+    ).toEqual({ n: 1 });
+    expect(
+      reopened.sql("SELECT COUNT(*) AS n FROM daily_run_shortlist WHERE cycle_id = ?").get(cycle.id),
+    ).toEqual({ n: 1 });
+    expect(
+      reopened.sql("SELECT COUNT(*) AS n FROM daily_run_preparations WHERE cycle_id = ?").get(cycle.id),
+    ).toEqual({ n: 1 });
+    expect(reopened.db.prepare("PRAGMA foreign_keys").get()).toEqual({
+      foreign_keys: 1,
+    });
+    expect(reopened.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
 });

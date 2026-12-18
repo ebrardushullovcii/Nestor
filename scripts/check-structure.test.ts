@@ -1,7 +1,13 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, test } from "vitest";
 import {
+  checkDocumentedPnpmScripts,
+  checkDogfoodInvariants,
   countTextLines,
   evaluateMonolithRatchet,
+  extractDocumentedPnpmScripts,
   isProductionSourceFile,
   parseAddedNameStatusZ,
   parseBaseArg,
@@ -247,5 +253,83 @@ describe("check-structure monolith anti-ratchet", () => {
     expect(res).toMatchObject({
       error: expect.stringContaining("failed closed"),
     });
+  });
+});
+
+describe("check-structure documented pnpm scripts and dogfood invariants", () => {
+  test("extracts root and @nestor/desktop pnpm scripts while ignoring builtins and other filters", () => {
+    const markdown = [
+      "Run `pnpm dogfood --quick` and `pnpm validate:desktop`.",
+      "Also `pnpm --filter @nestor/desktop qa --doctor`, `pnpm --filter @nestor/desktop build`,",
+      "`pnpm --filter @nestor/desktop exec playwright show-trace trace.zip`,",
+      "and `pnpm --filter @nestor/ai-evals resume-lane`.",
+    ].join("\n");
+
+    expect(extractDocumentedPnpmScripts(markdown)).toEqual({
+      root: ["dogfood", "validate:desktop"],
+      desktop: ["build", "qa"],
+    });
+  });
+
+  test("fails when a doc references a missing root or desktop script", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "nestor-struct-doc-"));
+    try {
+      mkdirSync(path.join(tempDir, "docs"), { recursive: true });
+      writeFileSync(
+        path.join(tempDir, "docs/TESTING.md"),
+        "Run `pnpm ghost:script` and `pnpm --filter @nestor/desktop ui:deleted`.",
+        "utf8",
+      );
+      const problems = checkDocumentedPnpmScripts({
+        cwd: tempDir,
+        docPaths: ["docs/TESTING.md"],
+        rootScripts: { dogfood: "node dogfood.mjs" },
+        desktopScripts: { qa: "node qa.mjs" },
+      });
+      expect(problems).toHaveLength(2);
+      expect(problems[0]).toContain("ghost:script");
+      expect(problems[1]).toContain("ui:deleted");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("passes on the real AGENTS.md, docs/TESTING.md, docs/AGENT_QA.md, and dogfood-invariants.mjs", async () => {
+    expect(checkDocumentedPnpmScripts()).toEqual([]);
+    expect(await checkDogfoodInvariants()).toEqual([]);
+  });
+
+  test("fails when dogfood-invariants.mjs is missing, has duplicate IDs, or drops DOGFOOD_STATUSES", async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "nestor-struct-inv-"));
+    try {
+      const missingProblems = await checkDogfoodInvariants(tempDir);
+      expect(missingProblems).toHaveLength(1);
+      expect(missingProblems[0]).toContain("Missing dogfood invariants");
+
+      const invDir = path.join(
+        tempDir,
+        "packages/ai-evals/scripts/isolated-app",
+      );
+      mkdirSync(invDir, { recursive: true });
+      writeFileSync(
+        path.join(invDir, "dogfood-invariants.mjs"),
+        'export const DOGFOOD_INVARIANT_IDS = ["dup_id", "dup_id"];\n',
+        "utf8",
+      );
+      const dupProblems = await checkDogfoodInvariants(tempDir);
+      expect(dupProblems.some((p) => p.includes("duplicate"))).toBe(true);
+
+      writeFileSync(
+        path.join(invDir, "dogfood-invariants.mjs"),
+        'export const DOGFOOD_INVARIANTS = [{ id: "ok_id" }]; export const DOGFOOD_INVARIANT_IDS = ["ok_id"];\n',
+        "utf8",
+      );
+      const statusProblems = await checkDogfoodInvariants(tempDir);
+      expect(statusProblems.some((p) => p.includes("DOGFOOD_STATUSES"))).toBe(
+        true,
+      );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

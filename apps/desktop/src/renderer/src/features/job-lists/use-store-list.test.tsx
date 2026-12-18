@@ -133,6 +133,33 @@ it("coalesces stage badge reads during writes and skips scoring-only events", as
   expect(result.current?.found).toBe(51);
 });
 
+it("debounces rapid found bursts in useStageCounts and keeps the same counts object when values do not change", async () => {
+  const source = install(50);
+  const { result } = renderHook(() => useStageCounts());
+  await tick();
+  expect(source.loadCounts).toHaveBeenCalledTimes(1);
+  const firstCounts = result.current;
+  expect(firstCounts?.found).toBe(50);
+
+  // Rapid found bursts after initial load coalesce into a single fetch.
+  for (let i = 0; i < 20; i++) source.change("found", ["found"]);
+  expect(source.loadCounts).toHaveBeenCalledTimes(1);
+  await tick();
+  expect(source.loadCounts).toHaveBeenCalledTimes(2);
+  // Identical counts preserve object reference so parent shells skip re-render.
+  expect(result.current).toBe(firstCounts);
+
+  // Changing counts updates immediately on interactive moves.
+  source.counts.shortlisted = 1;
+  source.change("move", ["found", "shortlisted"]);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(source.loadCounts).toHaveBeenCalledTimes(3);
+  expect(result.current).not.toBe(firstCounts);
+  expect(result.current?.shortlisted).toBe(1);
+});
+
 it("keeps 2,000 rows ordered with one active and one trailing refresh over a sustained burst", async () => {
   const source = install(2000);
   const { result } = renderHook(() =>
