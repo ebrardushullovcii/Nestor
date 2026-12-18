@@ -1,5 +1,5 @@
 import type { App } from "electron";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -111,4 +111,11 @@ test("an unpackaged build is named Nestor and keeps its data folder", () => {
   nameDesktopApp(fake);
   expect(name).toBe("Nestor");
   expect(fake.getPath("userData")).toBe("C:/data/@nestor/desktop");
+});
+
+test("desktop package.json declares productName Nestor so packaged userData uses Nestor instead of @nestor/desktop", () => {
+  const pkg = JSON.parse(
+    readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
+  ) as { productName?: string };
+  expect(pkg.productName).toBe("Nestor");
 });

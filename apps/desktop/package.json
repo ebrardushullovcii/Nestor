@@ -1,5 +1,6 @@
 {
   "name": "@nestor/desktop",
+  "productName": "Nestor",
   "private": true,
   "version": "0.1.0",
   "description": "Local-first Job Finder and Live Assistant desktop workspace.",

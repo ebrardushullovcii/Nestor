@@ -333,7 +333,7 @@ function HistoryMenu(props: {
   );
   return (
     <div
-      className="absolute right-2 top-11 z-10 grid max-h-[60vh] w-80 min-w-0 max-w-[calc(100%_-_1rem)] gap-2 overflow-x-hidden overflow-y-auto rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) p-2 shadow-xl"
+      className="absolute right-2 top-[calc(100%+4px)] z-30 grid max-h-[60vh] w-80 min-w-0 max-w-[calc(100%_-_1rem)] gap-2 overflow-x-hidden overflow-y-auto rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) p-2 shadow-xl"
       data-assistant-history
       role="dialog"
       aria-label="Chat history"
@@ -1200,7 +1200,7 @@ function AssistantSidebarPanel() {
             tabIndex={0}
           />
         ) : null}
-        <header className="relative flex h-11 shrink-0 items-center gap-1 border-b border-(--surface-panel-shell-border) px-2">
+        <header className="relative z-20 flex h-11 shrink-0 items-center gap-1 border-b border-(--surface-panel-shell-border) px-2">
           <div className="grid min-w-0 flex-1 px-1">
             <span className="truncate text-(length:--text-small) font-semibold">
               {title}
