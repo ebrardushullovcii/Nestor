@@ -16,7 +16,6 @@ function start(speaker: "me" | "them" = "me") {
   open.mockImplementation(() => ({
     release: vi.fn(),
     finish: vi.fn(),
-    setPause: vi.fn(),
   }));
   const report = vi.fn();
   const handle = resilientSource({
@@ -24,9 +23,6 @@ function start(speaker: "me" | "them" = "me") {
     speaker,
     microphoneId: "usb",
     applicationId: "meeting",
-    chunkSeconds: 2,
-    streaming: true,
-    waitForPauseMs: 700,
     report,
     send: vi.fn(),
   });
@@ -35,17 +31,12 @@ function start(speaker: "me" | "them" = "me") {
   const change = () => mediaDevices.dispatchEvent(new Event("devicechange"));
   return { open, handle, latest, lost, change, report };
 }
-test("a reattached microphone keeps its id and latest pause; stale callbacks cannot stop the new device", () => {
+test("a reattached microphone keeps its id; stale callbacks cannot stop the new device", () => {
   const { open, handle, latest, lost, change, report } = start();
   const old = latest();
   lost();
-  handle.setPause(350);
   change();
-  expect(latest()).toMatchObject({
-    speaker: "me",
-    microphoneId: "usb",
-    waitForPauseMs: 350,
-  });
+  expect(latest()).toMatchObject({ speaker: "me", microphoneId: "usb" });
   old.report("me", "late error");
   latest().heartbeat?.();
   expect(report).toHaveBeenLastCalledWith("me", "");

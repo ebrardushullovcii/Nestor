@@ -5,6 +5,7 @@ import {
   type LiveAudioChunkInput,
 } from "@nestor/contracts";
 import type { LiveAnswerModel } from "@nestor/ai-providers";
+import type { StreamingEngine } from "@nestor/live-assistant";
 import { expect, test, vi } from "vitest";
 import { testModel } from "./test-model";
 import { createAudioTest, testAudio } from "./test-audio";
@@ -66,12 +67,10 @@ test("the screenshot test requires an accurate reading of the generated image", 
   expect(route).toHaveBeenLastCalledWith(settings.vision);
 });
 
-function state(streaming: boolean): LiveAssistantState {
+function state(): LiveAssistantState {
   const route = { ready: true, detail: null, label: "fake" };
   return {
-    settings: LiveAssistantSettingsSchema.parse({
-      transcription: { streaming },
-    }),
+    settings: LiveAssistantSettingsSchema.parse({}),
     status: { transcription: route, answer: route, hotkeyConflicts: [] },
     session: null,
     lines: [],
@@ -80,92 +79,70 @@ function state(streaming: boolean): LiveAssistantState {
   };
 }
 
-test("command tests use the chosen language and reject changed sources and oversized input", async () => {
+function engine(
+  open: StreamingEngine["open"],
+): () => { ok: true; label: string; value: StreamingEngine } {
+  return () => ({ ok: true, label: "fake", value: { label: "fake", open } });
+}
+
+test("audio tests flush only final speech, reject changed sources and oversized input, and close their own worker", async () => {
+  const close = vi.fn();
+  const write = vi.fn();
   const input = LiveAudioTestSchema.parse({
-    speaker: "me",
-    mimeType: "audio/wav",
-    bytes: new Uint8Array(128),
+    speaker: "them",
+    bytes: new Uint8Array(3072),
   });
-  const transcribe = vi.fn().mockResolvedValue(" sample ");
-  const settings = state(false);
-  settings.settings.capture.language = "de";
-  const build = () => ({
-    ok: true as const,
-    label: "fake",
-    value: { label: "fake", id: "fake", transcribe },
+  const build = engine((publish) => {
+    let last: LiveAudioChunkInput;
+    return {
+      write(chunk) {
+        write(chunk);
+        last = chunk;
+        publish(chunk, "draft");
+      },
+      finish() {
+        publish({ ...last, endOfUtterance: true }, "final");
+        return Promise.resolve();
+      },
+      close,
+    };
   });
-  await expect(testAudio(input, settings, build)).resolves.toMatchObject({
-    text: "sample",
-  });
-  expect(transcribe).toHaveBeenCalledWith(
-    { ...input, language: "de" },
-    expect.any(AbortSignal),
+  const result = await testAudio(input, state(), build);
+  expect(result.text).toBe("final");
+  expect(write).toHaveBeenCalledWith(
+    expect.objectContaining({ mimeType: "audio/pcm", speaker: "them" }),
   );
-  settings.settings.capture.microphone = false;
-  await expect(testAudio(input, settings, build)).rejects.toThrow("changed");
-  expect(transcribe).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+  const changed = state();
+  changed.settings.capture.systemAudio = false;
+  await expect(testAudio(input, changed, build)).rejects.toThrow("changed");
+  expect(write).toHaveBeenCalledOnce();
   expect(
     LiveAudioTestSchema.safeParse({ ...input, bytes: new Uint8Array(200000) })
       .success,
   ).toBe(false);
 });
 
-test("streaming tests flush only final speech and always close their own worker", async () => {
-  const close = vi.fn();
-  const input = LiveAudioTestSchema.parse({
-    speaker: "them",
-    mimeType: "audio/pcm",
-    bytes: new Uint8Array(3072),
-  });
-  const result = await testAudio(input, state(true), () => ({
-    ok: true,
-    label: "fake",
-    value: {
-      label: "fake",
-      open(publish) {
-        let last: LiveAudioChunkInput;
-        return {
-          write(chunk) {
-            last = chunk;
-            publish(chunk, "draft");
-          },
-          finish() {
-            publish({ ...last, endOfUtterance: true }, "final");
-            return Promise.resolve();
-          },
-          close,
-        };
-      },
-    },
-  }));
-  expect(result.text).toBe("final");
-  expect(close).toHaveBeenCalledOnce();
-});
-
-test("cancelling a pre-call test interrupts a pending command", async () => {
+test("cancelling a pre-call test stops the speech worker", async () => {
   const source = {
-    getState: () => state(false),
+    getState: () => state(),
     subscribe: () => () => undefined,
   };
-  const test = createAudioTest(source, () => ({
-    ok: true,
-    label: "fake",
-    value: {
-      id: "fake",
-      label: "fake",
-      transcribe: (_chunk, signal) =>
-        new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(new Error("stopped")));
+  let closed = () => undefined as void;
+  const test = createAudioTest(
+    source,
+    engine(() => ({
+      write: () => undefined,
+      finish: () =>
+        new Promise<void>((resolve) => {
+          closed = resolve;
         }),
-    },
-  }));
-  const result = test.run({
-    speaker: "me",
-    mimeType: "audio/wav",
-    bytes: new Uint8Array(32),
-  });
+      close: () => closed(),
+    })),
+  );
+  const result = test.run({ speaker: "me", bytes: new Uint8Array(32) });
   test.cancel();
-  await expect(result).rejects.toThrow("stopped");
+  await expect(result).rejects.toThrow();
 });
 
 test("connection timing counts the first visible text of the successful attempt", async () => {

@@ -112,17 +112,11 @@ test("meeting details require independent opt-ins and expire when the tab stops 
   expect(observer.details.chat).toBeUndefined();
 });
 
-test("requires selected tab audio, live Parakeet and both opt-ins to read remote tracks", () => {
-  function enabled(
-    tab = true,
-    speakerNames = true,
-    recoverOverlap = true,
-    streaming = true,
-  ) {
+test("requires selected tab audio and both opt-ins to read remote tracks", () => {
+  function enabled(tab = true, speakerNames = true, recoverOverlap = true) {
     return signalSettings(
       LiveAssistantSettingsSchema.parse({
         questions: { speakerNames, recoverOverlap },
-        transcription: { model: "parakeet", streaming },
         capture: {
           systemAudio: true,
           application: tab
@@ -136,5 +130,4 @@ test("requires selected tab audio, live Parakeet and both opt-ins to read remote
   expect(enabled(false)).toBeFalsy();
   expect(enabled(true, false)).toBeFalsy();
   expect(enabled(true, true, false)).toBeFalsy();
-  expect(enabled(true, true, true, false)).toBeFalsy();
 });

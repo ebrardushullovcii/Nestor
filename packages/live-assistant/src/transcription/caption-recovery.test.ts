@@ -91,7 +91,6 @@ test("spelling replacements are literal, longest first, Unicode-aware, and never
 test("switching and disabling a mic keeps an unfinished remote question in the same stream", () => {
   const { assistant, captions } = setup();
   assistant.updateSettings({
-    transcription: { streaming: true },
     questions: { mode: "manual" },
   });
   const chunk = packet(assistant.startSession({}).id);

@@ -4,10 +4,7 @@ import {
   audio,
   prompts,
 } from "../test/assistant-fixture";
-import type {
-  LiveAnswerModel,
-  LiveTranscriptionEngine,
-} from "@nestor/ai-providers";
+import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type { LiveAssistantEvent } from "@nestor/contracts";
 import { createLiveAssistantStore } from "@nestor/db";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import type { LiveRouteFactories } from "./live-routes";
+import type { LiveRouteFactories, StreamingEngine } from "./live-routes";
 import { createLiveAssistant, type LiveAssistant } from "./live-assistant";
 
 const folders: string[] = [];
@@ -29,7 +26,7 @@ afterEach(() => {
 
 function setup(
   options: {
-    engine?: LiveTranscriptionEngine;
+    engine?: StreamingEngine;
     model?: LiveAnswerModel | null;
     answer?: LiveRouteFactories["answer"];
     filePath?: string;
@@ -72,16 +69,14 @@ function newFolder(): string {
 }
 
 describe("createLiveAssistant", () => {
-  test("in automatic mode answers their whole utterance, transcribing one chunk at a time", async () => {
-    const engine = fakeEngine();
-    const { assistant } = setup({ engine });
+  test("in automatic mode answers their whole utterance", async () => {
+    const { assistant } = setup();
     assistant.updateSettings({ questions: { mode: "automatic" } });
     const session = assistant.startSession({ title: "", context: "Backend" });
     assistant.receiveAudio(audio(session.id, "I'm working on it.", "me"));
-    assistant.receiveAudio(audio(session.id, "How would you"));
+    assistant.receiveAudio(audio(session.id, "How would you", "them", false));
+    expect(assistant.getState().turns).toHaveLength(0);
     assistant.receiveAudio(audio(session.id, "scale a queue?"));
-    await vi.waitFor(() => expect(assistant.getState().lines).toHaveLength(3));
-    assistant.receiveAudio(audio(session.id, ""));
 
     await vi.waitFor(() =>
       expect(assistant.getState().turns[0]?.status).toBe("done"),
@@ -94,7 +89,6 @@ describe("createLiveAssistant", () => {
       heard: question,
     });
     expect(prompts.at(-1)).toContain(`They said: ${question}`);
-    expect(engine.mostAtOnce).toBe(1);
   });
 
   test("pause drops new audio and results that finish after it", async () => {
@@ -235,29 +229,25 @@ describe("createLiveAssistant", () => {
   });
 });
 
-test("ending archives both speakers' queued speech before summary without answering it", async () => {
+test("ending archives both speakers' open speech before summary without answering it", async () => {
   const { assistant } = setup();
   assistant.updateSettings({
     questions: { mode: "automatic" },
     autoSummary: true,
   });
   const { id } = assistant.startSession({});
-  assistant.receiveAudio(audio(id, "My last comment.", "me"));
-  assistant.receiveAudio(audio(id, "First thought."));
-  assistant.receiveAudio(audio(id, "Second thought."));
+  assistant.receiveAudio(audio(id, "My last comment.", "me", false));
+  assistant.receiveAudio(audio(id, "First thought.", "them", false));
+  assistant.receiveAudio(audio(id, "Second thought.", "them", false));
   await assistant.endSession(async () => {
     await Promise.resolve();
-    assistant.receiveAudio({
-      ...audio(id, "One last question?"),
-      endOfUtterance: true,
-    });
+    assistant.receiveAudio(audio(id, "", "me"));
+    assistant.receiveAudio(audio(id, "One last question?"));
   });
   const record = assistant.getSession(id);
   expect(record?.lines.map((line) => line.text)).toEqual([
     "My last comment.",
-    "First thought.",
-    "Second thought.",
-    "One last question?",
+    "First thought. Second thought. One last question?",
   ]);
   expect(record?.turns).toHaveLength(0);
   await vi.waitFor(() =>
@@ -290,9 +280,12 @@ test.each([true, false])(
 );
 
 test.each(["me", "them"] as const)(
-  "a device change preserves queued and running remote audio while %s is decoding",
+  "a device change drops the old microphone's pending speech and keeps remote audio, %s first",
   async (first) => {
-    const { assistant } = setup({ engine: fakeEngine() });
+    let release = () => undefined as void;
+    const { assistant } = setup({
+      engine: fakeEngine(new Promise<void>((resolve) => (release = resolve))),
+    });
     const { id } = assistant.startSession({});
     const mic = audio(id, "Old device", "me"),
       remote = audio(id, "What is your approach?");
@@ -304,6 +297,7 @@ test.each(["me", "them"] as const)(
       startedAt: "2026-12-01T10:00:04.000Z",
       endedAt: "2026-12-01T10:00:08.000Z",
     });
+    release();
     await vi.waitFor(() =>
       expect(assistant.getState().lines.map((l) => l.text)).toEqual([
         "What is your approach?",

@@ -54,13 +54,11 @@ function fixture(platform = "darwin", version = "14.2") {
   };
   let emit: (event: LiveAssistantEvent) => void;
   const receiveAudio = vi.fn<LiveAssistant["receiveAudio"]>();
-  const transcription = { streaming: false };
   const core = {
     receiveAudio,
     getState: () => ({
       session,
       settings: {
-        transcription,
         capture: {
           systemAudio: true,
           application: { id: input.applicationId },
@@ -77,7 +75,6 @@ function fixture(platform = "darwin", version = "14.2") {
   >(() => stop);
   return {
     receiveAudio,
-    transcription,
     host: { core, meeting: { listenAudio } },
     sender,
     send,
@@ -147,12 +144,7 @@ test("tab audio uses only the companion stream, even without native app capture"
   const view = fixture("win32", "10.0.19045");
   view.input.applicationId = LIVE_TAB_AUDIO.id;
   startApplication(view.host, view.sender, view.input);
-  const samples = new Float32Array([0.1, -0.2]);
-  view.host.meeting.listenAudio.mock.calls[0]![0](samples);
-  expect(view.send).toHaveBeenCalledWith("live-assistant:capture-application", {
-    token: "test",
-    samples,
-  });
+  expect(view.host.meeting.listenAudio).toHaveBeenCalledOnce();
   expect(start).not.toHaveBeenCalled();
   view.pause();
   expect(stop).toHaveBeenCalledOnce();
@@ -160,7 +152,6 @@ test("tab audio uses only the companion stream, even without native app capture"
 
 test("streaming tab audio bypasses the UI, pads only on End and ignores late samples", () => {
   const v = fixture();
-  v.transcription.streaming = true;
   v.input.applicationId = LIVE_TAB_AUDIO.id;
   startApplication(v.host, v.sender, v.input);
   const write = v.host.meeting.listenAudio.mock.calls[0]![0];
@@ -192,7 +183,6 @@ test("streaming tab audio bypasses the UI, pads only on End and ignores late sam
 
 test("native streaming replacement rejects stale callbacks and pause drops the tail", () => {
   const v = fixture();
-  v.transcription.streaming = true;
   startApplication(v.host, v.sender, v.input);
   const old = start.mock.calls[0]![2];
   startApplication(v.host, v.sender, { ...v.input, token: "new" });

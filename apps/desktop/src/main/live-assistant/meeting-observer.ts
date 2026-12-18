@@ -8,18 +8,12 @@ import type {
 import type { MeetingLabels } from "@nestor/os-integration";
 import { meetingSignals, speakerSamples } from "./meeting-signals";
 
-export function signalSettings({
-  questions,
-  capture,
-  transcription,
-}: LiveAssistantSettings) {
+export function signalSettings({ questions, capture }: LiveAssistantSettings) {
   const speakerNames = questions.speakerNames && capture.systemAudio;
   return {
     speakerNames,
     ...(speakerNames &&
     questions.recoverOverlap &&
-    transcription.streaming &&
-    transcription.model === "parakeet" &&
     capture.application?.id === LIVE_TAB_AUDIO.id
       ? { participantAudio: true }
       : {}),

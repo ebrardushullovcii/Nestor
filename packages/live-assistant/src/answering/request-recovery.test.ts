@@ -45,7 +45,6 @@ test.each(["manual", "suggest", "automatic"] as const)(
           },
     );
     a.updateSettings({
-      transcription: { streaming: true },
       questions: { mode, smart: false },
       answer: { model: "missing" },
       capture: { systemAudio: true },

@@ -1,16 +1,11 @@
 import { z } from "zod";
 import { LiveAudioChunkInputSchema } from "./commands";
-import { LiveSpeechModelSchema } from "./settings";
 
 const pauseMs = z.number().int().min(200).max(30000);
 const folder = z.string().min(1);
 export const LiveSpeechWorkerOptionsSchema = z.object({ folder, pauseMs });
-export const LiveSpeechWorkerConfigSchema =
-  LiveSpeechWorkerOptionsSchema.extend({
-    model: LiveSpeechModelSchema,
-  });
-export type LiveSpeechWorkerConfig = z.infer<
-  typeof LiveSpeechWorkerConfigSchema
+export type LiveSpeechWorkerOptions = z.infer<
+  typeof LiveSpeechWorkerOptionsSchema
 >;
 const pcm = LiveAudioChunkInputSchema.extend({
   mimeType: z.literal("audio/pcm"),

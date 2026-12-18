@@ -14,7 +14,6 @@ function interview(enabled = true) {
   assistant.updateSettings({
     autoCompact: enabled,
     questions: { mode: "manual" },
-    transcription: { streaming: true },
     answer: { instructions: "Private instructions" },
   });
   const call = assistant.startSession({

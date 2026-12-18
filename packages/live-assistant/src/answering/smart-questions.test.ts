@@ -1,3 +1,4 @@
+import { audio, fakeEngine } from "../../test/assistant-fixture";
 import { deferred } from "../../test/deferred";
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type {
@@ -48,12 +49,7 @@ function setup(questions: LiveAssistantSettingsPatch["questions"]) {
       transcription: () => ({
         ok: true,
         label: "synthetic",
-        value: {
-          id: "demo",
-          label: "demo",
-          transcribe: (chunk) =>
-            Promise.resolve(new TextDecoder().decode(chunk.bytes)),
-        },
+        value: fakeEngine(),
       }),
       answer: ({ model }) => ({
         ok: true,
@@ -80,18 +76,16 @@ function setup(questions: LiveAssistantSettingsPatch["questions"]) {
     const when = new Date(now).toISOString();
     const count = core.getState().lines.length;
     core.receiveAudio({
-      bytes: new TextEncoder().encode(text),
-      mimeType: "audio/wav",
-      speaker,
-      sessionId: session.id,
+      ...audio(session.id, text, speaker),
       startedAt: when,
       endedAt: when,
-      endOfUtterance: true,
     });
     await vi.waitFor(
       () => expect(core.getState().lines.length).toBe(count + 1),
       { interval: 5 },
     );
+    // Let classification and answering settle, as a real pause would.
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return {
     say,

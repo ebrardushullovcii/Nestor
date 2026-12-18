@@ -1,4 +1,4 @@
-import { createSpeechSegmenter, packetize } from "./speech-segmenter";
+import { packetize } from "../../../../../shared/pcm-packets";
 
 // The AudioWorklet global scope is separate from the window's DOM types.
 declare const sampleRate: number;
@@ -10,32 +10,16 @@ declare function registerProcessor(
   processor: typeof SpeechProcessor,
 ): void;
 
+/** Cuts the source into 96 ms PCM packets for the local speech model. */
 class SpeechProcessor extends AudioWorkletProcessor {
-  private readonly segment;
+  private readonly segment = packetize();
   // Confirm recovery on the first live quantum, then every two seconds.
   private frames = sampleRate * 2;
   private finished = false;
 
-  constructor(options: {
-    processorOptions: {
-      speaker: "me" | "them";
-      streaming: boolean;
-      chunkSeconds: number;
-      waitForPauseMs: number;
-    };
-  }) {
+  constructor() {
     super();
-    this.segment = options.processorOptions.streaming
-      ? packetize()
-      : createSpeechSegmenter({
-          ...options.processorOptions,
-          sampleRate,
-        });
-    this.port.onmessage = ({ data }: MessageEvent<number | "finish">) => {
-      if (typeof data === "number") {
-        if ("setPause" in this.segment) this.segment.setPause(data);
-        return;
-      }
+    this.port.onmessage = () => {
       this.finished = true;
       const tail = this.segment.flush();
       if (tail) this.port.postMessage(tail, [tail.samples.buffer]);

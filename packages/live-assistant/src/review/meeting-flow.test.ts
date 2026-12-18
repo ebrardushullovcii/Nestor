@@ -4,7 +4,6 @@ test("end flushes the last words before summarizing and exports only the job lin
   const { assistant, resolveJob, answer, job } = setup();
   assistant.updateSettings({
     autoSummary: true,
-    transcription: { streaming: true },
     questions: { mode: "automatic" },
   });
   const session = assistant.startSession({ jobId: 42, includeResume: true });
@@ -41,7 +40,6 @@ test("end flushes the last words before summarizing and exports only the job lin
 test("stale captions are ignored and answering a draft suppresses the final automatic turn", async () => {
   const { assistant, answer, captions } = setup();
   assistant.updateSettings({
-    transcription: { streaming: true },
     questions: { mode: "automatic" },
   });
   const session = assistant.startSession({});

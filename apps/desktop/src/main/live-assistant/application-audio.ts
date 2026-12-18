@@ -99,19 +99,17 @@ export function startApplication(
     throw new Error("Check the selected call app and try again.");
   running.get(sender)?.stop();
   const { token, sessionId } = input;
-  const streaming = state.settings.transcription.streaming;
   let release: (() => void) | undefined;
   const active = () => running.get(sender)?.stop === stop;
   const deliver = (packet: LiveApplicationPacket) => {
     if (active() && isWorkspace(sender))
       sender.send(LIVE_ASSISTANT_CHANNELS.captureApplication, packet);
   };
-  const stream =
-    sessionId && streaming
-      ? applicationStream(sessionId, core.receiveAudio, () =>
-          deliver({ token, active: true }),
-        )
-      : null;
+  const stream = sessionId
+    ? applicationStream(sessionId, core.receiveAudio, () =>
+        deliver({ token, active: true }),
+      )
+    : null;
   const error = (error: string, denied = false) => {
     deliver({ token, error, ...(denied ? { denied } : {}) });
     stop();
@@ -127,7 +125,7 @@ export function startApplication(
       );
     }
   };
-  const unsubscribe = watchSource(core, { input, streaming }, stop);
+  const unsubscribe = watchSource(core, input, stop);
   const navigate = () => {
     if (!isWorkspace(sender)) stop();
   };
@@ -166,16 +164,11 @@ export function startApplication(
 
 function watchSource(
   core: LiveAssistant,
-  { input, streaming }: { input: LiveApplicationCapture; streaming: boolean },
+  input: LiveApplicationCapture,
   stop: () => void,
 ) {
   return core.subscribe((event) => {
     if (event.type !== "settings" && event.type !== "session") return;
-    const next = core.getState();
-    if (
-      !matches(input, next) ||
-      next.settings.transcription.streaming !== streaming
-    )
-      stop();
+    if (!matches(input, core.getState())) stop();
   });
 }

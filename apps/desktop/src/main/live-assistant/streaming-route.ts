@@ -1,18 +1,16 @@
 import {
   type LiveAudioChunkInput,
-  type LiveSpeechModel,
-  type LiveSpeechWorkerConfig as SpeechConfig,
+  type LiveSpeechWorkerOptions as SpeechConfig,
   LiveSpeechWorkerOutputSchema,
-  LiveSpeechWorkerConfigSchema,
+  LiveSpeechWorkerOptionsSchema,
   type LiveSpeechWorkerInput,
 } from "@nestor/contracts";
 import type { LiveRoute, StreamingEngine } from "@nestor/live-assistant";
 import { utilityProcess } from "electron";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
 import { speechModelReady } from "./speech-model";
 
-type SpeechWorker = Worker | Electron.UtilityProcess;
+type SpeechWorker = Electron.UtilityProcess;
 function send(worker: SpeechWorker, input: LiveSpeechWorkerInput) {
   worker.postMessage(input);
 }
@@ -31,13 +29,10 @@ export async function waitForSpeechWorkers() {
   );
 }
 
-function launch(file: string, { model, folder, pauseMs }: SpeechConfig) {
-  const worker =
-    model === "parakeet"
-      ? utilityProcess.fork(file, [folder, String(pauseMs)], {
-          serviceName: "Live captions",
-        })
-      : new Worker(file, { workerData: { folder, pauseMs } });
+function launch(file: string, { folder, pauseMs }: SpeechConfig) {
+  const worker = utilityProcess.fork(file, [folder, String(pauseMs)], {
+    serviceName: "Live captions",
+  });
   running.add(worker);
   worker.once("exit", () => running.delete(worker));
   return worker;
@@ -47,12 +42,8 @@ function launch(file: string, { model, folder, pauseMs }: SpeechConfig) {
 // Parakeet load under contention allow one extra window (1.125 MiB total).
 // Nothing is preallocated and pause still discards the backlog immediately.
 const maxPendingPackets = 192;
-function audioQueue(
-  worker: SpeechWorker,
-  fail: (reason: string) => void,
-  model: LiveSpeechModel,
-) {
-  let cold = model === "parakeet";
+function audioQueue(worker: SpeechWorker, fail: (reason: string) => void) {
+  let cold = true;
   let limit = cold ? 2 * maxPendingPackets : maxPendingPackets;
   let waiting: LiveAudioChunkInput[] = [];
   let resetting = false;
@@ -108,12 +99,11 @@ function audioQueue(
 }
 
 function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
-  const name = config.model === "parakeet" ? "Parakeet" : "FastConformer";
   return {
-    label: name + " · Live English on this computer",
+    label: "Parakeet · Live English on this computer",
     open(onCaption, onError) {
-      const worker = launch(file, LiveSpeechWorkerConfigSchema.parse(config));
-      const queue = audioQueue(worker, fail, config.model);
+      const worker = launch(file, LiveSpeechWorkerOptionsSchema.parse(config));
+      const queue = audioQueue(worker, fail);
       let stopped = false;
       let finishing = false;
       let resolve: () => void;
@@ -127,7 +117,7 @@ function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
         resolve();
         // Never terminate a Node worker during a native ONNX call.
         if (cancel && running.has(worker)) send(worker, "cancel");
-        if ("kill" in worker && running.has(worker)) {
+        if (running.has(worker)) {
           const timer = setTimeout(() => worker.kill(), 5000);
           worker.once("exit", () => clearTimeout(timer));
         }
@@ -150,12 +140,9 @@ function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
         if (queue.caption(message.chunk))
           onCaption(message.chunk, message.text);
       });
-      worker.on("error", (error: Error | string) =>
-        fail(typeof error === "string" ? error : error.message),
-      );
       worker.once("exit", () =>
         fail(
-          config.model === "parakeet" && process.platform === "win32"
+          process.platform === "win32"
             ? "Parakeet closed unexpectedly. Check that Microsoft Visual C++ Redistributable x64 14.40 or newer is installed."
             : "The speech worker closed.",
         ),
@@ -193,11 +180,11 @@ export function streamingRoute(
   config: SpeechConfig,
 ): LiveRoute<StreamingEngine> {
   const value = streamingEngine(path.join(dir, "speech-worker.cjs"), config);
-  return speechModelReady(config.folder, config.model)
+  return speechModelReady(config.folder)
     ? { ok: true, label: value.label, value }
     : {
         ok: false,
         label: value.label,
-        detail: "Download the English speech model in Settings.",
+        detail: "Download the speech model to transcribe calls.",
       };
 }

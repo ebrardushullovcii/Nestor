@@ -222,3 +222,36 @@ test("interview and general microphone context can be set independently", async 
     speechContext: { interviews: true },
   });
 });
+
+test("each section opens on its basics and says what is on under Advanced", () => {
+  const settings = LiveAssistantSettingsSchema.parse({
+    questions: { discoverMeetings: true, captionNames: true },
+  });
+  vi.stubGlobal("nestor", { liveAssistant: {} });
+  const route = { ready: true, label: "Test", detail: null };
+  const props = {
+    active: false,
+    select: () => {},
+    settings,
+    status: { answer: route, transcription: route, hotkeyConflicts: [] },
+  };
+  const { rerender } = render(
+    <SettingsScreen {...props} section="questions" />,
+  );
+  const advanced = screen.getByText("Advanced").closest("details");
+  expect(advanced?.open).toBe(false);
+  expect(advanced?.textContent).toContain("2 on");
+  expect(
+    screen.getByRole("heading", { name: /^Smart questions/ }).textContent,
+  ).toContain("AI requests");
+  expect(
+    screen.getByRole("heading", { name: /^Separate overlapping voices/ })
+      .textContent,
+  ).toContain("20 MB download");
+
+  // A link to an advanced automation opens the fold so the switch is visible.
+  rerender(
+    <SettingsScreen {...props} section="automation" focus="autoCompare" />,
+  );
+  expect(screen.getByText("Advanced").closest("details")?.open).toBe(true);
+});

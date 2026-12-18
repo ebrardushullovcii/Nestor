@@ -1,7 +1,4 @@
-import {
-  LiveAssistantSettingsSchema,
-  LiveSpeechModelSchema,
-} from "@nestor/contracts";
+import { LiveAssistantSettingsSchema } from "@nestor/contracts";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,21 +9,19 @@ import {
   speechModelReady,
 } from "./speech-model";
 
-test("existing profiles keep their command or FastConformer selection", () => {
-  expect(LiveAssistantSettingsSchema.parse({}).transcription.streaming).toBe(
-    false,
-  );
+test("Parakeet is the speech model and old engine choices are dropped from saved settings", () => {
   const old = LiveAssistantSettingsSchema.parse({
-    transcription: { streaming: true },
+    transcription: { streaming: true, model: "fastconformer" },
+    capture: { chunkSeconds: 4, language: "de" },
   });
-  expect(old.transcription.model).toBe("fastconformer");
+  expect(old).not.toHaveProperty("transcription");
+  expect(old.capture).not.toHaveProperty("language");
   expect(speechModelFolder("/profile")).toBe(
-    speechModelFolder("/profile", old.transcription.model),
+    speechModelFolder("/profile", "parakeet"),
   );
-  expect(speechModelFolder("/profile", "parakeet")).not.toBe(
+  expect(speechModelFolder("/profile", "overlap")).not.toBe(
     speechModelFolder("/profile"),
   );
-  expect(LiveSpeechModelSchema.safeParse("../model").success).toBe(false);
 });
 
 test("corrupt downloads never activate a model and a failed install can be retried", async () => {

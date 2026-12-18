@@ -4,7 +4,7 @@ import { streamingRoute, waitForSpeechWorkers } from "./streaming-route";
 
 const workers = vi.hoisted(() => ({
   postMessage: vi.fn(),
-  terminate: vi.fn(),
+  kill: vi.fn(),
   events: null as EventEmitter | null,
 }));
 vi.mock("electron", () => ({
@@ -12,7 +12,7 @@ vi.mock("electron", () => ({
     fork: () => {
       const worker = Object.assign(new EventEmitter(), {
         postMessage: workers.postMessage,
-        kill: vi.fn(),
+        kill: workers.kill,
       });
       workers.events = worker;
       return worker;
@@ -20,24 +20,10 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("./speech-model", () => ({ speechModelReady: () => true }));
-vi.mock("node:worker_threads", () => ({
-  Worker: class extends EventEmitter {
-    constructor() {
-      super();
-      workers.events = this;
-    }
-    postMessage = workers.postMessage;
-    terminate = workers.terminate;
-  },
-}));
 
-function open(model: "parakeet" | "fastconformer" = "fastconformer") {
+function open() {
   vi.clearAllMocks();
-  const route = streamingRoute("/test", {
-    folder: "/speech",
-    pauseMs: 850,
-    model,
-  });
+  const route = streamingRoute("/test", { folder: "/speech", pauseMs: 850 });
   if (!route.ok) throw new Error(route.detail);
   const caption = vi.fn(),
     error = vi.fn();
@@ -52,7 +38,7 @@ test("pause cancels cooperatively even before the native recognizer is ready", a
   worker.emit("message", { chunk: packet("them"), text: "late" });
   worker.emit("exit", 0);
   await stream.finish();
-  expect(workers.terminate).not.toHaveBeenCalled();
+  expect(workers.kill).not.toHaveBeenCalled();
   expect(workers.postMessage.mock.calls).toEqual([["cancel"]]);
   expect(caption).not.toHaveBeenCalled();
   expect(error).not.toHaveBeenCalled();
@@ -68,7 +54,28 @@ test("a normal finish delivers the last caption and lets the worker exit", async
   expect(caption).toHaveBeenCalledWith(packet("them"), "last");
   expect(error).not.toHaveBeenCalled();
   expect(workers.postMessage.mock.calls).toEqual([[null]]);
-  expect(workers.terminate).not.toHaveBeenCalled();
+  expect(workers.kill).not.toHaveBeenCalled();
+});
+
+test("a stalled cold decoder reports overload once and discards its backlog", async () => {
+  const { stream, worker, error } = open();
+  // A cold Parakeet load may hold two windows: one packet in flight, 384 queued.
+  for (let i = 0; i < 192; i++) {
+    stream.write(packet("me"));
+    stream.write(packet("them"));
+  }
+  stream.write(packet("me"));
+  expect(error).not.toHaveBeenCalled();
+  for (let i = 0; i < 100; i++) stream.write(packet("me"));
+  worker.emit("message", "ready");
+  expect(error).toHaveBeenCalledOnce();
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("fell behind"));
+  expect(workers.postMessage.mock.calls).toEqual([
+    [{ ...packet("me"), mimeType: "audio/pcm" }],
+    ["cancel"],
+  ]);
+  worker.emit("exit", 0);
+  await stream.finish();
 });
 
 test("app shutdown waits for cancelled native workers to actually exit", async () => {
@@ -113,22 +120,6 @@ test("packets drain in order before a single finish, even with two sources", asy
   await done;
 });
 
-test("a stalled decoder reports overload once and discards its backlog on cancellation", async () => {
-  const { stream, worker, error } = open();
-  for (let i = 0; i < 64; i++) {
-    stream.write(packet("me"));
-    stream.write(packet("them"));
-  }
-  expect(error).not.toHaveBeenCalled();
-  for (let i = 0; i < 100; i++) stream.write(packet("me"));
-  worker.emit("message", "ready");
-  expect(error).toHaveBeenCalledOnce();
-  expect(error).toHaveBeenCalledWith(expect.stringContaining("fell behind"));
-  expect(workers.postMessage.mock.calls).toEqual([[packet("me")], ["cancel"]]);
-  worker.emit("exit", 0);
-  await stream.finish();
-});
-
 test("adjusting the silence threshold leaves an in-flight packet and its queue intact", async () => {
   const { stream, worker } = open();
   const first = packet("me"),
@@ -152,8 +143,8 @@ test("adjusting the silence threshold leaves an in-flight packet and its queue i
   await done;
 });
 
-test("a cold Parakeet start catches up with both sources, then uses the normal backlog limit", () => {
-  const { stream, worker, error } = open("parakeet");
+test("a cold start catches up with both sources, then uses the normal backlog limit", () => {
+  const { stream, worker, error } = open();
   for (let i = 0; i < 125; i++) {
     stream.write(packet("me"));
     stream.write(packet("them"));
@@ -169,11 +160,11 @@ test("a cold Parakeet start catches up with both sources, then uses the normal b
   worker.emit("exit", 0);
 });
 
-test("a cold Parakeet audio test can finish after ten seconds but cannot hang", async () => {
+test("a cold audio test can finish after ten seconds but cannot hang", async () => {
   vi.useFakeTimers();
   try {
     for (const stalled of [false, true]) {
-      const { stream, worker, error } = open("parakeet");
+      const { stream, worker, error } = open();
       stream.write(packet("me"));
       const done = stream.finish();
       await vi.advanceTimersByTimeAsync(12_000);
@@ -189,8 +180,8 @@ test("a cold Parakeet audio test can finish after ten seconds but cannot hang", 
   }
 });
 
-test("a stuck Parakeet startup has a hard limit and releases its queue on pause", () => {
-  const { stream, worker, error } = open("parakeet");
+test("a stuck startup has a hard limit and releases its queue on pause", () => {
+  const { stream, worker, error } = open();
   for (let i = 0; i < 385; i++) stream.write(packet("them"));
   expect(error).not.toHaveBeenCalled();
   stream.write(packet("them"));
@@ -205,7 +196,7 @@ test("a stuck Parakeet startup has a hard limit and releases its queue on pause"
 });
 
 test("a mic switch drops stale mic results but drains the remote packets in order", () => {
-  const { stream, worker, caption } = open("parakeet");
+  const { stream, worker, caption } = open();
   const mic = packet("me"),
     remote = packet("them");
   stream.write(mic);

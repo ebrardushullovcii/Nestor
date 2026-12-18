@@ -5,29 +5,23 @@ import {
   LiveSpeechWorkerInputSchema,
   LiveSpeechWorkerOptionsSchema,
 } from "@nestor/contracts";
-import {
-  createParakeetDecoder,
-  createSpeechDecoder,
-} from "@nestor/os-integration";
-import { parentPort, workerData } from "node:worker_threads";
+import { createParakeetDecoder } from "@nestor/os-integration";
 
-// FastConformer runs in a Node worker. The Parakeet binding owns process-wide
-// native callbacks, so each call gets its own Electron utility process.
+// The Parakeet binding owns process-wide native callbacks, so each call gets
+// its own Electron utility process.
 type Packet = Extract<LiveSpeechWorkerInput, { speaker: LiveSpeaker }>;
-const port = parentPort ?? process.parentPort;
 const options = {
   entry: __filename,
-  ...LiveSpeechWorkerOptionsSchema.parse(
-    parentPort
-      ? workerData
-      : { folder: process.argv[2]!, pauseMs: Number(process.argv[3]) },
-  ),
+  ...LiveSpeechWorkerOptionsSchema.parse({
+    folder: process.argv[2]!,
+    pauseMs: Number(process.argv[3]),
+  }),
 };
-const parakeet = parentPort ? undefined : createParakeetDecoder(options);
-const create = parakeet?.create ?? createSpeechDecoder(options);
+const parakeet = createParakeetDecoder(options);
+const create = parakeet.create;
 
 function publishToHost(message: LiveSpeechWorkerOutput) {
-  port.postMessage(message);
+  process.parentPort.postMessage(message);
 }
 function speakerStream() {
   const decoder = create();
@@ -75,9 +69,8 @@ let cancelled = false;
 let busy = false;
 
 function close() {
-  parakeet?.dispose();
-  if (parentPort) parentPort.close();
-  else process.exit(0);
+  parakeet.dispose();
+  process.exit(0);
 }
 
 // The parent sends one packet at a time. A cancellation can arrive while
@@ -130,5 +123,4 @@ async function processAudio(chunk: Packet | null) {
   }
 }
 
-if (parentPort) parentPort.on("message", receive);
-else process.parentPort.on("message", ({ data }) => receive(data));
+process.parentPort.on("message", ({ data }) => receive(data));

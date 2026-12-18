@@ -105,7 +105,6 @@ export function setup(
   core.updateSettings({
     ...(recovery
       ? {
-          transcription: { model: "parakeet" as const, streaming: true },
           capture: { systemAudio: true },
         }
       : {}),

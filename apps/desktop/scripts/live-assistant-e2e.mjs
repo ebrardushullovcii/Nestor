@@ -5,30 +5,31 @@
  * 1. Loopback probe: a short call with real system-audio capture while a
  *    spoken clip plays quietly through the speakers, to show call audio
  *    reaches transcription.
- * 2. Main flow, with Chromium's fake capture devices, so the app records a
- *    silent microphone and silent call audio and nothing on this machine
- *    interferes. Speech is made with macOS `say` and fed through the bridge in
- *    chunks, with an empty chunk for silence. Only the synthetic window
- *    is sent for the screenshot question.
- *    - suggest mode (the default): a question said in two chunks becomes one
+ * 2. Main flow. The microphone and call audio are virtual streams in the
+ *    workspace, so nothing on this machine interferes. Speech is made with
+ *    macOS `say` and played into those streams, so it takes the app's real
+ *    path: capture, 96 ms PCM packets, local Parakeet captions. Only the
+ *    synthetic window is sent for the screenshot question.
+ *    - suggest mode (the default): a question said in two parts becomes one
  *      suggestion, sent as is; another is edited then sent; a third closes on
- *      a short pause alone and is dismissed;
+ *      a longer pause and is dismissed;
  *    - automatic mode: a question is answered as soon as they stop, and small
  *      talk is left to the model, which may say no answer is needed;
  *    - manual mode: Answer now on what they are still saying;
  *    - a typed question, an image question, screenshot-and-answer,
  *      pause/resume, end, review, export and delete.
  *
- * Needs `pnpm build`, a local speech-to-text command (default: Hex) and an AI
- * key the app can read (`.env.local` or the vault). Each launch uses a
- * throwaway NESTOR_USER_DATA_DIR.
+ * Needs `pnpm build` and an AI key the app can read (`.env.local` or the
+ * vault). Each launch uses a throwaway NESTOR_USER_DATA_DIR. The Parakeet
+ * model (734 MB) is downloaded once into --speech-cache (default
+ * ~/.cache/nestor/e2e-speech) and shared by those profiles.
  *
- *   node ./scripts/live-assistant-e2e.mjs [--stt "<command with {audio}>"] [--effort low|medium|high]
- *     [--isolated-audio] [--loopback-only | --flow-only]
+ *   node ./scripts/live-assistant-e2e.mjs [--effort low|medium|high]
+ *     [--speech-cache <folder>] [--isolated-audio] [--loopback-only | --flow-only]
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -45,7 +46,9 @@ const flag = (name) => {
   const at = process.argv.indexOf(name);
   return at > 0 ? process.argv[at + 1] : undefined;
 };
-const stt = flag("--stt") ?? "";
+const speechCache =
+  flag("--speech-cache") ??
+  path.join(os.homedir(), ".cache", "nestor", "e2e-speech");
 const effort = flag("--effort");
 const work = await mkdtemp(path.join(os.tmpdir(), "nestor-la-e2e-"));
 const report = { steps: {}, latencies: [], consoleErrors: [] };
@@ -78,15 +81,15 @@ async function until(label, read, ok, timeoutMs = 60_000) {
 async function open(name, args = []) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
+  const profile = path.join(work, name);
+  // Share one verified model download across throwaway profiles.
+  await mkdir(speechCache, { recursive: true });
+  await mkdir(profile, { recursive: true });
+  await symlink(speechCache, path.join(profile, "speech"), "dir");
   const app = await electron.launch({
     args: [".", ...args],
     cwd: desktopDir,
-    env: {
-      ...env,
-      NESTOR_USER_DATA_DIR: path.join(work, name),
-      NESTOR_INTERVIEW_LOCAL_STT_COMMAND: stt,
-      NESTOR_INTERVIEW_LOCAL_STT_LABEL: stt ? "e2e" : "",
-    },
+    env: { ...env, NESTOR_USER_DATA_DIR: profile },
   });
   const win = await app.firstWindow();
   win.on("console", (message) => {
@@ -109,11 +112,20 @@ async function open(name, args = []) {
     Boolean,
   );
   await la(() => {
-    window.__laneLog = [];
-    window.nestor.liveAssistant.onEvent(
-      (event) => event.type === "lane" && window.__laneLog.push(event.lane),
-    );
+    window.__captionLog = [];
+    window.nestor.liveAssistant.onEvent((event) => {
+      if (event.type === "caption" && event.text)
+        window.__captionLog.push({ speaker: event.speaker, text: event.text });
+      if (event.type === "lane" && event.lane.state === "error")
+        window.__captionLog.push({
+          speaker: event.lane.speaker,
+          error: event.lane.detail,
+        });
+    });
   });
+  const started = Date.now();
+  await la(() => window.nestor.liveAssistant.installSpeechModel());
+  step(`speech model (${name})`, { readyMs: Date.now() - started });
   return {
     app,
     win,
@@ -166,7 +178,9 @@ async function loopbackProbe() {
     await sleep(isolated ? 1_000 : 4_800);
     if (
       !isolated &&
-      (await la(() => window.__laneLog.some((lane) => lane.state === "busy")))
+      (await la(() =>
+        window.__captionLog.some((item) => item.speaker === "them"),
+      ))
     ) {
       throw new Error(
         "System audio was already active before the test clip. Run with --isolated-audio to test capture without other apps.",
@@ -182,14 +196,14 @@ async function loopbackProbe() {
       10_000,
     ).catch(() => null);
     const suggestionMs = Date.now() - playedAt;
-    const lanes = await la(() =>
-      window.__laneLog.filter((lane) => lane.speaker === "them"),
+    const captions = await la(() =>
+      window.__captionLog.filter((item) => item.speaker === "them"),
     );
     const { lines } = await state();
     if (!result) {
       report.loopbackError = {
         alerts: await win.getByRole("alert").allInnerTexts(),
-        lanes,
+        captions,
         count: lines.length,
         matched: lines.some((line) => /design/iu.test(line.text)),
         suggestions: (await state()).suggestions.length,
@@ -200,13 +214,9 @@ async function loopbackProbe() {
       suggestionMs,
       engine: result.status.transcription.label,
       engineMs: lines.map((line) => line.engineMs),
-      chunksTranscribed: lanes.filter((lane) => lane.state === "busy").length,
+      captionDrafts: captions.filter((item) => item.text).length,
       errors: [
-        ...new Set(
-          lanes
-            .filter((lane) => lane.state === "error")
-            .map((lane) => lane.detail),
-        ),
+        ...new Set(captions.filter((item) => item.error).map((i) => i.error)),
       ],
       heardTestQuestion: true,
       captureProblems: await win.getByRole("alert").allInnerTexts(),
@@ -234,28 +244,59 @@ const SAYS = {
   why: "Why do you want to work here?",
 };
 
+/**
+ * Replaces the microphone and call audio with virtual streams in the workspace
+ * and returns a player for the synthetic speech. Capture stops its tracks on
+ * pause, so every request gets fresh clones.
+ */
+async function virtualAudio(la, clips) {
+  await la(async (clips) => {
+    const context = new AudioContext();
+    const outputs = {
+      me: context.createMediaStreamDestination(),
+      them: context.createMediaStreamDestination(),
+    };
+    const clone = (speaker) =>
+      new MediaStream(
+        outputs[speaker].stream.getAudioTracks().map((track) => track.clone()),
+      );
+    navigator.mediaDevices.getUserMedia = async () => clone("me");
+    navigator.mediaDevices.getDisplayMedia = async () => clone("them");
+    const buffers = {};
+    for (const [name, base64] of Object.entries(clips))
+      buffers[name] = await context.decodeAudioData(
+        Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)).buffer,
+      );
+    window.__say = async (speaker, name) => {
+      await context.resume();
+      const source = context.createBufferSource();
+      source.buffer = buffers[name];
+      source.connect(outputs[speaker]);
+      await new Promise((resolve) => {
+        source.onended = resolve;
+        source.start();
+      });
+    };
+  }, clips);
+}
+
 /** The flow's audio, its bridge helpers and the waits it reports latencies from. */
 async function callKit({ win, la, state }) {
   const audio = {};
   for (const [name, text] of Object.entries(SAYS))
     audio[name] = (await speak(name, text)).base64;
-  /** Sends one chunk; `null` sends an empty one, which means they went quiet. */
+  await virtualAudio(la, audio);
+  /**
+   * Plays one clip into the speaker's stream and resolves when it ends.
+   * `null` plays nothing: they went quiet, and the model's endpoint follows.
+   */
   const send = (speaker, name) =>
-    la(
-      async ({ speaker, bytes }) => {
-        const { session } = await window.nestor.liveAssistant.getState();
-        const now = new Date().toISOString();
-        await window.nestor.liveAssistant.sendAudio({
-          sessionId: session.id,
+    name
+      ? la(({ speaker, name }) => window.__say(speaker, name), {
           speaker,
-          mimeType: "audio/wav",
-          startedAt: now,
-          endedAt: now,
-          bytes: Uint8Array.from(atob(bytes), (char) => char.charCodeAt(0)),
-        });
-      },
-      { speaker, bytes: name ? audio[name] : "" },
-    );
+          name,
+        })
+      : Promise.resolve();
   const answered = async (label, match, sentAt, ok = ["done"]) => {
     const found = (s) =>
       s.turns.find((turn) => match(turn) && turn.status !== "streaming");
@@ -273,8 +314,7 @@ async function callKit({ win, la, state }) {
   };
   /**
    * Runs `act`, then waits for a suggestion heard after `spokeAt` and reports
-   * how long after `act` it showed (0 when the app's own silent chunk of
-   * theirs closed it first).
+   * how long after `act` (the end of their speech) it showed.
    */
   const suggested = async (label, spokeAt, act) => {
     await act();
@@ -294,15 +334,15 @@ async function callKit({ win, la, state }) {
 }
 
 async function suggestMode({ la, state }, { send, answered, suggested, list }) {
-  // Send as is: one question in two chunks, closed by a silent chunk.
+  // Send as is: one question said in two parts, closed by their pause.
   let spokeAt = Date.now();
   await send("me", "aside");
   await send("them", "outage1");
   await send("them", "outage2");
-  await until(
-    "their lines",
-    state,
-    (s) => s.lines.filter((line) => line.speaker === "them").length >= 2,
+  await until("their lines", state, (s) =>
+    s.lines.some(
+      (line) => line.speaker === "them" && /outage/iu.test(line.text),
+    ),
   );
   for (const line of (await state()).lines)
     report.latencies.push({
@@ -528,8 +568,8 @@ async function mainFlow() {
 
     const typed = "In one sentence, what is a message queue?";
     let sentAt = Date.now();
-    await win.getByLabel("Question").first().fill(typed);
-    await win.getByLabel("Question").first().press("Enter");
+    await win.getByLabel("Question", { exact: true }).first().fill(typed);
+    await win.getByLabel("Question", { exact: true }).first().press("Enter");
     step(
       "typed",
       (
@@ -664,6 +704,8 @@ async function mainFlow() {
         showsEdit: true,
       })),
     );
+    // Export and delete sit behind Call details in Review.
+    await win.getByRole("button", { name: "Call details" }).click();
     await win.getByRole("button", { name: "Delete" }).click();
     await win.getByRole("button", { name: "Delete for good" }).click();
     await until(
@@ -673,7 +715,9 @@ async function mainFlow() {
     );
     step("delete", true);
   } catch (error) {
-    report.lanes = await la(() => window.__laneLog.slice(-8)).catch(() => null);
+    report.captions = await la(() => window.__captionLog.slice(-8)).catch(
+      () => null,
+    );
     report.page = await la(
       () => `${location.hash}\n${document.body.innerText.slice(0, 800)}`,
     ).catch(() => null);

@@ -5,7 +5,6 @@ test("the live window reports only selected context and the exact recent request
   const { assistant, answer, captions } = setup();
   assistant.updateSettings({
     questions: { mode: "manual" },
-    transcription: { streaming: true },
   });
   const call = assistant.startSession({
     jobId: 42,

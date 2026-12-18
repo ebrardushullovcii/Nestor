@@ -11,7 +11,6 @@ export function resilientSource(plan: Plan) {
   let generation = 0;
   let retries = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
-  let pause = plan.waitForPauseMs;
   const media = navigator.mediaDevices;
   function lost(reason: string, denied = false) {
     ++generation;
@@ -45,7 +44,6 @@ export function resilientSource(plan: Plan) {
     });
     const source = captureSource({
       ...plan,
-      waitForPauseMs: pause,
       heartbeat,
       report: (_, message, denied) => {
         if (valid()) lost(message, denied);
@@ -70,30 +68,19 @@ export function resilientSource(plan: Plan) {
     clearTimeout(retry);
     media?.removeEventListener?.("devicechange", devicesChanged);
   }
-  return controls(
-    () => current,
-    (ms) => {
-      pause = ms;
+  return controls(() => current, {
+    close,
+    drain: () => {
+      finishing = true;
+      clearTimeout(retry);
     },
-    {
-      close,
-      drain: () => {
-        finishing = true;
-        clearTimeout(retry);
-      },
-    },
-  );
+  });
 }
 function controls(
   get: () => ReturnType<typeof captureSource> | undefined,
-  update: (ms: number) => void,
   { close, drain }: { close: () => void; drain: () => void },
 ) {
   return {
-    setPause(ms: number) {
-      update(ms);
-      get()?.setPause(ms);
-    },
     release() {
       close();
       get()?.release();

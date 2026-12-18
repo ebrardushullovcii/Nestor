@@ -1,24 +1,25 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
-import { ToggleSetting } from "../settings/setting-fields";
+import { needs, ToggleSetting } from "../settings/setting-fields";
 import { useLiveValue } from "../state/live-store";
 import { Switch } from "@renderer/components/ui/switch";
 
 type Questions = LiveAssistantSettings["questions"];
+const browser = [needs("paired browser")];
 const controls = [
   [
     "participants",
     "Show visible participants",
-    "Shows names and available mute, camera and hand indicators from visible tiles. The list may be incomplete.",
+    "Lists who is visible in the meeting, with mute, camera and raised-hand signs. May miss people.",
   ],
   [
     "meetingChat",
     "Use meeting chat",
-    "Preview up to three visible messages in Answers. Choose a message to add to your draft before sending.",
+    "Shows up to three recent chat messages so you can add one to your draft.",
   ],
   [
     "cropPresentation",
     "Capture presentation only",
-    "Requires a labelled remote presentation in the connected tab. Blocks screenshots if the area is unclear. Overlays inside the area can still appear.",
+    "Screenshots only the shared presentation, and skips the screenshot if its edges are unclear.",
   ],
 ] as const;
 
@@ -39,6 +40,7 @@ export function BrowserOptions({
           key={key}
           label={label}
           hint={hint}
+          tags={browser}
           checked={questions[key]}
           onChange={onChange}
         />
@@ -57,6 +59,7 @@ export function BrowserOptions({
       </div>
     );
   });
+  if (!compact) return rows;
   return (
     <details className="min-w-0">
       <summary className="cursor-pointer font-medium">

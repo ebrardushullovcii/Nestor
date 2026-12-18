@@ -57,7 +57,6 @@ function interview() {
   assistant.updateSettings({
     capture: { microphone: true, systemAudio: true },
     questions: { mode: "manual" },
-    transcription: { streaming: true },
     interviewTools: { vocabulary: "cube net ease = Kubernetes" },
   });
   const { id } = assistant.startSession({

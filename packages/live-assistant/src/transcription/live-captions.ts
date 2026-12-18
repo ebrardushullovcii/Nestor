@@ -1,7 +1,7 @@
 import type { LiveAudioChunkInput } from "@nestor/contracts";
 import type { StreamingEngine, SpeechStream } from "../live-routes";
 import type { LiveServices } from "../live-services";
-import type { TranscribedChunk } from "./transcription-lanes";
+import type { TranscribedChunk } from "./transcribed-chunk";
 import { captionHealth } from "./caption-health";
 import { vocabulary } from "./vocabulary";
 import { cleanTranscript } from "./speech-filter";

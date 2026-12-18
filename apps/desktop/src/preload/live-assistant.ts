@@ -83,7 +83,7 @@ export function createLiveAssistantBridge(
     readPins: () => call(CHANNEL.readPins),
     prepare: (input) => call(CHANNEL.prepare, input),
     openPosting: (url) => call(CHANNEL.openPosting, url),
-    enableStreaming: (model) => call(CHANNEL.enableStreaming, model),
+    installSpeechModel: () => call(CHANNEL.installSpeechModel),
     linkJob: (input) => call(CHANNEL.linkJob, input),
     listInterviews: () => call(CHANNEL.listInterviews),
     searchJobs: (input) => call(CHANNEL.searchJobs, input),

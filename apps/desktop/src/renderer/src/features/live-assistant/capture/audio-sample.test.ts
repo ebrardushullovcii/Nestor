@@ -12,7 +12,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function fixture(streaming: boolean) {
+function fixture() {
   vi.useFakeTimers();
   const stop = vi.fn();
   const testAudio = vi.fn().mockResolvedValue({ text: "Hello", latencyMs: 72 });
@@ -31,7 +31,6 @@ function fixture(streaming: boolean) {
   });
   const settings = LiveAssistantSettingsSchema.parse({
     capture: { application: { id: "example.app", label: "Meeting" } },
-    transcription: { streaming },
   });
   const progress = vi.fn();
   const cancel = sampleAudio(settings, "them", progress);
@@ -49,40 +48,36 @@ function fixture(streaming: boolean) {
   };
 }
 
-test.each([false, true])(
-  "test samples use only the selected app, streaming %s",
-  async (streaming) => {
-    const run = fixture(streaming);
-    expect(run.captureApplication.mock.calls[0]?.[0]).toMatchObject({
-      applicationId: "example.app",
-      sessionId: null,
-    });
-    for (let i = 0; i < 42; i++) run.packet();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(run.testAudio).toHaveBeenCalledOnce();
-    expect(run.testAudio.mock.calls[0]?.[0]).toMatchObject({
-      speaker: "them",
-      mimeType: streaming ? "audio/pcm" : "audio/wav",
-      bytes: { length: streaming ? 129024 : 129068 },
-    });
-    expect(run.progress).toHaveBeenLastCalledWith({
-      done: true,
-      error: false,
-      message: "“Hello” · Transcribed in 72 ms",
-    });
-    expect(run.stop).toHaveBeenCalledOnce();
-    expect(run.getDisplayMedia).not.toHaveBeenCalled();
-    expect(run.sendAudio).not.toHaveBeenCalled();
-  },
-);
+test("test samples use only the selected app and stay PCM", async () => {
+  const run = fixture();
+  expect(run.captureApplication.mock.calls[0]?.[0]).toMatchObject({
+    applicationId: "example.app",
+    sessionId: null,
+  });
+  for (let i = 0; i < 42; i++) run.packet();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(run.testAudio).toHaveBeenCalledOnce();
+  expect(run.testAudio.mock.calls[0]?.[0]).toMatchObject({
+    speaker: "them",
+    bytes: { length: 129024 },
+  });
+  expect(run.progress).toHaveBeenLastCalledWith({
+    done: true,
+    error: false,
+    message: "“Hello” · Transcribed in 72 ms",
+  });
+  expect(run.stop).toHaveBeenCalledOnce();
+  expect(run.getDisplayMedia).not.toHaveBeenCalled();
+  expect(run.sendAudio).not.toHaveBeenCalled();
+});
 
 test("leaving the test or receiving no audio releases the source", () => {
-  const first = fixture(true);
+  const first = fixture();
   first.cancel();
   first.packet();
   expect(first.progress).not.toHaveBeenCalled();
   expect(first.stop).toHaveBeenCalledOnce();
-  const next = fixture(false);
+  const next = fixture();
   vi.advanceTimersByTime(12000);
   expect(next.stop).toHaveBeenCalledOnce();
   expect(next.testAudio).not.toHaveBeenCalled();
@@ -103,7 +98,7 @@ test("a missing microphone never retries with system default", async () => {
 });
 
 test("ending selected-app capture waits for its last upload and releases the source once", async () => {
-  const run = fixture(false);
+  const run = fixture();
   run.cancel();
   run.stop.mockClear();
   let accept!: () => void;
@@ -116,23 +111,19 @@ test("ending selected-app capture waits for its last upload and releases the sou
     microphoneId: null,
     speaker: "them",
     sessionId: "meeting",
-    streaming: false,
-    waitForPauseMs: 850,
-    chunkSeconds: 4,
     send,
     report: vi.fn(),
   });
   run.packet();
-  expect(send).not.toHaveBeenCalled();
+  expect(send.mock.calls[0]?.[0]).toMatchObject({
+    mimeType: "audio/pcm",
+    endOfUtterance: false,
+    bytes: { length: 1536 * 2 },
+  });
   const done = vi.fn();
   const ending = source.finish().then(done);
   await vi.advanceTimersByTimeAsync(1);
   expect(done).not.toHaveBeenCalled();
-  expect(send.mock.calls[0]?.[0]).toMatchObject({
-    mimeType: "audio/wav",
-    endOfUtterance: true,
-    bytes: { length: 44 + 1536 * 2 },
-  });
   accept();
   await ending;
   source.release();
@@ -141,25 +132,22 @@ test("ending selected-app capture waits for its last upload and releases the sou
   expect(run.stop).toHaveBeenCalledOnce();
 });
 
-test.each([true, false])(
-  "all-zero audio tests skip model startup, streaming %s",
-  async (streaming) => {
-    const run = fixture(streaming);
-    for (let i = 0; i < 42; i++) run.packet(0);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(run.stop).toHaveBeenCalledOnce();
-    expect(run.testAudio).not.toHaveBeenCalled();
-    expect(run.progress).toHaveBeenLastCalledWith({
-      done: true,
-      error: true,
-      message:
-        "No call audio signal. Play sound in the selected source and try again.",
-    });
-  },
-);
+test("all-zero audio tests skip model startup", async () => {
+  const run = fixture();
+  for (let i = 0; i < 42; i++) run.packet(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(run.stop).toHaveBeenCalledOnce();
+  expect(run.testAudio).not.toHaveBeenCalled();
+  expect(run.progress).toHaveBeenLastCalledWith({
+    done: true,
+    error: true,
+    message:
+      "No call audio signal. Play sound in the selected source and try again.",
+  });
+});
 
 test("a quiet signal in the final frame still gets tested", async () => {
-  const run = fixture(true);
+  const run = fixture();
   for (let i = 0; i < 41; i++) run.packet(0);
   run.packet(1 / 32768);
   await vi.advanceTimersByTimeAsync(1);

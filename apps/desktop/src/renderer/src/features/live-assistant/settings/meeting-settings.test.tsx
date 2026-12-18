@@ -9,7 +9,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-test("discovery, speaker labels and both fallbacks require separate choices", () => {
+test("discovery, speaker labels and fallbacks are separate choices; a fallback turns names on", () => {
   const settings = LiveAssistantSettingsSchema.parse({});
   const save = vi.fn().mockResolvedValue(undefined);
   const { rerender } = render(
@@ -20,7 +20,10 @@ test("discovery, speaker labels and both fallbacks require separate choices", ()
     "false",
   );
   expect(get("Show speaker names").getAttribute("aria-checked")).toBe("false");
-  expect(screen.queryByText("Active tile border")).toBeNull();
+  fireEvent.click(get("Caption names"));
+  expect(save).toHaveBeenLastCalledWith({
+    questions: { captionNames: true, speakerNames: true },
+  });
   fireEvent.click(get("Show speaker names"));
   expect(save).toHaveBeenLastCalledWith({ questions: { speakerNames: true } });
   rerender(

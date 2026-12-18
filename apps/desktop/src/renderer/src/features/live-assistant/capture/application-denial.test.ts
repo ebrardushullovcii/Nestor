@@ -24,9 +24,6 @@ test.each([true, false])(
       speaker: "them",
       microphoneId: null,
       applicationId: "test.app",
-      chunkSeconds: 3,
-      streaming: true,
-      waitForPauseMs: 800,
       send: vi.fn(),
       report,
     });

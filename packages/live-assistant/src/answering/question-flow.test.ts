@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { audio, fakeEngine } from "../../test/assistant-fixture";
 import { createLiveAssistant, type LiveAssistant } from "../live-assistant";
 
 const cleanup: Array<() => void> = [];
@@ -31,16 +32,7 @@ function call(questions: LiveAssistantSettingsPatch["questions"]) {
   const assistant = createLiveAssistant({
     store: createLiveAssistantStore({ filePath: path.join(folder, "db") }),
     routes: {
-      transcription: () => ({
-        ok: true,
-        label: "fake",
-        value: {
-          id: "fake",
-          label: "fake",
-          transcribe: (chunk) =>
-            Promise.resolve(new TextDecoder().decode(chunk.bytes)),
-        },
-      }),
+      transcription: () => ({ ok: true, label: "fake", value: fakeEngine() }),
       answer: () => ({ ok: true, value: model, label: "fake" }),
     },
     captureScreen: () => Promise.reject(new Error("unused")),
@@ -51,25 +43,14 @@ function call(questions: LiveAssistantSettingsPatch["questions"]) {
   });
   assistant.updateSettings({ questions });
   const session = assistant.startSession({ title: "Call", context: "" });
-  /** Sends one chunk and waits until it is handled; "" is a silent chunk. */
+  /** Sends one packet. A final one ends the speaker's utterance, like Parakeet's endpoint. */
   const say = async (
     text: string,
     speaker: LiveSpeaker = "them",
-    endOfUtterance?: boolean,
+    final = true,
   ) => {
-    const lines = assistant.getState().lines.length + (text ? 1 : 0);
-    assistant.receiveAudio({
-      sessionId: session.id,
-      speaker,
-      endOfUtterance,
-      mimeType: "audio/webm",
-      bytes: new TextEncoder().encode(text),
-      startedAt: session.startedAt,
-      endedAt: session.startedAt,
-    });
-    await vi.waitFor(() =>
-      expect(assistant.getState().lines).toHaveLength(lines),
-    );
+    assistant.receiveAudio(audio(session.id, text, speaker, final));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   };
   return { assistant, say, session };
 }
@@ -83,11 +64,10 @@ describe("what happens to their speech", () => {
       mode: "automatic",
       waitForPauseMs: 5000,
     });
-    await say("How would you scale the queue?");
+    await say("How would you scale the queue?", "them", false);
     await say("Private aside", "me");
     expect(assistant.getState().turns).toHaveLength(0);
     await say("Assume a million writes a day.");
-    await say("");
     await vi.waitFor(() =>
       expect(assistant.getState().turns[0]?.status).toBe("done"),
     );
@@ -96,23 +76,21 @@ describe("what happens to their speech", () => {
     expect(question).not.toContain("Private aside");
   });
 
-  test("suggest: an utterance ends on my line, a silent chunk or the pause; newest first, capped", async () => {
+  test("suggest: each finished utterance is offered, newest first, capped", async () => {
     const { assistant, say } = call({
       mode: "suggest",
       waitForPauseMs: 200,
       maxSuggestions: 2,
     });
-    await say("Tell me about");
+    await say("Tell me about", "them", false);
     await say("your last role.");
     await say("Sure.", "me");
     await say("Why leave?");
-    await say("");
-    await say("Any questions for us?");
     expect(texts(assistant)).toEqual([
       "Why leave?",
       "Tell me about your last role.",
     ]);
-
+    await say("Any questions for us?");
     await vi.waitFor(() =>
       expect(texts(assistant)[0]).toBe("Any questions for us?"),
     );
@@ -122,10 +100,7 @@ describe("what happens to their speech", () => {
 
   test("suggest: send as is, edit then send, or dismiss; only sent ones become turns", async () => {
     const { assistant, say } = call({ mode: "suggest" });
-    for (const text of ["First?", "Second?", "Third?"]) {
-      await say(text);
-      await say("");
-    }
+    for (const text of ["First?", "Second?", "Third?"]) await say(text);
     const [third, second, first] = assistant.getState().suggestions;
 
     expect(await assistant.sendSuggestion()).toMatchObject({
@@ -156,48 +131,28 @@ describe("what happens to their speech", () => {
     await expect(assistant.sendSuggestion()).rejects.toThrow("no suggestion");
   });
 
-  test("continuous capture waits for their actual pause even across overlap, then a live mode change uses the latest speech", async () => {
+  test("their utterance waits for its own end across my overlapping reply, then a live mode change uses the latest speech", async () => {
     const { assistant, say } = call({ mode: "suggest", waitForPauseMs: 200 });
     await say("Walk me through", "them", false);
-    await say("Mm hmm.", "me", true);
+    await say("Mm hmm.", "me");
     await new Promise((resolve) => setTimeout(resolve, 220));
     expect(texts(assistant)).toEqual([]);
-    await say("the design.", "them", true);
+    await say("the design.");
     expect(texts(assistant)).toEqual(["Walk me through the design."]);
     const { lines, suggestions } = assistant.getState();
-    expect(lines[0]?.utteranceId).toBeTruthy();
-    expect(lines[2]?.utteranceId).toBe(lines[0]?.utteranceId);
-    expect(suggestions[0]?.utteranceId).toBe(lines[0]?.utteranceId);
+    const theirs = lines.find((line) => line.speaker === "them");
+    expect(theirs?.utteranceId).toBeTruthy();
+    expect(suggestions[0]?.utteranceId).toBe(theirs?.utteranceId);
     assistant.updateSettings({ questions: { mode: "manual" } });
     expect(texts(assistant)).toEqual([]);
-    await say("One more thing.", "them", true);
+    await say("One more thing.");
     expect((await assistant.answerNow()).question).toBe("One more thing.");
-  });
-
-  test("a pause marker cannot evict a queued part of the same question", async () => {
-    const { assistant, session } = call({ mode: "automatic" });
-    for (const text of ["How", "would you", "test it?", ""]) {
-      assistant.receiveAudio({
-        sessionId: session.id,
-        speaker: "them",
-        mimeType: "audio/wav",
-        startedAt: session.startedAt,
-        endedAt: session.startedAt,
-        bytes: new TextEncoder().encode(text),
-        endOfUtterance: !text,
-      });
-    }
-    await vi.waitFor(() =>
-      expect(assistant.getState().turns.map((t) => t.question)).toEqual([
-        "How would you test it?",
-      ]),
-    );
   });
 
   test("manual: nothing is offered; answer now takes what they are still saying", async () => {
     const { assistant, say } = call({ mode: "manual", waitForPauseMs: 30_000 });
-    await say("Walk me through");
-    await say("the design.");
+    await say("Walk me through", "them", false);
+    await say("the design.", "them", false);
 
     const turn = await assistant.answerNow();
     expect(turn).toMatchObject({
@@ -212,7 +167,6 @@ describe("what happens to their speech", () => {
   test("automatic: what needs no answer is kept as a short skipped turn", async () => {
     const { assistant, say } = call({ mode: "automatic" });
     await say("Nice weather today.");
-    await say("");
 
     await vi.waitFor(() =>
       expect(assistant.getState().turns[0]?.status).toBe("skipped"),

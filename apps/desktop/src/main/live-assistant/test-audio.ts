@@ -26,6 +26,7 @@ async function captions(
     const now = new Date().toISOString();
     stream.write({
       ...input,
+      mimeType: "audio/pcm",
       sessionId: "audio-test",
       startedAt: now,
       endedAt: now,
@@ -52,30 +53,19 @@ export async function testAudio(
     input.speaker === "me"
       ? settings.capture.microphone
       : settings.capture.systemAudio;
-  if (
-    !enabled ||
-    settings.transcription.streaming !== (input.mimeType === "audio/pcm")
-  )
-    throw new Error("Audio settings changed. Try again.");
+  if (!enabled) throw new Error("Audio settings changed. Try again.");
   const route = build(settings);
   if (!route.ok) throw new Error(route.detail);
   const signal = state.signal ?? new AbortController().signal;
   const started = performance.now();
-  const engine = route.value;
-  const text =
-    "open" in engine
-      ? await captions(engine, input, signal)
-      : await engine.transcribe(
-          { ...input, language: settings.capture.language },
-          signal,
-        );
+  const text = await captions(route.value, input, signal);
   return {
-    text: text?.trim() ?? "",
+    text: text.trim(),
     latencyMs: Math.round(performance.now() - started),
   };
 }
 
-/** Hex accepts one request at a time. Release the test before the first call chunk. */
+/** One recognizer at a time: release the test before the first call chunk. */
 export function createAudioTest(
   core: Pick<LiveAssistant, "getState" | "subscribe">,
   build: LiveRouteFactories["transcription"],

@@ -101,7 +101,6 @@ test("automatic comparison alone waits for listings and honors a changed prefere
 test("interim interviewer speech is taken once, later captions stay in the transcript", async () => {
   const { assistant, captions, answer } = setup();
   assistant.updateSettings({
-    transcription: { streaming: true },
     questions: { mode: "suggest" },
   });
   const { id } = assistant.startSession({});

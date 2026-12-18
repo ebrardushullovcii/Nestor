@@ -1,14 +1,9 @@
 import { z } from "zod";
 import { LiveSpeakerSchema } from "./session";
-import type {
-  LiveAudioApplication,
-  LiveModelTask,
-  LiveSpeechModel,
-} from "./settings";
+import type { LiveAudioApplication, LiveModelTask } from "./settings";
 
 export const LiveAudioTestSchema = z.object({
   speaker: LiveSpeakerSchema,
-  mimeType: z.enum(["audio/wav", "audio/pcm"]),
   bytes: z
     .instanceof(Uint8Array)
     .refine(
@@ -33,7 +28,8 @@ export type LiveApplicationPacket = { token: string } & (
 );
 
 export interface LiveDiagnosticBridge {
-  enableStreaming(model?: LiveSpeechModel): Promise<void>;
+  /** Downloads and verifies the local English speech model once. */
+  installSpeechModel(): Promise<void>;
   testModel(
     task: LiveModelTask,
   ): Promise<{ latencyMs: number; firstTextMs: number | null }>;

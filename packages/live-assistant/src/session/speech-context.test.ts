@@ -5,7 +5,6 @@ import { packet, setup } from "../../test/meeting-fixture";
 function call(input: LiveStartSessionInput = { interview: "technical" }) {
   const { assistant, captions, answer } = setup();
   assistant.updateSettings({
-    transcription: { streaming: true },
     questions: { mode: "manual" },
     capture: { microphone: true, systemAudio: true },
     autoCompact: true,

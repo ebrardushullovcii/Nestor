@@ -11,7 +11,6 @@ import {
   LiveAudioTestSchema,
   LiveMeetingTabActionSchema,
   LiveModelTaskSchema,
-  LiveSpeechModelSchema,
   LiveWindowChoiceSchema,
   LiveApplicationCaptureSchema,
   LiveAskInputSchema,
@@ -128,10 +127,7 @@ const HANDLERS: Record<Exclude<keyof typeof CHANNEL, "event">, Handler> = {
     const command = DesktopBrowserCommandSchema.parse({ type: "open", url });
     await (await loadEmbeddedBrowser()).command(command);
   },
-  enableStreaming: (host, input) =>
-    host.enableStreaming(
-      LiveSpeechModelSchema.default("fastconformer").parse(input),
-    ),
+  installSpeechModel: (host) => host.installSpeechModel(),
   linkJob: (host, input) => host.core.linkJob(LiveLinkJobSchema.parse(input)),
   listInterviews: (host) => {
     const completed = host.core.completedRounds();

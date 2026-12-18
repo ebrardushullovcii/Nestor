@@ -25,7 +25,7 @@ test("job selection, captions and summaries stay optional and do not start captu
     searchJobs: vi.fn().mockResolvedValue({ rows: [job], nextCursor: null }),
     startSession: vi.fn().mockResolvedValue({}),
     updateSettings: vi.fn().mockResolvedValue({}),
-    enableStreaming: vi.fn().mockResolvedValue(undefined),
+    installSpeechModel: vi.fn().mockResolvedValue(undefined),
   };
   vi.stubGlobal(
     "ResizeObserver",
@@ -56,8 +56,8 @@ test("job selection, captions and summaries stay optional and do not start captu
   });
   fireEvent.click(screen.getByText("Continue to Audio"));
   expect(screen.getByRole("switch", { name: "Your microphone" })).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "Use FastConformer" }));
-  expect(bridge.enableStreaming).toHaveBeenCalledWith("fastconformer");
+  expect(screen.getByText("Parakeet Unified English")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
   fireEvent.click(screen.getByText("Continue to Answers"));
   expect(
     screen.queryByRole("switch", { name: "Summarize after each call" }),
