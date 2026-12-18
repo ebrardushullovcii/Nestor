@@ -373,6 +373,72 @@ async function ensureApplicationsAllFilter(page) {
 }
 
 /**
+ * Ensures Shortlisted is showing a populated tab (`To review` or `Approved`)
+ * instead of sitting on a persisted empty tab (e.g. `Approved 0` while `To review 421`
+ * holds real resumes). Mirrors `ensureApplicationsAllFilter` so Gates B/C/D and
+ * evidence captures exercise actual Shortlisted rows on real-profile clones too.
+ */
+async function ensureShortlistedPopulatedTab(page) {
+  const visibleRows = await page
+    .locator("main [data-list-row-id]:visible")
+    .count()
+    .catch(() => 0);
+  if (visibleRows > 0) return false;
+
+  let changed = false;
+  const tabCandidates = [
+    { label: "To review", re: /^To review(?:\s+(\d[\d,]*))?$/i },
+    { label: "Approved", re: /^Approved(?:\s+(\d[\d,]*))?$/i },
+  ];
+  let bestTab = null;
+  let bestCount = 0;
+  for (const cand of tabCandidates) {
+    const loc = page
+      .locator('main [role="tab"]:visible, main button:visible')
+      .filter({ hasText: cand.re })
+      .first();
+    if ((await loc.count().catch(() => 0)) === 0) continue;
+    const text = ((await loc.innerText().catch(() => "")) || "").trim();
+    const match = text.match(cand.re);
+    const parsedCount = match?.[1] ? Number(match[1].replaceAll(",", "")) : 0;
+    const isActive =
+      (await loc.getAttribute("aria-selected").catch(() => null)) === "true" ||
+      (await loc.getAttribute("aria-pressed").catch(() => null)) === "true";
+    if (
+      parsedCount > bestCount ||
+      (parsedCount > 0 && cand.label === "To review" && parsedCount === bestCount)
+    ) {
+      bestCount = parsedCount;
+      bestTab = { loc, isActive };
+    }
+  }
+  if (bestTab && !bestTab.isActive) {
+    await bestTab.loc.click({ timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(450);
+    changed = true;
+  }
+
+  const rowsAfterTab = await page
+    .locator("main [data-list-row-id]:visible")
+    .count()
+    .catch(() => 0);
+  if (rowsAfterTab === 0) {
+    const statusSelect = page
+      .locator('main select[aria-label*="Filter by status" i]:visible')
+      .first();
+    if ((await statusSelect.count().catch(() => 0)) > 0) {
+      const val = await statusSelect.inputValue().catch(() => "all");
+      if (val && val !== "all") {
+        await statusSelect.selectOption("all").catch(() => {});
+        await page.waitForTimeout(350);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
  * Reads scroll geometry of the primary leaf scrollable pane inside `<main>`.
  * On split-pane LockedScreenLayout routes (Find jobs, Shortlisted, Applications),
  * outer `<main>` wraps independently-scrollable inner list/detail panes; native
@@ -3540,6 +3606,7 @@ export async function runGateB_ControlCrawler({
     await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
     await page.waitForTimeout(550);
+    await ensureShortlistedPopulatedTab(page);
 
     // Ensure Resume preview tab is active first (Aggressive drafts default to Changes!)
     const resumeTab = page
@@ -4006,6 +4073,7 @@ export async function runGateC_GeometryVisual({
     await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
     await page.waitForTimeout(500);
+    await ensureShortlistedPopulatedTab(page);
 
     const activateResumeTab = async () => {
       const resumeBtn = page
@@ -4393,6 +4461,8 @@ export async function runGateC_GeometryVisual({
       await page.waitForTimeout(400);
       if (screenName === "Applications") {
         await ensureApplicationsAllFilter(page);
+      } else if (screenName === "Shortlisted") {
+        await ensureShortlistedPopulatedTab(page);
       }
 
       const inspectScreen = async (label) => {
@@ -5195,6 +5265,7 @@ export async function captureFullVisualEvidence({
     // 3) Shortlisted — worst-case banners (Resume), Changes view, and Edit view at 1280x720 & 1440x900
     await navTo(page, "Shortlisted").catch(() => {});
     await page.waitForTimeout(450);
+    await ensureShortlistedPopulatedTab(page);
     if (isSyntheticSeed) {
       const auroraRow = page
         .locator("main [data-list-row-id]:visible")
@@ -5472,6 +5543,7 @@ export async function captureFullVisualEvidence({
     await setWindowContentSize(app, page, 1050, 760);
     await navTo(page, "Shortlisted").catch(() => {});
     await page.waitForTimeout(400);
+    await ensureShortlistedPopulatedTab(page);
     await clickShortlistMode(/^Resume$/i);
     await recordShot({
       id: "shortlisted-narrow-1050x760",
@@ -5621,11 +5693,12 @@ export async function runGateD_SmoothnessClip({
   const scrollSmoothlyUntil = async (screenLabel, deadlineMs) => {
     const startWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
     const startSnap = await readPrimaryScrollTop(page);
+    let foundScrollable = Boolean(startSnap.found);
     let minScrollTop = startSnap.scrollTop;
     let maxScrollTopObserved = startSnap.scrollTop;
-    let maxScrollHeight = startSnap.maxScrollTop;
+    let maxScrollHeight = startSnap.found ? startSnap.maxScrollTop : 0;
     let curScrollTop = startSnap.scrollTop;
-    let curMaxScrollTop = startSnap.maxScrollTop;
+    let curMaxScrollTop = startSnap.found ? startSnap.maxScrollTop : 0;
     let prevSampledTop = startSnap.scrollTop;
     let sameTopStreak = 0;
     let direction = computeNextScrollDirection({
@@ -5662,12 +5735,15 @@ export async function runGateD_SmoothnessClip({
       );
       if (step % 2 === 0) {
         const cur = await readPrimaryScrollTop(page);
+        if (cur.found) foundScrollable = true;
         curScrollTop = cur.scrollTop;
-        curMaxScrollTop = cur.maxScrollTop;
+        curMaxScrollTop = cur.found ? cur.maxScrollTop : 0;
         minScrollTop = Math.min(minScrollTop, cur.scrollTop);
         maxScrollTopObserved = Math.max(maxScrollTopObserved, cur.scrollTop);
-        maxScrollHeight = Math.max(maxScrollHeight, cur.maxScrollTop);
-        if (cur.maxScrollTop > 20 && cur.scrollTop === prevSampledTop) {
+        if (cur.found) {
+          maxScrollHeight = Math.max(maxScrollHeight, cur.maxScrollTop);
+        }
+        if (cur.found && cur.maxScrollTop > 20 && cur.scrollTop === prevSampledTop) {
           sameTopStreak += 1;
           if (sameTopStreak >= 2) {
             direction = -direction;
@@ -5688,14 +5764,17 @@ export async function runGateD_SmoothnessClip({
 
     const endSnap = await readPrimaryScrollTop(page);
     const endWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
+    if (endSnap.found) foundScrollable = true;
     minScrollTop = Math.min(minScrollTop, endSnap.scrollTop);
     maxScrollTopObserved = Math.max(maxScrollTopObserved, endSnap.scrollTop);
-    maxScrollHeight = Math.max(maxScrollHeight, endSnap.maxScrollTop);
+    if (endSnap.found) {
+      maxScrollHeight = Math.max(maxScrollHeight, endSnap.maxScrollTop);
+    }
     scrollMotionByScreen.push({
       screen: screenLabel,
       wheelSteps: step,
       reversals,
-      scrollable: maxScrollHeight > 20,
+      scrollable: foundScrollable && maxScrollHeight > 20,
       maxScrollablePx: maxScrollHeight,
       minScrollTop,
       maxScrollTop: maxScrollTopObserved,
@@ -5736,6 +5815,7 @@ export async function runGateD_SmoothnessClip({
     // 2) Shortlisted (30% continuous 60 Hz scrolling with boundary-aware reversal)
     if (Date.now() - startedAt < targetMs) {
       await clickNavFast(page, "Shortlisted");
+      await ensureShortlistedPopulatedTab(page);
       await resetPrimaryScrollTop(page);
       await moveMouseToScrollableMain(page);
       await scrollSmoothlyUntil("Shortlisted", startedAt + Math.round(targetMs * 0.65));

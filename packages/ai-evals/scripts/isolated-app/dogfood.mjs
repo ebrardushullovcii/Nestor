@@ -12,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -1062,6 +1063,25 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
     await model?.close().catch(() => {});
     await replica?.stop().catch(() => {});
+    try {
+      const blockedChunks = [];
+      for (const entry of readdirSync(appDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !entry.name.startsWith("evidence-")) continue;
+        const blockedPath = path.join(appDir, entry.name, "blocked-requests.jsonl");
+        if (!existsSync(blockedPath)) continue;
+        const content = readFileSync(blockedPath, "utf8").trim();
+        if (content) blockedChunks.push(content);
+      }
+      if (blockedChunks.length > 0) {
+        writeFileSync(
+          path.join(outDir, "blocked-requests.jsonl"),
+          `${blockedChunks.join("\n")}\n`,
+          "utf8",
+        );
+      }
+    } catch {
+      // Best-effort audit preservation only
+    }
     rmSync(appDir, { recursive: true, force: true });
     if (options.keep) {
       process.stdout.write(`Kept dogfood data dir: ${dataDir}\n`);
