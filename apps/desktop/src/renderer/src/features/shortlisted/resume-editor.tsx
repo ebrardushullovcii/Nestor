@@ -16,10 +16,21 @@ import {
 import { cn } from "@renderer/lib/cn";
 
 import { applyEditorPatch } from "./apply-editor-patch";
+import type { ResumePreviewTarget } from "./resume-preview";
+
+/**
+ * A request to open one field, from a click on the preview. `key` is new for
+ * every click, so the same line clicked twice is brought back again.
+ */
+export interface ResumeEditorFocusRequest extends ResumePreviewTarget {
+  key: number;
+}
 
 /**
  * The resume's fields. Every edit shows in the preview at once and saves
- * itself; Hide and Lock work per line, role and section.
+ * itself; Hide and Lock work per line, role and section. A click on the
+ * preview (`focusRequest`) opens its section, scrolls to its field and puts
+ * the caret there.
  */
 export function ResumeEditor(props: {
   draft: ResumeDraft;
@@ -27,6 +38,9 @@ export function ResumeEditor(props: {
   onChange: (draft: ResumeDraft, field?: string) => void;
   className?: string;
   templates: ResumeCommandOutputs["get_resume"]["templates"];
+  focusRequest?: ResumeEditorFocusRequest | null | undefined;
+  /** The field that took focus, so the preview can outline it. */
+  onActiveTargetChange?: ((targetId: string) => void) | undefined;
 }) {
   const { draft } = props;
   const [openSectionId, setOpenSectionId] = useState<string | null>(
@@ -36,6 +50,29 @@ export function ResumeEditor(props: {
     sectionId: string | null;
     entryId: string | null;
   }>({ sectionId: null, entryId: null });
+  // A new request opens its section and selects its entry in this same
+  // render, so the field is there to focus when the section's effect runs.
+  const request = props.focusRequest ?? null;
+  const [handledKey, setHandledKey] = useState<number | null>(null);
+  const [dismissedKey, setDismissedKey] = useState<number | null>(null);
+  if (request && request.key !== handledKey) {
+    setHandledKey(request.key);
+    if (request.sectionId) {
+      setOpenSectionId(request.sectionId);
+      setSelected({ sectionId: request.sectionId, entryId: request.entryId });
+    }
+  }
+  // Once the person moves to another part, the request is spent: its field
+  // never pulls focus back.
+  const active = request && request.key !== dismissedKey ? request : null;
+  const select = (sectionId: string, entryId: string | null) => {
+    setSelected({ sectionId, entryId });
+    if (
+      active &&
+      (active.sectionId !== sectionId || active.entryId !== entryId)
+    )
+      setDismissedKey(active.key);
+  };
 
   const editFields = (next: ResumeDraft) => {
     const active = document.activeElement;
@@ -74,7 +111,7 @@ export function ResumeEditor(props: {
     const { draft: next, section } = addSectionToResumeDraft(draft, input);
     props.onChange(next);
     setOpenSectionId(section.id);
-    setSelected({ sectionId: section.id, entryId: null });
+    select(section.id, null);
   };
 
   const deleteSection = (sectionId: string) => {
@@ -92,6 +129,15 @@ export function ResumeEditor(props: {
   return (
     <div
       data-resume-pane="edit"
+      data-resume-editor-scroll-region
+      onFocusCapture={(event) => {
+        const target = event.target;
+        const id =
+          target instanceof HTMLElement
+            ? target.dataset.resumeEditorTarget
+            : undefined;
+        if (id) props.onActiveTargetChange?.(id);
+      }}
       className={cn(
         // Parts on hairlines, like Profile: never a box per part inside
         // the pane's frame (and entry cards inside those boxes).
@@ -126,7 +172,10 @@ export function ResumeEditor(props: {
         disabled={props.disabled}
         identity={draft.identity}
         onChange={(identity) => editFields({ ...draft, identity })}
-        selectedTargetId={null}
+        selectedTargetId={
+          active?.targetId?.startsWith("identity:") ? active.targetId : null
+        }
+        selectionKey={active?.key ?? 0}
       />
       {draft.sections.map((section, index) => (
         <ResumeSectionEditor
@@ -144,12 +193,8 @@ export function ResumeEditor(props: {
                 : null,
           }}
           onPatch={(patch) => props.onChange(applyEditorPatch(draft, patch))}
-          onSelectEntry={(sectionId, entryId) =>
-            setSelected({ sectionId, entryId })
-          }
-          onSelectSection={(sectionId) =>
-            setSelected({ sectionId, entryId: null })
-          }
+          onSelectEntry={(sectionId, entryId) => select(sectionId, entryId)}
+          onSelectSection={(sectionId) => select(sectionId, null)}
           onToggleExpanded={(sectionId) =>
             setOpenSectionId((current) =>
               current === sectionId ? null : sectionId,
@@ -159,7 +204,12 @@ export function ResumeEditor(props: {
           selectedEntryId={
             selected.sectionId === section.id ? selected.entryId : null
           }
-          selectedTargetId={null}
+          selectedTargetId={
+            active?.sectionId === section.id ? active.targetId : null
+          }
+          {...(active?.sectionId === section.id
+            ? { selectionScrollKey: active.key }
+            : {})}
           showGeneratedMarkers={false}
           workHistoryReviewSuggestions={[]}
         />

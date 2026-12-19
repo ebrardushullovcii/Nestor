@@ -48,25 +48,25 @@ export function BoardCheckNotice({ onReview }: { onReview: () => void }) {
     <div
       inert={!visible}
       aria-hidden={!visible}
-      className={`-mt-3 grid min-w-0 transition-[grid-template-rows,opacity] duration-(--duration-base) ease-(--ease-standard) motion-reduce:transition-none ${visible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
+      className={`-mt-1.5 grid min-w-0 transition-[grid-template-rows,opacity] duration-(--duration-base) ease-(--ease-standard) motion-reduce:transition-none ${visible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
     >
       <div className="min-h-0 overflow-clip">
         {count ? (
           <div
             role="status"
-            className="mt-3 flex min-w-0 flex-wrap items-center gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-2 text-xs text-foreground-soft"
+            className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1 text-xs text-foreground-soft"
           >
-            <ListChecks aria-hidden className="size-4 shrink-0 text-primary" />
+            <ListChecks aria-hidden className="size-3.5 shrink-0 text-primary" />
             <p className="min-w-0 flex-1 text-foreground">
               {count === 1 ? "1 new update" : count + " new updates"} from job
               boards
             </p>
-            <Button variant="outline" size="compact" onClick={onReview}>
+            <Button variant="outline" size="xs" onClick={onReview}>
               Review board changes
             </Button>
             <Button
               aria-label="Dismiss job board updates"
-              size="icon-sm"
+              size="icon-xs"
               variant="ghost"
               onClick={() => void dismiss()}
             >

@@ -4,9 +4,11 @@ Use the installed **Playwright and Electron APIs** for testing. The `qa` command
 only handles an isolated launch, local fixtures, diagnostics and cleanup. It does
 not restrict actions, choose the test flow or decide whether the product works.
 No additional tool installation, service, model integration or release process is
-required. Existing `ui:*` scripts and focused tests remain available.
+required. Focused harnesses and `pnpm dogfood` remain available.
 
 ## Start
+
+> **Note:** `qa` is for interactive debugging and exploration only — it never proves a build is ready. `pnpm dogfood` is the mandatory automated gate (see `AGENTS.md` `## Ready`).
 
 Coordinate the desktop build and launch mode with other agents first, then run:
 
@@ -171,6 +173,36 @@ Electron processes.
 
 Report UI outcomes and persisted/backend outcomes separately, with provider/build
 context and gaps. A screenshot, seeded record or launch alone is not a passed flow.
+
+## Persona dogfood runs
+
+Before installing or calling a desktop build ready, run `pnpm dogfood --full --data <real-profile-copy> --video` (keeping `network: "block"` on disposable real-profile clones) and pair it with blind computer-use dogfooding across three distinct personas.
+
+**Blind-brief rule:** Persona briefs MUST be 100% blind — give only the persona, practical user goal, and starting conditions. Never name recent patches, changed files, PR diffs, or expected bugs in an Explorer brief.
+
+**Dynamic model routing:** Repo docs define QA **roles**, not hardcoded model names. The active model roster, model capabilities (such as native video support), and per-model quota/budget split come dynamically from the user's current orchestration setup and session instructions. Rotate capable peer models across Explorers, independent cross-model Reflectors (always a different model from the Explorer), video-capable smoothness reviewers, and multi-model councils.
+
+- **Quantity seeker:** Goal: review newly found jobs quickly, narrow a large list using keyboard and filters, shortlist a batch of good matches, queue applications, and check whether today's scheduled search and apply progress looks accurate while background work runs. Starting condition: large job pool with active background work.
+- **Quality seeker:** Goal: carefully tailor and review a couple of shortlisted resumes before applying, work through open items waiting for user input and uncertain submission checks, verify profile details and background sections read cleanly, and inspect settings across sections. Starting condition: workspace with shortlisted drafts, open items needing attention, and imported profile data.
+- **Returning real-data user:** Goal: resume an existing job search on a cloned real-size profile (`--data <real-profile-copy>`), browse active lists and filters while background work runs, switch between screens, and confirm that user actions and settings stay consistent. Starting condition: real-size cloned profile with network blocked to external sites.
+
+### Three-role blind QA protocol (GUITester + VisionDroid + MemoDroid + OSWorld)
+
+1. **Explorer (blind, rotating peer model from the active orchestration roster):**
+   - Operates the running Electron app strictly from its blind persona brief.
+   - Logs every **first-attempt** friction, stall, dead click, closing dropdown, unexpected scroll/focus jump, or retry immediately to `trace.jsonl`. A recovery or second click never erases the first-attempt failure.
+   - Never self-declares `PASS` and never blames its own click or timing when an interaction fails on the first attempt.
+2. **Passive Monitor (deterministic QA sensors — external to the in-app model, unaffected by ADR 0079):**
+   - Runs alongside the app and writes `monitor-trace.jsonl`: Chromium Long Animation Frames (`long-animation-frame` / LoAF with blocking duration and top script attribution), INP/Event Timing, `layout-shift`, `requestAnimationFrame` scroll-jank gaps, Electron main-process `monitorEventLoopDelay()` p95/max histogram, `BrowserWindow` `'unresponsive'` and `webContents` `'render-process-gone'` events, real main-process IPC round-trip pings (e.g. `stage_counts`), OS window responding status, renderer `pageerror`/`console` error counters, and focus theft detection.
+3. **Independent Cross-Model Reflector (fresh context, different model from the Explorer, blind to PR diff):**
+   - Follows the AMUSER asymmetric rule: reads only `trace.jsonl`, `monitor-trace.jsonl`, and anomaly keyframes/screenshots — never the PR diff, commit messages, or implementation code.
+   - Classifies every finding explicitly into: **App Defect**, **Execution Error**, **Env/Provider**, or **Unresolved** (never silently promoting `UNEXERCISED` or `INCONCLUSIVE` to `PASS`).
+4. **Persistent 3-file Dogfood Memory (`<campaign-dir>/dogfood-memory/`):**
+   - `episodic-coverage.json` — screens, controls, and load conditions exercised across runs (highlighting blind spots).
+   - `reflective-bug-patterns.md` — recurring failure classes and UX regression patterns learned from prior runs and owner reports.
+   - `escapes.jsonl` — every bug that reached the owner, tagged with `Reached` / `Triggered` / `Detected` status so future dogfood runs cover it as a durable memory seed + capability check (not a new JSDOM unit test).
+5. **Video-Capable Smoothness Reviewer & Multi-Model Council:**
+   - Assign a video-capable model from the active orchestration roster to inspect the 8–12s timestamp-accurate 30fps smoothness clip (`smoothness-10s-30fps.mp4` recorded by `pnpm dogfood --full --video`) alongside `smoothness-metrics.json`, and run a multi-model council for release-candidate or high-impact changes.
 
 ```sh
 pnpm --filter @nestor/desktop qa:test

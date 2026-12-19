@@ -4,9 +4,43 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ApplicationAuthorityEnvelopeSchema,
   ApplicationAuthorityReadinessSchema,
+  SubmissionOutcomeRecordSchema,
+  type SubmissionOutcomeResolutionInput,
 } from "@nestor/contracts";
 import type { JobFinderApplicationAuthorityService } from "../services/job-finder";
 import { createJobFinderAuthorityOperations } from "./job-finder-authority";
+
+const storeMocks = vi.hoisted(() => ({
+  getApplication: vi.fn(),
+  getSubmissionReceipt: vi.fn(),
+  getSubmissionIdempotencyRecord: vi.fn(),
+  resolveSubmissionOutcome:
+    vi.fn<(input: SubmissionOutcomeResolutionInput) => Promise<unknown>>(),
+  sendPrepared: vi.fn(),
+  reportSendByPerson: vi.fn(),
+}));
+vi.mock("electron", () => ({
+  shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
+}));
+vi.mock("../services/job-finder/application-store", () => ({
+  getApplicationStore: () => ({
+    getApplication: storeMocks.getApplication,
+    getSubmissionReceipt: storeMocks.getSubmissionReceipt,
+  }),
+}));
+vi.mock("../services/send-guards", () => ({
+  getSendGuards: () => ({
+    getSubmissionIdempotencyRecord: storeMocks.getSubmissionIdempotencyRecord,
+    resolveSubmissionOutcome: storeMocks.resolveSubmissionOutcome,
+  }),
+}));
+vi.mock("../services/applications", () => ({
+  getApplicationService: () => ({
+    sendPrepared: storeMocks.sendPrepared,
+    reportSendByPerson: storeMocks.reportSendByPerson,
+  }),
+}));
+import { executeApplicationStoreCommand } from "./application-store";
 
 function createHarness() {
   const service = {
@@ -219,5 +253,83 @@ describe("Job Finder authority IPC routes", () => {
         evidence: [{ summary: "renderer forged evidence" }],
       }),
     ).rejects.toThrow();
+  });
+
+  it("reopen-confirmed-send appends an uncertain revision of the confirmed call and never sends", async () => {
+    const at = "2026-12-05T10:00:00.000Z";
+    const confirmed = SubmissionOutcomeRecordSchema.parse({
+      id: "confirmed_7",
+      preflightId: "pre_7",
+      idempotencyKey: "send_7",
+      authorityEnvelopeId: "application_7",
+      authorityRevision: 1,
+      runId: "application_run_7",
+      jobId: "70",
+      resultId: "application_7_attempt_1",
+      applicationRecordId: "application_7",
+      outcome: "submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: "ev_7",
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: { origin: "https://replica.test", safePath: "/jobs/7" },
+          artifactRefId: null,
+          summary: "Application scheduled. Undo · 5:00",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    storeMocks.getApplication.mockReturnValue({
+      id: 7,
+      jobId: 70,
+      state: "submitted",
+      attempt: 1,
+    });
+    storeMocks.getSubmissionReceipt.mockReturnValue(confirmed);
+    storeMocks.getSubmissionIdempotencyRecord.mockResolvedValue({
+      idempotencyKey: "send_7",
+      outcomeId: "confirmed_7",
+      revision: 1,
+    });
+    storeMocks.resolveSubmissionOutcome.mockImplementation((input) =>
+      Promise.resolve({ status: "recorded", outcome: input.outcome }),
+    );
+
+    const result = (await executeApplicationStoreCommand(
+      "reopen-confirmed-send",
+      { id: 7, note: "Only said scheduled" },
+    )) as { reopened: boolean; outcome?: { outcome: string } };
+    expect(result).toMatchObject({
+      reopened: true,
+      outcome: { outcome: "outcome_uncertain" },
+    });
+    const [call] = storeMocks.resolveSubmissionOutcome.mock.calls[0]!;
+    expect(call).toMatchObject({
+      expectedOutcomeId: "confirmed_7",
+      expectedIdempotencyRevision: 1,
+      outcome: {
+        idempotencyKey: "send_7",
+        outcome: "outcome_uncertain",
+        verifiedAt: null,
+        browserAction: { reason: "reopened_for_check" },
+      },
+    });
+    expect(call.outcome.evidence[0]!.summary).toContain("Only said scheduled");
+    expect(storeMocks.sendPrepared).not.toHaveBeenCalled();
+    expect(storeMocks.reportSendByPerson).not.toHaveBeenCalled();
+
+    storeMocks.getApplication.mockReturnValue({
+      id: 7,
+      jobId: 70,
+      state: "uncertain",
+      attempt: 1,
+    });
+    expect(
+      await executeApplicationStoreCommand("reopen-confirmed-send", { id: 7 }),
+    ).toEqual({ reopened: false, reason: "not_confirmed" });
+    expect(storeMocks.resolveSubmissionOutcome).toHaveBeenCalledTimes(1);
   });
 });

@@ -247,7 +247,11 @@ function WriterSources({
   onRevise?: (text: string) => void;
   disabled: boolean;
 }) {
-  const line = review?.lines.find((item) => item.fieldId === fieldId);
+  const line =
+    review?.lines.find((item) => item.fieldId === fieldId) ??
+    review?.lines.find(
+      (item) => draftFieldId(item.fieldId) === draftFieldId(fieldId),
+    );
   const edited = line && line.writtenText !== text;
   return (
     <div className="grid min-w-0 gap-1 text-xs">
@@ -311,26 +315,129 @@ function WriterSources({
   );
 }
 
-function revisionLabel(draft: ResumeDraft, fieldId: string) {
+const IDENTITY_FIELD_LABELS: Record<string, string> = {
+  fullName: "Name",
+  headline: "Headline",
+  location: "Location",
+  email: "Email",
+  phone: "Phone",
+  portfolioUrl: "Portfolio link",
+  linkedinUrl: "LinkedIn link",
+  githubUrl: "GitHub link",
+  personalWebsiteUrl: "Website link",
+  additionalLinks: "Links",
+};
+
+const ENTRY_FIELD_LABELS: Record<string, string> = {
+  title: "Title",
+  subtitle: "Subtitle",
+  location: "Location",
+  dateRange: "Dates",
+  startDate: "Start date",
+  endDate: "End date",
+  isCurrent: "Current role",
+  summary: "Role summary",
+  label: "Heading",
+  text: "Text",
+};
+
+function decodeTargetSegment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Turns an internal id fragment ("exp_1", "section_languages") into words. */
+function humanizeIdSegment(value: string): string {
+  const cleaned = decodeTargetSegment(value)
+    .replace(/^(section|entry|bullet)[_-]/i, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_:.-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "Item";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+function bulletPosition(
+  bullets: ReadonlyArray<{ id: string }>,
+  bulletId: string,
+): string {
+  const index = bullets.findIndex((bullet) => bullet.id === bulletId);
+  return index >= 0 ? `Bullet ${index + 1}` : "Bullet";
+}
+
+/**
+ * Human label for a writer field id. Accepts both the legacy ids
+ * ("headline", "<sectionId>:text", bullet ids) and the preview target ids
+ * ("identity:headline", "section:<id>:text", "entry:<s>:<e>:bullet:<b>").
+ * Never returns a colon-delimited internal key.
+ */
+function revisionLabel(draft: ResumeDraft, fieldId: string): string {
   if (fieldId === "headline") return "Headline";
+  const parts = fieldId.split(":");
+  if (parts[0] === "identity" && parts.length === 2) {
+    return IDENTITY_FIELD_LABELS[parts[1] ?? ""] ?? humanizeIdSegment(parts[1] ?? "");
+  }
+  if (parts[0] === "section" && parts.length >= 3) {
+    const sectionId = decodeTargetSegment(parts[1] ?? "");
+    const section = draft.sections.find((item) => item.id === sectionId);
+    const sectionName = section?.label?.trim() || humanizeIdSegment(sectionId);
+    if (parts[2] === "bullet" && parts[3]) {
+      const bulletId = decodeTargetSegment(parts[3]);
+      return section
+        ? `${sectionName} · ${bulletPosition(section.bullets, bulletId)}`
+        : `${sectionName} · Bullet`;
+    }
+    return sectionName;
+  }
+  if (parts[0] === "entry" && parts.length >= 4) {
+    const sectionId = decodeTargetSegment(parts[1] ?? "");
+    const entryId = decodeTargetSegment(parts[2] ?? "");
+    const section = draft.sections.find((item) => item.id === sectionId);
+    const entry = section?.entries.find((item) => item.id === entryId);
+    const sectionName = section?.label?.trim() || humanizeIdSegment(sectionId);
+    const entryName =
+      [entry?.title, entry?.subtitle]
+        .map((value) => value?.trim())
+        .filter(Boolean)
+        .join(" · ") || humanizeIdSegment(entryId);
+    let fieldName: string;
+    if (parts[3] === "bullet" && parts[4]) {
+      const bulletId = decodeTargetSegment(parts[4]);
+      fieldName = entry ? bulletPosition(entry.bullets, bulletId) : "Bullet";
+    } else {
+      fieldName = ENTRY_FIELD_LABELS[parts[3] ?? ""] ?? humanizeIdSegment(parts[3] ?? "");
+    }
+    return [sectionName, entryName, fieldName].join(" · ");
+  }
   for (const section of draft.sections) {
     if (
       fieldId === `${section.id}:text` ||
-      fieldId === `${section.id}:label` ||
-      section.bullets.some((bullet) => bullet.id === fieldId)
+      fieldId === `${section.id}:label`
     )
       return section.label;
+    if (section.bullets.some((bullet) => bullet.id === fieldId))
+      return `${section.label} · ${bulletPosition(section.bullets, fieldId)}`;
     const entry = section.entries.find(
       (item) =>
         fieldId.startsWith(`${item.id}:`) ||
         item.bullets.some((bullet) => bullet.id === fieldId),
     );
-    if (entry)
-      return [section.label, entry.title, entry.subtitle]
+    if (entry) {
+      const base = [section.label, entry.title, entry.subtitle]
         .filter(Boolean)
         .join(" · ");
+      if (entry.bullets.some((bullet) => bullet.id === fieldId))
+        return `${base} · ${bulletPosition(entry.bullets, fieldId)}`;
+      const field = fieldId.slice(entry.id.length + 1);
+      const fieldName = ENTRY_FIELD_LABELS[field];
+      return fieldName ? `${base} · ${fieldName}` : base;
+    }
   }
-  return fieldId;
+  return humanizeIdSegment(fieldId);
 }
 
 function isLanguageSkillsSection(
@@ -354,10 +461,32 @@ type ResolvedField =
     }
   | { visible: false; kind: null; text: "" };
 
+/**
+ * Writer review lines and revisions may name a field by its preview target id
+ * ("identity:headline", "section:<id>:text", "entry:<s>:<e>:bullet:<b>").
+ * The diff cards use the shorter draft ids. Map both onto the draft ids so a
+ * proposal is counted and linked wherever it is shown.
+ */
+function draftFieldId(fieldId: string): string {
+  const parts = fieldId.split(":").map(decodeTargetSegment);
+  if (parts[0] === "identity" && parts.length === 2) return parts[1] ?? fieldId;
+  if (parts[0] === "section" && parts.length === 3 && parts[2] === "text")
+    return `${parts[1]}:text`;
+  if (parts[0] === "section" && parts.length === 3 && parts[2] === "label")
+    return `${parts[1]}:label`;
+  if (parts[0] === "section" && parts.length === 4 && parts[2] === "bullet")
+    return parts[3] ?? fieldId;
+  if (parts[0] === "entry" && parts.length === 5 && parts[3] === "bullet")
+    return parts[4] ?? fieldId;
+  if (parts[0] === "entry" && parts.length === 4) return `${parts[2]}:${parts[3]}`;
+  return fieldId;
+}
+
 function resolveCurrentField(
   draft: ResumeDraft,
-  fieldId: string,
+  rawFieldId: string,
 ): ResolvedField {
+  const fieldId = draftFieldId(rawFieldId);
   if (fieldId === "headline") {
     const text = draft.identity?.headline?.trim() ?? "";
     return text.length > 0
@@ -615,8 +744,9 @@ export function ResumeDiffPanel(props: {
     const skills: ActiveProposalItem[] = [];
     const recordedSkills = new Set<string>();
     for (const line of draft.writerReview?.lines ?? []) {
-      if (seen.has(line.fieldId)) continue;
-      seen.add(line.fieldId);
+      const fieldId = draftFieldId(line.fieldId);
+      if (seen.has(fieldId)) continue;
+      seen.add(fieldId);
       const current = resolveCurrentField(draft, line.fieldId);
       if (!current.visible) continue;
       if (!line.inferred) {
@@ -636,7 +766,7 @@ export function ResumeDiffPanel(props: {
         }
       }
       const item: ActiveProposalItem = {
-        fieldId: line.fieldId,
+        fieldId,
         kind: current.kind,
         label:
           current.kind === "skill"
@@ -899,12 +1029,12 @@ export function ResumeDiffPanel(props: {
                 <span className="font-semibold">
                   {totalAssumptions > 0
                     ? `Proposed assumptions (${totalAssumptions.toLocaleString()})`
-                    : "Proposed assumptions (0)"}
+                    : "No proposed assumptions left"}
                 </span>
                 <p className="leading-relaxed opacity-90">
                   {totalAssumptions > 0
                     ? "These suggestions are never saved to your Profile. Check each place they appear."
-                    : "The writer has no remaining suggestions to check. Review the draft before approving."}
+                    : "Every proposed assumption was removed or matches your base. Review the draft before approving."}
                 </p>
               </div>
             )}
@@ -1040,7 +1170,7 @@ export function ResumeDiffPanel(props: {
                 <p className="whitespace-pre-wrap text-foreground">
                   After · {edit.after}
                 </p>
-                {!comparedFields.has(edit.fieldId) && (
+                {!comparedFields.has(draftFieldId(edit.fieldId)) && (
                   <WriterSources
                     review={draft.writerReview}
                     fieldId={edit.fieldId}

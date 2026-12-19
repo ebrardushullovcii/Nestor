@@ -1,12 +1,12 @@
 import type { JobCoverLetter, JobRow } from "@nestor/contracts";
-import { Download, PenLine, RefreshCw, Sparkles } from "lucide-react";
+import { Download, Mail, PenLine, RefreshCw, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
-import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
+import { cn } from "@renderer/lib/cn";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
 import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
 
@@ -33,6 +33,11 @@ function letterBridge(): LetterBridge | null {
     : null;
 }
 
+/** Whether this build's bridge can read, write and save a job's letter. */
+export function coverLetterAvailable(): boolean {
+  return letterBridge() !== null;
+}
+
 /** "acorn-cover-letter.pdf": what the file is and who it is for. */
 export function jobCoverLetterFileName(job: LetterJob): string {
   const slug = job.company
@@ -46,10 +51,16 @@ export function jobCoverLetterFileName(job: LetterJob): string {
  * The job's cover letter, before Apply: read it, have Job Finder write it,
  * write or edit it, copy it or download it. What is saved here is the letter
  * Apply puts on the form for this job when the application asks for one.
- * Collapsed, it is one line that says whether a letter is saved.
+ * It opens in the resume pane's place from the Cover letter toggle beside
+ * Resume, Edit and Changes; closed, it still reads the saved letter so the
+ * toggle can say one is there.
  */
-export function ShortlistedCoverLetter(props: { job: LetterJob | null }) {
-  const [open, setOpen] = useState(false);
+export function ShortlistedCoverLetter(props: {
+  job: LetterJob | null;
+  open: boolean;
+  /** Whether a letter is saved for `jobId`, as each read or save settles. */
+  onSavedChange?: (jobId: number, saved: boolean) => void;
+}) {
   const bridge = letterBridge();
   if (!props.job || !bridge) return null;
   // One instance per job: switching jobs drops the last job's letter, edit
@@ -59,9 +70,52 @@ export function ShortlistedCoverLetter(props: { job: LetterJob | null }) {
       bridge={bridge}
       job={props.job}
       key={props.job.id}
-      onOpenChange={setOpen}
-      open={open}
+      onSavedChange={props.onSavedChange}
+      open={props.open}
     />
+  );
+}
+
+/**
+ * The pane's Cover letter toggle: pressed while the letter is open, with a
+ * dot (and "saved" for a screen reader) when this job has a saved letter.
+ */
+export function CoverLetterToggle(props: {
+  open: boolean;
+  saved: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      aria-pressed={props.open}
+      className={cn(props.open && "bg-(--surface-fill-chip) text-foreground")}
+      data-cover-letter-saved={props.saved ? "true" : "false"}
+      data-cover-letter-toggle
+      onClick={props.onToggle}
+      size="toolbar"
+      title={
+        props.open
+          ? "Back to the resume"
+          : props.saved
+            ? "Read or edit the cover letter saved for this job"
+            : "Write a cover letter for this job"
+      }
+      type="button"
+      variant="ghost"
+    >
+      <Mail aria-hidden />
+      Cover letter
+      {props.saved ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-primary-fill"
+            data-cover-letter-dot
+          />
+          <span className="sr-only">, saved</span>
+        </>
+      ) : null}
+    </Button>
   );
 }
 
@@ -69,9 +123,9 @@ function JobLetter(props: {
   bridge: LetterBridge;
   job: LetterJob;
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onSavedChange?: ((jobId: number, saved: boolean) => void) | undefined;
 }) {
-  const { bridge, job } = props;
+  const { bridge, job, onSavedChange } = props;
   const { showToast } = useToast();
   const [loaded, setLoaded] = useState<{ letter: JobCoverLetter | null }>();
   const [loadFailed, setLoadFailed] = useState(false);
@@ -105,6 +159,10 @@ function JobLetter(props: {
   }, [bridge, job.id, loadAttempt]);
 
   const letter = loaded?.letter ?? null;
+  const saved = Boolean(letter);
+  useEffect(() => {
+    if (loaded) onSavedChange?.(job.id, saved);
+  }, [loaded, saved, job.id, onSavedChange]);
 
   async function write() {
     setBusy("drafting");
@@ -325,25 +383,20 @@ function JobLetter(props: {
     );
   }
 
+  if (!props.open) return null;
   return (
     <section
       aria-label="Cover letter"
-      className="shrink-0 border-t border-(--surface-panel-border) pt-1"
+      className="min-h-0 flex-1 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-4 py-3"
       data-shortlisted-cover-letter
     >
-      <Disclosure
-        contentClassName="max-h-[min(28rem,45vh)] overflow-y-auto px-2 pb-2"
-        onOpenChange={props.onOpenChange}
-        open={props.open}
-        summary={
-          <>
-            Cover letter
-            {letter ? <Badge variant="status">Saved</Badge> : null}
-          </>
-        }
-      >
+      <div className="grid max-w-prose min-w-0 gap-3">
+        <h3 className="flex items-center gap-2 text-sm font-medium text-foreground">
+          Cover letter
+          {letter ? <Badge variant="status">Saved</Badge> : null}
+        </h3>
         {body}
-      </Disclosure>
+      </div>
     </section>
   );
 }

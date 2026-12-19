@@ -1,25 +1,36 @@
 # Testing
 
+## Code tests vs. testing the app
+
+| Dimension | Code tests (`pnpm test:core` / vitest) | Dogfooding (`pnpm dogfood` + blind persona QA) |
+| --- | --- | --- |
+| What it checks | Invisible safety mechanics against author expectations in Node/JSDOM | The real built Electron app under active Search/Fit/Daily load with real-size data |
+| What belongs here | Send ledger & no-duplicate-send, SQLite schema/migrations, contracts & preload IPC, secrets/vault/redaction, process ownership, pure identity/dedup/export | UI workflows, responsiveness/LoAF/INP/event-loop stalls, dropdown & focus stability, layout geometry, live-AI copy, first-attempt user friction |
+| When to run | Only when touching a core safety/contract boundary (never full-repo vitest per small edit; no new JSDOM `.test.tsx` or mocked-LLM tests by default) | Build once per batch, then run serially (1 Electron instance per machine); `--quick` for UI/perf PRs, `--full --data <real-profile-copy> --video` + blind persona QA before install/ready |
+| Counts as "tested"? | **No.** Passing code tests alone never proves the app works or is ready | **Yes.** Required for any `"ready"`, `"done"`, `"fixed"`, or `pnpm desktop:install` claim (`AGENTS.md` `## Ready`) |
+
 ## Automated checks by change
 
-| Change                       | Run                                                                                                        |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| package-local code           | `pnpm validate:package <alias>` (`desktop`, `job-finder`, `browser-agent`, `browser-runtime`, `contracts`) |
-| contracts or IPC             | `pnpm validate:contracts` plus typecheck of affected packages                                              |
-| discovery or source-debug    | `pnpm source-generic:check` plus focused package tests                                                     |
-| desktop UI                   | `pnpm validate:desktop` plus the matching `ui:*` harness from `apps/desktop/package.json`                  |
-| broad cross-package behavior | `pnpm verify:affected`                                                                                     |
+| Change                                 | Run                                                                                                               |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| package-local code                     | typecheck touched package (`pnpm --filter <pkg> typecheck`); add `pnpm test:core` only if touching a core boundary |
+| contracts, DB, vault, or preload IPC   | `pnpm test:core` plus typecheck of affected packages                                                              |
+| discovery or source-debug              | `pnpm source-generic:check` plus typecheck of affected packages                                                   |
+| desktop UI (edit loop → batch verify)  | edit loop: `pnpm --filter @nestor/desktop typecheck`; batch verify: build once, then `pnpm dogfood --quick`       |
+| broad cross-package behavior           | `pnpm verify:affected`                                                                                            |
+| integrated desktop build / pre-install | `pnpm dogfood --full --data <real-profile-copy> --video` plus blind persona QA (`docs/AGENT_QA.md`)               |
 
-Other entry points: `pnpm test:correctness`, `pnpm test:coverage`, `pnpm format`, `pnpm knip`, `pnpm structure:check`.
+Other entry points: `pnpm test:core`, `pnpm test:correctness`, `pnpm test:coverage`, `pnpm format`, `pnpm knip`, `pnpm structure:check`.
 
 ## Keep checks proportional
 
-Builds and full suites are the slowest part of most changes. CI runs lint, typecheck and the test suite on every pull request, so locally:
+Proportionality applies to fast edit loops only and never waives `AGENTS.md` `## Ready`. Builds and full suites are the slowest part of most changes. CI runs lint, typecheck and the test suite on every pull request, so during local edit loops:
 
-- Run the row above that matches the change, not `pnpm test` or a full suite by habit. When shared contracts, IPC or several packages change, run their checks or `pnpm verify:affected`.
+- Run the row above that matches the change, not `pnpm test`, `pnpm validate:desktop`, or a full suite by habit. Do not write new JSDOM `.test.tsx`, mocked-LLM, or prompt-substring tests by default; keep code tests for invisible safety mechanics (`pnpm test:core`).
 - Batch related fixes, then check once per batch. Don't rerun a passing check after an edit that cannot affect it.
 - Build the desktop app once per batch, and only when you will run the built app. Use the `:built` harness variants after building, rebuild when build inputs change, and start a fresh isolated instance after a rebuild.
-- In the app, prove a change through the feature it affects. Run a full-app journey only when asked or when a change touches most of the app.
+- Always preserve first-attempt failures separately from recoveries when verifying in the running app; a silent retry never erases a dead click, stall, or closing dropdown.
+- During edit loops, prove a change through the feature it affects; before calling a build ready or installing it, run `pnpm dogfood` and blind persona QA (`AGENTS.md` `## Ready`).
 
 ## Stop rules
 
@@ -35,8 +46,14 @@ Builds and full suites are the slowest part of most changes. CI runs lint, typec
 - Build first in a worktree: `pnpm --filter @nestor/desktop build`. Do not overwrite the owner's running main-checkout build. Scripts that launch `out/main/index.cjs` run whatever was last built; rebuild after changing build inputs.
 - Automated harnesses use a temporary user-data directory and synthetic data (`apps/desktop/test-fixtures/job-finder/resume-import-sample.txt`, or the synthetic personas in `apps/desktop/test-fixtures/job-finder/resume-import-personas/` in PDF, DOCX, TXT and Markdown). Authorized live runs use the owner's real profile (see Real-site runs).
 - Serialize isolated Electron launches unless a coordinated parallel run explicitly uses the QA launcher's shared `--parallel-group` with distinct `--session-id` values (see [Agent development QA](AGENT_QA.md)). Build once before starting the group and audit only the processes you own.
-- Harness commands live in `apps/desktop/package.json` (`ui:*`, `test:embedded-browser`, `test:live-assistant-e2e`). `:built` variants use the existing build; the others rebuild.
+- Built-app harnesses live in root `package.json` (`pnpm dogfood`, `pnpm perf`) and `apps/desktop/package.json` (`test:embedded-browser`, `test:live-assistant-e2e`, `test:live-assistant-e2e:built`). `:built` variants use the existing build; the others rebuild.
 - For an isolated production import without a native picker: `node apps/desktop/scripts/seed-product-quality-audit.mjs --user-data-dir <dir> --resume <synthetic-resume>`.
+
+## Dogfood & Performance
+
+- **Quick gate (`pnpm dogfood --quick [--out <dir>]`)**: launches the built desktop app on a worst-case kitchen-sink seed with active background replica load, verifies responsiveness, dropdown stability, permanent UI/state invariants, and 1280×720+ geometry, and exits non-zero on any failure. Writes `<out>/verdict.json`, `<out>/report.md`, and screenshots.
+- **Full pre-install gate (`pnpm dogfood --full [--data <real-profile-dir>] [--live-ai] [--video] [--minutes 5] [--out <dir>]`)**: runs the same gates against a safe private clone of `<real-profile-dir>` with `network: "block"` (never live web traffic or synthetic mutations on a disposable clone), optionally captures an 8–12s timestamp-accurate 30fps smoothness clip (`--video`) and audits fresh live-AI resume PDFs (`--live-ai`). `pnpm desktop:install` requires a clean git worktree and a latest passing `full` `verdict.json` receipt for current `HEAD` and platform (pass `--without-dogfood` only as an explicit local override).
+- **Performance (`pnpm perf`)**: measures cold/warm launch, screen switches, scrolling, and `--load search|apply|search,apply` memory/stalls against synthetic or `--data <dir>` hunts. Pass `--fail-on-targets` to exit non-zero when latency, stall, or release targets fail.
 
 ## Safety rules
 
@@ -105,7 +122,7 @@ From the repo root, run `node apps/desktop/test-fixtures/job-sites/serve.mjs` wi
 
 `http://127.0.0.1:47950/workday/` exercises application choices, account creation/sign-in, four steps, repeatable work experience, simulated resume autofill, review and required terms. Use made-up credentials; accounts and saved steps live in server memory until restart. Saved steps do not restore after reload.
 
-`http://127.0.0.1:47950/site-account/<board>/` is a board with its own candidate accounts: emailed-code sign-up, a reusable profile with resume, Easy Apply from that profile and `expire` to end sessions. `apps/desktop/src/main/services/browser/site-account.replica.test.ts` runs site account setup and Easy Apply reuse against it.
+`http://127.0.0.1:47950/site-account/<board>/` is a board with its own candidate accounts: emailed-code sign-up, a reusable profile with resume, Easy Apply from that profile and `expire` to end sessions.
 
 `http://127.0.0.1:47950/gatekeeper/` exercises a cookie overlay, chat bubble, eight-second security interstitial, new-tab application, per-field autosaves and in-page confirmation after fetch submission.
 

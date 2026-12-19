@@ -98,7 +98,8 @@ async function renderLetterDocx(text: string): Promise<Buffer> {
   });
 }
 
-export const DEFAULT_PDF_RENDER_CONCURRENCY = 6;
+export const DEFAULT_PDF_RENDER_CONCURRENCY = 2;
+export const MAX_PDF_RENDER_CONCURRENCY = 2;
 
 interface CreateLocalJobFinderDocumentManagerOptions {
   renderResumeHtml?: ResumeDraftProcessor["render"];
@@ -124,9 +125,9 @@ interface PdfRenderWaiter {
 }
 
 /**
- * Shared Chromium print-to-PDF pool whose admission scales dynamically with
- * the person's Speed setting (and parallel resume writing) instead of a fixed
- * 2-slot cap.
+ * Shared Chromium print-to-PDF pool bounded to at most 2 concurrent hidden
+ * BrowserWindow renderers so simultaneous resume writes never spawn 6+
+ * Chromium renderers at once and freeze Electron's UI/GPU processes.
  */
 function createDynamicPdfRenderPool() {
   let active = 0;
@@ -135,7 +136,7 @@ function createDynamicPdfRenderPool() {
   function normalize(capacity: () => number): number {
     const value = capacity();
     return Number.isFinite(value)
-      ? Math.max(1, Math.floor(value))
+      ? Math.min(MAX_PDF_RENDER_CONCURRENCY, Math.max(1, Math.floor(value)))
       : DEFAULT_PDF_RENDER_CONCURRENCY;
   }
 

@@ -1,6 +1,11 @@
 import type { StoredResume } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
+import { Disclosure } from "@renderer/components/ui/disclosure";
+import {
+  plainBrowserFailureText,
+  TECHNICAL_DETAILS_LABEL,
+} from "@renderer/features/job-finder/lib/describe-failure";
 import { describeResumeFailure, LEVEL_LABEL } from "./resume-format";
 import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
 
@@ -91,7 +96,7 @@ export function ResumeFailureNotice({
           {info ? (
             <p className="font-medium text-foreground">{info.heading}</p>
           ) : null}
-          <p className="text-(--warning-text)">{resume.error}</p>
+          <ResumeErrorText error={resume.error} />
           <p>
             Recheck the posting to prepare your resume.
             {canApply && !hasApplication
@@ -126,7 +131,7 @@ export function ResumeFailureNotice({
         <div className={FAILURE_NOTICE_BODY_CLASS}>
           <p className="font-medium text-foreground">{info.heading}</p>
           {resume.error ? (
-            <p className="text-(--warning-text)">{resume.error}</p>
+            <ResumeErrorText error={resume.error} />
           ) : null}
           {resume.failure.stage === "write" &&
           resume.failure.verifiedListing ? (
@@ -177,7 +182,7 @@ export function ResumeFailureNotice({
           {info ? (
             <p className="font-medium text-foreground">{info.heading}</p>
           ) : null}
-          <p className="text-(--warning-text)">{resume.error}</p>
+          <ResumeErrorText error={resume.error} />
           {resume.failure?.stage === "write" &&
           resume.failure.verifiedListing ? (
             <p>
@@ -197,6 +202,25 @@ export function ResumeFailureNotice({
   }
 
   return null;
+}
+
+/** The recorded error as plain copy; browser-automation text sits behind a disclosure. */
+function ResumeErrorText({ error }: { error: string | null }) {
+  const { message, technicalDetails } = plainBrowserFailureText(error);
+  if (!message) return null;
+  return (
+    <>
+      <p className="text-(--warning-text)">{message}</p>
+      {technicalDetails ? (
+        <Disclosure
+          className="text-xs text-foreground-muted"
+          summary={TECHNICAL_DETAILS_LABEL}
+        >
+          <p className="whitespace-pre-wrap break-words">{technicalDetails}</p>
+        </Disclosure>
+      ) : null}
+    </>
+  );
 }
 
 /**

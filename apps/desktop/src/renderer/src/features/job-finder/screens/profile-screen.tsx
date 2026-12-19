@@ -30,7 +30,10 @@ import {
   type ProfileDeepLinkFocus,
 } from "../components/profile/profile-deep-link-focus";
 import { buildProfileSectionStarterQuestion } from "../components/profile/profile-copilot-prompts";
-import { ProfileResumePanel } from "../components/profile/profile-resume-panel";
+import {
+  isActionableResumeImportCandidate,
+  ProfileResumePanel,
+} from "../components/profile/profile-resume-panel";
 import { ProfileReadyBanner } from "../components/profile/profile-ready-banner";
 import {
   focusProfileImportSuggestion,
@@ -40,7 +43,11 @@ import {
 } from "../components/profile/profile-import-suggestion-navigation";
 import { useProfileAutosave } from "@renderer/features/profile-store/use-profile-autosave";
 import { ProfileSetupReviewQueueCard } from "../components/profile/setup/profile-setup-screen-sections";
-import { formatProfileSetupReviewValue } from "../components/profile/setup/profile-setup-screen-helpers";
+import {
+  formatProfileSetupReviewValue,
+  isEmptyImportSuggestionItem,
+} from "../components/profile/setup/profile-setup-screen-helpers";
+import { getSavedValueForImportSuggestion } from "../components/profile/profile-import-suggestion-saved-value";
 import {
   areEquivalentExperienceRecords,
   areEquivalentEducationRecords,
@@ -369,6 +376,12 @@ export function ProfileScreen(props: {
       candidate,
     ]),
   );
+  // The resume strip counts only suggestions with something to confirm; the
+  // "N of M" sentence counts the same set.
+  const actionableReviewCandidateCount =
+    latestResumeImportReviewCandidates.filter(
+      isActionableResumeImportCandidate,
+    ).length;
   const sectionReviewItems = pendingSetupItems
     .filter((item) => {
       const candidate = item.sourceCandidateId
@@ -376,6 +389,9 @@ export function ProfileScreen(props: {
         : null;
       return (
         candidate &&
+        // Older imports stored suggestions with no value as review items;
+        // they are not cards to confirm.
+        !isEmptyImportSuggestionItem(item, candidate) &&
         getProfileImportSuggestionDestination(candidate).section ===
           activeSection
       );
@@ -857,8 +873,8 @@ export function ProfileScreen(props: {
                       // suggestion; this card says how many are on this tab.
                       description={`${
                         sectionReviewItems.length <
-                        latestResumeImportReviewCandidates.length
-                          ? `${sectionReviewItems.length} of the ${latestResumeImportReviewCandidates.length} suggestions from your resume ${sectionReviewItems.length === 1 ? "is" : "are"} on this tab. `
+                        actionableReviewCandidateCount
+                          ? `${sectionReviewItems.length} of the ${actionableReviewCandidateCount} suggestions from your resume ${sectionReviewItems.length === 1 ? "is" : "are"} on this tab. `
                           : ""
                       }Compare each with your saved profile, then confirm or dismiss it.`}
                       actionsDisabledReason={
@@ -915,7 +931,13 @@ export function ProfileScreen(props: {
                               })
                             : "No saved education matches this suggestion.";
                         }
-                        return null;
+                        return candidate
+                          ? getSavedValueForImportSuggestion(
+                              candidate,
+                              profile,
+                              searchPreferences,
+                            )
+                          : null;
                       }}
                       onEditReviewItem={(item) => {
                         const candidate = item.sourceCandidateId

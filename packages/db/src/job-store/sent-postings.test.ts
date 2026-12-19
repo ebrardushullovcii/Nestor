@@ -1379,3 +1379,64 @@ it("excludes shared /jobs/applications pages from sentPages and cross-job matchi
     ),
   ).toEqual([firstId]);
 });
+
+it("caches effectiveLedgerOutcomes by sentPostingRevision with defensive copies and invalidates on ledger writes", () => {
+  const store = open();
+  const [jobId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      posting({
+        url: "https://ledger-cache.example.test/jobs/1",
+        title: "Backend Engineer",
+        company: "LedgerCacheCo",
+      }),
+    ],
+  }).added as [number];
+
+  store
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(
+      "out_lc_1",
+      String(jobId),
+      JSON.stringify({
+        id: "out_lc_1",
+        idempotencyKey: "idem_lc_1",
+        preflightId: "pf_lc_1",
+        outcome: "outcome_uncertain",
+        attemptedAt: "2026-12-18T09:00:00.000Z",
+        evidence: [],
+      }),
+    );
+
+  const first = effectiveLedgerOutcomes(store.sql);
+  expect(first).toHaveLength(1);
+  expect(Object.isFrozen(first[0])).toBe(true);
+  // Mutating the returned array must not affect cached reads.
+  first.pop();
+  expect(effectiveLedgerOutcomes(store.sql)).toHaveLength(1);
+  expect(effectiveLedgerOutcomes(store.sql, jobId)).toHaveLength(1);
+
+  // Recording a superseding submitted revision invalidates the cache immediately.
+  store
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(
+      "out_lc_2",
+      String(jobId),
+      JSON.stringify({
+        id: "out_lc_2",
+        idempotencyKey: "idem_lc_1",
+        preflightId: "pf_lc_1",
+        outcome: "submitted",
+        attemptedAt: "2026-12-18T09:00:00.000Z",
+        verifiedAt: "2026-12-18T09:01:00.000Z",
+        evidence: [],
+      }),
+    );
+  const updated = effectiveLedgerOutcomes(store.sql);
+  expect(updated.map((r) => ({ id: r.id, outcome: r.outcome }))).toEqual([
+    { id: "out_lc_2", outcome: "submitted" },
+  ]);
+  expect(
+    effectiveLedgerOutcomes(store.sql, jobId).map((r) => r.id),
+  ).toEqual(["out_lc_2"]);
+});

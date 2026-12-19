@@ -88,6 +88,29 @@ const settingsTabs = settingsSections.filter(
   (section) => section.tabId === section.id,
 );
 
+/**
+ * The viewport line a section's top comes to rest on after
+ * `focusSettingsSection` scrolls to it: the scroller's top edge, border and
+ * top padding, plus the section's scroll margin (the measured sticky band
+ * height and its breathing gap). The scroll-spy uses the same line so the
+ * section a click lands on is the section it marks current.
+ */
+function settingsSectionLandingLine(scroller: HTMLElement): number {
+  const probe = document.getElementById(settingsSections[1]?.id ?? "");
+  const clearance = probe
+    ? Number.parseFloat(getComputedStyle(probe).scrollMarginTop) || 0
+    : 0;
+  const topPadding =
+    Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+  return (
+    scroller.getBoundingClientRect().top +
+    scroller.clientTop +
+    topPadding +
+    clearance +
+    SETTINGS_SCROLL_SPY_TOLERANCE_PX
+  );
+}
+
 // The sticky section subnav sits over the page scroller. Its wrapped height is
 // layout-dependent (it wraps at native zoom levels and narrow windows), so its
 // scroll clearance is derived from the rendered nav height plus a breathing
@@ -145,11 +168,31 @@ export const SETTINGS_UNSAVED_BAR_CLEARANCE_FALLBACK_PX =
 export const SETTINGS_UNSAVED_BAR_CLEARANCE_VARIABLE =
   "--settings-unsaved-bar-clearance";
 
-// Every section after the first starts below the fold. The browser skips
-// their layout and paint until they come near the screen, and remembers the
-// real height once shown, so the page does not move under the person.
+// Later sections lay out normally. `content-visibility: auto` let the browser
+// guess a 720px height for every section below the fold, so the first tab
+// click scrolled to a guessed position and landed in the wrong section until
+// layout settled. Six short cards cost little to lay out for real.
 const SETTINGS_LATER_SECTION_CLASS =
-  "scroll-mt-(--settings-subnav-offset) min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_720px]";
+  "scroll-mt-(--settings-subnav-offset) min-w-0";
+
+// Slack added to the landing line so sub-pixel rounding never leaves the
+// section that was just scrolled to one pixel short of being current.
+export const SETTINGS_SCROLL_SPY_TOLERANCE_PX = 4;
+
+// Scroll input that means the person is moving the page themselves, which
+// ends the hold a tab click puts on the current-tab marker.
+/**
+ * How long after a tab click a scroll position at the very top still counts
+ * as the click's own scroll not having started yet.
+ */
+const SETTINGS_HOLD_TOP_RELEASE_MS = 400;
+
+const SETTINGS_USER_SCROLL_EVENTS = [
+  "wheel",
+  "touchstart",
+  "pointerdown",
+  "keydown",
+] as const;
 
 export function SettingsScreen(props: {
   availableResumeTemplates: readonly ResumeTemplateDefinition[];
@@ -219,6 +262,18 @@ export function SettingsScreen(props: {
 
   const locationHashRef = useRef(location.hash);
   locationHashRef.current = location.hash;
+  // The tab the person picked stays current until they scroll the page
+  // themselves. The last sections can be too short to reach the landing
+  // line, and the scroll that a click causes must not move the marker off
+  // the tab that was clicked.
+  const heldTabIdRef = useRef<string | null>(null);
+  // When the hold began, so a scroll back to the very top that no click
+  // caused (a programmatic `scrollTop = 0`, a scrollbar drag) can end it.
+  const heldAtRef = useRef(0);
+  const holdTab = (tabId: string) => {
+    heldTabIdRef.current = tabId;
+    heldAtRef.current = performance.now();
+  };
 
   useLayoutEffect(() => {
     // A hash names a whole section or one group inside it (Find jobs links to
@@ -238,31 +293,58 @@ export function SettingsScreen(props: {
           document.getElementById(section.id)?.contains(target) === true),
     );
     if (owningSection && focusSettingsSection(targetId)) {
+      holdTab(owningSection.tabId);
       setActiveSectionId(owningSection.tabId);
     }
   }, [location.hash, location.key]);
 
   // The current section is the last one whose top has scrolled up to the
-  // sticky band's bottom edge: the heading that just slid under the band, not
-  // whichever section happens to fill most of the window. At the very end of
-  // the page the last section is current even if its top never got there.
+  // line a tab click lands it on: the sticky band's bottom edge plus the
+  // section's own scroll margin gap. Measuring against the bare band edge
+  // missed by that gap, so a click on Resumes landed Resumes 12px below the
+  // edge and the next frame marked AI behavior current again. At the very end
+  // of the page the last section is current even if its top never got there.
   useEffectWhileKeptRouteShown(() => {
     const root = rootRef.current;
     const scroller = root ? scrollParentOf(root) : null;
     if (!root || !scroller) return undefined;
     let frame = 0;
+    let recheck = 0;
     const update = () => {
       frame = 0;
-      const bandBottom =
-        subnavRef.current?.getBoundingClientRect().bottom ??
-        scroller.getBoundingClientRect().top;
+      const held = heldTabIdRef.current;
+      const heldFor = performance.now() - heldAtRef.current;
+      // Back at the very top, the first section is in view whatever was
+      // clicked before: a held later tab is let go once the click's own
+      // scroll has had time to leave the top (it starts within a frame).
+      if (
+        held &&
+        held !== settingsTabs[0]?.id &&
+        scroller.scrollTop <= 1 &&
+        heldFor > SETTINGS_HOLD_TOP_RELEASE_MS
+      ) {
+        heldTabIdRef.current = null;
+      } else if (held) {
+        // At the top too soon to tell: look again once the window has passed,
+        // since a page that stays at the top sends no further scroll event.
+        if (held !== settingsTabs[0]?.id && scroller.scrollTop <= 1) {
+          window.clearTimeout(recheck);
+          recheck = window.setTimeout(
+            schedule,
+            SETTINGS_HOLD_TOP_RELEASE_MS - heldFor + 16,
+          );
+        }
+        setActiveSectionId(held);
+        return;
+      }
+      const landingLine = settingsSectionLandingLine(scroller);
       const atEnd =
         scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
       let current: (typeof settingsSections)[number] | null = null;
       for (const section of settingsSections) {
         const element = document.getElementById(section.id);
         if (!element) continue;
-        if (element.getBoundingClientRect().top <= bandBottom + 8)
+        if (element.getBoundingClientRect().top <= landingLine)
           current = section;
       }
       if (atEnd && scroller.scrollTop > 0) {
@@ -275,16 +357,25 @@ export function SettingsScreen(props: {
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(update);
     };
+    const releaseHeldTab = () => {
+      heldTabIdRef.current = null;
+    };
     scroller.addEventListener("scroll", schedule, { passive: true });
+    for (const type of SETTINGS_USER_SCROLL_EVENTS)
+      scroller.addEventListener(type, releaseHeldTab, { passive: true });
     window.addEventListener("resize", schedule);
-    // At scrollTop 0 the first section is already active; calling `update`
-    // immediately would measure every `content-visibility: auto` section below
-    // the fold and defeat deferred layout on first paint. When returning to
+    // At scrollTop 0 the first section is already active. When returning to
     // a kept Settings page at the top without a hash, reset the active tab.
     if (scroller.scrollTop > 0) schedule();
-    else if (!locationHashRef.current) setActiveSectionId(settingsTabs[0]!.id);
+    else if (!locationHashRef.current) {
+      heldTabIdRef.current = null;
+      setActiveSectionId(settingsTabs[0]!.id);
+    }
     return () => {
+      window.clearTimeout(recheck);
       scroller.removeEventListener("scroll", schedule);
+      for (const type of SETTINGS_USER_SCROLL_EVENTS)
+        scroller.removeEventListener(type, releaseHeldTab);
       window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
     };
@@ -398,6 +489,7 @@ export function SettingsScreen(props: {
       return;
     }
 
+    holdTab(sectionId);
     setActiveSectionId(sectionId);
   };
 

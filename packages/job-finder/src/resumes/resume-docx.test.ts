@@ -260,4 +260,32 @@ describe("resume-docx pure OOXML builder", () => {
 
     expect(parts["word/document.xml"]).toContain("<w:body><w:p/><w:sectPr>");
   });
+
+  it("renders project status inline in the project header meta instead of as an orphaned summary line", () => {
+    const doc = fullResumeDocument();
+    const projectSection = doc.sections.find(
+      (section) => section.kind === "projects",
+    )!;
+    projectSection.entries.push({
+      id: "proj_status",
+      title: "Anime Tracker",
+      subtitle: "Creator",
+      location: null,
+      dateRange: null,
+      startDate: null,
+      endDate: null,
+      isCurrent: false,
+      heading: null,
+      summary: "Cross-platform schedule tracker.\nLive on the web\nSkills used: Expo.",
+      bullets: [{ id: "pb_2", text: "Built real-time release alerts." }],
+    });
+
+    const xml = buildResumeDocxParts(doc)["word/document.xml"];
+    expect(xml).toContain(
+      '<w:pStyle w:val="ResumeEntryHeader"/>',
+    );
+    expect(xml).toContain("Anime Tracker");
+    expect(xml).toContain("Live on the web");
+    expect(xml).not.toContain("Cross-platform schedule tracker.<w:br/>Live on the web");
+  });
 });

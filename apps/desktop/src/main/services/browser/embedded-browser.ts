@@ -17,6 +17,10 @@ import {
   measureWaitingFormMemory,
   waitingFormsOverBudget,
 } from "./waiting-form-memory";
+import {
+  AutomationPageStaggerQueue,
+  type DeferredPagePhases,
+} from "./automation-page-stagger";
 import { randomUUID } from "node:crypto";
 import {
   app,
@@ -101,6 +105,7 @@ interface BrowserPage extends BrowserCdpPage {
   host: BaseWindow | null;
   lastBounds?: ViewRect;
   lastVisible?: boolean;
+  borderRadiusApplied?: boolean;
 }
 interface ActivityHooks {
   pause(reason: string): Promise<void>;
@@ -523,6 +528,16 @@ export class EmbeddedBrowser {
   private connectionGeneration = 0;
   private handoverPromise: Promise<void> | null = null;
   private releasePending = false;
+  /**
+   * Event-loop breathing window between consecutive backstage automation
+   * WebContentsView creations so concurrent Search/Apply startup spreads
+   * Chromium renderer spawns, native view setup, and CDP attachment across
+   * non-blocking frames instead of stalling the main thread in one burst.
+   */
+  private static readonly AUTOMATION_PAGE_CREATE_STAGGER_MS = 50;
+  private readonly automationPageStagger = new AutomationPageStaggerQueue(
+    EmbeddedBrowser.AUTOMATION_PAGE_CREATE_STAGGER_MS,
+  );
 
   attachWindow(window: BrowserWindow): void {
     if (this.window === window) return;
@@ -596,10 +611,40 @@ export class EmbeddedBrowser {
       page.host = host;
       host.contentView.addChildView(page.view);
     }
+    if (visible && host === this.window && !page.borderRadiusApplied) {
+      page.view.setBorderRadius?.(12);
+      page.borderRadiusApplied = true;
+    }
     if (visible && page.lastVisible !== true) {
       page.view.setVisible(true);
       page.lastVisible = true;
     }
+  }
+
+  private isBackstageOnlyState(): boolean {
+    return (
+      this.closed ||
+      this.closing ||
+      this.presentation === "minimized" ||
+      !this.viewport?.visible
+    );
+  }
+
+  /**
+   * Place a single background/backstage page without walking unrelated tabs or
+   * querying the main window when the drawer is minimized or the active visible
+   * tab did not change.
+   */
+  private placeBackgroundPage(page: BrowserPage): void {
+    const window = this.window;
+    if (!window || window.isDestroyed() || page.contents.isDestroyed()) return;
+    const useBackstage =
+      process.platform === "darwin" || process.platform === "win32";
+    const { width, height } = this.lastUsableViewport;
+    const backgroundBounds = { x: 0, y: 0, width, height };
+    const host = useBackstage ? this.getBackstage(backgroundBounds) : window;
+    this.placePage(page, host, backgroundBounds, useBackstage);
+    this.syncTabLifecycle(page);
   }
 
   ownsRenderer(id: number): boolean {
@@ -1349,6 +1394,8 @@ export class EmbeddedBrowser {
   }
 
   private siteIconsWatched = false;
+  private coalescedEmitTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly BACKSTAGE_STATE_EMIT_COALESCE_MS = 100;
   /** Tells the app window when a site's icon lands in the cache. Once. */
   watchSiteIcons(cache: SiteIconCache): void {
     if (this.siteIconsWatched) return;
@@ -1359,7 +1406,24 @@ export class EmbeddedBrowser {
     });
   }
 
+  private clearCoalescedEmit(): void {
+    if (this.coalescedEmitTimer) {
+      clearTimeout(this.coalescedEmitTimer);
+      this.coalescedEmitTimer = null;
+    }
+  }
+
+  private scheduleCoalescedEmit(): void {
+    if (this.closing || this.coalescedEmitTimer) return;
+    this.coalescedEmitTimer = setTimeout(() => {
+      this.coalescedEmitTimer = null;
+      this.emit();
+    }, EmbeddedBrowser.BACKSTAGE_STATE_EMIT_COALESCE_MS);
+    this.coalescedEmitTimer.unref?.();
+  }
+
   private emit(): void {
+    this.clearCoalescedEmit();
     this.revision += 1;
     const state = this.getState();
     for (const listener of this.stateListeners) listener(state);
@@ -2597,6 +2661,11 @@ export class EmbeddedBrowser {
     beforeAnnounce?: (id: string) => void,
     fixedId?: string,
     selectOnCreate = true,
+    deferred?: {
+      destination?: string;
+      announce?: () => void;
+      finish?: () => void;
+    },
   ): BrowserPage {
     if (this.closing)
       throw new Error(
@@ -2658,11 +2727,17 @@ export class EmbeddedBrowser {
     // while other application pages open in the background.
     if (selectOnCreate || !this.activeTabId || replacesPlaceholder)
       this.activeTabId = page.id;
-    view.setBorderRadius(12);
     const update = () => {
       if (!page.contents.isDestroyed()) {
         this.syncTabLifecycle(page);
-        this.emit();
+        if (
+          this.presentation === "minimized" ||
+          page.id !== this.activeTabId
+        ) {
+          this.scheduleCoalescedEmit();
+        } else {
+          this.emit();
+        }
       }
     };
     page.contents.on("did-start-loading", update);
@@ -2915,6 +2990,8 @@ export class EmbeddedBrowser {
       }
       if (this.unboundSendNotice?.tabId === page.id)
         this.unboundSendNotice = null;
+      const wasActive = this.activeTabId === page.id;
+      const hadVisibleTab = !this.isBackstageOnlyState();
       this.removePage(page.id);
       this.finishedTabs.delete(page.id);
       this.releasedOwnedTabs.delete(page.id);
@@ -2973,27 +3050,102 @@ export class EmbeddedBrowser {
         }).catch(() => undefined);
       }
       this.scheduleIdleAutomationClose();
-      this.layout();
-      this.emit();
+      const presentationChanged =
+        hadVisibleTab && this.isBackstageOnlyState();
+      if (wasActive && hadVisibleTab && !this.isBackstageOnlyState()) {
+        this.layout();
+      }
+      if (!this.closing) {
+        if (
+          !presentationChanged &&
+          (this.presentation === "minimized" ||
+            (!wasActive && this.operations.size > 0))
+        ) {
+          this.scheduleCoalescedEmit();
+        } else {
+          this.emit();
+        }
+      }
     });
-    this.layout();
+    if (this.isBackstageOnlyState() || page.id !== this.activeTabId) {
+      this.placeBackgroundPage(page);
+    } else {
+      this.layout();
+    }
+    const announce = () => {
+      if (page.contents.isDestroyed()) return;
+      for (const listener of this.pageListeners) listener(page);
+    };
+    const finish = () => {
+      if (page.contents.isDestroyed()) return;
+      if (replacesPlaceholder && selected) {
+        this.automationPlaceholderTabId = null;
+        this.closePage(selected.id, { scheduleIdleClose: false });
+      }
+      if (this.presentation === "minimized" || page.id !== this.activeTabId) {
+        this.scheduleCoalescedEmit();
+      } else {
+        this.emit();
+      }
+      if (!openerId) {
+        void page.contents.loadURL(destination).catch(() => undefined);
+      }
+    };
+    if (deferred) {
+      deferred.destination = destination;
+      deferred.announce = announce;
+      deferred.finish = finish;
+      return page;
+    }
     // Attaching Debugger inside Electron's synchronous popup factory deadlocks
     // the opener. Wait until createWindow has returned before attaching a popup.
-    if (openerId)
-      setImmediate(() => {
-        if (!page.contents.isDestroyed())
-          for (const listener of this.pageListeners) listener(page);
-      });
-    else for (const listener of this.pageListeners) listener(page);
-    if (replacesPlaceholder && selected) {
-      this.automationPlaceholderTabId = null;
-      this.closePage(selected.id, { scheduleIdleClose: false });
-    }
-    this.emit();
-    if (!openerId) {
-      void page.contents.loadURL(destination).catch(() => undefined);
-    }
+    if (openerId) setImmediate(announce);
+    else announce();
+    finish();
     return page;
+  }
+
+  /**
+   * Serialize and stagger backstage automation tab creation across event-loop
+   * turns so concurrent Search/Apply startup never piles multiple
+   * WebContentsView allocations, addChildView calls, initial loads, and CDP
+   * attachments into one blocking main-process tick. User-initiated tabs call
+   * `createPage()` directly and stay instant.
+   */
+  private createAutomationPage(
+    url: string,
+    generation: number,
+  ): Promise<BrowserPage> {
+    const ensureOpen = () => {
+      if (this.closing)
+        throw new Error(
+          "The browser is closing. Open it again when it has finished.",
+        );
+      if (generation !== this.connectionGeneration)
+        throw new Error("Browser activity was stopped while opening a page.");
+    };
+    return this.automationPageStagger.enqueue({
+      ensureOpen,
+      isStillValid: (page) =>
+        !this.closing &&
+        generation === this.connectionGeneration &&
+        !page.contents.isDestroyed(),
+      create: (deferred: DeferredPagePhases) =>
+        this.createPage(
+          url,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          deferred,
+        ),
+      cleanupOnAbort: (page) => {
+        if (!page.contents.isDestroyed()) {
+          this.closePage(page.id, { scheduleIdleClose: false });
+        }
+      },
+    });
   }
 
   private removePage(id: string): void {
@@ -3224,16 +3376,15 @@ export class EmbeddedBrowser {
       : null;
     if (bounds && isUsableViewRect(bounds)) this.lastUsableViewport = bounds;
     const isMac = process.platform === "darwin";
-    const isWinUnfocused = process.platform === "win32" && !window.isFocused();
-    const useBackstage = isMac || isWinUnfocused;
-    // On macOS, keep embedded pages in the hidden non-activating backstage
-    // panel whenever the app window is unfocused (active run or idle open
-    // drawer) so page focus or navigation cannot pull macOS out of another
-    // app or fullscreen space. On Windows, park background tabs in a hidden
-    // non-focusable backstage window while the main window is unfocused so
-    // attaching the first WebContentsView never triggers an
-    // EVENT_SYSTEM_FOREGROUND WinEvent on the main HWND. `window.on("focus")`
-    // re-runs layout() to restore.
+    const isWin = process.platform === "win32";
+    const useBackstage = isMac || isWin;
+    // Keep hidden/background tabs in the non-focusable backstage window on
+    // both macOS and Windows so page focus, navigation, or attaching/detaching
+    // background Search/Apply WebContentsViews never touches the main HWND
+    // (preventing both macOS/Windows foreground-steal when unfocused and
+    // Windows WM_CANCELMODE dismissing open native <select> popups while
+    // focused). `window.on("focus")` re-runs layout() to restore a visible
+    // drawer tab when the user returns to Nestor.
     this.backstageUntilFocus = useBackstage && !window.isFocused();
     const visibleBounds =
       !this.closed &&
@@ -3271,6 +3422,7 @@ export class EmbeddedBrowser {
 
   private disconnectAutomation(): void {
     this.connectionGeneration += 1;
+    this.automationPageStagger.cancelPending();
     this.bridge?.close();
     this.bridge = null;
     this.connection = null;
@@ -3652,8 +3804,10 @@ export class EmbeddedBrowser {
     if (this.connection) return this.connection;
     const generation = this.connectionGeneration;
     const creation = (async () => {
-      if (this.pageMap.size === 0)
+      if (this.pageMap.size === 0) {
         this.automationPlaceholderTabId = this.createPage("about:blank").id;
+        this.automationPageStagger.noteCreated();
+      }
       const bridge = new BrowserCdpBridge({
         // Tabs the person holds and parked tabs stay out of automation.
         pages: () => {
@@ -3666,17 +3820,7 @@ export class EmbeddedBrowser {
                 !this.personTabs.has(page.id)),
           );
         },
-        createPage: (url) =>
-          Promise.resolve(
-            this.createPage(
-              url,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              false,
-            ),
-          ),
+        createPage: (url) => this.createAutomationPage(url, generation),
         closePage: (id) => this.closePageForAutomation(id),
         selectPage: (id) => this.selectPage(id),
         onPageCreated: (listener) => {
@@ -3807,19 +3951,37 @@ export class EmbeddedBrowser {
       await Promise.all([...pendingClaims]);
       return [...claim.tabs];
     };
+    const wasClosed = this.closed;
+    const hadAttention =
+      this.attention !== null || this.attentionTabId !== null;
     this.attention = null;
     this.attentionTabId = null;
     this.closed = false;
     this.releasePending = false;
     this.focusApp();
-    this.layout();
-    this.emit();
+    if (this.pageMap.size > 0 && (wasClosed || !this.isBackstageOnlyState())) {
+      this.layout();
+    }
+    if (
+      wasClosed ||
+      hadAttention ||
+      this.operations.size === 1 ||
+      this.presentation !== "minimized"
+    ) {
+      this.emit();
+    } else {
+      this.scheduleCoalescedEmit();
+    }
     const updateActivity = (nextLabel: string): void => {
       if (!this.operations.has(controller)) return;
       const clipped = nextLabel.slice(0, 200);
       if (this.operations.get(controller) === clipped) return;
       this.operations.set(controller, clipped);
-      this.emit();
+      if (this.presentation === "minimized") {
+        this.scheduleCoalescedEmit();
+      } else {
+        this.emit();
+      }
     };
     try {
       // Focus emulation is scoped per page and command in noteAutomationCommand,
@@ -3878,7 +4040,11 @@ export class EmbeddedBrowser {
         void this.bridge?.syncFocusEmulation().catch(() => undefined);
         this.scheduleIdleAutomationClose();
       }
-      this.emit();
+      if (this.operations.size === 0 || this.presentation !== "minimized") {
+        this.emit();
+      } else {
+        this.scheduleCoalescedEmit();
+      }
     }
   }
 
@@ -4139,6 +4305,7 @@ export class EmbeddedBrowser {
    */
   private focusApp(): void {
     if (
+      this.pageMap.size > 0 &&
       this.window &&
       !this.window.isDestroyed() &&
       this.window.isFocused() &&
@@ -4226,6 +4393,7 @@ export class EmbeddedBrowser {
     // Closing the last tab in that gap only hides the panel.
     if (reason === "idle" && this.operations.size > 0) return;
     this.closing = true;
+    this.automationPageStagger.cancelPending();
     this.clearMemoryCleanupContinuation();
     this.clearIdleAutomationCloseTimer();
     this.memoryCleanupPending = false;
@@ -4281,6 +4449,7 @@ export class EmbeddedBrowser {
       this.attentionTabId = null;
       this.unboundSendNotice = null;
       this.lastMemorySampleAt = 0;
+      this.automationPageStagger.reset();
       this.automationCommands.clear();
       this.focusedAutomationCommands.clear();
       this.applicationTabLabels.clear();

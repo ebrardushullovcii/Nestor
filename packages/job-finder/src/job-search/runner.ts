@@ -167,6 +167,10 @@ export function createJobSearchRunner(
     if (aiAccess.status() === "blocked") fitRefused = true;
     return fitRefused;
   };
+  const deferralWaiters = new Set<() => void>();
+  const wakeDeferralWaiters = () => {
+    for (const wake of [...deferralWaiters]) wake();
+  };
   const applyCoordinator = createFitApplyCoordinator({
     store: deps.store,
     lifetimeSignal: fitLifetime.signal,
@@ -183,7 +187,10 @@ export function createJobSearchRunner(
       clearFitContinuation();
       notify(true);
     },
-    onResume: (delayMs) => scheduleFit(delayMs, false, deferredSelection),
+    onResume: (delayMs) => {
+      wakeDeferralWaiters();
+      scheduleFit(delayMs, false, deferredSelection);
+    },
   });
   const scheduleFit = (
     delay = 300,
@@ -407,6 +414,7 @@ export function createJobSearchRunner(
         applyCoordinator.tryResume();
       else if (applyCoordinator.isApplyActive())
         applyCoordinator.noteApplyBusy();
+      wakeDeferralWaiters();
       return;
     }
     if (change.cause === "profile") {
@@ -565,6 +573,7 @@ export function createJobSearchRunner(
     }
   };
   const notify = (now = false) => {
+    wakeDeferralWaiters();
     if (now) {
       if (notification) clearTimeout(notification);
       emit();
@@ -1913,6 +1922,7 @@ export function createJobSearchRunner(
       .catch((error: unknown) => {
         run.setReady(null);
         if (active === run) active = null;
+        wakeDeferralWaiters();
         throw error;
       });
     return run.starting;
@@ -2105,6 +2115,8 @@ export function createJobSearchRunner(
         notification = null;
       }
       listeners.clear();
+      wakeDeferralWaiters();
+      deferralWaiters.clear();
       clearFitContinuation();
       applyCoordinator.dispose();
       clearRateLimitContinuationTimer();
@@ -2133,22 +2145,77 @@ export function createJobSearchRunner(
       // Join normal recovery without replacing viewport priorities or
       // resetting Retry-After. A joined pass may predate a saved-answer edit
       // whose invalidation has not yet reached SQLite.
-      signal.throwIfAborted();
-      const pass = runner.scoreUnscored();
-      const revision = recovery?.revision ?? deps.store.fitRevision();
-      await abortable(pass, signal);
-      if (fitRequestRejected) throw new Error(NESTOR_REQUEST_REJECTED_MESSAGE);
-      if (recoveryError) throw new Error(recoveryError);
-      if (fitLifetime.signal.aborted || fitRefused)
-        throw new Error("Fit scoring did not finish. Saved jobs are kept.");
-      // A concurrent search excludes bulk work. Apply can also suspend
-      // recovery. Don't spin waiting for a pass that cannot drain.
-      if (
-        (applyCoordinator.deferred || active) &&
-        deps.store.fitCounts().checking
-      )
-        throw new Error("Fit scoring is deferred while other work is active.");
-      return revision;
+      const isDeferredByOtherWork = () =>
+        (applyCoordinator.deferred || Boolean(active)) &&
+        deps.store.fitCounts().checking > 0;
+      const waitForDeferralToClear = (): Promise<void> => {
+        if (
+          !isDeferredByOtherWork() ||
+          fitRequestRejected ||
+          Boolean(recoveryError) ||
+          fitLifetime.signal.aborted ||
+          fitRefused
+        ) {
+          return Promise.resolve();
+        }
+        signal.throwIfAborted();
+        return new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const cleanup = () => {
+            deferralWaiters.delete(check);
+            signal.removeEventListener("abort", onAbort);
+            fitLifetime.signal.removeEventListener("abort", check);
+          };
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          };
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(
+              signal.reason instanceof Error
+                ? signal.reason
+                : new DOMException("Aborted", "AbortError"),
+            );
+          };
+          const check = () => {
+            if (settled) return;
+            if (
+              fitLifetime.signal.aborted ||
+              fitRequestRejected ||
+              Boolean(recoveryError) ||
+              fitRefused ||
+              !isDeferredByOtherWork()
+            ) {
+              finish();
+            }
+          };
+          deferralWaiters.add(check);
+          signal.addEventListener("abort", onAbort, { once: true });
+          fitLifetime.signal.addEventListener("abort", check, { once: true });
+          check();
+        });
+      };
+
+      for (;;) {
+        signal.throwIfAborted();
+        const pass = runner.scoreUnscored();
+        const revision = recovery?.revision ?? deps.store.fitRevision();
+        await abortable(pass, signal);
+        if (fitRequestRejected) throw new Error(NESTOR_REQUEST_REJECTED_MESSAGE);
+        if (recoveryError) throw new Error(recoveryError);
+        if (fitLifetime.signal.aborted || fitRefused)
+          throw new Error("Fit scoring did not finish. Saved jobs are kept.");
+        // A concurrent search (such as Continue reading) or active Apply
+        // temporarily defers background fit scoring. Wait cleanly for that work
+        // to finish rather than crashing Daily run, waking immediately on abort.
+        if (!isDeferredByOtherWork()) return revision;
+        await waitForDeferralToClear();
+      }
     },
     prioritizeFit(ids) {
       if (fitLifetime.signal.aborted) return;

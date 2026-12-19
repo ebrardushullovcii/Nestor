@@ -4,7 +4,7 @@ import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 // Keep exactly what the person typed while they type: a trailing space is the
 // separator before the next word. Fields are trimmed when they lose focus.
@@ -31,11 +31,17 @@ interface ResumeIdentityEditorProps {
   identity: ResumeDraftIdentity | null;
   onChange: (identity: ResumeDraftIdentity) => void;
   selectedTargetId: string | null;
+  /** New for every request to open a field, so the same one opens again. */
+  selectionKey?: number;
 }
 
 export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
   const containerRef = useRef<HTMLDetailsElement | null>(null);
-  const [isOpen, setIsOpen] = useState(false);
+  // Entered from a click on the page's header: mount already open, so the
+  // clicked field exists to take focus.
+  const [isOpen, setIsOpen] = useState(() =>
+    Boolean(props.selectedTargetId?.startsWith("identity:")),
+  );
   const identity = props.identity ?? {
     fullName: null,
     headline: null,
@@ -82,29 +88,41 @@ export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
     );
   }, [savedLinksKey]);
 
-  useEffect(() => {
-    if (!props.selectedTargetId?.startsWith("identity:")) {
+  // Click-to-edit: open the part and focus the clicked field. A preview
+  // click arrives from the frame's own document, so React commits its update
+  // at default priority; a focus queued for the next frame could run before
+  // `open` was committed, and Chromium ignores focus() inside a closed
+  // <details>, leaving focus on the body. Open the element itself first, then
+  // focus in the same commit, and check again on the next frame in case the
+  // pane that held focus was hidden after it.
+  useLayoutEffect(() => {
+    const targetId = props.selectedTargetId;
+    if (!targetId?.startsWith("identity:")) {
       return;
     }
 
     setIsOpen(true);
 
-    const frame = window.requestAnimationFrame(() => {
+    const focusTarget = () => {
       const container = containerRef.current;
       if (!container) {
-        return;
+        return null;
       }
-
+      if (!container.open) {
+        container.open = true;
+      }
       const target = container.querySelector<HTMLElement>(
-        `[data-resume-editor-target="${props.selectedTargetId}"]`,
+        `[data-resume-editor-target="${targetId}"]`,
       );
-
-      if (!target) {
-        return;
+      if (target && document.activeElement !== target) {
+        target.focus({ preventScroll: true });
       }
+      return target;
+    };
 
-      target.focus({ preventScroll: true });
+    focusTarget();
 
+    const alignScroll = (target: HTMLElement, container: HTMLElement) => {
       const scrollRegion =
         container.closest<HTMLElement>(
           "[data-resume-workspace-scroll-region]",
@@ -131,10 +149,44 @@ export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
       if (targetBottom > regionBottom) {
         scrollRegion.scrollTop = targetBottom - scrollRegion.clientHeight + 24;
       }
+    };
+
+    // Chromium 131+ implements closed <details> via `content-visibility: hidden`
+    // on `::details-content`, which does not unlock focusability until after a
+    // full frame commit when transitioning from closed -> open (especially when
+    // the parent editor pane simultaneously switches from display:none -> flex).
+    // Focus immediately, then re-verify across the next two animation frames.
+    let frame2 = 0;
+    const frame1 = window.requestAnimationFrame(() => {
+      const target = focusTarget();
+      const container = containerRef.current;
+      if (target && container) {
+        alignScroll(target, container);
+      }
+      if (!target || document.activeElement !== target) {
+        frame2 = window.requestAnimationFrame(() => {
+          const retryTarget = focusTarget();
+          const retryContainer = containerRef.current;
+          if (retryTarget && retryContainer) {
+            alignScroll(retryTarget, retryContainer);
+          }
+        });
+      }
     });
 
-    return () => window.cancelAnimationFrame(frame);
-  }, [props.selectedTargetId]);
+    const settleTimer = window.setTimeout(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body) {
+        focusTarget();
+      }
+    }, 60);
+
+    return () => {
+      window.cancelAnimationFrame(frame1);
+      if (frame2) window.cancelAnimationFrame(frame2);
+      window.clearTimeout(settleTimer);
+    };
+  }, [props.selectedTargetId, props.selectionKey]);
 
   return (
     <Disclosure

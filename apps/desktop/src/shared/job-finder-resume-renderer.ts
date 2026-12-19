@@ -9,10 +9,12 @@ import {
   getResumeIdentityTargetId,
   getResumeSectionBulletTargetId,
   getResumeSectionTextTargetId,
+  normalizeEmployerKey,
 } from "@nestor/contracts";
 import type { ResumeRenderDocument } from "@nestor/job-finder";
 
 import { getLocalResumeTemplateDefinition } from "./job-finder-resume-catalog";
+import { extractProjectStatusFromSummary } from "./job-finder-resume-project-status";
 import {
   ensureTerminalPunctuation,
   normalizeResumeTokenSpacing,
@@ -255,8 +257,10 @@ function renderIdentityFieldTag(input: {
 function renderEntryHeading(input: {
   title: string | null;
   subtitle: string | null;
+  suppressSubtitle?: boolean;
   location: string | null;
   dateRange: string | null;
+  status?: string | null;
   startDate?: string | null | undefined;
   endDate?: string | null | undefined;
   isCurrent?: boolean | undefined;
@@ -265,6 +269,8 @@ function renderEntryHeading(input: {
   sectionId: string;
   entryId: string;
 }): string {
+  const showSubtitle =
+    Boolean(input.subtitle) && !(input.suppressSubtitle && input.title);
   const primaryParts = [
     input.title
       ? `<span${renderPreviewAttributes({
@@ -280,7 +286,7 @@ function renderEntryHeading(input: {
           }),
         })}>${escapeHtml(input.title)}</span>`
       : null,
-    input.subtitle
+    showSubtitle && input.subtitle
       ? `<span${renderPreviewAttributes({
           ...withPreviewSelection({
             mode: input.mode ?? "export",
@@ -325,6 +331,20 @@ function renderEntryHeading(input: {
           }),
         })}>${escapeHtml(displayDateRange)}</span>`
       : null,
+    input.status
+      ? `<span class="entry-status"${renderPreviewAttributes({
+          ...withPreviewSelection({
+            mode: input.mode ?? "export",
+            sectionId: input.sectionId,
+            entryId: input.entryId,
+            targetId: getResumeEntryFieldTargetId(
+              input.sectionId,
+              input.entryId,
+              "summary",
+            ),
+          }),
+        })}>${escapeHtml(input.status)}</span>`
+      : null,
   ].filter((value): value is string => Boolean(value));
 
   if (primaryParts.length === 0) {
@@ -350,7 +370,7 @@ function renderEntryHeading(input: {
   // in the serif faces these templates use, so the exported PDF read
   // "Remote, CA l Dec 2021 - Feb 2026". A middot cannot be mistaken for a
   // letter at any resume size.
-  return `<h4><span class="entry-primary">${primaryParts.join(' <span aria-hidden="true">—</span> ')}</span>${metaParts.length > 0 ? `<span class="entry-meta">${metaParts.join(' <span aria-hidden="true">·</span> ')}</span>` : ""}</h4>`;
+  return `<h4><span class="entry-primary">${primaryParts.join(' <span aria-hidden="true">—</span> ')}</span>${metaParts.length > 0 ? ` <span class="entry-meta">${metaParts.join(' <span aria-hidden="true">·</span> ')}</span>` : ""}</h4>`;
 }
 
 function renderPreviewAttributes(input: {
@@ -418,10 +438,40 @@ function renderStructuredSection(input: {
     }))
     .filter((bullet) => bullet.text.length > 0);
   const isProjectSection = input.sectionKind === "projects";
-  const entries = (input.entries ?? []).map((entry) => ({
-    ...entry,
-    ...presentEntryNarrative(entry, { isProject: isProjectSection }),
-  }));
+  const isExperienceSection = input.sectionKind === "experience";
+  const rawEntries = input.entries ?? [];
+  const employerKeys = isExperienceSection
+    ? rawEntries.map((entry) =>
+        entry.subtitle?.trim() ? normalizeEmployerKey(entry.subtitle) : "",
+      )
+    : [];
+  const entries = rawEntries.map((entry, index) => {
+    const projectStatus = isProjectSection
+      ? extractProjectStatusFromSummary(entry.summary, entry.bullets.length > 0)
+      : { status: null, summary: entry.summary };
+    const narrative = presentEntryNarrative(
+      { ...entry, summary: projectStatus.summary },
+      { isProject: isProjectSection },
+    );
+    const groupedWithPrevious = Boolean(
+      isExperienceSection &&
+        index > 0 &&
+        employerKeys[index] &&
+        employerKeys[index] === employerKeys[index - 1] &&
+        entry.title?.trim(),
+    );
+    const headingOnly =
+      !narrative.summary &&
+      narrative.bullets.length === 0 &&
+      !narrative.techStack;
+    return {
+      ...entry,
+      ...narrative,
+      projectStatus: projectStatus.status,
+      groupedWithPrevious,
+      headingOnly,
+    };
+  });
   const hasContent =
     Boolean(input.text) || bullets.length > 0 || entries.length > 0;
 
@@ -459,7 +509,7 @@ function renderStructuredSection(input: {
       ${entries
         .map(
           (entry) => `
-            <article class="entry-block"${renderPreviewAttributes({
+            <article class="entry-block${entry.groupedWithPrevious ? " entry-grouped-role" : ""}${entry.headingOnly ? " entry-heading-only" : ""}"${renderPreviewAttributes({
               ...withPreviewSelection({
                 mode: input.mode ?? "export",
                 sectionId: input.sectionId ?? null,
@@ -471,8 +521,10 @@ function renderStructuredSection(input: {
                   ? renderEntryHeading({
                       title: entry.title,
                       subtitle: entry.subtitle,
+                      suppressSubtitle: entry.groupedWithPrevious,
                       location: entry.location,
                       dateRange: entry.dateRange,
+                      status: entry.projectStatus,
                       startDate: entry.startDate,
                       endDate: entry.endDate,
                       isCurrent: entry.isCurrent,
@@ -551,7 +603,7 @@ function renderStructuredSection(input: {
             </article>
           `,
         )
-        .join("")}
+        .join("\n")}
       ${
         bullets.length > 0
           ? `<ul class="resume-bullet-list">${bullets
@@ -936,29 +988,47 @@ function renderIdentityMeta(
     return "";
   }
 
+  const isStacked = className.split(/\s+/u).includes("meta-stack");
+  const separator = '<span class="meta-sep" aria-hidden="true">·</span>';
+
   if (containerTag === "ul") {
     return `<ul class="${className}">${values
+      .map((value, index) => {
+        const item = renderIdentityFieldTag({
+          mode,
+          field: value.field,
+          tagName: "span",
+          text: value.text,
+        });
+        return `<li>${item}${index < values.length - 1 ? ` ${separator}` : ""}</li>`;
+      })
+      .join(" ")}</ul>`;
+  }
+
+  if (isStacked) {
+    return `<div class="${className}">${values
       .map((value) =>
         renderIdentityFieldTag({
           mode,
           field: value.field,
-          tagName: "li",
+          tagName: "span",
           text: value.text,
         }),
       )
-      .join("")}</ul>`;
+      .join("")}</div>`;
   }
 
   return `<div class="${className}">${values
-    .map((value) =>
-      renderIdentityFieldTag({
+    .map((value, index) => {
+      const item = renderIdentityFieldTag({
         mode,
         field: value.field,
         tagName: "span",
         text: value.text,
-      }),
-    )
-    .join("")}</div>`;
+      });
+      return `<span class="meta-item">${item}${index < values.length - 1 ? ` ${separator}` : ""}</span>`;
+    })
+    .join(" ")}</div>`;
 }
 
 function buildHeaderIdentityValues(
@@ -1859,13 +1929,16 @@ export function renderResumeTemplateHtml(
     .header-portfolio { justify-items: start; text-align: left; border-bottom: 1px solid var(--line); gap: 0.2rem; }
     .header-longform { gap: 0.16rem; border-bottom: 3px double var(--line); padding-bottom: 0.28rem; }
     .header-pivot { justify-items: start; text-align: left; gap: 0.17rem; border-top: 0.055in solid var(--accent); border-bottom: 1px solid var(--line); padding: 0.16in 0 0.14in; }
-    .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.18rem 0.55rem; color: var(--muted); font-size: 0.82rem; }
+    .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.18rem 0.42rem; color: var(--muted); font-size: 0.82rem; }
+    .meta-item { display: inline-flex; align-items: baseline; gap: 0.42rem; max-width: 100%; }
     .meta-left { justify-content: flex-start; }
-    .meta-longform { font-size: 0.75rem; gap: 0.12rem 0.4rem; }
+    .meta-longform { font-size: 0.75rem; gap: 0.12rem 0.35rem; }
+    .meta-longform .meta-item { gap: 0.35rem; }
     .meta-stack { display: grid; gap: 0.08rem; color: var(--muted); font-size: 0.8rem; }
-    .meta-pill-list { list-style: none; padding-left: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.12rem 1rem; color: var(--muted); }
-    .meta-pill-list li { padding: 0; font-size: 0.76rem; line-height: 1.2; }
+    .meta-pill-list { list-style: none; padding-left: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.12rem 0.5rem; color: var(--muted); }
+    .meta-pill-list li { display: inline-flex; align-items: baseline; gap: 0.5rem; max-width: 100%; padding: 0; font-size: 0.76rem; line-height: 1.2; }
     .meta-pill-list-left { justify-content: flex-start; }
+    .meta-sep { opacity: 0.6; user-select: none; }
     .meta-pill-list-warm li,
     .meta-pill-list-pivot li { background: transparent; }
     .section-block { display: grid; gap: 0.24rem; }
@@ -1920,8 +1993,13 @@ export function renderResumeTemplateHtml(
     .snapshot-list strong { color: var(--accent); font-size: 0.95rem; line-height: 1; }
     .snapshot-list span { color: var(--muted); text-transform: uppercase; }
     .entry-block { display: grid; gap: 0.18rem; margin-top: 0.24rem; break-inside: avoid; page-break-inside: avoid; }
+    .entry-block.entry-grouped-role { margin-top: 0.12rem; }
+    .section-longform-chronology .entry-block.entry-grouped-role { border-top: 0; padding-top: 0; margin-top: 0.1rem; }
+    .entry-block.entry-heading-only { display: block; margin-top: 0.28rem; padding: 0.03rem 0; }
+    .entry-block.entry-heading-only h4 { justify-content: space-between; break-after: auto; page-break-after: auto; }
     .entry-primary { flex: 1 1 auto; }
     .entry-meta { color: var(--muted); font-size: 0.84rem; font-weight: 500; }
+    .entry-status { font-weight: 500; }
     .entry-tech-stack { color: var(--muted); font-size: 0.8rem; line-height: 1.3; }
     .entry-tech-stack-label { color: var(--ink); font-weight: 600; }
     .inline-lines { display: grid; gap: 0.1rem; }
@@ -2027,6 +2105,9 @@ export function renderResumeTemplateHtml(
          and no single bullet is split. */
       .entry-block, .resume-bullet-list { display: block; }
       .entry-block { break-inside: auto; page-break-inside: auto; }
+      .entry-block.entry-grouped-role { margin-top: 0.12rem; }
+      .entry-block.entry-heading-only { margin-top: 0.28rem; padding: 0.03rem 0; break-inside: avoid; page-break-inside: avoid; }
+      .entry-block.entry-heading-only h4 { break-after: auto; page-break-after: auto; }
       .entry-summary { break-after: avoid; page-break-after: avoid; }
       .entry-summary:last-child { break-after: auto; page-break-after: auto; }
       .entry-block > * + * { margin-top: var(--print-entry-gap, 0.18rem); }

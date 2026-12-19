@@ -656,13 +656,38 @@ function renderHtmlNodeText(
 }
 
 function normalizePlainText(value: string): string {
-  return value
-    .replace(/\u00a0/gu, " ")
-    .split("\n")
-    .map((line) => line.replace(/[ \t]+/gu, " ").trim())
-    .join("\n")
-    .replace(/\n{3,}/gu, "\n\n")
-    .trim();
+  const len = value.length;
+  if (len === 0) return "";
+  let out = "";
+  let blankLines = 0;
+  let pos = 0;
+  while (pos <= len) {
+    const nl = value.indexOf("\n", pos);
+    const end = nl === -1 ? len : nl;
+    let line = value.slice(pos, end).trim();
+    if (line.length > 0) {
+      if (line.indexOf("\u00a0") !== -1) {
+        line = line.replace(/\u00a0/gu, " ").trim();
+      }
+      if (line.length > 0) {
+        if (line.indexOf("\t") !== -1 || line.indexOf("  ") !== -1) {
+          line = line.replace(/[ \t]+/gu, " ");
+        }
+        if (out.length > 0) {
+          out += blankLines > 0 ? "\n\n" : "\n";
+        }
+        out += line;
+        blankLines = 0;
+      } else if (out.length > 0) {
+        blankLines++;
+      }
+    } else if (out.length > 0) {
+      blankLines++;
+    }
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  return out;
 }
 
 function convertListingPageText(html: string): string {
@@ -900,6 +925,917 @@ function safeFromCodePoint(codePoint: number): string {
   }
 }
 
+const HTML5_C1_REPLACEMENTS: Readonly<Record<number, number>> = {
+  0x80: 0x20ac,
+  0x82: 0x201a,
+  0x83: 0x0192,
+  0x84: 0x201e,
+  0x85: 0x2026,
+  0x86: 0x2020,
+  0x87: 0x2021,
+  0x88: 0x02c6,
+  0x89: 0x2030,
+  0x8a: 0x0160,
+  0x8b: 0x2039,
+  0x8c: 0x0152,
+  0x8e: 0x017d,
+  0x91: 0x2018,
+  0x92: 0x2019,
+  0x93: 0x201c,
+  0x94: 0x201d,
+  0x95: 0x2022,
+  0x96: 0x2013,
+  0x97: 0x2014,
+  0x98: 0x02dc,
+  0x99: 0x2122,
+  0x9a: 0x0161,
+  0x9b: 0x203a,
+  0x9c: 0x0153,
+  0x9e: 0x017e,
+  0x9f: 0x0178,
+};
+
+const HTML5_NAMED_ENTITIES: ReadonlyMap<string, string> = new Map<
+  string,
+  string
+>([
+  // Core XML/HTML entities (case-sensitive per HTML5)
+  ["amp", "&"],
+  ["AMP", "&"],
+  ["lt", "<"],
+  ["LT", "<"],
+  ["gt", ">"],
+  ["GT", ">"],
+  ["quot", '"'],
+  ["QUOT", '"'],
+  ["apos", "'"],
+  ["nbsp", "\u00a0"],
+  ["NonBreakingSpace", "\u00a0"],
+  // Spaces, joiners, directional marks
+  ["ensp", "\u2002"],
+  ["emsp", "\u2003"],
+  ["thinsp", "\u2009"],
+  ["hairsp", "\u200a"],
+  ["numsp", "\u2007"],
+  ["puncsp", "\u2008"],
+  ["zwnj", "\u200c"],
+  ["zwj", "\u200d"],
+  ["lrm", "\u200e"],
+  ["rlm", "\u200f"],
+  ["shy", "\u00ad"],
+  // Typographic punctuation & symbols
+  ["ndash", "–"],
+  ["mdash", "—"],
+  ["horbar", "―"],
+  ["hellip", "…"],
+  ["mldr", "…"],
+  ["lsquo", "‘"],
+  ["rsquo", "’"],
+  ["sbquo", "‚"],
+  ["ldquo", "“"],
+  ["rdquo", "”"],
+  ["bdquo", "„"],
+  ["laquo", "«"],
+  ["raquo", "»"],
+  ["lsaquo", "‹"],
+  ["rsaquo", "›"],
+  ["bull", "•"],
+  ["bullet", "•"],
+  ["middot", "·"],
+  ["centerdot", "·"],
+  ["dagger", "†"],
+  ["Dagger", "‡"],
+  ["permil", "‰"],
+  ["prime", "′"],
+  ["Prime", "″"],
+  ["oline", "‾"],
+  ["frasl", "⁄"],
+  ["copy", "©"],
+  ["COPY", "©"],
+  ["reg", "®"],
+  ["REG", "®"],
+  ["trade", "™"],
+  ["TRADE", "™"],
+  ["sect", "§"],
+  ["para", "¶"],
+  ["iexcl", "¡"],
+  ["iquest", "¿"],
+  ["brvbar", "¦"],
+  ["uml", "¨"],
+  ["macr", "¯"],
+  ["acute", "´"],
+  ["cedil", "¸"],
+  ["not", "¬"],
+  ["ordf", "ª"],
+  ["ordm", "º"],
+  ["deg", "°"],
+  ["micro", "µ"],
+  ["sup1", "¹"],
+  ["sup2", "²"],
+  ["sup3", "³"],
+  ["frac14", "¼"],
+  ["frac12", "½"],
+  ["frac34", "¾"],
+  // Currencies
+  ["euro", "€"],
+  ["pound", "£"],
+  ["yen", "¥"],
+  ["cent", "¢"],
+  ["curren", "¤"],
+  // Math, arrows, cards, common symbols
+  ["minus", "−"],
+  ["plusmn", "±"],
+  ["pm", "±"],
+  ["times", "×"],
+  ["divide", "÷"],
+  ["div", "÷"],
+  ["lowast", "∗"],
+  ["radic", "√"],
+  ["infin", "∞"],
+  ["ne", "≠"],
+  ["le", "≤"],
+  ["ge", "≥"],
+  ["asymp", "≈"],
+  ["approx", "≈"],
+  ["equiv", "≡"],
+  ["larr", "←"],
+  ["uarr", "↑"],
+  ["rarr", "→"],
+  ["darr", "↓"],
+  ["harr", "↔"],
+  ["crarr", "↵"],
+  ["lArr", "⇐"],
+  ["uArr", "⇑"],
+  ["rArr", "⇒"],
+  ["dArr", "⇓"],
+  ["hArr", "⇔"],
+  ["check", "✓"],
+  ["checkmark", "✓"],
+  ["cross", "✗"],
+  ["star", "☆"],
+  ["starf", "★"],
+  ["spades", "♠"],
+  ["clubs", "♣"],
+  ["hearts", "♥"],
+  ["diams", "♦"],
+  // Latin-1 & Latin Extended-A letters
+  ["Agrave", "À"],
+  ["Aacute", "Á"],
+  ["Acirc", "Â"],
+  ["Atilde", "Ã"],
+  ["Auml", "Ä"],
+  ["Aring", "Å"],
+  ["AElig", "Æ"],
+  ["Ccedil", "Ç"],
+  ["Egrave", "È"],
+  ["Eacute", "É"],
+  ["Ecirc", "Ê"],
+  ["Euml", "Ë"],
+  ["Igrave", "Ì"],
+  ["Iacute", "Í"],
+  ["Icirc", "Î"],
+  ["Iuml", "Ï"],
+  ["ETH", "Ð"],
+  ["Ntilde", "Ñ"],
+  ["Ograve", "Ò"],
+  ["Oacute", "Ó"],
+  ["Ocirc", "Ô"],
+  ["Otilde", "Õ"],
+  ["Ouml", "Ö"],
+  ["Oslash", "Ø"],
+  ["Ugrave", "Ù"],
+  ["Uacute", "Ú"],
+  ["Ucirc", "Û"],
+  ["Uuml", "Ü"],
+  ["Yacute", "Ý"],
+  ["THORN", "Þ"],
+  ["szlig", "ß"],
+  ["agrave", "à"],
+  ["aacute", "á"],
+  ["acirc", "â"],
+  ["atilde", "ã"],
+  ["auml", "ä"],
+  ["aring", "å"],
+  ["aelig", "æ"],
+  ["ccedil", "ç"],
+  ["egrave", "è"],
+  ["eacute", "é"],
+  ["ecirc", "ê"],
+  ["euml", "ë"],
+  ["igrave", "ì"],
+  ["iacute", "í"],
+  ["icirc", "î"],
+  ["iuml", "ï"],
+  ["eth", "ð"],
+  ["ntilde", "ñ"],
+  ["ograve", "ò"],
+  ["oacute", "ó"],
+  ["ocirc", "ô"],
+  ["otilde", "õ"],
+  ["ouml", "ö"],
+  ["oslash", "ø"],
+  ["ugrave", "ù"],
+  ["uacute", "ú"],
+  ["ucirc", "û"],
+  ["uuml", "ü"],
+  ["yacute", "ý"],
+  ["thorn", "þ"],
+  ["yuml", "ÿ"],
+  ["OElig", "Œ"],
+  ["oelig", "œ"],
+  ["Scaron", "Š"],
+  ["scaron", "š"],
+  ["Yuml", "Ÿ"],
+  ["fnof", "ƒ"],
+  ["circ", "ˆ"],
+  ["tilde", "˜"],
+]);
+
+const TAG_BLOCK = 1;
+const TAG_NON_TEXT = 2;
+const TAG_CHROME = 4;
+const TAG_VOID = 8;
+const TAG_RAW_SKIP = 16;
+const TAG_RAW_ALL = 32;
+const TAG_RCDATA = 64;
+const TAG_P_CLOSING = 128;
+
+const HTML_TAG_FLAGS: ReadonlyMap<string, number> = (() => {
+  const map = new Map<string, number>();
+  const add = (tags: Iterable<string>, flag: number) => {
+    for (const tag of tags) map.set(tag, (map.get(tag) ?? 0) | flag);
+  };
+  add(BLOCK_HTML_TAGS, TAG_BLOCK);
+  add(NON_TEXT_HTML_TAGS, TAG_NON_TEXT);
+  add(CHROME_HTML_TAGS, TAG_CHROME);
+  add(
+    [
+      "area",
+      "base",
+      "br",
+      "col",
+      "embed",
+      "hr",
+      "img",
+      "input",
+      "link",
+      "meta",
+      "param",
+      "source",
+      "track",
+      "wbr",
+    ],
+    TAG_VOID,
+  );
+  add(["script", "style", "iframe", "noscript"], TAG_RAW_SKIP | TAG_RAW_ALL);
+  add(["xmp", "noembed", "noframes"], TAG_RAW_ALL);
+  add(["title", "textarea"], TAG_RCDATA);
+  add(
+    [
+      "address",
+      "aside",
+      "details",
+      "dl",
+      "fieldset",
+      "figcaption",
+      "figure",
+      "footer",
+      "form",
+      "header",
+      "hgroup",
+      "hr",
+      "main",
+      "menu",
+      "nav",
+      "pre",
+      "search",
+      "table",
+    ],
+    TAG_P_CLOSING,
+  );
+  return map;
+})();
+const EMBEDDED_HTML_TAG_RE = /<[a-z!/]/iu;
+
+let lastTagSelfClosing = false;
+let lastTagHasOpenAttr = false;
+
+function readLowerTagName(html: string, start: number, end: number): string {
+  for (let i = start; i < end; i++) {
+    const c = html.charCodeAt(i);
+    if (c >= 65 && c <= 90) {
+      return html.slice(start, end).toLowerCase();
+    }
+  }
+  return html.slice(start, end);
+}
+
+function decodeHtml5CodePoint(codePoint: number): string {
+  if (
+    !Number.isFinite(codePoint) ||
+    codePoint === 0 ||
+    codePoint > 0x10ffff ||
+    (codePoint >= 0xd800 && codePoint <= 0xdfff)
+  ) {
+    return "\uFFFD";
+  }
+  if (codePoint >= 0x80 && codePoint <= 0x9f) {
+    return String.fromCodePoint(HTML5_C1_REPLACEMENTS[codePoint] ?? codePoint);
+  }
+  return String.fromCodePoint(codePoint);
+}
+
+function decodeHtmlEntitiesSinglePass(text: string): string {
+  let amp = text.indexOf("&");
+  if (amp === -1) return text;
+  const len = text.length;
+  let out = "";
+  let cursor = 0;
+  while (amp !== -1) {
+    const semi = text.indexOf(";", amp + 1);
+    if (semi === -1) break;
+    const span = semi - amp - 1;
+    let decoded: string | undefined;
+    if (span >= 2 && span <= 32) {
+      const c1 = text.charCodeAt(amp + 1);
+      if (c1 === 35 /* '#' */) {
+        const c2 = text.charCodeAt(amp + 2);
+        if (c2 === 120 /* 'x' */ || c2 === 88 /* 'X' */) {
+          if (span >= 3) {
+            let cp = 0;
+            let valid = true;
+            for (let k = amp + 3; k < semi; k++) {
+              const ch = text.charCodeAt(k);
+              let digit: number;
+              if (ch >= 48 && ch <= 57) digit = ch - 48;
+              else if (ch >= 65 && ch <= 70) digit = ch - 55;
+              else if (ch >= 97 && ch <= 102) digit = ch - 87;
+              else {
+                valid = false;
+                break;
+              }
+              if (cp <= 0x10ffff) cp = cp * 16 + digit;
+            }
+            if (valid) decoded = decodeHtml5CodePoint(cp);
+          }
+        } else {
+          let cp = 0;
+          let valid = true;
+          for (let k = amp + 2; k < semi; k++) {
+            const ch = text.charCodeAt(k);
+            if (ch < 48 || ch > 57) {
+              valid = false;
+              break;
+            }
+            if (cp <= 0x10ffff) cp = cp * 10 + (ch - 48);
+          }
+          if (valid) decoded = decodeHtml5CodePoint(cp);
+        }
+      } else if (span === 2) {
+        const c2 = text.charCodeAt(amp + 2);
+        if ((c1 === 108 && c2 === 116) || (c1 === 76 && c2 === 84)) {
+          decoded = "<";
+        } else if ((c1 === 103 && c2 === 116) || (c1 === 71 && c2 === 84)) {
+          decoded = ">";
+        } else {
+          decoded = HTML5_NAMED_ENTITIES.get(text.slice(amp + 1, semi));
+        }
+      } else if (span === 3) {
+        const c2 = text.charCodeAt(amp + 2);
+        const c3 = text.charCodeAt(amp + 3);
+        if (
+          (c1 === 97 && c2 === 109 && c3 === 112) ||
+          (c1 === 65 && c2 === 77 && c3 === 80)
+        ) {
+          decoded = "&";
+        } else {
+          decoded = HTML5_NAMED_ENTITIES.get(text.slice(amp + 1, semi));
+        }
+      } else if (span === 4) {
+        const c2 = text.charCodeAt(amp + 2);
+        const c3 = text.charCodeAt(amp + 3);
+        const c4 = text.charCodeAt(amp + 4);
+        if (c1 === 110 && c2 === 98 && c3 === 115 && c4 === 112) {
+          decoded = " ";
+        } else if (
+          (c1 === 113 && c2 === 117 && c3 === 111 && c4 === 116) ||
+          (c1 === 81 && c2 === 85 && c3 === 79 && c4 === 84)
+        ) {
+          decoded = '"';
+        } else if (c1 === 97 && c2 === 112 && c3 === 111 && c4 === 115) {
+          decoded = "'";
+        } else {
+          decoded = HTML5_NAMED_ENTITIES.get(text.slice(amp + 1, semi));
+        }
+      } else {
+        decoded = HTML5_NAMED_ENTITIES.get(text.slice(amp + 1, semi));
+      }
+    }
+    if (decoded !== undefined) {
+      if (amp > cursor) out += text.slice(cursor, amp);
+      out += decoded;
+      cursor = semi + 1;
+      amp = text.indexOf("&", cursor);
+    } else {
+      amp = text.indexOf("&", amp + 1);
+    }
+  }
+  if (cursor === 0) return text;
+  if (cursor < len) out += text.slice(cursor);
+  return out;
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90);
+}
+
+function isHtmlSpace(code: number): boolean {
+  return (
+    code === 32 || code === 9 || code === 10 || code === 12 || code === 13
+  );
+}
+
+function scanTagNameEnd(html: string, start: number): number {
+  const len = html.length;
+  let i = start;
+  while (i < len) {
+    const c = html.charCodeAt(i);
+    if (c === 62 /* '>' */ || c === 47 /* '/' */ || isHtmlSpace(c)) break;
+    i++;
+  }
+  return i;
+}
+
+function isOpenAttrName(html: string, start: number, end: number): boolean {
+  return (
+    end - start === 4 &&
+    (html.charCodeAt(start) | 32) === 111 &&
+    (html.charCodeAt(start + 1) | 32) === 112 &&
+    (html.charCodeAt(start + 2) | 32) === 101 &&
+    (html.charCodeAt(start + 3) | 32) === 110
+  );
+}
+
+function scanTagClose(
+  html: string,
+  start: number,
+  checkOpenAttr: boolean,
+): number {
+  const len = html.length;
+  lastTagSelfClosing = false;
+  lastTagHasOpenAttr = false;
+  // Fast path: tag with no attributes (`<p>`, `</p>`, `<li>`, `</strong>`, etc.)
+  if (start < len && html.charCodeAt(start) === 62 /* '>' */) {
+    return start;
+  }
+  // 0: before attr name, 1: in attr name, 2: after attr name,
+  // 3: before attr value, 4: unquoted value
+  let state = 0;
+  let attrStart = -1;
+  let lastSlash = false;
+  for (let i = start; i < len; i++) {
+    const c = html.charCodeAt(i);
+    if (state === 0) {
+      if (c === 62 /* '>' */) {
+        lastTagSelfClosing = lastSlash;
+        return i;
+      }
+      if (c === 47 /* '/' */) {
+        lastSlash = true;
+      } else if (isHtmlSpace(c)) {
+        lastSlash = false;
+      } else {
+        lastSlash = false;
+        attrStart = i;
+        state = 1;
+      }
+    } else if (state === 1) {
+      if (c === 61 /* '=' */) {
+        if (checkOpenAttr && isOpenAttrName(html, attrStart, i)) {
+          lastTagHasOpenAttr = true;
+        }
+        state = 3;
+      } else if (c === 62 /* '>' */) {
+        if (checkOpenAttr && isOpenAttrName(html, attrStart, i)) {
+          lastTagHasOpenAttr = true;
+        }
+        return i;
+      } else if (c === 47 /* '/' */) {
+        if (checkOpenAttr && isOpenAttrName(html, attrStart, i)) {
+          lastTagHasOpenAttr = true;
+        }
+        lastSlash = true;
+        state = 0;
+      } else if (isHtmlSpace(c)) {
+        if (checkOpenAttr && isOpenAttrName(html, attrStart, i)) {
+          lastTagHasOpenAttr = true;
+        }
+        state = 2;
+      }
+    } else if (state === 2) {
+      if (c === 61 /* '=' */) {
+        state = 3;
+      } else if (c === 62 /* '>' */) {
+        return i;
+      } else if (c === 47 /* '/' */) {
+        lastSlash = true;
+        state = 0;
+      } else if (!isHtmlSpace(c)) {
+        attrStart = i;
+        state = 1;
+      }
+    } else if (state === 3) {
+      if (c === 34 /* '"' */) {
+        const q = html.indexOf('"', i + 1);
+        if (q === -1) return -1;
+        i = q;
+        state = 0;
+      } else if (c === 39 /* "'" */) {
+        const q = html.indexOf("'", i + 1);
+        if (q === -1) return -1;
+        i = q;
+        state = 0;
+      } else if (c === 62 /* '>' */) {
+        return i;
+      } else if (!isHtmlSpace(c)) {
+        state = 4;
+      }
+    } else if (c === 62 /* '>' */) {
+      return i;
+    } else if (isHtmlSpace(c)) {
+      state = 0;
+    }
+  }
+  return -1;
+}
+
+function findRawTextClose(
+  html: string,
+  start: number,
+  tag: string,
+): { closeStart: number; afterClose: number } {
+  const len = html.length;
+  const tagLen = tag.length;
+  let search = start;
+  while (search < len) {
+    const idx = html.indexOf("</", search);
+    if (idx === -1) return { closeStart: len, afterClose: len };
+    const nameStart = idx + 2;
+    const nameEnd = nameStart + tagLen;
+    if (nameEnd <= len) {
+      let match = true;
+      for (let k = 0; k < tagLen; k++) {
+        if ((html.charCodeAt(nameStart + k) | 32) !== tag.charCodeAt(k)) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        if (nameEnd === len) {
+          return { closeStart: idx, afterClose: len };
+        }
+        const boundary = html.charCodeAt(nameEnd);
+        if (
+          boundary === 62 /* '>' */ ||
+          boundary === 47 /* '/' */ ||
+          isHtmlSpace(boundary)
+        ) {
+          const gt = html.indexOf(">", nameEnd);
+          return {
+            closeStart: idx,
+            afterClose: gt === -1 ? len : gt + 1,
+          };
+        }
+      }
+    }
+    search = idx + 2;
+  }
+  return { closeStart: len, afterClose: len };
+}
+
+function emitScannedTextRun(
+  html: string,
+  start: number,
+  end: number,
+  stripPageChrome: boolean,
+  embeddedDepth: number,
+  allowRawEmbedded: boolean,
+  parts: string[],
+): void {
+  if (start >= end) return;
+  const raw =
+    start === 0 && end === html.length ? html : html.slice(start, end);
+  const decoded =
+    raw.indexOf("&") === -1 ? raw : decodeHtmlEntitiesSinglePass(raw);
+  if (
+    embeddedDepth === 0 &&
+    (allowRawEmbedded || decoded !== raw) &&
+    EMBEDDED_HTML_TAG_RE.test(decoded)
+  ) {
+    scanHtmlToPlainText(decoded, stripPageChrome, 1, parts);
+  } else {
+    parts.push(decoded);
+  }
+}
+
+function scanHtmlToPlainText(
+  input: string,
+  stripPageChrome: boolean,
+  embeddedDepth: number,
+  parts: string[],
+): void {
+  let html = input;
+  if (html.indexOf("\r") !== -1) {
+    html = html.replace(/\r\n?/gu, "\n");
+  }
+  if (html.indexOf("\0") !== -1) {
+    html = html.replace(/\0/gu, "");
+  }
+  const len = html.length;
+  if (len === 0) return;
+
+  let lt = html.indexOf("<");
+  if (lt === -1) {
+    emitScannedTextRun(html, 0, len, stripPageChrome, embeddedDepth, false, parts);
+    return;
+  }
+
+  let pos = 0;
+  let skipTag: string | null = null;
+  let skipDepth = 0;
+  let inP = false;
+  let inTr = false;
+  let inDtDd = false;
+  let topLiOpen = false;
+  let openDialogDepth = 0;
+  const listStack: boolean[] = [];
+
+  while (pos < len) {
+    lt = html.indexOf("<", pos);
+    if (lt === -1) {
+      if (skipTag === null) {
+        emitScannedTextRun(
+          html,
+          pos,
+          len,
+          stripPageChrome,
+          embeddedDepth,
+          false,
+          parts,
+        );
+      }
+      break;
+    }
+    if (lt > pos && skipTag === null) {
+      emitScannedTextRun(
+        html,
+        pos,
+        lt,
+        stripPageChrome,
+        embeddedDepth,
+        false,
+        parts,
+      );
+    }
+    if (lt + 1 >= len) {
+      if (skipTag === null) parts.push("<");
+      break;
+    }
+    const next = html.charCodeAt(lt + 1);
+    if (next === 33 /* '!' */) {
+      if (
+        lt + 3 < len &&
+        html.charCodeAt(lt + 2) === 45 /* '-' */ &&
+        html.charCodeAt(lt + 3) === 45 /* '-' */
+      ) {
+        if (lt + 4 < len && html.charCodeAt(lt + 4) === 62 /* '>' */) {
+          pos = lt + 5;
+          continue;
+        }
+        if (
+          lt + 5 < len &&
+          html.charCodeAt(lt + 4) === 45 /* '-' */ &&
+          html.charCodeAt(lt + 5) === 62 /* '>' */
+        ) {
+          pos = lt + 6;
+          continue;
+        }
+        const commentEnd = html.indexOf("-->", lt + 4);
+        pos = commentEnd === -1 ? len : commentEnd + 3;
+        continue;
+      }
+      const bangEnd = html.indexOf(">", lt + 2);
+      pos = bangEnd === -1 ? len : bangEnd + 1;
+      continue;
+    }
+    if (next === 63 /* '?' */) {
+      const piEnd = html.indexOf(">", lt + 2);
+      pos = piEnd === -1 ? len : piEnd + 1;
+      continue;
+    }
+    if (next === 47 /* '/' */) {
+      if (lt + 2 >= len) break;
+      const c2 = html.charCodeAt(lt + 2);
+      if (c2 === 62 /* '>' */) {
+        pos = lt + 3;
+        continue;
+      }
+      if (!isAsciiAlpha(c2)) {
+        const bogusEnd = html.indexOf(">", lt + 2);
+        pos = bogusEnd === -1 ? len : bogusEnd + 1;
+        continue;
+      }
+      const tagEnd = scanTagNameEnd(html, lt + 2);
+      const tag = readLowerTagName(html, lt + 2, tagEnd);
+      const closeEnd = scanTagClose(html, tagEnd, false);
+      if (closeEnd === -1) break;
+      pos = closeEnd + 1;
+
+      if (skipTag !== null) {
+        if (tag === skipTag) {
+          skipDepth--;
+          if (skipDepth === 0) skipTag = null;
+        }
+        continue;
+      }
+      const flags = HTML_TAG_FLAGS.get(tag) ?? 0;
+      if ((flags & TAG_NON_TEXT) !== 0 || tag === "br") continue;
+      if (stripPageChrome && (flags & TAG_CHROME) !== 0) continue;
+      if (tag === "dialog" && stripPageChrome) {
+        if (openDialogDepth > 0) {
+          openDialogDepth--;
+          parts.push(" ");
+        }
+        continue;
+      }
+      if (tag === "li") {
+        parts.push("\n\n");
+        if (listStack.length > 0) listStack[listStack.length - 1] = false;
+        else topLiOpen = false;
+        inP = false;
+        continue;
+      }
+      if (tag === "td" || tag === "th") {
+        parts.push(" ");
+        inP = false;
+        continue;
+      }
+      if ((flags & TAG_BLOCK) !== 0) {
+        if (tag === "p") {
+          inP = false;
+        } else if (tag === "ul" || tag === "ol") {
+          if (listStack.length > 0 && listStack.pop()) {
+            parts.push("\n\n");
+          }
+          inP = false;
+        } else if (tag === "tr") {
+          inTr = false;
+          inP = false;
+        } else if (tag === "dd" || tag === "dt") {
+          inDtDd = false;
+          inP = false;
+        }
+        parts.push("\n\n");
+        continue;
+      }
+      if ((flags & TAG_VOID) === 0) {
+        parts.push(" ");
+      }
+      continue;
+    }
+    if (isAsciiAlpha(next)) {
+      const tagEnd = scanTagNameEnd(html, lt + 1);
+      const tag = readLowerTagName(html, lt + 1, tagEnd);
+      const closeEnd = scanTagClose(
+        html,
+        tagEnd,
+        skipTag === null && stripPageChrome && tag === "dialog",
+      );
+      if (closeEnd === -1) break;
+      const selfClosing = lastTagSelfClosing;
+      const hasOpenAttr = lastTagHasOpenAttr;
+      pos = closeEnd + 1;
+
+      const flags = HTML_TAG_FLAGS.get(tag) ?? 0;
+      if (skipTag !== null) {
+        if ((flags & TAG_RAW_ALL) !== 0) {
+          pos = findRawTextClose(html, pos, tag).afterClose;
+        } else if (tag === skipTag && (skipTag !== "svg" || !selfClosing)) {
+          skipDepth++;
+        }
+        continue;
+      }
+
+      if ((flags & TAG_NON_TEXT) !== 0) {
+        if (tag === "embed") continue;
+        if (tag === "svg") {
+          if (!selfClosing) {
+            skipTag = "svg";
+            skipDepth = 1;
+          }
+          continue;
+        }
+        if ((flags & TAG_RAW_SKIP) !== 0) {
+          pos = findRawTextClose(html, pos, tag).afterClose;
+          continue;
+        }
+        skipTag = tag;
+        skipDepth = 1;
+        continue;
+      }
+      if (
+        stripPageChrome &&
+        ((flags & TAG_CHROME) !== 0 || (tag === "dialog" && !hasOpenAttr))
+      ) {
+        skipTag = tag;
+        skipDepth = 1;
+        continue;
+      }
+      if ((flags & TAG_RCDATA) !== 0) {
+        parts.push(" ");
+        const { closeStart, afterClose } = findRawTextClose(html, pos, tag);
+        emitScannedTextRun(
+          html,
+          pos,
+          closeStart,
+          stripPageChrome,
+          embeddedDepth,
+          true,
+          parts,
+        );
+        parts.push(" ");
+        pos = afterClose;
+        continue;
+      }
+      if ((flags & TAG_RAW_ALL) !== 0) {
+        parts.push(" ");
+        const { closeStart, afterClose } = findRawTextClose(html, pos, tag);
+        if (closeStart > pos) parts.push(html.slice(pos, closeStart));
+        parts.push(" ");
+        pos = afterClose;
+        continue;
+      }
+      if (tag === "br") {
+        parts.push("\n");
+        continue;
+      }
+      if (tag === "li") {
+        if (inP) {
+          parts.push("\n\n");
+          inP = false;
+        }
+        if (listStack.length > 0) {
+          if (listStack[listStack.length - 1]) parts.push("\n\n");
+          listStack[listStack.length - 1] = true;
+        } else {
+          if (topLiOpen) parts.push("\n\n");
+          topLiOpen = true;
+        }
+        parts.push("\n• ");
+        continue;
+      }
+      if (tag === "td" || tag === "th") {
+        if (inP) {
+          parts.push("\n\n");
+          inP = false;
+        }
+        parts.push(" ");
+        continue;
+      }
+      if ((flags & TAG_BLOCK) !== 0) {
+        if (inP) {
+          parts.push("\n\n");
+          inP = false;
+        }
+        if (tag === "p") {
+          inP = true;
+        } else if (tag === "ul" || tag === "ol") {
+          listStack.push(false);
+        } else if (tag === "tr") {
+          if (inTr) parts.push("\n\n");
+          inTr = true;
+        } else if (tag === "dd" || tag === "dt") {
+          if (inDtDd) parts.push("\n\n");
+          inDtDd = true;
+        }
+        parts.push("\n");
+        continue;
+      }
+      if (inP && (flags & TAG_P_CLOSING) !== 0) {
+        parts.push("\n\n");
+        inP = false;
+      }
+      if (tag === "dialog" && stripPageChrome) {
+        openDialogDepth++;
+      }
+      parts.push(" ");
+      continue;
+    }
+    if (skipTag === null) parts.push("<");
+    pos = lt + 1;
+  }
+}
+
 /**
  * Converts listing HTML into readable plain text: block elements become line
  * breaks, list items become bullets, everything else is stripped. The result
@@ -912,13 +1848,9 @@ export function htmlToPlainText(
   if (!html) {
     return "";
   }
-  const tree = /<(?:!doctype|html|head|body)\b/iu.test(html)
-    ? parse(html)
-    : parseFragment(html);
-  return renderHtmlNodeText(tree, {
-    stripPageChrome,
-    parseEmbeddedHtmlInText: true,
-  });
+  const parts: string[] = [];
+  scanHtmlToPlainText(html, stripPageChrome, 0, parts);
+  return normalizePlainText(parts.join(""));
 }
 
 function collapseWhitespace(value: string): string {

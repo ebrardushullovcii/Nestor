@@ -27,8 +27,7 @@
     "test:embedded-browser": "node ./scripts/test-embedded-browser.mjs",
     "benchmark:resume-import": "pnpm build && node ./scripts/run-resume-import-benchmark.mjs",
     "test:live-assistant-e2e": "pnpm build && node ./scripts/live-assistant-e2e.mjs",
-    "test:live-assistant-e2e:built": "node ./scripts/live-assistant-e2e.mjs",
-    "test:job-finder-ats-matrix": "pnpm build && pnpm test:job-finder-complete-flow:built && pnpm test:job-finder-ashby-flow:built && pnpm test:job-finder-workday-flow:built"
+    "test:live-assistant-e2e:built": "node ./scripts/live-assistant-e2e.mjs"
   },
   "dependencies": {
     "@fontsource-variable/newsreader": "^5.3.0",

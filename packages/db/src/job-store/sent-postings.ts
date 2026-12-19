@@ -328,17 +328,18 @@ export function parseCanonicalJobId(raw: string): number | null {
   return Number.isSafeInteger(n) && String(n) === raw ? n : null;
 }
 
-/**
- * Effective `send_outcomes` rows across the append-only send ledger.
- *
- * Delegates pointer validation and missing/invalid-pointer fallback to
- * `selectEffectiveSendOutcomes` so Fit, `sentPages`, `same-postings`,
- * `found-jobs`, and Apply resolve identical effective outcomes.
- */
-export function effectiveLedgerOutcomes(
+interface EffectiveLedgerCache {
+  revision: string;
+  all: readonly EffectiveLedgerOutcome[] | null;
+  byJobId: Map<string, readonly EffectiveLedgerOutcome[]>;
+}
+
+const effectiveLedgerCaches = new WeakMap<Statements, EffectiveLedgerCache>();
+
+function computeEffectiveLedgerOutcomes(
   sql: Statements,
   jobId?: number | string,
-): EffectiveLedgerOutcome[] {
+): readonly EffectiveLedgerOutcome[] {
   const filterByJob = jobId !== undefined;
   const outcomeQuery = `
     SELECT rowid AS rowOrder, id, job_id AS jobId, value
@@ -460,9 +461,9 @@ export function effectiveLedgerOutcomes(
   });
   const entryById = new Map(entries.map((entry) => [entry.id, entry]));
   return effective.map((item) => {
-    if (item.outcome !== "submitted") return item;
+    if (item.outcome !== "submitted") return Object.freeze(item);
     const matched = entryById.get(item.id);
-    if (!matched) return item;
+    if (!matched) return Object.freeze(item);
     const history = historyByCall.get(callGroupKey(matched)) ?? [];
     const ms = confirmedSendTimestampMs(
       {
@@ -473,8 +474,61 @@ export function effectiveLedgerOutcomes(
       },
       history,
     );
-    return Number.isFinite(ms) ? { ...item, confirmedAtMs: ms } : item;
+    return Object.freeze(
+      Number.isFinite(ms) ? { ...item, confirmedAtMs: ms } : item,
+    );
   });
+}
+
+/**
+ * Effective `send_outcomes` rows across the append-only send ledger.
+ *
+ * Delegates pointer validation and missing/invalid-pointer fallback to
+ * `selectEffectiveSendOutcomes` so Fit, `sentPages`, `same-postings`,
+ * `found-jobs`, and Apply resolve identical effective outcomes.
+ *
+ * Cached per `sentPostingRevision` (returning fresh arrays of frozen entries)
+ * so hot Fit/Apply loops avoid re-scanning and re-parsing `send_outcomes` +
+ * `send_keys` when the ledger has not changed.
+ */
+export function effectiveLedgerOutcomes(
+  sql: Statements,
+  jobId?: number | string,
+): EffectiveLedgerOutcome[] {
+  const version = sentPostingRevision(sql);
+  if (version === undefined) {
+    return [...computeEffectiveLedgerOutcomes(sql, jobId)];
+  }
+  let cache = effectiveLedgerCaches.get(sql);
+  if (!cache || cache.revision !== version) {
+    cache = { revision: version, all: null, byJobId: new Map() };
+    effectiveLedgerCaches.set(sql, cache);
+  }
+  if (jobId === undefined) {
+    if (cache.all === null) {
+      const all = computeEffectiveLedgerOutcomes(sql);
+      const byJobId = new Map<string, EffectiveLedgerOutcome[]>();
+      for (const item of all) {
+        const list = byJobId.get(item.jobId);
+        if (list) list.push(item);
+        else byJobId.set(item.jobId, [item]);
+      }
+      cache.all = all;
+      cache.byJobId = byJobId;
+    }
+    return [...cache.all];
+  }
+  const jobKey = String(jobId);
+  if (cache.all !== null) {
+    return [...(cache.byJobId.get(jobKey) ?? [])];
+  }
+  const cachedForJob = cache.byJobId.get(jobKey);
+  if (cachedForJob !== undefined) {
+    return [...cachedForJob];
+  }
+  const computed = computeEffectiveLedgerOutcomes(sql, jobKey);
+  cache.byJobId.set(jobKey, computed);
+  return [...computed];
 }
 
 /**
@@ -534,6 +588,7 @@ export function sentPostingRevision(sql: Statements): string | undefined {
   // Raw connections have no TEMP triggers. Read through without caching.
   if (
     !indexes.has(sql) &&
+    !effectiveLedgerCaches.has(sql) &&
     !sql(
       "SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='sent_posting_revision'",
     ).get()

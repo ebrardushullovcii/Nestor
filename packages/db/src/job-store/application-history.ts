@@ -93,13 +93,15 @@ export interface ApplySnapshot {
 
 const snapshots = new WeakMap<Statements, ApplySnapshot>();
 
-// The existing posting revisions cover the ledger, applications, review
-// journals, listing URLs, sightings and board keys. Ordinary form progress
-// (typing, uploads, usage) does not change another application's send facts.
+// Track only mutations that can actually alter application/tracker history.
+// Unrelated discovery inserts into jobs/job_sightings/job_keys must never
+// bust the snapshot cache; filtered triggers check indexed applications/tracker
+// membership so updates or merges on applied jobs still invalidate immediately.
+// Ordinary form progress (typing, uploads, usage) does not change send facts.
 function applyRevision({ sql, db }: JobStore) {
   if (
     !sql(
-      "SELECT 1 FROM sqlite_temp_master WHERE name='apply_history_tracker_insert'",
+      "SELECT 1 FROM sqlite_temp_master WHERE type='trigger' AND name='apply_history_job_sightings_insert'",
     ).get()
   ) {
     db.exec(`CREATE TEMP TABLE IF NOT EXISTS apply_history_revision (revision INTEGER);
@@ -113,21 +115,14 @@ function applyRevision({ sql, db }: JobStore) {
       "application_receipt_checks",
       "application_attempt_progress",
       "send_preflights",
-      "jobs",
       "applications",
     ]) {
       for (const event of ["insert", "update", "delete"]) {
-        if (
-          event !== "update" &&
-          (table === "jobs" || table === "applications")
-        )
-          continue;
+        if (event !== "update" && table === "applications") continue;
         const action =
-          table === "jobs"
-            ? "UPDATE OF title"
-            : table === "applications"
-              ? "UPDATE OF disposition, posting_closed, error"
-              : event;
+          table === "applications"
+            ? "UPDATE OF disposition, posting_closed, error"
+            : event;
         const oldSends =
           event === "insert"
             ? "NULL"
@@ -140,14 +135,66 @@ function applyRevision({ sql, db }: JobStore) {
           table === "application_attempt_progress"
             ? `WHEN ${oldSends} IS NOT ${newSends}`
             : "";
-        db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS apply_history_${table}_${event} AFTER ${action} ON main.${table}
+        db.exec(`DROP TRIGGER IF EXISTS temp.apply_history_${table}_${event};
+          CREATE TEMP TRIGGER apply_history_${table}_${event} AFTER ${action} ON main.${table}
           ${when} BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;`);
       }
     }
+    const inAppliedOrTracked = (col: string) =>
+      `(EXISTS(SELECT 1 FROM main.applications a WHERE a.job_id = ${col}) OR EXISTS(SELECT 1 FROM main.tracker t WHERE t.job_id = ${col}))`;
+    const inApplied = (col: string) =>
+      `EXISTS(SELECT 1 FROM main.applications a WHERE a.job_id = ${col})`;
+    db.exec(`
+      DROP TRIGGER IF EXISTS temp.apply_history_jobs_insert;
+      DROP TRIGGER IF EXISTS temp.apply_history_jobs_delete;
+      DROP TRIGGER IF EXISTS temp.apply_history_jobs_update;
+      CREATE TEMP TRIGGER apply_history_jobs_insert AFTER INSERT ON main.jobs
+        WHEN ${inAppliedOrTracked("NEW.id")}
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+      CREATE TEMP TRIGGER apply_history_jobs_delete AFTER DELETE ON main.jobs
+        WHEN ${inAppliedOrTracked("OLD.id")}
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+      CREATE TEMP TRIGGER apply_history_jobs_update
+        AFTER UPDATE OF id, title, company, location, url, apply_url, rowid, _rowid_, oid ON main.jobs
+        WHEN (OLD.id IS NOT NEW.id OR OLD.title IS NOT NEW.title OR OLD.company IS NOT NEW.company
+          OR OLD.location IS NOT NEW.location OR OLD.url IS NOT NEW.url OR OLD.apply_url IS NOT NEW.apply_url)
+          AND (${inAppliedOrTracked("OLD.id")} OR ${inAppliedOrTracked("NEW.id")})
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+
+      DROP TRIGGER IF EXISTS temp.apply_history_job_sightings_insert;
+      DROP TRIGGER IF EXISTS temp.apply_history_job_sightings_delete;
+      DROP TRIGGER IF EXISTS temp.apply_history_job_sightings_update;
+      CREATE TEMP TRIGGER apply_history_job_sightings_insert AFTER INSERT ON main.job_sightings
+        WHEN ${inApplied("NEW.job_id")}
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+      CREATE TEMP TRIGGER apply_history_job_sightings_delete AFTER DELETE ON main.job_sightings
+        WHEN ${inApplied("OLD.job_id")}
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+      CREATE TEMP TRIGGER apply_history_job_sightings_update
+        AFTER UPDATE OF job_id, url, apply_url ON main.job_sightings
+        WHEN (OLD.job_id IS NOT NEW.job_id OR OLD.url IS NOT NEW.url OR OLD.apply_url IS NOT NEW.apply_url)
+          AND (${inApplied("OLD.job_id")} OR ${inApplied("NEW.job_id")})
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+
+      DROP TRIGGER IF EXISTS temp.apply_history_job_keys_insert;
+      DROP TRIGGER IF EXISTS temp.apply_history_job_keys_delete;
+      DROP TRIGGER IF EXISTS temp.apply_history_job_keys_update;
+      CREATE TEMP TRIGGER apply_history_job_keys_insert AFTER INSERT ON main.job_keys
+        WHEN (NEW.key >= 'id:' AND NEW.key < 'id;') AND ${inApplied("NEW.job_id")}
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+      CREATE TEMP TRIGGER apply_history_job_keys_delete AFTER DELETE ON main.job_keys
+        WHEN (OLD.key >= 'id:' AND OLD.key < 'id;') AND ${inApplied("OLD.job_id")}
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+      CREATE TEMP TRIGGER apply_history_job_keys_update
+        AFTER UPDATE OF key, job_id ON main.job_keys
+        WHEN ((OLD.key >= 'id:' AND OLD.key < 'id;') OR (NEW.key >= 'id:' AND NEW.key < 'id;'))
+          AND (${inApplied("OLD.job_id")} OR ${inApplied("NEW.job_id")})
+        BEGIN UPDATE apply_history_revision SET revision=total_changes()+1; END;
+    `);
   }
   return String(
-    sql(`SELECT a.revision || ':' || p.revision || ':' || s.revision || ':' || data_version AS version
-    FROM temp.apply_history_revision a, temp.posting_facts_revision p, temp.sent_posting_revision s, pragma_data_version`).get()!
+    sql(`SELECT a.revision || ':' || s.revision || ':' || data_version AS version
+    FROM temp.apply_history_revision a, temp.sent_posting_revision s, pragma_data_version`).get()!
       .version,
   );
 }

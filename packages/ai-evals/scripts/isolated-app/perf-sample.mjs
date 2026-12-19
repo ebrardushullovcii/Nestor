@@ -211,6 +211,113 @@ export const watchMainStalls = (app) =>
 export const readMainStalls = (app) =>
   app.evaluate(() => globalThis.__perfStalls ?? []);
 
+/**
+ * Installs deterministic main-process QA health sensors:
+ * - `monitorEventLoopDelay({ resolution: 20 })` histogram (p95 / max / mean)
+ * - 20ms interval stall log (`__perfStalls`)
+ * - `BrowserWindow` `'unresponsive'` / `'responsive'` events
+ * - `webContents` `'render-process-gone'` crash events
+ * Safe to call multiple times.
+ */
+export const watchMainHealth = (app) =>
+  app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    if (!globalThis.__perfStalls) {
+      const stalls = (globalThis.__perfStalls = []);
+      let last = performance.now();
+      setInterval(() => {
+        const now = performance.now();
+        if (now - last > 120) {
+          stalls.push({ at: last, ms: Math.round(now - last - 20) });
+        }
+        last = now;
+      }, 20).unref?.();
+    }
+    if (globalThis.__dogfoodMainHealth) return;
+
+    let histogram = null;
+    try {
+      const perfHooks = process.getBuiltinModule("node:perf_hooks");
+      if (typeof perfHooks?.monitorEventLoopDelay === "function") {
+        histogram = perfHooks.monitorEventLoopDelay({ resolution: 20 });
+        histogram.enable();
+      }
+    } catch {
+      histogram = null;
+    }
+
+    const health = (globalThis.__dogfoodMainHealth = {
+      histogram,
+      unresponsiveEvents: [],
+      responsiveEvents: [],
+      renderProcessGoneEvents: [],
+      watchedWindowIds: new Set(),
+    });
+
+    const attachWindow = (win) => {
+      if (!win || win.isDestroyed?.() || health.watchedWindowIds.has(win.id)) {
+        return;
+      }
+      health.watchedWindowIds.add(win.id);
+      win.on("unresponsive", () => {
+        health.unresponsiveEvents.push({ at: Date.now(), windowId: win.id });
+      });
+      win.on("responsive", () => {
+        health.responsiveEvents.push({ at: Date.now(), windowId: win.id });
+      });
+      win.webContents?.on("render-process-gone", (_event, details) => {
+        health.renderProcessGoneEvents.push({
+          at: Date.now(),
+          windowId: win.id,
+          reason: details?.reason ?? "unknown",
+          exitCode: details?.exitCode ?? null,
+        });
+      });
+    };
+
+    for (const win of BrowserWindow.getAllWindows()) attachWindow(win);
+    electronApp.on("browser-window-created", (_event, win) => attachWindow(win));
+  });
+
+export const readMainHealth = (app) =>
+  app.evaluate(() => {
+    const health = globalThis.__dogfoodMainHealth;
+    const h = health?.histogram ?? null;
+    const toMs = (ns) =>
+      typeof ns === "number" && Number.isFinite(ns) && ns >= 0
+        ? Math.round((ns / 1e6) * 10) / 10
+        : null;
+    let eventLoopDelay = {
+      supported: false,
+      p95Ms: null,
+      maxMs: null,
+      meanMs: null,
+    };
+    if (h) {
+      try {
+        eventLoopDelay = {
+          supported: true,
+          p95Ms: toMs(h.percentile(95)),
+          maxMs: toMs(h.max),
+          meanMs: toMs(h.mean),
+        };
+      } catch {
+        eventLoopDelay = {
+          supported: false,
+          p95Ms: null,
+          maxMs: null,
+          meanMs: null,
+        };
+      }
+    }
+    return {
+      stalls: globalThis.__perfStalls ?? [],
+      eventLoopDelay,
+      unresponsiveEvents: health?.unresponsiveEvents ?? [],
+      responsiveEvents: health?.responsiveEvents ?? [],
+      renderProcessGoneEvents: health?.renderProcessGoneEvents ?? [],
+    };
+  });
+
 /** Starts a CPU profile of the main process through its own inspector. */
 export const startMainProfile = (app) =>
   app.evaluate(async () => {

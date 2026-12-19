@@ -112,6 +112,7 @@ export function formatDailyRunNextTime(
 export function formatDailyRunInlinePhase(
   cycle: DailyRunCycle,
   paused: boolean,
+  scoringRemaining?: number,
 ): string {
   if (paused || cycle.phase === "paused" || cycle.status === "paused") {
     return "Paused";
@@ -121,6 +122,10 @@ export function formatDailyRunInlinePhase(
       return cycle.foundCount > 0
         ? `Searching (${cycle.foundCount} found)`
         : "Searching…";
+    case "scoring":
+      return scoringRemaining !== undefined && scoringRemaining > 0
+        ? `Rating jobs (${scoringRemaining.toLocaleString()} left)…`
+        : "Rating jobs…";
     case "shortlisting":
       return cycle.shortlistedCount > 0
         ? `Shortlisting (${cycle.shortlistedCount})`
@@ -426,7 +431,11 @@ export function DailyRunControl() {
 
   const inlineSummary =
     isActive && activeCycle
-      ? formatDailyRunInlinePhase(activeCycle, isPaused)
+      ? formatDailyRunInlinePhase(
+          activeCycle,
+          isPaused,
+          state?.scoringRemaining,
+        )
       : schedule?.enabled && schedule.nextRunAt
         ? `Next ${formatDailyRunNextTime(schedule.nextRunAt)}`
         : null;
@@ -528,8 +537,8 @@ export function DailyRunControl() {
               Daily run
             </p>
             <p className="mt-0.5 text-(length:--text-small) leading-snug text-foreground-soft">
-              Search enabled sites, shortlist matching jobs, and apply in
-              backstage tabs.
+              Search enabled sites, shortlist matching jobs, and apply in the
+              background.
             </p>
           </div>
           <Switch
@@ -674,8 +683,18 @@ export function DailyRunControl() {
           <div className="grid gap-2 border-t border-(--surface-panel-border) pt-3">
             <div className="text-(length:--text-small)">
               <p className="font-medium text-(--headline-primary)">
-                {formatDailyRunInlinePhase(activeCycle, isPaused)}
+                {formatDailyRunInlinePhase(
+                  activeCycle,
+                  isPaused,
+                  state?.scoringRemaining,
+                )}
               </p>
+              {!schedule?.enabled ? (
+                <p className="mt-0.5 text-foreground-soft">
+                  Daily schedule is off. This run will keep going unless you
+                  click Stop.
+                </p>
+              ) : null}
               {state?.pauseReason ? (
                 <p className="mt-0.5 text-foreground-soft break-words">
                   {state.pauseReason}

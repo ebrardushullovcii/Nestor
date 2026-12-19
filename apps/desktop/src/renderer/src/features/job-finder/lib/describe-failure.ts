@@ -430,3 +430,60 @@ export function describeBrowserJobFailure(error: unknown): string {
     unknownSentence: "Could not save this job. Try again.",
   }).userMessage;
 }
+
+// Browser-automation and Chromium wording that must never be the copy itself:
+// `page.goto: net::ERR_BLOCKED_BY_CLIENT at https://… Call log: - navigating…`.
+const BROWSER_MACHINE_TEXT =
+  /\bpage\.\w+:|\bnet::ERR_[A-Z_]+|\bCall log:|\bbrowserContext\.\w+:|\bTimeout \d+ms exceeded|\bTarget (?:page, context or browser )?(?:has been )?closed\b/u;
+
+function urlHost(text: string): string | null {
+  const url = /https?:\/\/[^\s"')]+/u.exec(text)?.[0];
+  if (!url) return null;
+  try {
+    return new URL(url).hostname.replace(/^www\./u, "");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turns recorded browser-automation failure text (Playwright calls, Chromium
+ * `net::ERR_*` codes, call logs) into one plain sentence, keeping the raw text
+ * for a {@link TECHNICAL_DETAILS_LABEL} disclosure. Text without such wording
+ * comes back unchanged with no details.
+ */
+export function plainBrowserFailureText(value: string | null | undefined): {
+  message: string;
+  technicalDetails: string | null;
+} {
+  const text = value?.trim() ?? "";
+  if (!BROWSER_MACHINE_TEXT.test(text)) {
+    return { message: text, technicalDetails: null };
+  }
+  const host = urlHost(text);
+  const page = host ? `the job page on ${host}` : "the job page";
+  const code = /net::(ERR_[A-Z_]+)/u.exec(text)?.[1] ?? null;
+  let message: string;
+  if (
+    code === "ERR_BLOCKED_BY_CLIENT" ||
+    code === "ERR_BLOCKED_BY_RESPONSE" ||
+    code === "ERR_BLOCKED_BY_ADMINISTRATOR" ||
+    code === "ERR_ACCESS_DENIED"
+  ) {
+    message = `Could not open ${page} right now because the connection was blocked. Check your connection and recheck the posting.`;
+  } else if (
+    code &&
+    /^ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_ACCESS_DENIED|ADDRESS_UNREACHABLE|CONNECTION_\w+|PROXY_\w+|TUNNEL_CONNECTION_FAILED|TIMED_OUT)$/u.test(code)
+  ) {
+    message = `Could not reach ${page} right now. Check your connection and recheck the posting.`;
+  } else if (code && /^ERR_(?:CERT_\w+|SSL_\w+)$/u.test(code)) {
+    message = `Could not open ${page} because its security certificate was not accepted. Open the listing in the browser to check it.`;
+  } else if (/\bTimeout \d+ms exceeded/u.test(text)) {
+    message = `${page.charAt(0).toUpperCase()}${page.slice(1)} took too long to open. Recheck the posting in a moment.`;
+  } else if (/\bTarget (?:page, context or browser )?(?:has been )?closed\b/u.test(text)) {
+    message = "The browser closed before the job page finished opening. Recheck the posting.";
+  } else {
+    message = `Could not open ${page} right now. Recheck the posting, or open the listing in the browser.`;
+  }
+  return { message, technicalDetails: text };
+}
