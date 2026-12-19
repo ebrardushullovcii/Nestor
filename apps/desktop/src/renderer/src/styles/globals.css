@@ -1477,7 +1477,9 @@
    visits. Their work continues, but only the visible screen needs motion. */
 [data-kept-route="hidden"] .progress-indeterminate,
 [data-kept-route="hidden"] .skeleton::after,
-[data-kept-route="hidden"] .button-pending-rail {
+[data-kept-route="hidden"] .button-pending-rail,
+[data-kept-route="hidden"] .animate-spin,
+[data-kept-route="hidden"] .animate-pulse {
   animation: none;
 }
 

@@ -669,3 +669,50 @@ test("multiple distinct posting pairs do not turn a directory into one headingle
   );
   expect(inventory.cards).toEqual([]);
 });
+
+test("single-pass tree indexing preserves nested directory sections and large card inventories", () => {
+  const cards = Array.from(
+    { length: 40 },
+    (_, index) => `
+      <li class="job-row">
+        <p class="company">Employer ${index}</p>
+        <h3><a href="/jobs/platform-engineer-${1000 + index}">Platform Engineer ${index}</a></h3>
+        <span class="job-location">Remote</span>
+        <time datetime="2026-12-10">2 days ago</time>
+      </li>`,
+  ).join("");
+  const html = `<!doctype html><html><body><main>
+    <article class="all-openings">
+      <h2><a href="/jobs/all-openings">All Openings</a></h2>
+      <section class="category-group">
+        <a href="/jobs/engineering">View all engineering jobs</a>
+        <ul>${cards}</ul>
+      </section>
+    </article>
+  </main></body></html>`;
+  const inventory = readInventoryHtml(
+    html,
+    "https://board.example.test/jobs",
+    source,
+    Date.parse("2026-12-12T12:00:00.000Z"),
+  );
+  expect(inventory.cards).toHaveLength(40);
+  expect(inventory.cards[0]).toMatchObject({
+    url: "https://board.example.test/jobs/platform-engineer-1000",
+    title: "Platform Engineer 0",
+    companyHint: "Employer 0",
+    locationHint: "Remote",
+  });
+  expect(inventory.directories).toEqual([
+    "https://board.example.test/jobs/all-openings",
+    "https://board.example.test/jobs/engineering",
+  ]);
+  expect(
+    inventory.cardDirectories.get(
+      "https://board.example.test/jobs/platform-engineer-1000",
+    ),
+  ).toEqual([
+    "https://board.example.test/jobs/all-openings",
+    "https://board.example.test/jobs/engineering",
+  ]);
+});

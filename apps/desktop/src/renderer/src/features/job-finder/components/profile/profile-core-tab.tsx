@@ -13,6 +13,7 @@ import {
   ProfileTextarea,
 } from "./profile-form-primitives";
 import { ProfileListEditor } from "./profile-list-editor";
+import { PROFILE_SUGGESTION_FIELD_IDS } from "./profile-import-suggestion-navigation";
 import { ProfileSectionHeader } from "./profile-section-header";
 
 interface ProfileCoreTabProps {
@@ -255,6 +256,7 @@ export function ProfileCoreTab({ profileForm }: ProfileCoreTabProps) {
 
         <article className="grid gap-4">
           <ProfileListEditor
+            inputId={PROFILE_SUGGESTION_FIELD_IDS.skills}
             label="Main skills"
             onChange={(values) =>
               setValue("profileSkills", joinListInput(values), listFieldOptions)

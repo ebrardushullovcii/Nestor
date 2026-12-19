@@ -49,6 +49,7 @@ import {
   type ProfileSetupPathStepReadiness,
   type ProfileSetupReviewItemDisplay,
   isBlockingPendingReviewItem,
+  isEmptyImportSuggestionItem,
   isOptionalPendingReviewItem,
 } from "./profile-setup-screen-helpers";
 
@@ -591,11 +592,21 @@ export function ProfileSetupReviewQueueCard(props: {
       candidate,
     ]),
   );
+  // Suggestions that suggest nothing (stored by older imports) are not cards.
+  const shownItems = props.items.filter(
+    (item) =>
+      !isEmptyImportSuggestionItem(
+        item,
+        item.sourceCandidateId
+          ? resumeImportCandidateById.get(item.sourceCandidateId)
+          : null,
+      ),
+  );
   // The same "edit this in <step>" sentence used to repeat above every row.
   // One deduplicated list per queue says the same thing without the noise.
   const queueEditHints = Array.from(
     new Set(
-      props.items
+      shownItems
         .map((item) => getReviewItemEditHint(item, props.profile))
         .filter((hint): hint is string => Boolean(hint)),
     ),
@@ -643,13 +654,13 @@ export function ProfileSetupReviewQueueCard(props: {
 
   // A card whose only content is "nothing to confirm" is a box that says
   // nothing; the step editor already has the room.
-  const optionalItems = props.items.filter(
+  const optionalItems = shownItems.filter(
     (item) => item.severity === "optional",
   );
-  const requiredItems = props.items.filter(
+  const requiredItems = shownItems.filter(
     (item) => item.severity !== "optional",
   );
-  if (props.items.length === 0) {
+  if (shownItems.length === 0) {
     return null;
   }
 
@@ -679,7 +690,7 @@ export function ProfileSetupReviewQueueCard(props: {
             ))}
           </div>
         ) : null}
-        {props.items.length === 0 ? null : (
+        {shownItems.length === 0 ? null : (
           <ScrollArea className="min-h-0 flex-1">
             <div
               className={`grid gap-3 pr-4 ${props.compact ? "md:grid-cols-2" : ""}`}

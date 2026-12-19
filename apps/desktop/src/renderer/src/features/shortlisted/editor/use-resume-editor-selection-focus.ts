@@ -53,12 +53,41 @@ export function useResumeEditorSelectionFocus(input: {
       firstControl?.focus({ preventScroll: true });
     }
 
+    let frame2 = 0;
+    const frame1 = window.requestAnimationFrame(() => {
+      const targetFocus = targetedControl ?? firstControl;
+      if (targetFocus && document.activeElement !== targetFocus) {
+        targetFocus.focus({ preventScroll: true });
+      }
+      if (targetFocus && document.activeElement !== targetFocus) {
+        frame2 = window.requestAnimationFrame(() => {
+          const cur = document.activeElement;
+          if (!cur || cur === document.body) {
+            targetFocus.focus({ preventScroll: true });
+          }
+        });
+      }
+    });
+
+    const settleTimer = window.setTimeout(() => {
+      const currentActive = document.activeElement;
+      if (!currentActive || currentActive === document.body) {
+        (targetedControl ?? firstControl)?.focus({ preventScroll: true });
+      }
+    }, 60);
+
+    const cleanup = () => {
+      window.cancelAnimationFrame(frame1);
+      if (frame2) window.cancelAnimationFrame(frame2);
+      window.clearTimeout(settleTimer);
+    };
+
     const scrollRegion =
       target.closest<HTMLElement>("[data-resume-workspace-scroll-region]") ??
       target.closest<HTMLElement>("[data-resume-editor-scroll-region]") ??
       target.closest<HTMLElement>("[data-resume-preview-scroll-region]");
     if (!scrollRegion) {
-      return;
+      return cleanup;
     }
 
     const scrollRegionRect = scrollRegion.getBoundingClientRect();
@@ -76,17 +105,19 @@ export function useResumeEditorSelectionFocus(input: {
       if (sectionAnchorTop !== regionTop) {
         scrollRegion.scrollTop = sectionAnchorTop;
       }
-      return;
+      return cleanup;
     }
 
     if (targetTop < regionTop) {
       scrollRegion.scrollTop = Math.max(0, targetTop - 24);
-      return;
+      return cleanup;
     }
 
     if (targetBottom > regionBottom) {
       scrollRegion.scrollTop = targetBottom - scrollRegion.clientHeight + 24;
     }
+
+    return cleanup;
   }, [isSelected, selectedEntryId, selectedTargetId, selectionScrollKey]);
 
   return {

@@ -1,6 +1,7 @@
 import type { TrackedApplication } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
+import { affectsTracker } from "./tracker-format";
 
 /** One application in full, kept current as it or its history changes. */
 export function useApplication(jobId: number | null) {
@@ -49,7 +50,11 @@ export function useApplication(jobId: number | null) {
     () =>
       window.nestor.jobs.onChange((change) => {
         const id = latest.current;
-        if (id !== null && (change.ids === null || change.ids.includes(id))) {
+        if (
+          id !== null &&
+          ((change.ids === null && Boolean(affectsTracker(change))) ||
+            Boolean(change.ids?.includes(id)))
+        ) {
           if (onShownChange.current) onShownChange.current();
           else dirtyWhileHidden.current = true;
         }

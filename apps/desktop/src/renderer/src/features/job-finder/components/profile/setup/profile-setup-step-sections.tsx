@@ -63,6 +63,9 @@ import { ResumeImportProgress } from "../resume-import-progress";
 import { WorkflowPresetPicker } from "../../../screens/settings/workflow-preset-picker";
 import { SetupAgentPermissions } from "./setup-agent-permissions";
 
+/** The fresh-start seed's resume name (`createFreshStartCandidateProfile`), lowercased. */
+const NO_RESUME_PLACEHOLDER_FILE_NAME = "no resume imported yet";
+
 const booleanSelectOptions = [
   { label: "Not set", value: "" },
   { label: "Yes", value: "yes" },
@@ -206,7 +209,16 @@ export function ProfileSetupImportStep(props: {
   // The visible import guard reason is associated with the import control so
   // assistive tech reads why the control cannot be used right now.
   const importDisabledReasonId = useId();
+  // A fresh profile carries a placeholder resume ("No resume imported yet",
+  // no saved file) whose status is `needs_text`. That is "not imported",
+  // not a failed read: the failure notice is only for a saved file.
+  const resumeFileName = props.profile.baseResume.fileName?.trim() ?? "";
+  const hasSavedResumeFile =
+    Boolean(props.profile.baseResume.storagePath?.trim()) ||
+    (resumeFileName.length > 0 &&
+      resumeFileName.toLowerCase() !== NO_RESUME_PLACEHOLDER_FILE_NAME);
   const needsReadableText =
+    hasSavedResumeFile &&
     props.profile.baseResume.extractionStatus === "needs_text";
   // Truthful detail straight from the persisted extraction warnings: deduped
   // and capped so recovery stays compact instead of turning into a log.
@@ -275,7 +287,10 @@ export function ProfileSetupImportStep(props: {
               Import status
             </p>
             <p className="mt-2 text-sm font-medium text-foreground">
-              {formatStatusLabel(props.profile.baseResume.extractionStatus)}
+              {hasSavedResumeFile ||
+              props.profile.baseResume.extractionStatus === "ready"
+                ? formatStatusLabel(props.profile.baseResume.extractionStatus)
+                : "Not imported"}
             </p>
             {importQualitySummary ? (
               <p

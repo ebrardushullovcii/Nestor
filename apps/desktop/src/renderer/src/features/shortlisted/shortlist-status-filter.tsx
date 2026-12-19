@@ -1,4 +1,5 @@
 import type { ShortlistStatus, ShortlistedPage } from "@nestor/contracts";
+import { useState } from "react";
 
 const labels: Record<ShortlistStatus, string> = {
   can_apply: "Available to Apply",
@@ -39,8 +40,18 @@ export function ShortlistStatusFilter({
   value: ShortlistStatus | undefined;
   onChange: (status: ShortlistStatus | undefined) => void;
 }) {
+  // Rewriting an option's text (or adding or dropping one) while the native
+  // popup is open closes it on Chromium, so background search and writing
+  // shut the list under the person's pointer. While the picker is in use the
+  // counts it opened with stay put; they catch up once it closes.
+  const [held, setHeld] = useState<{
+    counts: ShortlistedPage["statusCounts"];
+  } | null>(null);
+  const hold = () => setHeld((current) => current ?? { counts });
+  const release = () => setHeld(null);
+  const shown = held ? held.counts : counts;
   const option = (key: ShortlistStatus) => {
-    const count = counts?.[key] ?? 0;
+    const count = shown?.[key] ?? 0;
     if (!count && value !== key) return null;
     return (
       <option key={key} value={key}>
@@ -51,9 +62,21 @@ export function ShortlistStatusFilter({
   return (
     <select
       aria-label="Filter by status"
-      className="h-8 min-w-0 max-w-full rounded-(--radius-button) border border-(--field-border) bg-transparent px-2 text-xs text-foreground"
+      className="h-8 w-40 min-w-0 max-w-full shrink truncate rounded-(--radius-button) border border-(--field-border) bg-transparent px-2 text-xs text-foreground"
       data-shortlist-status
-      onChange={(event) => onChange(statuses.find((key) => key === event.target.value))}
+      data-shortlist-status-held={held ? "true" : undefined}
+      onBlur={release}
+      onChange={(event) => {
+        release();
+        onChange(statuses.find((key) => key === event.target.value));
+      }}
+      onFocus={hold}
+      onKeyDown={(event) => {
+        // Escape, Enter and Tab close the popup; any other key may open it.
+        if (["Escape", "Enter", "Tab"].includes(event.key)) release();
+        else hold();
+      }}
+      onPointerDown={hold}
       value={value ?? ""}
     >
       <option value="">All statuses</option>

@@ -1618,11 +1618,12 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     if (target && kind !== "list") {
       let value: string | number | boolean;
       if (kind === "boolean") {
-        if (answer !== "Yes" && answer !== "No")
+        const lower = answer.trim().toLowerCase();
+        if (lower !== "yes" && lower !== "no")
           throw new Error(
             `${PROFILE_ANSWER_TARGETS[target].label} takes Yes or No.`,
           );
-        value = answer === "Yes";
+        value = lower === "yes";
       } else if (kind === "number") {
         value = Number(answer);
         if (!Number.isInteger(value) || value < 0)
@@ -2749,8 +2750,10 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         sent: number;
         company: string;
       }>;
-      // A run at work keeps going; a form that may already have been sent
-      // waits for its proof; a closed posting is archived, not skipped.
+      // A run at work (including a browser step currently Checking… in the
+      // background, whose application is in `running`) keeps going; a form
+      // that may already have been sent waits for its proof; a closed posting
+      // is archived, not skipped.
       const skippable = applications.filter(
         (a) =>
           !["running", "submitting"].includes(a.state) &&

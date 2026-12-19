@@ -25,6 +25,7 @@ import {
   type DailyRunTrigger,
 } from "@nestor/contracts";
 import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
 import { createDailyPreparation } from "./daily-run-preparation";
@@ -60,6 +61,75 @@ const recordDailyApplication = `
   DELETE FROM daily_run_shortlist WHERE job_id = NEW.job_id;
 `;
 
+const DAILY_RUN_CYCLES_TABLE = `CREATE TABLE IF NOT EXISTS daily_run_cycles (
+  id TEXT PRIMARY KEY,
+  trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'catch_up', 'manual')),
+  status TEXT NOT NULL CHECK (status IN ('running', 'paused', 'completed', 'stopped', 'failed')),
+  phase TEXT NOT NULL CHECK (phase IN ('idle', 'searching', 'scoring', 'shortlisting', 'writing_resumes', 'applying', 'paused', 'stopping')),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  search_id TEXT,
+  found_count INTEGER NOT NULL DEFAULT 0,
+  shortlisted_count INTEGER NOT NULL DEFAULT 0,
+  applied_count INTEGER NOT NULL DEFAULT 0,
+  sent_count INTEGER NOT NULL DEFAULT 0,
+  needs_you_count INTEGER NOT NULL DEFAULT 0,
+  skipped_blocked_employers_count INTEGER NOT NULL DEFAULT 0,
+  skipped_cap_count INTEGER NOT NULL DEFAULT 0,
+  error TEXT
+);`;
+
+/**
+ * Widens the persisted `daily_run_cycles.phase` CHECK constraint on existing
+ * databases to allow `'scoring'`, preserving every existing cycle and child row
+ * in `daily_run_applications`, `daily_run_preparations`, and `daily_run_shortlist`.
+ */
+export function migrateDailyRunCyclePhases(db: DatabaseSync): void {
+  const table = db
+    .prepare(
+      "SELECT sql FROM sqlite_schema WHERE type='table' AND name='daily_run_cycles'",
+    )
+    .get() as { sql: string } | undefined;
+  if (!table || table.sql.includes("'scoring'")) return;
+  const columns = `id, trigger, status, phase, started_at, finished_at, search_id,
+    found_count, shortlisted_count, applied_count, sent_count, needs_you_count,
+    skipped_blocked_employers_count, skipped_cap_count, error`;
+  const manageTransaction = !db.isTransaction;
+  const fkRow = manageTransaction
+    ? (db.prepare("PRAGMA foreign_keys").get() as
+        | { foreign_keys?: number }
+        | undefined)
+    : undefined;
+  const restoreForeignKeys = fkRow?.foreign_keys === 1;
+  if (manageTransaction) {
+    db.exec("PRAGMA foreign_keys = OFF");
+    db.exec("BEGIN IMMEDIATE");
+  }
+  try {
+    db.exec(`
+      ${DAILY_RUN_CYCLES_TABLE.replace("IF NOT EXISTS daily_run_cycles", "daily_run_cycles_expanded")}
+      INSERT INTO daily_run_cycles_expanded (${columns}) SELECT ${columns} FROM daily_run_cycles;
+      PRAGMA legacy_alter_table = ON;
+      DROP TABLE daily_run_cycles;
+      ALTER TABLE daily_run_cycles_expanded RENAME TO daily_run_cycles;
+      PRAGMA legacy_alter_table = OFF;
+      CREATE INDEX IF NOT EXISTS daily_run_cycles_by_start ON daily_run_cycles (started_at DESC);
+    `);
+    if (manageTransaction) {
+      db.exec("COMMIT");
+    }
+  } catch (error) {
+    if (manageTransaction && db.isTransaction) {
+      db.exec("ROLLBACK");
+    }
+    throw error;
+  } finally {
+    if (manageTransaction && restoreForeignKeys) {
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+}
+
 export const DAILY_RUN_SCHEMA = `
 CREATE TABLE IF NOT EXISTS daily_run_schedule (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -77,23 +147,7 @@ CREATE TABLE IF NOT EXISTS daily_run_schedule (
 INSERT OR IGNORE INTO daily_run_schedule (id, enabled, cadence, time_local, updated_at)
   VALUES (1, 0, 'daily', '09:00', 0);
 
-CREATE TABLE IF NOT EXISTS daily_run_cycles (
-  id TEXT PRIMARY KEY,
-  trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'catch_up', 'manual')),
-  status TEXT NOT NULL CHECK (status IN ('running', 'paused', 'completed', 'stopped', 'failed')),
-  phase TEXT NOT NULL CHECK (phase IN ('idle', 'searching', 'shortlisting', 'writing_resumes', 'applying', 'paused', 'stopping')),
-  started_at INTEGER NOT NULL,
-  finished_at INTEGER,
-  search_id TEXT,
-  found_count INTEGER NOT NULL DEFAULT 0,
-  shortlisted_count INTEGER NOT NULL DEFAULT 0,
-  applied_count INTEGER NOT NULL DEFAULT 0,
-  sent_count INTEGER NOT NULL DEFAULT 0,
-  needs_you_count INTEGER NOT NULL DEFAULT 0,
-  skipped_blocked_employers_count INTEGER NOT NULL DEFAULT 0,
-  skipped_cap_count INTEGER NOT NULL DEFAULT 0,
-  error TEXT
-);
+${DAILY_RUN_CYCLES_TABLE}
 CREATE INDEX IF NOT EXISTS daily_run_cycles_by_start ON daily_run_cycles (started_at DESC);
 CREATE TABLE IF NOT EXISTS daily_run_applications (
   cycle_id TEXT NOT NULL REFERENCES daily_run_cycles(id) ON DELETE CASCADE,
@@ -331,6 +385,7 @@ export type DailyRunStore = ReturnType<typeof createDailyRunStore>;
 
 /** Persisted SQLite schedule and cycle records for the in-app Daily run scheduler. */
 export function createDailyRunStore(store: JobStore) {
+  migrateDailyRunCyclePhases(store.db);
   const { sql } = store;
   const preparation = createDailyPreparation(store);
 

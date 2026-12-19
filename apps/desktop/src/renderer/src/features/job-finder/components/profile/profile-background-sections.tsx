@@ -1,4 +1,6 @@
+import type { ReactNode } from "react";
 import type { UseFormReturn } from "react-hook-form";
+import { cn } from "@renderer/lib/cn";
 import { Button } from "@renderer/components/ui/button";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import {
@@ -29,6 +31,89 @@ export function joinProfileSummaryParts(
     .map((part) => part?.trim())
     .filter(Boolean)
     .join(" | ");
+}
+
+/**
+ * A record card's subtitle: what the title does not already say. Parts that
+ * repeat the title (`Portfolio | Portfolio`) or each other are dropped.
+ */
+export function joinRecordSubtitle(
+  title: string | null | undefined,
+  parts: Array<string | null | undefined>,
+): string {
+  const seen = new Set<string>();
+  const normalizedTitle = title?.trim().toLowerCase();
+  if (normalizedTitle) seen.add(normalizedTitle);
+  const kept: string[] = [];
+  for (const part of parts) {
+    const trimmed = part?.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(trimmed);
+  }
+  return kept.join(" · ");
+}
+
+const LINK_KIND_LABEL: Record<(typeof candidateLinkKindValues)[number], string> =
+  {
+    portfolio: "Portfolio",
+    linkedin: "LinkedIn",
+    github: "GitHub",
+    website: "Website",
+    repository: "Repository",
+    case_study: "Case study",
+    other: "Other",
+  };
+
+/** A link type in the casing people know it by (`LinkedIn`, not `Linkedin`). */
+export function formatLinkKindLabel(kind: string | null | undefined): string {
+  if (!kind) return "";
+  return (
+    LINK_KIND_LABEL[kind as keyof typeof LINK_KIND_LABEL] ??
+    formatStatusLabel(kind)
+  );
+}
+
+/** A URL as people read it: host and path, no scheme, `www.` or end slash. */
+export function formatDisplayUrl(url: string | null | undefined): string {
+  const trimmed = url?.trim();
+  if (!trimmed) return "";
+  return trimmed
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "")
+    .replace(/^www\./iu, "")
+    .replace(/[?#].*$/u, "")
+    .replace(/\/+$/u, "");
+}
+
+function SupportingDetailGroup(props: {
+  children: ReactNode;
+  count: number;
+  first: boolean;
+  id: string;
+  title: string;
+}) {
+  return (
+    <section
+      aria-labelledby={props.id}
+      className={cn(
+        "grid gap-3",
+        !props.first && "border-t border-(--surface-panel-border) pt-4",
+      )}
+    >
+      <h3
+        className="flex items-baseline gap-2 text-(length:--text-body) font-medium text-foreground"
+        id={props.id}
+      >
+        {props.title}
+        <span className="text-(length:--text-small) font-normal text-foreground-soft tabular-nums">
+          {props.count}
+        </span>
+      </h3>
+      {props.children}
+    </section>
+  );
 }
 
 export function ProfileBackgroundSupportingDetailSection(props: {
@@ -154,299 +239,332 @@ export function ProfileBackgroundSupportingDetailSection(props: {
       />
 
       <div className="grid gap-4">
-        {projectArray.fields.map((entry, index) => (
-          <ProfileRecordCard
-            id={`project-record-${entry.id}`}
-            key={entry.fieldKey}
-            defaultOpen={index === 0}
-            forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
-            summary={joinProfileSummaryParts([
-              watch(`projects.${index}.name`),
-              watch(`projects.${index}.role`),
-              watch(`projects.${index}.projectType`),
-            ])}
-            title={
-              watch(`projects.${index}.name`)?.trim() || `Project ${index + 1}`
-            }
+        {projectArray.fields.length > 0 ? (
+          <SupportingDetailGroup
+            count={projectArray.fields.length}
+            first
+            id="profile-background-projects-heading"
+            title="Projects"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
-                Project details
-              </p>
-              <Button
-                disabled={props.isProfileSetupPending}
-                pending={props.isProfileSetupPending}
-                onClick={() => handleRemoveProject(index)}
-                size="compact"
-                type="button"
-                variant="ghost"
+            {projectArray.fields.map((entry, index) => (
+              <ProfileRecordCard
+                id={`project-record-${entry.id}`}
+                key={entry.fieldKey}
+                defaultOpen={index === 0}
+                forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
+                summary={joinRecordSubtitle(watch(`projects.${index}.name`), [
+                  watch(`projects.${index}.projectType`),
+                  watch(`projects.${index}.role`),
+                  formatDisplayUrl(
+                    watch(`projects.${index}.projectUrl`) ||
+                      watch(`projects.${index}.repositoryUrl`),
+                  ),
+                ])}
+                title={
+                  watch(`projects.${index}.name`)?.trim() || `Project ${index + 1}`
+                }
               >
-                Remove
-              </Button>
-            </div>
-            <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
-              <Field>
-                <FieldLabel htmlFor={buildProjectFieldId(entry.id, "name")}>
-                  Project name
-                </FieldLabel>
-                <ProfileInput
-                  id={buildProjectFieldId(entry.id, "name")}
-                  {...register(`projects.${index}.name`)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel
-                  htmlFor={buildProjectFieldId(entry.id, "project-type")}
-                >
-                  Project type
-                </FieldLabel>
-                <ProfileInput
-                  id={buildProjectFieldId(entry.id, "project-type")}
-                  {...register(`projects.${index}.projectType`)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={buildProjectFieldId(entry.id, "role")}>
-                  Role
-                </FieldLabel>
-                <ProfileInput
-                  id={buildProjectFieldId(entry.id, "role")}
-                  {...register(`projects.${index}.role`)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel
-                  htmlFor={buildProjectFieldId(entry.id, "project-url")}
-                >
-                  Project URL
-                </FieldLabel>
-                <ProfileInput
-                  id={buildProjectFieldId(entry.id, "project-url")}
-                  {...register(`projects.${index}.projectUrl`)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel
-                  htmlFor={buildProjectFieldId(entry.id, "repository-url")}
-                >
-                  Repository URL (optional)
-                </FieldLabel>
-                <ProfileInput
-                  id={buildProjectFieldId(entry.id, "repository-url")}
-                  {...register(`projects.${index}.repositoryUrl`)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel
-                  htmlFor={buildProjectFieldId(entry.id, "case-study-url")}
-                >
-                  Case study URL (optional)
-                </FieldLabel>
-                <ProfileInput
-                  id={buildProjectFieldId(entry.id, "case-study-url")}
-                  {...register(`projects.${index}.caseStudyUrl`)}
-                />
-              </Field>
-              <Field className="md:col-span-2">
-                <FieldLabel htmlFor={buildProjectFieldId(entry.id, "skills")}>
-                  Skills used
-                </FieldLabel>
-                <ProfileTextarea
-                  id={buildProjectFieldId(entry.id, "skills")}
-                  className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
-                  rows={4}
-                  {...register(`projects.${index}.skills`)}
-                />
-              </Field>
-              <Field className="md:col-span-2">
-                <FieldLabel htmlFor={buildProjectFieldId(entry.id, "summary")}>
-                  Summary
-                </FieldLabel>
-                <ProfileTextarea
-                  id={buildProjectFieldId(entry.id, "summary")}
-                  className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
-                  rows={4}
-                  {...register(`projects.${index}.summary`)}
-                />
-              </Field>
-              <Field className="md:col-span-2">
-                <FieldLabel htmlFor={buildProjectFieldId(entry.id, "outcome")}>
-                  Impact
-                </FieldLabel>
-                <ProfileTextarea
-                  id={buildProjectFieldId(entry.id, "outcome")}
-                  className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
-                  rows={4}
-                  {...register(`projects.${index}.outcome`)}
-                />
-              </Field>
-            </div>
-          </ProfileRecordCard>
-        ))}
-
-        {linkArray.fields.map((entry, index) => (
-          <ProfileRecordCard
-            id={`link-record-${entry.id}`}
-            key={entry.fieldKey}
-            defaultOpen={index === 0 && projectArray.fields.length === 0}
-            forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
-            summary={joinProfileSummaryParts([
-              watch(`links.${index}.label`),
-              watch(`links.${index}.kind`)
-                ? formatStatusLabel(watch(`links.${index}.kind`))
-                : null,
-            ])}
-            title={watch(`links.${index}.label`)?.trim() || `Link ${index + 1}`}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
-                Link details
-              </p>
-              <Button
-                disabled={props.isProfileSetupPending}
-                pending={props.isProfileSetupPending}
-                onClick={() => handleRemoveLink(index)}
-                size="compact"
-                type="button"
-                variant="ghost"
-              >
-                Remove
-              </Button>
-            </div>
-            <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
-              <Field>
-                <FieldLabel htmlFor={buildLinkFieldId(entry.id, "label")}>
-                  Label
-                </FieldLabel>
-                <ProfileInput
-                  id={buildLinkFieldId(entry.id, "label")}
-                  {...register(`links.${index}.label`)}
-                />
-              </Field>
-              <Controller
-                control={control}
-                name={`links.${index}.kind`}
-                render={({ field }) => (
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
+                    Project details
+                  </p>
+                  <Button
+                    disabled={props.isProfileSetupPending}
+                    pending={props.isProfileSetupPending}
+                    onClick={() => handleRemoveProject(index)}
+                    size="compact"
+                    type="button"
+                    variant="ghost"
+                  >
+                    Remove
+                  </Button>
+                </div>
+                <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
                   <Field>
-                    <FieldLabel htmlFor={buildLinkFieldId(entry.id, "kind")}>
-                      Type
+                    <FieldLabel htmlFor={buildProjectFieldId(entry.id, "name")}>
+                      Project name
                     </FieldLabel>
-                    <FormSelect
-                      onValueChange={field.onChange}
-                      options={[
-                        { label: "Select type", value: "" },
-                        ...candidateLinkKindValues.map((kind) => ({
-                          label: formatStatusLabel(kind),
-                          value: kind,
-                        })),
-                      ]}
-                      placeholder="Select type"
-                      triggerClassName={profileSelectTriggerClassName}
-                      triggerId={buildLinkFieldId(entry.id, "kind")}
-                      value={field.value}
+                    <ProfileInput
+                      id={buildProjectFieldId(entry.id, "name")}
+                      {...register(`projects.${index}.name`)}
                     />
                   </Field>
-                )}
-              />
-              <Field className="md:col-span-2">
-                <FieldLabel htmlFor={buildLinkFieldId(entry.id, "url")}>
-                  URL
-                </FieldLabel>
-                <ProfileInput
-                  id={buildLinkFieldId(entry.id, "url")}
-                  {...register(`links.${index}.url`)}
-                />
-              </Field>
-            </div>
-          </ProfileRecordCard>
-        ))}
+                  <Field>
+                    <FieldLabel
+                      htmlFor={buildProjectFieldId(entry.id, "project-type")}
+                    >
+                      Project type
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildProjectFieldId(entry.id, "project-type")}
+                      {...register(`projects.${index}.projectType`)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={buildProjectFieldId(entry.id, "role")}>
+                      Role
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildProjectFieldId(entry.id, "role")}
+                      {...register(`projects.${index}.role`)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel
+                      htmlFor={buildProjectFieldId(entry.id, "project-url")}
+                    >
+                      Project URL
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildProjectFieldId(entry.id, "project-url")}
+                      {...register(`projects.${index}.projectUrl`)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel
+                      htmlFor={buildProjectFieldId(entry.id, "repository-url")}
+                    >
+                      Repository URL (optional)
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildProjectFieldId(entry.id, "repository-url")}
+                      {...register(`projects.${index}.repositoryUrl`)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel
+                      htmlFor={buildProjectFieldId(entry.id, "case-study-url")}
+                    >
+                      Case study URL (optional)
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildProjectFieldId(entry.id, "case-study-url")}
+                      {...register(`projects.${index}.caseStudyUrl`)}
+                    />
+                  </Field>
+                  <Field className="md:col-span-2">
+                    <FieldLabel htmlFor={buildProjectFieldId(entry.id, "skills")}>
+                      Skills used
+                    </FieldLabel>
+                    <ProfileTextarea
+                      id={buildProjectFieldId(entry.id, "skills")}
+                      className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
+                      rows={4}
+                      {...register(`projects.${index}.skills`)}
+                    />
+                  </Field>
+                  <Field className="md:col-span-2">
+                    <FieldLabel htmlFor={buildProjectFieldId(entry.id, "summary")}>
+                      Summary
+                    </FieldLabel>
+                    <ProfileTextarea
+                      id={buildProjectFieldId(entry.id, "summary")}
+                      className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
+                      rows={4}
+                      {...register(`projects.${index}.summary`)}
+                    />
+                  </Field>
+                  <Field className="md:col-span-2">
+                    <FieldLabel htmlFor={buildProjectFieldId(entry.id, "outcome")}>
+                      Impact
+                    </FieldLabel>
+                    <ProfileTextarea
+                      id={buildProjectFieldId(entry.id, "outcome")}
+                      className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
+                      rows={4}
+                      {...register(`projects.${index}.outcome`)}
+                    />
+                  </Field>
+                </div>
+              </ProfileRecordCard>
+            ))}
+          </SupportingDetailGroup>
+        ) : null}
 
-        {languageArray.fields.map((entry, index) => (
-          <ProfileRecordCard
-            id={`language-record-${entry.id}`}
-            key={entry.fieldKey}
-            defaultOpen={
-              index === 0 &&
-              projectArray.fields.length === 0 &&
-              linkArray.fields.length === 0
-            }
-            forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
-            summary={joinProfileSummaryParts([
-              watch(`languages.${index}.language`),
-              watch(`languages.${index}.proficiency`),
-            ])}
-            title={
-              watch(`languages.${index}.language`)?.trim() ||
-              `Language ${index + 1}`
-            }
+        {linkArray.fields.length > 0 ? (
+          <SupportingDetailGroup
+            count={linkArray.fields.length}
+            first={projectArray.fields.length === 0}
+            id="profile-background-links-heading"
+            title="Links"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
-                Language details
-              </p>
-              <Button
-                disabled={props.isProfileSetupPending}
-                pending={props.isProfileSetupPending}
-                onClick={() => handleRemoveLanguage(index)}
-                size="compact"
-                type="button"
-                variant="ghost"
+            {linkArray.fields.map((entry, index) => (
+              <ProfileRecordCard
+                id={`link-record-${entry.id}`}
+                key={entry.fieldKey}
+                defaultOpen={index === 0 && projectArray.fields.length === 0}
+                forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
+                summary={joinRecordSubtitle(watch(`links.${index}.label`), [
+                  formatLinkKindLabel(watch(`links.${index}.kind`)),
+                  formatDisplayUrl(watch(`links.${index}.url`)),
+                ])}
+                title={
+                  watch(`links.${index}.label`)?.trim() ||
+                  formatLinkKindLabel(watch(`links.${index}.kind`)) ||
+                  `Link ${index + 1}`
+                }
               >
-                Remove
-              </Button>
-            </div>
-            <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
-              <Field>
-                <FieldLabel
-                  htmlFor={buildLanguageFieldId(entry.id, "language")}
-                >
-                  Language
-                </FieldLabel>
-                <ProfileInput
-                  id={buildLanguageFieldId(entry.id, "language")}
-                  {...register(`languages.${index}.language`)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel
-                  htmlFor={buildLanguageFieldId(entry.id, "proficiency")}
-                >
-                  Proficiency
-                </FieldLabel>
-                <ProfileInput
-                  id={buildLanguageFieldId(entry.id, "proficiency")}
-                  {...register(`languages.${index}.proficiency`)}
-                />
-              </Field>
-              <Controller
-                control={control}
-                name={`languages.${index}.interviewPreference`}
-                render={({ field }) => (
-                  <CheckboxField
-                    checked={field.value}
-                    inputId={buildLanguageFieldId(
-                      entry.id,
-                      "interview-preference",
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
+                    Link details
+                  </p>
+                  <Button
+                    disabled={props.isProfileSetupPending}
+                    pending={props.isProfileSetupPending}
+                    onClick={() => handleRemoveLink(index)}
+                    size="compact"
+                    type="button"
+                    variant="ghost"
+                  >
+                    Remove
+                  </Button>
+                </div>
+                <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
+                  <Field>
+                    <FieldLabel htmlFor={buildLinkFieldId(entry.id, "label")}>
+                      Label
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildLinkFieldId(entry.id, "label")}
+                      {...register(`links.${index}.label`)}
+                    />
+                  </Field>
+                  <Controller
+                    control={control}
+                    name={`links.${index}.kind`}
+                    render={({ field }) => (
+                      <Field>
+                        <FieldLabel htmlFor={buildLinkFieldId(entry.id, "kind")}>
+                          Type
+                        </FieldLabel>
+                        <FormSelect
+                          onValueChange={field.onChange}
+                          options={[
+                            { label: "Select type", value: "" },
+                            ...candidateLinkKindValues.map((kind) => ({
+                              label: formatLinkKindLabel(kind),
+                              value: kind,
+                            })),
+                          ]}
+                          placeholder="Select type"
+                          triggerClassName={profileSelectTriggerClassName}
+                          triggerId={buildLinkFieldId(entry.id, "kind")}
+                          value={field.value}
+                        />
+                      </Field>
                     )}
-                    label="Can interview in this language"
-                    onCheckedChange={field.onChange}
                   />
-                )}
-              />
-              <Field className="md:col-span-2">
-                <FieldLabel htmlFor={buildLanguageFieldId(entry.id, "notes")}>
-                  Context (optional)
-                </FieldLabel>
-                <ProfileTextarea
-                  id={buildLanguageFieldId(entry.id, "notes")}
-                  className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
-                  rows={4}
-                  {...register(`languages.${index}.notes`)}
-                />
-              </Field>
-            </div>
-          </ProfileRecordCard>
-        ))}
+                  <Field className="md:col-span-2">
+                    <FieldLabel htmlFor={buildLinkFieldId(entry.id, "url")}>
+                      URL
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildLinkFieldId(entry.id, "url")}
+                      {...register(`links.${index}.url`)}
+                    />
+                  </Field>
+                </div>
+              </ProfileRecordCard>
+            ))}
+          </SupportingDetailGroup>
+        ) : null}
+
+        {languageArray.fields.length > 0 ? (
+          <SupportingDetailGroup
+            count={languageArray.fields.length}
+            first={
+              projectArray.fields.length === 0 && linkArray.fields.length === 0
+            }
+            id="profile-background-languages-heading"
+            title="Languages"
+          >
+            {languageArray.fields.map((entry, index) => (
+              <ProfileRecordCard
+                id={`language-record-${entry.id}`}
+                key={entry.fieldKey}
+                defaultOpen={
+                  index === 0 &&
+                  projectArray.fields.length === 0 &&
+                  linkArray.fields.length === 0
+                }
+                forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
+                summary={joinRecordSubtitle(watch(`languages.${index}.language`), [
+                  watch(`languages.${index}.proficiency`),
+                ])}
+                title={
+                  watch(`languages.${index}.language`)?.trim() ||
+                  `Language ${index + 1}`
+                }
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
+                    Language details
+                  </p>
+                  <Button
+                    disabled={props.isProfileSetupPending}
+                    pending={props.isProfileSetupPending}
+                    onClick={() => handleRemoveLanguage(index)}
+                    size="compact"
+                    type="button"
+                    variant="ghost"
+                  >
+                    Remove
+                  </Button>
+                </div>
+                <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
+                  <Field>
+                    <FieldLabel
+                      htmlFor={buildLanguageFieldId(entry.id, "language")}
+                    >
+                      Language
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildLanguageFieldId(entry.id, "language")}
+                      {...register(`languages.${index}.language`)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel
+                      htmlFor={buildLanguageFieldId(entry.id, "proficiency")}
+                    >
+                      Proficiency
+                    </FieldLabel>
+                    <ProfileInput
+                      id={buildLanguageFieldId(entry.id, "proficiency")}
+                      {...register(`languages.${index}.proficiency`)}
+                    />
+                  </Field>
+                  <Controller
+                    control={control}
+                    name={`languages.${index}.interviewPreference`}
+                    render={({ field }) => (
+                      <CheckboxField
+                        checked={field.value}
+                        inputId={buildLanguageFieldId(
+                          entry.id,
+                          "interview-preference",
+                        )}
+                        label="Can interview in this language"
+                        onCheckedChange={field.onChange}
+                      />
+                    )}
+                  />
+                  <Field className="md:col-span-2">
+                    <FieldLabel htmlFor={buildLanguageFieldId(entry.id, "notes")}>
+                      Context (optional)
+                    </FieldLabel>
+                    <ProfileTextarea
+                      id={buildLanguageFieldId(entry.id, "notes")}
+                      className="min-h-(--textarea-compact) max-h-(--textarea-compact)"
+                      rows={4}
+                      {...register(`languages.${index}.notes`)}
+                    />
+                  </Field>
+                </div>
+              </ProfileRecordCard>
+            ))}
+          </SupportingDetailGroup>
+        ) : null}
 
         {projectArray.fields.length === 0 &&
         linkArray.fields.length === 0 &&

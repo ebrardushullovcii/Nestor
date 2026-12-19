@@ -59,6 +59,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
+import type { Statements } from "./statements";
 import {
   applicationHistoryUrls,
   applyHistorySnapshot,
@@ -127,6 +128,7 @@ import {
   reviewQueue,
 } from "./application-send-review";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+import { readCachedFitCompanyApplicationHistory } from "./fit-company-history-cache";
 import {
   createPacingAndQuotaMethods,
   findMatchingSiteQuotaCooldown,
@@ -292,6 +294,174 @@ function claimParameters(
     NESTOR_REQUEST_REJECTED_MESSAGE,
     JSON.stringify([...rejectedIds]),
   ] as const;
+}
+
+interface ClaimableStatusEntry {
+  alwaysClaimable: boolean;
+  minAnswerRecheckAt: number | null;
+}
+
+interface ClaimableWorkCache {
+  revision: string;
+  hasActiveExecution?: boolean;
+  claimableByFilter: Map<string, ClaimableStatusEntry>;
+}
+
+const claimableWorkCaches = new WeakMap<Statements, ClaimableWorkCache>();
+const claimableWorkEpochs = new WeakMap<Statements, number>();
+let nextClaimableWorkEpoch = 1;
+
+function claimableWorkRevision(store: JobStore): string {
+  const { sql, db } = store;
+  if (
+    !sql(
+      "SELECT 1 FROM sqlite_temp_master WHERE type='trigger' AND name='claimable_work_profile_goals_update'",
+    ).get()
+  ) {
+    const inApps = (col: string) =>
+      `EXISTS(SELECT 1 FROM main.applications a WHERE a.job_id = ${col})`;
+    db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS claimable_work_revision (revision INTEGER NOT NULL);
+      DELETE FROM temp.claimable_work_revision;
+      INSERT INTO temp.claimable_work_revision VALUES (total_changes() + 1);
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_applications_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_applications_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_applications_update;
+      CREATE TEMP TRIGGER claimable_work_applications_insert AFTER INSERT ON main.applications
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_applications_delete AFTER DELETE ON main.applications
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_applications_update
+        AFTER UPDATE OF id, job_id, state, attempt, posting_closed, disposition, submitted_at, answer_recheck_at, error, rowid, _rowid_, oid ON main.applications
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_jobs_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_jobs_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_jobs_update;
+      CREATE TEMP TRIGGER claimable_work_jobs_insert AFTER INSERT ON main.jobs
+        WHEN ${inApps("NEW.id")}
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_jobs_delete BEFORE DELETE ON main.jobs
+        WHEN ${inApps("OLD.id")}
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_jobs_update
+        AFTER UPDATE OF id, stage, rowid, _rowid_, oid ON main.jobs
+        WHEN (OLD.id IS NOT NEW.id OR OLD.stage IS NOT NEW.stage)
+          AND (${inApps("OLD.id")} OR ${inApps("NEW.id")})
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_details_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_details_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_details_update;
+      CREATE TEMP TRIGGER claimable_work_details_insert AFTER INSERT ON main.application_details
+        WHEN NEW.access_recheck = 2
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_details_delete AFTER DELETE ON main.application_details
+        WHEN OLD.access_recheck = 2
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_details_update
+        AFTER UPDATE OF application_id, access_recheck, rowid, _rowid_, oid ON main.application_details
+        WHEN OLD.access_recheck = 2 OR NEW.access_recheck = 2
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_app_needs_you_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_app_needs_you_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_app_needs_you_update;
+      CREATE TEMP TRIGGER claimable_work_app_needs_you_insert AFTER INSERT ON main.application_needs_you
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_app_needs_you_delete AFTER DELETE ON main.application_needs_you
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_app_needs_you_update AFTER UPDATE ON main.application_needs_you
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_needs_you_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_needs_you_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_needs_you_update;
+      CREATE TEMP TRIGGER claimable_work_needs_you_insert AFTER INSERT ON main.needs_you
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_needs_you_delete AFTER DELETE ON main.needs_you
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_needs_you_update
+        AFTER UPDATE OF id, kind, input, answer_key, resolved_at, parked_at, rowid, _rowid_, oid ON main.needs_you
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_needs_you_drafts_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_needs_you_drafts_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_needs_you_drafts_update;
+      CREATE TEMP TRIGGER claimable_work_needs_you_drafts_insert AFTER INSERT ON main.needs_you_drafts
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_needs_you_drafts_delete AFTER DELETE ON main.needs_you_drafts
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_needs_you_drafts_update AFTER UPDATE ON main.needs_you_drafts
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_resumes_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_resumes_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_resumes_update;
+      CREATE TEMP TRIGGER claimable_work_resumes_insert AFTER INSERT ON main.resumes
+        WHEN ${inApps("NEW.job_id")}
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_resumes_delete AFTER DELETE ON main.resumes
+        WHEN ${inApps("OLD.job_id")}
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_resumes_update
+        AFTER UPDATE OF job_id, state, level, approved_at, recoverable_read, rowid, _rowid_, oid ON main.resumes
+        WHEN ${inApps("OLD.job_id")} OR ${inApps("NEW.job_id")}
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_profile_settings_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_profile_settings_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_profile_settings_update;
+      CREATE TEMP TRIGGER claimable_work_profile_settings_insert AFTER INSERT ON main.profile_settings
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_profile_settings_delete AFTER DELETE ON main.profile_settings
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_profile_settings_update AFTER UPDATE ON main.profile_settings
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+
+      DROP TRIGGER IF EXISTS temp.claimable_work_profile_goals_insert;
+      DROP TRIGGER IF EXISTS temp.claimable_work_profile_goals_delete;
+      DROP TRIGGER IF EXISTS temp.claimable_work_profile_goals_update;
+      CREATE TEMP TRIGGER claimable_work_profile_goals_insert AFTER INSERT ON main.profile_goals
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_profile_goals_delete AFTER DELETE ON main.profile_goals
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER claimable_work_profile_goals_update AFTER UPDATE ON main.profile_goals
+        BEGIN UPDATE claimable_work_revision SET revision = total_changes() + 1; END;
+    `);
+    claimableWorkEpochs.set(sql, nextClaimableWorkEpoch++);
+  }
+  const row = sql(
+    "SELECT r.revision || ':' || data_version AS version FROM temp.claimable_work_revision r, pragma_data_version",
+  ).get() as { version: string };
+  const epoch = claimableWorkEpochs.get(sql) ?? 0;
+  return `${epoch}:${row.version}`;
+}
+
+function loadClaimableWorkCache(store: JobStore): ClaimableWorkCache {
+  const revision = claimableWorkRevision(store);
+  let cached = claimableWorkCaches.get(store.sql);
+  if (!cached || cached.revision !== revision) {
+    cached = { revision, claimableByFilter: new Map() };
+    claimableWorkCaches.set(store.sql, cached);
+  }
+  return cached;
+}
+
+function sortedUniqueNumericIds(
+  first?: Iterable<number>,
+  second?: Iterable<number>,
+): number[] {
+  const set = new Set<number>();
+  if (first) {
+    for (const id of first) set.add(id);
+  }
+  if (second) {
+    for (const id of second) set.add(id);
+  }
+  if (set.size <= 1) return [...set];
+  return [...set].sort((a, b) => a - b);
 }
 
 /**
@@ -2471,21 +2641,38 @@ export function createApplicationStore(store: JobStore) {
       state: ApplicationRow["state"],
       limit: number | null = null,
     ): ApplicationRow[] {
+      const where =
+        state === "closed"
+          ? "a.posting_closed = 1"
+          : "a.state = ? AND a.posting_closed <> 1";
+      const params: SQLInputValue[] = state === "closed" ? [] : [state];
       if (limit === null || limit < 0) {
         return (
           sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
-          WHERE CASE WHEN a.posting_closed=1 THEN 'closed' ELSE a.state END = ? ORDER BY a.updated_at, a.id`).all(
-            state,
-          ) as Row[]
+          WHERE ${where} ORDER BY a.updated_at, a.id`).all(...params) as Row[]
         ).map(toRow);
       }
       return (
         sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
-        WHERE CASE WHEN a.posting_closed=1 THEN 'closed' ELSE a.state END = ? ORDER BY a.updated_at, a.id LIMIT ?`).all(
-          state,
+        WHERE ${where} ORDER BY a.updated_at, a.id LIMIT ?`).all(
+          ...params,
           limit,
         ) as Row[]
       ).map(toRow);
+    },
+
+    hasActiveExecution(): boolean {
+      const cache = loadClaimableWorkCache(store);
+      if (cache.hasActiveExecution === undefined) {
+        const row = sql(`SELECT (
+          EXISTS(SELECT 1 FROM applications a JOIN jobs j ON j.id = a.job_id
+            WHERE a.state = 'running' AND a.posting_closed <> 1)
+          OR EXISTS(SELECT 1 FROM applications a JOIN jobs j ON j.id = a.job_id
+            WHERE a.state = 'submitting' AND a.posting_closed <> 1)
+        ) AS active`).get() as { active: number } | undefined;
+        cache.hasActiveExecution = Boolean(row?.active);
+      }
+      return cache.hasActiveExecution;
     },
 
     /** How many applications sit in each state; for diagnostics. */
@@ -2584,9 +2771,85 @@ export function createApplicationStore(store: JobStore) {
       factsRecheck: FactsRecheck,
       deferredIds?: ReadonlySet<number>,
     ): boolean {
-      return !!sql(`SELECT 1 FROM applications a JOIN jobs j ON j.id=a.job_id
-        WHERE ${CLAIMABLE_APPLICATION} LIMIT 1`).get(
-        ...claimParameters(rejectedIds, factsRecheck, deferredIds),
+      const cache = loadClaimableWorkCache(store);
+      const skipIds = sortedUniqueNumericIds(
+        factsRecheck.activeIds,
+        deferredIds,
+      );
+      const rejectedList =
+        rejectedIds.size === 0 ? [] : sortedUniqueNumericIds(rejectedIds);
+      const filterKey =
+        skipIds.length === 0 && rejectedList.length === 0
+          ? "|"
+          : `${skipIds.join(",")}|${rejectedList.join(",")}`;
+      let status = cache.claimableByFilter.get(filterKey);
+      if (!status) {
+        const skipJson = skipIds.length ? JSON.stringify(skipIds) : "[]";
+        const rejectedJson = rejectedList.length
+          ? JSON.stringify(rejectedList)
+          : "[]";
+        const alwaysClaimable =
+          Boolean(
+            sql(`SELECT 1 FROM applications a JOIN jobs j ON j.id=a.job_id
+              WHERE a.state = 'queued'
+                AND ${HAS_APPLY_READY_RESUME}
+                AND a.id NOT IN (SELECT value FROM json_each(?))
+                AND (a.error IS NOT ? OR a.id NOT IN (SELECT value FROM json_each(?)))
+              LIMIT 1`).get(
+              skipJson,
+              NESTOR_REQUEST_REJECTED_MESSAGE,
+              rejectedJson,
+            ),
+          ) ||
+          Boolean(
+            sql(`SELECT 1 FROM application_details d
+              CROSS JOIN applications a ON a.id = d.application_id
+              JOIN jobs j ON j.id = a.job_id
+              WHERE d.access_recheck = 2
+                AND a.state = 'needs_you'
+                AND ${HAS_APPLY_READY_RESUME}
+                AND a.id NOT IN (SELECT value FROM json_each(?))
+                AND (a.error IS NOT ? OR a.id NOT IN (SELECT value FROM json_each(?)))
+              LIMIT 1`).get(
+              skipJson,
+              NESTOR_REQUEST_REJECTED_MESSAGE,
+              rejectedJson,
+            ),
+          );
+        let minAnswerRecheckAt: number | null = null;
+        if (!alwaysClaimable) {
+          const row = sql(`SELECT MIN(a.answer_recheck_at) AS min_at
+            FROM applications a JOIN jobs j ON j.id = a.job_id
+            WHERE a.state = 'needs_you'
+              AND a.posting_closed = 0 AND a.disposition IS NULL AND a.submitted_at IS NULL
+              AND a.answer_recheck_at IS NOT NULL
+              AND NOT ${HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM}
+              AND NOT ${HAS_OPEN_ACCESS_HANDOFF}
+              AND EXISTS (SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+                WHERE n.application_id = a.id AND n.attempt = a.attempt
+                  AND t.kind = 'question' AND t.input <> 'file'
+                  AND t.resolved_at IS NULL AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM})
+              AND NOT ${HAS_PENDING_PERSONAL_WORK}
+              AND ${HAS_APPLY_READY_RESUME}
+              AND a.id NOT IN (SELECT value FROM json_each(?))
+              AND (a.error IS NOT ? OR a.id NOT IN (SELECT value FROM json_each(?)))`).get(
+            skipJson,
+            NESTOR_REQUEST_REJECTED_MESSAGE,
+            rejectedJson,
+          ) as { min_at: number | null } | undefined;
+          minAnswerRecheckAt =
+            typeof row?.min_at === "number" ? row.min_at : null;
+        }
+        status = { alwaysClaimable, minAnswerRecheckAt };
+        if (cache.claimableByFilter.size >= 32) {
+          cache.claimableByFilter.clear();
+        }
+        cache.claimableByFilter.set(filterKey, status);
+      }
+      return (
+        status.alwaysClaimable ||
+        (status.minAnswerRecheckAt !== null &&
+          status.minAnswerRecheckAt <= factsRecheck.settledBy)
       );
     },
 
@@ -3040,16 +3303,10 @@ function parseFitOutcomeJson(raw: string | null): ParsedFitOutcome | null {
   return parseFitOutcomeJsonWithCompact(raw, compactFitEvidenceText);
 }
 
-/**
- * Confirmed sends, stopped attempts, and recorded application/send/tracker
- * outcomes for the employers in a fit batch, including recorded form URLs
- * from application_details and send_outcomes.
- */
-export function readFitCompanyApplicationHistory(
+function buildFitCompanyApplicationHistoryMap(
   store: JobStore,
-  companies: readonly string[],
-) {
-  const names = new Set(companies.map(normalizeEmployerKey).filter(Boolean));
+  filterNames?: ReadonlySet<string>,
+): Map<string, FitCompanyApplicationHistory> {
   type MutableFitHistory = {
     priorPostingReads: Array<
       NonNullable<FitCompanyApplicationHistory["priorPostingReads"]>[number]
@@ -3092,7 +3349,8 @@ export function readFitCompanyApplicationHistory(
     }>;
   };
   const working = new Map<string, MutableFitHistory>();
-  if (!names.size) return new Map<string, FitCompanyApplicationHistory>();
+  const matchesCompany = (name: string): boolean =>
+    Boolean(name) && (!filterNames || filterNames.has(name));
 
   const getFacts = (name: string): MutableFitHistory => {
     let facts = working.get(name);
@@ -3207,7 +3465,7 @@ export function readFitCompanyApplicationHistory(
 
   for (const row of rows) {
     const name = normalizeEmployerKey(row.company);
-    if (!names.has(name)) continue;
+    if (!matchesCompany(name)) continue;
     const safeUrl = safePostingUrl(row.url);
     const safeApplyUrl = safeApplyPostingUrl(row.apply_url);
     const known = registerKnownUrls(row.job_id, safeUrl, safeApplyUrl);
@@ -3296,24 +3554,45 @@ export function readFitCompanyApplicationHistory(
   // Include effective recorded send_outcomes (submitted, not_submitted, and
   // unresolved uncertain sends) for matching employers, skipping historical
   // revisions superseded in send_keys and stale uncertain rows.
-  const readLedgerJob = store.sql(
-    "SELECT id, company, title, url, apply_url FROM jobs WHERE id = ?",
-  );
-  const ledgerRows = effectiveLedgerOutcomes(store.sql).flatMap((entry) => {
+  const effectiveOutcomes = effectiveLedgerOutcomes(store.sql);
+  const ledgerJobIds = new Set<number>();
+  for (const entry of effectiveOutcomes) {
+    const jobId = parseCanonicalJobId(entry.jobId);
+    if (jobId !== null) ledgerJobIds.add(jobId);
+  }
+  const ledgerJobsById = new Map<
+    number,
+    {
+      id: number;
+      company: string;
+      title: string;
+      url: string;
+      apply_url: string | null;
+    }
+  >();
+  if (ledgerJobIds.size > 0) {
+    const fetched = store
+      .sql(
+        `SELECT id, company, title, url, apply_url
+         FROM jobs
+         WHERE id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify([...ledgerJobIds])) as {
+      id: number;
+      company: string;
+      title: string;
+      url: string;
+      apply_url: string | null;
+    }[];
+    for (const job of fetched) ledgerJobsById.set(job.id, job);
+  }
+  const ledgerRows = effectiveOutcomes.flatMap((entry) => {
     const jobId = parseCanonicalJobId(entry.jobId);
     if (jobId === null) return [];
-    const job = readLedgerJob.get(jobId) as
-      | {
-          id: number;
-          company: string;
-          title: string;
-          url: string;
-          apply_url: string | null;
-        }
-      | undefined;
+    const job = ledgerJobsById.get(jobId);
     if (!job) return [];
     const name = normalizeEmployerKey(job.company);
-    if (!names.has(name)) return [];
+    if (!matchesCompany(name)) return [];
     const parsed = parseFitOutcomeJson(entry.value);
     if (!parsed) return [];
     if (parsed.outcome !== "outcome_uncertain") {
@@ -3456,20 +3735,34 @@ export function readFitCompanyApplicationHistory(
     applied_at: number | null;
   }[];
 
-  for (const row of trackerRows) {
+  const matchingTrackerRows = trackerRows.filter((row) =>
+    matchesCompany(normalizeEmployerKey(row.company)),
+  );
+  const trackerEventsByJobId = new Map<
+    number,
+    Array<{ kind: string; title: string; body: string | null }>
+  >();
+  if (matchingTrackerRows.length > 0) {
+    const allTrackerEvents = store
+      .sql(
+        "SELECT job_id, kind, title, body FROM tracker_events ORDER BY at DESC, id DESC",
+      )
+      .all() as {
+      job_id: number;
+      kind: string;
+      title: string;
+      body: string | null;
+    }[];
+    for (const ev of allTrackerEvents) {
+      const list = trackerEventsByJobId.get(ev.job_id);
+      if (list) list.push(ev);
+      else trackerEventsByJobId.set(ev.job_id, [ev]);
+    }
+  }
+
+  for (const row of matchingTrackerRows) {
     const name = normalizeEmployerKey(row.company);
-    if (!names.has(name)) continue;
-    const events = (
-      store
-        .sql(
-          "SELECT kind, title, body FROM tracker_events WHERE job_id = ? ORDER BY at DESC, id DESC",
-        )
-        .all(row.job_id) as {
-        kind: string;
-        title: string;
-        body: string | null;
-      }[]
-    )
+    const events = (trackerEventsByJobId.get(row.job_id) ?? [])
       .map(sanitizeTrackerEventForFit)
       .filter(Boolean);
     const facts = getFacts(name);
@@ -3543,7 +3836,7 @@ export function readFitCompanyApplicationHistory(
   }[];
   for (const row of reads) {
     const name = normalizeEmployerKey(row.company);
-    if (!names.has(name)) continue;
+    if (!matchesCompany(name)) continue;
     const result = readResumePostingResult(row.posting_result_json, row.error);
     if (!result) continue;
     const url = safePostingUrl(row.url);
@@ -3577,6 +3870,25 @@ export function readFitCompanyApplicationHistory(
     });
   }
   return history;
+}
+
+/**
+ * Confirmed sends, stopped attempts, and recorded application/send/tracker
+ * outcomes for the employers in a fit batch, including recorded form URLs
+ * from application_details and send_outcomes.
+ */
+export function readFitCompanyApplicationHistory(
+  store: JobStore,
+  companies: readonly string[],
+) {
+  const names = new Set(companies.map(normalizeEmployerKey).filter(Boolean));
+  if (!names.size) return new Map<string, FitCompanyApplicationHistory>();
+
+  return readCachedFitCompanyApplicationHistory(
+    store,
+    names,
+    buildFitCompanyApplicationHistoryMap,
+  );
 }
 
 export function readSameUrlSendLedgerMatches(

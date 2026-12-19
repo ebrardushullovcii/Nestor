@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkLiveAssistantStructure } from "./check-live-assistant-structure.mjs";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
@@ -508,6 +508,203 @@ function formatTable(rows) {
   );
 }
 
+const PNPM_BUILTINS = new Set([
+  "add",
+  "audit",
+  "config",
+  "create",
+  "dedupe",
+  "deploy",
+  "dlx",
+  "env",
+  "exec",
+  "fetch",
+  "help",
+  "i",
+  "import",
+  "init",
+  "install",
+  "licenses",
+  "link",
+  "list",
+  "ls",
+  "outdated",
+  "pack",
+  "patch",
+  "prune",
+  "publish",
+  "rebuild",
+  "remove",
+  "rm",
+  "run",
+  "self-update",
+  "server",
+  "setup",
+  "start",
+  "store",
+  "uninstall",
+  "unlink",
+  "up",
+  "update",
+  "version",
+  "why",
+]);
+
+/**
+ * Extracts `pnpm <script>` and `pnpm --filter @nestor/desktop <script>`
+ * references from a Markdown doc so stale/deleted script names fail fast.
+ */
+export function extractDocumentedPnpmScripts(markdown) {
+  const root = new Set();
+  const desktop = new Set();
+  const text = String(markdown ?? "");
+
+  const desktopRe =
+    /\bpnpm\s+--filter\s+@nestor\/desktop\s+(?:run\s+)?([A-Za-z0-9:_-]+)/g;
+  for (const match of text.matchAll(desktopRe)) {
+    const script = match[1];
+    if (!script || script.startsWith("-") || PNPM_BUILTINS.has(script)) continue;
+    desktop.add(script);
+  }
+
+  const rootRe = /\bpnpm\s+(?!-)(?:run\s+)?([A-Za-z0-9:_-]+)/g;
+  for (const match of text.matchAll(rootRe)) {
+    const script = match[1];
+    if (!script || script.startsWith("-") || PNPM_BUILTINS.has(script)) continue;
+    root.add(script);
+  }
+
+  return { root: [...root].sort(), desktop: [...desktop].sort() };
+}
+
+/**
+ * Verifies every `pnpm <script>` and `pnpm --filter @nestor/desktop <script>`
+ * command referenced in the given docs exists in package.json.
+ */
+export function checkDocumentedPnpmScripts({
+  cwd = rootDir,
+  docPaths = ["AGENTS.md", "docs/TESTING.md", "docs/AGENT_QA.md"],
+  rootScripts,
+  desktopScripts,
+} = {}) {
+  const resolvedRootScripts =
+    rootScripts ??
+    JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8")).scripts ??
+    {};
+  const resolvedDesktopScripts =
+    desktopScripts ??
+    JSON.parse(
+      readFileSync(path.join(cwd, "apps/desktop/package.json"), "utf8"),
+    ).scripts ??
+    {};
+
+  const problems = [];
+  for (const relDoc of docPaths) {
+    const fullDoc = path.join(cwd, relDoc);
+    if (!existsSync(fullDoc)) {
+      problems.push(`Missing documented QA/testing file: ${relDoc}`);
+      continue;
+    }
+    const content = readFileSync(fullDoc, "utf8");
+    const refs = extractDocumentedPnpmScripts(content);
+    for (const script of refs.root) {
+      if (!Object.prototype.hasOwnProperty.call(resolvedRootScripts, script)) {
+        problems.push(
+          `${relDoc}: references \`pnpm ${script}\`, which does not exist in root package.json`,
+        );
+      }
+    }
+    for (const script of refs.desktop) {
+      if (
+        !Object.prototype.hasOwnProperty.call(resolvedDesktopScripts, script)
+      ) {
+        problems.push(
+          `${relDoc}: references \`pnpm --filter @nestor/desktop ${script}\`, which does not exist in apps/desktop/package.json`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * Verifies the dogfood permanent-invariant registry exists and exports
+ * non-empty, unique invariant IDs so regressions cannot be silently deleted.
+ */
+export async function checkDogfoodInvariants(cwd = rootDir) {
+  const relPath =
+    "packages/ai-evals/scripts/isolated-app/dogfood-invariants.mjs";
+  const fullPath = path.join(cwd, relPath);
+  if (!existsSync(fullPath)) {
+    return [`Missing dogfood invariants registry: ${relPath}`];
+  }
+  const problems = [];
+  let mod;
+  try {
+    mod = await import(
+      `${pathToFileURL(fullPath).href}?t=${Date.now()}-${Math.random().toString(36).slice(2)}`
+    );
+  } catch (error) {
+    return [
+      `Failed to import ${relPath}: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+
+  const ids = mod.DOGFOOD_INVARIANT_IDS;
+  if (!Array.isArray(ids) || ids.length === 0) {
+    problems.push(
+      `${relPath}: must export a non-empty DOGFOOD_INVARIANT_IDS array`,
+    );
+    return problems;
+  }
+
+  const seen = new Set();
+  for (const id of ids) {
+    if (typeof id !== "string" || !id.trim()) {
+      problems.push(
+        `${relPath}: DOGFOOD_INVARIANT_IDS contains an invalid/empty ID`,
+      );
+      continue;
+    }
+    if (seen.has(id)) {
+      problems.push(
+        `${relPath}: duplicate invariant ID "${id}" in DOGFOOD_INVARIANT_IDS`,
+      );
+    }
+    seen.add(id);
+  }
+
+  if (Array.isArray(mod.DOGFOOD_INVARIANTS)) {
+    const metaIds = mod.DOGFOOD_INVARIANTS.map((item) => item?.id);
+    if (
+      metaIds.length !== ids.length ||
+      metaIds.some((id, idx) => id !== ids[idx])
+    ) {
+      problems.push(
+        `${relPath}: DOGFOOD_INVARIANTS entries do not match DOGFOOD_INVARIANT_IDS`,
+      );
+    }
+
+    const requiredStatuses = [
+      "PASS",
+      "FAIL",
+      "UNEXERCISED",
+      "INCONCLUSIVE",
+      "HARNESS_ERROR",
+    ];
+    if (
+      !Array.isArray(mod.DOGFOOD_STATUSES) ||
+      requiredStatuses.some((s) => !mod.DOGFOOD_STATUSES.includes(s))
+    ) {
+      problems.push(
+        `${relPath}: must export DOGFOOD_STATUSES containing ${requiredStatuses.join(", ")}`,
+      );
+    }
+  }
+
+  return problems;
+}
+
 async function main() {
   const trackedFiles = execFileSync(
     "git",
@@ -621,6 +818,23 @@ async function main() {
     process.exit(1);
   }
   console.log("Live Assistant structure passed.");
+
+  const docScriptProblems = checkDocumentedPnpmScripts({ cwd: rootDir });
+  if (docScriptProblems.length > 0) {
+    console.error("Documented pnpm script verification FAILED:");
+    for (const problem of docScriptProblems) console.error(`  - ${problem}`);
+    process.exit(1);
+  }
+  console.log("Documented pnpm script verification passed.");
+
+  const dogfoodInvariantProblems = await checkDogfoodInvariants(rootDir);
+  if (dogfoodInvariantProblems.length > 0) {
+    console.error("Dogfood invariants registry verification FAILED:");
+    for (const problem of dogfoodInvariantProblems)
+      console.error(`  - ${problem}`);
+    process.exit(1);
+  }
+  console.log("Dogfood invariants registry verification passed.");
 
   const ratchet = runMonolithRatchet(rootDir);
   if (ratchet.error) {

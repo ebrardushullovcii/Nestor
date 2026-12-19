@@ -730,3 +730,63 @@ it("reports a settled uncertain send as uncertain, not as applying", () => {
   expect(open.get(1)).toEqual({ id: 10, status: "applying" });
   expect(open.get(2)).toEqual({ id: 11, status: "uncertain" });
 });
+
+it("caches pdfPathsInUse cleanly across repeated reads and invalidates when any referenced resume or artifact path changes", () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const resumes = createResumeStore(store);
+  store
+    .sql(
+      `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+       VALUES(1,'shortlisted',1,'Engineer','CachePdfCo','Remote',1,1,'Board','https://synthetic.test/jobs/1')`,
+    )
+    .run();
+  resumes.startWriting(1, "tailored");
+  resumes.finishWriting(1, null);
+
+  const initial = resumes.pdfPathsInUse();
+  expect(initial).toEqual([]);
+  initial.push("/tmp/mutated.pdf");
+  expect(resumes.pdfPathsInUse()).toEqual([]);
+
+  const pdfA = "/tmp/cache-pdf-a.pdf";
+  const shaA = "aa".repeat(32);
+  resumes.approve(1, pdfA, shaA);
+  expect(resumes.pdfPathsInUse()).toContain(pdfA);
+
+  // Adding an application_details artifact (PDF + DOCX) immediately invalidates.
+  const appPdf = "/tmp/cache-app-artifact.pdf";
+  const appDocx = "/tmp/cache-app-artifact.docx";
+  store
+    .sql(
+      `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+       VALUES(10,1,'autonomous_submit','running',1,100,100)`,
+    )
+    .run();
+  store
+    .sql(
+      `INSERT INTO application_details(application_id,attempt,resume_artifact_json,profile_digest)
+       VALUES(10,1,?,'digest')`,
+    )
+    .run(
+      JSON.stringify({
+        filePath: appPdf,
+        sha256: "bb".repeat(32),
+        docx: { filePath: appDocx, sha256: "cc".repeat(32) },
+      }),
+    );
+  const afterApp = resumes.pdfPathsInUse();
+  expect(afterApp).toContain(pdfA);
+  expect(afterApp).toContain(appPdf);
+  expect(afterApp).toContain(appDocx);
+
+  // Archiving a prior attempt artifact also invalidates immediately.
+  const archivedPdf = "/tmp/cache-archived-artifact.pdf";
+  store
+    .sql(
+      `INSERT INTO application_resume_archive(application_id,attempt,resume_artifact_json)
+       VALUES(10,0,?)`,
+    )
+    .run(JSON.stringify({ filePath: archivedPdf, sha256: "dd".repeat(32) }));
+  expect(resumes.pdfPathsInUse()).toContain(archivedPdf);
+});

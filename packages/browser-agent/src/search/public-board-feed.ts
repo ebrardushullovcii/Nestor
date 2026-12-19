@@ -57,6 +57,16 @@ import {
   type UndatedPaginationPageSample,
 } from "./undated-pagination-decision";
 
+const FEED_CARDS_YIELD_BUDGET_MS = 8;
+
+function feedHtmlToPlainText(value: string): string {
+  return value ? htmlToPlainText(value) : "";
+}
+
+function yieldFeedParsingTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 interface XmlBoardJob {
   id: string;
   title: string;
@@ -1022,7 +1032,7 @@ function feedSalary(job: Record<string, unknown>): string | null {
         .join(" ")
     : "";
   const compensation = object(job.compensation);
-  const note = htmlToPlainText(
+  const note = feedHtmlToPlainText(
     string(job.salaryDescriptionPlain) ||
       string(job.salaryDescription) ||
       string(range.description) ||
@@ -1052,10 +1062,10 @@ function feedSalary(job: Record<string, unknown>): string | null {
 }
 
 function extractPostingBody(job: Record<string, unknown>): string {
-  const opening = htmlToPlainText(
+  const opening = feedHtmlToPlainText(
     string(job.openingPlain) || string(job.opening),
   );
-  const body = htmlToPlainText(
+  const body = feedHtmlToPlainText(
     string(job.content) ||
       string(job.descriptionHtml) ||
       string(job.descriptionPlain) ||
@@ -1064,20 +1074,20 @@ function extractPostingBody(job: Record<string, unknown>): string {
   const namedSections = [
     [
       "Requirements",
-      htmlToPlainText(string(job.requirements)),
+      feedHtmlToPlainText(string(job.requirements)),
     ],
     [
       string(job.key_responsibilities_header) || "Key responsibilities",
-      htmlToPlainText(string(job.key_responsibilities)),
+      feedHtmlToPlainText(string(job.key_responsibilities)),
     ],
     [
       string(job.skills_knowledge_expertise_header) ||
         "Skills, knowledge & expertise",
-      htmlToPlainText(string(job.skills_knowledge_expertise)),
+      feedHtmlToPlainText(string(job.skills_knowledge_expertise)),
     ],
     [
       string(job.benefits_header) || "Benefits",
-      htmlToPlainText(string(job.benefits)),
+      feedHtmlToPlainText(string(job.benefits)),
     ],
   ]
     .filter(([, content]) => Boolean(content))
@@ -1088,7 +1098,7 @@ function extractPostingBody(job: Record<string, unknown>): string {
       ? job.lists
           .flatMap((value) => {
             const section = object(value);
-            const content = htmlToPlainText(string(section.content));
+            const content = feedHtmlToPlainText(string(section.content));
             return content
               ? [[string(section.text), content].filter(Boolean).join("\n")]
               : [];
@@ -1099,7 +1109,7 @@ function extractPostingBody(job: Record<string, unknown>): string {
   ]
     .filter(Boolean)
     .join("\n\n");
-  const additional = htmlToPlainText(
+  const additional = feedHtmlToPlainText(
     string(job.additionalPlain) || string(job.additional),
   );
   // Require substantive primary posting content; supplemental footer/EEO text
@@ -1619,7 +1629,7 @@ export function probeEmployerDestinationHtml(
 }
 
 function extractEmployerFromTitle(rawTitle: string): string {
-  const firstLine = htmlToPlainText(rawTitle).split("\n")[0]?.trim() ?? "";
+  const firstLine = feedHtmlToPlainText(rawTitle).split("\n")[0]?.trim() ?? "";
   if (/^(?:Jobs|Careers)\s+(?:at|@)$/iu.test(firstLine)) return "";
   const prefixMatch = /^(?:Jobs|Careers)\s+(?:at|@)\s+(.+)$/iu.exec(firstLine);
   if (prefixMatch?.[1]) {
@@ -1932,192 +1942,201 @@ export function employerOpeningsFeed(url: string) {
   };
 }
 
-function feedCards(
+async function feedCards(
   rows: readonly unknown[],
   source: { id: string; label: string },
   { company: boardCompany }: Awaited<ReturnType<typeof readFeedEmployer>>,
   adapter: PublicBoardRule,
-): ListingCard[] {
+  signal?: AbortSignal,
+): Promise<ListingCard[]> {
   const { provider, listsOnlyActiveOpenings } = adapter;
-  return rows
-    .filter((row) => {
-      const obj = object(row);
-      if (obj.isListed === false) return false;
-      const status = string(obj.status).toLowerCase();
-      if (status && status !== "published") return false;
-      return true;
-    })
-    .map((row) => {
-      const job = object(row),
-        categories = object(job.categories);
-      const rawRowCompany = (
-        string(job.company_name) || string(object(job.company).name)
-      ).trim();
-      const company =
-        rawRowCompany && (adapter.xml || !isProviderBrandName(rawRowCompany))
-          ? rawRowCompany
-          : boardCompany;
-      const title = (
-        string(job.title) ||
-        string(job.text) ||
-        string(job.name)
-      ).trim();
-      const url = feedRowUrl(job);
-      const { jobLocations, locationDetails, locationHint, offices } =
-        extractPostingLocations(job);
-      const extraLocationDetails = locationDetails.filter(
-        (label) => !jobLocations.includes(label),
-      );
-      const metadata = extractCustomMetadata(job, offices);
-      const salaryText = feedSalary(job);
-      const postedAt = extractStablePublishDate(job);
-      const workModes = feedWorkModes(job);
-      const department =
-        string(job.department).trim() ||
-        string(categories.department).trim() ||
-        (Array.isArray(job.departments)
-          ? job.departments
-              .map((entry) => string(object(entry).name).trim())
-              .filter(Boolean)
-              .join(", ")
-          : "");
-      const team = string(job.team).trim() || string(categories.team).trim();
-      const employmentType =
-        string(job.employmentType).trim() ||
-        string(job.employment_type_text).trim() ||
-        string(job.employment_type).trim() ||
-        string(job.employment_type_code).trim() ||
-        string(object(job.type).name).trim() ||
-        string(categories.commitment).trim();
-      const opening = htmlToPlainText(
-        string(job.openingPlain) || string(job.opening),
-      );
-      const namedSections = [
-        ["Requirements", htmlToPlainText(string(job.requirements))],
-        [
-          string(job.key_responsibilities_header) || "Key responsibilities",
-          htmlToPlainText(string(job.key_responsibilities)),
-        ],
-        [
-          string(job.skills_knowledge_expertise_header) ||
-            "Skills, knowledge & expertise",
-          htmlToPlainText(string(job.skills_knowledge_expertise)),
-        ],
-        [
-          string(job.benefits_header) || "Benefits",
-          htmlToPlainText(string(job.benefits)),
-        ],
-      ]
-        .filter(([, content]) => Boolean(content))
-        .map(([heading, content]) => [heading, content].filter(Boolean).join("\n"))
-        .join("\n\n");
-      const sections = [
-        Array.isArray(job.lists)
-          ? job.lists
-              .flatMap((value) => {
-                const section = object(value);
-                const content = htmlToPlainText(string(section.content));
-                return content
-                  ? [[string(section.text), content].filter(Boolean).join("\n")]
-                  : [];
-              })
-              .join("\n\n")
-          : "",
-        namedSections,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-      const body = htmlToPlainText(
-        string(job.content) ||
-          string(job.descriptionHtml) ||
-          string(job.descriptionPlain) ||
-          string(job.description),
-      );
-      const additional = htmlToPlainText(
-        string(job.additionalPlain) || string(job.additional),
-      );
-      // Header and footer text alone are a card. Read the posting itself.
-      const listingText =
-        body || sections
-          ? [title, locationHint, opening, body, sections, additional]
-              .filter(Boolean)
-              .join("\n\n")
-          : undefined;
-      if (!title || !url || !/^https?:/u.test(url))
-        throw new Error("Provider returned an invalid listing URL or title.");
-      const applicationDeadline =
-        string(job.application_deadline).trim() ||
-        string(job.applicationDeadline).trim() ||
-        string(job.valid_through).trim() ||
-        string(job.validThrough).trim();
-      const text = formatFeedCardText({
-        title,
-        company,
-        locationHint,
-        workModes,
-        workplaceType: string(job.workplaceType),
-        department,
-        team,
-        employmentType,
-        stablePublishedAt: postedAt,
-        applicationDeadline,
-        salaryText,
-        customMetadataLines: formatCustomMetadataLines(job),
-        additional,
-        hasListingText: Boolean(listingText),
-      });
-      return {
-        url,
-        title,
-        text,
-        ...(locationHint ? { locationHint } : {}),
-        ...(postedAt ? { postedAt } : {}),
-        ...(listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
-        ...(listingText ? { listingText } : {}),
-        cardFingerprint: fingerprint(title.trim().toLowerCase()),
-        ...(listingText && company
-          ? {
-              providerFacts: {
-                company,
-                location: locationHint,
-                workModes,
-                employmentType: employmentType || null,
-                salaryText,
-                applyUrl:
-                  string(job.applyUrl) ||
-                  string(job.careers_apply_url) ||
-                  null,
-                postedAt,
-                facts: {
-                  atsProvider: provider,
-                  employerPosting: {
-                    pageUrl: url,
-                    title,
-                    jobLocations,
-                    company,
-                    ...(typeof job.id === "string" || typeof job.id === "number"
-                      ? { sourceJobId: String(job.id) }
-                      : {}),
-                    ...(extraLocationDetails.length
-                      ? { locationDetails: extraLocationDetails }
-                      : {}),
-                    ...(workModes.length ? { workModes } : {}),
-                    ...(employmentType ? { employmentType } : {}),
-                    ...(salaryText ? { salaryText } : {}),
-                    ...(postedAt ? { postedAt } : {}),
-                    ...(Object.keys(metadata).length ? { metadata } : {}),
-                  },
+  const result: ListingCard[] = [];
+  let sliceStart = performance.now();
+  let processed = 0;
+  for (const row of rows) {
+    const job = object(row);
+    if (job.isListed === false) continue;
+    const status = string(job.status).toLowerCase();
+    if (status && status !== "published") continue;
+    if (
+      processed > 0 &&
+      performance.now() - sliceStart >= FEED_CARDS_YIELD_BUDGET_MS
+    ) {
+      await yieldFeedParsingTurn();
+      signal?.throwIfAborted();
+      sliceStart = performance.now();
+    }
+    processed += 1;
+    const categories = object(job.categories);
+    const rawRowCompany = (
+      string(job.company_name) || string(object(job.company).name)
+    ).trim();
+    const company =
+      rawRowCompany && (adapter.xml || !isProviderBrandName(rawRowCompany))
+        ? rawRowCompany
+        : boardCompany;
+    const title = (
+      string(job.title) ||
+      string(job.text) ||
+      string(job.name)
+    ).trim();
+    const url = feedRowUrl(job);
+    const { jobLocations, locationDetails, locationHint, offices } =
+      extractPostingLocations(job);
+    const extraLocationDetails = locationDetails.filter(
+      (label) => !jobLocations.includes(label),
+    );
+    const metadata = extractCustomMetadata(job, offices);
+    const salaryText = feedSalary(job);
+    const postedAt = extractStablePublishDate(job);
+    const workModes = feedWorkModes(job);
+    const department =
+      string(job.department).trim() ||
+      string(categories.department).trim() ||
+      (Array.isArray(job.departments)
+        ? job.departments
+            .map((entry) => string(object(entry).name).trim())
+            .filter(Boolean)
+            .join(", ")
+        : "");
+    const team = string(job.team).trim() || string(categories.team).trim();
+    const employmentType =
+      string(job.employmentType).trim() ||
+      string(job.employment_type_text).trim() ||
+      string(job.employment_type).trim() ||
+      string(job.employment_type_code).trim() ||
+      string(object(job.type).name).trim() ||
+      string(categories.commitment).trim();
+    const opening = feedHtmlToPlainText(
+      string(job.openingPlain) || string(job.opening),
+    );
+    const namedSections = [
+      ["Requirements", feedHtmlToPlainText(string(job.requirements))],
+      [
+        string(job.key_responsibilities_header) || "Key responsibilities",
+        feedHtmlToPlainText(string(job.key_responsibilities)),
+      ],
+      [
+        string(job.skills_knowledge_expertise_header) ||
+          "Skills, knowledge & expertise",
+        feedHtmlToPlainText(string(job.skills_knowledge_expertise)),
+      ],
+      [
+        string(job.benefits_header) || "Benefits",
+        feedHtmlToPlainText(string(job.benefits)),
+      ],
+    ]
+      .filter(([, content]) => Boolean(content))
+      .map(([heading, content]) => [heading, content].filter(Boolean).join("\n"))
+      .join("\n\n");
+    const sections = [
+      Array.isArray(job.lists)
+        ? job.lists
+            .flatMap((value) => {
+              const section = object(value);
+              const content = feedHtmlToPlainText(string(section.content));
+              return content
+                ? [[string(section.text), content].filter(Boolean).join("\n")]
+                : [];
+            })
+            .join("\n\n")
+        : "",
+      namedSections,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const body = feedHtmlToPlainText(
+      string(job.content) ||
+        string(job.descriptionHtml) ||
+        string(job.descriptionPlain) ||
+        string(job.description),
+    );
+    const additional = feedHtmlToPlainText(
+      string(job.additionalPlain) || string(job.additional),
+    );
+    // Header and footer text alone are a card. Read the posting itself.
+    const listingText =
+      body || sections
+        ? [title, locationHint, opening, body, sections, additional]
+            .filter(Boolean)
+            .join("\n\n")
+        : undefined;
+    if (!title || !url || !/^https?:/u.test(url))
+      throw new Error("Provider returned an invalid listing URL or title.");
+    const applicationDeadline =
+      string(job.application_deadline).trim() ||
+      string(job.applicationDeadline).trim() ||
+      string(job.valid_through).trim() ||
+      string(job.validThrough).trim();
+    const text = formatFeedCardText({
+      title,
+      company,
+      locationHint,
+      workModes,
+      workplaceType: string(job.workplaceType),
+      department,
+      team,
+      employmentType,
+      stablePublishedAt: postedAt,
+      applicationDeadline,
+      salaryText,
+      customMetadataLines: formatCustomMetadataLines(job),
+      additional,
+      hasListingText: Boolean(listingText),
+    });
+    result.push({
+      url,
+      title,
+      text,
+      ...(locationHint ? { locationHint } : {}),
+      ...(postedAt ? { postedAt } : {}),
+      ...(listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
+      ...(listingText ? { listingText } : {}),
+      cardFingerprint: fingerprint(title.trim().toLowerCase()),
+      ...(listingText && company
+        ? {
+            providerFacts: {
+              company,
+              location: locationHint,
+              workModes,
+              employmentType: employmentType || null,
+              salaryText,
+              applyUrl:
+                string(job.applyUrl) ||
+                string(job.careers_apply_url) ||
+                null,
+              postedAt,
+              facts: {
+                atsProvider: provider,
+                employerPosting: {
+                  pageUrl: url,
+                  title,
+                  jobLocations,
+                  company,
+                  ...(typeof job.id === "string" || typeof job.id === "number"
+                    ? { sourceJobId: String(job.id) }
+                    : {}),
+                  ...(extraLocationDetails.length
+                    ? { locationDetails: extraLocationDetails }
+                    : {}),
+                  ...(workModes.length ? { workModes } : {}),
+                  ...(employmentType ? { employmentType } : {}),
+                  ...(salaryText ? { salaryText } : {}),
+                  ...(postedAt ? { postedAt } : {}),
+                  ...(Object.keys(metadata).length ? { metadata } : {}),
                 },
               },
-            }
-          : {}),
-        sourceId: source.id,
-        sourceLabel: source.label,
-        ...(typeof job.id === "string" || typeof job.id === "number"
-          ? { sourceJobId: String(job.id) }
-          : {}),
-      };
+            },
+          }
+        : {}),
+      sourceId: source.id,
+      sourceLabel: source.label,
+      ...(typeof job.id === "string" || typeof job.id === "number"
+        ? { sourceJobId: String(job.id) }
+        : {}),
     });
+  }
+  return result;
 }
 
 /** The first inventory request, distinct from the employer's hosted page. */
@@ -2246,11 +2265,14 @@ export async function collectPublicFeed(
       }
       const embed = hostedPages?.embedded ? feed.embedded : undefined;
       const pageCards = employer
-        ? feedCards(
-            rows,
-            input.source,
-            employer,
-            feed,
+        ? (
+            await feedCards(
+              rows,
+              input.source,
+              employer,
+              feed,
+              input.signal,
+            )
           ).map((card) => {
             if (!hostedPages) return card;
             const text = `${card.text}\n${hostedPages.card(card.url)}`;

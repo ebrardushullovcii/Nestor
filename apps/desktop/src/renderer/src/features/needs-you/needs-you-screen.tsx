@@ -53,7 +53,8 @@ import {
   besideList,
 } from "@renderer/features/job-lists";
 import { handoffText } from "./handoff-text";
-import { TaskPane, describeError, type AnswerReceipt } from "./task-pane";
+import { TaskPane, type AnswerReceipt } from "./task-pane";
+import { describeFailure } from "../job-finder/lib/describe-failure";
 import {
   AnswerProgressRows,
   useAnswerProgress,
@@ -252,6 +253,15 @@ function toWorkItem(row: NeedsYouTask | SiteRow): WorkItem {
 const plural = (count: number, one: string, many: string) =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
 
+function failureToast(error: unknown, action: string): ToastInput {
+  const failure = describeFailure(error, { action });
+  return {
+    title: failure.headline ?? failure.sentence,
+    ...(failure.headline ? { description: failure.sentence } : {}),
+    tone: "warning",
+  };
+}
+
 /** The list and workbench share these application queues. A late read
  * must not bring a settled send or a closed form back onto the screen. */
 function useApplicationNeeds(state: "ready" | "uncertain") {
@@ -289,7 +299,8 @@ function useApplicationNeeds(state: "ready" | "uncertain") {
       setRows([...next.values()]);
       setError(null);
     } catch (failure) {
-      if (read === latest.current) setError(describeError(failure));
+      if (read === latest.current)
+        setError(describeFailure(failure).sentence);
     } finally {
       if (read === latest.current) setLoading(false);
     }
@@ -323,7 +334,7 @@ function useOpenReady() {
           tone: "warning",
         });
     } catch (error) {
-      showToast({ title: describeError(error), tone: "warning" });
+      showToast(failureToast(error, "open this application form"));
     } finally {
       setOpening(null);
     }
@@ -451,7 +462,7 @@ function Workbench(
                 <h2 className="font-medium">
                   Ready to send · {ready.rows.length}
                 </h2>
-                <ul className="grid max-h-[min(22rem,40vh)] min-w-0 divide-y divide-(--surface-panel-border) overflow-y-auto">
+                <ul className="grid min-w-0 divide-y divide-(--surface-panel-border)">
                   {queues.ready.map((row) => (
                     <li
                       key={row.id}
@@ -509,11 +520,17 @@ function UncertainSendsCard(props: {
   onRefresh: () => void;
 }) {
   const { showToast } = useToast();
-  const [settling, setSettling] = useState<{
-    id: number;
-    sent: boolean;
-  } | null>(null);
-  const [checkingId, setCheckingId] = useState<number | null>(null);
+  // Each row tracks its own work. One shared busy flag locked every row,
+  // Open in Applications and Hide receipts while a single row was checked.
+  // The value says which answer is being saved, so only that button spins.
+  const [settlingIds, setSettlingIds] = useState<
+    ReadonlyMap<number, boolean>
+  >(() => new Map());
+  const [checkingIds, setCheckingIds] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
+  // The same in-flight rows, readable from inside a running Check all loop.
+  const inFlightRef = useRef<Set<number>>(new Set());
   const [checkingAll, setCheckingAll] = useState<{
     completed: number;
     total: number;
@@ -542,7 +559,6 @@ function UncertainSendsCard(props: {
     sendCount === props.rows.length
       ? sendCount
       : `${sendCount} across ${plural(props.rows.length, "application", "applications")}`;
-  const busy = settling !== null || checkingId !== null || checkingAll !== null;
   const [expanded, setExpanded] = useState(false);
 
   async function settle(id: number, sent: boolean) {
@@ -556,7 +572,9 @@ function UncertainSendsCard(props: {
       });
       return;
     }
-    setSettling({ id, sent });
+    if (inFlightRef.current.has(id)) return;
+    inFlightRef.current.add(id);
+    setSettlingIds((prev) => new Map(prev).set(id, sent));
     try {
       const done = await resolve({ id, sent });
       if (done) {
@@ -576,9 +594,17 @@ function UncertainSendsCard(props: {
       }
       props.onRefresh();
     } catch (error) {
-      showToast({ title: describeError(error), tone: "warning" });
+      showToast(failureToast(error, "update this application"));
     } finally {
-      if (mountedRef.current) setSettling(null);
+      inFlightRef.current.delete(id);
+      if (mountedRef.current) {
+        setSettlingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Map(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   }
 
@@ -598,7 +624,9 @@ function UncertainSendsCard(props: {
       }
       return "error";
     }
-    setCheckingId(id);
+    if (inFlightRef.current.has(id)) return "skipped";
+    inFlightRef.current.add(id);
+    setCheckingIds((prev) => new Set(prev).add(id));
     try {
       const result = await check({ id });
       if (!result.checked) {
@@ -683,11 +711,19 @@ function UncertainSendsCard(props: {
       return "uncertain";
     } catch (error) {
       if (!options.silentToast) {
-        showToast({ title: describeError(error), tone: "warning" });
+        showToast(failureToast(error, "check this application"));
       }
       return "error";
     } finally {
-      if (mountedRef.current) setCheckingId(null);
+      inFlightRef.current.delete(id);
+      if (mountedRef.current) {
+        setCheckingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   }
 
@@ -700,7 +736,8 @@ function UncertainSendsCard(props: {
       });
       return;
     }
-    const targets = [...props.rows];
+    // Rows already being checked or marked on their own are left to finish.
+    const targets = props.rows.filter((row) => !inFlightRef.current.has(row.id));
     if (targets.length === 0) return;
     stopAllRef.current = false;
     setCheckingAll({ completed: 0, total: targets.length, stopping: false });
@@ -750,7 +787,7 @@ function UncertainSendsCard(props: {
     Boolean(row.receiptCheck && !row.receiptCheckInterruption);
   const allAiCheckedUnclear =
     props.rows.length > 0 && props.rows.every(isAiCheckedUnclear);
-  const showReceipts = !props.compact || expanded || busy;
+  const showReceipts = !props.compact || expanded;
   return (
     <section
       aria-label="Check uncertain sends"
@@ -787,7 +824,6 @@ function UncertainSendsCard(props: {
         {props.compact ? (
           <Button
             aria-expanded={showReceipts}
-            disabled={busy}
             size="toolbar"
             variant="ghost"
             onClick={() => setExpanded(!expanded)}
@@ -795,7 +831,7 @@ function UncertainSendsCard(props: {
             {showReceipts ? "Hide receipts" : "Show receipts"}
           </Button>
         ) : null}
-        {showReceipts && props.rows.length > 1 ? (
+        {checkingAll || (showReceipts && props.rows.length > 1) ? (
           <div className="flex shrink-0 items-center gap-2">
             {checkingAll ? (
               <>
@@ -823,7 +859,6 @@ function UncertainSendsCard(props: {
               </>
             ) : (
               <Button
-                disabled={busy}
                 onClick={() => void checkAllWithAi()}
                 size="toolbar"
                 variant={allAiCheckedUnclear ? "ghost" : "outline"}
@@ -837,54 +872,32 @@ function UncertainSendsCard(props: {
       </div>
       {showReceipts ? (
       <ul
-        className="m-0 flex max-h-[min(28rem,50vh)] list-none flex-col divide-y divide-(--surface-panel-border) overflow-y-auto p-0 pr-1"
+        className="m-0 flex list-none flex-col divide-y divide-(--surface-panel-border) p-0"
         data-uncertain-list
       >
         {props.rows.map((row) => {
           const itemLabel = [row.company, row.title]
             .filter(Boolean)
             .join(" · ");
-          const rowBusy = settling?.id === row.id;
-          const rowChecking = checkingId === row.id;
+          const settlingSent = settlingIds.get(row.id);
+          const rowChecking = checkingIds.has(row.id);
+          const rowLocked = rowChecking || settlingSent !== undefined;
           const finding = findings[row.id];
           const aiAlreadyChecked = isAiCheckedUnclear(row);
           const checkDescription = unclearReceiptCheck(
             row.receiptCheck,
             row.receiptCheckInterruption,
           );
-          const checkWithAiButton = (
-            <Button
-              data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
-              disabled={busy}
-              onClick={() => void checkOneWithAi(row.id)}
-              pending={rowChecking}
-              size="toolbar"
-              variant={aiAlreadyChecked ? "ghost" : "outline"}
-            >
-              <Sparkles aria-hidden />
-              Check with AI
-            </Button>
-          );
-          const openInApplicationsButton = (
-            <Button
-              disabled={busy}
-              onClick={() => props.onOpen(row.jobId)}
-              size="toolbar"
-              variant={aiAlreadyChecked ? "outline" : "ghost"}
-            >
-              Open in Applications
-            </Button>
-          );
           return (
             <li
               key={row.id}
-              className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
+              className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
               data-uncertain-application-id={row.id}
               data-answer-application={
                 props.answered.has(row.id) ? row.id : undefined
               }
             >
-              <div className="grid min-w-0 flex-[1_1_16rem] gap-0.5">
+              <div className="grid min-w-0 gap-0.5">
                 <span
                   className="break-words text-sm font-medium text-foreground"
                   title={itemLabel}
@@ -905,6 +918,53 @@ function UncertainSendsCard(props: {
                     )}
                   </span>
                 ) : null}
+              </div>
+              {/* One button order and one button style on every row, top-
+                  aligned with the row's name, so the actions line up from
+                  row to row. A row the AI already checked keeps the same
+                  outlined Check with AI button; its note below says so. */}
+              <div
+                className="flex min-w-0 flex-wrap items-center justify-end gap-1.5"
+                data-uncertain-actions
+              >
+                <Button
+                  data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
+                  disabled={rowLocked}
+                  onClick={() => void checkOneWithAi(row.id)}
+                  pending={rowChecking}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  <Sparkles aria-hidden />
+                  Check with AI
+                </Button>
+                <Button
+                  onClick={() => props.onOpen(row.jobId)}
+                  size="toolbar"
+                  variant="ghost"
+                >
+                  Open in Applications
+                </Button>
+                <Button
+                  disabled={rowLocked}
+                  onClick={() => void settle(row.id, true)}
+                  pending={settlingSent === true}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  Sent
+                </Button>
+                <Button
+                  disabled={rowLocked}
+                  onClick={() => void settle(row.id, false)}
+                  pending={settlingSent === false}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  Not sent
+                </Button>
+              </div>
+              <div className="col-span-full grid min-w-0 gap-0.5 empty:hidden">
                 {checkDescription && !finding ? (
                   <span className="text-xs text-foreground-soft">
                     {checkDescription}
@@ -920,55 +980,6 @@ function UncertainSendsCard(props: {
                     {finding}
                   </span>
                 ) : null}
-              </div>
-              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                {aiAlreadyChecked ? (
-                  <>
-                    {openInApplicationsButton}
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, true)}
-                      pending={rowBusy && settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Sent
-                    </Button>
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, false)}
-                      pending={rowBusy && !settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Not sent
-                    </Button>
-                    {checkWithAiButton}
-                  </>
-                ) : (
-                  <>
-                    {checkWithAiButton}
-                    {openInApplicationsButton}
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, true)}
-                      pending={rowBusy && settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Sent
-                    </Button>
-                    <Button
-                      disabled={busy}
-                      onClick={() => void settle(row.id, false)}
-                      pending={rowBusy && !settling.sent}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      Not sent
-                    </Button>
-                  </>
-                )}
               </div>
             </li>
           );
@@ -1098,11 +1109,7 @@ export function NeedsYouScreen() {
       await refresh();
     };
     void hide().catch((reason: unknown) =>
-      showToast({
-        title:
-          "Couldn’t dismiss application progress. " + describeError(reason),
-        tone: "warning",
-      }),
+      showToast(failureToast(reason, "dismiss application progress")),
     );
   };
   // Partial answers have no durable queue row. A delayed Undo must remove
@@ -1630,7 +1637,10 @@ function NeedsYouList(
       try {
         rows = await readEveryMatchingTask({ text, kind, employer });
       } catch (error) {
-        setWorkError(describeError(error));
+        setWorkError(
+          describeFailure(error, { action: "read every selected item" })
+            .userMessage,
+        );
         return;
       } finally {
         setResolvingWork(false);
@@ -2231,7 +2241,9 @@ function NeedsYouList(
               list.totalCapped || sites.totalCapped || sitesUnresolved
             }
             loading={list.loading}
-            error={list.error}
+            error={
+              list.error ? describeFailure(list.error).sentence : null
+            }
             onRetry={() => {
               // List, site rows and counts recover together: the summary
               // and tabs never stay behind the rows they describe.
@@ -2281,7 +2293,13 @@ function NeedsYouList(
                     <Button
                       onClick={() => void sites.loadMore()}
                       size="toolbar"
-                      title={sites.error ?? undefined}
+                      title={
+                        sites.error
+                          ? describeFailure(sites.error, {
+                              action: "read every job site",
+                            }).userMessage
+                          : undefined
+                      }
                       variant="outline"
                     >
                       Try again
@@ -2342,10 +2360,7 @@ function NeedsYouList(
                       selection.all,
                     )
                       .catch((error) =>
-                        showToast({
-                          title: describeError(error),
-                          tone: "warning",
-                        }),
+                        showToast(failureToast(error, "forget saved answers")),
                       )
                       .finally(() => setBusy(false));
                   }}

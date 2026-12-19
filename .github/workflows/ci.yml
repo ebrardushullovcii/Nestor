@@ -41,7 +41,7 @@ jobs:
     name: Tests
     # The app ships on Windows, and some tests only hold there.
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - run: git config --global core.longpaths true
       - uses: actions/checkout@v5
@@ -56,20 +56,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # pnpm can restore electron from its store without running the binary download.
       - run: pnpm rebuild electron
-      - name: Install Chromium for the browser tests
-        shell: bash
-        run: |
-          pnpm --dir apps/desktop exec playwright install chromium
-          CHROME_PATH="$(pnpm --dir apps/desktop exec node --input-type=module -e 'import { chromium } from "playwright"; process.stdout.write(chromium.executablePath())')"
-          echo "NESTOR_CHROME_PATH=$CHROME_PATH" >> "$GITHUB_ENV"
       - name: Create the temp root the script tests expect
         run: New-Item -ItemType Directory -Force (Join-Path (Split-Path -Qualifier $PWD) 'tmp') | Out-Null
       # Correctness tests allow slow disks and retry one transient failure.
-      # The release-tool tests need a sealed acceptance setup on a dev machine.
-      - name: Tests
+      - name: Vitest suites
         run: >-
           pnpm exec vitest run --maxWorkers=4 --minWorkers=4
           --testTimeout=30000 --hookTimeout=30000 --retry=1
-          --exclude "**/*.legacy-migration.test.*"
-          --exclude "apps/desktop/scripts/prepare-blind-persona-workspaces.test.ts"
-          --exclude "apps/desktop/scripts/blind-resume-comparison-harness.test.ts"
+      - name: Node script and harness tests
+        shell: bash
+        run: >-
+          node --test
+          apps/desktop/browser-extension/tests/protocol.test.mjs
+          apps/desktop/scripts/agent-qa/support.test.mjs
+          apps/desktop/scripts/install-desktop.test.mjs
+          apps/desktop/scripts/replica-apply-model.test.mjs
+          packages/ai-evals/scripts/isolated-app/*.test.mjs
+          packages/ai-evals/scripts/isolated-app/*.test.cjs

@@ -6,6 +6,7 @@ import type { ProfileEditorValues } from "../../lib/profile-editor";
 import type { ProfileBackgroundArrays } from "./profile-field-array-types";
 import {
   joinProfileSummaryParts,
+  joinRecordSubtitle,
   ProfileBackgroundProofBankSection,
   ProfileBackgroundSupportingDetailSection,
 } from "./profile-background-sections";
@@ -311,10 +312,10 @@ export function ProfileBackgroundTab({
               key={entry.fieldKey}
               defaultOpen={index === 0 && shownEducationRows.length === 0}
               forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
-              summary={joinProfileSummaryParts([
+              summary={joinRecordSubtitle(
                 watch(`records.certifications.${index}.name`),
-                watch(`records.certifications.${index}.issuer`),
-              ])}
+                [watch(`records.certifications.${index}.issuer`)],
+              )}
               title={
                 watch(`records.certifications.${index}.name`)?.trim() ||
                 `Certification ${index + 1}`

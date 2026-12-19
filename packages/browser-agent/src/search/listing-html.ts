@@ -98,17 +98,27 @@ const clean = (value: string): string =>
     .trim();
 const text = (node: Node): string => clean(textOf(node));
 function ignoredElement(node: Element, excludeForms = true, includeHeader = false): boolean {
-  const role = attr(node, "role");
   const skipTag = ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms);
+  if (skipTag && !(includeHeader && node.tagName === "header")) return true;
+  if (node.attrs.length === 0) return false;
+  let role = "";
+  let style = "";
+  for (const a of node.attrs) {
+    if (a.name === "hidden") return true;
+    if (a.name === "aria-hidden" && a.value === "true") return true;
+    if (a.name === "role") role = a.value;
+    else if (a.name === "style") style = a.value;
+  }
   return (
-    (skipTag && !(includeHeader && node.tagName === "header")) ||
     (role === "banner" && !includeHeader) ||
-    ["navigation", "contentinfo", "complementary", "dialog"].includes(role) ||
-    node.attrs.some((a) => a.name === "hidden") ||
-    attr(node, "aria-hidden") === "true" ||
-    /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
-      attr(node, "style"),
-    )
+    role === "navigation" ||
+    role === "contentinfo" ||
+    role === "complementary" ||
+    role === "dialog" ||
+    (style.length > 0 &&
+      /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
+        style,
+      ))
   );
 }
 
@@ -230,9 +240,192 @@ function samePageAnchor(href: string, page: string): boolean {
   return target.href === current.href;
 }
 
+interface TreeIndex {
+  nodes: Element[];
+  enter: Map<Element, number>;
+  exit: Map<Element, number>;
+  excludedFlag: Uint8Array;
+  ignoredSelfFlag: Uint8Array;
+  descendantsOf: (node: Node) => Element[];
+  isDescendantOf: (child: Element, ancestor: Element) => boolean;
+  isExcluded: (node: Element) => boolean;
+  cleanText: (node: Node) => string;
+  pageTextWithoutNoise: (node: Node) => string;
+}
+
+/**
+ * Single-pass DFS pre-order indexer (Euler tour) for a parse5 tree.
+ * Gives O(1) ancestry checks, contiguous O(1)-indexed subtree slices,
+ * O(1) precomputed exclusion flags, and O(N)-total memoized text extraction.
+ */
+function indexTree(root: Node): TreeIndex {
+  const nodes: Element[] = [];
+  const enter = new Map<Element, number>();
+  const exit = new Map<Element, number>();
+  const excludedList: number[] = [];
+  const ignoredSelfList: number[] = [];
+
+  type Frame = { node: Element; entering: boolean; parentExcluded: boolean };
+  const stack: Frame[] = [];
+  const pushChildElements = (parent: Node, parentExcluded: boolean) => {
+    if (!("childNodes" in parent)) return;
+    for (let i = parent.childNodes.length - 1; i >= 0; i--) {
+      const child = parent.childNodes[i];
+      if (child && element(child)) {
+        stack.push({ node: child, entering: true, parentExcluded });
+      }
+    }
+  };
+  const rootExcluded = element(root) ? ignoredElement(root) : false;
+  pushChildElements(root, rootExcluded);
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.entering) {
+      const idx = nodes.length;
+      nodes.push(frame.node);
+      enter.set(frame.node, idx);
+      const selfIgnored = ignoredElement(frame.node);
+      const isExcl = frame.parentExcluded || selfIgnored;
+      ignoredSelfList.push(selfIgnored ? 1 : 0);
+      excludedList.push(isExcl ? 1 : 0);
+      stack.push({ node: frame.node, entering: false, parentExcluded: isExcl });
+      pushChildElements(frame.node, isExcl);
+    } else {
+      exit.set(frame.node, nodes.length - 1);
+    }
+  }
+  const excludedFlag = Uint8Array.from(excludedList);
+  const ignoredSelfFlag = Uint8Array.from(ignoredSelfList);
+
+  const descendantsOf = (node: Node): Element[] => {
+    if (node === root) return nodes.slice();
+    if (element(node)) {
+      const start = enter.get(node);
+      if (start !== undefined) {
+        return nodes.slice(start + 1, exit.get(node)! + 1);
+      }
+    }
+    return descendants(node);
+  };
+
+  const isDescendantOf = (child: Element, ancestor: Element): boolean => {
+    const cIdx = enter.get(child);
+    const aEnter = enter.get(ancestor);
+    const aExit = exit.get(ancestor);
+    if (cIdx !== undefined && aEnter !== undefined && aExit !== undefined) {
+      return aEnter < cIdx && cIdx <= aExit;
+    }
+    let current: Node | null | undefined = child.parentNode;
+    while (current) {
+      if (current === ancestor) return true;
+      current = "parentNode" in current ? current.parentNode : null;
+    }
+    return false;
+  };
+
+  const isExcluded = (node: Element): boolean => {
+    const idx = enter.get(node);
+    return idx !== undefined ? excludedFlag[idx] === 1 : excluded(node);
+  };
+
+  const rawTextCache = new WeakMap<Node, string>();
+  const cleanTextCache = new WeakMap<Node, string>();
+  const rawTextOf = (node: Node): string => {
+    if (node.nodeName === "#text") return (node as Tree.TextNode).value;
+    const cached = rawTextCache.get(node);
+    if (cached !== undefined) return cached;
+    let result: string;
+    if (!element(node) && !("childNodes" in node)) {
+      result = "";
+    } else if (element(node)) {
+      const idx = enter.get(node);
+      const selfIgnored =
+        idx !== undefined ? ignoredSelfFlag[idx] === 1 : ignoredElement(node);
+      if (selfIgnored || node.tagName === "iframe") {
+        result = "";
+      } else if (node.tagName === "img") {
+        result = attr(node, "alt");
+      } else {
+        const kids = node.childNodes;
+        let inner = "";
+        for (const kid of kids) inner += rawTextOf(kid);
+        result = blocks.has(node.tagName) ? `\n${inner}\n` : inner;
+      }
+    } else if ("childNodes" in node) {
+      const kids = node.childNodes;
+      let inner = "";
+      for (const kid of kids) inner += rawTextOf(kid);
+      result = inner;
+    } else {
+      result = "";
+    }
+    rawTextCache.set(node, result);
+    return result;
+  };
+
+  const cleanText = (node: Node): string => {
+    const cached = cleanTextCache.get(node);
+    if (cached !== undefined) return cached;
+    const result = clean(rawTextOf(node));
+    cleanTextCache.set(node, result);
+    return result;
+  };
+
+  const pageTextCache = new WeakMap<Node, string>();
+  const pageTextWithoutNoise = (node: Node): string => {
+    if (node.nodeName === "#text") return (node as Tree.TextNode).value;
+    const cached = pageTextCache.get(node);
+    if (cached !== undefined) return cached;
+    let result: string;
+    if (!element(node) && !("childNodes" in node)) {
+      result = "";
+    } else if (element(node) && isHiddenOrNoiseNode(node, false)) {
+      result = "";
+    } else if (element(node) && node.tagName === "img") {
+      result = attr(node, "alt");
+    } else {
+      const kids = node.childNodes;
+      let content = "";
+      for (const kid of kids) {
+        content += pageTextWithoutNoise(kid);
+      }
+      const inner = (element(node) && tooltipText(node, content)) || content;
+      if (element(node) && node.tagName === "li") result = `\n• ${inner}\n`;
+      else if (element(node) && node.tagName === "br") result = "\n";
+      else {
+        result =
+          element(node) &&
+          (blocks.has(node.tagName) ||
+            node.tagName === "header" ||
+            node.tagName === "aside" ||
+            node.tagName === "dt" ||
+            node.tagName === "dd")
+            ? `\n${inner}\n`
+            : inner;
+      }
+    }
+    pageTextCache.set(node, result);
+    return result;
+  };
+
+  return {
+    nodes,
+    enter,
+    exit,
+    excludedFlag,
+    ignoredSelfFlag,
+    descendantsOf,
+    isDescendantOf,
+    isExcluded,
+    cleanText,
+    pageTextWithoutNoise,
+  };
+}
+
 function inventoryDocument(html: string) {
   const { markup, scripts } = takeScripts(html);
-  return { nodes: descendants(parse(markup)), scripts };
+  const tree = indexTree(parse(markup));
+  return { nodes: tree.nodes, tree, scripts };
 }
 
 // Plain links often sit beside the dates and locations in a repeated row.
@@ -306,7 +499,7 @@ export function readSourcePageHtml(html: string, url: string) {
   }[] = [];
   for (const node of document.nodes) {
     if (!["a", "iframe", "option", "button"].includes(node.tagName)) continue;
-    if (excluded(node)) {
+    if (document.tree.isExcluded(node)) {
       // A site's navigation may be the only link out to the hiring board.
       // Keep it apart from the main content and never read hidden menus.
       if (
@@ -323,13 +516,13 @@ export function readSourcePageHtml(html: string, url: string) {
       if (href && href !== url)
         navigation.push({
           url: href,
-          label: text(node) || attr(node, "aria-label"),
+          label: document.tree.cleanText(node) || attr(node, "aria-label"),
           frame: false,
         });
       continue;
     }
     if (node.tagName === "option" || node.tagName === "button") {
-      const label = text(node);
+      const label = document.tree.cleanText(node);
       if (label) controls.push(label);
       continue;
     }
@@ -409,7 +602,7 @@ const PORTAL_LINK_LABEL =
   /^(?:(?:view|see|explore|browse|search|find|check out)\s+)?(?:(?:all|our|current|available|open)\s+)*(?:\d+\s+)?(?:open\s+)?(?:jobs|roles|positions|openings|opportunities|vacancies)(?:\s+(?:here|now|at\b.*))?$/iu;
 
 function readInventoryDocument(
-  { nodes, scripts }: ReturnType<typeof inventoryDocument>,
+  { nodes, tree, scripts }: ReturnType<typeof inventoryDocument>,
   html: string,
   url: string,
   source: { id: string; label: string },
@@ -561,16 +754,39 @@ function readInventoryDocument(
     publishedCards.set(href, card);
     cards.set(href, card);
   }
-  const candidates: {
+  interface CandidateEntry {
     node: Element;
     href: string;
     title: string;
-    inside: Set<Node>;
-  }[] = [];
-  const headinglessHelpers = { attr, descendants, excluded, link, text };
-  for (const node of nodes) {
-    if (excluded(node)) continue;
+    enter: number;
+    exit: number;
+  }
+  const candidates: CandidateEntry[] = [];
+  const candidatesByHref = new Map<string, CandidateEntry[]>();
+  const cardTextNode = new Map<string, Element>();
+  const hasEnclosingSameHrefCandidate = (
+    nodeEnter: number,
+    href: string,
+  ): boolean => {
+    const priors = candidatesByHref.get(href);
+    if (!priors) return false;
+    return priors.some(
+      (prior) => prior.enter < nodeEnter && nodeEnter <= prior.exit,
+    );
+  };
+  const pageOrigin = URL.parse(url)?.origin ?? null;
+  const headinglessHelpers = {
+    attr,
+    descendants: tree.descendantsOf,
+    excluded: tree.isExcluded,
+    link,
+    text: tree.cleanText,
+  };
+  for (let nodeEnter = 0; nodeEnter < nodes.length; nodeEnter++) {
+    if (tree.excludedFlag[nodeEnter] === 1) continue;
+    const node = nodes[nodeEnter];
     if (
+      !node ||
       !(
         node.tagName === "article" ||
         node.tagName === "li" ||
@@ -580,23 +796,38 @@ function readInventoryDocument(
       )
     )
       continue;
-    const children = descendants(node);
+    const nodeExit = tree.exit.get(node)!;
     // Skip layout/wrapper table rows that contain nested table rows.
-    if (
-      node.tagName === "tr" &&
-      children.some((child) => child.tagName === "tr")
-    )
-      continue;
+    if (node.tagName === "tr") {
+      let hasNestedTr = false;
+      for (let i = nodeEnter + 1; i <= nodeExit; i++) {
+        if (nodes[i]?.tagName === "tr") {
+          hasNestedTr = true;
+          break;
+        }
+      }
+      if (hasNestedTr) continue;
+    }
+    const children = nodes.slice(nodeEnter + 1, nodeExit + 1);
     const heading = children.find((child) => /^h[1-6]$/u.test(child.tagName));
+    const headingEnter = heading ? tree.enter.get(heading)! : -1;
     let anchor: Element | undefined;
     let href: string | null = null;
     let title = "";
     let headinglessLocationHint: string | undefined;
     if (heading) {
-      anchor =
-        node.tagName === "a"
-          ? node
-          : descendants(heading).find((child) => child.tagName === "a");
+      if (node.tagName === "a") {
+        anchor = node;
+      } else {
+        const headingExit = tree.exit.get(heading)!;
+        for (let i = headingEnter + 1; i <= headingExit; i++) {
+          const candidateAnchor = nodes[i];
+          if (candidateAnchor?.tagName === "a") {
+            anchor = candidateAnchor;
+            break;
+          }
+        }
+      }
       if (!anchor && node.tagName === "tr") {
         // Common table-row card shape: <tr><td><a href="/jobs/123"><h2>Role</h2></a></td>...</tr>
         // Walk up from heading within the same <tr> to see if an enclosing <a> wraps the heading.
@@ -624,7 +855,7 @@ function readInventoryDocument(
         // Common direct-employer card shape: <li><h3>Role</h3><span>Location</span><a href="/jobs/123">Apply</a></li>
         // Require a real vacancy URL (never a generic index/portal link like `/careers/jobs`).
         const vacancyAnchors = children.flatMap((child) => {
-          if (child.tagName !== "a" || excluded(child)) return [];
+          if (child.tagName !== "a" || tree.isExcluded(child)) return [];
           const candidateHref = link(child, url);
           if (
             !candidateHref ||
@@ -633,7 +864,9 @@ function readInventoryDocument(
           ) {
             return [];
           }
-          if (PORTAL_LINK_LABEL.test(normalizePortalLabel(text(child)))) {
+          if (
+            PORTAL_LINK_LABEL.test(normalizePortalLabel(tree.cleanText(child)))
+          ) {
             return [];
           }
           if (!classifyVacancyHref(candidateHref, url)) {
@@ -653,14 +886,12 @@ function readInventoryDocument(
       if (
         node.tagName === "a" &&
         href &&
-        candidates.some(
-          (prior) => prior.inside.has(node) && prior.href === href,
-        )
+        hasEnclosingSameHrefCandidate(nodeEnter, href)
       ) {
         continue;
       }
-      title = text(heading);
-      const body = text(node);
+      title = tree.cleanText(heading);
+      const body = tree.cleanText(node);
       const hrefClass = href ? classifyVacancyHref(href, url) : null;
       if (!href || !title || (body === title && hrefClass !== "strong_id"))
         continue;
@@ -682,6 +913,12 @@ function readInventoryDocument(
       )
         continue;
     } else {
+      if (node.tagName === "a") {
+        const quickHref = link(node, url);
+        if (quickHref && hasEnclosingSameHrefCandidate(nodeEnter, quickHref)) {
+          continue;
+        }
+      }
       const extracted = extractHeadinglessVacancyCard(
         node,
         children,
@@ -692,9 +929,7 @@ function readInventoryDocument(
       // Avoid overwriting a richer enclosing <li>/<article> card with its inner <a>.
       if (
         node.tagName === "a" &&
-        candidates.some(
-          (prior) => prior.href === extracted.href && prior.inside.has(node),
-        )
+        hasEnclosingSameHrefCandidate(nodeEnter, extracted.href)
       ) {
         continue;
       }
@@ -704,14 +939,24 @@ function readInventoryDocument(
       headinglessLocationHint = extracted.locationHint;
     }
     const paragraphs = children.filter((child) => child.tagName === "p");
-    const isMetaLeaf = (child: Element) =>
-      child !== heading &&
-      (child.tagName === "p" ||
-        child.tagName === "span" ||
-        child.tagName === "div" ||
-        child.tagName === "td" ||
-        /^h[3-6]$/u.test(child.tagName)) &&
-      (!heading || !descendants(child).includes(heading));
+    const isMetaLeaf = (child: Element) => {
+      if (
+        child === heading ||
+        !(
+          child.tagName === "p" ||
+          child.tagName === "span" ||
+          child.tagName === "div" ||
+          child.tagName === "td" ||
+          /^h[3-6]$/u.test(child.tagName)
+        )
+      ) {
+        return false;
+      }
+      if (!heading) return true;
+      const childEnter = tree.enter.get(child)!;
+      const childExit = tree.exit.get(child)!;
+      return !(childEnter < headingEnter && headingEnter <= childExit);
+    };
     const companyNode = heading
       ? (paragraphs.find((child) =>
           /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
@@ -726,9 +971,7 @@ function readInventoryDocument(
             ) ||
               attr(child, "itemprop") === "hiringOrganization"),
         ) ??
-        paragraphs.find(
-          (child) => children.indexOf(child) < children.indexOf(heading),
-        ))
+        paragraphs.find((child) => tree.enter.get(child)! < headingEnter))
       : (paragraphs.find((child) =>
           /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
             attr(child, "class"),
@@ -742,7 +985,7 @@ function readInventoryDocument(
             ) ||
               attr(child, "itemprop") === "hiringOrganization"),
         ));
-    const companyHint = companyNode ? text(companyNode) : "";
+    const companyHint = companyNode ? tree.cleanText(companyNode) : "";
     const locationNode = heading
       ? (paragraphs.find((child) =>
           /(?:^|[-_\s])(?:location|job-location)(?:$|[-_\s])/iu.test(
@@ -758,17 +1001,17 @@ function readInventoryDocument(
             ),
         ) ??
         // Without an employer before the title, this could be the employer.
-        (companyNode && children.indexOf(companyNode) < children.indexOf(heading)
+        (companyNode && tree.enter.get(companyNode)! < headingEnter
           ? paragraphs.find(
               (child) =>
-                children.indexOf(child) > children.indexOf(heading) &&
+                tree.enter.get(child)! > headingEnter &&
                 child !== companyNode &&
-                text(child) !== companyHint,
+                tree.cleanText(child) !== companyHint,
             )
           : undefined))
       : undefined;
     const locationHint = locationNode
-      ? text(locationNode)
+      ? tree.cleanText(locationNode)
       : headinglessLocationHint;
     const existing = cards.get(href);
     const record = publishedCards.get(href);
@@ -793,7 +1036,7 @@ function readInventoryDocument(
       times[0];
     if (timeNode) {
       postedAt ??= publicationDate(attr(timeNode, "datetime")) ?? undefined;
-      postedAtText = text(timeNode) || postedAtText;
+      postedAtText = tree.cleanText(timeNode) || postedAtText;
     }
     if (!postedAtText) {
       for (const child of children) {
@@ -807,7 +1050,7 @@ function readInventoryDocument(
         ) {
           continue;
         }
-        const label = text(child);
+        const label = tree.cleanText(child);
         if (parseRelativePostingDate(label, referenceMs)) {
           postedAtText = label;
           break;
@@ -820,12 +1063,9 @@ function readInventoryDocument(
       ...record,
       url: href,
       title,
-      // Visible and published cards can carry complementary facts. Keep
-      // the original record once, even for nested card markup.
-      text: [
-        clean(pageTextWithoutNoiseOf(node)),
-        ...(inventoryEvidence.get(href) ?? []),
-      ].join("\n\n"),
+      // Populated below once directory wrappers are pruned so large directory
+      // containers never materialize full-page text just to be discarded.
+      text: "",
       sourceId: source.id,
       sourceLabel: source.label,
       ...(companyHint && companyHint.length < 180 ? { companyHint } : {}),
@@ -839,7 +1079,18 @@ function readInventoryDocument(
       // Profession screening reads the title, so an age or sponsored badge is not a new decision.
       cardFingerprint: fingerprint(title.trim().toLowerCase()),
     });
-    candidates.push({ node, href, title, inside: new Set(children) });
+    cardTextNode.set(href, node);
+    const entry: CandidateEntry = {
+      node,
+      href,
+      title,
+      enter: nodeEnter,
+      exit: nodeExit,
+    };
+    candidates.push(entry);
+    const byHref = candidatesByHref.get(href);
+    if (byHref) byHref.push(entry);
+    else candidatesByHref.set(href, [entry]);
   }
   // A "card" holding other vacancy cards is a directory section, such as a
   // category heading over its latest postings. Its link is an index to read
@@ -847,15 +1098,22 @@ function readInventoryDocument(
   const directoryMap = new Map<string, string>();
   const cardDirectories = new Map<string, string[]>();
   const wrappedCandidateNodes = new Set<Element>();
-  for (const outer of candidates) {
-    const wrapped = candidates.filter(
-      (inner) => inner.href !== outer.href && outer.inside.has(inner.node),
-    );
+  for (let i = 0; i < candidates.length; i++) {
+    const outer = candidates[i];
+    if (!outer) continue;
+    const wrapped: CandidateEntry[] = [];
+    for (let j = i + 1; j < candidates.length; j++) {
+      const inner = candidates[j];
+      if (!inner || inner.enter > outer.exit) break;
+      if (inner.href !== outer.href) wrapped.push(inner);
+    }
     if (!wrapped.length) continue;
     cards.delete(outer.href);
+    cardTextNode.delete(outer.href);
     if (
       outer.href !== url &&
-      new URL(outer.href).origin === new URL(url).origin
+      pageOrigin !== null &&
+      URL.parse(outer.href)?.origin === pageOrigin
     ) {
       if (!directoryMap.has(outer.href)) {
         directoryMap.set(outer.href, outer.title);
@@ -868,40 +1126,100 @@ function readInventoryDocument(
       }
     }
   }
+  // Materialize visible card text once for surviving cards (skipping pruned
+  // directory containers and overwritten duplicate cards).
+  for (const [href, node] of cardTextNode) {
+    const card = cards.get(href);
+    if (!card) continue;
+    // Visible and published cards can carry complementary facts. Keep
+    // the original record once, even for nested card markup.
+    card.text = [
+      clean(tree.pageTextWithoutNoise(node)),
+      ...(inventoryEvidence.get(href) ?? []),
+    ].join("\n\n");
+  }
+  const activeCandidates = candidates.filter((candidate) =>
+    cards.has(candidate.href),
+  );
+  const findCandidatesInRange = (
+    startExclusive: number,
+    endInclusive: number,
+  ): CandidateEntry[] => {
+    let lo = 0;
+    let hi = activeCandidates.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const midCandidate = activeCandidates[mid];
+      if (midCandidate && midCandidate.enter <= startExclusive) lo = mid + 1;
+      else hi = mid;
+    }
+    const matches: CandidateEntry[] = [];
+    for (let i = lo; i < activeCandidates.length; i++) {
+      const candidate = activeCandidates[i];
+      if (!candidate || candidate.enter > endInclusive) break;
+      matches.push(candidate);
+    }
+    return matches;
+  };
+  const hasCandidateInRange = (
+    sorted: readonly CandidateEntry[],
+    startExclusive: number,
+    endInclusive: number,
+  ): boolean => {
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const midCandidate = sorted[mid];
+      if (midCandidate && midCandidate.enter <= startExclusive) lo = mid + 1;
+      else hi = mid;
+    }
+    const first = sorted[lo];
+    return first !== undefined && first.enter <= endInclusive;
+  };
   const viewAllDirectoryLabel =
     /^(?:view|see|browse|show)\s+all\s+.{0,80}\b(?:jobs|roles|positions|vacancies|openings)\b/iu;
-  for (const node of nodes) {
-    if (excluded(node) || node.tagName !== "section") continue;
-    const sectionChildren = descendants(node);
-    const inside = new Set(sectionChildren);
-    const wrapped = candidates.filter(
-      (inner) => cards.has(inner.href) && inside.has(inner.node),
-    );
-    if (!wrapped.length) continue;
-    const hasNestedCardSection = sectionChildren.some((child) => {
-      if (child.tagName !== "section") return false;
-      const nested = new Set(descendants(child));
-      return wrapped.some((inner) => nested.has(inner.node));
-    });
-    if (hasNestedCardSection) continue;
-    for (const child of sectionChildren) {
-      if (child.tagName !== "a" || excluded(child)) continue;
-      const label = text(child);
-      if (!viewAllDirectoryLabel.test(label)) continue;
-      const href = link(child, url);
-      if (
-        !href ||
-        href === url ||
-        cards.has(href) ||
-        new URL(href).origin !== new URL(url).origin
-      )
-        continue;
-      if (!directoryMap.has(href)) directoryMap.set(href, label);
-      for (const inner of wrapped) {
-        wrappedCandidateNodes.add(inner.node);
-        const owners = cardDirectories.get(inner.href) ?? [];
-        if (!owners.includes(href)) owners.push(href);
-        cardDirectories.set(inner.href, owners);
+  if (activeCandidates.length > 0) {
+    for (let secEnter = 0; secEnter < nodes.length; secEnter++) {
+      if (tree.excludedFlag[secEnter] === 1) continue;
+      const node = nodes[secEnter];
+      if (!node || node.tagName !== "section") continue;
+      const secExit = tree.exit.get(node)!;
+      const wrapped = findCandidatesInRange(secEnter, secExit);
+      if (!wrapped.length) continue;
+      let hasNestedCardSection = false;
+      for (let i = secEnter + 1; i <= secExit; i++) {
+        const child = nodes[i];
+        if (!child || child.tagName !== "section") continue;
+        const childExit = tree.exit.get(child)!;
+        if (hasCandidateInRange(wrapped, i, childExit)) {
+          hasNestedCardSection = true;
+          break;
+        }
+      }
+      if (hasNestedCardSection) continue;
+      for (let i = secEnter + 1; i <= secExit; i++) {
+        if (tree.excludedFlag[i] === 1) continue;
+        const child = nodes[i];
+        if (!child || child.tagName !== "a") continue;
+        const label = tree.cleanText(child);
+        if (!viewAllDirectoryLabel.test(label)) continue;
+        const href = link(child, url);
+        if (
+          !href ||
+          href === url ||
+          cards.has(href) ||
+          pageOrigin === null ||
+          URL.parse(href)?.origin !== pageOrigin
+        )
+          continue;
+        if (!directoryMap.has(href)) directoryMap.set(href, label);
+        for (const inner of wrapped) {
+          wrappedCandidateNodes.add(inner.node);
+          const owners = cardDirectories.get(inner.href) ?? [];
+          if (!owners.includes(href)) owners.push(href);
+          cardDirectories.set(inner.href, owners);
+        }
       }
     }
   }
@@ -933,38 +1251,38 @@ function readInventoryDocument(
         (node) => node.tagName === "main" || attr(node, "role") === "main",
       ) ?? nodes.find((node) => node.tagName === "body");
     const otherCards = new Set(candidates.map(({ node }) => node));
-    const content = (root ? descendants(root) : nodes).filter(
+    const content = (root ? tree.descendantsOf(root) : nodes).filter(
       (node) => !isInsideSkippedSubtree(node, otherCards),
     );
     const headings = content.filter(
-      (node) => node.tagName === "h1" && text(node),
+      (node) => node.tagName === "h1" && tree.cleanText(node),
     );
     const hasJobSections = content.some(
       (node) =>
         /^h[2-4]$/u.test(node.tagName) &&
         /(?:about (?:the |this )?(?:role|job|position)|job description|responsibilities|requirements|qualifications|what you|aufgaben|anforderungen|vos missions|profil recherch)/iu.test(
-          text(node),
+          tree.cleanText(node),
         ),
     );
     const hasApplyAction = content.some(
       (node) =>
         (node.tagName === "a" || node.tagName === "button") &&
         /^(?:apply(?: now| for (?:this |the )?(?:job|role|position))?|bewerben|jetzt bewerben|postuler|solicitar|応募する)$/iu.test(
-          text(node).trim(),
+          tree.cleanText(node).trim(),
         ),
     );
     const heading = headings.length === 1 ? headings[0] : undefined;
     if (heading && hasJobSections && hasApplyAction) {
-      const title = text(heading),
+      const title = tree.cleanText(heading),
         body = root ? clean(textOfSkipping(root, otherCards)) : "";
       const field = (name: RegExp) =>
         content.find(
           (node) =>
-            !excluded(node) &&
+            !tree.isExcluded(node) &&
             name.test(
               [attr(node, "class"), attr(node, "itemprop")].join(" "),
             ) &&
-            text(node).length < 180,
+            tree.cleanText(node).length < 180,
         );
       const siblings = heading.parentNode?.childNodes ?? [];
       const preceding = siblings
@@ -974,7 +1292,9 @@ function readInventoryDocument(
       // Many vacancies put employer and location together immediately above the title.
       // Read that observed byline, never the site's header or branding.
       const byline =
-        preceding?.tagName === "p" ? text(preceding).split(/\s+[·|]\s+/u) : [];
+        preceding?.tagName === "p"
+          ? tree.cleanText(preceding).split(/\s+[·|]\s+/u)
+          : [];
       const employer = field(
         /(?:^|[\s_-])(?:company|employer|hiringOrganization)(?:$|[\s_-])/iu,
       );
@@ -988,12 +1308,12 @@ function readInventoryDocument(
           bylineEmployer,
         );
       const companyHint = employer
-        ? text(employer)
+        ? tree.cleanText(employer)
         : hasEmployerByline
           ? bylineEmployer
           : undefined;
       const locationHint = place
-        ? text(place)
+        ? tree.cleanText(place)
         : hasEmployerByline
           ? byline[1]
           : undefined;
@@ -1024,7 +1344,9 @@ function readInventoryDocument(
   // These are navigation semantics, never a site-specific URL builder.
   const moreLabel = (node: Element) =>
     /^(?:(?:load|show|view|see)\s+(?:\d+\s+)?more(?:\s+(?:jobs|roles|positions|vacancies|opportunities|results))?|more\s+(?:jobs|roles|positions|vacancies|opportunities|results)|next(?:\s+(?:page|results|jobs|positions|vacancies))?)(?:\s*[→›»]+)?$/iu.test(
-      (attr(node, "aria-label") || text(node)).replace(/\s+/gu, " ").trim(),
+      (attr(node, "aria-label") || tree.cleanText(node))
+        .replace(/\s+/gu, " ")
+        .trim(),
     );
   const unavailable = (node: Element) => {
     for (
@@ -1045,9 +1367,9 @@ function readInventoryDocument(
     }
     return false;
   };
-  for (const node of nodes.filter((node) => node.tagName === "a")) {
-    if (unavailable(node)) continue;
-    const label = text(node).toLowerCase();
+  for (const node of nodes) {
+    if (node.tagName !== "a" || unavailable(node)) continue;
+    const label = tree.cleanText(node).toLowerCase();
     let parent = node.parentNode;
     let inNavigation = false;
     while (parent && element(parent)) {
@@ -1062,7 +1384,8 @@ function readInventoryDocument(
     const isNumbered = inNavigation && /^\d+$/u.test(label);
     if (!isSequential && !isNumbered) continue;
     const href = link(node, url);
-    if (!href || new URL(href).origin !== new URL(url).origin) continue;
+    if (!href || pageOrigin === null || URL.parse(href)?.origin !== pageOrigin)
+      continue;
     if (isSequential) {
       // Discard self-links (e.g. a disabled/current "Next" placeholder) so they
       // cannot mask valid numbered forward links.
@@ -1151,7 +1474,7 @@ function readInventoryDocument(
     .filter(
       (node) =>
         node.tagName === "a" &&
-        PORTAL_LINK_LABEL.test(normalizePortalLabel(text(node))),
+        PORTAL_LINK_LABEL.test(normalizePortalLabel(tree.cleanText(node))),
     )
     .flatMap((node) => {
       const href = link(node, url);
@@ -1161,7 +1484,7 @@ function readInventoryDocument(
   if (!cards.size) {
     const seenEmbedded = new Set<string>();
     for (const node of nodes) {
-      if (excluded(node)) continue;
+      if (tree.isExcluded(node)) continue;
       const candidate =
         node.tagName === "iframe"
           ? urlAttr(node, "src", url)
@@ -1184,9 +1507,9 @@ function readInventoryDocument(
     for (const heading of nodes.filter(
       (node) =>
         /^h[1-6]$/u.test(node.tagName) &&
-        !excluded(node) &&
+        !tree.isExcluded(node) &&
         /^(?:openings|jobs|positions|vacancies|opportunities)(?: by| in| across)\b/iu.test(
-          text(node),
+          tree.cleanText(node),
         ),
     )) {
       const parent = heading.parentNode;
@@ -1195,13 +1518,13 @@ function readInventoryDocument(
       for (const sibling of siblings.slice(siblings.indexOf(heading) + 1)) {
         if (!element(sibling)) continue;
         if (!["ul", "ol"].includes(sibling.tagName)) break;
-        const anchors = descendants(sibling).filter(
-          (node) => node.tagName === "a" && !excluded(node),
-        );
+        const anchors = tree
+          .descendantsOf(sibling)
+          .filter((node) => node.tagName === "a" && !tree.isExcluded(node));
         // Counts distinguish opening directories from ordinary editorial lists.
         if (
           anchors.length < 2 ||
-          !anchors.every((node) => /\d+\)?\s*$/u.test(text(node)))
+          !anchors.every((node) => /\d+\)?\s*$/u.test(tree.cleanText(node)))
         )
           break;
         for (const anchor of anchors) {
@@ -1210,7 +1533,8 @@ function readInventoryDocument(
             href &&
             href !== url &&
             !samePageAnchor(href, url) &&
-            new URL(href).origin === new URL(url).origin
+            pageOrigin !== null &&
+            URL.parse(href)?.origin === pageOrigin
           )
             portals.push(href);
         }
@@ -1266,11 +1590,22 @@ function cleanListingText(rawText: string): string {
 // Keep the expansion next to its label, including after a tooltip widget
 // has moved the native title into a data attribute.
 function tooltipText(node: Element, inner?: string): string {
-  const title =
-    attr(node, "title") ||
-    attr(node, "data-bs-original-title") ||
-    attr(node, "data-original-title") ||
-    attr(node, "data-bs-title");
+  if (node.attrs.length === 0) return "";
+  let title = "";
+  for (const a of node.attrs) {
+    if (
+      a.name === "title" ||
+      a.name === "data-bs-original-title" ||
+      a.name === "data-original-title" ||
+      a.name === "data-bs-title"
+    ) {
+      if (a.name === "title" && a.value) {
+        title = a.value;
+        break;
+      }
+      if (!title && a.value) title = a.value;
+    }
+  }
   if (!title) return "";
   const detail = (title.includes("<") ? htmlToPlainText(title) : title)
     .trim()
@@ -1300,12 +1635,15 @@ function textOfSkipping(node: Node, skipped: ReadonlySet<Element>): string {
 function isNonSemanticChromeContainer(
   node: Element,
   protectedAncestors: ReadonlySet<Node>,
+  tree: TreeIndex,
 ): boolean {
   const isChromeContainer = CHROME_CONTAINER_TAGS.has(node.tagName);
   const isPromoContainer = PROMO_CONTAINER_TAGS.has(node.tagName);
   if (!isChromeContainer && !isPromoContainer) return false;
   if (protectedAncestors.has(node)) return false;
-  const subNodes = descendants(node).filter((child) => !excluded(child));
+  const subNodes = tree
+    .descendantsOf(node)
+    .filter((child) => !tree.isExcluded(child));
   if (
     subNodes.some(
       (child) =>
@@ -1315,19 +1653,19 @@ function isNonSemanticChromeContainer(
         child.tagName === "iframe" ||
         ((child.tagName === "a" || child.tagName === "button") &&
           APPLY_ACTION_LABEL_PATTERN.test(
-            attr(child, "aria-label") || text(child),
+            attr(child, "aria-label") || tree.cleanText(child),
           )),
     )
   )
     return false;
-  const nodeText = text(node);
+  const nodeText = tree.cleanText(node);
   if (!nodeText) return false;
   const anchors = subNodes.filter((child) => child.tagName === "a");
   const anchorCount = anchors.length + (node.tagName === "a" ? 1 : 0);
   const linkTextLen =
     node.tagName === "a"
       ? nodeText.length
-      : anchors.reduce((sum, anchor) => sum + text(anchor).length, 0);
+      : anchors.reduce((sum, anchor) => sum + tree.cleanText(anchor).length, 0);
   const nonLinkTextLen = Math.max(0, nodeText.length - linkTextLen);
   const linkRatio = linkTextLen / nodeText.length;
 
@@ -1375,6 +1713,7 @@ function isNonSemanticChromeContainer(
 function collectNonSemanticChrome(
   root: Element,
   protectedAncestors: ReadonlySet<Node>,
+  tree: TreeIndex,
 ): Set<Element> {
   const skipped = new Set<Element>();
   const stack: Element[] = [];
@@ -1382,13 +1721,13 @@ function collectNonSemanticChrome(
     if (!("childNodes" in parent)) return;
     for (let index = parent.childNodes.length - 1; index >= 0; index -= 1) {
       const child = parent.childNodes[index];
-      if (child && element(child) && !ignoredElement(child)) stack.push(child);
+      if (child && element(child) && !tree.isExcluded(child)) stack.push(child);
     }
   };
   pushChildren(root);
   while (stack.length > 0) {
     const current = stack.pop()!;
-    if (isNonSemanticChromeContainer(current, protectedAncestors)) {
+    if (isNonSemanticChromeContainer(current, protectedAncestors, tree)) {
       skipped.add(current);
       continue;
     }
@@ -1546,16 +1885,19 @@ export function readListingHtml(
     )
     .replace(/<(?:link|meta)(?=[\s/>])[^>]*\/?>/giu, " ");
   const doc = parse(visibleHtml),
-    allNodes = descendants(doc),
-    nodes = allNodes.filter((node) => !excluded(node));
+    tree = indexTree(doc),
+    allNodes = tree.nodes,
+    nodes = allNodes.filter((node) => !tree.isExcluded(node));
   const articles = nodes.filter((node) => node.tagName === "article");
   const normalizedExpectedTitle = expectedTitle.trim().toLowerCase();
   const article = articles.find((node) =>
-    descendants(node).some(
-      (child) =>
-        child.tagName === "h1" &&
-        text(child).toLowerCase() === normalizedExpectedTitle,
-    ),
+    tree
+      .descendantsOf(node)
+      .some(
+        (child) =>
+          child.tagName === "h1" &&
+          tree.cleanText(child).toLowerCase() === normalizedExpectedTitle,
+      ),
   );
   const rows = pageUrl ? publishedRowGroup(nodes, pageUrl) : undefined;
   const semanticRoot =
@@ -1570,19 +1912,20 @@ export function readListingHtml(
   const chromeScope =
     semanticRoot ?? nodes.find((node) => node.tagName === "body");
   if (chromeScope) {
-    const scopeNodes = descendants(chromeScope).filter(
-      (node) => !excluded(node),
-    );
+    const scopeNodes = tree
+      .descendantsOf(chromeScope)
+      .filter((node) => !tree.isExcluded(node));
     const h1s = scopeNodes.filter(
-      (node) => node.tagName === "h1" && text(node).length > 0,
+      (node) => node.tagName === "h1" && tree.cleanText(node).length > 0,
     );
     const anchorHeading =
       (normalizedExpectedTitle
         ? (h1s.find(
-            (node) => text(node).toLowerCase() === normalizedExpectedTitle,
+            (node) =>
+              tree.cleanText(node).toLowerCase() === normalizedExpectedTitle,
           ) ??
           h1s.find((node) =>
-            text(node).toLowerCase().includes(normalizedExpectedTitle),
+            tree.cleanText(node).toLowerCase().includes(normalizedExpectedTitle),
           ))
         : undefined) ?? (h1s.length === 1 ? h1s[0] : undefined);
     const protectedAncestors = new Set<Node>();
@@ -1594,27 +1937,34 @@ export function readListingHtml(
     ) {
       protectedAncestors.add(current);
     }
-    skippedChrome = collectNonSemanticChrome(chromeScope, protectedAncestors);
+    skippedChrome = collectNonSemanticChrome(
+      chromeScope,
+      protectedAncestors,
+      tree,
+    );
     if (rows) skipRowNavigation(rows, skippedChrome);
     if (!semanticRoot) {
       root = findHeadingFallbackRoot(chromeScope, anchorHeading, skippedChrome);
     }
   }
-  const rootNodes = descendants(root).filter(
-    (node) => !excluded(node) && !isInsideSkippedSubtree(node, skippedChrome),
-  );
+  const rootNodes = tree
+    .descendantsOf(root)
+    .filter(
+      (node) =>
+        !tree.isExcluded(node) && !isInsideSkippedSubtree(node, skippedChrome),
+    );
   // A site can mount the job title above its main description. A matching
   // heading still signals that the page has rendered, even outside <main>.
   const detailHeading = !!rows || allNodes.some(
     (node) =>
       node.tagName === "h1" &&
       !excluded(node, true, true) &&
-      text(node).toLowerCase() === normalizedExpectedTitle,
+      tree.cleanText(node).toLowerCase() === normalizedExpectedTitle,
   );
   const bodyText =
     skippedChrome.size > 0
       ? clean(textOfSkipping(root, skippedChrome))
-      : text(root);
+      : tree.cleanText(root);
   let description = cleanListingText(bodyText);
   // Rendered text can supply missing prose from frames. Choose the body
   // before adding tooltip labels, which don't count as rendered prose.
@@ -1677,26 +2027,36 @@ function isHiddenOrNoiseNode(
   if (PAGE_NOISE_IGNORED_TAGS.has(node.tagName)) return true;
   if (stripNavAndFooter && (node.tagName === "nav" || node.tagName === "footer"))
     return true;
+  const attrs = node.attrs;
   // A closed <dialog> is hidden by default in HTML; preserve <dialog open>.
-  if (node.tagName === "dialog" && !node.attrs.some((a) => a.name === "open")) {
+  if (node.tagName === "dialog" && !attrs.some((a) => a.name === "open")) {
     return true;
   }
+  if (attrs.length === 0) return false;
+  let style = "";
+  let marker = "";
+  for (const a of attrs) {
+    if (a.name === "hidden") return true;
+    if (a.name === "aria-hidden" && a.value === "true") return true;
+    if (a.name === "style") style = a.value;
+    else if (
+      a.name === "id" ||
+      a.name === "class" ||
+      a.name === "data-testid" ||
+      a.name === "aria-label"
+    ) {
+      if (a.value) marker = marker ? `${marker} ${a.value}` : a.value;
+    }
+  }
   if (
-    node.attrs.some((a) => a.name === "hidden") ||
-    attr(node, "aria-hidden") === "true" ||
+    style.length > 0 &&
     /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
-      attr(node, "style"),
+      style,
     )
   ) {
     return true;
   }
-  const marker = [
-    attr(node, "id"),
-    attr(node, "class"),
-    attr(node, "data-testid"),
-    attr(node, "aria-label"),
-  ].join(" ");
-  if (COOKIE_CONSENT_ATTR_PATTERN.test(marker)) {
+  if (marker.length > 0 && COOKIE_CONSENT_ATTR_PATTERN.test(marker)) {
     const subNodes = descendants(node);
     const hasProtectedContent = subNodes.some(
       (child) =>

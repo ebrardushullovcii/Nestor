@@ -2310,12 +2310,11 @@ function linkCandidateMatchesWorkspace(
   profile: CandidateProfile,
   candidate: ResumeImportFieldCandidate,
 ): boolean {
-  const rawUrl = isObject(candidate.value)
-    ? candidate.value.url
-    : candidate.value;
-  const normalizedUrl = normalizeLinkForComparison(rawUrl);
+  const normalizedUrl = linkRecordUrl(candidate);
   return Boolean(
-    normalizedUrl && savedProfileLinkUrls(profile).has(normalizedUrl),
+    normalizedUrl &&
+    (savedProfileLinkUrls(profile).has(normalizedUrl) ||
+      savedProjectUrls(profile).has(normalizedUrl)),
   );
 }
 
@@ -3247,6 +3246,54 @@ function resolveRedundantFreshStartNamePartCandidates(
 }
 
 export const DUPLICATE_LINK_REASON = "duplicate_link_candidate";
+export const EMPTY_VALUE_REASON = "empty_value_candidate";
+
+/**
+ * A suggestion with nothing in it: no value, an empty string or list, or a
+ * record whose every field is empty. The model reports a field it found no
+ * answer for this way (`employmentTypes: null`, "omitted"). Kept for review it
+ * became an empty card whose Confirm saved nothing.
+ */
+export function isEmptyCandidateValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (typeof value === "number" || typeof value === "boolean") return false;
+  if (Array.isArray(value)) return value.every(isEmptyCandidateValue);
+  if (isObject(value)) {
+    return Object.entries(value).every(
+      ([key, entry]) =>
+        key === "id" ||
+        key === "isDraft" ||
+        key.endsWith("Id") ||
+        key.endsWith("Ids") ||
+        isEmptyCandidateValue(entry),
+    );
+  }
+  return false;
+}
+
+const PROJECT_URL_KEYS = ["projectUrl", "repositoryUrl", "caseStudyUrl"];
+
+/** The comparable URL of a link record suggestion, if it has one. */
+function linkRecordUrl(candidate: ResumeImportFieldCandidate): string | null {
+  if (candidate.target.section !== "link") return null;
+  return normalizeLinkForComparison(
+    isObject(candidate.value) ? candidate.value.url : candidate.value,
+  );
+}
+
+function projectUrlsOf(value: unknown): string[] {
+  if (!isObject(value)) return [];
+  return PROJECT_URL_KEYS.flatMap((key) => {
+    const url = normalizeLinkForComparison(value[key]);
+    return url ? [url] : [];
+  });
+}
+
+/** Every URL a saved project already shows, so a link never repeats one. */
+function savedProjectUrls(profile: CandidateProfile): Set<string> {
+  return new Set(profile.projects.flatMap((project) => projectUrlsOf(project)));
+}
 
 const GENERIC_LINK_KEYS = new Set(["portfolioUrl", "personalWebsiteUrl"]);
 const NAMED_LINK_KEYS = ["linkedinUrl", "githubUrl"] as const;
@@ -3291,6 +3338,9 @@ function isDuplicateLinkCandidate(
   candidate: ResumeImportFieldCandidate,
   candidates: readonly ResumeImportFieldCandidate[],
 ): boolean {
+  if (candidate.target.section === "link") {
+    return isDuplicateLinkRecordCandidate(candidate, candidates);
+  }
   if (
     candidate.target.section !== "contact" ||
     !GENERIC_LINK_KEYS.has(candidate.target.key)
@@ -3313,6 +3363,40 @@ function isDuplicateLinkCandidate(
       (NAMED_LINK_KEYS as readonly string[]).includes(other.target.key) &&
       normalizeLinkForComparison(other.value) === value,
   );
+}
+
+/**
+ * A link record is one more card in Profile > Links, so the same address must
+ * not arrive twice. Readings compare by normalized URL (scheme, `www.`, case
+ * and end slash ignored): `https://site.example/` and `site.example` read as
+ * two links and the Portfolio card appeared twice. A link that repeats a
+ * project's own URL or a contact link proposed in the same run adds nothing:
+ * the resume's project links had been cloned into "Other" links. Among link
+ * readings of one URL, the strongest one stays.
+ */
+function isDuplicateLinkRecordCandidate(
+  candidate: ResumeImportFieldCandidate,
+  candidates: readonly ResumeImportFieldCandidate[],
+): boolean {
+  const url = linkRecordUrl(candidate);
+  if (!url) return false;
+  const ownIndex = candidates.indexOf(candidate);
+  return candidates.some((other, index) => {
+    if (other === candidate || other.id === candidate.id) return false;
+    if (other.target.section === "project") {
+      return projectUrlsOf(other.value).includes(url);
+    }
+    if (
+      other.target.section === "contact" &&
+      [...NAMED_LINK_KEYS, ...GENERIC_LINK_KEYS].includes(other.target.key)
+    ) {
+      return normalizeLinkForComparison(other.value) === url;
+    }
+    if (linkRecordUrl(other) !== url) return false;
+    const otherScore = candidateScore(other);
+    const ownScore = candidateScore(candidate);
+    return otherScore > ownScore || (otherScore === ownScore && index < ownIndex);
+  });
 }
 
 /**
@@ -3558,6 +3642,19 @@ export function reconcileCandidates(
   const candidatesForGrouping: ResumeImportFieldCandidate[] = [];
 
   for (const candidate of normalizedCandidates) {
+    if (isEmptyCandidateValue(candidate.value)) {
+      resolved.push(
+        applyCandidateResolution(
+          profile,
+          searchPreferences,
+          candidate,
+          "rejected",
+          EMPTY_VALUE_REASON,
+        ),
+      );
+      continue;
+    }
+
     if (!hasMeaningfulRecordValue(candidate)) {
       resolved.push(
         applyCandidateResolution(

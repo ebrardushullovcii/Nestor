@@ -375,9 +375,21 @@ export function validateAnswer(
     if (!chosen) throw new Error("Choose a valid answer for this question.");
     return JSON.stringify(chosen);
   }
+  if (!answer) throw new Error("Choose a valid answer for this question.");
+  if (task.input === "boolean") {
+    const exactOption = options.find((option) => option === answer);
+    if (exactOption) return exactOption;
+    const lower = answer.toLocaleLowerCase();
+    const caseOption = options.find(
+      (option) => option.toLocaleLowerCase() === lower,
+    );
+    if (caseOption) return caseOption;
+    if (lower === "yes" || lower === "no") {
+      return lower === "yes" ? "Yes" : "No";
+    }
+    throw new Error("Choose a valid answer for this question.");
+  }
   if (
-    !answer ||
-    (task.input === "boolean" && !["Yes", "No"].includes(answer)) ||
     (task.input === "choice" && !options.includes(answer)) ||
     (task.input === "number" && !Number.isFinite(Number(answer)))
   )

@@ -59,6 +59,7 @@ import {
   useAssistant,
 } from "./assistant-provider";
 import { useAssistantConversation } from "./use-assistant-conversation";
+import { useAiConnectionState } from "../components/ai-connection-status";
 
 /**
  * A transcript scrolled away from its start slides under an opaque top edge
@@ -555,6 +556,16 @@ function AssistantSidebarPanel() {
       );
     },
   });
+  // "No API key yet" is a setup step, not an outage: say what to do and
+  // where, and hold Send until the AI can answer.
+  const aiConnection = useAiConnectionState();
+  const needsAiSetup = Boolean(
+    state.status &&
+      !state.status.available &&
+      !state.status.scripted &&
+      aiConnection &&
+      !aiConnection.effective.hasApiKey,
+  );
   const { draft, active, edit } = useComposerDraft(
     state.conversationId,
     selection,
@@ -878,7 +889,7 @@ function AssistantSidebarPanel() {
     extraMentions: AssistantEntityRef[] = [],
   ) => {
     const message = value.trim();
-    if (!message || !assistant) return;
+    if (!message || !assistant || needsAiSetup) return;
     // Too long to send: keep the text and say so, instead of losing it.
     if (message.length > ASSISTANT_MESSAGE_MAX_CHARS) return;
     const chat = active.current;
@@ -1312,7 +1323,28 @@ function AssistantSidebarPanel() {
         ) : null}
         {/* A failed turn already says this as its reply; the banner only
             warns before a message is sent. */}
-        {state.status && !state.status.available && !lastReplyIsOutage ? (
+        {needsAiSetup ? (
+          <div
+            className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-(--surface-panel-shell-border) px-3 py-2 text-(length:--text-small) text-(--warning-text)"
+            data-assistant-needs-ai-setup
+            role="status"
+          >
+            <span className="min-w-0 flex-1">
+              AI isn’t set up yet. Choose a provider and add an API key to
+              start chatting.
+            </span>
+            <button
+              className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 font-medium text-(--link) transition-colors hover:text-(--link-hover) focus-ring"
+              data-assistant-ai-settings
+              onClick={() =>
+                void showScreen("/job-finder/settings#settings-ai-behavior")
+              }
+              type="button"
+            >
+              AI settings
+            </button>
+          </div>
+        ) : state.status && !state.status.available && !lastReplyIsOutage ? (
           <p
             className="shrink-0 border-b border-(--surface-panel-shell-border) px-3 py-2 text-(length:--text-small) text-muted-foreground"
             data-assistant-outage
@@ -1355,7 +1387,11 @@ function AssistantSidebarPanel() {
               <div className="flex flex-wrap gap-1.5" data-assistant-starters>
                 {starters.map((starter) => (
                   <button
-                    className="rounded-full border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-primary/40 hover:bg-accent focus-ring"
+                    className="rounded-full border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-primary/40 hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-muted-foreground disabled:opacity-60 disabled:hover:border-(--surface-panel-border) disabled:hover:bg-(--surface-panel)"
+                    // While the AI service is unreachable (the banner above
+                    // says so) a starter could only fail; it comes back
+                    // when the service does.
+                    disabled={Boolean(state.status && !state.status.available)}
                     key={starter}
                     onClick={() => {
                       if (hasUnsentWork(active.current.draft)) {
@@ -1681,7 +1717,9 @@ function AssistantSidebarPanel() {
             }}
             onKeyDown={onComposerKeyDown}
             placeholder={
-              viewingArchive
+              needsAiSetup
+                ? "Add an API key in AI settings to start chatting"
+                : viewingArchive
                 ? "This chat is archived. Sending starts a new chat."
                 : running
                   ? "Add to what I'm doing, or ask something else"
@@ -1724,6 +1762,7 @@ function AssistantSidebarPanel() {
               )}
               data-assistant-send
               disabled={
+                needsAiSetup ||
                 attaching > 0 ||
                 !text.trim() ||
                 text.trim().length > ASSISTANT_MESSAGE_MAX_CHARS

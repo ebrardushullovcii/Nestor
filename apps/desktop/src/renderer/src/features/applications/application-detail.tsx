@@ -11,10 +11,14 @@ import {
   type TrackerStatus,
 } from "@nestor/contracts";
 import {
+  ArrowRight,
   Archive,
   ArchiveRestore,
+  Check,
   ExternalLink,
+  FileText,
   Pencil,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -25,13 +29,17 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
 
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { useDetailSwitchMotion } from "@renderer/lib/motion";
 import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
-import { JOB_FINDER_SETTINGS_AI_HREF } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import {
+  JOB_FINDER_SETTINGS_AI_HREF,
+  savedJobHref,
+} from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
@@ -433,6 +441,287 @@ function UnconfirmedSendNote(props: {
   );
 }
 
+const HANDOFF_URL = /https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]]/gu;
+
+/** A long address as its site and a short path, for a link's text. */
+function shortUrlLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./u, "");
+    const path = parsed.pathname.replace(/\/+$/u, "");
+    if (!path) return host;
+    const first = path.split("/").filter(Boolean)[0] ?? "";
+    const more = path.split("/").filter(Boolean).length > 1 || parsed.search;
+    return `${host}/${first}${more ? "/…" : ""}`;
+  } catch {
+    return url.length > 48 ? `${url.slice(0, 45)}…` : url;
+  }
+}
+
+/** Prose with each web address drawn as a short, clickable link. */
+function TextWithLinks(props: { text: string }) {
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of props.text.matchAll(HANDOFF_URL)) {
+    const url = match[0];
+    const at = match.index ?? 0;
+    if (at > last) parts.push(props.text.slice(last, at));
+    parts.push(
+      <button
+        className="inline p-0 text-left font-medium text-foreground underline decoration-current/40 underline-offset-2 hover:decoration-current"
+        data-handoff-link
+        key={`${at}:${url}`}
+        onClick={() => openUrlInJobFinderBrowser(url)}
+        title={url}
+        type="button"
+      >
+        {shortUrlLabel(url)}
+      </button>,
+    );
+    last = at + url.length;
+  }
+  if (last < props.text.length) parts.push(props.text.slice(last));
+  return <>{parts}</>;
+}
+
+/**
+ * A recorded handoff, laid out to scan: its instructions with short links,
+ * then any "Answer sheet:" it carries as one item per line with a copy
+ * button. Only the presentation changes; every word recorded is shown.
+ */
+function HandoffText(props: { text: string }) {
+  const { showToast } = useToast();
+  const marker = /answer sheet:\s*/iu.exec(props.text);
+  if (!marker) return <TextWithLinks text={props.text} />;
+  const lead = props.text.slice(0, marker.index).trim();
+  const rest = props.text.slice(marker.index + marker[0].length);
+  // The sheet runs to the first sentence end that is not inside an address.
+  const end = /\.\s+(?=[A-Z])|\.$/u.exec(rest);
+  const sheet = (end ? rest.slice(0, end.index) : rest).trim();
+  const after = end ? rest.slice(end.index + 1).trim() : "";
+  const items = sheet
+    .split(/,\s+(?=[A-Z])/u)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return (
+    <span className="grid min-w-0 gap-2" data-handoff-text>
+      {lead ? (
+        <span className="min-w-0 break-words">
+          <TextWithLinks text={lead} />
+        </span>
+      ) : null}
+      <span className="grid min-w-0 gap-1" data-handoff-answer-sheet>
+        <span className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium">Answer sheet</span>
+          <Button
+            onClick={() => {
+              void Promise.resolve()
+                .then(() => navigator.clipboard.writeText(items.join("\n")))
+                .then(
+                  () => showToast({ title: "Answer sheet copied" }),
+                  () =>
+                    showToast({
+                      title: "Couldn’t copy the answer sheet",
+                      tone: "warning",
+                    }),
+                );
+            }}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            Copy answers
+          </Button>
+        </span>
+        <ul className="grid min-w-0 gap-0.5 border-l-2 border-(--surface-panel-border) pl-3 text-foreground-soft">
+          {items.map((item, index) => (
+            <li className="min-w-0 break-words" key={`${index}:${item}`}>
+              <TextWithLinks text={item} />
+            </li>
+          ))}
+        </ul>
+      </span>
+      {after ? (
+        <span className="min-w-0 break-words text-foreground-soft">
+          <TextWithLinks text={after} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * Settling an unconfirmed send while the full application record is not on
+ * screen (still reading, or the row came in from Needs you before it): the
+ * same Check with AI / went through / didn't go through actions Apply's
+ * own card offers, plus the way to Needs you, so the pane is never a dead
+ * end. Nothing is sent again from here.
+ */
+function UnconfirmedSendFallback(props: {
+  jobId: number;
+  listingUrl: string | null;
+}) {
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+  const [applicationId, setApplicationId] = useState<{
+    jobId: number;
+    id: number | null;
+  } | null>(null);
+  const [busy, setBusy] = useState<"check_ai" | "sent" | "not_sent" | null>(
+    null,
+  );
+  useEffect(() => {
+    let live = true;
+    void Promise.resolve()
+      .then(() =>
+        window.nestor.jobFinder.applicationsForJobs({ jobIds: [props.jobId] }),
+      )
+      .then((rows) => {
+        if (live) setApplicationId({ jobId: props.jobId, id: rows[0]?.id ?? null });
+      })
+      .catch(() => {
+        if (live) setApplicationId({ jobId: props.jobId, id: null });
+      });
+    return () => {
+      live = false;
+    };
+  }, [props.jobId]);
+  const id = applicationId?.jobId === props.jobId ? applicationId.id : null;
+  const { listingUrl } = props;
+  const canCheck =
+    id !== null &&
+    typeof window.nestor.jobFinder?.checkUncertainSend === "function";
+  const canSettle =
+    id !== null &&
+    typeof window.nestor.jobFinder?.resolveUncertainSend === "function";
+  const checkWithAi = async () => {
+    if (id === null) return;
+    setBusy("check_ai");
+    try {
+      const result = await window.nestor.jobFinder.checkUncertainSend({ id });
+      showToast(
+        !result.checked
+          ? {
+              title: result.summary
+                ? "Couldn’t finish the receipt check."
+                : "It had already moved on.",
+              ...(result.summary ? { description: result.summary } : {}),
+              tone: "warning",
+            }
+          : result.outcome === "submitted"
+            ? {
+                title: "Confirmed sent — moved to Applied.",
+                ...(result.summary ? { description: result.summary } : {}),
+                tone: "success",
+              }
+            : result.outcome === "not_submitted"
+              ? {
+                  title: "Confirmed not sent.",
+                  ...(result.summary ? { description: result.summary } : {}),
+                  tone: "success",
+                }
+              : {
+                  title: "Still uncertain after checking.",
+                  description:
+                    result.summary ??
+                    "Check your email or the employer site, then mark the outcome.",
+                  tone: "warning",
+                },
+      );
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const settle = async (sent: boolean) => {
+    if (id === null) return;
+    setBusy(sent ? "sent" : "not_sent");
+    try {
+      const done = await window.nestor.jobFinder.resolveUncertainSend({
+        id,
+        sent,
+      });
+      showToast(
+        done
+          ? sent
+            ? { title: "Moved to Applied", tone: "success" }
+            : { title: "Marked as not sent", tone: "success" }
+          : { title: "It had already moved on.", tone: "warning" },
+      );
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="grid min-w-0 gap-2" data-unconfirmed-send-fallback>
+      <p className="min-w-0 break-words text-sm text-foreground-soft">
+        {canCheck
+          ? "Use “Check with AI” to check without resending, or check the employer’s site and your email, then mark what you find."
+          : WORK_HINT.uncertain}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {canCheck ? (
+          <Button
+            disabled={busy !== null}
+            onClick={() => void checkWithAi()}
+            pending={busy === "check_ai"}
+            size="toolbar"
+          >
+            <Sparkles aria-hidden />
+            Check with AI
+          </Button>
+        ) : null}
+        {listingUrl ? (
+          <Button
+            disabled={busy !== null}
+            onClick={() => openUrlInJobFinderBrowser(listingUrl)}
+            size="toolbar"
+            variant={canCheck ? "outline" : "primary"}
+          >
+            <ExternalLink aria-hidden />
+            Check site
+          </Button>
+        ) : null}
+        {canSettle ? (
+          <>
+            <Button
+              disabled={busy !== null}
+              onClick={() => void settle(true)}
+              pending={busy === "sent"}
+              size="toolbar"
+              variant="outline"
+            >
+              <Check aria-hidden />
+              It went through
+            </Button>
+            <Button
+              disabled={busy !== null}
+              onClick={() => void settle(false)}
+              pending={busy === "not_sent"}
+              size="toolbar"
+              variant="outline"
+            >
+              <X aria-hidden />
+              It didn’t go through
+            </Button>
+          </>
+        ) : null}
+        <Button
+          onClick={() => void navigate("/job-finder/actions")}
+          size="toolbar"
+          variant="ghost"
+        >
+          <ArrowRight aria-hidden />
+          Open in Needs you
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function PendingReceiptCheck({
   offline,
   checkAt,
@@ -497,6 +786,7 @@ export function ApplicationDetail(props: {
   const regionId = useListDetailRegionId();
   const detailId = props.id ?? regionId;
   const timelineHeadingId = useId();
+  const navigate = useNavigate();
   const offline = useDeviceOffline();
   const framed = props.framed ?? true;
   const headerClass = cn(
@@ -811,17 +1101,29 @@ export function ApplicationDetail(props: {
       <header className={headerClass}>
         <div className="flex min-w-0 items-start gap-3">
           <ApplicationTitle job={row} />
-          {!hideListingLink ? (
+          <div className="flex shrink-0 items-center gap-1">
             <Button
-              className="shrink-0"
-              onClick={() => openUrlInJobFinderBrowser(job.url)}
+              data-open-resume
+              onClick={() => void navigate(savedJobHref(job.id, "shortlisted"))}
               size="toolbar"
+              title="Open resume and cover letter in Shortlisted"
+              type="button"
               variant="ghost"
             >
-              <ExternalLink aria-hidden />
-              Listing
+              <FileText aria-hidden />
+              Resume
             </Button>
-          ) : null}
+            {!hideListingLink ? (
+              <Button
+                onClick={() => openUrlInJobFinderBrowser(job.url)}
+                size="toolbar"
+                variant="ghost"
+              >
+                <ExternalLink aria-hidden />
+                Listing
+              </Button>
+            ) : null}
+          </div>
         </div>
 
         {row.archivedAt ? (
@@ -888,6 +1190,11 @@ export function ApplicationDetail(props: {
                 offline={offline}
                 checkAt={work?.application.receiptCheckAt ?? row.receiptCheckAt}
               />
+            ) : effectiveWork === "uncertain" && !work ? (
+              <UnconfirmedSendFallback
+                jobId={job.id}
+                listingUrl={applicationPageUrl(job)}
+              />
             ) : effectiveWork === "failed" ? (
               <div
                 className="grid gap-0.5"
@@ -934,6 +1241,12 @@ export function ApplicationDetail(props: {
               </div>
             ) : (
               <div className="grid gap-0.5">
+                {/* A blocked handoff with its own recorded steps below (and
+                    Apply's action line in the body) says nothing new here. */}
+                {effectiveWork === "blocked" &&
+                work &&
+                row.workError?.trim() &&
+                !stopCopy ? null : (
                 <p
                   className={cn(
                     "min-w-0 whitespace-pre-line break-words text-sm",
@@ -955,6 +1268,7 @@ export function ApplicationDetail(props: {
                             ? MODEL_WAIT_WORDS[modelWait].hint
                             : WORK_HINT[effectiveWork ?? "queued"]}
                 </p>
+                )}
                 {stopCopy?.recovery ? (
                   <p className="min-w-0 break-words text-xs text-foreground-soft">
                     {stopCopy.recovery}
@@ -974,15 +1288,15 @@ export function ApplicationDetail(props: {
             effectiveWork !== "uncertain" &&
             row.work !== "skipped" &&
             !unfilledDeclined ? (
-              <p className="flex min-w-0 max-w-[70ch] items-baseline gap-2 text-sm text-foreground">
+              <div className="flex min-w-0 max-w-[70ch] items-baseline gap-2 text-sm text-foreground">
                 <span
                   aria-hidden="true"
                   className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-(--warning-text)"
                 />
-                <span className="min-w-0 break-words">
-                  {plainApplyReason(row.workError)}
-                </span>
-              </p>
+                <div className="min-w-0 flex-1 break-words">
+                  <HandoffText text={plainApplyReason(row.workError)} />
+                </div>
+              </div>
             ) : null}
           </div>
         ) : (
@@ -1047,6 +1361,11 @@ export function ApplicationDetail(props: {
         <ApplicationWork
           applyUrl={applicationPageUrl(job)}
           details={work}
+          hideActionNeededLine={
+            applyOwned &&
+            effectiveWork === "blocked" &&
+            Boolean(row.workError?.trim())
+          }
           showStop={!applyOwned}
         />
 

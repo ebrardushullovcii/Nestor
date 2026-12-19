@@ -4,13 +4,22 @@ import {
   type RawApplySummaryRow,
 } from "@nestor/contracts";
 import {
+  rememberPrivateMailboxText,
   rememberVerificationSecret,
+  redactVerificationData,
+  traceSafe,
+  wasObservedInPrivateMailbox,
   withVerificationPrivacy,
 } from "@nestor/core/run-trace";
 import { expect, test } from "vitest";
 import { reviewFieldKey } from "./form-replay";
 import { buildApplyFormObservation } from "./page-hands";
 import { questionPrompt } from "./policy-executor";
+import {
+  buildCanonicalProfileIdentity,
+  isApplicantIdentityFieldLabel,
+  isCanonicalProfileIdentityValue,
+} from "./send-outcome-state";
 import { createStepReceiptTracker } from "./step-receipts";
 import type { ApplyFormObservation } from "./types";
 
@@ -272,3 +281,76 @@ test("provenance: a refused write is still Nestor's, a reformatted value is what
     "observed_unverified",
   );
 });
+
+test("profile postal code and short saved answers never exempt emailed verification codes from redaction", () =>
+  withVerificationPrivacy(() => {
+    const identity = buildCanonicalProfileIdentity({
+      firstName: "Robin",
+      middleName: null,
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      preferredDisplayName: null,
+      email: "robin@example.test",
+      secondaryEmail: null,
+      phone: "+49 170 5551234",
+      backupPhone: null,
+      applicationIdentity: {
+        preferredEmail: null,
+        preferredPhone: null,
+        preferredLinkIds: [],
+      },
+    });
+    // Postal code (847291) and short saved answer (1947) are never canonical identity values,
+    // and non-identity / code labels never qualify for identity exemption even for a first name.
+    expect(isCanonicalProfileIdentityValue("847291", identity)).toBe(false);
+    expect(isCanonicalProfileIdentityValue("1947", identity)).toBe(false);
+    expect(isCanonicalProfileIdentityValue("Robin", identity)).toBe(true);
+    expect(isApplicantIdentityFieldLabel("First name")).toBe(true);
+    expect(isApplicantIdentityFieldLabel("Postal code")).toBe(false);
+    expect(isApplicantIdentityFieldLabel("Verification code")).toBe(false);
+    expect(isApplicantIdentityFieldLabel("Additional note A")).toBe(false);
+
+    rememberPrivateMailboxText("Primary code: 847291\nBackup code: 1947");
+    expect(wasObservedInPrivateMailbox("847291")).toBe(true);
+    expect(wasObservedInPrivateMailbox("1947")).toBe(true);
+
+    rememberVerificationSecret("847291", "c0");
+    rememberVerificationSecret("1947", "c1");
+    const redactedPayload = JSON.stringify(
+      redactVerificationData({
+        toolCall: traceSafe({
+          name: "type",
+          arguments: JSON.stringify({
+            ref: "c0",
+            text: "847291",
+            storedFactId: "profile.postalCode",
+          }),
+        }),
+        reviewFilled: [
+          { label: "Additional note A", value: "847291" },
+          { label: "Additional note B", value: "1947" },
+        ],
+      }),
+    );
+    expect(redactedPayload).not.toContain("847291");
+    expect(redactedPayload).not.toContain("1947");
+    expect(redactedPayload).toContain("[code omitted]");
+
+    const tracker = createStepReceiptTracker(RESULT);
+    const observation = {
+      ...page(2, [
+        field(0, "Additional note A", "847291"),
+        field(1, "Additional note B", "1947"),
+      ]),
+      bodyTextExcerpt: "Accepted codes 847291 and 1947.",
+    };
+    tracker.advance(observation, AT);
+    const receipts = tracker.finish(observation, AT);
+    expect(receipts[0]?.instructions).toBe(
+      "Accepted codes [code omitted] and [code omitted].",
+    );
+    const serializedReceipts = JSON.stringify(redactVerificationData(receipts));
+    expect(serializedReceipts).not.toContain("847291");
+    expect(serializedReceipts).not.toContain("1947");
+    return Promise.resolve();
+  }));

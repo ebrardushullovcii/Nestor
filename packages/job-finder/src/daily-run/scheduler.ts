@@ -368,6 +368,17 @@ export function createDailyRunScheduler(
     }
   };
 
+  const readScoringRemainingSync = (
+    activeCycle: DailyRunCycle | null,
+  ): number | undefined => {
+    if (activeCycle?.phase !== "scoring") return undefined;
+    try {
+      return store.fitCounts().checking;
+    } catch {
+      return undefined;
+    }
+  };
+
   const buildState = (): DailyRunState => {
     const schedule = dailyRunStore.readSchedule();
     const activeCycle = dailyRunStore.getActiveCycle();
@@ -385,6 +396,7 @@ export function createDailyRunScheduler(
       : activeCycle?.status === "paused";
     const pauseReason =
       activeRun?.pauseReason ?? activeRun?.activityPauseReason ?? null;
+    const scoringRemaining = readScoringRemainingSync(activeCycle);
     return DailyRunStateSchema.parse({
       schedule,
       activeCycle,
@@ -393,6 +405,7 @@ export function createDailyRunScheduler(
       heldToday,
       applyMode,
       effectiveMinFit: readEffectiveMinFitSync(schedule.minFit),
+      ...(scoringRemaining !== undefined ? { scoringRemaining } : {}),
       paused,
       pauseReason,
     });
@@ -905,6 +918,13 @@ export function createDailyRunScheduler(
         foundCount,
       });
       emitState();
+      // If the person explicitly clicked Stop on the Search owned by this
+      // Daily run (not a scheduler pause), stop the cycle cleanly instead of
+      // silently advancing into scoring/shortlisting/applying.
+      if (finalSearch?.state === "stopped") {
+        run.stopRequested = true;
+        return;
+      }
       if (searchError) throw new Error(searchError);
       return;
     }
@@ -961,9 +981,6 @@ export function createDailyRunScheduler(
       await waitWhilePaused(run);
       if (run.stopRequested || disposed) return;
 
-      if (run.phaseBeforePause !== "shortlisting")
-        setPhase(run, "shortlisting");
-      if (run.stopRequested || disposed) return;
       const settings = await readSettings();
       if (run.stopRequested || disposed) return;
       if (run.paused) continue;
@@ -973,6 +990,8 @@ export function createDailyRunScheduler(
         syncedRevision !== store.fitRevision() ||
         dailyRunStore.hasPendingFits()
       ) {
+        if (run.phaseBeforePause !== "scoring") setPhase(run, "scoring");
+        if (run.stopRequested || disposed) return;
         try {
           syncedRevision = await deps.search.refreshDailyFits(
             run.controller.signal,
@@ -983,6 +1002,9 @@ export function createDailyRunScheduler(
         }
         continue;
       }
+      if (run.phaseBeforePause !== "shortlisting")
+        setPhase(run, "shortlisting");
+      if (run.stopRequested || disposed) return;
       const candidates = eligibleJobs(settings, searchId).filter(
         ({ id }) => !handled.has(id),
       );
@@ -1909,6 +1931,14 @@ export function createDailyRunScheduler(
           armTimer();
           emitState();
         } else if (change.cause === "application") {
+          emitState();
+        } else if (
+          change.cause === "fit" &&
+          activeRun &&
+          activeRun.phaseBeforePause === "scoring" &&
+          !activeRun.paused &&
+          !activeRun.stopRequested
+        ) {
           emitState();
         }
       });

@@ -259,12 +259,15 @@ it.each(listLocalResumeTemplates().map((template) => template.id))(
     });
     expect(html).not.toMatch(/v1\.8\.0\.? Skills used/u);
     expect(html).not.toMatch(/Live on the web\.? Skills used/u);
-    expect(html).toContain(">Shipped · v1.8.0.</li>");
+    expect(html).not.toContain(">Shipped · v1.8.0.</li>");
+    expect(html).toContain('<span class="entry-status">Shipped · v1.8.0</span>');
     expect(html).not.toContain(">Skills used: C++, Electron.</li>");
     expect(html).toContain(
       '<p class="entry-tech-stack"><span class="entry-tech-stack-label">Skills used:</span> C++, Electron</p>',
     );
-    expect(html).toContain(">A schedule tracker.<br />Live on the web</p>");
+    expect(html).toContain('<span class="entry-status">Live on the web</span>');
+    expect(html).toContain('<p class="entry-summary">A schedule tracker.</p>');
+    expect(html).not.toContain("<br />Live on the web");
     expect(html).toContain(
       '<p class="entry-tech-stack"><span class="entry-tech-stack-label">Skills used:</span> Expo</p>',
     );
@@ -423,6 +426,137 @@ describe("@media print pagination and entry headers", () => {
     expect(bodyHtml.match(/AutomatedPros/gu)).toHaveLength(1);
     expect(bodyHtml.match(/Jan 2023 – Present/gu)).toHaveLength(1);
     expect(bodyHtml.match(/<h4\b/gu)).toHaveLength(1);
+  });
+
+  it("separates horizontal header contacts with subtle middots while keeping preview targets intact and leaving stacked headers clean", () => {
+    const multiContact: ResumeRenderDocument = {
+      ...document,
+      contactItems: [
+        { field: "email", text: "alex.morgan@example.test" },
+        { field: "phone", text: "+1 503 555 0100" },
+        { field: "githubUrl", text: "https://github.com/alex-morgan" },
+      ],
+    };
+
+    const classicPreview = renderResumeTemplateHtml(
+      { renderDocument: multiContact, settings, templateId: "classic_ats" },
+      { mode: "preview" },
+    );
+    expect(classicPreview.match(/class="meta-sep"/gu)).toHaveLength(3);
+    expect(classicPreview).toContain('data-resume-target-id="identity:location"');
+    expect(classicPreview).toContain('data-resume-target-id="identity:email"');
+    expect(classicPreview).toContain('data-resume-target-id="identity:phone"');
+    expect(classicPreview).toContain('data-resume-target-id="identity:githubUrl"');
+
+    const stackedExport = renderResumeTemplateHtml({
+      renderDocument: multiContact,
+      settings,
+      templateId: "technical_matrix",
+    });
+    expect(stackedExport).not.toContain('class="meta-sep"');
+  });
+
+  it("groups consecutive same-employer roles visually, renders project status inline, and keeps zero-bullet roles as distinct block rows", () => {
+    const rich = structuredClone(document);
+    rich.sections[3]!.entries.push(
+      {
+        id: "role_ap_1",
+        title: "Chief Experience Officer",
+        subtitle: "AutomatedPros",
+        location: "Remote",
+        dateRange: "2023 – Present",
+        startDate: "2023",
+        endDate: null,
+        isCurrent: true,
+        heading: null,
+        summary: null,
+        bullets: [{ id: "b1", text: "Scaled onboarding." }],
+      },
+      {
+        id: "role_ap_2",
+        title: "Lead Product Engineer",
+        subtitle: "automatedpros",
+        location: "Remote",
+        dateRange: "2021 – 2023",
+        startDate: "2021",
+        endDate: "2023",
+        isCurrent: false,
+        heading: null,
+        summary: null,
+        bullets: [{ id: "b2", text: "Built core platform." }],
+      },
+      {
+        id: "role_early_1",
+        title: "Frontend Developer",
+        subtitle: "Beautyque",
+        location: null,
+        dateRange: "2017 – 2018",
+        startDate: "2017",
+        endDate: "2018",
+        isCurrent: false,
+        heading: null,
+        summary: null,
+        bullets: [],
+      },
+      {
+        id: "role_early_2",
+        title: "Web Developer",
+        subtitle: "Bit by Bit",
+        location: null,
+        dateRange: "2017",
+        startDate: "2017",
+        endDate: "2017",
+        isCurrent: false,
+        heading: null,
+        summary: null,
+        bullets: [],
+      },
+    );
+    rich.sections.push({
+      id: "section_projects",
+      kind: "projects",
+      label: "Projects",
+      text: null,
+      bullets: [],
+      entries: [
+        {
+          id: "proj_dev",
+          title: "Nestor Studio",
+          subtitle: "Creator",
+          location: null,
+          dateRange: null,
+          startDate: null,
+          endDate: null,
+          isCurrent: false,
+          heading: null,
+          summary: "Local-first desktop assistant.\nIn development",
+          bullets: [],
+        },
+      ],
+    });
+
+    const previewHtml = renderResumeTemplateHtml(
+      { renderDocument: rich, settings, templateId: "classic_ats" },
+      { mode: "preview" },
+    );
+    const bodyHtml = previewHtml.split("<body")[1] ?? "";
+    // Adjacent same-employer roles drop the repeated employer name on the second role
+    // while keeping its entry and title click-to-edit attributes intact.
+    expect(bodyHtml.match(/AutomatedPros/giu)).toHaveLength(1);
+    expect(bodyHtml).toContain("entry-grouped-role");
+    expect(bodyHtml).toContain('data-resume-entry-id="role_ap_2"');
+    expect(bodyHtml).toContain(
+      'data-resume-target-id="entry:section_experience:role_ap_2:title"',
+    );
+    // Zero-bullet earlier roles are distinct heading-only block articles separated by newlines.
+    expect(bodyHtml.match(/entry-heading-only/gu)).toHaveLength(2);
+    expect(bodyHtml).toContain("</article>\n");
+    expect(bodyHtml).toContain("</span> <span class=\"entry-meta\">");
+    // Project status renders inline in heading meta with summary click target preserved.
+    expect(bodyHtml).toContain(
+      '<span class="entry-status" data-resume-section-id="section_projects" data-resume-entry-id="proj_dev" data-resume-target-id="entry:section_projects:proj_dev:summary" role="button" tabindex="0">In development</span>',
+    );
+    expect(bodyHtml).not.toContain("<br />In development");
   });
 });
 
