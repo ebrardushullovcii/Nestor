@@ -581,7 +581,7 @@ export function ProfileJobSourcesTab(
       {list.total > 25 ? (
         <nav
           aria-label="Site pages"
-          className="flex items-center justify-between gap-3"
+          className="flex items-center justify-between gap-3 pb-3"
         >
           <Button
             size="sm"

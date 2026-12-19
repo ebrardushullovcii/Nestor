@@ -3,6 +3,7 @@ import type { NeedsYouTriage } from "@nestor/contracts";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { CountFigure, countText } from "@renderer/features/job-lists";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import { AiAccountNeedItem } from "./ai-account-need";
@@ -134,13 +135,16 @@ export function NeedsYouWorkbenchScreen(props: {
   return (
     <LockedScreenLayout
       topContent={
-        <div className="grid gap-3 pb-4">
+        <div className="grid gap-2 pb-3">
           <PageHeader
             actions={<SavedAnswersLink />}
             description={
               triage && work && actionable !== null && actionable > 0
                 ? [
                     `${actionable.toLocaleString()} waiting for you`,
+                    total !== null && total > actionable
+                      ? `${total.toLocaleString()} individual items`
+                      : null,
                     work.blocked
                       ? `holding up ${work.blocked.toLocaleString()} ${work.blocked === 1 ? "application" : "applications"}`
                       : null,
@@ -163,13 +167,32 @@ export function NeedsYouWorkbenchScreen(props: {
             options={[
               {
                 value: "workbench",
-                label:
-                  actionable === null ? "Workbench" : `Workbench ${actionable}`,
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    Workbench
+                    <CountFigure
+                      count={actionable ?? 0}
+                      known={Boolean(known && actionable !== null)}
+                      slot="needs-you:workbench"
+                    />
+                  </span>
+                ),
+                ariaLabel: `Workbench ${countText(actionable ?? 0, Boolean(known && actionable !== null))}`,
               },
               { value: "application", label: "By application" },
               {
                 value: "list",
-                label: total === null ? "All items" : `All items ${total}`,
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    All items
+                    <CountFigure
+                      count={total ?? 0}
+                      known={Boolean(known && total !== null)}
+                      slot="needs-you:tasks"
+                    />
+                  </span>
+                ),
+                ariaLabel: `All items ${countText(total ?? 0, Boolean(known && total !== null))}`,
               },
             ]}
             value={props.byApplication ? "application" : "workbench"}

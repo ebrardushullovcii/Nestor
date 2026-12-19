@@ -23,7 +23,7 @@ export type NoteTone = "neutral" | "warning" | "critical";
  * rows of amber text read as one alarm and hid which line needed the person.
  */
 export const NOTE_ROW_CLASS =
-  "flex min-w-0 flex-1 gap-2 bg-(--surface-panel-shell) px-2.5 py-0.5 text-xs leading-5 text-foreground-soft";
+  "flex min-w-0 flex-1 gap-2 bg-(--surface-panel-shell) px-2.5 py-1 text-xs leading-5 text-foreground-soft";
 
 const STRIP_CLASS =
   "grid shrink-0 grid-cols-1 gap-px overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-panel-border)";

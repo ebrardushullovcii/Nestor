@@ -284,7 +284,7 @@ export function ResumePaper(
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--resume-preview-frame)">
       <div
         aria-label="Resume zoom"
-        className="flex min-h-6 flex-wrap items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-2 py-0"
+        className="flex min-h-6 flex-wrap items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-2 py-1"
         role="toolbar"
       >
         <span

@@ -670,11 +670,11 @@ export function ProfileSetupReviewQueueCard(props: {
 
   return (
     <Card
-      className="min-h-0 flex-1 overflow-hidden rounded-(--radius-panel) border-border/40 scroll-mt-4 sm:scroll-mt-[4rem] xl:scroll-mt-[4rem]"
+      className="min-h-0 flex-1 overflow-hidden rounded-(--radius-panel) border-(--control-border) scroll-mt-4 sm:scroll-mt-[4rem] xl:scroll-mt-[4rem]"
       id="profile-setup-review-queue"
       tabIndex={-1}
     >
-      <CardHeader className="gap-2 border-b border-border/30 pb-5">
+      <CardHeader className="gap-2 border-b border-(--surface-panel-border) pb-5">
         {/* The stepper chip above owns the count for this step; this card
             owns the items themselves and never restates the number. */}
         <CardTitle>{props.title ?? "Still to confirm on this step"}</CardTitle>
@@ -726,7 +726,7 @@ export function ProfileSetupReviewQueueCard(props: {
                           : undefined
                       }
                       tabIndex={-1}
-                      className="rounded-(--radius-field) border border-border/30 bg-background/50 p-4"
+                      className="rounded-(--radius-field) border border-(--surface-panel-border) bg-background/50 p-4"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1">

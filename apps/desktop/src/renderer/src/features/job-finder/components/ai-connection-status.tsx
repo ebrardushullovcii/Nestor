@@ -2,7 +2,7 @@ import {
   getAiProviderPreset,
   type AiProviderControlState,
 } from "@nestor/contracts";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@renderer/lib/cn";
 
@@ -220,7 +220,7 @@ export function AiConnectionStatus(props: {
         type="button"
       >
         {presentation.actionLabel}
-        <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0" />
+        <ArrowRight aria-hidden="true" className="size-3.5 shrink-0" />
       </button>
     </div>
   );

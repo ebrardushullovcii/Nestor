@@ -30,7 +30,7 @@ export function joinProfileSummaryParts(
   return parts
     .map((part) => part?.trim())
     .filter(Boolean)
-    .join(" | ");
+    .join(" · ");
 }
 
 /**

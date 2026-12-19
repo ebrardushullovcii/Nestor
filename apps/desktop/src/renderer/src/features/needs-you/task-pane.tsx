@@ -174,9 +174,7 @@ function taskActionLine(
     site: actionSite(details.task, details.applications),
     action: taskAction(details.task, {
       promptInBody:
-        details.task.kind !== "question" &&
-        !details.task.blockedUrl &&
-        Boolean(details.task.prompt.trim()),
+        !details.task.blockedUrl && Boolean(details.task.prompt.trim()),
       accessDetail: record?.accessDetail ?? null,
       unconfirmedSend: record?.receipt?.outcome === "outcome_uncertain",
     }),
