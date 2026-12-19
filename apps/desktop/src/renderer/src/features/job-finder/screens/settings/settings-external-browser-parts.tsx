@@ -357,7 +357,7 @@ export function ModePicker(props: {
                 "flex h-full min-h-11 cursor-pointer flex-col justify-start gap-0.5 rounded-(--radius-small) border px-3 py-2 text-left text-(length:--text-small) font-semibold transition-colors focus-visible:outline-none focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                 selected
                   ? "border-primary bg-primary/10 text-(--text-headline) ring-1 ring-primary"
-                  : "border-(--surface-panel-border) bg-background/30 text-foreground-soft hover:border-primary/35",
+                  : "border-(--control-border) bg-background/30 text-foreground-soft hover:border-(--control-border-hover)",
               )}
               data-external-browser-mode={option.id}
               key={option.id}

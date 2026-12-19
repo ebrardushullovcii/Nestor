@@ -154,7 +154,7 @@ function RecordJumps(props: { letter: boolean; answers: number }) {
     >
       {sections.map((section) => (
         <button
-          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-(--surface-panel-border) px-2.5 text-(length:--text-small) font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-(--control-border) px-2.5 text-(length:--text-small) font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
           key={section}
           onClick={(event) => jump(event.currentTarget, section)}
           type="button"
@@ -1592,9 +1592,9 @@ function StageStatus(props: {
           Status
         </label>
         <select
-          // A form field in the detail: the field height and type, with the
-          // shared inset chevron every select draws (globals.css).
-          className="h-10 w-48 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-field) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
+          // Matches the 32px toolbar rowmates ("Mark no reply", "Archive")
+          // beside it (K1/K2) with the shared inset chevron (globals.css).
+          className="h-8 w-48 max-w-full rounded-(--radius-control) border border-(--field-border) bg-(--field) px-2.5 text-(length:--text-small) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
           disabled={props.archived}
           id={id}
           onChange={(event) =>

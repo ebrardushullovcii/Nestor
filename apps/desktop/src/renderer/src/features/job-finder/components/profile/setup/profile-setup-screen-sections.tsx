@@ -255,7 +255,7 @@ export function ProfileSetupSummaryCards(props: {
               </span>
             </div>
             <button
-              className="group flex h-full flex-col rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) p-5 text-left transition-colors duration-(--duration-fast) hover:bg-secondary/35 focus-ring"
+              className="group flex h-full flex-col rounded-(--radius-panel) border border-(--control-border) bg-(--surface-panel) p-5 text-left transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) hover:bg-secondary/35 focus-ring"
               data-profile-setup-manual-path
               aria-busy={props.isProfileSetupPending || undefined}
               aria-disabled={isManualControlLocked || undefined}

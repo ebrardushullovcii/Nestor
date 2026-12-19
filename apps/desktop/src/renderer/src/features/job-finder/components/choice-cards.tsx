@@ -94,12 +94,12 @@ export function ChoiceCards<Id extends string>(props: {
               // height) share one baseline even when a label or detail
               // wraps. A label-only card stays centred in its box.
               option.detail ? "justify-start" : "justify-center",
-              // Cards are not inputs: a panel hairline at rest, and the
-              // chosen card gets the accent ring (border plus a 1 px ring)
+              // Interactive radio cards keep a >= 3:1 control edge at rest (X1);
+              // the chosen card gets the accent ring (border plus a 1 px ring)
               // and a check, so selection never rests on a tint alone.
               selected
                 ? "border-primary bg-primary/10 text-(--text-headline) ring-1 ring-primary"
-                : "border-(--surface-panel-border) bg-background/30 text-foreground-soft hover:border-primary/35",
+                : "border-(--control-border) bg-background/30 text-foreground-soft hover:border-(--control-border-hover)",
               disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
             )}
             data-choice-id={option.id}

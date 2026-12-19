@@ -1770,6 +1770,8 @@ export function createJobSearchRunner(
             : Date.now() -
                 (settings.postedWithin === "week" ? 7 : 30) * 86_400_000,
         );
+        await yieldTurn();
+        run.controller.signal.throwIfAborted();
         const selected = new Set(
           ("all" in settings.sites
             ? settings.sites.except

@@ -1092,7 +1092,7 @@ export function ResumeDiffPanel(props: {
                     <li
                       key={group.key}
                       className={cn(
-                        "relative grid gap-1.5 px-2.5 py-2",
+                        "relative grid gap-1.5 px-2.5 py-3",
                         !kept &&
                           "before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-(--warning-text)/60",
                       )}
@@ -1875,7 +1875,7 @@ export function ResumeDiffPanel(props: {
                   {nonProposedAddedSkills.map((skill) => (
                     <button
                       aria-label={`Remove skill ${skill}`}
-                      className="inline-flex items-center gap-1 rounded-full border border-(--surface-panel-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-full border border-(--control-border) bg-background px-2 py-0.5 text-xs text-foreground hover:border-(--control-border-hover) hover:bg-muted disabled:opacity-50"
                       {...removalProps(skill)}
                       key={`added:${skill}`}
                       onClick={() =>
@@ -1902,7 +1902,7 @@ export function ResumeDiffPanel(props: {
                   {diff.skills.trimmedSkills.map((skill) => (
                     <button
                       aria-label={`Restore skill ${skill}`}
-                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-(--surface-panel-border) px-2 py-0.5 text-xs text-foreground-muted hover:border-foreground-soft hover:text-foreground disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-(--control-border) px-2 py-0.5 text-xs text-foreground-muted hover:border-foreground-soft hover:text-foreground disabled:opacity-50"
                       disabled={disabled}
                       key={`trimmed:${skill}`}
                       onClick={() =>

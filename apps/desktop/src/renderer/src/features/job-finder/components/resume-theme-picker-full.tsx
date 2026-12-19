@@ -242,7 +242,7 @@ function TemplateOptionCard(props: {
         "group relative grid min-w-0 content-start gap-2 rounded-(--radius-panel) border bg-(--surface-panel) p-2.5 text-left transition-[border-color,box-shadow,background-color] duration-(--duration-fast) focus-ring disabled:cursor-not-allowed disabled:opacity-60",
         selected
           ? "border-primary ring-1 ring-primary"
-          : "border-(--surface-panel-border) hover:border-primary/40",
+          : "border-(--control-border) hover:border-(--control-border-hover)",
       )}
       data-resume-template-option={theme.id}
       data-resume-template-select={theme.id}
