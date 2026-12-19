@@ -10,7 +10,7 @@ const METER_STEPS = [1, 2, 3, 4] as const;
 const METER_ROW_CLASS = "inline-flex shrink-0 items-center gap-0.5";
 const METER_DETAIL_CLASS = "inline-flex shrink-0 items-center gap-1";
 const METER_EARLIER_CLASS =
-  "inline-flex shrink-0 items-center gap-0.5 hidden @xs/row:inline-flex";
+  "inline-flex shrink-0 items-center gap-0.5 hidden @[22rem]/row:inline-flex";
 const DOT_ROW_FILLED = "block shrink-0 rounded-full size-2 bg-(--fit-meter)";
 const DOT_ROW_EMPTY =
   "block shrink-0 rounded-full size-2 ring-1 ring-(--fit-meter-empty) ring-inset";
@@ -32,7 +32,7 @@ const FIT_LABEL_ROW_CLASS = "text-foreground-soft text-(length:--text-small)";
 const FIT_LABEL_DETAIL_CLASS =
   "text-foreground-soft text-(length:--text-description) font-medium";
 const FIT_LABEL_EARLIER_CLASS =
-  "text-foreground-soft text-(length:--text-small) order-first @xs/row:order-none";
+  "text-foreground-soft text-(length:--text-small) order-first @[22rem]/row:order-none";
 
 /**
  * Four marks, filled from the left: ●●●● strong, ●●●○ good, ●●○○ stretch,
@@ -53,7 +53,7 @@ export const FitMeter = memo(function FitMeter(props: {
       aria-hidden="true"
       className={
         props.className
-          ? props.className === "hidden @xs/row:inline-flex" && !detail
+          ? props.className === "hidden @[22rem]/row:inline-flex" && !detail
             ? METER_EARLIER_CLASS
             : cn(baseClass, props.className)
           : baseClass
@@ -128,7 +128,7 @@ export const Fit = memo(function Fit(props: {
       {/* Heard as "92, Strong fit", not "92Strong fit". */}
       <span className="sr-only">, </span>
       <FitMeter
-        className={earlierInRow ? "hidden @xs/row:inline-flex" : undefined}
+        className={earlierInRow ? "hidden @[22rem]/row:inline-flex" : undefined}
         level={fit.level}
         size={props.size ?? "row"}
       />

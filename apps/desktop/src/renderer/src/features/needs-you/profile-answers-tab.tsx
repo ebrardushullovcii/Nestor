@@ -333,7 +333,11 @@ export function ProfileAnswersTab() {
             placeholder="e.g. I don't need a company laptop."
             value={newFact}
           />
-          <Button disabled={!newFact.trim() || !fields} type="submit">
+          <Button
+            disabled={!newFact.trim() || !fields}
+            size="field"
+            type="submit"
+          >
             Add
           </Button>
         </form>

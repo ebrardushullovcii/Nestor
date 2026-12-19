@@ -13,7 +13,6 @@ import {
 } from "@nestor/contracts";
 import { X } from "lucide-react";
 import {
-  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -1736,7 +1735,7 @@ export function ShortlistedScreen() {
           <div className="flex h-full min-h-0 min-w-0 flex-col">
             {/* Job titles get two lines in the narrow list column so similar
                 roles stay distinguishable; rows still share one measured height. */}
-            <div className="min-h-0 flex-1 [&_li[data-list-row-id]_strong[title]]:line-clamp-2 [&_li[data-list-row-id]_strong[title]]:whitespace-normal [&_li[data-list-row-id]_strong[title]]:break-words">
+            <div className="min-h-0 flex-1 [&_li[data-list-row-id]_strong[title]]:min-h-[2lh] [&_li[data-list-row-id]_strong[title]]:line-clamp-2 [&_li[data-list-row-id]_strong[title]]:whitespace-normal [&_li[data-list-row-id]_strong[title]]:break-words">
               <ListPane<ShortlistedRow>
             activeId={activeId}
             bulkActions={
@@ -1951,37 +1950,32 @@ export function ShortlistedScreen() {
                       role="status"
                     >
                       <div className="flex min-w-0 items-start gap-1">
-                        <p className="max-h-28 min-w-0 flex-1 overflow-y-auto py-0.5 [overflow-wrap:anywhere]">
-                          {`${plural(blockedBulkCount, "ready job")} blocked by Needs you: `}
-                          {employerBlockers.slice(0, 3).map((blocker, index) => (
-                            <Fragment key={blocker.employerKey}>
-                              {index > 0 ? ", " : null}
-                              <button
-                                className="inline p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
-                                onClick={() =>
-                                  void navigate(
-                                    `/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`,
-                                  )
-                                }
-                                type="button"
-                              >
-                                {`${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`}
-                              </button>
-                            </Fragment>
+                        <div className="grid max-h-28 min-w-0 flex-1 gap-1 overflow-y-auto py-0.5 [overflow-wrap:anywhere]">
+                          <p>{`${plural(blockedBulkCount, "ready job")} blocked by Needs you:`}</p>
+                          {employerBlockers.slice(0, 3).map((blocker) => (
+                            <button
+                              key={blocker.employerKey}
+                              className="block w-fit max-w-full p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                              onClick={() =>
+                                void navigate(
+                                  `/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`,
+                                )
+                              }
+                              type="button"
+                            >
+                              {`${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`}
+                            </button>
                           ))}
                           {employerBlockers.length > 3 ? (
-                            <>
-                              {" and "}
-                              <button
-                                className="inline p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
-                                onClick={() => void navigate("/job-finder/actions")}
-                                type="button"
-                              >
-                                {`${(employerBlockers.length - 3).toLocaleString()} more`}
-                              </button>
-                            </>
+                            <button
+                              className="block w-fit max-w-full p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                              onClick={() => void navigate("/job-finder/actions")}
+                              type="button"
+                            >
+                              {`+${(employerBlockers.length - 3).toLocaleString()} more`}
+                            </button>
                           ) : null}
-                        </p>
+                        </div>
                         <Button
                           aria-label="Dismiss employer Needs you notice"
                           onClick={() => {
@@ -2287,7 +2281,7 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
       top={props.top}
       badge={
         <Fit
-          labelClassName="sr-only @xs/row:not-sr-only"
+          labelClassName="sr-only @[22rem]/row:not-sr-only"
           score={row.fitScore}
           stage={row.stage}
           stale={earlierScore}

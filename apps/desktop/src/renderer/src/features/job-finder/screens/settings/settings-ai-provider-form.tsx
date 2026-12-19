@@ -354,7 +354,7 @@ export function SettingsAiProviderForm({
               onChange={(event) => onApiKeyInputChange(event.target.value)}
             />
             <Button
-              size="sm"
+              size="default"
               variant="outline"
               disabled={
                 savingKey || !apiKeyInput.trim() || !state.encryptionAvailable
@@ -366,7 +366,7 @@ export function SettingsAiProviderForm({
             </Button>
             {activeKeyInfo.hasSavedKey ? (
               <Button
-                size="sm"
+                size="default"
                 variant="ghost"
                 disabled={savingKey}
                 onClick={onClearKey}

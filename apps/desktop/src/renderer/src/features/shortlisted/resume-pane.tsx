@@ -300,6 +300,35 @@ export function ResumePane(props: {
   const detailRef = useRef<HTMLElement>(null);
   useDetailSwitchMotion(detailRef, job?.id ?? null);
   const notices = useResumeNoticeDismissals();
+  // Keep row-supplied banner props matched to the displayed job while an
+  // uncached switch loads so CompactNoteStrip swaps in one atomic frame
+  // alongside view.job instead of shifting the paper twice.
+  const lastRowPropsRef = useRef<{
+    jobId: number;
+    eligibilityNote: typeof props.eligibilityNote;
+    application: typeof props.application;
+    employerNeedsYou: typeof props.employerNeedsYou;
+  } | null>(null);
+  const usePreviousRowProps = Boolean(
+    job && view.switching && lastRowPropsRef.current?.jobId === job.id,
+  );
+  const effectiveEligibilityNote = usePreviousRowProps
+    ? lastRowPropsRef.current!.eligibilityNote
+    : props.eligibilityNote;
+  const effectiveApplication = usePreviousRowProps
+    ? lastRowPropsRef.current!.application
+    : props.application;
+  const effectiveEmployerNeedsYou = usePreviousRowProps
+    ? lastRowPropsRef.current!.employerNeedsYou
+    : props.employerNeedsYou;
+  if (job && !view.switching) {
+    lastRowPropsRef.current = {
+      jobId: job.id,
+      eligibilityNote: props.eligibilityNote,
+      application: props.application,
+      employerNeedsYou: props.employerNeedsYou,
+    };
+  }
 
   if (!job) {
     if (view.loadError)
@@ -332,15 +361,15 @@ export function ResumePane(props: {
   // Apply's failure is said where it happened: the pane's badge, the
   // reason, and its two ways on, never a silent return to Approved.
   const failedApply =
-    props.application?.status === "failed" ? props.application : null;
+    effectiveApplication?.status === "failed" ? effectiveApplication : null;
   const waitingForAi = failedApply && aiAccessWait(failedApply.reason);
   const ready = resume?.state === "ready";
   const approved = Boolean(resume?.approvedAt);
   const needsAggressiveApproval = level === "aggressive" && !approved;
   const waitingForApproval =
     needsAggressiveApproval &&
-    (props.application?.status === "needs_you" ||
-      props.application?.status === "applying");
+    (effectiveApplication?.status === "needs_you" ||
+      effectiveApplication?.status === "applying");
   // On a laptop, stacked preview and review panes each showed only a
   // few lines. Give the requested view the full height. On wider screens
   // the paper remains alongside the changes.
@@ -424,9 +453,9 @@ export function ResumePane(props: {
     resume?.state === "queued" ? (view.draft?.staleReason ?? null) : null;
   const staleQueued =
     onDemand && Boolean(staleReason) && !writing &&
-    (!props.application || waitingForApproval);
+    (!effectiveApplication || waitingForApproval);
   // The one-line notices carry their whole sentence in the tooltip.
-  const employerNeedsYou = props.employerNeedsYou;
+  const employerNeedsYou = effectiveEmployerNeedsYou;
   const employerText = employerNeedsYou
     ? `${employerNeedsYou.company} already has ${employerNeedsYou.openTaskCount.toLocaleString()} unresolved Needs you ${
         employerNeedsYou.openTaskCount === 1 ? "item" : "items"
@@ -446,13 +475,13 @@ export function ResumePane(props: {
           : "This draft is out of date. Write a fresh resume now, or let Apply refresh it on demand.";
   // Each notice's key names what it says now (see resume-notice-dismissal):
   // closing one hides only that notice, and a changed one shows again.
-  const employerNoticeKey = props.employerNeedsYou
+  const employerNoticeKey = employerNeedsYou
     ? JSON.stringify([
         "employer-needs-you",
         job.id,
-        props.employerNeedsYou.employerKey,
-        props.employerNeedsYou.openTaskCount,
-        props.employerNeedsYou.waitingApplicationCount,
+        employerNeedsYou.employerKey,
+        employerNeedsYou.openTaskCount,
+        employerNeedsYou.waitingApplicationCount,
       ])
     : null;
   const staleNoticeKey = JSON.stringify([
@@ -1133,13 +1162,13 @@ export function ResumePane(props: {
           viewport height at 1280x720. Each is one line; its full sentence is
           in the tooltip and its action and dismiss stay on the line. */}
       <CompactNoteStrip key={`notes:${job.id}`}>
-        {props.eligibilityNote ? (
+        {effectiveEligibilityNote ? (
           <CompactNote
             dataAttributes={{ "data-shortlist-eligibility": "" }}
             key={`eligibility:${job.id}`}
             label="Work eligibility"
             subject="the work eligibility note"
-            text={props.eligibilityNote}
+            text={effectiveEligibilityNote}
           />
         ) : null}
         {waitingForAi ? (
@@ -1150,7 +1179,7 @@ export function ResumePane(props: {
             subject="why Apply is waiting"
             text={`${waitingForAi.cause} ${waitingForAi.recovery}`}
           />
-        ) : failedApply || props.application === null ? (
+        ) : failedApply || effectiveApplication === null ? (
           <ApplicationStopReason
             key={`${job.id}:${failedApply?.id ?? ""}:${failedApply?.triedAt ?? ""}`}
             jobId={job.id}
@@ -1162,7 +1191,7 @@ export function ResumePane(props: {
         draft &&
         !writing &&
         !reviewing &&
-        (!props.application || waitingForApproval || failedApply) &&
+        (!effectiveApplication || waitingForApproval || failedApply) &&
         !notices.isDismissed(aggressiveNoticeKey) ? (
           <div
             className="flex min-w-0 flex-1 items-center gap-1.5 bg-(--warning-surface) px-2.5 py-0.5 text-xs leading-5 text-(--warning-text)"
@@ -1179,7 +1208,7 @@ export function ResumePane(props: {
                   : "Check the assumptions and edit or remove anything inaccurate. Approval covers only this version. Edits and rewrites clear it."
               }${
                 waitingForApproval
-                  ? props.application?.status === "needs_you"
+                  ? effectiveApplication?.status === "needs_you"
                     ? " Your application will keep its place in Needs you."
                     : " Apply will continue with this file once you approve it."
                   : ""
@@ -1190,7 +1219,7 @@ export function ResumePane(props: {
                 ? "Approval covers only this version; edits and rewrites clear it."
                 : "Check the assumptions and edit or remove anything inaccurate. Approval covers only this version. Edits and rewrites clear it."}
               {waitingForApproval
-                ? props.application?.status === "needs_you"
+                ? effectiveApplication?.status === "needs_you"
                   ? " Your application will keep its place in Needs you."
                   : " Apply will continue with this file once you approve it."
                 : null}
@@ -1211,22 +1240,22 @@ export function ResumePane(props: {
             />
           </div>
         ) : null}
-        {props.employerNeedsYou && !notices.isDismissed(employerNoticeKey) ? (
+        {employerNeedsYou && !notices.isDismissed(employerNoticeKey) ? (
           <div
             className="flex min-w-0 flex-1 items-center gap-1.5 bg-(--warning-surface) px-2.5 py-0.5 text-xs leading-5 text-(--warning-text)"
-            data-employer-needs-you-callout={props.employerNeedsYou.employerKey}
+            data-employer-needs-you-callout={employerNeedsYou.employerKey}
             key={`employer:${job.id}`}
             role="status"
           >
             <span className="min-w-0 flex-1 truncate" title={employerText}>
-              <strong>{props.employerNeedsYou.company}</strong>
-              {employerText.slice(props.employerNeedsYou.company.length)}
+              <strong>{employerNeedsYou.company}</strong>
+              {employerText.slice(employerNeedsYou.company.length)}
             </span>
             <Button
               className="h-5 px-1.5 text-xs"
               onClick={() =>
                 void navigate(
-                  `/job-finder/actions?employer=${encodeURIComponent(props.employerNeedsYou!.company)}`,
+                  `/job-finder/actions?employer=${encodeURIComponent(employerNeedsYou.company)}`,
                 )
               }
               size="xs"
@@ -1320,14 +1349,16 @@ export function ResumePane(props: {
         open={showLetter}
       />
       {/* Kept while the letter is open, hidden, so the page and the editor
-          come back as they were. */}
+          come back as they were. Intentionally not keyed per job so
+          ResumePreview stays mounted across job switches (preserving useDesk
+          zoom/width and PreviewFrames double-buffered iframe swaps); child
+          panes that hold per-job state key themselves. */}
       <div
         className={cn(
           "flex min-h-0 flex-1 flex-col empty:hidden",
           showLetter && "hidden",
         )}
         data-resume-content
-        key={`content:${job.id}`}
       >
         {writing && level !== "original" && pendingLevel !== "original" ? (
           // The written page's frame, kept while it is written, so the page

@@ -34,7 +34,7 @@
  * add a border or a corner radius to a row.
  */
 const jobFinderListRowClassName = [
-  "grid gap-1.5",
+  "grid grid-cols-[minmax(0,1fr)] gap-1.5",
   // Flat and flush: no card border, no rounding, one bottom rule as the
   // divider between rows.
   "rounded-none border-x-0 border-t-0 border-b border-b-(--surface-panel-border)",

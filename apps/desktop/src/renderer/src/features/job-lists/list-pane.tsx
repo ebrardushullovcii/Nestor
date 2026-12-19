@@ -650,7 +650,7 @@ const LIST_ROW_BUTTON_CLASS = cn(
   jobFinderListRowClassName,
   LIST_ROW_SELECT_PAD_CLASS,
 );
-const LIST_ROW_LINES_CLASS = cn(jobFinderListRowLinesClassName, "@container/row");
+const LIST_ROW_LINES_CLASS = jobFinderListRowLinesClassName;
 const LIST_ROW_META_FLEX_CLASS = cn(jobFinderListRowMetaClassName, "flex-1");
 const LIST_ROW_META_MIN_CLASS = cn(jobFinderListRowMetaClassName, "min-h-[1lh]");
 const LIST_ROW_STATUS_CLASS = cn(
@@ -658,8 +658,7 @@ const LIST_ROW_STATUS_CLASS = cn(
   "flex-1 text-foreground-soft",
 );
 const LIST_ROW_LI_WINDOWED_CLASS = "relative min-w-0 [contain:layout_style]";
-const LIST_ROW_LI_FLOW_CLASS =
-  "relative min-w-0 [contain-intrinsic-size:auto_92px] [content-visibility:auto]";
+const LIST_ROW_LI_FLOW_CLASS = "relative min-w-0";
 const LIST_REGION_WINDOWED_CLASS = "m-0 block list-none p-0 [contain:layout_style]";
 
 type ListRowTransitionHandler = (
@@ -883,10 +882,10 @@ const ListRowBody = memo(function ListRowBody(props: {
         </span>
       )}
       {props.status !== undefined || props.trailing !== undefined ? (
-        <div className="flex min-h-5 min-w-0 items-baseline gap-3 leading-5">
+        <div className="flex min-h-6 min-w-0 items-center gap-3 leading-5">
           <span className={LIST_ROW_STATUS_CLASS}>{props.status}</span>
           {props.trailing ? (
-            <span className="shrink-0 text-(length:--text-small) text-foreground-soft">
+            <span className="inline-flex shrink-0 items-center text-(length:--text-small) text-foreground-soft">
               {props.trailing}
             </span>
           ) : null}
@@ -2191,17 +2190,35 @@ export function ListPane<Row extends { id: number }>(props: {
   // placeholder and back, so the rows under it never bounce.
   const summaryRef = useRef<HTMLDivElement>(null);
   const loadedSummaryHeight = useRef(0);
+  useEffect(() => {
+    if (summaryLoading || selecting) return;
+    const box = summaryRef.current;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const borderBlockSize = entry?.borderBoxSize?.[0]?.blockSize;
+      const height =
+        borderBlockSize && borderBlockSize > 0
+          ? borderBlockSize
+          : (entry?.contentRect.height ?? 0);
+      if (height > 0) loadedSummaryHeight.current = Math.round(height);
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [summaryLoading, selecting]);
   useLayoutEffect(() => {
     const box = summaryRef.current;
     if (!box) return;
     if (summaryLoading) {
-      if (loadedSummaryHeight.current > 0)
+      if (loadedSummaryHeight.current > 0) {
         box.style.minHeight = `${loadedSummaryHeight.current}px`;
+      }
       return;
     }
-    box.style.minHeight = "";
-    loadedSummaryHeight.current = box.offsetHeight;
-  });
+    if (box.style.minHeight !== "") {
+      box.style.minHeight = "";
+    }
+  }, [summaryLoading, selecting]);
 
   return (
     <ListModeContext.Provider value={mode}>
@@ -2211,7 +2228,7 @@ export function ListPane<Row extends { id: number }>(props: {
         // height of its own: about five rows, never one. Under a details
         // sheet the list has the whole height instead.
         className={cn(
-          "group/list surface-panel-shell relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) [contain:layout_style] split:h-full",
+          "group/list surface-panel-shell relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) split:h-full",
           props.fillStacked
             ? "h-full"
             : "stacked:h-[min(36rem,75vh)] stacked:shrink-0",
@@ -2424,11 +2441,17 @@ export function ListPane<Row extends { id: number }>(props: {
           </div>
         ) : null}
         <div
-          className="relative flex min-h-0 flex-1 flex-col"
+          className={cn(
+            "relative flex min-h-0 flex-col",
+            fitContent ? "flex-auto" : "flex-1",
+          )}
           data-list-scroll-frame
         >
           <div
-            className="min-h-0 flex-1 overflow-y-auto"
+            className={cn(
+              "@container/row min-h-0 overflow-y-auto",
+              fitContent ? "flex-auto" : "flex-1",
+            )}
             data-list-scroll-region
             data-locked-pane-scroll-region
             data-scroll-gutter="none"

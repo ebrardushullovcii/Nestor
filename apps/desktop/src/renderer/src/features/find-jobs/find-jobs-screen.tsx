@@ -1880,7 +1880,7 @@ export function FindJobsScreen() {
     <div
       // The same stable scrollbar lane as every other route, so the page's
       // right edge does not jump between routes.
-      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto pt-2 [scrollbar-gutter:stable]"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
       ref={screenRef}
     >
       {pageHeader}

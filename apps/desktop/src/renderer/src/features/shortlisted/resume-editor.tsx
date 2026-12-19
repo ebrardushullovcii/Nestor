@@ -146,7 +146,7 @@ export function ResumeEditor(props: {
       )}
     >
       {props.templates.length > 1 ? (
-        <label className="flex items-center gap-2 text-sm text-foreground-soft">
+        <label className="flex items-center gap-2 px-1 pt-2 pb-3 text-sm text-foreground-soft">
           Template
           <select
             className="h-8 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-sm text-foreground"

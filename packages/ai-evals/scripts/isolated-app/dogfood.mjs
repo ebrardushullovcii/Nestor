@@ -589,6 +589,7 @@ function buildEvidenceManifest({
       stutterPct: metrics?.stutterPct ?? 0,
       perFrameGapsMs: metrics?.perFrameGapsMs ?? null,
       scrollMotionByScreen: metrics?.scrollMotionByScreen ?? [],
+      shortlistedSwitchDuringClip: metrics?.shortlistedSwitchDuringClip ?? null,
       workloadDuringClip: metrics?.workloadDuringClip ?? [],
       searchStartError: metrics?.searchStartError ?? null,
       encoderNote: metrics?.encoderNote ?? null,
@@ -596,6 +597,43 @@ function buildEvidenceManifest({
   }
 
   const samplesPath = path.join(outDir, "generated-samples.md");
+  const auditGateIds = [
+    "gate_b_transition_stability",
+    "gate_c_control_occlusion",
+    "gate_c_list_paint_and_packing",
+    "gate_c_scroll_void",
+    "gate_c_control_geometry_and_dividers",
+    "gate_f_in_flight_nav_survival",
+  ];
+  const geometryAndPaintAudit = {
+    gates: Object.fromEntries(
+      auditGateIds
+        .map((id) => {
+          const g = verdict.gates.find((entry) => entry.id === id);
+          return g
+            ? [
+                id,
+                {
+                  status: g.status,
+                  detail: g.detail,
+                  metric: g.metric,
+                },
+              ]
+            : null;
+        })
+        .filter(Boolean),
+    ),
+    screenshotPaintAnomalies: screenshots
+      .filter((s) => (s.paintAudit?.blankCount ?? 0) > 0)
+      .map((s) => ({
+        id: s.id,
+        screen: s.screen,
+        viewport: s.viewport,
+        theme: s.theme,
+        blankRegions: s.paintAudit.blankRegions,
+      })),
+  };
+
   return {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
@@ -630,6 +668,7 @@ function buildEvidenceManifest({
         consoleErrorCount: verdict.rendererErrors.consoleErrorCount,
       },
     },
+    geometryAndPaintAudit,
     reports: {
       verdictJson: "verdict.json",
       reportMd: "report.md",
@@ -993,7 +1032,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       );
     }
 
-    // Gate F (Part 1) — Companion Sync/Staleness & Live Assistant Shell (runs in --quick & --full)
+    // Gate F (Part 1) — Companion Sync/Staleness, Live Assistant Shell & Nav Survival (runs in --quick & --full)
     gates.push(
       ...(await runGateF_ShellAndCompanion({
         app,
@@ -1001,6 +1040,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         dataDir,
         appDir,
         isSyntheticSeed: !isRealData,
+        preset,
         seedInfo,
         rendererErrors,
         screenshotsDir,
@@ -1087,6 +1127,37 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       process.stdout.write(`Kept dogfood data dir: ${dataDir}\n`);
     } else {
       rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+
+  // Propagate any blank/collapsed regions detected on `--full` evidence screenshots
+  // straight into `gate_c_list_paint_and_packing` so silent paint drops during
+  // evidence capture can never pass the verdict.
+  const evidencePaintAnomalies = evidenceScreenshots
+    .filter((s) => (s.paintAudit?.blankCount ?? 0) > 0)
+    .map((s) => ({
+      id: s.id,
+      screen: s.screen,
+      viewport: s.viewport,
+      theme: s.theme,
+      blankRegions: s.paintAudit.blankRegions,
+    }));
+  if (evidencePaintAnomalies.length > 0) {
+    const paintGate = gates.find((g) => g.id === "gate_c_list_paint_and_packing");
+    if (paintGate) {
+      paintGate.status = "FAIL";
+      paintGate.pass = false;
+      paintGate.metric = {
+        ...(paintGate.metric ?? {}),
+        evidencePaintAnomalies,
+      };
+      const summaryText = evidencePaintAnomalies
+        .map(
+          (a) =>
+            `${a.id}:${a.blankRegions.map((b) => `${b.kind}(${b.reason || "blank"})`).join(",")}`,
+        )
+        .join("; ");
+      paintGate.detail = `${paintGate.detail}; evidenceBlankShots=${evidencePaintAnomalies.length} (${summaryText})`;
     }
   }
 

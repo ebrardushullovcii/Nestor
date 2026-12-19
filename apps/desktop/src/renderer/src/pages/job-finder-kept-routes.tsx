@@ -60,12 +60,30 @@ function sameLocation(left: LocationContextValue, right: LocationContextValue) {
   );
 }
 
+/** Where the shown screen sits in the window, and its size. */
+function measureKeptRouteBox(node: HTMLDivElement) {
+  const rect = node.getBoundingClientRect();
+  // The spot it shows at with the scroll area at rest, so a screen measured
+  // while scrolled does not park its hidden box above the window.
+  const scroller = node.closest("main");
+  return {
+    width: node.offsetWidth,
+    height: node.offsetHeight,
+    top: rect.top + (scroller?.scrollTop ?? 0),
+    left: rect.left + (scroller?.scrollLeft ?? 0),
+  };
+}
+
 /**
  * The box a kept screen lives in. Shown, it is an ordinary full-height block.
  * Hidden, it keeps its last size out of the flow with `content-visibility:
  * hidden`, so the browser keeps its layout and showing it again is a style
  * change rather than a rebuild (`display: none` threw the layout away and
  * cost as much as mounting). `inert` keeps focus, clicks and find-in-page out.
+ * Hidden, it is `position: fixed` at the viewport spot it was shown at: an
+ * absolutely placed tall screen (Settings, ~3,500px) stretched the shared
+ * scroll area's `scrollHeight`, so Home and every shorter screen scrolled
+ * thousands of pixels into blank space. Fixed, it adds nothing to it.
  */
 function KeptRouteFrame(props: {
   hidden: boolean;
@@ -95,12 +113,7 @@ function KeptRouteFrame(props: {
     // Let ResizeObserver populate the box right after layout instead of
     // forcing a synchronous layout flush on launch/mount.
     const measure = () => {
-      box.current = {
-        width: node.offsetWidth,
-        height: node.offsetHeight,
-        top: node.offsetTop,
-        left: node.offsetLeft,
-      };
+      box.current = measureKeptRouteBox(node);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(node);
@@ -115,12 +128,7 @@ function KeptRouteFrame(props: {
   useEffect(() => {
     const node = ref.current;
     if (!node || props.hidden || box.current !== null) return;
-    box.current = {
-      width: node.offsetWidth,
-      height: node.offsetHeight,
-      top: node.offsetTop,
-      left: node.offsetLeft,
-    };
+    box.current = measureKeptRouteBox(node);
   }, [props.hidden]);
   const hiddenBox = box.current;
   return (
@@ -133,14 +141,15 @@ function KeptRouteFrame(props: {
       style={
         props.hidden
           ? {
-              position: "absolute",
+              // Fixed, so it sits outside the shared scroll area entirely and
+              // adds 0px to its scrollHeight/scrollWidth.
+              position: "fixed",
               top: hiddenBox ? `${hiddenBox.top}px` : 0,
               left: hiddenBox ? `${hiddenBox.left}px` : 0,
               width: hiddenBox ? `${hiddenBox.width}px` : "100%",
-              // Never wider than the scroll area it sits in: after the window
-              // narrows or the text grows, a box kept at its old width made
-              // the shown screen scroll sideways.
-              maxWidth: hiddenBox ? `calc(100% - ${hiddenBox.left}px)` : "100%",
+              // Never wider than the window: after it narrows, a box kept at
+              // its old width must not reach past the edge.
+              maxWidth: hiddenBox ? `calc(100vw - ${hiddenBox.left}px)` : "100vw",
               height: hiddenBox ? `${hiddenBox.height}px` : "100%",
               contentVisibility: "hidden",
               visibility: "hidden",

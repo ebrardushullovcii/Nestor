@@ -17,6 +17,11 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { findSkillMentions, SkillRemovalDialog } from "./resume-skill-removal";
+import {
+  ProposalCardActions,
+  proposalFingerprint,
+  useKeptProposals,
+} from "./proposal-review-controls";
 import { cn } from "@renderer/lib/cn";
 
 import {
@@ -827,6 +832,10 @@ export function ResumeDiffPanel(props: {
   );
   const totalAssumptions =
     groupedSummaryProposals.length + untrackedAddedSkills.length;
+  const { isKept, setKept } = useKeptProposals(draft.id);
+  const keptCount = groupedSummaryProposals.filter((group) =>
+    isKept(group.key, proposalFingerprint(group)),
+  ).length;
   const showAssumptionsSummary =
     level === "aggressive" ||
     trackedProseProposals.length > 0 ||
@@ -1028,7 +1037,13 @@ export function ResumeDiffPanel(props: {
               <div className="grid gap-0.5">
                 <span className="font-semibold">
                   {totalAssumptions > 0
-                    ? `Proposed assumptions (${totalAssumptions.toLocaleString()})`
+                    ? keptCount > 0 && keptCount === totalAssumptions
+                      ? `All ${totalAssumptions.toLocaleString()} ${totalAssumptions === 1 ? "assumption" : "assumptions"} kept`
+                      : `Proposed assumptions (${totalAssumptions.toLocaleString()})${
+                          keptCount > 0
+                            ? ` · ${keptCount.toLocaleString()} kept`
+                            : ""
+                        }`
                     : "No proposed assumptions left"}
                 </span>
                 <p className="leading-relaxed opacity-90">
@@ -1044,16 +1059,42 @@ export function ResumeDiffPanel(props: {
                   Review each proposed item ({groupedSummaryProposals.length})
                 </summary>
                 <ul className="mt-1.5 grid gap-1.5">
-                  {groupedSummaryProposals.map((group) => (
+                  {groupedSummaryProposals.map((group) => {
+                    const fingerprint = proposalFingerprint(group);
+                    const kept = isKept(group.key, fingerprint);
+                    const lone = group.items.length === 1 ? group.items[0] : null;
+                    const skillSectionId =
+                      lone?.kind === "skill"
+                        ? (lone.sectionId ?? fallbackSkillsSectionId)
+                        : null;
+                    return (
                     <li
                       key={group.key}
-                      className="grid gap-1 rounded bg-background/60 px-2 py-1.5 text-foreground"
+                      className={cn(
+                        "grid gap-1 rounded px-2 py-1.5 text-foreground transition-colors",
+                        kept
+                          ? "bg-background/30 opacity-75"
+                          : "bg-background/60",
+                      )}
+                      data-proposal-kept={kept ? "true" : undefined}
                       data-shared-assumption-group={
                         group.items.length > 1 ? "true" : undefined
                       }
                     >
+                      {kept ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground-muted">
+                          Kept
+                        </span>
+                      ) : null}
                       {group.assumption ? (
-                        <p className="font-medium leading-relaxed text-(--warning-text)">
+                        <p
+                          className={cn(
+                            "font-medium leading-relaxed",
+                            kept
+                              ? "text-foreground-soft"
+                              : "text-(--warning-text)",
+                          )}
+                        >
                           {group.assumption}
                         </p>
                       ) : null}
@@ -1113,8 +1154,28 @@ export function ResumeDiffPanel(props: {
                           );
                         })}
                       </div>
+                      <ProposalCardActions
+                        disabled={disabled}
+                        kept={kept}
+                        labels={group.items.map((item) => item.label)}
+                        onRegenerateWithNote={props.onRegenerateWithNote}
+                        onToggleKept={() =>
+                          setKept(group.key, fingerprint, !kept)
+                        }
+                        regenerating={regenerating}
+                        remove={
+                          lone && skillSectionId
+                            ? {
+                                ...removalProps(lone.text),
+                                onRemove: () =>
+                                  removeSkill(skillSectionId, lone.text),
+                              }
+                            : null
+                        }
+                      />
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               </details>
             ) : null}
@@ -1860,7 +1921,7 @@ export function ResumeDiffPanel(props: {
             disabled={disabled || regenerating}
             id={`rewrite-note-${draft.id}`}
             onChange={(event) => setNote(event.target.value)}
-            placeholder="What should change? For example, shorten only the summary."
+            placeholder={`What should change? e.g. "mostly fine, just don't mention C++"`}
             value={note}
           />
           <Button

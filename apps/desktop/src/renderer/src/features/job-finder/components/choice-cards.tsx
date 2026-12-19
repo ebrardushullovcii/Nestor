@@ -85,10 +85,15 @@ export function ChoiceCards<Id extends string>(props: {
           <button
             aria-checked={selected}
             className={cn(
-              "flex h-full flex-col justify-center gap-0.5 rounded-(--radius-small) border text-left font-semibold transition-colors focus-visible:outline-none focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+              "flex h-full flex-col gap-0.5 rounded-(--radius-small) border text-left font-semibold transition-colors focus-visible:outline-none focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
               size === "compact"
                 ? "min-h-9 px-2.5 py-1 text-(length:--text-small)"
                 : "min-h-11 px-3 py-2 text-(length:--text-small)",
+              // A card with a detail line pins its heading to the top, so
+              // headings across a row (and across groups stretched to one
+              // height) share one baseline even when a label or detail
+              // wraps. A label-only card stays centred in its box.
+              option.detail ? "justify-start" : "justify-center",
               // Cards are not inputs: a panel hairline at rest, and the
               // chosen card gets the accent ring (border plus a 1 px ring)
               // and a check, so selection never rests on a tint alone.

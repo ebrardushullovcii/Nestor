@@ -222,7 +222,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
       aria-label="Job details"
       data-job-detail-id={job.id}
       ref={detailRef}
-      className="surface-panel-shell flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) [contain:content]"
+      className="surface-panel-shell flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
       id={detailId}
     >
       {props.onBack ? (

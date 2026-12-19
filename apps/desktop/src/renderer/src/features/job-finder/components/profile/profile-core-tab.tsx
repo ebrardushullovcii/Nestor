@@ -24,10 +24,7 @@ function buildProfileCoreFieldId(field: string) {
   return `profile-core-field-${field}`;
 }
 
-// Below the first screen: the browser skips their layout and paint until they
-// come near it and keeps the real height once shown, so nothing moves.
-const PROFILE_LATER_SECTION_CLASS =
-  "grid content-start gap-(--gap-card) [content-visibility:auto] [contain-intrinsic-size:auto_640px]";
+const PROFILE_LATER_SECTION_CLASS = "grid content-start gap-(--gap-card)";
 
 export function ProfileCoreTab({ profileForm }: ProfileCoreTabProps) {
   const { control, register, setValue, watch } = profileForm;

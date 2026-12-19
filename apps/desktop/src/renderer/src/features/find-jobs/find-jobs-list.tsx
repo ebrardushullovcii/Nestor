@@ -116,7 +116,7 @@ export const FindJobsRow = memo(function FindJobsRow(
             </span>
           ) : null}
           <Fit
-            labelClassName="sr-only @xs/row:not-sr-only"
+            labelClassName="sr-only @[22rem]/row:not-sr-only"
             score={row.fitScore}
             stage={row.stage}
             stale={row.fitStale === true}
@@ -125,7 +125,7 @@ export const FindJobsRow = memo(function FindJobsRow(
       ),
       metaTrailing: age ? (
         <span
-          className="hidden shrink-0 whitespace-nowrap text-(length:--text-small) text-foreground-soft @md/row:inline"
+          className="hidden shrink-0 whitespace-nowrap text-(length:--text-small) text-foreground-soft @[30rem]/row:inline"
           data-row-age
           title={
             postedAge ? `Posted ${postedAge}` : `${age} · Posting date unknown`

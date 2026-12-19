@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import util from "node:util";
 import vm from "node:vm";
+import { deflateSync } from "node:zlib";
 import {
   DOGFOOD_PRESETS,
   buildLaunchEnv,
@@ -19,6 +20,7 @@ import {
   auditBannerButtons,
   auditResumeText,
   buildFfmpegSmoothnessArgs,
+  checkRegionPainted,
   computeHeaderDriftPx,
   computeNextScrollDirection,
   computeSmoothnessFrameMetrics,
@@ -414,17 +416,23 @@ test("buildFfmpegSmoothnessArgs adds even-dimension scale filter right before li
 test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   assert.equal(DOGFOOD_INVARIANTS.length, DOGFOOD_INVARIANT_IDS.length);
   assert.equal(new Set(DOGFOOD_INVARIANT_IDS).size, DOGFOOD_INVARIANT_IDS.length);
-  assert.equal(DOGFOOD_INVARIANTS.length, 28);
+  assert.equal(DOGFOOD_INVARIANTS.length, 34);
   for (const requiredId of [
     "gate_a_memory_and_process_ceiling",
     "gate_a_no_focus_theft",
     "gate_a_cls_and_header_stability",
+    "gate_b_transition_stability",
     "gate_c_no_raw_dev_text",
     "gate_c_count_agreement_and_banners",
     "gate_c_overflow_and_wheel_scroll",
+    "gate_c_control_occlusion",
+    "gate_c_list_paint_and_packing",
+    "gate_c_scroll_void",
+    "gate_c_control_geometry_and_dividers",
     "gate_f_restart_persistence",
     "gate_f_companion_sync_and_staleness",
     "gate_f_live_assistant_shell",
+    "gate_f_in_flight_nav_survival",
   ]) {
     assert.ok(
       DOGFOOD_INVARIANT_IDS.includes(requiredId),
@@ -879,4 +887,179 @@ test("computeSmoothnessFrameMetrics retains perFrameGapsMs summary and >100ms ti
   assert.equal(metrics.perFrameGapsMs.over100msTimestamps.length, 1);
   assert.equal(metrics.perFrameGapsMs.over100msTimestamps[0].gapMs, 150);
   assert.equal(metrics.perFrameGapsMs.over100msTimestamps[0].trailing, false);
+});
+
+function makeTestPng(width, height, pixelFn, { colorType = 6, filterType = 0 } = {}) {
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const stride = width * channels;
+  const rawRows = [];
+  for (let y = 0; y < height; y += 1) {
+    const row = new Uint8Array(stride);
+    for (let x = 0; x < width; x += 1) {
+      const [r, g, b, a = 255] = pixelFn(x, y);
+      const off = x * channels;
+      if (colorType === 6) {
+        row[off] = r;
+        row[off + 1] = g;
+        row[off + 2] = b;
+        row[off + 3] = a;
+      } else if (colorType === 2) {
+        row[off] = r;
+        row[off + 1] = g;
+        row[off + 2] = b;
+      } else {
+        row[off] = r;
+      }
+    }
+    rawRows.push(row);
+  }
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  const filtered = Buffer.alloc(height * (1 + stride));
+  let pos = 0;
+  for (let y = 0; y < height; y += 1) {
+    const ft = typeof filterType === "function" ? filterType(y) : filterType;
+    filtered[pos++] = ft;
+    const cur = rawRows[y];
+    const prev = y > 0 ? rawRows[y - 1] : new Uint8Array(stride);
+    for (let i = 0; i < stride; i += 1) {
+      const a = i >= channels ? cur[i - channels] : 0;
+      const b = prev[i];
+      const c = i >= channels ? prev[i - channels] : 0;
+      let enc = cur[i];
+      if (ft === 1) enc = (cur[i] - a) & 0xff;
+      else if (ft === 2) enc = (cur[i] - b) & 0xff;
+      else if (ft === 3) enc = (cur[i] - ((a + b) >> 1)) & 0xff;
+      else if (ft === 4) enc = (cur[i] - paeth(a, b, c)) & 0xff;
+      filtered[pos++] = enc;
+    }
+  }
+
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) {
+      c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const typeBuf = Buffer.from(type, "ascii");
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([len, typeBuf, data, crc]);
+  };
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bitDepth
+  ihdr[9] = colorType;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(filtered)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("checkRegionPainted detects blank/flat regions and painted regions across PNG filters & HiDPI scaling", () => {
+  // 1) Completely blank header bar (with a 1px bottom border that inset skips) MUST fail
+  const blankBarPng = makeTestPng(200, 80, (_x, y) =>
+    y === 59 ? [200, 200, 200, 255] : [250, 249, 246, 255],
+  );
+  const blankRes = checkRegionPainted(blankBarPng, {
+    x: 0,
+    y: 20,
+    width: 200,
+    height: 40,
+  });
+  assert.equal(blankRes.painted, false);
+  assert.equal(blankRes.reason, "flat_or_blank_region");
+  assert.equal(blankRes.nonFlatRatio, 0);
+  assert.deepEqual(blankRes.medianRgb, [250, 249, 246]);
+
+  // 2) Painted header bar with dark text strokes inside the rect MUST pass (using cycling filters 0..4!)
+  const paintedBarPng = makeTestPng(
+    200,
+    80,
+    (x, y) => {
+      const isTextGlyph = y >= 32 && y <= 46 && x >= 16 && x <= 110 && (x % 3 === 0 || y % 4 === 0);
+      return isTextGlyph ? [28, 30, 35, 255] : [250, 249, 246, 255];
+    },
+    { colorType: 6, filterType: (y) => y % 5 },
+  );
+  const paintedRes = checkRegionPainted(paintedBarPng, {
+    x: 0,
+    y: 20,
+    width: 200,
+    height: 40,
+  });
+  assert.equal(paintedRes.painted, true);
+  assert.ok(paintedRes.nonFlatRatio > 0.05);
+  assert.deepEqual(paintedRes.medianRgb, [250, 249, 246]);
+
+  // 3) HiDPI 2x PNG (400x160 for 200x80 viewport) + RGB (colorType 2) with Paeth filter (4)
+  const retinaRgbPng = makeTestPng(
+    400,
+    160,
+    (x, y) => {
+      // Paint text only in the lower-right CSS quadrant x=[100..200], y=[40..80] -> PNG x=[200..400], y=[80..160]
+      const inPaintedQuad = x >= 220 && x <= 340 && y >= 96 && y <= 130 && x % 2 === 0;
+      return inPaintedQuad ? [20, 24, 30] : [245, 245, 245];
+    },
+    { colorType: 2, filterType: 4 },
+  );
+  const blankQuad = checkRegionPainted(
+    retinaRgbPng,
+    { x: 0, y: 0, width: 100, height: 40 },
+    { viewportWidth: 200, viewportHeight: 80 },
+  );
+  assert.equal(blankQuad.painted, false);
+  const paintedQuad = checkRegionPainted(
+    retinaRgbPng,
+    { x: 100, y: 40, width: 100, height: 40 },
+    { viewportWidth: 200, viewportHeight: 80 },
+  );
+  assert.equal(paintedQuad.painted, true);
+
+  // 4) Sub-threshold RGB noise (diff <= 12) stays flagged as blank
+  const subtleNoisePng = makeTestPng(100, 40, (x, y) =>
+    (x + y) % 2 === 0 ? [240, 240, 240, 255] : [232, 232, 232, 255],
+  );
+  const noiseRes = checkRegionPainted(subtleNoisePng, {
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 40,
+  });
+  assert.equal(noiseRes.painted, false);
+
+  // 5) Empty or out-of-bounds rect fails gracefully without throwing
+  assert.equal(
+    checkRegionPainted(blankBarPng, { x: 0, y: 0, width: 0, height: 10 }).painted,
+    false,
+  );
+  assert.equal(
+    checkRegionPainted(blankBarPng, { x: 500, y: 500, width: 40, height: 20 }).painted,
+    false,
+  );
 });

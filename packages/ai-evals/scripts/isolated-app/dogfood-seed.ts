@@ -9,6 +9,9 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  AssistantCardReviewSchema,
+  AssistantConversationSchema,
+  AssistantMessageSchema,
   JobFinderSettingsSchema,
   JobSearchPreferencesSchema,
   JobSearchSettingsSchema,
@@ -23,6 +26,7 @@ import {
   type FoundJob,
   type ResumeDraft,
 } from "@nestor/contracts";
+import { createAssistantRepository } from "@nestor/db";
 import {
   approveOriginalResumesForTests,
   createJobFinderRepository,
@@ -820,7 +824,12 @@ export async function seedDogfoodWorkspace(input: {
       fieldCandidates: [ghostNullCandidate, validHeadlineCandidate],
     });
 
-    // Seed job sites (replica URLs when provided, else synthetic example.test URLs)
+    // Seed job sites (replica URLs when provided, else synthetic example.test URLs).
+    // All enabled replica sites remain unguided (`instruction_status` != 'validated')
+    // so `Profile › Job sites` always exposes `Check N sites` on >= 3 local-replica sites.
+    // When a preset has <= 25 enabled sites (e.g. `quick` with 18), add disabled archive
+    // sites so `Profile › Job sites` ("All" view) exceeds the 25-row page size and exercises
+    // `Site pages` pagination without slowing down active Search or bulk checks.
     const sites = createJobSitesStore(store);
     const siteUrls =
       input.siteUrls && input.siteUrls.length > 0
@@ -831,6 +840,23 @@ export async function seedDogfoodWorkspace(input: {
           );
     for (let from = 0; from < siteUrls.length; from += 100) {
       sites.add({ text: siteUrls.slice(from, from + 100).join("\n") });
+    }
+    let disabledSiteCount = 0;
+    if (siteUrls.length > 0 && siteUrls.length <= 25) {
+      const extraDisabledUrls = Array.from(
+        { length: 28 - siteUrls.length },
+        (_, i) => `https://archived-board-${i + 1}.example.test/careers`,
+      );
+      sites.add({ text: extraDisabledUrls.join("\n") });
+      store.transaction(() => {
+        const disableStmt = store.sql(
+          `UPDATE job_sites SET enabled = 0 WHERE url = ?`,
+        );
+        for (const url of extraDisabledUrls) {
+          disableStmt.run(url);
+        }
+      });
+      disabledSiteCount = extraDisabledUrls.length;
     }
 
     const replicaBase =
@@ -2503,6 +2529,128 @@ export async function seedDogfoodWorkspace(input: {
       }
     });
 
+    // -------------------------------------------------------------------------
+    // Seed one Assistant thread with a multi-city `CheckedOpenings` card (12
+    // openings across 3 pages of 5) so `gate_b_transition_stability` exercises
+    // `Next openings` pointer stability even without live web requests.
+    // -------------------------------------------------------------------------
+    const assistantDbPath = path.join(
+      path.dirname(input.file),
+      "assistant.sqlite",
+    );
+    const assistantRepo = createAssistantRepository({
+      filePath: assistantDbPath,
+    });
+    try {
+      const convId = "dogfood_conv_checked_openings";
+      const userMsgId = "dogfood_msg_checked_openings_user";
+      const assistantMsgId = "dogfood_msg_checked_openings_assistant";
+      const boardUrl = replicaBase;
+      const boardLabel = "Aurora Replica Board";
+      const conv = AssistantConversationSchema.parse({
+        id: convId,
+        title: "Regional job sites check",
+        status: "active",
+        source: "assistant",
+        jobId: null,
+        createdAt: BASE_ISO,
+        updatedAt: BASE_ISO,
+        lastMessageAt: BASE_ISO,
+        messageCount: 2,
+      });
+      await assistantRepo.upsertConversation(conv);
+      await assistantRepo.upsertMessage(
+        AssistantMessageSchema.parse({
+          id: userMsgId,
+          conversationId: convId,
+          clientMessageId: null,
+          role: "user",
+          origin: "sidebar",
+          parts: [
+            {
+              type: "text",
+              text: "Find regional engineering boards with open roles matching my profile.",
+            },
+          ],
+          turnId: null,
+          context: null,
+          contextResultSetIds: [],
+          migratedFrom: null,
+          createdAt: BASE_ISO,
+          updatedAt: null,
+        }),
+      );
+      await assistantRepo.upsertMessage(
+        AssistantMessageSchema.parse({
+          id: assistantMsgId,
+          conversationId: convId,
+          clientMessageId: null,
+          role: "assistant",
+          origin: "sidebar",
+          parts: [
+            {
+              type: "text",
+              text: "I checked a regional engineering board with 12 matching openings across Europe and remote locations.",
+            },
+            {
+              type: "recommended_sources",
+              summary: "Verified regional engineering board with multi-city openings",
+              sources: [
+                {
+                  url: boardUrl,
+                  label: boardLabel,
+                  reason: "Matches TypeScript, React, and Electron roles in EU timezones.",
+                  region: "Europe / Remote",
+                },
+              ],
+            },
+          ],
+          turnId: null,
+          context: null,
+          contextResultSetIds: [],
+          migratedFrom: null,
+          createdAt: "2026-11-15T10:01:00.000Z",
+          updatedAt: null,
+        }),
+      );
+      const multiCityLocations = [
+        "Berlin, Germany; Munich, Germany; Zurich, Switzerland; London, UK; Amsterdam, Netherlands; Dublin, Ireland; Lisbon, Portugal; Remote (Europe)",
+        "Remote (EU)",
+        "London, UK; Paris, France; Madrid, Spain; Barcelona, Spain; Milan, Italy; Warsaw, Poland; Stockholm, Sweden; Copenhagen, Denmark",
+        "Lisbon, Portugal",
+        "Amsterdam, Netherlands; Rotterdam, Netherlands; Utrecht, Netherlands; Brussels, Belgium; Vienna, Austria; Prague, Czech Republic",
+        "Remote (Global)",
+        "Zurich, Switzerland; Geneva, Switzerland; Basel, Switzerland; Munich, Germany; Frankfurt, Germany; Hamburg, Germany; Berlin, Germany",
+        "Dublin, Ireland",
+        "Stockholm, Sweden; Oslo, Norway; Helsinki, Finland; Copenhagen, Denmark; Tallinn, Estonia; Remote (Nordics / EU)",
+        "Remote (US / EU Overlap)",
+        "Toronto, Canada; Vancouver, Canada; Montreal, Canada; London, UK; Berlin, Germany; Lisbon, Portugal; Remote (Atlantic)",
+        "Berlin, Germany",
+      ];
+      await assistantRepo.saveCardReview(
+        AssistantCardReviewSchema.parse({
+          type: "recommended_sources",
+          conversationId: convId,
+          messageId: assistantMsgId,
+          partIndex: 1,
+          choices: [[boardUrl, true]],
+          comparing: [boardUrl],
+          picks: multiCityLocations.map((location, idx) => ({
+            board: boardUrl,
+            url: `${replicaOrigin}/greenhouse/jobs/dogfood-opening-${idx + 1}`,
+            title: `${TITLES[idx % TITLES.length]} — Multi-City Role ${idx + 1}`,
+            location,
+            postedAt: `2026-11-${String(14 - (idx % 12)).padStart(2, "0")}T09:00:00.000Z`,
+            checked: BASE_MS,
+          })),
+          batches: [],
+        }),
+      );
+      await assistantRepo.setCurrentConversationId(convId);
+    } finally {
+      await assistantRepo.close();
+    }
+
     const totalJobsSeeded =
       allIds.length +
       stressFound.ids.length +
@@ -2514,7 +2662,7 @@ export async function seedDogfoodWorkspace(input: {
     return {
       preset,
       jobs: totalJobsSeeded,
-      sites: siteUrls.length,
+      sites: siteUrls.length + disabledSiteCount,
       unratedJobs: unratedCount,
       shortlistedJobs:
         specialShortlisted.ids.length + extraShortlistedIds.length,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { JobCommandOutput } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -90,6 +90,62 @@ export function postedDate(value: string | null) {
 }
 
 const PAGE = 5;
+
+function scrollParent(node: HTMLElement | null) {
+  for (let el = node?.parentElement; el; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el);
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      el.scrollHeight > el.clientHeight
+    )
+      return el;
+  }
+  return null;
+}
+
+/**
+ * Keeps paging through openings under the pointer. The list holds the
+ * tallest page seen since the filter last changed (a page of multi-city
+ * postings no longer shrinks the card on the next one), and the clicked
+ * Previous/Next button is scrolled back to the viewport spot it was clicked
+ * at, so repeated clicks land on the same button.
+ */
+export function useStableOpeningsPager(
+  page: number,
+  paginated: boolean,
+  resetKey: string,
+) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const tallest = useRef({ key: resetKey, height: 0 });
+  const anchor = useRef<{ button: HTMLElement; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list) {
+      if (!paginated || tallest.current.key !== resetKey) {
+        tallest.current = { key: resetKey, height: 0 };
+      }
+      list.style.minHeight = "";
+      if (paginated) {
+        const height = Math.max(tallest.current.height, list.offsetHeight);
+        tallest.current.height = height;
+        list.style.minHeight = `${height}px`;
+      }
+    }
+    const held = anchor.current;
+    anchor.current = null;
+    if (!held?.button.isConnected) return;
+    const shift = held.button.getBoundingClientRect().top - held.top;
+    const scroller = shift ? scrollParent(held.button) : null;
+    if (scroller) scroller.scrollTop += shift;
+  }, [page, paginated, resetKey]);
+  return {
+    listRef,
+    /** Call from the Previous/Next click before changing the page. */
+    hold(button: HTMLElement) {
+      anchor.current = { button, top: button.getBoundingClientRect().top };
+    },
+  };
+}
 
 export function openingKey(board: string, url: string) {
   return JSON.stringify([board, url]);
@@ -235,6 +291,11 @@ export function SourceOpenings({
   );
   const first = current * PAGE;
   const end = Math.min(rows.length, first + PAGE);
+  const pager = useStableOpeningsPager(
+    current,
+    rows.length > PAGE,
+    `${preview?.checkedAt ?? ""}\u0000${query}`,
+  );
   const checked = preview
     ? new Date(preview.checkedAt).toLocaleTimeString(undefined, {
         hour: "numeric",
@@ -292,44 +353,58 @@ export function SourceOpenings({
           {rows.length === 0 ? (
             <p role="status">No openings match this filter.</p>
           ) : (
-            <ul className="grid gap-2">
+            <ul className="grid content-start gap-2" ref={pager.listRef}>
               {rows.slice(first, end).map((row, index) => {
                 const url = row.url;
                 return (
                   <li className="flex items-center gap-2" key={first + index}>
-                    <div className="grid min-w-0 flex-1 gap-0.5 wrap-anywhere">
+                    <div className="grid min-w-0 flex-1 gap-0.5">
                       {url ? (
                         <button
                           type="button"
                           disabled={disabled}
-                          className="w-fit text-left font-medium hover:underline"
+                          className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-medium hover:underline"
+                          title={row.title}
                           onClick={() => visit(url)}
                         >
-                          {row.title}{" "}
-                          <ExternalLink className="inline size-3" aria-hidden />
+                          <span className="truncate">{row.title}</span>
+                          <ExternalLink className="size-3 shrink-0" aria-hidden />
                         </button>
                       ) : (
                         <button
                           type="button"
                           disabled={disabled}
                           aria-label={`Open site for ${row.title}`}
-                          className="w-fit text-left font-medium hover:underline"
+                          className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-medium hover:underline"
+                          title={row.title}
                           onClick={() => visit(site.url)}
                         >
-                          {row.title} · Open site{" "}
-                          <ExternalLink className="inline size-3" aria-hidden />
+                          <span className="truncate">
+                            {row.title} · Open site
+                          </span>
+                          <ExternalLink className="size-3 shrink-0" aria-hidden />
                         </button>
                       )}
-                      <span className="text-xs text-foreground-muted">
-                        {[
+                      {(() => {
+                        const meta = [
                           row.location,
                           postedDate(row.postedAt),
                           row.unverified && "Unverified link",
                           row.savedJobId != null && "Already saved",
                         ]
                           .filter(Boolean)
-                          .join(" · ")}
-                      </span>
+                          .join(" · ");
+                        // Single-line meta keeps every page row the same height;
+                        // the full multi-city list is on hover.
+                        return (
+                          <span
+                            className="truncate text-xs text-foreground-muted"
+                            title={meta}
+                          >
+                            {meta}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <OpeningAction
                       board={site.url}
@@ -344,25 +419,34 @@ export function SourceOpenings({
           )}
           {rows.length > PAGE && (
             <div className="flex items-center gap-2">
-              <span className="mr-auto text-xs text-foreground-muted">
+              <span className="min-w-0 flex-1 text-xs text-foreground-muted tabular-nums">
                 {first + 1}–{end} of {rows.length.toLocaleString()}
               </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!current}
-                onClick={() => setPage(current - 1)}
-              >
-                Previous openings
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={end === rows.length}
-                onClick={() => setPage(current + 1)}
-              >
-                Next openings
-              </Button>
+              {/* Never split: Previous and Next stay put from page to page. */}
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!current}
+                  onClick={(event) => {
+                    pager.hold(event.currentTarget);
+                    setPage(current - 1);
+                  }}
+                >
+                  Previous openings
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={end === rows.length}
+                  onClick={(event) => {
+                    pager.hold(event.currentTarget);
+                    setPage(current + 1);
+                  }}
+                >
+                  Next openings
+                </Button>
+              </div>
             </div>
           )}
         </>

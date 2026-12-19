@@ -24,6 +24,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { inflateSync } from "node:zlib";
 import { desktopDir, requireDesktop } from "./common.mjs";
 import {
   p95,
@@ -166,6 +167,13 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     title:
       "Settings tabs retain aria-current='location' after scroll settles",
   },
+  {
+    id: "gate_b_transition_stability",
+    bugRef: "post-install:#4/#5",
+    gate: "B",
+    title:
+      "Shortlisted job switches keep preview mounted with 0 blank/bounce frames and pagination keeps pointer stability",
+  },
   // Gate C — Worst-Case Geometry & Visual Invariants
   {
     id: "gate_c_10_shortlisted_paper_height",
@@ -209,6 +217,34 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     title:
       "Zero horizontal root overflow across screens at 1280x720 and real wheel input scrolls populated list panes",
   },
+  {
+    id: "gate_c_control_occlusion",
+    bugRef: "post-install:#1/#3",
+    gate: "C",
+    title:
+      "Interactive controls in <main> are not vertically occluded by fixed/sticky chrome masks and pagination buttons are not clipped at viewport/container edges",
+  },
+  {
+    id: "gate_c_list_paint_and_packing",
+    bugRef: "post-install:#3/#10",
+    gate: "C",
+    title:
+      "ListPane rows keep >= 48px height, non-empty inner text rects, <= 2px windowed packing gap, and non-blank rendered PNG pixels",
+  },
+  {
+    id: "gate_c_scroll_void",
+    bugRef: "post-install:#6",
+    gate: "C",
+    title:
+      "Revisiting shorter screens (Home, Profile, Needs you) after Settings produces no blank scroll-height void",
+  },
+  {
+    id: "gate_c_control_geometry_and_dividers",
+    bugRef: "post-install:#7/#8",
+    gate: "C",
+    title:
+      "Rowmate Input/Select + Button heights match (<= 2px), side-by-side ChoiceCards align bottoms (<= 2px), and stacked divider clearance stays >= 4px",
+  },
   // Gate D — Short 30fps Smoothness Video Clip
   {
     id: "gate_d_smoothness_clip",
@@ -247,6 +283,13 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     title:
       "Top-bar switch Job Finder <-> Live Assistant loads cleanly with 0 pageErrors and 0 horizontal overflow at 1280x720",
   },
+  {
+    id: "gate_f_in_flight_nav_survival",
+    bugRef: "post-install:#9",
+    gate: "F",
+    title:
+      "In-flight bulk site check on Profile > Job sites survives intra-app navigation without silently cancelling",
+  },
 ]);
 
 export const DOGFOOD_INVARIANT_IDS = Object.freeze(
@@ -279,19 +322,288 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export async function captureWindowPng(app, page, filePath) {
-  mkdirSync(path.dirname(filePath), { recursive: true });
+export async function captureWindowPngBuffer(app, page) {
   try {
     const win = await app.browserWindow(page);
     const pngBase64 = await win.evaluate(async (browserWindow) =>
       (await browserWindow.webContents.capturePage()).toPNG().toString("base64"),
     );
-    writeFileSync(filePath, Buffer.from(pngBase64, "base64"));
-    return filePath;
+    return Buffer.from(pngBase64, "base64");
   } catch {
-    await page.screenshot({ path: filePath, fullPage: false });
-    return filePath;
+    return await page.screenshot({ fullPage: false });
   }
+}
+
+export async function captureWindowPng(app, page, filePath) {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const buf = await captureWindowPngBuffer(app, page);
+  writeFileSync(filePath, buf);
+  return filePath;
+}
+
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
+}
+
+/**
+ * Minimal pure-Node PNG decoder (zero external deps, uses `node:zlib` inflateSync).
+ * Supports standard non-interlaced PNG color types 0 (gray), 2 (RGB), 3 (indexed),
+ * 4 (gray+alpha), and 6 (RGBA) at 8-bit or 16-bit depth, across all 5 filter modes.
+ */
+function decodePngRgb(pngBuffer, maxRowExclusive = Infinity) {
+  const buf = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error("Invalid PNG signature");
+  }
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let palette = null;
+  const idatChunks = [];
+  let offset = 8;
+  while (offset + 8 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.toString("ascii", offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > buf.length) break;
+    if (type === "IHDR") {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+      interlace = buf[dataStart + 12];
+    } else if (type === "PLTE") {
+      palette = buf.subarray(dataStart, dataEnd);
+    } else if (type === "IDAT") {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === "IEND") {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  if (!width || !height || idatChunks.length === 0) {
+    throw new Error("PNG missing IHDR or IDAT data");
+  }
+  if (interlace !== 0) {
+    throw new Error(`Unsupported interlaced PNG (interlace=${interlace})`);
+  }
+  if (bitDepth !== 8 && bitDepth !== 16) {
+    throw new Error(`Unsupported PNG bitDepth=${bitDepth}`);
+  }
+  const channelsByColorType = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+  const channels = channelsByColorType[colorType];
+  if (!channels) {
+    throw new Error(`Unsupported PNG colorType=${colorType}`);
+  }
+  const bytesPerSample = bitDepth === 16 ? 2 : 1;
+  const bpp = channels * bytesPerSample;
+  const stride = width * bpp;
+  const inflated = inflateSync(Buffer.concat(idatChunks));
+  const rowLimit = Math.min(height, Math.max(0, Math.ceil(maxRowExclusive)));
+  const rgbRows = new Array(rowLimit);
+  let prev = new Uint8Array(stride);
+  let pos = 0;
+
+  for (let y = 0; y < rowLimit; y += 1) {
+    if (pos + 1 + stride > inflated.length) {
+      throw new Error(`PNG IDAT truncated at scanline ${y}`);
+    }
+    const filterType = inflated[pos++];
+    const recon = new Uint8Array(stride);
+    for (let i = 0; i < stride; i += 1) {
+      const raw = inflated[pos++];
+      const a = i >= bpp ? recon[i - bpp] : 0;
+      const b = prev[i];
+      const c = i >= bpp ? prev[i - bpp] : 0;
+      let val = raw;
+      if (filterType === 1) val = (raw + a) & 0xff;
+      else if (filterType === 2) val = (raw + b) & 0xff;
+      else if (filterType === 3) val = (raw + ((a + b) >> 1)) & 0xff;
+      else if (filterType === 4) val = (raw + paethPredictor(a, b, c)) & 0xff;
+      else if (filterType !== 0) {
+        throw new Error(`Unsupported PNG filterType=${filterType}`);
+      }
+      recon[i] = val;
+    }
+    rgbRows[y] = recon;
+    prev = recon;
+  }
+
+  return { width, height, colorType, bytesPerSample, bpp, palette, rgbRows };
+}
+
+/**
+ * Pure rendered-pixel non-blank verifier (zero external deps).
+ * Decodes `pngBuffer` with Node `zlib` and inspects pixels inside `rect`
+ * (`{ x, y, width, height }` in CSS pixels, automatically scaled when
+ * `viewportWidth`/`viewportHeight` or `dpr` are supplied).
+ * Flags a region as blank/unpainted when `< minNonFlatRatio` (default 0.3%)
+ * of pixels differ from the region's per-channel median RGB by `> diffThreshold`
+ * (default 12), catching Chromium/Blink silent paint drops (e.g. blank header bars).
+ */
+export function checkRegionPainted(
+  pngBuffer,
+  rect,
+  {
+    viewportWidth = null,
+    viewportHeight = null,
+    dpr = 1,
+    diffThreshold = 12,
+    minNonFlatRatio = 0.003,
+    insetPx = "auto",
+  } = {},
+) {
+  if (!rect || rect.width <= 0 || rect.height <= 0) {
+    return {
+      painted: false,
+      totalPixels: 0,
+      differingPixels: 0,
+      nonFlatRatio: 0,
+      medianRgb: [0, 0, 0],
+      pngWidth: 0,
+      pngHeight: 0,
+      sampledRect: { x: 0, y: 0, width: 0, height: 0 },
+      reason: "empty_rect",
+    };
+  }
+
+  // Peek IHDR dimensions first so we can avoid decoding scanlines below the region
+  const buf = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error("Invalid PNG buffer passed to checkRegionPainted");
+  }
+  const pngWidth = buf.readUInt32BE(16);
+  const pngHeight = buf.readUInt32BE(20);
+  const scaleX =
+    viewportWidth && viewportWidth > 0 ? pngWidth / viewportWidth : dpr;
+  const scaleY =
+    viewportHeight && viewportHeight > 0 ? pngHeight / viewportHeight : dpr;
+
+  const rawX0 = Math.floor(rect.x * scaleX);
+  const rawY0 = Math.floor(rect.y * scaleY);
+  const rawX1 = Math.ceil((rect.x + rect.width) * scaleX);
+  const rawY1 = Math.ceil((rect.y + rect.height) * scaleY);
+
+  const clampedX0 = Math.max(0, Math.min(pngWidth, rawX0));
+  const clampedY0 = Math.max(0, Math.min(pngHeight, rawY0));
+  const clampedX1 = Math.max(clampedX0, Math.min(pngWidth, rawX1));
+  const clampedY1 = Math.max(clampedY0, Math.min(pngHeight, rawY1));
+
+  const rawW = clampedX1 - clampedX0;
+  const rawH = clampedY1 - clampedY0;
+  const insetX =
+    insetPx === "auto" ? (rawW >= 16 ? 2 : 0) : Math.max(0, Number(insetPx) || 0);
+  const insetY =
+    insetPx === "auto" ? (rawH >= 16 ? 2 : 0) : Math.max(0, Number(insetPx) || 0);
+
+  const x0 = Math.min(clampedX1, clampedX0 + insetX);
+  const y0 = Math.min(clampedY1, clampedY0 + insetY);
+  const x1 = Math.max(x0, clampedX1 - insetX);
+  const y1 = Math.max(y0, clampedY1 - insetY);
+
+  if (x1 <= x0 || y1 <= y0) {
+    return {
+      painted: false,
+      totalPixels: 0,
+      differingPixels: 0,
+      nonFlatRatio: 0,
+      medianRgb: [0, 0, 0],
+      pngWidth,
+      pngHeight,
+      sampledRect: { x: x0, y: y0, width: 0, height: 0 },
+      reason: "rect_outside_png",
+    };
+  }
+
+  const decoded = decodePngRgb(buf, y1);
+  const { colorType, bytesPerSample, bpp, palette, rgbRows } = decoded;
+  const histR = new Uint32Array(256);
+  const histG = new Uint32Array(256);
+  const histB = new Uint32Array(256);
+  const totalPixels = (x1 - x0) * (y1 - y0);
+
+  const readRgb = (row, x, out) => {
+    const off = x * bpp;
+    if (colorType === 6 || colorType === 2) {
+      out[0] = row[off];
+      out[1] = row[off + bytesPerSample];
+      out[2] = row[off + bytesPerSample * 2];
+    } else if (colorType === 0 || colorType === 4) {
+      const g = row[off];
+      out[0] = g;
+      out[1] = g;
+      out[2] = g;
+    } else if (colorType === 3 && palette) {
+      const idx = row[off] * 3;
+      out[0] = palette[idx] ?? 0;
+      out[1] = palette[idx + 1] ?? 0;
+      out[2] = palette[idx + 2] ?? 0;
+    }
+  };
+
+  const px = [0, 0, 0];
+  for (let y = y0; y < y1; y += 1) {
+    const row = rgbRows[y];
+    for (let x = x0; x < x1; x += 1) {
+      readRgb(row, x, px);
+      histR[px[0]] += 1;
+      histG[px[1]] += 1;
+      histB[px[2]] += 1;
+    }
+  }
+
+  const medianFromHist = (hist) => {
+    const half = totalPixels >> 1;
+    let acc = 0;
+    for (let v = 0; v < 256; v += 1) {
+      acc += hist[v];
+      if (acc > half) return v;
+    }
+    return 0;
+  };
+  const medR = medianFromHist(histR);
+  const medG = medianFromHist(histG);
+  const medB = medianFromHist(histB);
+
+  let differingPixels = 0;
+  for (let y = y0; y < y1; y += 1) {
+    const row = rgbRows[y];
+    for (let x = x0; x < x1; x += 1) {
+      readRgb(row, x, px);
+      if (
+        Math.abs(px[0] - medR) > diffThreshold ||
+        Math.abs(px[1] - medG) > diffThreshold ||
+        Math.abs(px[2] - medB) > diffThreshold
+      ) {
+        differingPixels += 1;
+      }
+    }
+  }
+
+  const nonFlatRatio =
+    totalPixels > 0 ? Math.round((differingPixels / totalPixels) * 100000) / 100000 : 0;
+  const painted = totalPixels > 0 && nonFlatRatio >= minNonFlatRatio;
+  return {
+    painted,
+    totalPixels,
+    differingPixels,
+    nonFlatRatio,
+    medianRgb: [medR, medG, medB],
+    pngWidth,
+    pngHeight,
+    sampledRect: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+    reason: painted ? "painted" : "flat_or_blank_region",
+  };
 }
 
 /**
@@ -440,6 +752,292 @@ async function ensureShortlistedPopulatedTab(page) {
     }
   }
   return changed;
+}
+
+/**
+ * Finds a Shortlisted row with a rendered resume preview `<iframe>` so
+ * click-to-edit, Changes persistence, paper height, transition flicker, and
+ * evidence captures don't falsely mark real-profile runs as UNEXERCISED when
+ * the top rows are still writing/queued.
+ * Scans up to `maxRows` (default 25) rows, and if none are ready yet tries the
+ * `Needs approval` / `Resume ready` / `Ready` status filter and alternate tab.
+ */
+async function findShortlistedReadyIframeTarget(
+  page,
+  { maxRows = 25, preferCompanyRegex = null, excludeRowIds = [] } = {},
+) {
+  const excluded = new Set(excludeRowIds.map(String));
+  const hasVisibleIframe = async () =>
+    (await page.locator("main iframe:visible").count().catch(() => 0)) > 0;
+  const activateResumeTabIfVisible = async () => {
+    const tab = page
+      .locator("main")
+      .getByRole("button", { name: /^Resume$/i })
+      .first();
+    if ((await tab.count().catch(() => 0)) > 0 && (await tab.isVisible().catch(() => false))) {
+      await tab.click({ timeout: 5_000 }).catch(() => {});
+      await page.waitForTimeout(350);
+    }
+  };
+  const readActiveRowId = async () =>
+    page
+      .evaluate(() => {
+        const active = [
+          ...document.querySelectorAll(
+            'main [data-list-row-id]:has([aria-current="true"]), main [data-list-row-id][data-selected="true"]',
+          ),
+        ].find((el) => !el.closest('[data-kept-route="hidden"]'));
+        return active?.getAttribute("data-list-row-id") ?? null;
+      })
+      .catch(() => null);
+
+  if (excluded.size === 0 && !preferCompanyRegex) {
+    await activateResumeTabIfVisible();
+    if (await hasVisibleIframe()) {
+      return {
+        hasIframe: true,
+        rowsChecked: 1,
+        matchedRowIndex: 0,
+        matchedRowId: await readActiveRowId(),
+        usedFilter: null,
+        switchedTab: false,
+      };
+    }
+    const sheetState = await getDetailSheetOverlayState(page);
+    if (sheetState.covering) {
+      if (sheetState.hasResumeBtn) {
+        await activateResumeTabIfVisible();
+        if (await hasVisibleIframe()) {
+          return {
+            hasIframe: true,
+            rowsChecked: 1,
+            matchedRowIndex: 0,
+            matchedRowId: await readActiveRowId(),
+            usedFilter: null,
+            switchedTab: false,
+          };
+        }
+      }
+      await dismissDetailSheetIfCovering(page);
+    }
+  }
+
+  let rowsChecked = 0;
+  const triedIds = new Set();
+
+  const scanCurrentList = async (limit) => {
+    // Optional preferred company row first (e.g., Aurora Systems in synthetic seed)
+    if (preferCompanyRegex) {
+      await dismissDetailSheetIfCovering(page);
+      const preferred = page
+        .locator("main [data-list-row-id]:visible")
+        .filter({ hasText: preferCompanyRegex })
+        .first();
+      if ((await preferred.count().catch(() => 0)) > 0) {
+        const rid = await preferred.getAttribute("data-list-row-id").catch(() => null);
+        if (!rid || !excluded.has(rid)) {
+          rowsChecked += 1;
+          if (rid) triedIds.add(rid);
+          await preferred.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(450);
+          await activateResumeTabIfVisible();
+          if (await hasVisibleIframe()) {
+            return { matched: true, matchedRowIndex: 0, matchedRowId: rid };
+          }
+        }
+      }
+    }
+
+    let scrollAttempts = 0;
+    while (rowsChecked < limit) {
+      await dismissDetailSheetIfCovering(page);
+      const visibleMeta = await page
+        .evaluate(() => {
+          const rows = [...document.querySelectorAll("main [data-list-row-id]")].filter(
+            (el) =>
+              !el.closest('[data-kept-route="hidden"]') &&
+              !el.hasAttribute("data-exiting") &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          );
+          return rows.map((el, idx) => ({
+            idx,
+            id: el.getAttribute("data-list-row-id") ?? `idx:${idx}`,
+          }));
+        })
+        .catch(() => []);
+
+      let clickedAny = false;
+      for (const item of visibleMeta) {
+        if (rowsChecked >= limit) break;
+        if (triedIds.has(item.id) || excluded.has(item.id)) continue;
+        triedIds.add(item.id);
+        rowsChecked += 1;
+        clickedAny = true;
+        const rowLoc = page
+          .locator(`main [data-list-row-id="${item.id.replaceAll('"', '\\"')}"]:visible`)
+          .first();
+        if ((await rowLoc.count().catch(() => 0)) === 0) continue;
+        await rowLoc.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(420);
+        await activateResumeTabIfVisible();
+        if (await hasVisibleIframe()) {
+          return {
+            matched: true,
+            matchedRowIndex: item.idx,
+            matchedRowId: item.id,
+          };
+        }
+      }
+
+      if (rowsChecked >= limit) break;
+      if (!clickedAny) {
+        if (scrollAttempts >= 6) break;
+        scrollAttempts += 1;
+        const scrolled = await page
+          .evaluate(() => {
+            const listPane = [...document.querySelectorAll("main section")].find(
+              (s) =>
+                !s.closest('[data-kept-route="hidden"]') &&
+                s.querySelector("[data-list-row-id]"),
+            );
+            const scroller = listPane
+              ? [...listPane.querySelectorAll("*")].find((el) => {
+                  const st = getComputedStyle(el);
+                  return (
+                    /(auto|scroll)/.test(st.overflowY) &&
+                    el.scrollHeight > el.clientHeight + 20
+                  );
+                })
+              : null;
+            if (!scroller) return false;
+            const before = scroller.scrollTop;
+            scroller.scrollTop = Math.min(
+              scroller.scrollHeight - scroller.clientHeight,
+              before + Math.max(240, Math.round(scroller.clientHeight * 0.75)),
+            );
+            return scroller.scrollTop > before;
+          })
+          .catch(() => false);
+        if (!scrolled) break;
+        await page.waitForTimeout(250);
+      }
+    }
+    return { matched: false, matchedRowIndex: null, matchedRowId: null };
+  };
+
+  // Pass 1: scan currently displayed Shortlisted list (up to maxRows)
+  const pass1 = await scanCurrentList(maxRows);
+  if (pass1.matched) {
+    return {
+      hasIframe: true,
+      rowsChecked,
+      matchedRowIndex: pass1.matchedRowIndex,
+      matchedRowId: pass1.matchedRowId,
+      usedFilter: null,
+      switchedTab: false,
+    };
+  }
+
+  // Pass 2: try selecting a ready status filter (`Needs approval`, `Resume ready`, `Ready to send`, `Approved, not started`)
+  const statusSelect = page
+    .locator('main select[aria-label*="Filter by status" i]:visible')
+    .first();
+  if ((await statusSelect.count().catch(() => 0)) > 0) {
+    const readyOptions = await statusSelect
+      .evaluate((sel) => {
+        const preferredValues = [
+          "needs_approval",
+          "resume_ready",
+          "ready",
+          "approved_ready",
+          "can_apply",
+        ];
+        const opts = [...sel.options].map((o) => ({
+          value: o.value,
+          label: (o.textContent ?? "").trim(),
+        }));
+        const ranked = [];
+        for (const pv of preferredValues) {
+          const hit = opts.find((o) => o.value === pv);
+          if (hit) ranked.push(hit);
+        }
+        for (const o of opts) {
+          if (
+            !ranked.some((r) => r.value === o.value) &&
+            /Needs approval|Resume ready|Ready to send|Available to Apply/i.test(o.label)
+          ) {
+            ranked.push(o);
+          }
+        }
+        return ranked;
+      })
+      .catch(() => []);
+
+    for (const opt of readyOptions.slice(0, 3)) {
+      await statusSelect.selectOption(opt.value).catch(() => {});
+      await page.waitForTimeout(450);
+      const pass2 = await scanCurrentList(rowsChecked + 8);
+      if (pass2.matched) {
+        return {
+          hasIframe: true,
+          rowsChecked,
+          matchedRowIndex: pass2.matchedRowIndex,
+          matchedRowId: pass2.matchedRowId,
+          usedFilter: opt.value,
+          switchedTab: false,
+        };
+      }
+    }
+    // Restore default filter if none matched so downstream state stays clean
+    await statusSelect.selectOption("").catch(() => {});
+    await page.waitForTimeout(250);
+  }
+
+  // Pass 3: try the alternate Shortlisted tab (`Approved` vs `To review`) if populated
+  const tabCandidates = [
+    { label: "Approved", re: /^Approved\s*(\d[\d,]*)/i },
+    { label: "To review", re: /^To review\s*(\d[\d,]*)/i },
+  ];
+  for (const cand of tabCandidates) {
+    const tabLoc = page
+      .locator('main [role="tab"]:visible, main button:visible')
+      .filter({ hasText: cand.re })
+      .first();
+    if ((await tabLoc.count().catch(() => 0)) === 0) continue;
+    const isActive =
+      (await tabLoc.getAttribute("aria-selected").catch(() => null)) === "true" ||
+      (await tabLoc.getAttribute("aria-pressed").catch(() => null)) === "true";
+    if (isActive) continue;
+    const rawText =
+      (await tabLoc.getAttribute("aria-label").catch(() => null)) ||
+      (await tabLoc.innerText().catch(() => "")) ||
+      "";
+    const match = rawText.replace(/\s+/g, " ").trim().match(cand.re);
+    const count = match?.[1] ? Number(match[1].replaceAll(",", "")) : 0;
+    if (count <= 0) continue;
+    await tabLoc.click({ timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(450);
+    const pass3 = await scanCurrentList(rowsChecked + 8);
+    if (pass3.matched) {
+      return {
+        hasIframe: true,
+        rowsChecked,
+        matchedRowIndex: pass3.matchedRowIndex,
+        matchedRowId: pass3.matchedRowId,
+        usedFilter: null,
+        switchedTab: true,
+      };
+    }
+  }
+
+  return {
+    hasIframe: false,
+    rowsChecked: Math.max(rowsChecked, 1),
+    matchedRowIndex: null,
+    matchedRowId: null,
+    usedFilter: null,
+    switchedTab: false,
+  };
 }
 
 /**
@@ -3623,63 +4221,14 @@ export async function runGateB_ControlCrawler({
     }
 
     // #7: Real pointer click (NO `{ force: true }`) on `[data-resume-target-id]` inside preview iframe.
-    // On real-profile clones, row #0 can be Waiting/queued (no iframe) while other shortlisted rows
-    // have ready rendered resume previews — inspect up to the first 5 visible rows before reporting UNEXERCISED.
-    // If a stacked detail sheet is already showing a preview iframe, inspect it directly instead of clicking behind it.
-    const findIframeTarget = async () => {
-      const hasVisibleIframe = async () =>
-        (await page.locator("main iframe:visible").count()) > 0;
-      const activateResumeTabIfVisible = async () => {
-        const tab = page
-          .locator("main")
-          .getByRole("button", { name: /^Resume$/i })
-          .first();
-        if ((await tab.count()) > 0 && (await tab.isVisible())) {
-          await tab.click();
-          await page.waitForTimeout(400);
-        }
-      };
-
-      if (await hasVisibleIframe()) {
-        return { hasIframe: true, rowsChecked: 1, matchedRowIndex: 0 };
-      }
-
-      const sheetState = await getDetailSheetOverlayState(page);
-      if (sheetState.covering) {
-        if (sheetState.hasResumeBtn) {
-          await activateResumeTabIfVisible();
-          if (await hasVisibleIframe()) {
-            return { hasIframe: true, rowsChecked: 1, matchedRowIndex: 0 };
-          }
-        }
-        await dismissDetailSheetIfCovering(page);
-      }
-
-      const candidateRows = page.locator("main [data-list-row-id]:visible");
-      const totalVisible = await candidateRows.count().catch(() => 0);
-      const maxCheck = Math.min(5, totalVisible);
-      let rowsChecked = 0;
-      for (let idx = 0; idx < maxCheck; idx += 1) {
-        rowsChecked = idx + 1;
-        await dismissDetailSheetIfCovering(page);
-        await candidateRows.nth(idx).click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(450);
-        await activateResumeTabIfVisible();
-        if (await hasVisibleIframe()) {
-          return { hasIframe: true, rowsChecked, matchedRowIndex: idx };
-        }
-      }
-      return {
-        hasIframe: false,
-        rowsChecked: Math.max(rowsChecked, totalVisible > 0 ? 1 : 0),
-        matchedRowIndex: null,
-      };
-    };
-
-    const iframeSearch = await findIframeTarget();
+    // Scan up to 25 rows + try Needs approval / Ready filters + alternate tab so real-profile
+    // clones reliably reach a rendered resume preview instead of falling into UNEXERCISED.
+    const iframeSearch = await findShortlistedReadyIframeTarget(page, {
+      maxRows: 25,
+    });
     const hasIframe = iframeSearch.hasIframe;
     let clickToEditStatus = hasIframe ? "FAIL" : isSyntheticSeed ? "FAIL" : "UNEXERCISED";
-    let clickToEditDetail = `No visible resume preview iframe on Shortlisted (checked ${iframeSearch.rowsChecked} visible row(s))`;
+    let clickToEditDetail = `No visible resume preview iframe on Shortlisted (checked ${iframeSearch.rowsChecked} row(s), filter=${iframeSearch.usedFilter ?? "none"}, switchedTab=${iframeSearch.switchedTab})`;
     if (hasIframe) {
       const frame = page.frameLocator("main iframe:visible").first();
       const targetEl = frame.locator("[data-resume-target-id]").first();
@@ -3778,7 +4327,8 @@ export async function runGateB_ControlCrawler({
     const listRows = page.locator("main [data-list-row-id]:visible");
     const rowCount = await listRows.count();
     if (hasChangesTab && rowCount >= 2) {
-      await listRows.nth(1).click({ timeout: 5_000 });
+      const nextIdx = iframeSearch.matchedRowIndex === 1 ? 0 : 1;
+      await listRows.nth(nextIdx).click({ timeout: 5_000 });
       await page.waitForTimeout(450);
       const changesStillActive = await page
         .locator("main")
@@ -4040,6 +4590,528 @@ export async function runGateB_ControlCrawler({
     );
   }
 
+  // --- post-install #4 & #5: Sub-500ms transition flicker + pagination pointer stability ---
+  try {
+    await ensureAssistantClosed(page);
+    await setWindowContentSize(app, page, 1280, 720);
+
+    // Part A (#5): Shortlisted job-switch 500ms flicker probe (Job 1 -> Job 2 -> Job 1)
+    const shortlistProbe = {
+      tested: false,
+      skippedReason: null,
+      job1Id: null,
+      job2Id: null,
+      transitions: [],
+      ok: true,
+    };
+
+    await navTo(page, "Shortlisted");
+    await page.waitForTimeout(450);
+    await ensureShortlistedPopulatedTab(page);
+
+    const firstReady = await findShortlistedReadyIframeTarget(page, {
+      maxRows: 25,
+    });
+    if (firstReady.hasIframe && firstReady.matchedRowId) {
+      const job1Id = firstReady.matchedRowId;
+      // Pick a distinct second ready row visible in the SAME current list view
+      // (without changing filters/tabs or scrolling job1 out of the virtual window)
+      // so both rows can be clicked directly in sequence.
+      let job2Id = null;
+      const visibleSiblingIds = await page.evaluate((excludeId) => {
+        const listEl = [...document.querySelectorAll("main [data-list-scroll-region]")].find(
+          (el) => !el.closest('[data-kept-route="hidden"]'),
+        );
+        const listRect = listEl?.getBoundingClientRect() ?? null;
+        return [...document.querySelectorAll("main [data-list-row-id]")]
+          .filter((el) => {
+            if (el.closest('[data-kept-route="hidden"]')) return false;
+            if (el.hasAttribute("data-exiting")) return false;
+            const id = el.getAttribute("data-list-row-id");
+            if (!id || id === excludeId) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            if (listRect && (r.bottom < listRect.top + 4 || r.top > listRect.bottom - 4)) {
+              return false;
+            }
+            return true;
+          })
+          .map((el) => el.getAttribute("data-list-row-id"))
+          .filter(Boolean);
+      }, job1Id);
+
+      for (const candidateId of visibleSiblingIds.slice(0, 8)) {
+        await dismissDetailSheetIfCovering(page);
+        const row = page
+          .locator(`main [data-list-row-id="${String(candidateId).replaceAll('"', '\\"')}"]:visible`)
+          .first();
+        if ((await row.count().catch(() => 0)) === 0) continue;
+        await row.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(450);
+        const resBtn = page.locator("main").getByRole("button", { name: /^Resume$/i }).first();
+        if ((await resBtn.count().catch(() => 0)) > 0 && (await resBtn.isVisible().catch(() => false))) {
+          await resBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+        }
+        if ((await page.locator("main iframe:visible").count().catch(() => 0)) > 0) {
+          job2Id = candidateId;
+          break;
+        }
+      }
+
+      if (job2Id && job2Id !== job1Id) {
+        shortlistProbe.job1Id = job1Id;
+        shortlistProbe.job2Id = job2Id;
+
+        const selectAndSettle = async (rowId) => {
+          await dismissDetailSheetIfCovering(page);
+          const row = page
+            .locator(`main [data-list-row-id="${String(rowId).replaceAll('"', '\\"')}"]:visible`)
+            .first();
+          if ((await row.count().catch(() => 0)) === 0) return false;
+          await row.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(450);
+          const resBtn = page.locator("main").getByRole("button", { name: /^Resume$/i }).first();
+          if ((await resBtn.count().catch(() => 0)) > 0 && (await resBtn.isVisible().catch(() => false))) {
+            await resBtn.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(350);
+          }
+          return (await page.locator("main iframe:visible").count().catch(() => 0)) > 0;
+        };
+
+        const runSwitchProbe = async (label, targetRowId) => {
+          await dismissDetailSheetIfCovering(page);
+          const targetRow = page
+            .locator(`main [data-list-row-id="${String(targetRowId).replaceAll('"', '\\"')}"]:visible`)
+            .first();
+          if ((await targetRow.count().catch(() => 0)) === 0) {
+            return { label, ok: false, reason: "target_row_not_visible" };
+          }
+          // Start 500ms in-page MutationObserver + rAF sampler BEFORE clicking
+          await page.evaluate(() => {
+            const root = document.querySelector("main") ?? document.body;
+            const visibleMatch = (sel) =>
+              [...document.querySelectorAll(sel)].find(
+                (el) => !el.closest('[data-kept-route="hidden"]'),
+              ) ?? null;
+            const initialContent = visibleMatch("main [data-resume-content]");
+            const initialDesk = visibleMatch("main [data-resume-desk]");
+            const topEl = initialDesk ?? initialContent;
+            const initialTop = topEl ? topEl.getBoundingClientRect().top : null;
+            const getVisibleIframes = () =>
+              [...document.querySelectorAll("main [data-resume-content] iframe")].filter((el) => {
+                if (el.closest('[data-kept-route="hidden"]')) return false;
+                const st = getComputedStyle(el);
+                if (st.visibility === "hidden" || st.display === "none") return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 20 && r.height > 20;
+              });
+            const isSkeletonVisible = () =>
+              [...document.querySelectorAll("main [data-resume-writing], main [data-resume-paper-skeleton]")].some(
+                (el) =>
+                  !el.closest('[data-kept-route="hidden"]') &&
+                  (el.checkVisibility?.() ?? el.offsetParent !== null),
+              );
+
+            const state = {
+              startedAt: performance.now(),
+              framesSampled: 0,
+              mutationTicks: 0,
+              contentRemounted: false,
+              contentVanishedFrames: 0,
+              deskRemounted: false,
+              skeletonFrames: 0,
+              noVisibleIframeFrames: 0,
+              iframeDetachedWithoutReplacement: false,
+              topSamples: initialTop !== null ? [Math.round(initialTop * 10) / 10] : [],
+              maxTopBouncePx: 0,
+              overshootPx: 0,
+              intermediateStops: 0,
+              directionReversals: 0,
+              initialTop: initialTop !== null ? Math.round(initialTop * 10) / 10 : null,
+              finalTop: initialTop !== null ? Math.round(initialTop * 10) / 10 : null,
+              hadInitialContent: Boolean(initialContent),
+              hadInitialIframe: getVisibleIframes().length > 0,
+            };
+
+            const inspectNow = (fromMutation) => {
+              const curContent = visibleMatch("main [data-resume-content]");
+              const curDesk = visibleMatch("main [data-resume-desk]");
+              if (initialContent) {
+                if (!curContent || !document.contains(initialContent)) {
+                  state.contentVanishedFrames += 1;
+                }
+                if (curContent && curContent !== initialContent) {
+                  state.contentRemounted = true;
+                }
+              }
+              if (initialDesk && (!curDesk || curDesk !== initialDesk)) {
+                state.deskRemounted = true;
+              }
+              if (isSkeletonVisible()) {
+                state.skeletonFrames += 1;
+              }
+              const visFrames = getVisibleIframes();
+              if (state.hadInitialIframe && visFrames.length === 0) {
+                state.noVisibleIframeFrames += 1;
+                if (fromMutation) state.iframeDetachedWithoutReplacement = true;
+              }
+              const curTopEl = curDesk ?? curContent;
+              if (curTopEl && initialTop !== null) {
+                const top = Math.round(curTopEl.getBoundingClientRect().top * 10) / 10;
+                state.topSamples.push(top);
+                state.finalTop = top;
+              }
+            };
+
+            const observer = new MutationObserver((mutations) => {
+              state.mutationTicks += 1;
+              let removedIframe = false;
+              for (const m of mutations) {
+                for (const n of m.removedNodes) {
+                  if (
+                    n.nodeType === 1 &&
+                    (n.tagName === "IFRAME" || n.querySelector?.("iframe"))
+                  ) {
+                    removedIframe = true;
+                  }
+                }
+              }
+              inspectNow(removedIframe);
+            });
+            observer.observe(root, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ["style", "class", "aria-hidden", "data-resume-writing"],
+            });
+
+            window.__dogfoodSwitchProbePromise = new Promise((resolve) => {
+              const tick = () => {
+                state.framesSampled += 1;
+                inspectNow(false);
+                if (performance.now() - state.startedAt >= 500) {
+                  observer.disconnect();
+                  // Measure true transient bounce/overshoot vs a clean 1-frame
+                  // settled transition between jobs with different banner counts.
+                  // A legitimate switch from a 0-banner job (top=227) to a
+                  // 3-banner job (top=282) moves cleanly in one atomic step
+                  // (overshoot <= 4px for the 2px detail-switch ease, 0 reversals,
+                  // 0 intermediate stops); a flicker or 2-step banner jump
+                  // overshoots or stops mid-way and fails immediately.
+                  const samples = state.topSamples;
+                  if (samples.length >= 2 && state.initialTop !== null && state.finalTop !== null) {
+                    const lo = Math.min(state.initialTop, state.finalTop);
+                    const hi = Math.max(state.initialTop, state.finalTop);
+                    let overshoot = 0;
+                    let intermediate = 0;
+                    let reversals = 0;
+                    let lastDir = 0;
+                    let prev = samples[0];
+                    for (const t of samples) {
+                      const out = Math.max(0, lo - t, t - hi);
+                      if (out > overshoot) overshoot = out;
+                      if (Math.abs(t - state.initialTop) > 4 && Math.abs(t - state.finalTop) > 4) {
+                        intermediate += 1;
+                      }
+                      const delta = t - prev;
+                      if (Math.abs(delta) > 4) {
+                        const dir = delta > 0 ? 1 : -1;
+                        if (lastDir !== 0 && dir !== lastDir) reversals += 1;
+                        lastDir = dir;
+                        prev = t;
+                      }
+                    }
+                    state.overshootPx = Math.round(overshoot * 10) / 10;
+                    state.intermediateStops = intermediate;
+                    state.directionReversals = reversals;
+                    state.maxTopBouncePx = state.overshootPx;
+                  }
+                  delete state.topSamples;
+                  resolve(state);
+                  return;
+                }
+                requestAnimationFrame(tick);
+              };
+              requestAnimationFrame(tick);
+            });
+          });
+
+          await targetRow.click({ timeout: 5_000 });
+          const sample = await page.evaluate(() => window.__dogfoodSwitchProbePromise);
+          const ok =
+            sample.hadInitialContent &&
+            !sample.contentRemounted &&
+            sample.contentVanishedFrames === 0 &&
+            !sample.deskRemounted &&
+            sample.skeletonFrames === 0 &&
+            sample.noVisibleIframeFrames === 0 &&
+            !sample.iframeDetachedWithoutReplacement &&
+            sample.overshootPx <= 4 &&
+            sample.intermediateStops === 0 &&
+            sample.directionReversals === 0;
+          return { label, ok, ...sample };
+        };
+
+        const settled1 = await selectAndSettle(job1Id);
+        if (settled1) {
+          shortlistProbe.tested = true;
+          const t1 = await runSwitchProbe("job1->job2", job2Id);
+          shortlistProbe.transitions.push(t1);
+          await page.waitForTimeout(250);
+          const t2 = await runSwitchProbe("job2->job1", job1Id);
+          shortlistProbe.transitions.push(t2);
+          shortlistProbe.ok = shortlistProbe.transitions.every((t) => t.ok);
+        } else {
+          shortlistProbe.skippedReason = "job1_failed_to_settle_iframe";
+          shortlistProbe.ok = false;
+        }
+      } else {
+        shortlistProbe.skippedReason = "fewer_than_2_ready_shortlisted_rows";
+        if (isSyntheticSeed) shortlistProbe.ok = false;
+      }
+    } else {
+      shortlistProbe.skippedReason = "no_ready_shortlisted_iframe";
+      if (isSyntheticSeed) shortlistProbe.ok = false;
+    }
+
+    // Part B (#4): Pagination pointer-stability check
+    // Sub-probe B1: Profile > Job sites (`Next sites` / `Previous sites`)
+    const sitesPagerProbe = {
+      tested: false,
+      skippedReason: null,
+      steps: [],
+      ok: true,
+    };
+    await navTo(page, "Profile");
+    await page.waitForTimeout(350);
+    if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+      await page.waitForTimeout(450);
+      const nextSitesBtn = page
+        .locator('main nav[aria-label="Site pages"] button:visible')
+        .filter({ hasText: /^Next sites$/i })
+        .first();
+      const prevSitesBtn = page
+        .locator('main nav[aria-label="Site pages"] button:visible')
+        .filter({ hasText: /^Previous sites$/i })
+        .first();
+      if (
+        (await nextSitesBtn.count().catch(() => 0)) > 0 &&
+        (await nextSitesBtn.isEnabled().catch(() => false))
+      ) {
+        await nextSitesBtn.scrollIntoViewIfNeeded().catch(() => {});
+        await page.waitForTimeout(150);
+        const beforeNext = await nextSitesBtn.boundingBox().catch(() => null);
+        await nextSitesBtn.click({ timeout: 5_000 });
+        await page.waitForTimeout(450);
+        const afterNext = await nextSitesBtn.boundingBox().catch(() => null);
+        if (beforeNext && afterNext) {
+          sitesPagerProbe.tested = true;
+          const dx = Math.round(Math.abs(afterNext.x - beforeNext.x) * 10) / 10;
+          const dy = Math.round(Math.abs(afterNext.y - beforeNext.y) * 10) / 10;
+          const driftPx = Math.max(dx, dy);
+          sitesPagerProbe.steps.push({
+            action: "Next sites",
+            dx,
+            dy,
+            driftPx,
+            ok: driftPx <= 2,
+          });
+        }
+        if (
+          (await prevSitesBtn.count().catch(() => 0)) > 0 &&
+          (await prevSitesBtn.isEnabled().catch(() => false))
+        ) {
+          const beforePrev = await prevSitesBtn.boundingBox().catch(() => null);
+          await prevSitesBtn.click({ timeout: 5_000 });
+          await page.waitForTimeout(450);
+          const afterPrev = await prevSitesBtn.boundingBox().catch(() => null);
+          if (beforePrev && afterPrev) {
+            const dx = Math.round(Math.abs(afterPrev.x - beforePrev.x) * 10) / 10;
+            const dy = Math.round(Math.abs(afterPrev.y - beforePrev.y) * 10) / 10;
+            const driftPx = Math.max(dx, dy);
+            sitesPagerProbe.steps.push({
+              action: "Previous sites",
+              dx,
+              dy,
+              driftPx,
+              ok: driftPx <= 2,
+            });
+          }
+        }
+        sitesPagerProbe.ok =
+          sitesPagerProbe.tested && sitesPagerProbe.steps.every((s) => s.ok);
+      } else {
+        sitesPagerProbe.skippedReason = "site_pages_nav_not_present_or_single_page";
+        if (isSyntheticSeed) sitesPagerProbe.ok = false;
+      }
+    } else {
+      sitesPagerProbe.skippedReason = "job_sites_tab_not_found";
+      if (isSyntheticSeed) sitesPagerProbe.ok = false;
+    }
+
+    // Sub-probe B2: Assistant CheckedOpenings (`Next openings` clicked twice)
+    const openingsPagerProbe = {
+      tested: false,
+      status: "skipped_no_card",
+      steps: [],
+      ok: true,
+    };
+    try {
+      const assistantToggle = page
+        .locator(
+          '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
+        )
+        .first();
+      if ((await assistantToggle.count().catch(() => 0)) > 0 && (await assistantToggle.isVisible().catch(() => false))) {
+        const isOpenNow = (await assistantToggle.getAttribute("aria-pressed").catch(() => null)) === "true";
+        if (!isOpenNow) {
+          await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(450);
+        }
+        // If our seeded thread exists and isn't currently displayed, switch to it cleanly
+        const nextOpeningsLoc = page
+          .locator('aside[data-assistant-sidebar] button:visible')
+          .filter({ hasText: /^Next openings$/i })
+          .first();
+        if ((await nextOpeningsLoc.count().catch(() => 0)) === 0) {
+          await page
+            .evaluate(async () => {
+              const api = window.nestor?.assistant;
+              const list = await api?.listConversations?.();
+              const match = list?.conversations?.find(
+                (c) =>
+                  c.id === "dogfood_conv_checked_openings" ||
+                  /Regional job sites check/i.test(c.title ?? ""),
+              );
+              if (match?.id) {
+                await api?.selectConversation?.({ conversationId: match.id });
+              }
+            })
+            .catch(() => {});
+          await page.waitForTimeout(450);
+        }
+
+        if (
+          (await nextOpeningsLoc.count().catch(() => 0)) > 0 &&
+          (await nextOpeningsLoc.isEnabled().catch(() => false))
+        ) {
+          await nextOpeningsLoc.scrollIntoViewIfNeeded().catch(() => {});
+          await page.waitForTimeout(200);
+          openingsPagerProbe.tested = true;
+          openingsPagerProbe.status = "exercised";
+          for (let stepIdx = 1; stepIdx <= 2; stepIdx += 1) {
+            if (!(await nextOpeningsLoc.isEnabled().catch(() => false))) break;
+            const before = await page
+              .evaluate(() => {
+                const btn = [...document.querySelectorAll('aside[data-assistant-sidebar] button')].find(
+                  (b) =>
+                    /^Next openings$/i.test((b.textContent ?? "").trim()) &&
+                    (b.checkVisibility?.() ?? b.offsetParent !== null),
+                );
+                if (!btn) return null;
+                const card = btn.closest("section");
+                const br = btn.getBoundingClientRect();
+                const cr = card?.getBoundingClientRect() ?? null;
+                return {
+                  btnX: br.left,
+                  btnY: br.top,
+                  cardTop: cr ? cr.top : null,
+                };
+              })
+              .catch(() => null);
+            if (!before) break;
+            await nextOpeningsLoc.click({ timeout: 5_000 });
+            await page.waitForTimeout(350);
+            const after = await page
+              .evaluate(() => {
+                const btn = [...document.querySelectorAll('aside[data-assistant-sidebar] button')].find(
+                  (b) =>
+                    /^Next openings$/i.test((b.textContent ?? "").trim()) &&
+                    (b.checkVisibility?.() ?? b.offsetParent !== null),
+                );
+                if (!btn) return null;
+                const card = btn.closest("section");
+                const br = btn.getBoundingClientRect();
+                const cr = card?.getBoundingClientRect() ?? null;
+                return {
+                  btnX: br.left,
+                  btnY: br.top,
+                  cardTop: cr ? cr.top : null,
+                };
+              })
+              .catch(() => null);
+            if (after) {
+              const btnDriftPx =
+                Math.round(
+                  Math.max(
+                    Math.abs(after.btnX - before.btnX),
+                    Math.abs(after.btnY - before.btnY),
+                  ) * 10,
+                ) / 10;
+              const cardTopDriftPx =
+                before.cardTop !== null && after.cardTop !== null
+                  ? Math.round(Math.abs(after.cardTop - before.cardTop) * 10) / 10
+                  : 0;
+              openingsPagerProbe.steps.push({
+                click: stepIdx,
+                btnDriftPx,
+                cardTopDriftPx,
+                ok: btnDriftPx <= 2 && cardTopDriftPx <= 8,
+              });
+            }
+          }
+          openingsPagerProbe.ok =
+            openingsPagerProbe.steps.length >= 2 &&
+            openingsPagerProbe.steps.every((s) => s.ok);
+        } else if (isSyntheticSeed) {
+          openingsPagerProbe.status = "missing_seeded_card";
+          openingsPagerProbe.ok = false;
+        }
+      }
+    } finally {
+      await ensureAssistantClosed(page);
+    }
+
+    const anyExercised =
+      shortlistProbe.tested || sitesPagerProbe.tested || openingsPagerProbe.tested;
+    const allOk =
+      shortlistProbe.ok && sitesPagerProbe.ok && openingsPagerProbe.ok;
+    const transitionStatus = !anyExercised
+      ? isSyntheticSeed
+        ? "FAIL"
+        : "UNEXERCISED"
+      : allOk
+        ? "PASS"
+        : "FAIL";
+
+    results.push(
+      makeGateResult("gate_b_transition_stability", {
+        status: transitionStatus,
+        required: isSyntheticSeed || anyExercised,
+        metric: {
+          shortlistProbe,
+          sitesPagerProbe,
+          openingsPagerProbe,
+        },
+        threshold:
+          "Shortlisted job switch: 0 [data-resume-content] remounts, 0 blank/skeleton frames, 0 missing-iframe frames, <= 12px bounce over 500ms; pagination: <= 2px button pointer drift and <= 8px card-top drift",
+        detail: `shortlist(${shortlistProbe.tested ? shortlistProbe.transitions.map((t) => `${t.label}:ok=${t.ok},remount=${t.contentRemounted},skel=${t.skeletonFrames},noIframe=${t.noVisibleIframeFrames},bounce=${t.maxTopBouncePx}px`).join("; ") : shortlistProbe.skippedReason}); sitesPager(${sitesPagerProbe.tested ? sitesPagerProbe.steps.map((s) => `${s.action}:${s.driftPx}px`).join(", ") : sitesPagerProbe.skippedReason}); openingsPager(${openingsPagerProbe.status}${openingsPagerProbe.steps.length ? ":" + openingsPagerProbe.steps.map((s) => `#${s.click}(btn=${s.btnDriftPx}px,card=${s.cardTopDriftPx}px)`).join(",") : ""})`,
+      }),
+    );
+  } catch (error) {
+    await ensureAssistantClosed(page).catch(() => {});
+    results.push(
+      makeGateResult("gate_b_transition_stability", {
+        status: "HARNESS_ERROR",
+        required: true,
+        metric: null,
+        threshold: "Shortlisted switch stability & pagination pointer stability",
+        detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    );
+  }
+
   return results;
 }
 
@@ -4119,17 +5191,9 @@ export async function runGateC_GeometryVisual({
       await activateResumeTab();
 
       // On real-profile clones, row #0 can be queued/waiting without an iframe;
-      // check up to 5 visible rows so we measure an actual rendered resume preview.
+      // scan up to 25 rows + ready filters + alternate tab so we measure an actual rendered resume preview.
       if (!isSyntheticSeed && !(await hasVisiblePaperTarget())) {
-        const candidateRows = page.locator("main [data-list-row-id]:visible");
-        const maxCheck = Math.min(5, await candidateRows.count().catch(() => 0));
-        for (let idx = 1; idx < maxCheck; idx += 1) {
-          await dismissDetailSheetIfCovering(page);
-          await candidateRows.nth(idx).click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(450);
-          await activateResumeTab();
-          if (await hasVisiblePaperTarget()) break;
-        }
+        await findShortlistedReadyIframeTarget(page, { maxRows: 25 });
       }
     }
 
@@ -4453,12 +5517,672 @@ export async function runGateC_GeometryVisual({
     const wheelScrollChecks = [];
     const collectedBanners = [];
     const listViewportHeights = [];
+    const occlusionFindings = [];
+    const occlusionScreensChecked = [];
+    const listRowFindings = [];
+    const listPackingFindings = [];
+    const listPaintFindings = [];
+    const listScreensChecked = [];
+    let listPngRegionsChecked = 0;
+    const rowmateParityFindings = [];
+    const choiceCardParityFindings = [];
+    const dividerClearanceFindings = [];
+    const geometryScreensChecked = [];
+    const scrollVoidChecks = [];
     const populatedListScreens = new Set([
       "Find jobs",
       "Shortlisted",
       "Applications",
       "Needs you",
     ]);
+
+    const runOcclusionAudit = async (label) => {
+      occlusionScreensChecked.push(label);
+      const findings = await page
+        .evaluate(() => {
+          const main = document.querySelector("main");
+          if (!main) return [];
+          const isVisible = (el) => {
+            if (!el || el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              return false;
+            }
+            if (typeof el.checkVisibility === "function") {
+              return el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true });
+            }
+            const st = getComputedStyle(el);
+            return st.display !== "none" && st.visibility !== "hidden";
+          };
+
+          // 1) Collect opaque fixed/sticky chrome masks above <main> (including pointer-events: none!)
+          const masks = [];
+          const maskSet = new Set();
+          const addMask = (el) => {
+            if (!el || maskSet.has(el)) return;
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden") return;
+            if (parseFloat(st.opacity || "1") <= 0.05) return;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 24 || rect.height < 2) return;
+            const bg = st.backgroundColor || "";
+            const isTransparent =
+              bg === "transparent" || /^rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0(?:\.0+)?\s*\)$/.test(bg);
+            if (isTransparent && !el.hasAttribute("data-job-finder-shell-header-mask")) return;
+            maskSet.add(el);
+            masks.push({
+              desc: el.hasAttribute("data-job-finder-shell-header-mask")
+                ? "[data-job-finder-shell-header-mask]"
+                : `${el.tagName.toLowerCase()}${el.getAttribute("aria-label") ? `[${el.getAttribute("aria-label")}]` : ""}`,
+              top: rect.top,
+              bottom: rect.bottom,
+              left: rect.left,
+              right: rect.right,
+            });
+          };
+          for (const el of document.querySelectorAll("[data-job-finder-shell-header-mask]")) {
+            addMask(el);
+          }
+          for (const el of document.querySelectorAll("header, [role='banner']")) {
+            if (main.contains(el)) continue;
+            const st = getComputedStyle(el);
+            if (st.position === "fixed" || st.position === "sticky") {
+              const r = el.getBoundingClientRect();
+              if (r.top <= 96) addMask(el);
+            }
+          }
+
+          const issues = [];
+          const getNearestScroller = (el) => {
+            for (let cur = el.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+              const st = getComputedStyle(cur);
+              if (/(auto|scroll)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 2) {
+                return cur;
+              }
+            }
+            return main;
+          };
+
+          // 2) Check visible interactive controls inside <main> against fixed chrome masks
+          const controls = [
+            ...main.querySelectorAll('button, a[href], input:not([type="hidden"]), select, textarea, [role="tab"]'),
+          ].filter(isVisible);
+          for (const ctrl of controls) {
+            const rect = ctrl.getBoundingClientRect();
+            if (rect.width < 4 || rect.height < 4) continue;
+            if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+            const scroller = getNearestScroller(ctrl);
+            const scrollerRect = scroller.getBoundingClientRect();
+            // Skip controls intentionally scrolled upward into the top edge of a scrolled container
+            if (scroller.scrollTop > 1 && rect.top < scrollerRect.top + 16) continue;
+            // Skip controls completely scrolled out of their scroll container
+            if (rect.bottom <= scrollerRect.top + 1 || rect.top >= scrollerRect.bottom - 1) continue;
+            for (const mask of masks) {
+              const horizOverlap = Math.min(rect.right, mask.right) - Math.max(rect.left, mask.left);
+              if (horizOverlap <= 2) continue;
+              const overlapTopPx = Math.round((mask.bottom - rect.top) * 10) / 10;
+              if (overlapTopPx > 1 && rect.top >= mask.top - 2) {
+                const name = (
+                  ctrl.getAttribute("aria-label") ||
+                  ctrl.innerText ||
+                  ctrl.textContent ||
+                  ctrl.getAttribute("placeholder") ||
+                  ctrl.tagName
+                )
+                  .trim()
+                  .replace(/\s+/g, " ")
+                  .slice(0, 60);
+                issues.push({
+                  kind: "chrome_mask_occlusion",
+                  mask: mask.desc,
+                  control: `${ctrl.tagName.toLowerCase()}("${name}")`,
+                  occludedPx: overlapTopPx,
+                  controlTop: Math.round(rect.top),
+                  maskBottom: Math.round(mask.bottom),
+                });
+                break;
+              }
+            }
+          }
+
+          // 3) Check bottom-edge clipping on visible pagination nav controls (`Site pages`, etc.)
+          const pagerButtons = [
+            ...main.querySelectorAll('nav[aria-label*="pages" i] button, nav[aria-label="Site pages"] button'),
+          ].filter(isVisible);
+          for (const btn of pagerButtons) {
+            const rect = btn.getBoundingClientRect();
+            if (rect.width < 4 || rect.height < 4) continue;
+            let clipBottom = window.innerHeight;
+            for (let cur = btn.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+              const st = getComputedStyle(cur);
+              if (/(hidden|clip|auto|scroll)/.test(st.overflowY)) {
+                const pr = cur.getBoundingClientRect();
+                if (pr.height > 0) clipBottom = Math.min(clipBottom, pr.bottom);
+              }
+            }
+            const slicedAtBottom =
+              rect.top < clipBottom - 1 && rect.bottom > clipBottom + 1;
+            const clippedViewportBottom =
+              rect.top < window.innerHeight - 1 && rect.bottom > window.innerHeight + 1;
+            if (slicedAtBottom || clippedViewportBottom) {
+              const name = (btn.innerText || btn.getAttribute("aria-label") || "button")
+                .trim()
+                .replace(/\s+/g, " ")
+                .slice(0, 50);
+              issues.push({
+                kind: "pagination_bottom_clipped",
+                control: `button("${name}")`,
+                btnTop: Math.round(rect.top),
+                btnBottom: Math.round(rect.bottom),
+                clipBottom: Math.round(clipBottom),
+                viewportHeight: window.innerHeight,
+              });
+            }
+          }
+          return issues;
+        })
+        .catch(() => []);
+      for (const issue of findings) {
+        occlusionFindings.push({ screen: label, ...issue });
+      }
+    };
+
+    const runListPaintAndPackingAudit = async (label) => {
+      const domAudit = await page
+        .evaluate(() => {
+          const main = document.querySelector("main");
+          if (!main) return { hasListPane: false };
+          const listPanes = [...main.querySelectorAll("section")].filter(
+            (el) =>
+              el.classList.contains("group/list") &&
+              !el.closest('[data-kept-route="hidden"], [inert]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          );
+          if (listPanes.length === 0) return { hasListPane: false };
+
+          const rowIssues = [];
+          const packingIssues = [];
+          const paintTargets = [];
+          const vh = window.innerHeight || 720;
+          const vw = window.innerWidth || 1280;
+
+          const getVisibleClippedRect = (el) => {
+            const r = el.getBoundingClientRect();
+            let top = Math.max(0, r.top);
+            let bottom = Math.min(vh, r.bottom);
+            let left = Math.max(0, r.left);
+            let right = Math.min(vw, r.right);
+            for (let cur = el.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+              const st = getComputedStyle(cur);
+              if (/(hidden|clip|auto|scroll)/.test(st.overflowY)) {
+                const pr = cur.getBoundingClientRect();
+                top = Math.max(top, pr.top);
+                bottom = Math.min(bottom, pr.bottom);
+              }
+              if (/(hidden|clip|auto|scroll)/.test(st.overflowX)) {
+                const pr = cur.getBoundingClientRect();
+                left = Math.max(left, pr.left);
+                right = Math.min(right, pr.right);
+              }
+            }
+            return {
+              x: Math.round(left),
+              y: Math.round(top),
+              width: Math.max(0, Math.round(right - left)),
+              height: Math.max(0, Math.round(bottom - top)),
+              raw: r,
+            };
+          };
+
+          for (const pane of listPanes) {
+            const paneLabel = pane.getAttribute("aria-label") || "list";
+            // Collect visible [data-list-status] bars for PNG non-blank verification.
+            // Use `textContent` (NOT layout-dependent `innerText`) so Blink
+            // container-query layout skips can never hide behind empty `innerText`.
+            const statusBars = [...pane.querySelectorAll("[data-list-status]")].filter(
+              (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+            );
+            for (const bar of statusBars) {
+              const text = (bar.textContent || "").trim();
+              if (text.length === 0) continue;
+              const clipped = getVisibleClippedRect(bar);
+              if (clipped.width >= 20 && clipped.height >= 12) {
+                paintTargets.push({
+                  kind: "list_status_header",
+                  pane: paneLabel,
+                  textPreview: text.replace(/\s+/g, " ").slice(0, 60),
+                  rect: {
+                    x: clipped.x,
+                    y: clipped.y,
+                    width: clipped.width,
+                    height: clipped.height,
+                  },
+                });
+              }
+            }
+
+            const allDomRows = [
+              ...pane.querySelectorAll("[data-list-row-id]:not([data-exiting])"),
+            ];
+            const scrollRegion = pane.querySelector("[data-list-scroll-region]");
+            if (allDomRows.length > 0 && scrollRegion) {
+              const srRect = scrollRegion.getBoundingClientRect();
+              if (srRect.height < 48) {
+                rowIssues.push({
+                  kind: "collapsed_scroll_region",
+                  pane: paneLabel,
+                  domRows: allDomRows.length,
+                  scrollRegionHeight: Math.round(srRect.height),
+                });
+              }
+            }
+
+            const rows = allDomRows.filter(
+              (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+            );
+
+            const windowedRows = [];
+            let rowPaintQueued = 0;
+
+            for (const row of rows) {
+              const rowId = row.getAttribute("data-list-row-id") ?? "?";
+              const h = row.offsetHeight;
+              if (h < 48) {
+                rowIssues.push({
+                  kind: "collapsed_row_height",
+                  pane: paneLabel,
+                  rowId,
+                  offsetHeight: h,
+                });
+              }
+              const rowBtn =
+                row.querySelector('[data-slot="selectable-row"]') ??
+                row.querySelector("button");
+              const innerChildren = rowBtn ? [...rowBtn.children] : [...row.children];
+              const visibleInnerHeight = innerChildren.reduce(
+                (max, ch) => Math.max(max, ch.offsetHeight || 0),
+                0,
+              );
+              if (visibleInnerHeight <= 0) {
+                rowIssues.push({
+                  kind: "zero_height_row_body",
+                  pane: paneLabel,
+                  rowId,
+                  offsetHeight: h,
+                });
+              }
+              // Verify non-whitespace text nodes inside the row have non-zero bounding rects
+              const rowText = (row.textContent || "").trim();
+              if (rowText.length > 0) {
+                const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+                let hasNonZeroTextRect = false;
+                let node;
+                while ((node = walker.nextNode())) {
+                  if (!node.nodeValue || !node.nodeValue.trim()) continue;
+                  const range = document.createRange();
+                  range.selectNodeContents(node);
+                  const r = range.getBoundingClientRect();
+                  if (r.width > 0 && r.height > 0) {
+                    hasNonZeroTextRect = true;
+                    break;
+                  }
+                }
+                if (!hasNonZeroTextRect) {
+                  rowIssues.push({
+                    kind: "zero_rect_text_nodes",
+                    pane: paneLabel,
+                    rowId,
+                  });
+                }
+
+                // Queue up to 3 fully/mostly visible rows per pane for rendered-PNG non-blank check
+                if (rowPaintQueued < 3) {
+                  const clipped = getVisibleClippedRect(row);
+                  if (clipped.width >= 40 && clipped.height >= 24) {
+                    rowPaintQueued += 1;
+                    paintTargets.push({
+                      kind: "list_row",
+                      pane: paneLabel,
+                      rowId,
+                      textPreview: rowText.replace(/\s+/g, " ").slice(0, 60),
+                      rect: {
+                        x: clipped.x,
+                        y: clipped.y,
+                        width: clipped.width,
+                        height: clipped.height,
+                      },
+                    });
+                  }
+                }
+              }
+
+              // Track windowed rows (`translateY(...)`) for tight packing verification (#10)
+              const inlineTransform = row.style?.transform ?? "";
+              if (/translateY\(/i.test(inlineTransform)) {
+                const rect = row.getBoundingClientRect();
+                windowedRows.push({
+                  rowId,
+                  top: rect.top,
+                  bottom: rect.bottom,
+                  height: rect.height,
+                  parent: row.parentElement,
+                });
+              }
+            }
+
+            // Check adjacent windowed rows pack tightly (0px-2px gap) within each list container
+            const byParent = new Map();
+            for (const wr of windowedRows) {
+              const bucket = byParent.get(wr.parent) ?? [];
+              bucket.push(wr);
+              byParent.set(wr.parent, bucket);
+            }
+            for (const bucket of byParent.values()) {
+              bucket.sort((a, b) => a.top - b.top);
+              for (let i = 0; i + 1 < bucket.length; i += 1) {
+                const prev = bucket[i];
+                const next = bucket[i + 1];
+                const gapPx = Math.round((next.top - prev.bottom) * 10) / 10;
+                if (Math.abs(gapPx) > 2) {
+                  packingIssues.push({
+                    pane: paneLabel,
+                    prevRowId: prev.rowId,
+                    nextRowId: next.rowId,
+                    gapPx,
+                    prevHeight: Math.round(prev.height),
+                  });
+                }
+              }
+            }
+          }
+
+          return {
+            hasListPane: true,
+            viewportWidth: vw,
+            viewportHeight: vh,
+            rowIssues,
+            packingIssues,
+            paintTargets,
+          };
+        })
+        .catch(() => ({ hasListPane: false }));
+
+      if (!domAudit.hasListPane) return;
+      listScreensChecked.push(label);
+      for (const issue of domAudit.rowIssues ?? []) {
+        listRowFindings.push({ screen: label, ...issue });
+      }
+      for (const issue of domAudit.packingIssues ?? []) {
+        listPackingFindings.push({ screen: label, ...issue });
+      }
+      if ((domAudit.paintTargets?.length ?? 0) > 0) {
+        const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+        if (pngBuf) {
+          for (const target of domAudit.paintTargets) {
+            listPngRegionsChecked += 1;
+            const paint = checkRegionPainted(pngBuf, target.rect, {
+              viewportWidth: domAudit.viewportWidth,
+              viewportHeight: domAudit.viewportHeight,
+            });
+            if (!paint.painted) {
+              listPaintFindings.push({
+                screen: label,
+                kind: target.kind,
+                pane: target.pane,
+                rowId: target.rowId ?? null,
+                textPreview: target.textPreview,
+                rect: target.rect,
+                nonFlatRatio: paint.nonFlatRatio,
+                differingPixels: paint.differingPixels,
+                totalPixels: paint.totalPixels,
+                medianRgb: paint.medianRgb,
+                reason: paint.reason,
+              });
+            }
+          }
+        }
+      }
+    };
+
+    const runGeometryAndDividerAudit = async (label) => {
+      geometryScreensChecked.push(label);
+      const audit = await page
+        .evaluate(() => {
+          const main = document.querySelector("main");
+          if (!main) return { rowmates: [], choiceCards: [], dividers: [] };
+          const isVisible = (el) => {
+            if (!el || el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              return false;
+            }
+            if (typeof el.checkVisibility === "function") {
+              return el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true });
+            }
+            const st = getComputedStyle(el);
+            return st.display !== "none" && st.visibility !== "hidden";
+          };
+
+          const rowmates = [];
+          const choiceCards = [];
+          const dividers = [];
+
+          // 1) Rowmate Input/Select + Button height parity (<= 2px)
+          const fields = [
+            ...main.querySelectorAll(
+              'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), select',
+            ),
+          ].filter(isVisible);
+          const buttons = [...main.querySelectorAll("button")].filter(isVisible);
+          const seenPairs = new Set();
+
+          for (const field of fields) {
+            const fr = field.getBoundingClientRect();
+            if (fr.width < 12 || fr.height < 16) continue;
+            const fCenterY = (fr.top + fr.bottom) / 2;
+            const fParent = field.parentElement;
+            const fGrandParent = fParent?.parentElement ?? null;
+
+            for (const btn of buttons) {
+              const br = btn.getBoundingClientRect();
+              if (br.width < 12 || br.height < 16) continue;
+              // Must share a nearby horizontal flex/grid row container
+              const sharesContainer =
+                btn.parentElement === fParent ||
+                (fGrandParent &&
+                  fGrandParent.contains(btn) &&
+                  /flex|grid/.test(getComputedStyle(fGrandParent).display));
+              if (!sharesContainer) continue;
+              // Skip icon-only buttons (no visible text) or tiny pill badges
+              const btnText = (btn.innerText || "").trim();
+              if (!btnText) continue;
+              const btnStyle = getComputedStyle(btn);
+              if (br.height <= 24 && parseFloat(btnStyle.borderRadius || "0") >= 99) {
+                continue;
+              }
+              const bCenterY = (br.top + br.bottom) / 2;
+              if (Math.abs(fCenterY - bCenterY) > 4) continue;
+              const gapRight = br.left - fr.right;
+              const gapLeft = fr.left - br.right;
+              const horizGap =
+                gapRight >= -2 ? gapRight : gapLeft >= -2 ? gapLeft : Infinity;
+              if (horizGap > 40) continue;
+
+              const pairKey = `${Math.round(fr.left)}:${Math.round(fr.top)}|${Math.round(br.left)}:${Math.round(br.top)}`;
+              if (seenPairs.has(pairKey)) continue;
+              seenPairs.add(pairKey);
+
+              const deltaH = Math.round(Math.abs(fr.height - br.height) * 10) / 10;
+              if (deltaH > 2) {
+                rowmates.push({
+                  field: `${field.tagName.toLowerCase()}(${(field.getAttribute("aria-label") || field.getAttribute("placeholder") || field.id || "").slice(0, 40)})`,
+                  button: btnText.replace(/\s+/g, " ").slice(0, 40),
+                  fieldHeight: Math.round(fr.height * 10) / 10,
+                  buttonHeight: Math.round(br.height * 10) / 10,
+                  deltaH,
+                });
+              }
+            }
+          }
+
+          // 2) Adjacent side-by-side ChoiceCards ([role="radiogroup"]) height & bottom-edge parity (<= 2px)
+          const radioGroups = [...main.querySelectorAll('[role="radiogroup"]')]
+            .filter(isVisible)
+            .map((group) => {
+              const cards = [...group.querySelectorAll('button[role="radio"]')]
+                .filter(isVisible)
+                .map((c) => {
+                  const r = c.getBoundingClientRect();
+                  return {
+                    label: (c.innerText || "").trim().replace(/\s+/g, " ").slice(0, 40),
+                    top: r.top,
+                    bottom: r.bottom,
+                    height: r.height,
+                  };
+                });
+              return {
+                el: group,
+                label: group.getAttribute("aria-label") || "radiogroup",
+                rect: group.getBoundingClientRect(),
+                cards,
+              };
+            })
+            .filter((g) => g.cards.length > 0 && g.rect.width > 20 && g.rect.height > 20);
+
+          for (let i = 0; i < radioGroups.length; i += 1) {
+            for (let j = i + 1; j < radioGroups.length; j += 1) {
+              const a = radioGroups[i];
+              const b = radioGroups[j];
+              const vertOverlap =
+                Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+              const minGroupH = Math.min(a.rect.height, b.rect.height);
+              const horizDisjoint =
+                b.rect.left >= a.rect.right - 2 || a.rect.left >= b.rect.right - 2;
+              if (!horizDisjoint || vertOverlap < minGroupH * 0.5) continue;
+
+              const allCards = [...a.cards, ...b.cards];
+              const heights = allCards.map((c) => c.height);
+              const bottoms = allCards.map((c) => c.bottom);
+              const heightSpread =
+                Math.round((Math.max(...heights) - Math.min(...heights)) * 10) / 10;
+              const bottomSpread =
+                Math.round((Math.max(...bottoms) - Math.min(...bottoms)) * 10) / 10;
+              if (heightSpread > 2 || bottomSpread > 2) {
+                choiceCards.push({
+                  groupA: a.label,
+                  groupB: b.label,
+                  heightSpread,
+                  bottomSpread,
+                  heights: heights.map((h) => Math.round(h)),
+                  bottoms: bottoms.map((bt) => Math.round(bt)),
+                });
+              }
+            }
+          }
+
+          // 3) Divider clearance (#8): controls above a top-bordered sibling keep >= 4px clearance
+          const stackContainers = new Set();
+          for (const el of main.querySelectorAll('[data-resume-pane="edit"]')) {
+            if (isVisible(el)) stackContainers.add(el);
+          }
+          for (const el of main.querySelectorAll("div, section")) {
+            if (!isVisible(el)) continue;
+            const cls = typeof el.className === "string" ? el.className : "";
+            if (cls.includes("[&>*+*]:border-t") || cls.includes("divide-y")) {
+              stackContainers.add(el);
+            }
+          }
+          for (const container of stackContainers) {
+            const children = [...container.children].filter(isVisible);
+            for (let i = 0; i + 1 < children.length; i += 1) {
+              const prev = children[i];
+              const next = children[i + 1];
+              const nextBorderTop = parseFloat(getComputedStyle(next).borderTopWidth || "0");
+              if (nextBorderTop < 0.5) continue;
+              const nextTop = next.getBoundingClientRect().top;
+              const prevControls = [
+                ...prev.querySelectorAll(
+                  'select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])',
+                ),
+              ].filter(isVisible);
+              for (const ctrl of prevControls) {
+                const cr = ctrl.getBoundingClientRect();
+                if (cr.height < 12) continue;
+                const clearancePx = Math.round((nextTop - cr.bottom) * 10) / 10;
+                if (clearancePx < 4) {
+                  dividers.push({
+                    container:
+                      container.getAttribute("data-resume-pane") ||
+                      container.getAttribute("aria-label") ||
+                      "divider-stack",
+                    control: `${ctrl.tagName.toLowerCase()}(${(ctrl.getAttribute("aria-label") || ctrl.closest("label")?.textContent?.trim() || ctrl.id || "").replace(/\s+/g, " ").slice(0, 40)})`,
+                    clearancePx,
+                  });
+                }
+              }
+            }
+          }
+
+          return { rowmates, choiceCards, dividers };
+        })
+        .catch(() => ({ rowmates: [], choiceCards: [], dividers: [] }));
+
+      for (const item of audit.rowmates ?? []) {
+        rowmateParityFindings.push({ screen: label, ...item });
+      }
+      for (const item of audit.choiceCards ?? []) {
+        choiceCardParityFindings.push({ screen: label, ...item });
+      }
+      for (const item of audit.dividers ?? []) {
+        dividerClearanceFindings.push({ screen: label, ...item });
+      }
+    };
+
+    const runScrollVoidAudit = async (label) => {
+      await resetPrimaryScrollTop(page);
+      await page.waitForTimeout(200);
+      const voidMetrics = await page
+        .evaluate(() => {
+          const main = document.querySelector("main");
+          if (!main) return { found: false };
+          const mainRect = main.getBoundingClientRect();
+          let maxVisibleDescendantBottom = 0;
+          const allNodes = [...main.querySelectorAll("*")];
+          for (const el of allNodes) {
+            if (el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              continue;
+            }
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || st.position === "fixed") {
+              continue;
+            }
+            // Inspect visible leaf elements (no visible child elements) or elements with direct text/media
+            const hasVisibleChildEl = [...el.children].some((ch) => {
+              const cst = getComputedStyle(ch);
+              return cst.display !== "none" && cst.visibility !== "hidden" && cst.position !== "fixed";
+            });
+            if (hasVisibleChildEl) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const bottomInMainScroll = r.bottom - mainRect.top + main.scrollTop;
+            if (bottomInMainScroll > maxVisibleDescendantBottom) {
+              maxVisibleDescendantBottom = bottomInMainScroll;
+            }
+          }
+          const scrollHeight = Math.round(main.scrollHeight);
+          const clientHeight = Math.round(main.clientHeight);
+          const maxBottom = Math.round(maxVisibleDescendantBottom);
+          const voidPx = Math.max(0, scrollHeight - maxBottom);
+          const limitPx = Math.max(240, Math.round(clientHeight * 0.45));
+          return {
+            found: true,
+            scrollHeight,
+            clientHeight,
+            maxVisibleDescendantBottom: maxBottom,
+            voidPx,
+            limitPx,
+            ok: voidPx <= limitPx,
+          };
+        })
+        .catch(() => ({ found: false }));
+      scrollVoidChecks.push({ screen: label, ...voidMetrics });
+    };
 
     for (const screenName of screensToCrawl) {
       await navTo(page, screenName).catch(() => {});
@@ -4583,9 +6307,25 @@ export async function runGateC_GeometryVisual({
       };
 
       await inspectScreen(screenName);
+      await runOcclusionAudit(screenName);
+      await runListPaintAndPackingAudit(screenName);
 
-      // Also scan Shortlisted -> Changes tab so raw internal resume field keys can never slip past Gate C
+      // Also scan Shortlisted -> Edit and Changes tabs for raw dev text, occlusion, and divider clearance (#8)
       if (screenName === "Shortlisted") {
+        const editTab = page
+          .locator("main")
+          .getByRole("button", { name: /^Edit$/i })
+          .first();
+        if (
+          (await editTab.count().catch(() => 0)) > 0 &&
+          (await editTab.isVisible().catch(() => false))
+        ) {
+          await editTab.click().catch(() => {});
+          await page.waitForTimeout(350);
+          await inspectScreen("Shortlisted:Edit");
+          await runOcclusionAudit("Shortlisted:Edit");
+          await runGeometryAndDividerAudit("Shortlisted:Edit");
+        }
         const changesTab = page
           .locator("main")
           .getByRole("button", { name: /^Changes\b/i })
@@ -4597,37 +6337,63 @@ export async function runGateC_GeometryVisual({
           await changesTab.click().catch(() => {});
           await page.waitForTimeout(350);
           await inspectScreen("Shortlisted:Changes");
-          const resumeTab = page
-            .locator("main")
-            .getByRole("button", { name: /^Resume$/i })
-            .first();
-          if (
-            (await resumeTab.count().catch(() => 0)) > 0 &&
-            (await resumeTab.isVisible().catch(() => false))
-          ) {
-            await resumeTab.click().catch(() => {});
-            await page.waitForTimeout(300);
+          await runOcclusionAudit("Shortlisted:Changes");
+        }
+        const resumeTab = page
+          .locator("main")
+          .getByRole("button", { name: /^Resume$/i })
+          .first();
+        if (
+          (await resumeTab.count().catch(() => 0)) > 0 &&
+          (await resumeTab.isVisible().catch(() => false))
+        ) {
+          await resumeTab.click().catch(() => {});
+          await page.waitForTimeout(300);
+        }
+      }
+
+      // Expand details / ALL Profile sub-tabs (`Background`, `Preferences`, `Job sites`, `Answers`)
+      if (screenName === "Profile") {
+        const profileSubTabs = [
+          { label: "Background", pattern: /^Background$/i },
+          { label: "Preferences", pattern: /^Preferences$/i },
+          { label: "Job sites", pattern: /^(?:Job sites|Sources)$/i },
+          { label: "Answers", pattern: /^Answers$/i },
+        ];
+        for (const sub of profileSubTabs) {
+          if (await clickProfileTab(page, sub.pattern)) {
+            await page.waitForTimeout(350);
+            const subLabel = `Profile:${sub.label}`;
+            await inspectScreen(subLabel);
+            await runOcclusionAudit(subLabel);
+            if (sub.label === "Job sites") {
+              await runListPaintAndPackingAudit(subLabel);
+            }
+            if (sub.label === "Answers") {
+              await runGeometryAndDividerAudit(subLabel);
+            }
           }
         }
       }
 
-      // Expand details / additional Profile tabs where present
-      if (screenName === "Profile") {
-        for (const tabLabel of ["Background", "Preferences"]) {
-          const tab = page
-            .locator("main")
-            .getByRole("tab", { name: new RegExp(`^${tabLabel}$`, "i") })
-            .or(
-              page
-                .locator("main")
-                .getByRole("button", { name: new RegExp(`^${tabLabel}$`, "i") }),
-            )
-            .first();
-          if ((await tab.count().catch(() => 0)) > 0 && (await tab.isVisible().catch(() => false))) {
-            await tab.click().catch(() => {});
-            await page.waitForTimeout(300);
-            await inspectScreen(`Profile:${tabLabel}`);
-          }
+      // Settings: check AI provider (#settings-ai-provider) AND scroll Settings > Applying into view!
+      if (screenName === "Settings") {
+        await runGeometryAndDividerAudit("Settings:AI");
+        const scrolledApplying = await page
+          .evaluate(() => {
+            const target =
+              document.querySelector('[data-testid="settings-ai-applying"]') ??
+              document.querySelector("#settings-application-authority");
+            if (!target) return false;
+            target.scrollIntoView({ block: "start", behavior: "instant" });
+            return true;
+          })
+          .catch(() => false);
+        if (scrolledApplying) {
+          await page.waitForTimeout(350);
+          await inspectScreen("Settings:Applying");
+          await runOcclusionAudit("Settings:Applying");
+          await runGeometryAndDividerAudit("Settings:Applying");
         }
       }
 
@@ -4704,6 +6470,16 @@ export async function runGateC_GeometryVisual({
             moved: null,
           });
         }
+      }
+    }
+
+    // Path-dependent post-Settings revisits (#6 scroll void + occlusion on Home/Profile/Needs you)
+    for (const postScreen of ["Home", "Profile", "Needs you"]) {
+      await navTo(page, postScreen).catch(() => {});
+      await page.waitForTimeout(350);
+      await runScrollVoidAudit(`${postScreen}:after-Settings`);
+      if (postScreen === "Home") {
+        await runOcclusionAudit("Home:after-Settings");
       }
     }
 
@@ -4836,11 +6612,118 @@ export async function runGateC_GeometryVisual({
         detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
       }),
     );
+
+    // 4) gate_c_control_occlusion (post-install #1 & #3 pagination bottom clipping)
+    results.push(
+      makeGateResult("gate_c_control_occlusion", {
+        status: occlusionFindings.length === 0 ? "PASS" : "FAIL",
+        required: true,
+        metric: {
+          screensChecked: occlusionScreensChecked,
+          violationCount: occlusionFindings.length,
+          violations: occlusionFindings.slice(0, 15),
+        },
+        threshold:
+          "0 interactive controls in <main> occluded > 1px by fixed/sticky chrome masks (incl. [data-job-finder-shell-header-mask]) and 0 pagination buttons clipped at bottom edge",
+        detail:
+          occlusionFindings.length === 0
+            ? `0 occlusion/clipping issues across ${occlusionScreensChecked.length} screens/sub-tabs`
+            : `${occlusionFindings.length} occlusion/clipping issue(s): ${occlusionFindings
+                .slice(0, 5)
+                .map((v) =>
+                  v.kind === "chrome_mask_occlusion"
+                    ? `${v.screen}:${v.control} occluded ${v.occludedPx}px by ${v.mask}`
+                    : `${v.screen}:${v.control} clipped bottom (${v.btnBottom}px > ${v.clipBottom}px)`,
+                )
+                .join(" | ")}`,
+      }),
+    );
+
+    // 5) gate_c_list_paint_and_packing (post-install #3 collapsed rows / blank header & #10 windowed gaps)
+    const totalListIssues =
+      listRowFindings.length + listPackingFindings.length + listPaintFindings.length;
+    results.push(
+      makeGateResult("gate_c_list_paint_and_packing", {
+        status: totalListIssues === 0 ? "PASS" : "FAIL",
+        required: true,
+        metric: {
+          screensChecked: listScreensChecked,
+          pngRegionsChecked: listPngRegionsChecked,
+          rowIssues: listRowFindings.slice(0, 15),
+          packingIssues: listPackingFindings.slice(0, 15),
+          paintIssues: listPaintFindings.slice(0, 15),
+        },
+        threshold:
+          "every ListPane row offsetHeight >= 48px with non-empty inner body & text rects, windowed rows pack within <= 2px gap, and every visible non-empty [data-list-status]/[data-list-row-id] paints >= 0.3% non-flat PNG pixels",
+        detail:
+          totalListIssues === 0
+            ? `0 list paint/packing issues across ${listScreensChecked.length} list screen(s) (${listPngRegionsChecked} PNG regions verified)`
+            : `rowIssues=${listRowFindings.length}, packingIssues=${listPackingFindings.length}, blankPngRegions=${listPaintFindings.length} (${[
+                ...listRowFindings.slice(0, 2).map((i) => `${i.screen}:${i.kind}(${i.rowId},h=${i.offsetHeight ?? "?"})`),
+                ...listPackingFindings.slice(0, 2).map((i) => `${i.screen}:gap=${i.gapPx}px(${i.prevRowId}->${i.nextRowId})`),
+                ...listPaintFindings.slice(0, 2).map((i) => `${i.screen}:blank_${i.kind}(ratio=${i.nonFlatRatio})`),
+              ].join(" | ")})`,
+      }),
+    );
+
+    // 6) gate_c_scroll_void (post-install #6 Settings -> Home/Profile/Needs you blank scroll)
+    const failedScrollVoids = scrollVoidChecks.filter((c) => c.found && !c.ok);
+    results.push(
+      makeGateResult("gate_c_scroll_void", {
+        status: failedScrollVoids.length === 0 ? "PASS" : "FAIL",
+        required: true,
+        metric: {
+          checks: scrollVoidChecks,
+          failedCount: failedScrollVoids.length,
+        },
+        threshold:
+          "after visiting Settings, main.scrollHeight - maxVisibleDescendantBottom <= max(240, clientHeight * 0.45) on Home, Profile, and Needs you",
+        detail: scrollVoidChecks
+          .map((c) =>
+            c.found
+              ? `${c.screen}:void=${c.voidPx}px/${c.limitPx}px(scrollH=${c.scrollHeight},maxBottom=${c.maxVisibleDescendantBottom})`
+              : `${c.screen}:no_main`,
+          )
+          .join("; "),
+      }),
+    );
+
+    // 7) gate_c_control_geometry_and_dividers (post-install #7 & #8)
+    const totalGeomIssues =
+      rowmateParityFindings.length +
+      choiceCardParityFindings.length +
+      dividerClearanceFindings.length;
+    results.push(
+      makeGateResult("gate_c_control_geometry_and_dividers", {
+        status: totalGeomIssues === 0 ? "PASS" : "FAIL",
+        required: true,
+        metric: {
+          screensChecked: geometryScreensChecked,
+          rowmateParityFindings: rowmateParityFindings.slice(0, 15),
+          choiceCardParityFindings: choiceCardParityFindings.slice(0, 15),
+          dividerClearanceFindings: dividerClearanceFindings.slice(0, 15),
+        },
+        threshold:
+          "rowmate Input/Select + Button height delta <= 2px, side-by-side ChoiceCards height & bottom spread <= 2px, and divider clearance >= 4px above bordered siblings",
+        detail:
+          totalGeomIssues === 0
+            ? `0 geometry/divider issues across [${geometryScreensChecked.join(", ")}]`
+            : `rowmates=${rowmateParityFindings.length}, choiceCards=${choiceCardParityFindings.length}, dividers=${dividerClearanceFindings.length} (${[
+                ...rowmateParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.field}(${f.fieldHeight}px) vs ${f.button}(${f.buttonHeight}px)`),
+                ...choiceCardParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.groupA}/${f.groupB}(dH=${f.heightSpread}px,dB=${f.bottomSpread}px)`),
+                ...dividerClearanceFindings.slice(0, 2).map((f) => `${f.screen}:${f.control}(clearance=${f.clearancePx}px)`),
+              ].join(" | ")})`,
+      }),
+    );
   } catch (error) {
     for (const id of [
       "gate_c_no_raw_dev_text",
       "gate_c_overflow_and_wheel_scroll",
       "gate_c_count_agreement_and_banners",
+      "gate_c_control_occlusion",
+      "gate_c_list_paint_and_packing",
+      "gate_c_scroll_void",
+      "gate_c_control_geometry_and_dividers",
     ]) {
       if (!results.some((r) => r.id === id)) {
         results.push(
@@ -5124,8 +7007,105 @@ export async function captureFullVisualEvidence({
       }, theme)
       .catch(() => {});
     const absPath = path.join(screenshotsDir, fileName);
-    await captureWindowPng(app, page, absPath).catch(() => {});
+    const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+    if (pngBuf) {
+      mkdirSync(path.dirname(absPath), { recursive: true });
+      writeFileSync(absPath, pngBuf);
+    } else {
+      await captureWindowPng(app, page, absPath).catch(() => {});
+    }
     if (existsSync(absPath)) {
+      let paintAudit = null;
+      if (pngBuf && module === "job-finder") {
+        const paintTargets = await page
+          .evaluate(() => {
+            const main = document.querySelector("main");
+            if (!main) return null;
+            const panes = [...main.querySelectorAll("section")].filter(
+              (el) =>
+                el.classList.contains("group/list") &&
+                !el.closest('[data-kept-route="hidden"], [inert]') &&
+                (el.checkVisibility?.() ?? el.offsetParent !== null),
+            );
+            if (panes.length === 0) return null;
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 720;
+            const targets = [];
+            for (const pane of panes) {
+              for (const bar of pane.querySelectorAll("[data-list-status]")) {
+                if (!(bar.checkVisibility?.() ?? bar.offsetParent !== null)) continue;
+                const txt = (bar.textContent || "").trim();
+                if (!txt) continue;
+                const r = bar.getBoundingClientRect();
+                const w = Math.round(Math.min(vw, r.right) - Math.max(0, r.left));
+                const h = Math.round(Math.min(vh, r.bottom) - Math.max(0, r.top));
+                if (w >= 20 && h >= 12) {
+                  targets.push({
+                    kind: "list_status_header",
+                    textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
+                    rect: { x: Math.round(Math.max(0, r.left)), y: Math.round(Math.max(0, r.top)), width: w, height: h },
+                  });
+                }
+              }
+              const allDomRows = [...pane.querySelectorAll("[data-list-row-id]:not([data-exiting])")];
+              const scrollRegion = pane.querySelector("[data-list-scroll-region]");
+              if (allDomRows.length > 0 && scrollRegion) {
+                const sr = scrollRegion.getBoundingClientRect();
+                if (sr.height < 48) {
+                  targets.push({
+                    kind: "collapsed_scroll_region",
+                    textPreview: `${allDomRows.length} DOM rows in ${Math.round(sr.height)}px scroll region`,
+                    rect: { x: Math.round(Math.max(0, sr.left)), y: Math.round(Math.max(0, sr.top)), width: Math.max(0, Math.round(sr.width)), height: Math.max(0, Math.round(sr.height)) },
+                  });
+                }
+              }
+              let rowsAdded = 0;
+              for (const row of allDomRows) {
+                if (rowsAdded >= 2) break;
+                if (!(row.checkVisibility?.() ?? row.offsetParent !== null)) continue;
+                const txt = (row.textContent || "").trim();
+                if (!txt) continue;
+                const r = row.getBoundingClientRect();
+                const w = Math.round(Math.min(vw, r.right) - Math.max(0, r.left));
+                const h = Math.round(Math.min(vh, r.bottom) - Math.max(0, r.top));
+                if (w >= 40 && h >= 24) {
+                  rowsAdded += 1;
+                  targets.push({
+                    kind: "list_row",
+                    rowId: row.getAttribute("data-list-row-id"),
+                    textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
+                    rect: { x: Math.round(Math.max(0, r.left)), y: Math.round(Math.max(0, r.top)), width: w, height: h },
+                  });
+                }
+              }
+            }
+            return { vw, vh, targets };
+          })
+          .catch(() => null);
+        if (paintTargets && paintTargets.targets.length > 0) {
+          const blankRegions = [];
+          for (const t of paintTargets.targets) {
+            const p = checkRegionPainted(pngBuf, t.rect, {
+              viewportWidth: paintTargets.vw,
+              viewportHeight: paintTargets.vh,
+            });
+            if (!p.painted) {
+              blankRegions.push({
+                kind: t.kind,
+                rowId: t.rowId ?? null,
+                textPreview: t.textPreview,
+                nonFlatRatio: p.nonFlatRatio,
+                reason: p.reason,
+              });
+            }
+          }
+          paintAudit = {
+            regionsChecked: paintTargets.targets.length,
+            blankCount: blankRegions.length,
+            ...(blankRegions.length > 0 ? { blankRegions } : {}),
+          };
+        }
+      }
       records.push({
         id,
         module,
@@ -5136,6 +7116,7 @@ export async function captureFullVisualEvidence({
         relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
         absolutePath: absPath,
         bytes: statSync(absPath).size,
+        ...(paintAudit ? { paintAudit } : {}),
         ...(extra ? extra : {}),
       });
     }
@@ -5279,6 +7260,9 @@ export async function captureFullVisualEvidence({
         await auroraRow.click().catch(() => {});
         await page.waitForTimeout(400);
       }
+    } else {
+      // On real-profile clones, scan up to 25 rows + ready filters so Changes & Resume capture real drafts
+      await findShortlistedReadyIframeTarget(page, { maxRows: 25 }).catch(() => {});
     }
     const clickShortlistMode = async (pattern) => {
       const btn = page.locator("main").getByRole("button", { name: pattern }).first();
@@ -5434,17 +7418,21 @@ export async function captureFullVisualEvidence({
       });
     }
     if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-      await recordShot({
-        id: "profile-sources-1280x720",
-        screen: "Profile",
-        state: "sources",
-        theme: "light",
-        viewport: "1280x720",
-        fileName: "evidence-profile-sources-1280x720.png",
-      });
+      for (const [w, h] of viewports) {
+        await setWindowContentSize(app, page, w, h);
+        await page.waitForTimeout(300);
+        await recordShot({
+          id: `profile-sources-${w}x${h}`,
+          screen: "Profile",
+          state: "sources",
+          theme: "light",
+          viewport: `${w}x${h}`,
+          fileName: `evidence-profile-sources-${w}x${h}.png`,
+        });
+      }
     }
 
-    // 7) Settings — tabs settled at 1280x720 & 1440x900
+    // 7) Settings — tabs settled at 1280x720 & 1440x900 + Settings > Applying scrolled into view
     await navTo(page, "Settings").catch(() => {});
     await page.waitForTimeout(450);
     for (const [w, h] of viewports) {
@@ -5457,6 +7445,29 @@ export async function captureFullVisualEvidence({
         viewport: `${w}x${h}`,
         fileName: `evidence-settings-${w}x${h}.png`,
       });
+    }
+    await setWindowContentSize(app, page, 1280, 720);
+    const scrolledApplyingEvidence = await page
+      .evaluate(() => {
+        const target =
+          document.querySelector('[data-testid="settings-ai-applying"]') ??
+          document.querySelector("#settings-application-authority");
+        if (!target) return false;
+        target.scrollIntoView({ block: "start", behavior: "instant" });
+        return true;
+      })
+      .catch(() => false);
+    if (scrolledApplyingEvidence) {
+      await page.waitForTimeout(350);
+      await recordShot({
+        id: "settings-applying-1280x720",
+        screen: "Settings",
+        state: "applying-writing-controls",
+        theme: "light",
+        viewport: "1280x720",
+        fileName: "evidence-settings-applying-1280x720.png",
+      });
+      await resetPrimaryScrollTop(page);
     }
 
     // 8) Assistant panel open + Chat history dropdown open (`#710`)
@@ -5596,6 +7607,21 @@ export async function captureFullVisualEvidence({
         fileName: target.fileName,
         keepOverlay: Boolean(target.keepOverlay),
         resetApplicationsFilter: Boolean(target.resetApplicationsFilter),
+      });
+    }
+    // Dark Mode Profile > Job sites at 1440x900 (showing rows + bottom pagination!)
+    await setWindowContentSize(app, page, 1440, 900);
+    await navTo(page, "Profile").catch(() => {});
+    await page.waitForTimeout(400);
+    if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+      await page.waitForTimeout(350);
+      await recordShot({
+        id: "profile-sources-dark-1440x900",
+        screen: "Profile",
+        state: "sources-dark-mode",
+        theme: "dark",
+        viewport: "1440x900",
+        fileName: "evidence-profile-sources-dark-1440x900.png",
       });
     }
   } finally {
@@ -5812,26 +7838,51 @@ export async function runGateD_SmoothnessClip({
     });
   };
 
+  const shortlistedSwitchDuringClip = { clicks: 0, rowIds: [] };
   try {
-    // 1) Find jobs (35% continuous 60 Hz scrolling with boundary-aware reversal)
-    await scrollSmoothlyUntil("Find jobs", startedAt + Math.round(targetMs * 0.35));
+    // Reserve ~1.5s at the end for Shortlisted job click-switching while keeping full
+    // continuous 60 Hz scrolling on Find jobs, Shortlisted, and Applications!
+    const scrollBudgetMs = Math.max(6_500, targetMs - 1_500);
 
-    // 2) Shortlisted (30% continuous 60 Hz scrolling with boundary-aware reversal)
-    if (Date.now() - startedAt < targetMs) {
+    // 1) Find jobs (36% of scroll budget, continuous 60 Hz scrolling with boundary-aware reversal)
+    await scrollSmoothlyUntil("Find jobs", startedAt + Math.round(scrollBudgetMs * 0.36));
+
+    // 2) Shortlisted (32% of scroll budget, continuous 60 Hz scrolling with boundary-aware reversal)
+    if (Date.now() - startedAt < scrollBudgetMs) {
       await clickNavFast(page, "Shortlisted");
       await ensureShortlistedPopulatedTab(page);
       await resetPrimaryScrollTop(page);
       await moveMouseToScrollableMain(page);
-      await scrollSmoothlyUntil("Shortlisted", startedAt + Math.round(targetMs * 0.65));
+      await scrollSmoothlyUntil("Shortlisted", startedAt + Math.round(scrollBudgetMs * 0.68));
     }
 
     // 3) Applications — click `All` filter pill FIRST so populated applications scroll smoothly!
-    if (Date.now() - startedAt < targetMs) {
+    if (Date.now() - startedAt < scrollBudgetMs) {
       await clickNavFast(page, "Applications");
       await ensureApplicationsAllFilter(page);
       await resetPrimaryScrollTop(page);
       await moveMouseToScrollableMain(page);
-      await scrollSmoothlyUntil("Applications", startedAt + targetMs);
+      await scrollSmoothlyUntil("Applications", startedAt + scrollBudgetMs);
+    }
+
+    // 4) Shortlisted job click-switch (~1.5s, clicking 2-3 rows so video reviewers see transitions too!)
+    const switchDeadline = Math.max(Date.now() + 1_500, startedAt + targetMs);
+    await clickNavFast(page, "Shortlisted");
+    await ensureShortlistedPopulatedTab(page);
+    await resetPrimaryScrollTop(page);
+    const switchRows = page.locator("main [data-list-row-id]:visible");
+    const availSwitchRows = Math.min(3, await switchRows.count().catch(() => 0));
+    for (let i = 0; i < availSwitchRows && Date.now() < switchDeadline; i += 1) {
+      await dismissDetailSheetIfCovering(page);
+      const targetRow = switchRows.nth(i);
+      const rid = await targetRow.getAttribute("data-list-row-id").catch(() => null);
+      await targetRow.click({ timeout: 3_000 }).catch(() => {});
+      shortlistedSwitchDuringClip.clicks += 1;
+      if (rid) shortlistedSwitchDuringClip.rowIds.push(rid);
+      const remaining = switchDeadline - Date.now();
+      if (remaining > 60) {
+        await page.waitForTimeout(Math.min(480, remaining));
+      }
     }
   } finally {
     await cdp.send("Page.stopScreencast").catch(() => {});
@@ -5927,6 +7978,7 @@ export async function runGateD_SmoothnessClip({
         stutterPct,
         perFrameGapsMs,
         scrollMotionByScreen,
+        shortlistedSwitchDuringClip,
         workloadDuringClip,
         searchStartError,
         ffmpegBin,
@@ -6320,6 +8372,7 @@ export async function runGateF_ShellAndCompanion({
   dataDir,
   appDir,
   isSyntheticSeed = true,
+  preset = null,
   seedInfo = null,
   rendererErrors = null,
   screenshotsDir,
@@ -6640,6 +8693,180 @@ export async function runGateF_ShellAndCompanion({
         required: true,
         metric: null,
         threshold: "Live Assistant shell switch & clean return",
+        detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    );
+  }
+
+  // --- F3: Intra-app navigation survival for long-running bulk site check (post-install #9) ---
+  try {
+    await setDogfoodHealthPhase(app, "gate_f:in_flight_nav_survival");
+    if (!isSyntheticSeed || preset === "fresh-start") {
+      results.push(
+        makeGateResult("gate_f_in_flight_nav_survival", {
+          status: "UNEXERCISED",
+          required: false,
+          metric: { isSyntheticSeed, preset },
+          threshold:
+            "Bulk site check on Profile > Job sites stays running (or finishes truthfully) across Home -> Find jobs -> Profile > Job sites navigation",
+          detail: !isSyntheticSeed
+            ? "Skipped in offline real-profile clone mode (never mutates live sites; covered by synthetic replica runs in --quick and --preset scale)"
+            : "Skipped on fresh-start preset (0 sites seeded)",
+        }),
+      );
+    } else {
+      await ensureAssistantClosed(page);
+      await navTo(page, "Profile");
+      await page.waitForTimeout(350);
+      const openedSources = await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
+      await page.waitForTimeout(450);
+
+      const readBulkCheckUi = async () =>
+        page
+          .evaluate(() => {
+            const bar = document.querySelector("[data-bulk-site-check]");
+            if (!bar || !(bar.checkVisibility?.() ?? bar.offsetParent !== null)) {
+              return { visible: false };
+            }
+            const buttons = [...bar.querySelectorAll("button")]
+              .filter((b) => b.checkVisibility?.() ?? b.offsetParent !== null)
+              .map((b) => ({
+                text: (b.innerText || b.textContent || "").trim(),
+                disabled: Boolean(b.disabled),
+              }));
+            const statuses = [...bar.querySelectorAll('[role="status"]')]
+              .filter((el) => el.checkVisibility?.() ?? el.offsetParent !== null)
+              .map((el) => (el.innerText || el.textContent || "").trim());
+            const hasStopBtn = buttons.some((b) => /^Stop$/i.test(b.text));
+            const checkBtn = buttons.find((b) => /^Check \d+ sites?$/i.test(b.text));
+            const isChecking = statuses.some((s) => /^Checking\b/i.test(s));
+            const isStopping = statuses.some((s) => /^Stopping\b/i.test(s));
+            const isCleanlyFinished = statuses.some((s) => /^Checked \d+ sites?\./i.test(s));
+            const isStopped = statuses.some((s) => /^Stopped\./i.test(s));
+            return {
+              visible: true,
+              buttons,
+              statuses,
+              hasStopBtn,
+              checkBtnText: checkBtn?.text ?? null,
+              checkBtnDisabled: checkBtn?.disabled ?? true,
+              isChecking,
+              isStopping,
+              isCleanlyFinished,
+              isStopped,
+            };
+          })
+          .catch(() => ({ visible: false }));
+
+      // Wait up to 4s for enabled `Check N sites` button to finish loading
+      let initialUi = await readBulkCheckUi();
+      const waitDeadline = Date.now() + 4_000;
+      while (
+        Date.now() < waitDeadline &&
+        (!initialUi.visible || !initialUi.checkBtnText || initialUi.checkBtnDisabled)
+      ) {
+        await page.waitForTimeout(150);
+        initialUi = await readBulkCheckUi();
+      }
+
+      if (!openedSources || !initialUi.visible || !initialUi.checkBtnText || initialUi.checkBtnDisabled) {
+        results.push(
+          makeGateResult("gate_f_in_flight_nav_survival", {
+            status: "FAIL",
+            required: true,
+            metric: { openedSources, initialUi },
+            threshold:
+              "Profile > Job sites exposes enabled Check N sites button on >= 3 unguided replica sites",
+            detail: `Could not trigger bulk site check (openedSources=${openedSources}, initialUi=${JSON.stringify(initialUi)})`,
+          }),
+        );
+      } else {
+        const checkBtn = page
+          .locator("[data-bulk-site-check] button:visible")
+          .filter({ hasText: /^Check \d+ sites?$/i })
+          .first();
+        await checkBtn.click({ timeout: 5_000 });
+
+        // Poll up to 3s for transition to `Checking ...` + `Stop` (or immediate completion)
+        let startedUi = await readBulkCheckUi();
+        const startDeadline = Date.now() + 3_000;
+        while (
+          Date.now() < startDeadline &&
+          !(startedUi.isChecking && startedUi.hasStopBtn) &&
+          !startedUi.isCleanlyFinished
+        ) {
+          await page.waitForTimeout(100);
+          startedUi = await readBulkCheckUi();
+        }
+
+        const startedOk =
+          (startedUi.isChecking && startedUi.hasStopBtn) || startedUi.isCleanlyFinished;
+
+        // IMMEDIATELY navigate away: Home -> Find jobs -> back to Profile > Job sites!
+        await navTo(page, "Home");
+        await page.waitForTimeout(250);
+        await navTo(page, "Find jobs");
+        await page.waitForTimeout(250);
+        await navTo(page, "Profile");
+        await page.waitForTimeout(300);
+        await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
+        await page.waitForTimeout(350);
+
+        const afterNavUi = await readBulkCheckUi();
+        const stillRunning = Boolean(afterNavUi.isChecking && afterNavUi.hasStopBtn);
+        const cleanlyFinished = Boolean(afterNavUi.isCleanlyFinished && !afterNavUi.isStopped);
+        const survivedNav = startedOk && (stillRunning || cleanlyFinished);
+
+        // Cleanly click Stop if still running so subsequent gates run against idle state
+        let stoppedCleanly = !stillRunning;
+        if (stillRunning) {
+          const stopBtn = page
+            .locator("[data-bulk-site-check] button:visible")
+            .filter({ hasText: /^Stop$/i })
+            .first();
+          if ((await stopBtn.count().catch(() => 0)) > 0) {
+            await stopBtn.click({ timeout: 5_000 }).catch(() => {});
+            const stopDeadline = Date.now() + 8_000;
+            while (Date.now() < stopDeadline) {
+              const cur = await readBulkCheckUi();
+              if (!cur.hasStopBtn && !cur.isChecking) {
+                stoppedCleanly = true;
+                break;
+              }
+              await page.waitForTimeout(200);
+            }
+          }
+        }
+
+        results.push(
+          makeGateResult("gate_f_in_flight_nav_survival", {
+            status: survivedNav ? "PASS" : "FAIL",
+            required: true,
+            metric: {
+              initialButton: initialUi.checkBtnText,
+              startedOk,
+              startedStatuses: startedUi.statuses ?? [],
+              afterNavStillRunning: stillRunning,
+              afterNavCleanlyFinished: cleanlyFinished,
+              afterNavStoppedWithoutUser: Boolean(afterNavUi.isStopped),
+              afterNavStatuses: afterNavUi.statuses ?? [],
+              afterNavButtons: afterNavUi.buttons ?? [],
+              stoppedCleanly,
+            },
+            threshold:
+              "Bulk site check transitions to Checking... + Stop and remains running (or cleanly finished with Checked summary) after Home -> Find jobs -> Profile > Job sites navigation",
+            detail: `initial=${initialUi.checkBtnText}, startedOk=${startedOk}, afterNav(stillRunning=${stillRunning}, cleanlyFinished=${cleanlyFinished}, stoppedUnexpectedly=${Boolean(afterNavUi.isStopped)}, statuses=${JSON.stringify(afterNavUi.statuses ?? [])}), stoppedCleanly=${stoppedCleanly}`,
+          }),
+        );
+      }
+    }
+  } catch (error) {
+    results.push(
+      makeGateResult("gate_f_in_flight_nav_survival", {
+        status: "HARNESS_ERROR",
+        required: true,
+        metric: null,
+        threshold: "In-flight bulk site check survives intra-app navigation",
         detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
       }),
     );

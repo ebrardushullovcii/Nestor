@@ -202,7 +202,20 @@ Before installing or calling a desktop build ready, run `pnpm dogfood --full --d
    - `reflective-bug-patterns.md` — recurring failure classes and UX regression patterns learned from prior runs and owner reports.
    - `escapes.jsonl` — every bug that reached the owner, tagged with `Reached` / `Triggered` / `Detected` status so future dogfood runs cover it as a durable memory seed + capability check (not a new JSDOM unit test).
 5. **Video-Capable Smoothness Reviewer & Multi-Model Council:**
-   - Assign a video-capable model from the active orchestration roster to inspect the 8–12s timestamp-accurate 30fps smoothness clip (`smoothness-10s-30fps.mp4` recorded by `pnpm dogfood --full --video`) alongside `smoothness-metrics.json`, and run a multi-model council for release-candidate or high-impact changes.
+   - Assign a video-capable model from the active orchestration roster to inspect the 8–12s timestamp-accurate 30fps smoothness clip (`smoothness-10s-30fps.mp4` recorded by `pnpm dogfood --full --video`, covering both continuous scrolling and detail-pane switches) alongside `smoothness-metrics.json`, and run a multi-model council for release-candidate or high-impact changes.
+   - **Same-commit rule:** Every visual review, video audit, and persona report must explicitly cite the **exact target commit SHA** being verified. Earlier-commit reviews are invalid once any subsequent code change lands.
+   - **No parked render defects:** Any blank strip, clipped control, collapsed row, or missing paint noticed in screenshots or clips must be root-caused and turned into a general dogfood check — never downgraded to P2 polish.
+
+### Capability-level automated dogfood invariants (`pnpm dogfood`)
+
+In addition to performance/freeze sensors, `pnpm dogfood` enforces general, deterministic invariants across every screen, sub-tab (`Profile › Job sites`, `Profile › Answers`, `Settings › Applying`, `Shortlisted › Resume/Edit/Changes`, `Assistant`), and route round-trip:
+
+- **Control occlusion & edge clipping:** Visible interactive controls inside `<main>` must not be overlapped > 1px by fixed/sticky opaque chrome (including `pointer-events: none` header masks) or sliced mid-control at viewport/container edges.
+- **Laid-out & actually painted collections:** Rendered list rows must not collapse (`offsetHeight >= 48`, inner body `> 0`), windowed rows must pack with ≤ 2px vertical gap, and rendered PNG pixels inside non-empty `[data-list-status]` headers and visible rows must contain painted content (catching silent Chromium/Blink paint drops where DOM text exists but 0 pixels paint).
+- **Path-dependent scroll-void integrity:** Navigating from the tallest kept route (`Settings`) back to shorter routes (`Home`, `Profile`, `Needs you`) must not leave phantom trailing blank scroll space.
+- **Shared-control geometry & divider clearance:** Side-by-side inputs/selects and buttons on the same visual row must match height within ≤ 2px, adjacent `ChoiceCards` groups sharing a grid row must align bottom edges within ≤ 2px, and bordered form controls in divider-separated stacks must keep clear spacing from adjacent hairlines.
+- **Sub-500ms transition continuity & pointer stability:** Switching between ready `Shortlisted` drafts must not remount or blank `[data-resume-content]` / preview iframes or bounce > 12px (catching flickers hidden behind W3C CLS's 500ms exclusion and settle waits), and clicking pagination controls (`Next openings`, `Next sites`) must not shift the clicked button out from under the cursor.
+- **In-flight navigation survival:** Multi-step background tasks started on unkept routes (such as `Profile › Job sites` `Check N sites`) must survive navigating away to other screens and returning with truthful running progress or completion summary.
 
 ```sh
 pnpm --filter @nestor/desktop qa:test

@@ -983,7 +983,7 @@ export function ProfileScreen(props: {
                     />
                   </div>
                 ) : null}
-                <fieldset className="m-0 min-w-0 border-0 p-0 disabled:opacity-80">
+                <div className="min-w-0">
                   {props.recordPaging}
                   {props.recordStatus ?? (
                     <ProfileActiveSectionContent
@@ -1018,7 +1018,7 @@ export function ProfileScreen(props: {
                       sourceInstructionArtifacts={sourceInstructionArtifacts}
                     />
                   )}
-                </fieldset>
+                </div>
               </div>
             </div>
           </div>

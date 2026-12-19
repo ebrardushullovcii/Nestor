@@ -327,12 +327,13 @@ export function ProfileJobSourcesTab(
       {(list.error ?? detailError) ? (
         <p role="alert">{list.error ?? detailError}</p>
       ) : null}
-      <div className="h-[min(680px,72vh)] min-h-96">
+      <div className="split:h-[clamp(18rem,calc(100dvh-25rem),38rem)]">
         <ListDetailLayout
           detailId="profile-sites-list-detail"
           list={
             <ListPane
               label="Job sites"
+              listKey={shownKey}
               noun="site"
               rows={list.rows}
               stale={shownKey !== requestKey}
