@@ -25,30 +25,52 @@ export function hasSiteYieldActivity(
   );
 }
 
+/** Progressive whole-chunk candidates for Job sites list rows so narrow widths drop complete metrics instead of clipping mid-number. */
+export function formatSiteYieldRowCandidates(
+  metrics: JobSiteYieldMetrics | undefined,
+): string[] {
+  if (!metrics || !hasSiteYieldActivity(metrics)) return [];
+  const spend =
+    metrics.spendUsd > 0 || metrics.aiCalls > 0
+      ? formatSpend(metrics.spendUsd)
+      : null;
+  const fitFull =
+    metrics.costPerFit65Usd !== null
+      ? `${metrics.fit65Found} fit ≥ 65 (${formatSpend(metrics.costPerFit65Usd)}/fit)`
+      : metrics.spendUsd > 0
+        ? "No matches ≥ 65 yet"
+        : `${metrics.fit65Found} fit ≥ 65`;
+  const fitCompact =
+    metrics.fit65Found > 0 || metrics.spendUsd === 0
+      ? `${metrics.fit65Found} fit ≥ 65`
+      : "No matches ≥ 65";
+  const sentFull =
+    metrics.applicationsStarted > 0
+      ? `${metrics.applicationsSubmitted}/${metrics.applicationsStarted} sent (${formatSubmitRate(metrics.submitRate)})`
+      : null;
+  const sentCompact =
+    metrics.applicationsStarted > 0
+      ? `${metrics.applicationsSubmitted}/${metrics.applicationsStarted} sent`
+      : null;
+
+  const variants = [
+    [spend, fitFull, sentFull],
+    [spend, fitCompact, sentCompact],
+    [fitCompact, sentCompact],
+    [fitCompact],
+    spend ? [spend] : [],
+  ]
+    .map((parts) => parts.filter((part): part is string => Boolean(part)).join(" · "))
+    .filter(Boolean);
+
+  return [...new Set(variants)];
+}
+
 /** Compact one-line summary for Job sites list rows when 30-day data exists. */
 export function formatSiteYieldRowLine(
   metrics: JobSiteYieldMetrics | undefined,
 ): string | null {
-  if (!metrics || !hasSiteYieldActivity(metrics)) return null;
-  const parts: string[] = [];
-  if (metrics.spendUsd > 0 || metrics.aiCalls > 0) {
-    parts.push(formatSpend(metrics.spendUsd));
-  }
-  if (metrics.costPerFit65Usd !== null) {
-    parts.push(
-      `${metrics.fit65Found} fit ≥ 65 (${formatSpend(metrics.costPerFit65Usd)}/fit)`,
-    );
-  } else if (metrics.spendUsd > 0) {
-    parts.push("No matches ≥ 65 yet");
-  } else {
-    parts.push(`${metrics.fit65Found} fit ≥ 65`);
-  }
-  if (metrics.applicationsStarted > 0) {
-    parts.push(
-      `${metrics.applicationsSubmitted}/${metrics.applicationsStarted} sent (${formatSubmitRate(metrics.submitRate)})`,
-    );
-  }
-  return parts.join(" · ");
+  return formatSiteYieldRowCandidates(metrics)[0] ?? null;
 }
 
 export function ProfileSiteYieldCard(props: {

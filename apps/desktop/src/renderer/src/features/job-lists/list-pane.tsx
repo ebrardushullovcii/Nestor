@@ -9,6 +9,7 @@ import {
   Fragment,
   memo,
   startTransition,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -73,6 +74,7 @@ import {
   type ListSelection,
 } from "./list-selection";
 import { ListReadError } from "./list-read-error";
+import { ListRowMeta } from "./list-row-meta";
 import { ListScrollbar } from "./list-scrollbar";
 import { DetailSheetForcedContext } from "./sheet-mode";
 import { modShortcut } from "./platform-keys";
@@ -871,15 +873,11 @@ const ListRowBody = memo(function ListRowBody(props: {
         </div>
       ) : props.metaTrailing ? (
         <div className="flex min-h-[1lh] min-w-0 items-baseline gap-3 text-(length:--text-small)">
-          <span className={LIST_ROW_META_FLEX_CLASS} title={props.meta}>
-            {props.meta}
-          </span>
+          <ListRowMeta className={LIST_ROW_META_FLEX_CLASS} meta={props.meta} />
           {props.metaTrailing}
         </div>
       ) : (
-        <span className={LIST_ROW_META_MIN_CLASS} title={props.meta}>
-          {props.meta}
-        </span>
+        <ListRowMeta className={LIST_ROW_META_MIN_CLASS} meta={props.meta} />
       )}
       {props.status !== undefined || props.trailing !== undefined ? (
         <div className="flex min-h-6 min-w-0 items-center gap-3 leading-5">
@@ -1012,7 +1010,15 @@ export const ListRowFrame = memo(function ListRowFrame(
       props.trailing,
     ],
   );
-  const itemRef = useRef<HTMLLIElement>(null);
+  const itemRef = useRef<HTMLLIElement | null>(null);
+  const { measureRef } = props;
+  const setItemRef = useCallback(
+    (node: HTMLLIElement | null) => {
+      itemRef.current = node;
+      measureRef?.(node);
+    },
+    [measureRef],
+  );
   useLayoutEffect(() => {
     const button = itemRef.current?.querySelector<HTMLElement>("[aria-controls]");
     if (!button) return;
@@ -1032,8 +1038,9 @@ export const ListRowFrame = memo(function ListRowFrame(
           ? LIST_ROW_LI_FLOW_CLASS
           : LIST_ROW_LI_WINDOWED_CLASS
       }
+      data-index={props.index}
       data-list-row-id={props.id}
-      ref={itemRef}
+      ref={setItemRef}
       {...listRowPlacement(props)}
     >
       <ListRowCheck
@@ -1146,6 +1153,8 @@ export interface ListRowState {
   index?: number | undefined;
   top?: number | undefined;
   setSize?: number | undefined;
+  /** In a variable-height windowed list: measures this row's actual height. */
+  measureRef?: ((node: HTMLLIElement | null) => void) | undefined;
   /** A row that just left the list, drawn while it fades and collapses. */
   exiting?: boolean | undefined;
   /**
@@ -1226,6 +1235,12 @@ const MAX_EXITING = 40;
 const MAX_WINDOWED_MOTION_ROWS = 3;
 /** Suppress row slide & auto-scroll for this long after user wheel/touch scroll. */
 const WHEEL_SUPPRESS_MS = 1000;
+/** Freeze background row reorders while actively wheel-scrolling, flushing once scroll pauses. */
+const WHEEL_FREEZE_MS = 400;
+
+function isPureRowAppend<Row extends { id: number }>(prev: readonly Row[], next: readonly Row[]): boolean {
+  return next.length > prev.length && prev.every((row, i) => row.id === next[i]!.id);
+}
 
 interface ExitingRow<Row> {
   row: Row;
@@ -1319,6 +1334,7 @@ function useRowMotion<Row extends { id: number }>(
   lastUserWheelAt: { current: number },
   scrollRef: { current: HTMLDivElement | null },
   rowHeight: number,
+  variableRowHeight: boolean,
   listKey: string,
 ): ReadonlyMap<number, RowMotionState> {
   const prevRef = useRef<{
@@ -1393,10 +1409,13 @@ function useRowMotion<Row extends { id: number }>(
           continue;
         }
         if (was === index) continue;
-        const expectedFrom = was * rowHeight;
         const drawnTop = tops.get(id);
+        const expectedFrom = variableRowHeight ? drawnTop : was * rowHeight;
         if (
-          (drawnTop !== undefined && Math.abs(drawnTop - expectedFrom) > 1) ||
+          expectedFrom === undefined ||
+          (!variableRowHeight &&
+            drawnTop !== undefined &&
+            Math.abs(drawnTop - expectedFrom) > 1) ||
           (tops.size > 0 && drawnTop === undefined && hasVisibleRange && index >= visStart && index < visEnd)
         ) {
           coherent = false;
@@ -1407,7 +1426,7 @@ function useRowMotion<Row extends { id: number }>(
       if (!coherent) motion.clear();
     }
     return { rows, motion: motion.size === 0 ? EMPTY_MOTION : motion, generation, listKey, rowHeight };
-  }, [rows, loading, windowed, drawnTops, visibleRange, lastUserWheelAt, rowHeight, listKey]);
+  }, [rows, loading, windowed, drawnTops, visibleRange, lastUserWheelAt, rowHeight, variableRowHeight, listKey]);
 
   useLayoutEffect(() => {
     prevRef.current = computed;
@@ -1495,6 +1514,8 @@ export function ListPane<Row extends { id: number }>(props: {
   immediatePlaceholder?: boolean;
   /** Filter, sort and other tools; shown in every mode. */
   toolbar?: ReactNode;
+  /** Optional list notices rendered cleanly below the toolbar (never inside `[data-list-toolbar]`). */
+  notice?: ReactNode;
   /** Optional column header strip rendered cleanly above the scrolling rows. */
   columnHeaders?: ReactNode;
   /** The status row outside select mode; "N jobs" by default. */
@@ -1530,15 +1551,63 @@ export function ListPane<Row extends { id: number }>(props: {
    * measurement, so denser lists avoid an extra mount-time re-layout pass.
    */
   estimatedRowHeight?: number;
+  /**
+   * Measure each windowed row individually so 1-line and 2-line rows pack
+   * with 0px gap instead of padding shorter rows to the tallest row's height.
+   */
+  variableRowHeight?: boolean;
 }) {
   const noun = props.noun ?? "job";
   const initialRowHeight = props.estimatedRowHeight ?? ROW_HEIGHT;
+  const variableRowHeight = Boolean(props.variableRowHeight);
   const visibility = useContext(KeptRouteVisibilityContext);
   const sentinel = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { onLoadMore, hasMore, rows } = props;
+  const { onLoadMore, hasMore } = props;
   const windowed = props.windowed ?? false;
+  const stale = props.stale ?? false;
+  const [held, setHeld] = useState({ stale, lists: 0 });
+  if (held.stale !== stale)
+    setHeld({ stale, lists: held.lists + (stale ? 0 : 1) });
+  const listKey = `${props.listKey ?? props.label}#${held.lists}`;
+  const lastUserWheelAtRef = useRef(-Infinity);
+  const wheelingUntilRef = useRef(-Infinity);
+  const wheelFlushTimerRef = useRef<number | null>(null);
+  const hasDeferredRowsRef = useRef(false);
+  const [, setWheelFlushTick] = useState(0);
+  const frozenRowsRef = useRef({
+    listKey,
+    rows: props.rows,
+    activeId: props.activeId,
+    selection: props.selection,
+  });
+  // Defer background reorders while actively wheeling so rows under the cursor
+  // never jump mid-scroll; appends, selection, clicks, and list switches flush immediately.
+  const prevFrozen = frozenRowsRef.current;
+  const freezeRows =
+    windowed &&
+    performance.now() < wheelingUntilRef.current &&
+    prevFrozen.listKey === listKey &&
+    prevFrozen.activeId === props.activeId &&
+    prevFrozen.selection === props.selection &&
+    prevFrozen.rows.length > 0 &&
+    props.rows.length > 0 &&
+    !props.loading &&
+    prevFrozen.rows !== props.rows &&
+    !isPureRowAppend(prevFrozen.rows, props.rows);
+  const rows = freezeRows ? prevFrozen.rows : props.rows;
+  useLayoutEffect(() => {
+    hasDeferredRowsRef.current = freezeRows;
+    if (!freezeRows) {
+      frozenRowsRef.current = {
+        listKey,
+        rows: props.rows,
+        activeId: props.activeId,
+        selection: props.selection,
+      };
+    }
+  }, [freezeRows, listKey, props.rows, props.activeId, props.selection]);
   const selecting = isSelecting(props.selection);
   const selectingRef = useRef(selecting);
   selectingRef.current = selecting;
@@ -1587,7 +1656,18 @@ export function ListPane<Row extends { id: number }>(props: {
             reset();
           })
         : null;
-    if (scroller) observer?.observe(scroller);
+    if (scroller) {
+      const shownWidth = Math.round(scroller.clientWidth);
+      if (
+        shownWidth > 0 &&
+        lastMeasuredWidth.current > 0 &&
+        shownWidth !== lastMeasuredWidth.current
+      ) {
+        lastMeasuredWidth.current = shownWidth;
+        reset();
+      }
+      observer?.observe(scroller);
+    }
     return () => {
       window.removeEventListener("resize", reset);
       observer?.disconnect();
@@ -1606,11 +1686,14 @@ export function ListPane<Row extends { id: number }>(props: {
   activeIndexRef.current = activeIndex;
   const getScrollElement = useMemo(() => () => scrollRef.current, []);
   const estimateSize = useMemo(() => () => rowHeightRef.current, []);
+  // Include `rows` in `getItemKey` so TanStack Virtual's `getMeasurements`
+  // memo recomputes index->key offsets from `itemSizeCache` whenever Search/Fit
+  // re-orders rows without changing `rows.length` (preventing a 1-line row
+  // moved into a 2-line row's old index from inheriting a stale 20px gap).
   const getItemKey = useMemo(
-    () => (index: number) => rowsRef.current[index]?.id ?? index,
-    [],
+    () => (index: number) => rows[index]?.id ?? index,
+    [rows],
   );
-  const stale = props.stale ?? false;
   const heldRows = useRef(stale);
   const revealFirst = heldRows.current && !stale && activeIndex === 0;
   const rangeExtractor = useMemo(
@@ -1631,12 +1714,33 @@ export function ListPane<Row extends { id: number }>(props: {
     },
     [revealFirst],
   );
+  const measureVariableElement = useMemo(
+    () =>
+      variableRowHeight
+        ? (element: Element, entry: ResizeObserverEntry | undefined) => {
+            if (isInHiddenKeptRoute(element)) return rowHeightRef.current;
+            const block = entry?.borderBoxSize?.[0]?.blockSize;
+            const h =
+              block && block > 0
+                ? block
+                : element.getBoundingClientRect().height;
+            return h > 0 ? h : rowHeightRef.current;
+          }
+        : undefined,
+    [variableRowHeight],
+  );
   const virtualizer = useVirtualizer({
     enabled: windowed,
     count: windowed ? rows.length : 0,
     getScrollElement,
     estimateSize,
     getItemKey,
+    ...(measureVariableElement
+      ? {
+          measureElement: measureVariableElement,
+          useAnimationFrameWithResizeObserver: false,
+        }
+      : {}),
     overscan: OVERSCAN,
     // Avoid synchronous ReactDOM.flushSync inside native scroll events:
     // overscan (6 rows) and rangeExtractor already keep the active row mounted
@@ -1648,12 +1752,35 @@ export function ListPane<Row extends { id: number }>(props: {
     rangeExtractor,
   });
   const lastVirtualRowHeight = useRef(rowHeight);
+  const lastRemeasureTick = useRef(remeasureTick);
   useLayoutEffect(() => {
     if (!windowed) return;
+    if (variableRowHeight) {
+      const widthChanged = lastRemeasureTick.current !== remeasureTick;
+      lastRemeasureTick.current = remeasureTick;
+      const remeasureMounted = (clearStaleCache: boolean) => {
+        if (visibility.isHidden()) return;
+        const list = listRef.current;
+        if (!list || isInHiddenKeptRoute(list)) return;
+        if (clearStaleCache) {
+          virtualizer.measure();
+          virtualizer.getVirtualItems();
+        }
+        for (const child of list.children) {
+          if (!(child instanceof HTMLElement)) continue;
+          const idx = Number(child.getAttribute("data-index"));
+          const h = Math.round(child.getBoundingClientRect().height);
+          if (Number.isInteger(idx) && idx >= 0 && h > 0) virtualizer.resizeItem(idx, h);
+        }
+      };
+      remeasureMounted(widthChanged);
+      return visibility.subscribe(() => remeasureMounted(false));
+    }
     if (lastVirtualRowHeight.current === rowHeight) return;
     lastVirtualRowHeight.current = rowHeight;
     virtualizer.measure();
-  }, [rowHeight, virtualizer, windowed]);
+    return undefined;
+  }, [rowHeight, remeasureTick, variableRowHeight, virtualizer, windowed, visibility, rows]);
   // A scroll box with no height has no layout to window by (a test's DOM):
   // every row is drawn, as an unwindowed list does.
   const drawWindow = windowed && virtualizer.scrollRect?.height !== 0;
@@ -1663,6 +1790,7 @@ export function ListPane<Row extends { id: number }>(props: {
     const list = listRef.current;
     if (
       !windowed ||
+      variableRowHeight ||
       !hasDrawnRows ||
       measured.current > 0 ||
       isInHiddenKeptRoute(list)
@@ -1694,14 +1822,6 @@ export function ListPane<Row extends { id: number }>(props: {
   visibleRangeRef.current = { start: visibleStart, end: visibleEnd };
   // Where each drawn row sat, so a row that leaves fades out in its place.
   const drawnTops = useRef<ReadonlyMap<number, number>>(new Map());
-  // A windowed list never draws a leaving row (its rows move instead); a
-  // list in the flow folds the leaving row away in place.
-  // A list with another name (a tab, a filter) is another list.
-  // Held rows replaced by a new filter's rows start another list.
-  const [held, setHeld] = useState({ stale, lists: 0 });
-  if (held.stale !== stale)
-    setHeld({ stale, lists: held.lists + (stale ? 0 : 1) });
-  const listKey = `${props.listKey ?? props.label}#${held.lists}`;
   // Keep visible rows, ±1 neighbor, the active row, and already-mounted
   // overscan rows synchronous; when `rows` changes (e.g. `s`/`h` triage),
   // defer mounting newly entering far-offscreen overscan rows (>1 row outside
@@ -1713,20 +1833,38 @@ export function ListPane<Row extends { id: number }>(props: {
   const mountedRowsRef = useRef<readonly Row[]>(rows);
   const [overscanTick, setOverscanTick] = useState(0);
   const consumedOverscanTickRef = useRef(0);
-  const lastUserWheelAtRef = useRef(-Infinity);
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return undefined;
     const onUserScroll = () => {
-      lastUserWheelAtRef.current = performance.now();
+      const now = performance.now();
+      lastUserWheelAtRef.current = now;
+      if (!windowed) return;
+      wheelingUntilRef.current = now + WHEEL_FREEZE_MS;
+      if (wheelFlushTimerRef.current !== null) {
+        window.clearTimeout(wheelFlushTimerRef.current);
+      }
+      wheelFlushTimerRef.current = window.setTimeout(() => {
+        wheelFlushTimerRef.current = null;
+        wheelingUntilRef.current = -Infinity;
+        if (hasDeferredRowsRef.current) {
+          hasDeferredRowsRef.current = false;
+          setWheelFlushTick((n) => n + 1);
+        }
+      }, WHEEL_FREEZE_MS);
     };
     scroller.addEventListener("wheel", onUserScroll, { passive: true });
     scroller.addEventListener("touchmove", onUserScroll, { passive: true });
     return () => {
       scroller.removeEventListener("wheel", onUserScroll);
       scroller.removeEventListener("touchmove", onUserScroll);
+      wheelingUntilRef.current = -Infinity;
+      if (wheelFlushTimerRef.current !== null) {
+        window.clearTimeout(wheelFlushTimerRef.current);
+        wheelFlushTimerRef.current = null;
+      }
     };
-  }, []);
+  }, [windowed]);
   const { drawnWindowItems, hasDeferredOverscan } = useMemo(() => {
     if (!drawWindow) {
       return { drawnWindowItems: windowItems, hasDeferredOverscan: false };
@@ -1775,6 +1913,7 @@ export function ListPane<Row extends { id: number }>(props: {
     lastUserWheelAtRef,
     scrollRef,
     rowHeight,
+    variableRowHeight,
     listKey,
   );
   const windowItemsRef = useRef(drawnWindowItems);
@@ -1856,38 +1995,42 @@ export function ListPane<Row extends { id: number }>(props: {
   const drawWindowRef = useRef(drawWindow);
   drawWindowRef.current = drawWindow;
 
+  const revealWindowIndex = useCallback(
+    (index: number) => {
+      if (index < 0) return;
+      const scroller = scrollRef.current;
+      const viewHeight = virtualizer.scrollRect?.height ?? 0;
+      if (variableRowHeight || !scroller || viewHeight <= 0) {
+        virtualizer.scrollToIndex(index, { align: "auto" });
+        return;
+      }
+      const size = rowHeightRef.current;
+      const itemStart = index * size;
+      const itemEnd = itemStart + size;
+      const viewTop =
+        pendingScrollTopRef.current ??
+        virtualizer.scrollOffset ??
+        scroller.scrollTop;
+      if (itemStart >= viewTop && itemEnd <= viewTop + viewHeight) return;
+      const maxScroll = Math.max(0, virtualizer.getTotalSize() - viewHeight);
+      const target =
+        itemEnd > viewTop + viewHeight ? itemEnd - viewHeight : itemStart;
+      const clamped = Math.max(0, Math.min(maxScroll, target));
+      if (Math.abs(clamped - viewTop) >= 0.5) {
+        pendingScrollTopRef.current = clamped;
+        scroller.scrollTop = clamped;
+      }
+    },
+    [variableRowHeight, virtualizer],
+  );
+
   useEffect(() => {
     const list = listRef.current;
     if (!list) return undefined;
     const handleTransition: ListRowTransitionHandler = (targetId, options) => {
       if (visibility.isHidden() || isInHiddenKeptRoute(list)) return;
       if (!options?.skipScroll && drawWindowRef.current) {
-        const currentRows = rowsRef.current;
-        const targetIndex = currentRows.findIndex((row) => row.id === targetId);
-        const scroller = scrollRef.current;
-        const viewHeight = virtualizer.scrollRect?.height ?? 0;
-        if (targetIndex >= 0 && scroller && viewHeight > 0) {
-          const size = rowHeightRef.current;
-          const itemStart = targetIndex * size;
-          const itemEnd = itemStart + size;
-          const viewTop =
-            pendingScrollTopRef.current ??
-            virtualizer.scrollOffset ??
-            scroller.scrollTop;
-          if (itemStart < viewTop || itemEnd > viewTop + viewHeight) {
-            const maxScroll = Math.max(
-              0,
-              virtualizer.getTotalSize() - viewHeight,
-            );
-            const target =
-              itemEnd > viewTop + viewHeight ? itemEnd - viewHeight : itemStart;
-            const clamped = Math.max(0, Math.min(maxScroll, target));
-            if (Math.abs(clamped - viewTop) >= 0.5) {
-              pendingScrollTopRef.current = clamped;
-              scroller.scrollTop = clamped;
-            }
-          }
-        }
+        revealWindowIndex(rowsRef.current.findIndex((row) => row.id === targetId));
       }
       const focused = document.activeElement;
       if (!(focused instanceof HTMLElement) || !list.contains(focused)) return;
@@ -1902,7 +2045,7 @@ export function ListPane<Row extends { id: number }>(props: {
         listRowTransitions.delete(list);
       }
     };
-  }, [virtualizer, visibility]);
+  }, [revealWindowIndex, visibility]);
 
   // The open row stays in view in its list: when it opens (a click, J/K,
   // the next row after a move or an Undo), when it first arrives in a list
@@ -1927,30 +2070,7 @@ export function ListPane<Row extends { id: number }>(props: {
       return;
     }
     if (drawWindow) {
-      const index = activeIndexRef.current;
-      if (index < 0) return;
-      const scroller = scrollRef.current;
-      const viewHeight = virtualizer.scrollRect?.height ?? 0;
-      if (scroller && viewHeight > 0) {
-        const size = rowHeightRef.current;
-        const itemStart = index * size;
-        const itemEnd = itemStart + size;
-        const viewTop =
-          pendingScrollTopRef.current ??
-          virtualizer.scrollOffset ??
-          scroller.scrollTop;
-        if (itemStart >= viewTop && itemEnd <= viewTop + viewHeight) return;
-        const maxScroll = Math.max(0, virtualizer.getTotalSize() - viewHeight);
-        const target =
-          itemEnd > viewTop + viewHeight ? itemEnd - viewHeight : itemStart;
-        const clamped = Math.max(0, Math.min(maxScroll, target));
-        if (Math.abs(clamped - viewTop) >= 0.5) {
-          pendingScrollTopRef.current = clamped;
-          scroller.scrollTop = clamped;
-        }
-        return;
-      }
-      virtualizer.scrollToIndex(index, { align: "auto" });
+      revealWindowIndex(activeIndexRef.current);
       return;
     }
     const scroller = scrollRef.current;
@@ -1963,7 +2083,7 @@ export function ListPane<Row extends { id: number }>(props: {
     if (at.top < box.top) scroller.scrollTop -= box.top - at.top;
     else if (at.bottom > box.bottom)
       scroller.scrollTop += Math.min(at.bottom - box.bottom, at.top - box.top);
-  }, [props.activeId, activePresent, virtualizer, drawWindow, visibility]);
+  }, [props.activeId, activePresent, revealWindowIndex, drawWindow, visibility]);
 
   // A sidebar click takes focus before the kept route becomes inert. Remember
   // whether it came from a row, leaving editors, dialogs and toolbars alone.
@@ -2079,8 +2199,20 @@ export function ListPane<Row extends { id: number }>(props: {
         anchor.current = null;
         return;
       }
-      offset = activeIndex * rowHeight;
-      height = rowHeight;
+      if (variableRowHeight) {
+        const item = virtualizer
+          .getVirtualItems()
+          .find((entry) => entry.index === activeIndex);
+        if (!item) {
+          anchor.current = null;
+          return;
+        }
+        offset = item.start;
+        height = item.size;
+      } else {
+        offset = activeIndex * rowHeight;
+        height = rowHeight;
+      }
     } else {
       const row = listRef.current?.querySelector<HTMLElement>(
         `[data-list-row-id="${id}"]:not([data-exiting])`,
@@ -2108,7 +2240,7 @@ export function ListPane<Row extends { id: number }>(props: {
     const shownAt = before.offset - scroller.scrollTop;
     if (shownAt + height <= 0 || shownAt >= scroller.clientHeight) return;
     scroller.scrollTop += offset - before.offset;
-  }, [rows, props.activeId, rowHeight, drawWindow, activeIndex, listKey]);
+  }, [rows, props.activeId, rowHeight, drawWindow, activeIndex, listKey, variableRowHeight, virtualizer]);
 
   // A windowed list never draws its leaving rows, so they hold nothing up.
   const leaving = drawWindow ? 0 : exiting.length;
@@ -2250,14 +2382,22 @@ export function ListPane<Row extends { id: number }>(props: {
             {props.toolbar}
           </div>
         ) : null}
+        {props.notice ? (
+          <div
+            className="shrink-0 border-b border-(--surface-panel-border) px-3 py-2 empty:hidden"
+            data-list-notice
+          >
+            {props.notice}
+          </div>
+        ) : null}
         <header
           className={cn(
             // Selection actions can take additional rows on a narrow list.
             "@container/listbar flex shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3",
-            // A reserved bar holds two summary lines (12 + 2 × 20 + 6px and
+            // A reserved bar holds two summary lines (16 + 2 × 20 and
             // the border), so a count that wraps to a second line and back
             // never moves the rows.
-            props.reserveSummaryLine ? "min-h-15" : "min-h-11",
+            props.reserveSummaryLine ? "min-h-14" : "min-h-10",
             // A list that could not be read has no count to show and no
             // rows to select: no empty bar over its error.
             props.error && rows.length === 0 && !selecting && "hidden",
@@ -2392,13 +2532,13 @@ export function ListPane<Row extends { id: number }>(props: {
           ) : (
             <>
               {/* The summary's first line and the Select button share one
-                  centre line, 22px down, as in a one-line 44px bar: a summary
+                  centre line, 20px down, as in a one-line 40px bar: a summary
                   that wraps grows downward and never pulls Select below its
-                  first line. The padding also keeps inline actions' 24px hit
-                  targets ("Show all") unclipped. */}
+                  first line. Both Select and inline summary actions ("Show all")
+                  use the 24px micro-control tier so rowmates match cleanly. */}
               <div
                 aria-busy={stale || undefined}
-                className="min-w-0 flex-1 self-start pt-3 pb-1.5 text-(length:--text-small) leading-5 text-foreground-soft"
+                className="min-w-0 flex-1 self-start py-2 text-(length:--text-small) leading-5 text-foreground-soft"
                 data-list-summary
                 ref={summaryRef}
               >
@@ -2406,12 +2546,12 @@ export function ListPane<Row extends { id: number }>(props: {
               </div>
               <Button
                 className={cn(
-                  "mt-1.5 shrink-0 self-start",
+                  "mt-2 shrink-0 self-start",
                   rows.length === 0 && "invisible",
                 )}
                 disabled={rows.length === 0}
                 onClick={() => select(SELECTING)}
-                size="toolbar"
+                size="xs"
                 title={`Select ${noun}s to act on several at once · X or ${modShortcut("A")}`}
                 type="button"
                 variant="ghost"
@@ -2528,6 +2668,9 @@ export function ListPane<Row extends { id: number }>(props: {
                             index: item.index,
                             top: item.start,
                             setSize: props.totalCapped ? -1 : props.total,
+                            measureRef: variableRowHeight
+                              ? virtualizer.measureElement
+                              : undefined,
                             motion: motion.get(row.id),
                           })}
                         </Fragment>

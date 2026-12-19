@@ -10,22 +10,46 @@ import { deflateSync } from "node:zlib";
 import {
   DOGFOOD_PRESETS,
   buildLaunchEnv,
+  computeInstallEligibility,
   extractAllowedAiHosts,
   parseDogfoodArgs,
+  reconcileVerdictGates,
 } from "./dogfood.mjs";
+import {
+  DOGFOOD_AREAS,
+  DOGFOOD_AREA_IDS,
+  POPULATED_AREA_IDS,
+  VISUAL_CRAFT_RUBRIC,
+  formatDogfoodAreasList,
+  getInScopeInvariantIds,
+  renderCouncilBriefMarkdown,
+  resolveDefaultPresetForAreas,
+  resolveDogfoodAreas,
+} from "./dogfood-areas.mjs";
 import {
   DOGFOOD_INVARIANT_IDS,
   DOGFOOD_INVARIANTS,
   DOGFOOD_STATUSES,
   auditBannerButtons,
+  auditControlGeometryAndDividers,
   auditResumeText,
   buildFfmpegSmoothnessArgs,
   checkRegionPainted,
+  clusterVerticalRows,
+  compositeOverOpaque,
+  computeContrastRatio,
   computeHeaderDriftPx,
   computeNextScrollDirection,
   computeSmoothnessFrameMetrics,
   createCompanionPairingClientCrypto,
+  evaluateAuditOutcome,
+  evaluateSurfaceCalmSnapshot,
+  evaluateTitleTruncationSnapshot,
+  findOrphanWarningDots,
+  findOverlappingControls,
   isAppGeneratedResumePdf,
+  isWarmAmberTone,
+  parseCssColor,
   scanForRawDevText,
   toFileImportHref,
 } from "./dogfood-invariants.mjs";
@@ -416,7 +440,7 @@ test("buildFfmpegSmoothnessArgs adds even-dimension scale filter right before li
 test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   assert.equal(DOGFOOD_INVARIANTS.length, DOGFOOD_INVARIANT_IDS.length);
   assert.equal(new Set(DOGFOOD_INVARIANT_IDS).size, DOGFOOD_INVARIANT_IDS.length);
-  assert.equal(DOGFOOD_INVARIANTS.length, 34);
+  assert.equal(DOGFOOD_INVARIANTS.length, 37);
   for (const requiredId of [
     "gate_a_memory_and_process_ceiling",
     "gate_a_no_focus_theft",
@@ -429,6 +453,9 @@ test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
     "gate_c_list_paint_and_packing",
     "gate_c_scroll_void",
     "gate_c_control_geometry_and_dividers",
+    "gate_c_text_contrast",
+    "gate_c_primary_title_truncation",
+    "gate_c_surface_calm_and_toolbar_budget",
     "gate_f_restart_persistence",
     "gate_f_companion_sync_and_staleness",
     "gate_f_live_assistant_shell",
@@ -1061,5 +1088,835 @@ test("checkRegionPainted detects blank/flat regions and painted regions across P
   assert.equal(
     checkRegionPainted(blankBarPng, { x: 500, y: 500, width: 40, height: 20 }).painted,
     false,
+  );
+});
+
+test("DOGFOOD_AREAS registry covers all 12 canonical areas and maps every invariant with zero orphans", () => {
+  assert.equal(DOGFOOD_AREAS.length, 12);
+  assert.equal(DOGFOOD_AREA_IDS.length, 12);
+  assert.equal(POPULATED_AREA_IDS.length, 11);
+  assert.equal(POPULATED_AREA_IDS.includes("onboarding"), false);
+  assert.equal(VISUAL_CRAFT_RUBRIC.length, 6);
+
+  // Every invariant in DOGFOOD_INVARIANT_IDS is mapped by at least one area
+  const allMapped = getInScopeInvariantIds(DOGFOOD_AREA_IDS);
+  for (const id of DOGFOOD_INVARIANT_IDS) {
+    assert.ok(
+      allMapped.has(id),
+      `Orphan invariant not mapped in DOGFOOD_AREAS: ${id}`,
+    );
+  }
+  // And every area only references valid registered invariants
+  for (const area of DOGFOOD_AREAS) {
+    for (const invId of area.invariants) {
+      assert.ok(
+        DOGFOOD_INVARIANT_IDS.includes(invId),
+        `Area "${area.id}" references unknown invariant "${invId}"`,
+      );
+    }
+  }
+
+  // Deduplication, comma splitting, and validation
+  assert.deepEqual(
+    resolveDogfoodAreas(["shortlisted,applications", "shortlisted", "job-sites"]),
+    ["shortlisted", "applications", "job-sites"],
+  );
+  assert.throws(() => resolveDogfoodAreas("nonexistent-area"), /Unknown --area/);
+  assert.throws(() => resolveDogfoodAreas(" , "), /requires at least one/);
+
+  // Default preset selection
+  assert.equal(resolveDefaultPresetForAreas(["onboarding"]), "fresh-start");
+  assert.equal(resolveDefaultPresetForAreas(["needs-you"]), "needs-you-storm");
+  assert.equal(resolveDefaultPresetForAreas(["shortlisted"]), "scale");
+  assert.equal(resolveDefaultPresetForAreas(["settings"]), "quick");
+  assert.equal(resolveDefaultPresetForAreas(["settings", "shortlisted"]), "scale");
+
+  // --list-areas formatter lists all 12 areas
+  const listText = formatDogfoodAreasList();
+  for (const id of DOGFOOD_AREA_IDS) {
+    assert.ok(listText.includes(id), `formatDogfoodAreasList missing ${id}`);
+  }
+});
+
+test("parseDogfoodArgs supports --area, --list-areas, --no-video, --replica-delay-ms, --load-seconds, --no-onboarding and removes implicit --video mode switch", () => {
+  // Targeted --area run: dedup, default video=true, default loadSeconds=15, default preset from area
+  const targeted = parseDogfoodArgs([
+    "--area",
+    "shortlisted,applications",
+    "--area",
+    "shortlisted",
+  ]);
+  assert.equal(targeted.mode, "targeted");
+  assert.equal(targeted.scope, "targeted");
+  assert.deepEqual(targeted.areas, ["shortlisted", "applications"]);
+  assert.equal(targeted.video, true);
+  assert.equal(targeted.loadSeconds, 15);
+  assert.equal(targeted.replicaDelayMs, 120);
+  assert.equal(targeted.preset, "scale");
+
+  // --full defaults video=true and includes all 12 areas on synthetic runs
+  const fullSynth = parseDogfoodArgs(["--full"]);
+  assert.equal(fullSynth.mode, "full");
+  assert.equal(fullSynth.scope, "full");
+  assert.equal(fullSynth.video, true);
+  assert.equal(fullSynth.areas.length, 12);
+  assert.ok(fullSynth.areas.includes("onboarding"));
+
+  // --full --no-onboarding skips onboarding sub-session
+  const fullNoOnboarding = parseDogfoodArgs(["--full", "--no-onboarding"]);
+  assert.equal(fullNoOnboarding.noOnboarding, true);
+  assert.equal(fullNoOnboarding.areas.length, 11);
+  assert.equal(fullNoOnboarding.areas.includes("onboarding"), false);
+
+  // --full --no-video opts out of video
+  const fullNoVideo = parseDogfoodArgs(["--full", "--no-video"]);
+  assert.equal(fullNoVideo.mode, "full");
+  assert.equal(fullNoVideo.video, false);
+
+  // --quick defaults video=false, AND `--video` no longer silently switches mode to full!
+  const quickDefault = parseDogfoodArgs(["--quick"]);
+  assert.equal(quickDefault.mode, "quick");
+  assert.equal(quickDefault.video, false);
+
+  const videoOnly = parseDogfoodArgs(["--video"]);
+  assert.equal(videoOnly.mode, "quick");
+  assert.equal(videoOnly.video, true);
+
+  // --list-areas parses cleanly
+  const listAreas = parseDogfoodArgs(["--list-areas"]);
+  assert.equal(listAreas.listAreas, true);
+
+  // Custom --replica-delay-ms and --load-seconds
+  const tuned = parseDogfoodArgs([
+    "--area=find-jobs",
+    "--preset=daily-run",
+    "--replica-delay-ms=250",
+    "--load-seconds=22",
+    "--no-video",
+  ]);
+  assert.equal(tuned.preset, "daily-run");
+  assert.equal(tuned.replicaDelayMs, 250);
+  assert.equal(tuned.loadSeconds, 22);
+  assert.equal(tuned.video, false);
+
+  // Rejections before Electron launch
+  assert.throws(
+    () => parseDogfoodArgs(["--area", "bogus"]),
+    /Unknown --area/,
+  );
+  assert.throws(
+    () => parseDogfoodArgs(["--area", "shortlisted", "--full"]),
+    /Cannot combine --area with --full or --quick/,
+  );
+  assert.throws(
+    () => parseDogfoodArgs(["--area", "shortlisted", "--quick"]),
+    /Cannot combine --area with --full or --quick/,
+  );
+  assert.throws(
+    () => parseDogfoodArgs(["--area", "onboarding", "--data", "/tmp/profile"]),
+    /--area onboarding cannot be combined with --data/,
+  );
+  assert.throws(
+    () => parseDogfoodArgs(["--video", "--no-video"]),
+    /Cannot combine --video and --no-video/,
+  );
+});
+
+test("reconcileVerdictGates reconciles 100% of registered invariants and computeInstallEligibility enforces strict full-video-clean rules", () => {
+  // Full run with liveAi=false emits gate_e_resume_copy_audit as optional UNEXERCISED (live_ai_not_enabled)
+  const executedFull = DOGFOOD_INVARIANTS.filter(
+    (m) => m.id !== "gate_e_resume_copy_audit",
+  ).map((m) => ({
+    id: m.id,
+    bugRef: m.bugRef,
+    gate: m.gate,
+    status: "PASS",
+    pass: true,
+    required: true,
+    detail: "ok",
+  }));
+  const fullRec = reconcileVerdictGates({
+    executedGates: executedFull,
+    mode: "full",
+    areas: DOGFOOD_AREA_IDS,
+    liveAi: false,
+    videoIncluded: true,
+  });
+  assert.equal(fullRec.registeredInvariantCount, 37);
+  assert.equal(fullRec.inScopeInvariantCount, 37);
+  assert.equal(fullRec.gates.length, 37);
+  assert.equal(fullRec.outOfScopeInvariants.length, 0);
+  const gateE = fullRec.gates.find((g) => g.id === "gate_e_resume_copy_audit");
+  assert.equal(gateE?.status, "UNEXERCISED");
+  assert.equal(gateE?.required, false);
+  assert.equal(gateE?.reason, "live_ai_not_enabled");
+
+  // Targeted run separates in-scope vs SKIPPED_OUT_OF_SCOPE cleanly so totals reconcile
+  const onboardingScope = getInScopeInvariantIds(["onboarding"]);
+  const executedOnboarding = [...onboardingScope].map((id) => ({
+    id,
+    status: "PASS",
+    pass: true,
+    required: true,
+    detail: "ok",
+  }));
+  const targetedRec = reconcileVerdictGates({
+    executedGates: executedOnboarding,
+    mode: "targeted",
+    areas: ["onboarding"],
+    liveAi: false,
+    videoIncluded: false,
+  });
+  assert.equal(
+    targetedRec.inScopeInvariantCount + targetedRec.outOfScopeInvariants.length,
+    targetedRec.registeredInvariantCount,
+  );
+  assert.equal(targetedRec.inScopeInvariantCount, onboardingScope.size);
+  assert.ok(
+    targetedRec.outOfScopeInvariants.every(
+      (entry) => entry.status === "SKIPPED_OUT_OF_SCOPE",
+    ),
+  );
+
+  // computeInstallEligibility strict matrix
+  assert.equal(
+    computeInstallEligibility({
+      mode: "full",
+      scope: "full",
+      passed: true,
+      dirty: false,
+      allAreasCovered: true,
+      videoIncluded: true,
+    }),
+    true,
+  );
+  assert.equal(
+    computeInstallEligibility({
+      mode: "targeted",
+      scope: "targeted",
+      passed: true,
+      dirty: false,
+      allAreasCovered: false,
+      videoIncluded: true,
+    }),
+    false,
+  );
+  assert.equal(
+    computeInstallEligibility({
+      mode: "full",
+      scope: "full",
+      passed: true,
+      dirty: false,
+      allAreasCovered: true,
+      videoIncluded: false,
+    }),
+    false,
+  );
+  assert.equal(
+    computeInstallEligibility({
+      mode: "full",
+      scope: "full",
+      passed: true,
+      dirty: true,
+      allAreasCovered: true,
+      videoIncluded: true,
+    }),
+    false,
+  );
+  assert.equal(
+    computeInstallEligibility({
+      mode: "quick",
+      scope: "quick",
+      passed: true,
+      dirty: false,
+      allAreasCovered: false,
+      videoIncluded: false,
+    }),
+    false,
+  );
+});
+
+test("scanForRawDevText catches snake_case enum tokens and .env.local leaks while ignoring URLs, emails, and filenames", () => {
+  const enumLeak = scanForRawDevText("Employment: fulltime_permanent • Schedule: part_time • Type: contract_only");
+  assert.ok(
+    enumLeak.some((h) => h.rule === "raw_snake_case_enum" && h.excerpt.includes("fulltime_permanent")),
+    `Expected raw_snake_case_enum hit for fulltime_permanent, got ${JSON.stringify(enumLeak)}`,
+  );
+  assert.ok(
+    enumLeak.some((h) => h.rule === "raw_snake_case_enum" && h.excerpt.includes("part_time")),
+  );
+  assert.ok(
+    enumLeak.some((h) => h.rule === "raw_snake_case_enum" && h.excerpt.includes("contract_only")),
+  );
+
+  const envLeak = scanForRawDevText("Configure your key in .env.local before continuing");
+  assert.ok(
+    envLeak.some((h) => h.rule === "dev_env_file_leak" && h.excerpt.includes(".env.local")),
+    `Expected dev_env_file_leak hit, got ${JSON.stringify(envLeak)}`,
+  );
+
+  // Clean human UI copy with URLs, emails, and attachment filenames must NOT false-positive
+  const clean = scanForRawDevText(
+    "Full-time permanent role at Aurora Systems. Contact jane_doe@aurora.example or see https://jobs.example.com/staff_eng_role and attached my_resume_v2.pdf",
+  );
+  assert.deepEqual(clean, []);
+});
+
+test("WCAG AA contrast math detects yellow-on-yellow / amber-on-amber low-contrast text and passes crisp text", () => {
+  // Crisp dark ink on warm light surface: strong contrast (> 12:1)
+  const darkInk = parseCssColor("rgb(24, 24, 27)");
+  const paperBg = parseCssColor("rgb(250, 249, 246)");
+  assert.ok(computeContrastRatio(darkInk, paperBg) >= 12);
+
+  // Yellow/amber text on pale yellow alert surface: FAILS WCAG AA (< 4.5:1)
+  const amberText = parseCssColor("rgb(217, 179, 52)");
+  const amberBanner = compositeOverOpaque(
+    parseCssColor("rgba(245, 198, 49, 0.28)"),
+    parseCssColor("rgb(255, 255, 255)"),
+  );
+  const badRatio = computeContrastRatio(amberText, amberBanner);
+  assert.ok(
+    badRatio < 4.5,
+    `Expected amber-on-amber contrast < 4.5, got ${badRatio}`,
+  );
+
+  // Dark-mode crisp light text on dark surface passes
+  const lightText = parseCssColor("rgb(244, 244, 245)");
+  const darkSurface = parseCssColor("rgb(24, 24, 27)");
+  assert.ok(computeContrastRatio(lightText, darkSurface) >= 12);
+});
+
+test("renderCouncilBriefMarkdown produces a blind 6-point rubric prompt with zero diff hints", () => {
+  const md = renderCouncilBriefMarkdown({
+    verdict: {
+      sha: "abcdef1234567890",
+      mode: "targeted",
+      scope: "targeted",
+      areas: ["shortlisted", "live-assistant"],
+      platform: "darwin",
+      dataKind: "synthetic_scale",
+      preset: "scale",
+      passed: true,
+    },
+    manifest: {
+      screenshots: [
+        {
+          id: "evidence-shortlisted-1280x720",
+          area: "shortlisted",
+          screen: "Shortlisted",
+          viewport: "1280x720",
+          theme: "light",
+          relativePath: "screenshots/evidence-shortlisted-1280x720.png",
+          visualTelemetry: { warningSurfaceCount: 1, chromeHeightPct: 24 },
+        },
+      ],
+      clips: [
+        {
+          id: "smoothness-10s-30fps",
+          mp4RelativePath: "clips/smoothness-10s-30fps.mp4",
+          frames: 240,
+          maxGapMs: 66,
+          stutterPct: 0.4,
+          wheelTransport: "cdp",
+        },
+      ],
+      pdfs: [],
+    },
+  });
+
+  assert.match(md, /Blind Visual & UX Craft Council Brief/);
+  assert.match(md, /abcdef1234567890/);
+  assert.match(md, /Color restraint & semantic calm/);
+  assert.match(md, /Toolbar hierarchy & control parity/);
+  assert.match(md, /Density, whitespace & layout balance/);
+  assert.match(md, /Copy honesty & zero developer leaks/);
+  assert.match(md, /Dark-mode parity/);
+  assert.match(md, /Motion continuity & live responsiveness/);
+  assert.match(md, /evidence-shortlisted-1280x720\.png/);
+  assert.match(md, /smoothness-10s-30fps\.mp4/);
+  assert.match(md, /coordinat.*Vigan/i);
+  assert.match(md, /docs\/UI_DESIGN_RULES\.md/);
+  assert.match(md, /T1–T4/);
+  assert.match(md, /K1–K4/);
+  assert.match(md, /S1–S6/);
+  assert.match(md, /D1–D4/);
+  assert.match(md, /C1–C4/);
+  assert.match(md, /X1–X2/);
+});
+
+test("evaluateAuditOutcome never silently passes on evaluation errors or zero exercised screens", () => {
+  assert.deepEqual(
+    evaluateAuditOutcome({
+      screensChecked: ["Shortlisted"],
+      evalErrors: [{ screen: "Settings", error: "Execution context was destroyed" }],
+      findingsCount: 0,
+    }),
+    { status: "HARNESS_ERROR", reason: "evaluate_error" },
+  );
+  assert.deepEqual(
+    evaluateAuditOutcome({
+      screensChecked: [],
+      evalErrors: [],
+      findingsCount: 0,
+    }),
+    { status: "UNEXERCISED", reason: "no_targets_exercised" },
+  );
+  assert.deepEqual(
+    evaluateAuditOutcome({
+      screensChecked: ["Shortlisted"],
+      evalErrors: [],
+      findingsCount: 2,
+    }),
+    { status: "FAIL", reason: "violations_detected" },
+  );
+  assert.deepEqual(
+    evaluateAuditOutcome({
+      screensChecked: ["Shortlisted"],
+      evalErrors: [],
+      findingsCount: 0,
+    }),
+    { status: "PASS", reason: "ok" },
+  );
+});
+
+test("evaluateTitleTruncationSnapshot enforces D1–D3 anti-truncation and T1 >= 12px floor", () => {
+  const clean = evaluateTitleTruncationSnapshot(
+    {
+      detailHeadings: [
+        {
+          text: "Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core",
+          scrollWidth: 420,
+          clientWidth: 420,
+          scrollHeight: 48,
+          clientHeight: 48,
+          lineCount: 2,
+        },
+      ],
+      detailCompanies: [
+        {
+          text: "Tether Operations Limited · Remote (Europe)",
+          scrollWidth: 320,
+          clientWidth: 320,
+          longestTokenExceedsContainer: false,
+        },
+      ],
+      resumeActionRow: { height: 32, width: 420 },
+      listSummaryControls: [
+        { text: "Show all 40", width: 84, scrollWidth: 84, clientWidth: 84 },
+      ],
+      listRowTitles: [
+        {
+          rowId: "1",
+          text: "Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core",
+          textLength: 69,
+          width: 260,
+          paneWidth: 380,
+          isFlexGrow: true,
+          clippedX: false,
+        },
+      ],
+      smallTextNodes: [],
+    },
+    { screenName: "Shortlisted", viewportWidth: 1280 },
+  );
+  assert.deepEqual(clean, []);
+
+  const broken = evaluateTitleTruncationSnapshot(
+    {
+      detailHeadings: [
+        {
+          text: "Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core",
+          scrollWidth: 510,
+          clientWidth: 360,
+          scrollHeight: 24,
+          clientHeight: 24,
+          lineCount: 1,
+        },
+      ],
+      detailCompanies: [
+        {
+          text: "Tether Operations Limited",
+          scrollWidth: 260,
+          clientWidth: 180,
+          longestTokenExceedsContainer: false,
+        },
+      ],
+      resumeActionRow: { height: 70, width: 420 },
+      listSummaryControls: [
+        { text: "Show all 40", width: 50, scrollWidth: 88, clientWidth: 50 },
+      ],
+      listRowTitles: [
+        {
+          rowId: "1",
+          text: "Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core",
+          textLength: 69,
+          width: 165,
+          paneWidth: 360,
+          isFlexGrow: true,
+          clippedX: true,
+        },
+      ],
+      smallTextNodes: [{ tag: "span", text: "tiny badge", fontSizePx: 9 }],
+    },
+    { screenName: "Shortlisted", viewportWidth: 1280 },
+  );
+  const kinds = new Set(broken.map((v) => v.kind));
+  assert.ok(kinds.has("detail_title_truncated"));
+  assert.ok(kinds.has("detail_company_truncated"));
+  assert.ok(kinds.has("shortlisted_actions_toolbar_wrapped"));
+  assert.ok(kinds.has("list_summary_control_clipped"));
+  assert.ok(kinds.has("list_row_title_too_narrow"));
+  assert.ok(kinds.has("sub_12px_ui_text"));
+});
+
+test("isWarmAmberTone, clusterVerticalRows, and evaluateSurfaceCalmSnapshot enforce C1–C4 calm-surface rules", () => {
+  // Light & dark warning tokens register as warm amber; neutral paper/charcoal do not
+  assert.equal(isWarmAmberTone("rgb(248, 237, 213)"), true); // #f8edd5 light warning-surface
+  assert.equal(isWarmAmberTone("rgb(138, 90, 0)"), true); // #8a5a00 light warning-text
+  assert.equal(isWarmAmberTone("rgb(46, 36, 22)"), true); // #2e2416 dark warning-surface
+  assert.equal(isWarmAmberTone("rgb(226, 168, 75)"), true); // #e2a84b dark warning-text
+  assert.equal(isWarmAmberTone("rgb(251, 250, 247)"), false); // #fbfaf7 neutral card
+  assert.equal(isWarmAmberTone("rgb(28, 27, 25)"), false); // #1c1b19 dark neutral card
+  assert.equal(isWarmAmberTone("rgb(29, 28, 26)"), false); // #1d1c1a ink foreground
+  assert.equal(isWarmAmberTone("rgb(236, 233, 228)"), false); // #ece9e4 dark foreground
+
+  assert.equal(clusterVerticalRows([100, 102, 140, 141]).length, 2);
+  assert.equal(clusterVerticalRows([100, 140, 180]).length, 3);
+
+  // Calm neutral notice passes (including anti-gaming requireVisibleNotice)
+  const calm = evaluateSurfaceCalmSnapshot(
+    {
+      primaryCtasByRegion: [{ region: "resume-pane", buttons: ["Approve"] }],
+      toolbarGroups: [{ label: "resume-toolbar", tops: [100, 100, 138, 138] }],
+      wideBannerCandidates: [
+        {
+          width: 480,
+          height: 40,
+          bg: { r: 251, g: 250, b: 247, a: 1 },
+          fg: { r: 29, g: 28, b: 26, a: 1 },
+          text: "Needs review before applying",
+        },
+        // Compact pill (< 240px) is allowed to keep warning surface + text
+        {
+          width: 90,
+          height: 24,
+          bg: { r: 248, g: 237, b: 213, a: 1 },
+          fg: { r: 138, g: 90, b: 0, a: 1 },
+          text: "Needs you",
+        },
+      ],
+      visibleNoticeCount: 2,
+    },
+    { screenName: "Shortlisted", requireVisibleNotice: true },
+  );
+  assert.deepEqual(calm, []);
+
+  // Violations: 2 primary CTAs, 3 toolbar rows, wide yellow-on-yellow banner, missing expected notice
+  const noisy = evaluateSurfaceCalmSnapshot(
+    {
+      primaryCtasByRegion: [
+        { region: "resume-pane", buttons: ["Approve", "Apply now"] },
+      ],
+      toolbarGroups: [{ label: "resume-toolbar", tops: [100, 140, 182] }],
+      wideBannerCandidates: [
+        {
+          width: 520,
+          height: 44,
+          bg: { r: 248, g: 237, b: 213, a: 1 },
+          fg: { r: 138, g: 90, b: 0, a: 1 },
+          text: "Yellow-on-yellow warning banner",
+        },
+      ],
+      visibleNoticeCount: 0,
+    },
+    { screenName: "Shortlisted", requireVisibleNotice: true },
+  );
+  const noisyKinds = new Set(noisy.map((v) => v.kind));
+  assert.ok(noisyKinds.has("multiple_primary_ctas_in_region"));
+  assert.ok(noisyKinds.has("toolbar_exceeds_two_rows"));
+  assert.ok(noisyKinds.has("wide_yellow_on_yellow_banner"));
+  assert.ok(noisyKinds.has("missing_expected_notice_text"));
+});
+
+test("findOverlappingControls and auditControlGeometryAndDividers catch physical sibling control overlaps without false positives", () => {
+  // Real Home + Assistant-open regression: 22x6px overlap between sibling buttons
+  const controls = [
+    {
+      id: 1,
+      label: "button(Location restriction (396))",
+      left: 320,
+      top: 410,
+      right: 510,
+      bottom: 442,
+      surfaceId: "main",
+      ancestorIds: [],
+    },
+    {
+      id: 2,
+      label: "button(Open location restriction →)",
+      left: 488,
+      top: 436,
+      right: 680,
+      bottom: 468,
+      surfaceId: "main",
+      ancestorIds: [],
+    },
+    // Touching by 1px only (< 2px threshold) MUST NOT fail
+    {
+      id: 3,
+      label: "button(Adjacent clean)",
+      left: 679,
+      top: 436,
+      right: 760,
+      bottom: 468,
+      surfaceId: "main",
+      ancestorIds: [],
+    },
+    // Ancestor/descendant pair MUST NOT fail
+    {
+      id: 4,
+      label: "button(Child inside button 1)",
+      left: 340,
+      top: 414,
+      right: 380,
+      bottom: 438,
+      surfaceId: "main",
+      ancestorIds: [1],
+    },
+    // Different surface/z-layer (e.g. z-10 quick-action over full-row SelectableRow) MUST NOT fail
+    {
+      id: 5,
+      label: "button(Mark no reply)",
+      left: 330,
+      top: 414,
+      right: 450,
+      bottom: 438,
+      surfaceId: "main>z10#1",
+      ancestorIds: [],
+    },
+  ];
+
+  const overlaps = findOverlappingControls(controls, {
+    screenName: "Home:AssistantOpen",
+  });
+  assert.equal(overlaps.length, 1);
+  assert.equal(overlaps[0].kind, "control_overlap");
+  assert.equal(overlaps[0].rule, "K2/S1");
+  assert.equal(overlaps[0].overlapWidthPx, 22);
+  assert.equal(overlaps[0].overlapHeightPx, 6);
+  assert.equal(overlaps[0].overlapAreaPx, 132);
+
+  const agg = auditControlGeometryAndDividers(
+    { controls, rowmates: [], smallTargets: [], choiceCards: [], dividers: [] },
+    { screenName: "Home:AssistantOpen" },
+  );
+  assert.equal(agg.totalIssues, 1);
+  assert.equal(agg.controlOverlaps.length, 1);
+});
+
+test("scanForRawDevText catches Activity drawer Playwright/ZodError/stack-frame leaks", () => {
+  const activityLeaks = [
+    "Job check failed: page.goto: net::ERR_BLOCKED_BY_CLIENT at https://boards.example.com/jobs",
+    "Validation error: ZodError at payload.skills",
+    "Unhandled rejection\n    at async runSearch (/app/dist/main.js:412:18)",
+  ];
+  for (const sample of activityLeaks) {
+    assert.ok(
+      scanForRawDevText(sample).length > 0,
+      `Expected raw dev text hit for: ${sample}`,
+    );
+  }
+  assert.deepEqual(
+    scanForRawDevText("Checked 12 sites at Aurora (Remote) with 0 issues."),
+    [],
+  );
+});
+
+test("evaluateSurfaceCalmSnapshot enforces C3 stacked status bars, C2 amber prose, X1 unselected border contrast, and D2/T4 orphan middle-dots", () => {
+  // Clean case: 1 status bar per region, short amber status, >= 3.0 border contrast, clean list row lines
+  const clean = evaluateSurfaceCalmSnapshot(
+    {
+      stackedStatusBarsByRegion: [
+        {
+          region: "list-pane",
+          bars: [
+            { width: 340, containerWidth: 380, height: 40, text: "1 notice in list pane" },
+          ],
+        },
+        {
+          region: "resume-pane",
+          bars: [
+            { width: 520, containerWidth: 640, height: 40, text: "1 notice in detail pane" },
+          ],
+        },
+      ],
+      amberProseCandidates: [
+        {
+          text: "Short 1-line warning hint.",
+          textLength: 26,
+          height: 20,
+          fg: { r: 138, g: 90, b: 0, a: 1 },
+          matchesWarningToken: true,
+        },
+      ],
+      borderedControlCandidates: [
+        // Unselected chip with `--control-border` (#857f75) on light `--card` (#fbfaf7): >= 3.0:1 PASS
+        {
+          label: "All",
+          selected: false,
+          borderColor: { r: 133, g: 127, b: 117, a: 1 },
+          bg: { r: 251, g: 250, b: 247, a: 1 },
+          parentBg: { r: 251, g: 250, b: 247, a: 1 },
+        },
+        // Selected chip skipped even with soft active border
+        {
+          label: "Applying",
+          selected: true,
+          borderColor: { r: 31, g: 106, b: 94, a: 0.55 },
+          bg: { r: 230, g: 242, b: 239, a: 1 },
+          parentBg: { r: 251, g: 250, b: 247, a: 1 },
+        },
+      ],
+      listRowLines: [
+        { rowId: "job-1", lines: ["Staff Engineer", "Aurora Systems · Remote", "88 •••• · Today"] },
+      ],
+    },
+    { screenName: "Applications" },
+  );
+  assert.deepEqual(clean, []);
+
+  // Violation case: 2 stacked bars in same region, multi-line amber prose, 1.30:1 border, orphan trailing `·`
+  const violations = evaluateSurfaceCalmSnapshot(
+    {
+      stackedStatusBarsByRegion: [
+        {
+          region: "main",
+          bars: [
+            { width: 900, containerWidth: 1000, height: 42, text: "First full-width status bar" },
+            { width: 900, containerWidth: 1000, height: 44, text: "Second stacked full-width status bar" },
+          ],
+        },
+      ],
+      amberProseCandidates: [
+        {
+          text: "Aggressive tailoring allows the model to rewrite resume bullets aggressively across sections and requires manual review before every application.",
+          textLength: 145,
+          height: 54,
+          fg: { r: 138, g: 90, b: 0, a: 1 },
+          matchesWarningToken: true,
+        },
+      ],
+      borderedControlCandidates: [
+        // Dark `--surface-panel-border` (#35322e) on dark `--card` (#1c1b19): ~1.30:1 FAIL!
+        {
+          label: "Assessment",
+          selected: false,
+          borderColor: { r: 53, g: 50, b: 46, a: 1 },
+          bg: { r: 28, g: 27, b: 25, a: 1 },
+          parentBg: { r: 28, g: 27, b: 25, a: 1 },
+        },
+      ],
+      listRowLines: [
+        { rowId: "job-2", lines: ["Staff Engineer", "88 •••• ·"] },
+      ],
+    },
+    { screenName: "Applications" },
+  );
+  const kinds = new Set(violations.map((v) => v.kind));
+  assert.ok(kinds.has("stacked_status_bars"));
+  assert.ok(kinds.has("multiline_amber_body_prose"));
+  assert.ok(kinds.has("low_contrast_control_border"));
+  assert.ok(kinds.has("orphan_trailing_middle_dot"));
+});
+
+test("findOrphanWarningDots and evaluateSurfaceCalmSnapshot catch orphaned warning dots without false positives (C2)", () => {
+  // Legitimate paired dots, non-warning dots, and non-dot shapes MUST pass
+  const clean = findOrphanWarningDots(
+    [
+      {
+        width: 6,
+        height: 6,
+        isCircular: true,
+        bg: { r: 138, g: 90, b: 0, a: 1 }, // light --warning-text
+        matchesWarningToken: true,
+        visibleTextSiblingCount: 1,
+        hasVisibleTextSibling: true,
+        nextSiblingFitNone: false,
+        parentTag: "div",
+        context: "Last search stopped with 2 issues",
+      },
+      {
+        width: 8,
+        height: 8,
+        isCircular: true,
+        bg: { r: 31, g: 106, b: 94, a: 1 }, // primary pine dot (not amber)
+        matchesWarningToken: false,
+        visibleTextSiblingCount: 0,
+        hasVisibleTextSibling: false,
+        nextSiblingFitNone: false,
+        parentTag: "span",
+        context: "",
+      },
+      {
+        width: 24,
+        height: 6,
+        isCircular: false,
+        bg: { r: 226, g: 168, b: 75, a: 1 }, // progress bar segment (> 10px, not a circular dot)
+        matchesWarningToken: true,
+        visibleTextSiblingCount: 0,
+        hasVisibleTextSibling: false,
+        nextSiblingFitNone: false,
+        parentTag: "div",
+        context: "",
+      },
+    ],
+    { screenName: "Find jobs" },
+  );
+  assert.deepEqual(clean, []);
+
+  // Orphaned light & dark warning dots (including collapsed <FitText data-fit-none>) MUST fail
+  const orphanCandidates = [
+    {
+      width: 6,
+      height: 6,
+      isCircular: true,
+      bg: { r: 138, g: 90, b: 0, a: 1 },
+      matchesWarningToken: true,
+      visibleTextSiblingCount: 0,
+      hasVisibleTextSibling: false,
+      nextSiblingFitNone: true,
+      parentTag: "div",
+      context: "Search",
+    },
+    {
+      width: 6,
+      height: 6,
+      isCircular: true,
+      bg: { r: 226, g: 168, b: 75, a: 1 }, // dark --warning-text warm amber
+      matchesWarningToken: false,
+      visibleTextSiblingCount: 0,
+      hasVisibleTextSibling: false,
+      nextSiblingFitNone: false,
+      parentTag: "span",
+      context: "",
+    },
+  ];
+  const directViolations = findOrphanWarningDots(orphanCandidates, {
+    screenName: "Find jobs",
+  });
+  assert.equal(directViolations.length, 2);
+  assert.equal(directViolations[0].rule, "C2");
+  assert.equal(directViolations[0].kind, "orphan_warning_dot");
+  assert.equal(directViolations[0].nextSiblingFitNone, true);
+  assert.equal(directViolations[1].kind, "orphan_warning_dot");
+
+  // Also wired into evaluateSurfaceCalmSnapshot
+  const viaCalm = evaluateSurfaceCalmSnapshot(
+    { warningDotCandidates: orphanCandidates },
+    { screenName: "Find jobs" },
+  );
+  assert.equal(
+    viaCalm.filter((v) => v.kind === "orphan_warning_dot").length,
+    2,
   );
 });

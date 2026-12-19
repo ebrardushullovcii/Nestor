@@ -4,7 +4,15 @@ import type {
   ResumeLevel,
   ResumeWriterReview,
 } from "@nestor/contracts";
-import { Maximize2, Minimize2, Pencil, RotateCcw, Sparkles, X } from "lucide-react";
+import {
+  Check,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+  X,
+} from "lucide-react";
 import {
   useMemo,
   useRef,
@@ -262,19 +270,21 @@ function WriterSources({
     <div className="grid min-w-0 gap-1 text-xs">
       {line?.inferred ? (
         <div
-          className="grid gap-0.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2 py-1 text-(--warning-text)"
+          className="relative grid gap-0.5 py-0.5 pl-2.5 text-foreground-soft before:absolute before:inset-y-0.5 before:left-0 before:w-0.5 before:rounded-full before:bg-(--warning-text)/60"
           data-proposed-assumption={fieldId}
         >
-          <div className="flex flex-wrap items-center gap-1.5 font-medium">
+          <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
             <span>Proposed assumption</span>
             {edited ? (
-              <span className="font-normal opacity-80">· Edited by you</span>
+              <span className="font-normal text-foreground-muted">
+                · Edited by you
+              </span>
             ) : null}
           </div>
           {line.assumption ? (
-            <p className="leading-relaxed opacity-90">{line.assumption}</p>
+            <p className="leading-relaxed">{line.assumption}</p>
           ) : (
-            <p className="leading-relaxed opacity-90">
+            <p className="leading-relaxed">
               Proposed beyond your saved Profile facts.
             </p>
           )}
@@ -1017,25 +1027,40 @@ export function ResumeDiffPanel(props: {
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 py-2 text-xs [overflow-wrap:anywhere]"
         data-review-changes
       >
+        {/* One flat section in ordinary ink: the header's amber dot and each
+            unreviewed item's 2px rule carry "needs review". Amber text on an
+            amber card, around a disclosure around more amber cards, read as
+            a wall of warning and buried the one sentence to check. */}
         {showAssumptionsSummary ? (
           <section
-            className="grid gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-1.5 text-(--warning-text)"
+            className="grid rounded-(--radius-field) border border-(--surface-panel-border) text-foreground-soft"
             data-aggressive-assumptions-summary
           >
             {!hasTrackedReview && level === "aggressive" ? (
-              <div className="grid gap-0.5">
-                <span className="font-semibold">
+              <div className="grid gap-0.5 px-2.5 py-2">
+                <span className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <span
+                    aria-hidden
+                    className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                  />
                   Aggressive draft — proposal notes unavailable
                 </span>
-                <p className="leading-relaxed opacity-90">
+                <p className="leading-relaxed">
                   This older draft has no saved per-claim proposal notes. Compare
                   it with your Profile before approving, or rewrite it to see
                   what the writer inferred.
                 </p>
               </div>
             ) : (
-              <div className="grid gap-0.5">
-                <span className="font-semibold">
+              <div className="grid gap-0.5 px-2.5 py-2">
+                <span className="flex items-center gap-1.5 font-semibold text-foreground">
+                  {totalAssumptions > keptCount ? (
+                    <span
+                      aria-hidden
+                      className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                      data-assumptions-unreviewed
+                    />
+                  ) : null}
                   {totalAssumptions > 0
                     ? keptCount > 0 && keptCount === totalAssumptions
                       ? `All ${totalAssumptions.toLocaleString()} ${totalAssumptions === 1 ? "assumption" : "assumptions"} kept`
@@ -1046,7 +1071,7 @@ export function ResumeDiffPanel(props: {
                         }`
                     : "No proposed assumptions left"}
                 </span>
-                <p className="leading-relaxed opacity-90">
+                <p className="leading-relaxed text-foreground-muted">
                   {totalAssumptions > 0
                     ? "These suggestions are never saved to your Profile. Check each place they appear."
                     : "Every proposed assumption was removed or matches your base. Review the draft before approving."}
@@ -1054,59 +1079,54 @@ export function ResumeDiffPanel(props: {
               </div>
             )}
             {groupedSummaryProposals.length > 0 ? (
-              <details open className="border-t border-(--warning-border)/50 pt-1.5">
-                <summary className="cursor-pointer text-xs font-medium text-(--warning-text)/90">
-                  Review each proposed item ({groupedSummaryProposals.length})
-                </summary>
-                <ul className="mt-1.5 grid gap-1.5">
-                  {groupedSummaryProposals.map((group) => {
-                    const fingerprint = proposalFingerprint(group);
-                    const kept = isKept(group.key, fingerprint);
-                    const lone = group.items.length === 1 ? group.items[0] : null;
-                    const skillSectionId =
-                      lone?.kind === "skill"
-                        ? (lone.sectionId ?? fallbackSkillsSectionId)
-                        : null;
-                    return (
+              <ul className="grid divide-y divide-(--surface-panel-border) border-t border-(--surface-panel-border)">
+                {groupedSummaryProposals.map((group) => {
+                  const fingerprint = proposalFingerprint(group);
+                  const kept = isKept(group.key, fingerprint);
+                  const lone = group.items.length === 1 ? group.items[0] : null;
+                  const skillSectionId =
+                    lone?.kind === "skill"
+                      ? (lone.sectionId ?? fallbackSkillsSectionId)
+                      : null;
+                  return (
                     <li
                       key={group.key}
                       className={cn(
-                        "grid gap-1 rounded px-2 py-1.5 text-foreground transition-colors",
-                        kept
-                          ? "bg-background/30 opacity-75"
-                          : "bg-background/60",
+                        "relative grid gap-1.5 px-2.5 py-2",
+                        !kept &&
+                          "before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-(--warning-text)/60",
                       )}
                       data-proposal-kept={kept ? "true" : undefined}
                       data-shared-assumption-group={
                         group.items.length > 1 ? "true" : undefined
                       }
                     >
-                      {kept ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground-muted">
-                          Kept
-                        </span>
-                      ) : null}
                       {group.assumption ? (
                         <p
                           className={cn(
-                            "font-medium leading-relaxed",
-                            kept
-                              ? "text-foreground-soft"
-                              : "text-(--warning-text)",
+                            "leading-relaxed",
+                            kept ? "text-foreground-muted" : "text-foreground",
                           )}
                         >
                           {group.assumption}
                         </p>
                       ) : null}
-                      <div className="flex flex-wrap items-center gap-1.5 text-foreground-soft">
-                        {group.items.map((item, idx) => {
-                          const hasDiffSection = comparedFields.has(
-                            item.fieldId,
-                          );
-                          const canInlineEdit =
-                            hasDiffSection &&
-                            editorKeyForProposal(item) !== null;
-                          return (
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-foreground-soft">
+                          {kept ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground-muted">
+                              <Check aria-hidden className="size-3" />
+                              Kept
+                            </span>
+                          ) : null}
+                          {group.items.map((item, idx) => {
+                            const hasDiffSection = comparedFields.has(
+                              item.fieldId,
+                            );
+                            const canInlineEdit =
+                              hasDiffSection &&
+                              editorKeyForProposal(item) !== null;
+                            return (
                               <span
                                 key={item.fieldId}
                                 className="inline-flex max-w-full items-center gap-1"
@@ -1121,7 +1141,7 @@ export function ResumeDiffPanel(props: {
                                 ) : null}
                                 {hasDiffSection ? (
                                   <button
-                                    className="min-w-0 rounded px-1 py-0.5 text-left font-medium text-foreground-soft underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
+                                    className="inline-flex min-h-6 min-w-0 items-center rounded px-1 py-0.5 text-left font-medium text-foreground-soft underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
                                     data-jump-to-field={item.fieldId}
                                     onClick={() => jumpToProposal(item, false)}
                                     title="Jump to this item below"
@@ -1130,18 +1150,23 @@ export function ResumeDiffPanel(props: {
                                     {item.label}
                                   </button>
                                 ) : (
-                                  <span className="min-w-0 font-medium">{item.label}</span>
+                                  <span className="min-w-0 font-medium">
+                                    {item.label}
+                                  </span>
                                 )}
                                 {canInlineEdit && !disabled ? (
                                   <button
                                     aria-label={`Edit ${item.label}`}
-                                    className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap [overflow-wrap:normal] rounded px-1 py-0.5 text-xs text-foreground-muted hover:bg-muted hover:text-foreground"
+                                    className="inline-flex min-h-6 shrink-0 items-center gap-0.5 whitespace-nowrap [overflow-wrap:normal] rounded px-1 py-0.5 text-xs text-foreground-muted hover:bg-muted hover:text-foreground"
                                     data-edit-proposal={item.fieldId}
                                     onClick={() => jumpToProposal(item, true)}
                                     title="Jump to and edit this item"
                                     type="button"
                                   >
-                                    <Pencil className="size-2.5 shrink-0" aria-hidden />
+                                    <Pencil
+                                      className="size-2.5 shrink-0"
+                                      aria-hidden
+                                    />
                                     Edit
                                   </button>
                                 ) : null}
@@ -1151,41 +1176,41 @@ export function ResumeDiffPanel(props: {
                                   </span>
                                 ) : null}
                               </span>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
+                        <ProposalCardActions
+                          disabled={disabled}
+                          kept={kept}
+                          labels={group.items.map((item) => item.label)}
+                          onRegenerateWithNote={props.onRegenerateWithNote}
+                          onToggleKept={() =>
+                            setKept(group.key, fingerprint, !kept)
+                          }
+                          regenerating={regenerating}
+                          remove={
+                            lone && skillSectionId
+                              ? {
+                                  ...removalProps(lone.text),
+                                  onRemove: () =>
+                                    removeSkill(skillSectionId, lone.text),
+                                }
+                              : null
+                          }
+                        />
                       </div>
-                      <ProposalCardActions
-                        disabled={disabled}
-                        kept={kept}
-                        labels={group.items.map((item) => item.label)}
-                        onRegenerateWithNote={props.onRegenerateWithNote}
-                        onToggleKept={() =>
-                          setKept(group.key, fingerprint, !kept)
-                        }
-                        regenerating={regenerating}
-                        remove={
-                          lone && skillSectionId
-                            ? {
-                                ...removalProps(lone.text),
-                                onRemove: () =>
-                                  removeSkill(skillSectionId, lone.text),
-                              }
-                            : null
-                        }
-                      />
                     </li>
-                    );
-                  })}
-                </ul>
-              </details>
+                  );
+                })}
+              </ul>
             ) : null}
             {untrackedAddedSkills.length > 0 ? (
-              <div className="grid gap-0.5 border-t border-(--warning-border)/50 pt-1.5">
-                <span className="font-medium">
+              <div className="grid gap-0.5 border-t border-(--surface-panel-border) px-2.5 py-2">
+                <span className="font-medium text-foreground">
                   Skills not in your Profile ({untrackedAddedSkills.length}):{" "}
                   {untrackedAddedSkills.join(", ")}
                 </span>
-                <p className="opacity-90">
+                <p className="text-foreground-muted">
                   Manage these skills and review matching text in Skills below.
                 </p>
               </div>
@@ -1708,7 +1733,11 @@ export function ResumeDiffPanel(props: {
             untrackedAddedSkills.length > 0 ? (
               <div className="grid gap-1.5">
                 <div className="grid gap-0.5">
-                  <span className="text-xs font-medium text-(--warning-text)">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <span
+                      aria-hidden
+                      className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                    />
                     Proposed skills (not in your Profile)
                   </span>
                   <p className="text-xs text-foreground-muted">
@@ -1729,7 +1758,7 @@ export function ResumeDiffPanel(props: {
                     <div
                       key={group.key}
                       className={cn(
-                        "grid gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2 py-1.5 text-xs text-(--warning-text)",
+                        "grid gap-1.5 rounded-(--radius-field) border border-(--surface-panel-border) px-2 py-1.5 text-xs text-foreground-soft",
                         group.items.some(
                           (item) => highlightedFieldId === item.fieldId,
                         ) && "ring-1 ring-ring",
@@ -1764,7 +1793,7 @@ export function ResumeDiffPanel(props: {
                           </button>
                         ))}
                       </div>
-                      <p className="leading-relaxed opacity-90">
+                      <p className="leading-relaxed">
                         {group.assumption ??
                           "Proposed beyond your saved Profile facts."}
                       </p>
@@ -1798,7 +1827,7 @@ export function ResumeDiffPanel(props: {
                             );
                             noteInput.current?.focus();
                           }}
-                          className="justify-self-start rounded py-0.5 text-(--warning-text) hover:underline disabled:opacity-50"
+                          className="justify-self-start rounded py-0.5 font-medium text-foreground-soft underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
                         >
                           Request a revision
                         </button>
@@ -1917,7 +1946,7 @@ export function ResumeDiffPanel(props: {
             ref={noteInput}
             rows={1}
             aria-label="Rewrite note"
-            className="min-h-8 max-h-28 [field-sizing:content] min-w-0 resize-y rounded-(--radius-field) border border-(--control-border) bg-card px-2 py-1.5 text-xs text-foreground focus:ring-1 focus:ring-ring"
+            className="min-h-8 max-h-28 [field-sizing:content] min-w-0 resize-y rounded-(--radius-field) border border-(--control-border) bg-card px-2 py-1.5 text-xs text-foreground placeholder:text-foreground-soft focus:ring-1 focus:ring-ring"
             disabled={disabled || regenerating}
             id={`rewrite-note-${draft.id}`}
             onChange={(event) => setNote(event.target.value)}

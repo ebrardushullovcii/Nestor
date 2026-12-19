@@ -31,7 +31,9 @@ const selectableRowClassName = [
   // Box metrics. Every one of these is unconditional and identical in both
   // states; nothing below may vary with `selected`.
   "rounded-(--radius-panel) border border-(--border-subtle) px-4 py-3",
-  "transition-[background-color,box-shadow] outline-none",
+  // Snap selection fill & accent stripe synchronously on frame 0 so the list
+  // highlight never crossfades behind the detail pane during atomic switches.
+  "outline-none",
   "focus-ring",
   // Resting and hover fills.
   "bg-transparent hover:bg-(--surface-overlay-list)",

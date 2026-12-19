@@ -1760,6 +1760,13 @@ export function BrowserPeek(props: {
                     <span aria-hidden className="skeleton w-10/12" />
                     <span aria-hidden className="skeleton w-9/12" />
                   </div>
+                ) : !blank && !pageHidden && active ? (
+                  <p className="browser-page-cue" data-browser-page-cue>
+                    {active.loading ? (
+                      <LoaderCircle size={14} className="browser-spin" />
+                    ) : null}
+                    {active.loading ? `Loading ${pageHost}…` : pageHost}
+                  </p>
                 ) : null}
                 {pageHidden && !blank && snapshot && (
                   <img

@@ -13,6 +13,7 @@ import {
 } from "@renderer/components/ui/select";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import {
+  OPENINGS_PAGER_BUTTON_CLASS,
   openingKey,
   postedDate,
   type useOpeningActions,
@@ -405,8 +406,8 @@ export function CheckedOpenings({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <SegmentedControl<Filter>
               label="Show openings"
-              className="h-auto flex-wrap"
-              segmentClassName="h-7 px-2"
+              className="flex-wrap"
+              size="toolbar"
               value={filter}
               onValueChange={show}
               options={[
@@ -460,6 +461,53 @@ export function CheckedOpenings({
               <span className="wrap-anywhere">{focus.name}</span>
             </div>
           )}
+          {/* The pager sits above the rows: a short last page then leaves
+              no reserved blank below it, and Previous and Next never move. */}
+          {list.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span
+                className="min-w-0 flex-1 text-xs text-foreground-muted tabular-nums"
+                role="status"
+              >
+                {/* The range never breaks across lines ("11–12 of 12"). */}
+                <span className="whitespace-nowrap">
+                  {start + 1}–{end} of {list.length.toLocaleString()}
+                </span>
+                {grouped
+                  ? ` ${list.length === 1 ? "title" : "titles"} · ${matches.length.toLocaleString()} postings`
+                  : ""}
+              </span>
+              {list.length > PAGE && (
+                // Never split: Previous and Next stay put from page to page.
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={OPENINGS_PAGER_BUTTON_CLASS}
+                    disabled={busy || !current}
+                    onClick={(event) => {
+                      pager.hold(event.currentTarget);
+                      setPage(current - 1);
+                    }}
+                  >
+                    Previous openings
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={OPENINGS_PAGER_BUTTON_CLASS}
+                    disabled={busy || end === list.length}
+                    onClick={(event) => {
+                      pager.hold(event.currentTarget);
+                      setPage(current + 1);
+                    }}
+                  >
+                    Next openings
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
           {!list.length ? (
             <p role="status">
               {terms.length || period !== "any" || focus
@@ -471,10 +519,7 @@ export function CheckedOpenings({
                     : "All these openings are already saved."}
             </p>
           ) : (
-            <ul
-              className="content-start divide-y divide-(--surface-panel-border)"
-              ref={pager.listRef}
-            >
+            <ul className="content-start divide-y divide-(--surface-panel-border)">
               {list.slice(start, end).map((group) => {
                 const { row, id, pick } = group[0]!;
                 const { key, title, site, url } = row;
@@ -504,7 +549,10 @@ export function CheckedOpenings({
                         }}
                       >
                         <span className="grid min-w-0 flex-1 gap-0.5">
-                          <span className="truncate font-medium" title={title}>
+                          <span
+                            className="line-clamp-2 font-medium wrap-break-word"
+                            title={title}
+                          >
                             {title}
                           </span>
                           <span
@@ -551,7 +599,10 @@ export function CheckedOpenings({
                   .join(" · ");
                 const info = (
                   <span className="grid min-w-0 gap-0.5">
-                    <span className="truncate font-medium" title={title}>
+                    <span
+                      className="line-clamp-2 font-medium wrap-break-word"
+                      title={title}
+                    >
                       {title}
                     </span>
                     {/* Single-line meta keeps every page row the same height;
@@ -625,46 +676,6 @@ export function CheckedOpenings({
                 );
               })}
             </ul>
-          )}
-          {list.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span
-                className="min-w-0 flex-1 text-xs text-foreground-muted tabular-nums"
-                role="status"
-              >
-                {start + 1}–{end} of {list.length.toLocaleString()}
-                {grouped
-                  ? ` ${list.length === 1 ? "title" : "titles"} · ${matches.length.toLocaleString()} postings`
-                  : ""}
-              </span>
-              {list.length > PAGE && (
-                // Never split: Previous and Next stay put from page to page.
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy || !current}
-                    onClick={(event) => {
-                      pager.hold(event.currentTarget);
-                      setPage(current - 1);
-                    }}
-                  >
-                    Previous openings
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || end === list.length}
-                    onClick={(event) => {
-                      pager.hold(event.currentTarget);
-                      setPage(current + 1);
-                    }}
-                  >
-                    Next openings
-                  </Button>
-                </div>
-              )}
-            </div>
           )}
         </>
       )}

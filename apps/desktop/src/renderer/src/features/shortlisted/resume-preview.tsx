@@ -217,7 +217,11 @@ function useDesk(fitOnOpen = false) {
  * link in the resume never navigates the preview.
  */
 export function ResumePaper(
-  props: ({ html: string } | { children: ReactNode }) & {
+  props: ({
+    html: string;
+    stagedHtml?: string | null | undefined;
+    onStagedReady?: ((html: string) => void) | undefined;
+  } | { children: ReactNode }) & {
     pageCount: number | null;
     fitOnOpen?: boolean;
     /** What the page is, for the region's name ("Tailored resume"). */
@@ -298,10 +302,10 @@ export function ResumePaper(
           {/* One current figure: the two presets are the shared segmented
               choice, and the percentage beside − and + is the only number. */}
           <SegmentedControl
-            className="h-6"
             label="Zoom preset"
             onValueChange={(value) => setZoom(value === "fit" ? "fit" : 1)}
             options={ZOOM_PRESETS}
+            size="xs"
             value={zoom === "fit" ? "fit" : zoom === 1 ? "actual" : "custom"}
           />
           <Button
@@ -343,7 +347,7 @@ export function ResumePaper(
         onScroll={onScroll}
         ref={deskRef}
         role="region"
-        style={{ padding: `6px ${DESK_PADDING}px` }}
+        style={{ padding: `4px ${DESK_PADDING}px` }}
         tabIndex={0}
       >
         {/* Centred when it is smaller than the desk, scrolled when larger:
@@ -365,8 +369,10 @@ export function ResumePaper(
                 deskRef.current?.focus({ preventScroll: true })
               }
               onSelectTarget={props.onSelectTarget}
+              onStagedReady={props.onStagedReady}
               scale={scale}
               selectedTargetId={props.selectedTargetId ?? null}
+              stagedHtml={props.stagedHtml}
               title={props.label ?? "Resume preview"}
             />
           ) : (
@@ -381,8 +387,14 @@ export function ResumePaper(
 // Replacing srcDoc navigates the frame and can briefly show a blank page.
 // Keep the visible frame until its replacement loads, then promote that
 // same DOM node without a second navigation or touching the scroll region.
+// When `stagedHtml` is provided for a job switch, the incoming job's hidden
+// iframe loads off-screen and calls `onStagedReady(html)` in the same batch
+// as flipping `visible`, so the pane header, tier pill, CTAs and paper swap
+// in one atomic frame with zero identity desync.
 function PreviewFrames(props: {
   html: string;
+  stagedHtml?: string | null | undefined;
+  onStagedReady?: ((html: string) => void) | undefined;
   height: number;
   scale: number;
   title: string;
@@ -391,16 +403,51 @@ function PreviewFrames(props: {
   onPointerDownInside: () => void;
 }) {
   const [visible, setVisible] = useState(props.html);
-  const pages = visible === props.html ? [visible] : [visible, props.html];
+  // Keep the initial iframe behind quiet paper-skeleton lines until its first
+  // `onLoad` plus two animation frames have run, guaranteeing Chromium has
+  // rasterized and composited the tall 2-page `srcDoc` before revealing it.
+  const [initialLoaded, setInitialLoaded] = useState(false);
+  const pages: string[] = [visible];
+  if (props.html !== visible) pages.push(props.html);
+  if (
+    props.stagedHtml &&
+    props.stagedHtml !== visible &&
+    props.stagedHtml !== props.html
+  ) {
+    pages.push(props.stagedHtml);
+  }
   const frames = useRef(new Map<string, HTMLIFrameElement>());
+  const pendingRafs = useRef(new Set<number>());
   // Read when an event arrives, so a frame's listeners, bound once at load,
   // always call the pane's current handlers.
   const latest = useRef(props);
   useLayoutEffect(() => {
     latest.current = props;
   });
+  const initialLoadedRef = useRef(initialLoaded);
+  initialLoadedRef.current = initialLoaded;
   const bound = useRef(new WeakSet<Document>());
   const clickable = Boolean(props.onSelectTarget);
+
+  useEffect(() => {
+    const rafs = pendingRafs.current;
+    return () => {
+      for (const id of rafs) cancelAnimationFrame(id);
+      rafs.clear();
+    };
+  }, []);
+
+  const afterFrames = useCallback((count: 1 | 2, fn: () => void) => {
+    const schedule = (remaining: number) => {
+      const id = requestAnimationFrame(() => {
+        pendingRafs.current.delete(id);
+        if (remaining > 1) schedule(remaining - 1);
+        else fn();
+      });
+      pendingRafs.current.add(id);
+    };
+    schedule(count);
+  }, []);
 
   const bind = useCallback((frame: HTMLIFrameElement) => {
     const doc = frame.contentDocument;
@@ -439,34 +486,62 @@ function PreviewFrames(props: {
       className="relative h-full w-full"
       data-resume-preview-clickable={clickable ? "true" : undefined}
     >
-      {pages.map((html) => (
-        <iframe
-          key={html}
-          aria-hidden={html !== visible}
-          className={cn(
-            "absolute left-0 top-0 origin-top-left border-0 bg-white",
-            !clickable && "pointer-events-none",
-          )}
-          onLoad={(event) => {
-            const frame = event.currentTarget;
-            bind(frame);
-            if (html !== visible) setVisible(html);
-          }}
-          ref={(node) => {
-            if (node) frames.current.set(html, node);
-            else frames.current.delete(html);
-          }}
-          srcDoc={withPaperBackdrop(html)}
-          style={{
-            height: props.height,
-            transform: `scale(${props.scale})`,
-            width: PAGE_WIDTH,
-            visibility: html === visible ? "visible" : "hidden",
-          }}
-          tabIndex={-1}
-          title={props.title}
-        />
-      ))}
+      {!initialLoaded ? (
+        <div
+          aria-hidden="true"
+          className="resume-paper-skeleton absolute inset-0 z-10 overflow-hidden"
+          data-resume-paper-skeleton
+        >
+          <div
+            className="grid content-start gap-[3.5%] px-[9%] py-[8%]"
+            style={{ height: PAGE_HEIGHT * props.scale }}
+          >
+            <PaperSkeletonLines />
+          </div>
+        </div>
+      ) : null}
+      {pages.map((html) => {
+        const shown = initialLoaded && html === visible;
+        return (
+          <iframe
+            key={html}
+            aria-hidden={!shown}
+            className={cn(
+              "absolute left-0 top-0 origin-top-left border-0 bg-white",
+              shown ? "z-10" : "z-0",
+              (!shown || !clickable) && "pointer-events-none",
+            )}
+            onLoad={(event) => {
+              const frame = event.currentTarget;
+              bind(frame);
+              const framesToWait: 1 | 2 = initialLoadedRef.current ? 1 : 2;
+              afterFrames(framesToWait, () => {
+                if (html === latest.current.stagedHtml) {
+                  setVisible(html);
+                  setInitialLoaded(true);
+                  latest.current.onStagedReady?.(html);
+                } else if (html === latest.current.html) {
+                  setVisible(html);
+                  setInitialLoaded(true);
+                }
+              });
+            }}
+            ref={(node) => {
+              if (node) frames.current.set(html, node);
+              else frames.current.delete(html);
+            }}
+            srcDoc={withPaperBackdrop(html)}
+            style={{
+              height: props.height,
+              transform: `scale(${props.scale})`,
+              width: PAGE_WIDTH,
+              visibility: "visible",
+            }}
+            tabIndex={-1}
+            title={props.title}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -506,6 +581,8 @@ function withPaperBackdrop(html: string): string {
  */
 export function ResumePreview(props: {
   preview: { html: string; pageCount: number | null } | null;
+  stagedHtml?: string | null | undefined;
+  onStagedReady?: ((html: string) => void) | undefined;
   error: string | null;
   /** Draws the preview again after it failed. */
   onRetry?: () => void;
@@ -520,8 +597,10 @@ export function ResumePreview(props: {
       <ResumePaper
         html={props.preview.html}
         onSelectTarget={props.onSelectTarget}
+        onStagedReady={props.onStagedReady}
         pageCount={props.preview.pageCount}
         selectedTargetId={props.selectedTargetId}
+        stagedHtml={props.stagedHtml}
         {...(props.label ? { label: props.label } : {})}
       />
     );
@@ -557,6 +636,28 @@ const PAPER_LINES: readonly (readonly [string, string])[] = [
   ["h-2.5", "w-10/12"],
 ];
 
+function PaperSkeletonLines() {
+  return (
+    <>
+      <div className="grid justify-items-center gap-3">
+        <span className="skeleton block h-5 w-2/5" />
+        <span className="skeleton block h-2.5 w-3/5" />
+      </div>
+      {[0, 1, 2].map((section) => (
+        <div className="grid gap-2" key={section}>
+          <span className="skeleton block h-3 w-1/4" />
+          {PAPER_LINES.map(([height, width], index) => (
+            <span
+              className={`skeleton block ${height} ${width}`}
+              key={index}
+            />
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
 /**
  * A blank page while a resume is written, rewritten or drawn, with what is
  * happening said above it ("Rewriting the Light resume…"). It is laid out exactly like
@@ -586,7 +687,7 @@ export function ResumePaperSkeleton(props: { label: string }) {
         className="min-h-0 flex-1 overflow-auto"
         data-resume-desk
         ref={deskRef}
-        style={{ padding: `6px ${DESK_PADDING}px` }}
+        style={{ padding: `4px ${DESK_PADDING}px` }}
       >
         <div
           aria-hidden="true"
@@ -598,21 +699,7 @@ export function ResumePaperSkeleton(props: { label: string }) {
             width: PAGE_WIDTH * scale,
           }}
         >
-          <div className="grid justify-items-center gap-3">
-            <span className="skeleton block h-5 w-2/5" />
-            <span className="skeleton block h-2.5 w-3/5" />
-          </div>
-          {[0, 1, 2].map((section) => (
-            <div className="grid gap-2" key={section}>
-              <span className="skeleton block h-3 w-1/4" />
-              {PAPER_LINES.map(([height, width], index) => (
-                <span
-                  className={`skeleton block ${height} ${width}`}
-                  key={index}
-                />
-              ))}
-            </div>
-          ))}
+          <PaperSkeletonLines />
         </div>
       </div>
     </div>

@@ -27,6 +27,11 @@ import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
 import { desktopDir, requireDesktop } from "./common.mjs";
 import {
+  DOGFOOD_AREA_MAP,
+  POPULATED_AREA_IDS,
+  getInScopeInvariantIds,
+} from "./dogfood-areas.mjs";
+import {
   p95,
   processTreeMemory,
   readMainHealth,
@@ -245,6 +250,27 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     title:
       "Rowmate Input/Select + Button heights match (<= 2px), side-by-side ChoiceCards align bottoms (<= 2px), and stacked divider clearance stays >= 4px",
   },
+  {
+    id: "gate_c_text_contrast",
+    bugRef: "council:wcag-aa",
+    gate: "C",
+    title:
+      "Visible UI text (including tinted banners/alerts) meets WCAG AA contrast (>= 4.5 normal, >= 3.0 large) in light and dark themes",
+  },
+  {
+    id: "gate_c_primary_title_truncation",
+    bugRef: "council:truncation",
+    gate: "C",
+    title:
+      "Detail headers display full titles (<=110 chars) and company names without double-truncation, Shortlisted actions stay single-row, list summaries are unclipped, list row titles get >=200px, and UI text stays >=12px",
+  },
+  {
+    id: "gate_c_surface_calm_and_toolbar_budget",
+    bugRef: "council:surface-calm",
+    gate: "C",
+    title:
+      "At most 1 filled primary CTA per pane region, toolbars stay <= 2 vertical rows at 1280x720, and zero wide yellow-on-yellow warning banners appear",
+  },
   // Gate D — Short 30fps Smoothness Video Clip
   {
     id: "gate_d_smoothness_clip",
@@ -325,13 +351,119 @@ function escapeRegex(value) {
 export async function captureWindowPngBuffer(app, page) {
   try {
     const win = await app.browserWindow(page);
-    const pngBase64 = await win.evaluate(async (browserWindow) =>
-      (await browserWindow.webContents.capturePage()).toPNG().toString("base64"),
-    );
+    const pngBase64 = await Promise.race([
+      win.evaluate(async (browserWindow) =>
+        (await browserWindow.webContents.capturePage())
+          .toPNG()
+          .toString("base64"),
+      ),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("capturePage timed out")), 12_000),
+      ),
+    ]);
     return Buffer.from(pngBase64, "base64");
   } catch {
-    return await page.screenshot({ fullPage: false });
+    return await page.screenshot({ fullPage: false, timeout: 20_000 });
   }
+}
+
+/**
+ * Captures the real OS/compositor BrowserWindow surface including native
+ * `WebContentsView` overlays (e.g., embedded `BrowserPeek` viewport), falling
+ * back to Playwright `page.screenshot()` only if `capturePage()` fails.
+ */
+export async function captureCompositorWindowPngBuffer(app, page) {
+  try {
+    const win = await app.browserWindow(page);
+    const captured = await Promise.race([
+      win.evaluate(async (browserWindow) => {
+        if (!browserWindow || typeof browserWindow.capturePage !== "function") {
+          return null;
+        }
+        const baseImg = await browserWindow.webContents.capturePage();
+        if (!baseImg || baseImg.isEmpty()) return null;
+        const contentBounds = browserWindow.getContentBounds();
+        const overlays = [];
+        const children = browserWindow.contentView?.children ?? [];
+        for (const child of children) {
+          if (
+            !child ||
+            !child.webContents ||
+            child.webContents === browserWindow.webContents
+          ) {
+            continue;
+          }
+          if (typeof child.getVisible === "function" && !child.getVisible()) {
+            continue;
+          }
+          const bounds =
+            typeof child.getBounds === "function" ? child.getBounds() : null;
+          if (!bounds || bounds.width < 40 || bounds.height < 40) continue;
+          try {
+            const childImg = await child.webContents.capturePage();
+            if (childImg && !childImg.isEmpty()) {
+              overlays.push({
+                bounds,
+                pngBase64: childImg.toPNG().toString("base64"),
+              });
+            }
+          } catch {
+            /* ignore unavailable child view */
+          }
+        }
+        return {
+          basePngBase64: baseImg.toPNG().toString("base64"),
+          contentWidth: contentBounds.width,
+          contentHeight: contentBounds.height,
+          overlays,
+        };
+      }),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("compositor capturePage timed out")), 12_000),
+      ),
+    ]);
+    if (captured?.basePngBase64) {
+      if (!captured.overlays || captured.overlays.length === 0) {
+        return Buffer.from(captured.basePngBase64, "base64");
+      }
+      // Composite native WebContentsView overlays onto the main window capture
+      const mergedBase64 = await page
+        .evaluate(async ({ basePngBase64, contentWidth, contentHeight, overlays }) => {
+          const loadImg = (b64) =>
+            new Promise((resolve, reject) => {
+              const img = new Image();
+              img.onload = () => resolve(img);
+              img.onerror = reject;
+              img.src = `data:image/png;base64,${b64}`;
+            });
+          const base = await loadImg(basePngBase64);
+          const canvas = document.createElement("canvas");
+          canvas.width = base.naturalWidth;
+          canvas.height = base.naturalHeight;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return basePngBase64;
+          ctx.drawImage(base, 0, 0);
+          const scaleX = contentWidth > 0 ? canvas.width / contentWidth : 1;
+          const scaleY = contentHeight > 0 ? canvas.height / contentHeight : 1;
+          for (const overlay of overlays) {
+            const img = await loadImg(overlay.pngBase64);
+            ctx.drawImage(
+              img,
+              Math.round(overlay.bounds.x * scaleX),
+              Math.round(overlay.bounds.y * scaleY),
+              Math.round(overlay.bounds.width * scaleX),
+              Math.round(overlay.bounds.height * scaleY),
+            );
+          }
+          return canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+        }, captured)
+        .catch(() => captured.basePngBase64);
+      return Buffer.from(mergedBase64, "base64");
+    }
+  } catch {
+    /* fall back to Playwright screenshot */
+  }
+  return await page.screenshot({ fullPage: false, timeout: 20_000 });
 }
 
 export async function captureWindowPng(app, page, filePath) {
@@ -755,18 +887,223 @@ async function ensureShortlistedPopulatedTab(page) {
 }
 
 /**
+ * Ensures Find jobs is not stuck on a narrow Fit filter (e.g. `Good fit`
+ * showing 1 of 8,844 jobs on a real-profile clone) before scrolling.
+ * If visible rows < 10 while total found count > 50, switches the Fit filter
+ * to `All` so scrolling exercises the real multi-thousand-job list.
+ */
+async function ensureFindJobsScrollableFilter(page) {
+  const probe = await page
+    .evaluate(() => {
+      const visibleRows = [...document.querySelectorAll("main [data-list-row-id]")].filter(
+        (el) =>
+          !el.closest('[data-kept-route="hidden"]') &&
+          !el.hasAttribute("data-exiting") &&
+          (el.checkVisibility?.() ?? el.offsetParent !== null),
+      ).length;
+      const parseLargestNumber = (text) => {
+        const matches = [...String(text ?? "").matchAll(/\b\d[\d,]*\b/g)].map((m) =>
+          Number(m[0].replaceAll(",", "")),
+        );
+        return matches.length > 0 ? Math.max(...matches) : 0;
+      };
+      const statusText = [...document.querySelectorAll("main [data-list-status]")]
+        .filter((el) => !el.closest('[data-kept-route="hidden"]'))
+        .map((el) => el.textContent ?? "")
+        .join(" ");
+      const navBadgeText = [
+        ...document.querySelectorAll(
+          'aside[aria-label="Job Finder sidebar"] button, header button',
+        ),
+      ]
+        .filter((b) => /\bFind jobs\b/i.test(b.textContent ?? ""))
+        .map((b) => b.textContent ?? "")
+        .join(" ");
+      const totalFound = Math.max(
+        parseLargestNumber(statusText),
+        parseLargestNumber(navBadgeText),
+      );
+      return { visibleRows, totalFound };
+    })
+    .catch(() => ({ visibleRows: 0, totalFound: 0 }));
+
+  if (probe.visibleRows >= 10 || probe.totalFound <= 50) {
+    return { switchedToAll: false, ...probe };
+  }
+
+  let switched = false;
+  // 1) Try Fit filter <select>
+  const fitSelect = page
+    .locator(
+      'main select[aria-label*="fit" i]:visible, main select[name*="fit" i]:visible',
+    )
+    .first();
+  if ((await fitSelect.count().catch(() => 0)) > 0) {
+    const allVal = await fitSelect
+      .evaluate((sel) => {
+        const opts = [...sel.options];
+        const hit = opts.find(
+          (o) =>
+            o.value === "all" ||
+            o.value === "" ||
+            /^All(?:\s+fits?|\s+jobs)?$/i.test((o.textContent ?? "").trim()),
+        );
+        return hit && sel.value !== hit.value ? hit.value : null;
+      })
+      .catch(() => null);
+    if (allVal !== null) {
+      await fitSelect.selectOption(allVal).catch(() => {});
+      await page.waitForTimeout(450);
+      switched = true;
+    }
+  }
+
+  // 2) Try Fit filter button / pill (`All` or `All fits`)
+  if (!switched) {
+    const allFitChip = page
+      .locator("main button:visible")
+      .filter({ hasText: /^All(?:\s+fits?)?(?:\s*\d[\d,]*)?$/i })
+      .first();
+    if ((await allFitChip.count().catch(() => 0)) > 0) {
+      const pressed = await allFitChip.getAttribute("aria-pressed").catch(() => null);
+      if (pressed !== "true") {
+        await allFitChip.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(450);
+        switched = true;
+      }
+    }
+  }
+
+  // 3) Clear any non-empty search box if visible rows are still < 10
+  const afterCount = await page
+    .locator("main [data-list-row-id]:visible")
+    .count()
+    .catch(() => 0);
+  if (afterCount < 10) {
+    const searchInput = page
+      .locator(
+        'main input[type="search"]:visible, main input[placeholder*="Search" i]:visible',
+      )
+      .first();
+    if ((await searchInput.count().catch(() => 0)) > 0) {
+      const val = await searchInput.inputValue().catch(() => "");
+      if (val) {
+        await searchInput.fill("").catch(() => {});
+        await page.waitForTimeout(400);
+        switched = true;
+      }
+    }
+  }
+
+  const finalVisibleRows = await page
+    .locator("main [data-list-row-id]:visible")
+    .count()
+    .catch(() => 0);
+  return {
+    switchedToAll: switched,
+    beforeVisibleRows: probe.visibleRows,
+    afterVisibleRows: finalVisibleRows,
+    totalFound: probe.totalFound,
+  };
+}
+
+/**
+ * Read-only SQLite probe for Shortlisted / Approved resume drafts on the cloned
+ * DB so real-profile runs navigate directly to a real draft job and NEVER
+ * silently fall back to `UNEXERCISED` when drafts actually exist in the DB.
+ */
+export function queryShortlistedDraftTargets(dataDir) {
+  if (!dataDir) {
+    return { available: false, totalDrafts: 0, shortlistedDrafts: 0, targets: [] };
+  }
+  const sqlitePath = path.join(dataDir, "job-finder.sqlite");
+  if (!existsSync(sqlitePath)) {
+    return { available: false, totalDrafts: 0, shortlistedDrafts: 0, targets: [] };
+  }
+  try {
+    const db = new DatabaseSync(sqlitePath, { readOnly: true });
+    try {
+      const totalRow = db
+        .prepare(
+          `SELECT COUNT(*) AS n
+           FROM jobs j
+           JOIN resumes r ON r.job_id = j.id
+           WHERE j.stage IN ('shortlisted', 'resume')
+             AND r.draft_json IS NOT NULL
+             AND TRIM(r.draft_json) != ''`,
+        )
+        .get();
+      const shortlistedRow = db
+        .prepare(
+          `SELECT COUNT(*) AS n
+           FROM jobs j
+           JOIN resumes r ON r.job_id = j.id
+           WHERE j.stage = 'shortlisted'
+             AND r.draft_json IS NOT NULL
+             AND TRIM(r.draft_json) != ''`,
+        )
+        .get();
+      const targets = db
+        .prepare(
+          `SELECT j.id, j.stage, j.title, j.company, j.fit_score, r.state, r.approved_at
+           FROM jobs j
+           JOIN resumes r ON r.job_id = j.id
+           WHERE j.stage IN ('shortlisted', 'resume')
+             AND r.draft_json IS NOT NULL
+             AND TRIM(r.draft_json) != ''
+           ORDER BY CASE WHEN j.stage = 'shortlisted' THEN 0 ELSE 1 END, j.fit_score DESC
+           LIMIT 5`,
+        )
+        .all();
+      return {
+        available: true,
+        totalDrafts: Number(totalRow?.n ?? 0),
+        shortlistedDrafts: Number(shortlistedRow?.n ?? 0),
+        targets: targets.map((row) => ({
+          id: String(row.id),
+          stage: String(row.stage ?? "shortlisted"),
+          title: String(row.title ?? ""),
+          company: String(row.company ?? ""),
+          fitScore: Number(row.fit_score ?? -1),
+          resumeState: String(row.state ?? ""),
+          approvedAt: row.approved_at ?? null,
+        })),
+      };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return { available: false, totalDrafts: 0, shortlistedDrafts: 0, targets: [] };
+  }
+}
+
+/**
  * Finds a Shortlisted row with a rendered resume preview `<iframe>` so
  * click-to-edit, Changes persistence, paper height, transition flicker, and
  * evidence captures don't falsely mark real-profile runs as UNEXERCISED when
  * the top rows are still writing/queued.
- * Scans up to `maxRows` (default 25) rows, and if none are ready yet tries the
- * `Needs approval` / `Resume ready` / `Ready` status filter and alternate tab.
+ * Scans up to `maxRows` (default 25) rows, tries ready status filters and the
+ * alternate tab, and when `dataDir` is supplied queries the cloned SQLite DB
+ * read-only to navigate directly via the UI (tab + search) to a real draft job.
  */
 async function findShortlistedReadyIframeTarget(
   page,
-  { maxRows = 25, preferCompanyRegex = null, excludeRowIds = [] } = {},
+  {
+    maxRows = 25,
+    preferCompanyRegex = null,
+    excludeRowIds = [],
+    dataDir = null,
+  } = {},
 ) {
   const excluded = new Set(excludeRowIds.map(String));
+  const dbProbe = queryShortlistedDraftTargets(dataDir);
+  const attachDbMeta = (res) => ({
+    ...res,
+    dbProbeAvailable: dbProbe.available,
+    dbDraftCount: dbProbe.totalDrafts,
+    dbShortlistedDraftCount: dbProbe.shortlistedDrafts,
+    dbDraftTargets: dbProbe.targets.map((t) => t.id),
+  });
   const hasVisibleIframe = async () =>
     (await page.locator("main iframe:visible").count().catch(() => 0)) > 0;
   const activateResumeTabIfVisible = async () => {
@@ -794,28 +1131,30 @@ async function findShortlistedReadyIframeTarget(
   if (excluded.size === 0 && !preferCompanyRegex) {
     await activateResumeTabIfVisible();
     if (await hasVisibleIframe()) {
-      return {
+      return attachDbMeta({
         hasIframe: true,
         rowsChecked: 1,
         matchedRowIndex: 0,
         matchedRowId: await readActiveRowId(),
         usedFilter: null,
         switchedTab: false,
-      };
+        usedSqlGuidedSearch: false,
+      });
     }
     const sheetState = await getDetailSheetOverlayState(page);
     if (sheetState.covering) {
       if (sheetState.hasResumeBtn) {
         await activateResumeTabIfVisible();
         if (await hasVisibleIframe()) {
-          return {
+          return attachDbMeta({
             hasIframe: true,
             rowsChecked: 1,
             matchedRowIndex: 0,
             matchedRowId: await readActiveRowId(),
             usedFilter: null,
             switchedTab: false,
-          };
+            usedSqlGuidedSearch: false,
+          });
         }
       }
       await dismissDetailSheetIfCovering(page);
@@ -928,14 +1267,15 @@ async function findShortlistedReadyIframeTarget(
   // Pass 1: scan currently displayed Shortlisted list (up to maxRows)
   const pass1 = await scanCurrentList(maxRows);
   if (pass1.matched) {
-    return {
+    return attachDbMeta({
       hasIframe: true,
       rowsChecked,
       matchedRowIndex: pass1.matchedRowIndex,
       matchedRowId: pass1.matchedRowId,
       usedFilter: null,
       switchedTab: false,
-    };
+      usedSqlGuidedSearch: false,
+    });
   }
 
   // Pass 2: try selecting a ready status filter (`Needs approval`, `Resume ready`, `Ready to send`, `Approved, not started`)
@@ -978,14 +1318,15 @@ async function findShortlistedReadyIframeTarget(
       await page.waitForTimeout(450);
       const pass2 = await scanCurrentList(rowsChecked + 8);
       if (pass2.matched) {
-        return {
+        return attachDbMeta({
           hasIframe: true,
           rowsChecked,
           matchedRowIndex: pass2.matchedRowIndex,
           matchedRowId: pass2.matchedRowId,
           usedFilter: opt.value,
           switchedTab: false,
-        };
+          usedSqlGuidedSearch: false,
+        });
       }
     }
     // Restore default filter if none matched so downstream state stays clean
@@ -1019,25 +1360,98 @@ async function findShortlistedReadyIframeTarget(
     await page.waitForTimeout(450);
     const pass3 = await scanCurrentList(rowsChecked + 8);
     if (pass3.matched) {
-      return {
+      return attachDbMeta({
         hasIframe: true,
         rowsChecked,
         matchedRowIndex: pass3.matchedRowIndex,
         matchedRowId: pass3.matchedRowId,
         usedFilter: null,
         switchedTab: true,
-      };
+        usedSqlGuidedSearch: false,
+      });
     }
   }
 
-  return {
+  // Pass 4: SQL-guided UI navigation using the read-only cloned SQLite draft probe
+  // (switches to the target's tab and searches for its title/company in the UI search box!)
+  if (dbProbe.targets.length > 0) {
+    const searchInput = page
+      .locator(
+        'main input[type="search"]:visible, main input[placeholder*="Search" i]:visible, main input[aria-label*="Search" i]:visible',
+      )
+      .first();
+    const hasSearchInput = (await searchInput.count().catch(() => 0)) > 0;
+    for (const target of dbProbe.targets) {
+      if (excluded.has(target.id)) continue;
+      await dismissDetailSheetIfCovering(page);
+      const desiredTabRe =
+        target.stage === "resume" ? /^Approved\b/i : /^To review\b/i;
+      const desiredTab = page
+        .locator('main [role="tab"]:visible, main button:visible')
+        .filter({ hasText: desiredTabRe })
+        .first();
+      if ((await desiredTab.count().catch(() => 0)) > 0) {
+        await desiredTab.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(400);
+      }
+      if ((await statusSelect.count().catch(() => 0)) > 0) {
+        await statusSelect.selectOption("all").catch(async () => {
+          await statusSelect.selectOption("").catch(() => {});
+        });
+        await page.waitForTimeout(250);
+      }
+      const queries = [target.title, target.company].filter((q) => q && q.trim().length >= 2);
+      for (const query of queries.length > 0 ? queries : [""]) {
+        if (hasSearchInput && query) {
+          await searchInput.fill(query).catch(() => {});
+          await page.waitForTimeout(450);
+        }
+        const exactRow = page
+          .locator(`main [data-list-row-id="${target.id.replaceAll('"', '\\"')}"]:visible`)
+          .first();
+        const fallbackRow = page.locator("main [data-list-row-id]:visible").first();
+        const rowToClick =
+          (await exactRow.count().catch(() => 0)) > 0 ? exactRow : fallbackRow;
+        if ((await rowToClick.count().catch(() => 0)) > 0) {
+          rowsChecked += 1;
+          const rid = await rowToClick.getAttribute("data-list-row-id").catch(() => target.id);
+          await rowToClick.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(500);
+          await activateResumeTabIfVisible();
+          if (await hasVisibleIframe()) {
+            // Clear search filter after opening the preview so sibling rows remain available
+            if (hasSearchInput && query) {
+              await searchInput.fill("").catch(() => {});
+              await page.waitForTimeout(250);
+            }
+            return attachDbMeta({
+              hasIframe: true,
+              rowsChecked,
+              matchedRowIndex: 0,
+              matchedRowId: rid ?? target.id,
+              usedFilter: null,
+              switchedTab: target.stage === "resume",
+              usedSqlGuidedSearch: true,
+            });
+          }
+        }
+      }
+    }
+    if (hasSearchInput) {
+      await searchInput.fill("").catch(() => {});
+      await page.waitForTimeout(250);
+    }
+  }
+
+  return attachDbMeta({
     hasIframe: false,
     rowsChecked: Math.max(rowsChecked, 1),
     matchedRowIndex: null,
     matchedRowId: null,
     usedFilter: null,
     switchedTab: false,
-  };
+    usedSqlGuidedSearch: false,
+  });
 }
 
 /**
@@ -1182,18 +1596,37 @@ async function readPrimaryScrollTop(page) {
     }));
 }
 
+const DEFAULT_KITCHEN_SINK_COVER_LETTER_TEXT =
+  "Dear Aurora Systems hiring team,\n\nI have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core role.\n\nBest,\nRiley Okafor";
+
 async function resetPrimaryScrollTop(page) {
   await page
     .evaluate(() => {
+      const targets = new Set();
       const main = document.querySelector("main");
-      if (!main) return;
-      for (const el of [main, ...main.querySelectorAll("*")]) {
+      if (main) {
+        targets.add(main);
+        for (const el of main.querySelectorAll("*")) {
+          targets.add(el);
+        }
+      }
+      for (const el of document.querySelectorAll(
+        ".screen-scroll-area, [data-locked-screen-scroll-area]",
+      )) {
+        if (!el.closest("aside[data-assistant-sidebar]")) {
+          targets.add(el);
+        }
+      }
+      for (const el of targets) {
         if (el.scrollTop > 0) {
           const style = getComputedStyle(el);
           if (/(auto|scroll)/.test(style.overflowY)) {
             el.scrollTop = 0;
           }
         }
+      }
+      if (document.scrollingElement && document.scrollingElement.scrollTop > 0) {
+        document.scrollingElement.scrollTop = 0;
       }
     })
     .catch(() => {});
@@ -1550,7 +1983,12 @@ const RAW_DEV_TEXT_PATTERNS = [
   { name: "net_err", re: /\bnet::ERR_[A-Z0-9_]+/g },
   { name: "playwright_page_goto", re: /\bpage\.goto:/g },
   { name: "playwright_call_log", re: /\bCall log:/g },
+  { name: "zod_error", re: /\bZodError\b/g },
   { name: "js_stack_at_object", re: /\bat Object\./g },
+  {
+    name: "js_stack_frame",
+    re: /(?:^|\n)[ \t]*at (?:async )?[A-Za-z0-9_$.<>]+\s+\([^)\n]+:\d+(?::\d+)?\)/gm,
+  },
   { name: "js_type_error", re: /\bTypeError:/g },
   { name: "js_reference_error", re: /\bReferenceError:/g },
   { name: "object_object", re: /\[object Object\]/g },
@@ -1567,11 +2005,19 @@ const RAW_DEV_TEXT_PATTERNS = [
     name: "internal_resume_field_key",
     re: /\b(?:section|entry|identity):[a-z_]+(?::[a-z0-9_]+)+\b/gi,
   },
+  {
+    name: "dev_env_file_leak",
+    re: /(?:^|[\s(`"'[/\\])\.env(?:\.(?:local|development|production|test|staging))\b/gi,
+  },
 ];
+
+const SNAKE_CASE_ENUM_RE = /\b[a-z]+_[a-z_]+\b/g;
 
 /**
  * Pure scanner catching raw machine/developer text leaks in visible UI strings
- * (`gate_c_no_raw_dev_text`).
+ * (`gate_c_no_raw_dev_text`), including snake_case enum tokens (e.g.
+ * `fulltime_permanent`, `part_time`, `contract_only`) and `.env.local` leaks
+ * while ignoring URLs, emails, and file names.
  */
 export function scanForRawDevText(text) {
   const normalized = String(text ?? "");
@@ -1589,7 +2035,142 @@ export function scanForRawDevText(text) {
       if (hits.length >= 20) return hits;
     }
   }
+  // Mask out URLs, query parameters, ATS URL parameter keys, email addresses,
+  // and ordinary file names before checking for raw snake_case enum tokens so
+  // valid links/attachments/employer query IDs never false-positive.
+  const sanitizedForSnake = normalized
+    .replace(/https?:\/\/\S+/gi, (m) => " ".repeat(m.length))
+    .replace(/[?&][A-Za-z0-9_.-]+(?:=[^&\s),;]*)?/g, (m) =>
+      " ".repeat(m.length),
+    )
+    .replace(/\b[a-z][a-z0-9_]*=[^\s),;]+/gi, (m) => " ".repeat(m.length))
+    .replace(/\b(?:gh_jid|ashby_jid|utm_[a-z_]+)\b/gi, (m) =>
+      " ".repeat(m.length),
+    )
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, (m) =>
+      " ".repeat(m.length),
+    )
+    .replace(
+      /\b[A-Za-z0-9_-]+\.(?:pdf|docx?|txt|md|png|jpe?g|webp|json|csv|zip|html?|mjs|cjs|ts|tsx|js|jsx|sqlite)\b/gi,
+      (m) => " ".repeat(m.length),
+    );
+  SNAKE_CASE_ENUM_RE.lastIndex = 0;
+  let snakeMatch;
+  while ((snakeMatch = SNAKE_CASE_ENUM_RE.exec(sanitizedForSnake)) !== null) {
+    const token = snakeMatch[0];
+    // Skip internal field keys already reported above
+    const beforeChar = snakeMatch.index > 0 ? normalized[snakeMatch.index - 1] : "";
+    const afterChar =
+      snakeMatch.index + token.length < normalized.length
+        ? normalized[snakeMatch.index + token.length]
+        : "";
+    if (beforeChar === ":" || afterChar === ":" || beforeChar === "/" || afterChar === "/") {
+      continue;
+    }
+    const start = Math.max(0, snakeMatch.index - 24);
+    const end = Math.min(normalized.length, snakeMatch.index + token.length + 24);
+    hits.push({
+      rule: "raw_snake_case_enum",
+      excerpt: normalized.slice(start, end).replace(/\s+/g, " ").trim(),
+    });
+    if (hits.length >= 20) return hits;
+  }
   return hits;
+}
+
+/**
+ * Parses common CSS color strings (`rgb()`, `rgba()`, `color(srgb ...)`, `#hex`,
+ * `transparent`) into `{ r, g, b, a }` (RGB in 0..255, alpha in 0..1).
+ */
+export function parseCssColor(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (!s || s === "transparent" || s === "none") {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
+  const rgbaMatch =
+    /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/i.exec(
+      s,
+    );
+  if (rgbaMatch) {
+    const alphaRaw = rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4]);
+    const a = rgbaMatch[5] === "%" ? alphaRaw / 100 : alphaRaw;
+    return {
+      r: Math.max(0, Math.min(255, Number(rgbaMatch[1]))),
+      g: Math.max(0, Math.min(255, Number(rgbaMatch[2]))),
+      b: Math.max(0, Math.min(255, Number(rgbaMatch[3]))),
+      a: Math.max(0, Math.min(1, Number.isFinite(a) ? a : 1)),
+    };
+  }
+  const srgbMatch =
+    /^color\(srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)(?:\s*\/\s*([0-9.]+)(%?))?\s*\)$/i.exec(
+      s,
+    );
+  if (srgbMatch) {
+    const alphaRaw = srgbMatch[4] === undefined ? 1 : Number(srgbMatch[4]);
+    const a = srgbMatch[5] === "%" ? alphaRaw / 100 : alphaRaw;
+    return {
+      r: Math.max(0, Math.min(255, Number(srgbMatch[1]) * 255)),
+      g: Math.max(0, Math.min(255, Number(srgbMatch[2]) * 255)),
+      b: Math.max(0, Math.min(255, Number(srgbMatch[3]) * 255)),
+      a: Math.max(0, Math.min(1, Number.isFinite(a) ? a : 1)),
+    };
+  }
+  if (s.startsWith("#")) {
+    const hex = s.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
+      if ([r, g, b, a].every(Number.isFinite)) return { r, g, b, a };
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      if ([r, g, b, a].every(Number.isFinite)) return { r, g, b, a };
+    }
+  }
+  return null;
+}
+
+/** Alpha-composites foreground/overlay color over an opaque background color. */
+export function compositeOverOpaque(fg, bg) {
+  const a = Math.max(0, Math.min(1, fg?.a ?? 1));
+  return {
+    r: fg.r * a + bg.r * (1 - a),
+    g: fg.g * a + bg.g * (1 - a),
+    b: fg.b * a + bg.b * (1 - a),
+    a: 1,
+  };
+}
+
+/** WCAG 2.1 relative luminance for an sRGB color (0..255 channels). */
+export function relativeLuminance(rgb) {
+  const linearize = (ch) => {
+    const s = Math.max(0, Math.min(1, ch / 255));
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return (
+    0.2126 * linearize(rgb.r) +
+    0.7152 * linearize(rgb.g) +
+    0.0722 * linearize(rgb.b)
+  );
+}
+
+/** WCAG 2.1 contrast ratio between foreground and background colors (1..21). */
+export function computeContrastRatio(fgInput, bgInput) {
+  const fg = typeof fgInput === "string" ? parseCssColor(fgInput) : fgInput;
+  const bg = typeof bgInput === "string" ? parseCssColor(bgInput) : bgInput;
+  if (!fg || !bg) return null;
+  const effectiveBg = bg.a < 1 ? compositeOverOpaque(bg, { r: 255, g: 255, b: 255, a: 1 }) : bg;
+  const effectiveFg = fg.a < 1 ? compositeOverOpaque(fg, effectiveBg) : fg;
+  const l1 = relativeLuminance(effectiveFg);
+  const l2 = relativeLuminance(effectiveBg);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100;
 }
 
 /**
@@ -1619,6 +2200,554 @@ export function auditBannerButtons(banners = []) {
     }
   }
   return issues;
+}
+
+/**
+ * Pure audit-outcome classifier ensuring evaluation exceptions never silently
+ * collapse into `PASS` and missing targets surface honestly as `UNEXERCISED`.
+ */
+export function evaluateAuditOutcome({
+  screensChecked = [],
+  evalErrors = [],
+  findingsCount = 0,
+  targetsChecked = null,
+  requireTargets = false,
+} = {}) {
+  if (Array.isArray(evalErrors) && evalErrors.length > 0) {
+    return { status: "HARNESS_ERROR", reason: "evaluate_error" };
+  }
+  if (Number(findingsCount) > 0) {
+    return { status: "FAIL", reason: "violations_detected" };
+  }
+  if (
+    !Array.isArray(screensChecked) ||
+    screensChecked.length === 0 ||
+    (requireTargets && Number(targetsChecked ?? 0) === 0)
+  ) {
+    return { status: "UNEXERCISED", reason: "no_targets_exercised" };
+  }
+  return { status: "PASS", reason: "ok" };
+}
+
+/**
+ * Detects warm amber/yellow warning tones (e.g., light `--warning-surface` `#f8edd5`
+ * + `--warning-text` `#8a5a00` and dark `#2e2416` + `#e2a84b`) while returning false
+ * for warm neutral paper/charcoal surfaces and success/info/danger hues.
+ */
+export function isWarmAmberTone(colorInput) {
+  const c =
+    typeof colorInput === "string" ? parseCssColor(colorInput) : colorInput;
+  if (!c || (typeof c.a === "number" && c.a <= 0.05)) return false;
+  const r = Number(c.r);
+  const g = Number(c.g);
+  const b = Number(c.b);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+    return false;
+  }
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  if (delta < 16) return false;
+  if (!(r > g && g > b)) return false;
+  const hueDeg = (((g - b) / delta) * 60 + 360) % 360;
+  return hueDeg >= 24 && hueDeg <= 66;
+}
+
+/**
+ * Clusters vertical `top` coordinates into rows separated by > `tolerancePx`
+ * so toolbar wrapping and row-budget checks are deterministic.
+ */
+export function clusterVerticalRows(tops = [], tolerancePx = 8) {
+  const valid = tops
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const clusters = [];
+  for (const top of valid) {
+    const last = clusters[clusters.length - 1];
+    if (!last || top - last.anchor > tolerancePx) {
+      clusters.push({ anchor: top, values: [top] });
+    } else {
+      last.values.push(top);
+    }
+  }
+  return clusters.map((c) => ({
+    top: Math.round(c.values[0] * 10) / 10,
+    count: c.values.length,
+  }));
+}
+
+/**
+ * Pure evaluator for invariant #36 (`gate_c_primary_title_truncation`, D1–D3, T1).
+ */
+export function evaluateTitleTruncationSnapshot(
+  snapshot,
+  { screenName = "unknown", viewportWidth = 1280 } = {},
+) {
+  const violations = [];
+  if (!snapshot) return violations;
+
+  // 1) Detail <h2> (when <= 110 chars) must not clip horizontally or vertically
+  for (const heading of snapshot.detailHeadings ?? []) {
+    const text = String(heading?.text ?? "").trim();
+    const len = text.length;
+    if (len < 4 || len > 110) continue;
+    const clippedX = Number(heading.scrollWidth) > Number(heading.clientWidth) + 1;
+    const clippedY = Number(heading.scrollHeight) > Number(heading.clientHeight) + 1;
+    if (clippedX || clippedY) {
+      violations.push({
+        rule: "D1",
+        kind: "detail_title_truncated",
+        screen: screenName,
+        viewportWidth,
+        text: text.slice(0, 110),
+        textLength: len,
+        scrollWidth: Math.round(Number(heading.scrollWidth) || 0),
+        clientWidth: Math.round(Number(heading.clientWidth) || 0),
+        scrollHeight: Math.round(Number(heading.scrollHeight) || 0),
+        clientHeight: Math.round(Number(heading.clientHeight) || 0),
+      });
+    } else if (
+      /^Shortlisted\b/i.test(screenName) &&
+      Number(heading.lineCount) > 3
+    ) {
+      violations.push({
+        rule: "D1",
+        kind: "shortlisted_title_excessive_lines",
+        screen: screenName,
+        viewportWidth,
+        text: text.slice(0, 110),
+        lineCount: Number(heading.lineCount),
+      });
+    }
+  }
+
+  // 2) Selected detail company name must not clip horizontally
+  for (const company of snapshot.detailCompanies ?? []) {
+    const text = String(company?.text ?? "").trim();
+    if (!text) continue;
+    if (company.longestTokenExceedsContainer) continue;
+    if (Number(company.scrollWidth) > Number(company.clientWidth) + 1) {
+      violations.push({
+        rule: "D1",
+        kind: "detail_company_truncated",
+        screen: screenName,
+        viewportWidth,
+        text: text.slice(0, 100),
+        scrollWidth: Math.round(Number(company.scrollWidth) || 0),
+        clientWidth: Math.round(Number(company.clientWidth) || 0),
+      });
+    }
+  }
+
+  // 3) Shortlisted `[data-resume-toolbar-row="actions"]` stays single-row (<= 38px)
+  if (snapshot.resumeActionRow && Number(snapshot.resumeActionRow.height) > 38) {
+    violations.push({
+      rule: "C4",
+      kind: "shortlisted_actions_toolbar_wrapped",
+      screen: screenName,
+      viewportWidth,
+      height: Math.round(Number(snapshot.resumeActionRow.height) * 10) / 10,
+      maxHeight: 38,
+    });
+  }
+
+  // 4) `[data-list-summary]` buttons/links must not clip and keep >= 24px width
+  for (const ctrl of snapshot.listSummaryControls ?? []) {
+    const clippedX = Number(ctrl.scrollWidth) > Number(ctrl.clientWidth) + 1;
+    const tooNarrow = Number(ctrl.width) < 24;
+    if (clippedX || tooNarrow) {
+      violations.push({
+        rule: "D2",
+        kind: "list_summary_control_clipped",
+        screen: screenName,
+        viewportWidth,
+        text: String(ctrl.text ?? "").slice(0, 60),
+        width: Math.round(Number(ctrl.width) || 0),
+        scrollWidth: Math.round(Number(ctrl.scrollWidth) || 0),
+        clientWidth: Math.round(Number(ctrl.clientWidth) || 0),
+      });
+    }
+  }
+
+  // 5a) List row title container width >= 200px at 1280px+ on primary list screens
+  const isRowWidthScreen = /^(?:Find jobs|Shortlisted|Applications)\b/i.test(
+    screenName,
+  );
+  if (isRowWidthScreen && viewportWidth >= 1260) {
+    for (const row of snapshot.listRowTitles ?? []) {
+      if (Number(row.paneWidth) < 260) continue;
+      const shouldFill =
+        row.isFlexGrow || row.clippedX || Number(row.textLength) >= 28;
+      if (shouldFill && Number(row.width) < 200) {
+        violations.push({
+          rule: "D2",
+          kind: "list_row_title_too_narrow",
+          screen: screenName,
+          viewportWidth,
+          rowId: row.rowId ?? "?",
+          text: String(row.text ?? "").slice(0, 60),
+          width: Math.round(Number(row.width) || 0),
+          paneWidth: Math.round(Number(row.paneWidth) || 0),
+        });
+      }
+    }
+  }
+
+  // 5b) Visible UI text floor >= 11.9px (T1)
+  for (const small of snapshot.smallTextNodes ?? []) {
+    if (Number(small.fontSizePx) < 11.9) {
+      violations.push({
+        rule: "T1",
+        kind: "sub_12px_ui_text",
+        screen: screenName,
+        viewportWidth,
+        tag: small.tag ?? "?",
+        text: String(small.text ?? "").slice(0, 60),
+        fontSizePx: Math.round(Number(small.fontSizePx) * 10) / 10,
+      });
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * Pure physical sibling control overlap sensor (`K2`, `S1`).
+ * For every pair of visible interactive controls that are NOT ancestor/descendant
+ * of one another and share the same clipping/surface context, records a
+ * `control_overlap` violation when their bounding boxes intersect by
+ * `>= minOverlapWidthPx` (2px) AND `>= minOverlapHeightPx` (2px) AND area >= 4px².
+ */
+export function findOverlappingControls(
+  controls = [],
+  {
+    minOverlapWidthPx = 2,
+    minOverlapHeightPx = 2,
+    minOverlapAreaPx = 4,
+    screenName = null,
+  } = {},
+) {
+  const overlaps = [];
+  const items = Array.isArray(controls) ? controls : [];
+  for (let i = 0; i < items.length; i += 1) {
+    const a = items[i];
+    if (!a) continue;
+    const aAnc = a.ancestorIds instanceof Set
+      ? a.ancestorIds
+      : new Set(Array.isArray(a.ancestorIds) ? a.ancestorIds : []);
+    for (let j = i + 1; j < items.length; j += 1) {
+      const b = items[j];
+      if (!b) continue;
+      const surfaceA = a.surfaceId ?? "main";
+      const surfaceB = b.surfaceId ?? "main";
+      if (surfaceA !== surfaceB) continue;
+      const bAnc = b.ancestorIds instanceof Set
+        ? b.ancestorIds
+        : new Set(Array.isArray(b.ancestorIds) ? b.ancestorIds : []);
+      if (
+        (a.id !== undefined && bAnc.has(a.id)) ||
+        (b.id !== undefined && aAnc.has(b.id))
+      ) {
+        continue;
+      }
+      const overlapW =
+        Math.min(Number(a.right), Number(b.right)) -
+        Math.max(Number(a.left), Number(b.left));
+      const overlapH =
+        Math.min(Number(a.bottom), Number(b.bottom)) -
+        Math.max(Number(a.top), Number(b.top));
+      if (!Number.isFinite(overlapW) || !Number.isFinite(overlapH)) continue;
+      if (overlapW < minOverlapWidthPx || overlapH < minOverlapHeightPx) {
+        continue;
+      }
+      const overlapArea = overlapW * overlapH;
+      if (overlapArea < minOverlapAreaPx) continue;
+      overlaps.push({
+        rule: "K2/S1",
+        kind: "control_overlap",
+        ...(screenName ? { screen: screenName } : {}),
+        controlA: a.label ?? String(a.id ?? i),
+        controlB: b.label ?? String(b.id ?? j),
+        surfaceId: surfaceA,
+        overlapWidthPx: Math.round(overlapW * 10) / 10,
+        overlapHeightPx: Math.round(overlapH * 10) / 10,
+        overlapAreaPx: Math.round(overlapArea * 10) / 10,
+      });
+    }
+  }
+  return overlaps;
+}
+
+/**
+ * Pure aggregator for `gate_c_control_geometry_and_dividers` (`K2`–`K4`, `S1`, `S3`).
+ */
+export function auditControlGeometryAndDividers(
+  snapshot = {},
+  { screenName = "unknown" } = {},
+) {
+  const controlOverlaps = findOverlappingControls(snapshot.controls ?? [], {
+    screenName,
+  });
+  const rowmates = (snapshot.rowmates ?? []).map((item) => ({
+    screen: screenName,
+    ...item,
+  }));
+  const smallTargets = (snapshot.smallTargets ?? []).map((item) => ({
+    screen: screenName,
+    ...item,
+  }));
+  const choiceCards = (snapshot.choiceCards ?? []).map((item) => ({
+    screen: screenName,
+    ...item,
+  }));
+  const dividers = (snapshot.dividers ?? []).map((item) => ({
+    screen: screenName,
+    ...item,
+  }));
+  const scrollSpy = (snapshot.scrollSpy ?? []).map((item) => ({
+    screen: screenName,
+    ...item,
+  }));
+  return {
+    controlOverlaps,
+    rowmates,
+    smallTargets,
+    choiceCards,
+    dividers,
+    scrollSpy,
+    totalIssues:
+      controlOverlaps.length +
+      rowmates.length +
+      smallTargets.length +
+      choiceCards.length +
+      dividers.length +
+      scrollSpy.length,
+  };
+}
+
+/**
+ * Pure helper detecting orphaned small circular warning dots (`C2`):
+ * a visible dot (`width <= 10 && height <= 10`, circular, using `--warning-text`
+ * or warm amber background) whose immediate parent container has zero visible
+ * non-empty text sibling alongside it (e.g., `<FitText data-fit-none>` collapsed
+ * all copy leaving the warning dot orphaned).
+ */
+export function findOrphanWarningDots(
+  candidates = [],
+  { screenName = "unknown" } = {},
+) {
+  const violations = [];
+  for (const dot of candidates ?? []) {
+    if (!dot) continue;
+    const width = Number(dot.width) || 0;
+    const height = Number(dot.height) || 0;
+    if (width <= 0 || height <= 0 || width > 10 || height > 10) continue;
+    if (dot.isCircular === false) continue;
+    const isWarningFill =
+      Boolean(dot.matchesWarningToken) || isWarmAmberTone(dot.bg);
+    if (!isWarningFill) continue;
+    const siblingTextCount = Number(dot.visibleTextSiblingCount ?? 0) || 0;
+    const hasVisibleTextSibling =
+      dot.hasVisibleTextSibling !== undefined
+        ? Boolean(dot.hasVisibleTextSibling)
+        : siblingTextCount > 0;
+    const nextSiblingFitNone = Boolean(dot.nextSiblingFitNone);
+    if (!hasVisibleTextSibling || nextSiblingFitNone) {
+      violations.push({
+        rule: "C2",
+        kind: "orphan_warning_dot",
+        screen: screenName,
+        width: Math.round(width * 10) / 10,
+        height: Math.round(height * 10) / 10,
+        nextSiblingFitNone,
+        parentTag: dot.parentTag ?? "unknown",
+        context: String(dot.context ?? "").slice(0, 80),
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator for invariant #37 (`gate_c_surface_calm_and_toolbar_budget`, C1–C4, X1, D2/T4).
+ */
+export function evaluateSurfaceCalmSnapshot(
+  snapshot,
+  { screenName = "unknown", requireVisibleNotice = false } = {},
+) {
+  const violations = [];
+  if (!snapshot) return violations;
+
+  // 1) Max 1 visible filled primary CTA per visible pane region (C4)
+  for (const region of snapshot.primaryCtasByRegion ?? []) {
+    const labels = Array.isArray(region?.buttons) ? region.buttons : [];
+    if (labels.length > 1) {
+      violations.push({
+        rule: "C4",
+        kind: "multiple_primary_ctas_in_region",
+        screen: screenName,
+        region: region.region ?? "main",
+        count: labels.length,
+        buttons: labels.slice(0, 6),
+      });
+    }
+  }
+
+  // 2) Toolbars cluster into <= 2 vertical rows at 1280x720 (C4)
+  for (const tb of snapshot.toolbarGroups ?? []) {
+    const rows = clusterVerticalRows(tb.tops ?? [], 8);
+    if (rows.length > 2) {
+      violations.push({
+        rule: "C4",
+        kind: "toolbar_exceeds_two_rows",
+        screen: screenName,
+        toolbar: tb.label ?? "toolbar",
+        rowCount: rows.length,
+        rows,
+      });
+    }
+  }
+
+  // 3) Zero wide (>= 240x28px) yellow-on-yellow warning banners (C1/C2)
+  for (const cand of snapshot.wideBannerCandidates ?? []) {
+    if (Number(cand.width) < 240 || Number(cand.height) < 28) continue;
+    if (isWarmAmberTone(cand.bg) && isWarmAmberTone(cand.fg)) {
+      violations.push({
+        rule: "C1/C2",
+        kind: "wide_yellow_on_yellow_banner",
+        screen: screenName,
+        width: Math.round(Number(cand.width) || 0),
+        height: Math.round(Number(cand.height) || 0),
+        fg: cand.fg,
+        bg: cand.bg,
+        text: String(cand.text ?? "").slice(0, 80),
+      });
+    }
+  }
+
+  // 4) Stacked full-width status/notice bars in the same region (C3)
+  const enforceStackedBars = /^(?:Home|Applications|Shortlisted|Find jobs)\b/i.test(
+    screenName,
+  );
+  if (enforceStackedBars) {
+    for (const group of snapshot.stackedStatusBarsByRegion ?? []) {
+      const bars = (group?.bars ?? []).filter((b) => {
+        const w = Number(b?.width) || 0;
+        const cw = Number(b?.containerWidth) || 0;
+        const h = Number(b?.height) || 0;
+        return cw > 0 && w >= cw * 0.6 && h >= 24 && h <= 140;
+      });
+      if (bars.length > 1) {
+        violations.push({
+          rule: "C3",
+          kind: "stacked_status_bars",
+          screen: screenName,
+          region: group.region ?? "main",
+          count: bars.length,
+          bars: bars.slice(0, 4).map((b) => ({
+            width: Math.round(Number(b.width) || 0),
+            height: Math.round(Number(b.height) || 0),
+            text: String(b.text ?? "").slice(0, 80),
+          })),
+        });
+      }
+    }
+  }
+
+  // 5) Multi-line warning-amber body prose (C2): >= 80 chars AND >= 40px rendered height
+  for (const prose of snapshot.amberProseCandidates ?? []) {
+    const text = String(prose?.text ?? "").trim();
+    const len = Number(prose?.textLength ?? text.length) || 0;
+    const height = Number(prose?.height) || 0;
+    if (len < 80 || height < 40) continue;
+    if (prose.matchesWarningToken || isWarmAmberTone(prose.fg)) {
+      violations.push({
+        rule: "C2",
+        kind: "multiline_amber_body_prose",
+        screen: screenName,
+        textLength: len,
+        height: Math.round(height * 10) / 10,
+        text: text.slice(0, 100),
+      });
+    }
+  }
+
+  // 6) Unselected interactive chip/control border contrast >= 3.0:1 (X1)
+  for (const ctrl of snapshot.borderedControlCandidates ?? []) {
+    if (ctrl?.selected) continue;
+    const borderColor =
+      typeof ctrl?.borderColor === "string"
+        ? parseCssColor(ctrl.borderColor)
+        : ctrl?.borderColor;
+    const parentBg =
+      typeof ctrl?.parentBg === "string"
+        ? parseCssColor(ctrl.parentBg)
+        : ctrl?.parentBg;
+    if (!borderColor || borderColor.a <= 0.05 || !parentBg) continue;
+    const effectiveBorder = compositeOverOpaque(borderColor, parentBg);
+    const borderRatio = computeContrastRatio(effectiveBorder, parentBg);
+    const ctrlBg =
+      typeof ctrl?.bg === "string" ? parseCssColor(ctrl.bg) : ctrl?.bg;
+    const fillRatio =
+      ctrlBg && ctrlBg.a > 0.05
+        ? computeContrastRatio(compositeOverOpaque(ctrlBg, parentBg), parentBg)
+        : 1;
+    if (
+      borderRatio !== null &&
+      borderRatio < 3.0 &&
+      (fillRatio === null || fillRatio < 3.0)
+    ) {
+      violations.push({
+        rule: "X1",
+        kind: "low_contrast_control_border",
+        screen: screenName,
+        control: String(ctrl.label ?? "button").slice(0, 60),
+        ratio: borderRatio,
+        threshold: 3.0,
+        borderColor,
+        parentBg,
+      });
+    }
+  }
+
+  // 7) Orphan trailing middle-dot (`·`) on visible list rows (D2/T4)
+  for (const row of snapshot.listRowLines ?? []) {
+    for (const rawLine of row?.lines ?? []) {
+      const line = String(rawLine ?? "").trim();
+      if (!line) continue;
+      if (/(?:^|\s)·$/.test(line) || /·$/.test(line)) {
+        violations.push({
+          rule: "D2/T4",
+          kind: "orphan_trailing_middle_dot",
+          screen: screenName,
+          rowId: row.rowId ?? "?",
+          line: line.slice(0, 100),
+        });
+        break;
+      }
+    }
+  }
+
+  // 8) Orphan small circular warning dots without visible text sibling (C2)
+  for (const issue of findOrphanWarningDots(snapshot.warningDotCandidates ?? [], {
+    screenName,
+  })) {
+    violations.push(issue);
+  }
+
+  // 9) Anti-gaming check: expected seeded notices must remain visibly rendered as text
+  if (requireVisibleNotice && Number(snapshot.visibleNoticeCount ?? 0) === 0) {
+    violations.push({
+      rule: "C2",
+      kind: "missing_expected_notice_text",
+      screen: screenName,
+      detail:
+        "Expected seeded warning/notice copy to remain visible on calm neutral surface",
+    });
+  }
+
+  return violations;
 }
 
 /**
@@ -2470,12 +3599,21 @@ async function installRendererPerfObservers(page) {
 
     try {
       new PerformanceObserver((list) => {
+        if (window.__dogfoodPerfPaused) return;
         for (const entry of list.getEntries()) {
           if (entry.interactionId) {
+            const targetEl = entry.target;
+            const targetDesc =
+              targetEl && targetEl.nodeType === 1
+                ? `${targetEl.tagName.toLowerCase()}(${String(targetEl.innerText || targetEl.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 32)})`
+                : "";
             perf.events.push({
               start: Math.round(entry.startTime),
               dur: Math.round(entry.duration),
+              procDelay: Math.round((entry.processingStart ?? entry.startTime) - entry.startTime),
+              procDur: Math.round((entry.processingEnd ?? entry.processingStart ?? entry.startTime) - (entry.processingStart ?? entry.startTime)),
               name: entry.name,
+              target: targetDesc,
             });
           }
         }
@@ -2661,12 +3799,17 @@ export async function runGateA_ActiveLoad({
   page,
   mode = "quick",
   minutes = 1,
+  loadSeconds = null,
+  areas = null,
   isSyntheticSeed = true,
   preset = null,
   rendererErrors = null,
   screenshotsDir,
+  screenshotTag = null,
 }) {
   const results = [];
+  const inScope = Array.isArray(areas) ? getInScopeInvariantIds(areas) : null;
+  const runInv = (id) => !inScope || inScope.has(id);
   const isFreshStart = preset === "fresh-start";
   await watchDogfoodMainHealth(app, "gate_a:init");
   await installRendererPerfObservers(page);
@@ -2749,9 +3892,37 @@ export async function runGateA_ActiveLoad({
   const headerSnapshots = [];
 
   const activeWindowMs =
-    mode === "full" ? Math.min(Math.max(minutes, 1) * 15_000, 90_000) : 8_000;
+    typeof loadSeconds === "number" && Number.isFinite(loadSeconds) && loadSeconds > 0
+      ? Math.min(Math.max(loadSeconds, 5) * 1000, 90_000)
+      : mode === "full"
+        ? Math.min(Math.max(minutes, 1) * 15_000, 90_000)
+        : mode === "targeted"
+          ? 15_000
+          : 8_000;
   const startedAt = Date.now();
-  const navCycle = ["Find jobs", "Shortlisted", "Applications", "Home"];
+  const areaNavScreens = Array.isArray(areas)
+    ? [
+        ...new Set(
+          areas
+            .flatMap((id) => DOGFOOD_AREA_MAP[id]?.screens ?? [])
+            .filter((s) => s !== "Live Assistant"),
+        ),
+      ]
+    : [];
+  const baseNavCycle =
+    areaNavScreens.length >= 2
+      ? areaNavScreens
+      : areaNavScreens.length === 1
+        ? [areaNavScreens[0], areaNavScreens[0] === "Home" ? "Find jobs" : "Home"]
+        : ["Find jobs", "Shortlisted", "Applications", "Home"];
+  // Avoid clicking the already-active `Home` nav button as the very first action
+  // on an idle fresh-start app: a zero-pixel-change click has no paint commit
+  // until the next navigation ~950ms later, inflating EventTiming duration
+  // despite `procDur=2ms` and `LoAFs=0`.
+  const navCycle =
+    baseNavCycle.length >= 2 && baseNavCycle[0] === "Home"
+      ? [...baseNavCycle.slice(1), baseNavCycle[0]]
+      : baseNavCycle;
   let cycleIdx = 0;
 
   await page.evaluate(() => window.__dogfoodStartRafMeter?.()).catch(() => {});
@@ -2807,10 +3978,19 @@ export async function runGateA_ActiveLoad({
     await navTo(page, extraRoute).catch(() => {});
     headerSnapshots.push(await captureHeaderToolsSnapshot(page, extraRoute));
   }
+  // Let the final click present its frame before blurring the window for focus_watch,
+  // otherwise macOS compositor throttling on an idle blurred window inflates EventTiming dur.
+  await page
+    .evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    )
+    .catch(() => {});
 
   // Passive background focus-theft check (C03): blur window, wait 2.5s under active Search/Fit
   // with ZERO harness input, and verify 0 spurious focus/show/fullscreen/visible-window events!
-  await setDogfoodHealthPhase(app, "gate_a:focus_watch");
   let focusWatchMetric = {
     spuriousFocusEvents: [],
     unexpectedShowEvents: [],
@@ -2818,81 +3998,99 @@ export async function runGateA_ActiveLoad({
     fullscreenChanges: [],
     observedMs: 0,
   };
-  try {
-    if (!isFreshStart) {
-      const currentState = await workState(page, "search").catch(() => ({
-        running: false,
-      }));
-      if (!currentState.running) {
-        await page
-          .evaluate(async () => {
-            await window.nestor?.jobs?.run?.("start_search", {
-              depth: "quick",
-              postedWithin: "any",
-              sites: { all: true, except: [] },
-            });
-          })
-          .catch(() => {});
+  if (runInv("gate_a_no_focus_theft")) {
+    await setDogfoodHealthPhase(app, "gate_a:focus_watch");
+    try {
+      await page.evaluate(() => {
+        window.__dogfoodPerfPaused = true;
+      }).catch(() => {});
+      if (!isFreshStart) {
+        const currentState = await workState(page, "search").catch(() => ({
+          running: false,
+        }));
+        if (!currentState.running) {
+          await page
+            .evaluate(async () => {
+              await window.nestor?.jobs?.run?.("start_search", {
+                depth: "quick",
+                postedWithin: "any",
+                sites: { all: true, except: [] },
+              });
+            })
+            .catch(() => {});
+        }
       }
-    }
-    const mainWin = await app.browserWindow(page);
-    await mainWin
-      .evaluate((w) => {
-        w.blur?.();
-      })
-      .catch(() => {});
-    await page.waitForTimeout(200);
-    await app.evaluate(() => {
-      const fw = globalThis.__dogfoodHealthExt?.focusWatch;
-      if (!fw) return;
-      fw.spuriousFocusEvents = [];
-      fw.unexpectedShowEvents = [];
-      fw.fullscreenChanges = [];
-      fw.active = true;
-    });
-    const fwStart = Date.now();
-    await page.waitForTimeout(2500);
-    const fwObservedMs = Date.now() - fwStart;
-    const fwData = await app.evaluate(() => {
-      const fw = globalThis.__dogfoodHealthExt?.focusWatch;
-      if (!fw) {
+      const mainWin = await app.browserWindow(page);
+      await mainWin
+        .evaluate((w) => {
+          w.blur?.();
+        })
+        .catch(() => {});
+      await page.waitForTimeout(200);
+      await app.evaluate(() => {
+        const fw = globalThis.__dogfoodHealthExt?.focusWatch;
+        if (!fw) return;
+        fw.spuriousFocusEvents = [];
+        fw.unexpectedShowEvents = [];
+        fw.fullscreenChanges = [];
+        fw.active = true;
+      });
+      const fwStart = Date.now();
+      await page.waitForTimeout(2500);
+      const fwObservedMs = Date.now() - fwStart;
+      const fwData = await app.evaluate(() => {
+        const fw = globalThis.__dogfoodHealthExt?.focusWatch;
+        if (!fw) {
+          return {
+            spuriousFocusEvents: [],
+            unexpectedShowEvents: [],
+            extraWindowsCreated: [],
+            fullscreenChanges: [],
+          };
+        }
+        fw.active = false;
         return {
-          spuriousFocusEvents: [],
-          unexpectedShowEvents: [],
-          extraWindowsCreated: [],
-          fullscreenChanges: [],
+          spuriousFocusEvents: [...fw.spuriousFocusEvents],
+          unexpectedShowEvents: [...fw.unexpectedShowEvents],
+          extraWindowsCreated: [...fw.extraWindowsCreated],
+          fullscreenChanges: [...fw.fullscreenChanges],
         };
-      }
-      fw.active = false;
-      return {
-        spuriousFocusEvents: [...fw.spuriousFocusEvents],
-        unexpectedShowEvents: [...fw.unexpectedShowEvents],
-        extraWindowsCreated: [...fw.extraWindowsCreated],
-        fullscreenChanges: [...fw.fullscreenChanges],
+      });
+      focusWatchMetric = {
+        spuriousFocusEvents: fwData.spuriousFocusEvents,
+        unexpectedShowEvents: fwData.unexpectedShowEvents,
+        visibleExtraWindows: fwData.extraWindowsCreated.filter((w) => w.visible),
+        allExtraWindowsCount: fwData.extraWindowsCreated.length,
+        fullscreenChanges: fwData.fullscreenChanges,
+        observedMs: fwObservedMs,
       };
-    });
-    focusWatchMetric = {
-      spuriousFocusEvents: fwData.spuriousFocusEvents,
-      unexpectedShowEvents: fwData.unexpectedShowEvents,
-      visibleExtraWindows: fwData.extraWindowsCreated.filter((w) => w.visible),
-      allExtraWindowsCount: fwData.extraWindowsCreated.length,
-      fullscreenChanges: fwData.fullscreenChanges,
-      observedMs: fwObservedMs,
-    };
-    await mainWin
-      .evaluate((w) => {
-        w.focus?.();
-      })
-      .catch(() => {});
-    await page.waitForTimeout(150);
-  } catch {
-    /* Keep focusWatchMetric defaults if blur/focus unsupported */
+      await mainWin
+        .evaluate((w) => {
+          w.focus?.();
+        })
+        .catch(() => {});
+      await page.waitForTimeout(150);
+    } catch {
+      /* Keep focusWatchMetric defaults if blur/focus unsupported */
+    } finally {
+      await page.evaluate(() => {
+        window.__dogfoodPerfPaused = false;
+      }).catch(() => {});
+    }
   }
 
   // Test BOTH Applications AND Shortlisted <select> dropdown stability under active load (#2)
   await setDogfoodHealthPhase(app, "gate_a:dropdown_stability");
   const dropdownScreens = [];
-  for (const targetScreen of ["Applications", "Shortlisted"]) {
+  const dropdownTargetScreens = !runInv("gate_a_dropdown_stability")
+    ? []
+    : Array.isArray(areas)
+      ? [
+          ...(areas.includes("applications") ? ["Applications"] : []),
+          ...(areas.includes("shortlisted") ? ["Shortlisted"] : []),
+        ]
+      : ["Applications", "Shortlisted"];
+  for (const targetScreen of dropdownTargetScreens) {
     await navTo(page, targetScreen).catch(() => {});
     await page.waitForTimeout(300);
 
@@ -2941,7 +4139,10 @@ export async function runGateA_ActiveLoad({
 
     const holdCheck = await page.evaluate(async (preferStatus) => {
       const selects = [...document.querySelectorAll("main select")].filter(
-        (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+        (el) =>
+          !el.closest('[data-kept-route="hidden"], [inert]') &&
+          (el.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) ??
+            el.offsetParent !== null),
       );
       const sel =
         (preferStatus
@@ -3076,6 +4277,7 @@ export async function runGateA_ActiveLoad({
   let dailyRunRequired = true;
   let dailyRunDetail = "Daily run verified on Home";
   let dailyRunMetric = null;
+  if (runInv("gate_a_daily_run_honest_progress")) {
   try {
     await navTo(page, "Home");
     await page.waitForTimeout(400);
@@ -3303,6 +4505,7 @@ export async function runGateA_ActiveLoad({
     dailyRunStatus = "FAIL";
     dailyRunDetail = `Daily run probe error: ${error instanceof Error ? error.message : String(error)}`;
   }
+  }
 
   // Stop background search cleanly & settle so memory/process ceiling measures post-load settle too
   await setDogfoodHealthPhase(app, "gate_a:settle");
@@ -3374,9 +4577,13 @@ export async function runGateA_ActiveLoad({
         0,
         Math.round(((perf.cls ?? 0) - sinceCls) * 10000) / 10000,
       );
+      const slowestEvents = [...events]
+        .sort((a, b) => b.dur - a.dur)
+        .slice(0, 8);
       return {
         count: durations.length,
         durations,
+        slowestEvents,
         longTaskCount: longTasks.length,
         longestTaskMs: longTasks.length
           ? Math.round(Math.max(...longTasks.map((t) => t.dur)))
@@ -3430,10 +4637,11 @@ export async function runGateA_ActiveLoad({
   }
 
   if (screenshotsDir) {
+    const tagPrefix = screenshotTag ? `${screenshotTag}-` : "";
     await captureWindowPng(
       app,
       page,
-      path.join(screenshotsDir, "gate-a-active-load.png"),
+      path.join(screenshotsDir, `gate-a-${tagPrefix}active-load.png`),
     ).catch(() => {});
   }
 
@@ -3521,6 +4729,7 @@ export async function runGateA_ActiveLoad({
       metric: {
         interactionP95Ms: interactionP95Ms ?? "unavailable",
         interactions: rendererMetrics.count,
+        slowestEvents: rendererMetrics.slowestEvents ?? [],
         longTasks: rendererMetrics.longTaskCount,
         longestTaskMs: rendererMetrics.longestTaskMs,
         loafCount: rendererMetrics.loafCount,
@@ -3582,12 +4791,13 @@ export async function runGateA_ActiveLoad({
   const testedDropdowns = dropdownScreens.filter((s) => s.tested);
   const allTestedOk =
     testedDropdowns.length > 0 && testedDropdowns.every((s) => s.ok);
+  const expectedDropdownCount = dropdownTargetScreens.length;
   let dropdownStatus = "PASS";
   if (isFreshStart && testedDropdowns.length === 0) {
     dropdownStatus = "UNEXERCISED";
   } else if (testedDropdowns.length === 0) {
     dropdownStatus = isSyntheticSeed ? "FAIL" : "UNEXERCISED";
-  } else if (isSyntheticSeed && !isFreshStart && testedDropdowns.length < 2) {
+  } else if (isSyntheticSeed && !isFreshStart && testedDropdowns.length < expectedDropdownCount) {
     dropdownStatus = "FAIL";
   } else if (!allTestedOk) {
     dropdownStatus = "FAIL";
@@ -3699,7 +4909,7 @@ export async function runGateA_ActiveLoad({
     }),
   );
 
-  return results;
+  return inScope ? results.filter((r) => inScope.has(r.id)) : results;
 }
 
 // ============================================================================
@@ -3708,13 +4918,36 @@ export async function runGateA_ActiveLoad({
 export async function runGateB_ControlCrawler({
   app,
   page,
+  areas = null,
+  dataDir = null,
   isSyntheticSeed = true,
   seedInfo = null,
   screenshotsDir,
 }) {
   const results = [];
+  const inScope = Array.isArray(areas) ? getInScopeInvariantIds(areas) : null;
+  const runInv = (id) => !inScope || inScope.has(id);
+
+  // Reconcile the synthetic kitchen-sink job's saved cover letter so it always
+  // addresses the exact seeded job title and employer (never a mismatched role).
+  if (isSyntheticSeed && seedInfo?.kitchenSinkJobId) {
+    await page
+      .evaluate(
+        async ({ jobId, text }) => {
+          await window.nestor?.jobFinder?.saveJobCoverLetter?.({ jobId, text });
+        },
+        {
+          jobId: seedInfo.kitchenSinkJobId,
+          text:
+            seedInfo.kitchenSinkCoverLetterText ||
+            DEFAULT_KITCHEN_SINK_COVER_LETTER_TEXT,
+        },
+      )
+      .catch(() => {});
+  }
 
   // --- #1: Applications -> Applying exposes Resume and Open browser ---
+  if (runInv("gate_b_01_applying_controls"))
   try {
     await navTo(page, "Applications");
     await page.waitForTimeout(450);
@@ -3802,6 +5035,11 @@ export async function runGateB_ControlCrawler({
   }
 
   // --- #3, #4, #5, #8: Needs you checks ---
+  if (
+    runInv("gate_b_08_needs_you_skip_grammar") ||
+    runInv("gate_b_03_needs_you_uppercase_choice") ||
+    runInv("gate_b_04_05_uncertain_sends_order_and_isolation")
+  )
   try {
     await navTo(page, "Needs you");
     await page.waitForTimeout(500);
@@ -4204,6 +5442,10 @@ export async function runGateB_ControlCrawler({
   }
 
   // --- #7 & #9: Shortlisted click-to-edit + Changes tab persistence ---
+  if (
+    runInv("gate_b_07_shortlisted_click_to_edit") ||
+    runInv("gate_b_09_shortlisted_changes_persistence")
+  )
   try {
     await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
@@ -4221,14 +5463,24 @@ export async function runGateB_ControlCrawler({
     }
 
     // #7: Real pointer click (NO `{ force: true }`) on `[data-resume-target-id]` inside preview iframe.
-    // Scan up to 25 rows + try Needs approval / Ready filters + alternate tab so real-profile
-    // clones reliably reach a rendered resume preview instead of falling into UNEXERCISED.
+    // Scan up to 25 rows + try Needs approval / Ready filters + alternate tab + read-only SQLite
+    // draft lookup so real-profile clones reach an actual draft instead of silently falling into UNEXERCISED.
     const iframeSearch = await findShortlistedReadyIframeTarget(page, {
       maxRows: 25,
+      dataDir,
     });
     const hasIframe = iframeSearch.hasIframe;
-    let clickToEditStatus = hasIframe ? "FAIL" : isSyntheticSeed ? "FAIL" : "UNEXERCISED";
-    let clickToEditDetail = `No visible resume preview iframe on Shortlisted (checked ${iframeSearch.rowsChecked} row(s), filter=${iframeSearch.usedFilter ?? "none"}, switchedTab=${iframeSearch.switchedTab})`;
+    const dbHasDrafts = !isSyntheticSeed && (iframeSearch.dbDraftCount ?? 0) > 0;
+    let clickToEditStatus = hasIframe
+      ? "FAIL"
+      : isSyntheticSeed
+        ? "FAIL"
+        : dbHasDrafts
+          ? "HARNESS_ERROR"
+          : "UNEXERCISED";
+    let clickToEditDetail = dbHasDrafts && !hasIframe
+      ? `HARNESS_ERROR: Cloned SQLite DB has ${iframeSearch.dbDraftCount} Shortlisted/Approved draft(s) (ids=${JSON.stringify(iframeSearch.dbDraftTargets)}) yet harness found no visible preview iframe after checking ${iframeSearch.rowsChecked} row(s), filter=${iframeSearch.usedFilter ?? "none"}, switchedTab=${iframeSearch.switchedTab}`
+      : `No visible resume preview iframe on Shortlisted (checked ${iframeSearch.rowsChecked} row(s), filter=${iframeSearch.usedFilter ?? "none"}, switchedTab=${iframeSearch.switchedTab}, dbDrafts=${iframeSearch.dbDraftCount ?? "n/a"}, dataLacksState=${!dbHasDrafts})`;
     if (hasIframe) {
       const frame = page.frameLocator("main iframe:visible").first();
       const targetEl = frame.locator("[data-resume-target-id]").first();
@@ -4299,11 +5551,14 @@ export async function runGateB_ControlCrawler({
     results.push(
       makeGateResult("gate_b_07_shortlisted_click_to_edit", {
         status: clickToEditStatus,
-        required: isSyntheticSeed || hasIframe,
+        required: isSyntheticSeed || hasIframe || dbHasDrafts,
         metric: {
           hasIframe,
           rowsChecked: iframeSearch.rowsChecked,
           matchedRowIndex: iframeSearch.matchedRowIndex,
+          usedSqlGuidedSearch: iframeSearch.usedSqlGuidedSearch ?? false,
+          dbDraftCount: iframeSearch.dbDraftCount ?? null,
+          dataLacksState: !hasIframe && !isSyntheticSeed && !dbHasDrafts,
           status: clickToEditStatus,
         },
         threshold:
@@ -4354,15 +5609,28 @@ export async function runGateB_ControlCrawler({
         }),
       );
     } else {
+      const dbHasMultipleDrafts =
+        !isSyntheticSeed && (iframeSearch.dbDraftCount ?? 0) >= 2;
       results.push(
         makeGateResult("gate_b_09_shortlisted_changes_persistence", {
-          status: isSyntheticSeed ? "FAIL" : "UNEXERCISED",
-          required: isSyntheticSeed,
-          metric: { hasChangesTab, rowCount },
+          status: isSyntheticSeed
+            ? "FAIL"
+            : dbHasMultipleDrafts
+              ? "HARNESS_ERROR"
+              : "UNEXERCISED",
+          required: isSyntheticSeed || dbHasMultipleDrafts,
+          metric: {
+            hasChangesTab,
+            rowCount,
+            dbDraftCount: iframeSearch.dbDraftCount ?? null,
+            dataLacksState: !isSyntheticSeed && !dbHasMultipleDrafts,
+          },
           threshold: "Changes tab persists across Shortlisted job switches",
           detail: isSyntheticSeed
             ? `Changes tab (${hasChangesTab}) or >= 2 Shortlisted rows (${rowCount}) missing in synthetic seed`
-            : `Fewer than 2 Shortlisted drafts with Changes in real-profile clone (UNEXERCISED; covered by --quick seed)`,
+            : dbHasMultipleDrafts
+              ? `HARNESS_ERROR: Cloned SQLite DB has ${iframeSearch.dbDraftCount} drafts yet Changes tab (${hasChangesTab}) or >= 2 rows (${rowCount}) were not exercised`
+              : `Confirmed 0-1 Shortlisted drafts in cloned DB (dbDraftCount=${iframeSearch.dbDraftCount ?? 0}, dataLacksState=true; covered by synthetic seed)`,
         }),
       );
     }
@@ -4386,6 +5654,7 @@ export async function runGateB_ControlCrawler({
   }
 
   // --- #12: Profile suggestions: hide ghost null cards + Edit this focuses real form input ---
+  if (runInv("gate_b_12_profile_suggestions_clean_and_focus"))
   try {
     await navTo(page, "Profile");
     await page.waitForTimeout(500);
@@ -4488,6 +5757,7 @@ export async function runGateB_ControlCrawler({
   }
 
   // --- #18: Settings scroll-spy tabs keep aria-current="location" 1.5s after click ---
+  if (runInv("gate_b_18_settings_tab_scroll_spy"))
   try {
     await navTo(page, "Settings");
     await page.waitForTimeout(450);
@@ -4591,27 +5861,40 @@ export async function runGateB_ControlCrawler({
   }
 
   // --- post-install #4 & #5: Sub-500ms transition flicker + pagination pointer stability ---
+  if (runInv("gate_b_transition_stability"))
   try {
     await ensureAssistantClosed(page);
     await setWindowContentSize(app, page, 1280, 720);
 
+    const runShortlistTransition = !Array.isArray(areas) || areas.includes("shortlisted");
+    const runSitesPagerTransition = !Array.isArray(areas) || areas.includes("job-sites");
+    const runOpeningsPagerTransition = !Array.isArray(areas) || areas.includes("assistant");
+
     // Part A (#5): Shortlisted job-switch 500ms flicker probe (Job 1 -> Job 2 -> Job 1)
     const shortlistProbe = {
       tested: false,
-      skippedReason: null,
+      skippedReason: runShortlistTransition ? null : "out_of_area_scope",
       job1Id: null,
       job2Id: null,
+      dbDraftCount: null,
+      harnessMissingDraft: false,
       transitions: [],
       ok: true,
     };
 
+    if (runShortlistTransition) {
     await navTo(page, "Shortlisted");
     await page.waitForTimeout(450);
     await ensureShortlistedPopulatedTab(page);
 
     const firstReady = await findShortlistedReadyIframeTarget(page, {
       maxRows: 25,
+      dataDir,
     });
+    shortlistProbe.dbDraftCount = firstReady.dbDraftCount ?? null;
+    if (!firstReady.hasIframe && !isSyntheticSeed && (firstReady.dbDraftCount ?? 0) > 0) {
+      shortlistProbe.harnessMissingDraft = true;
+    }
     if (firstReady.hasIframe && firstReady.matchedRowId) {
       const job1Id = firstReady.matchedRowId;
       // Pick a distinct second ready row visible in the SAME current list view
@@ -4874,15 +6157,17 @@ export async function runGateB_ControlCrawler({
       shortlistProbe.skippedReason = "no_ready_shortlisted_iframe";
       if (isSyntheticSeed) shortlistProbe.ok = false;
     }
+    }
 
     // Part B (#4): Pagination pointer-stability check
     // Sub-probe B1: Profile > Job sites (`Next sites` / `Previous sites`)
     const sitesPagerProbe = {
       tested: false,
-      skippedReason: null,
+      skippedReason: runSitesPagerTransition ? null : "out_of_area_scope",
       steps: [],
       ok: true,
     };
+    if (runSitesPagerTransition) {
     await navTo(page, "Profile");
     await page.waitForTimeout(350);
     if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
@@ -4949,14 +6234,16 @@ export async function runGateB_ControlCrawler({
       sitesPagerProbe.skippedReason = "job_sites_tab_not_found";
       if (isSyntheticSeed) sitesPagerProbe.ok = false;
     }
+    }
 
     // Sub-probe B2: Assistant CheckedOpenings (`Next openings` clicked twice)
     const openingsPagerProbe = {
       tested: false,
-      status: "skipped_no_card",
+      status: runOpeningsPagerTransition ? "skipped_no_card" : "out_of_area_scope",
       steps: [],
       ok: true,
     };
+    if (runOpeningsPagerTransition)
     try {
       const assistantToggle = page
         .locator(
@@ -5077,18 +6364,20 @@ export async function runGateB_ControlCrawler({
       shortlistProbe.tested || sitesPagerProbe.tested || openingsPagerProbe.tested;
     const allOk =
       shortlistProbe.ok && sitesPagerProbe.ok && openingsPagerProbe.ok;
-    const transitionStatus = !anyExercised
-      ? isSyntheticSeed
-        ? "FAIL"
-        : "UNEXERCISED"
-      : allOk
-        ? "PASS"
-        : "FAIL";
+    const transitionStatus = shortlistProbe.harnessMissingDraft
+      ? "HARNESS_ERROR"
+      : !anyExercised
+        ? isSyntheticSeed
+          ? "FAIL"
+          : "UNEXERCISED"
+        : allOk
+          ? "PASS"
+          : "FAIL";
 
     results.push(
       makeGateResult("gate_b_transition_stability", {
         status: transitionStatus,
-        required: isSyntheticSeed || anyExercised,
+        required: isSyntheticSeed || anyExercised || shortlistProbe.harnessMissingDraft,
         metric: {
           shortlistProbe,
           sitesPagerProbe,
@@ -5096,7 +6385,7 @@ export async function runGateB_ControlCrawler({
         },
         threshold:
           "Shortlisted job switch: 0 [data-resume-content] remounts, 0 blank/skeleton frames, 0 missing-iframe frames, <= 12px bounce over 500ms; pagination: <= 2px button pointer drift and <= 8px card-top drift",
-        detail: `shortlist(${shortlistProbe.tested ? shortlistProbe.transitions.map((t) => `${t.label}:ok=${t.ok},remount=${t.contentRemounted},skel=${t.skeletonFrames},noIframe=${t.noVisibleIframeFrames},bounce=${t.maxTopBouncePx}px`).join("; ") : shortlistProbe.skippedReason}); sitesPager(${sitesPagerProbe.tested ? sitesPagerProbe.steps.map((s) => `${s.action}:${s.driftPx}px`).join(", ") : sitesPagerProbe.skippedReason}); openingsPager(${openingsPagerProbe.status}${openingsPagerProbe.steps.length ? ":" + openingsPagerProbe.steps.map((s) => `#${s.click}(btn=${s.btnDriftPx}px,card=${s.cardTopDriftPx}px)`).join(",") : ""})`,
+        detail: `shortlist(${shortlistProbe.tested ? shortlistProbe.transitions.map((t) => `${t.label}:ok=${t.ok},remount=${t.contentRemounted},skel=${t.skeletonFrames},noIframe=${t.noVisibleIframeFrames},bounce=${t.maxTopBouncePx}px`).join("; ") : shortlistProbe.harnessMissingDraft ? `HARNESS_ERROR:dbDraftCount=${shortlistProbe.dbDraftCount}_no_iframe` : shortlistProbe.skippedReason}); sitesPager(${sitesPagerProbe.tested ? sitesPagerProbe.steps.map((s) => `${s.action}:${s.driftPx}px`).join(", ") : sitesPagerProbe.skippedReason}); openingsPager(${openingsPagerProbe.status}${openingsPagerProbe.steps.length ? ":" + openingsPagerProbe.steps.map((s) => `#${s.click}(btn=${s.btnDriftPx}px,card=${s.cardTopDriftPx}px)`).join(",") : ""})`,
       }),
     );
   } catch (error) {
@@ -5112,7 +6401,7 @@ export async function runGateB_ControlCrawler({
     );
   }
 
-  return results;
+  return inScope ? results.filter((r) => inScope.has(r.id)) : results;
 }
 
 // ============================================================================
@@ -5121,30 +6410,41 @@ export async function runGateB_ControlCrawler({
 export async function runGateC_GeometryVisual({
   app,
   page,
+  areas = null,
+  dataDir = null,
   isSyntheticSeed = true,
   screenshotsDir,
+  screenshotTag = null,
 }) {
   const results = [];
+  const inScope = Array.isArray(areas) ? getInScopeInvariantIds(areas) : null;
+  const runInv = (id) => !inScope || inScope.has(id);
+  const tagPrefix = screenshotTag ? `${screenshotTag}-` : "";
 
   // Capture Home & Find jobs baseline at 1280x720 with Assistant sidebar closed
   await setWindowContentSize(app, page, 1280, 720);
   await ensureAssistantClosed(page);
-  if (screenshotsDir) {
-    await navTo(page, "Home").catch(() => {});
-    await captureWindowPng(
-      app,
-      page,
-      path.join(screenshotsDir, "gate-c-home-1280x720.png"),
-    ).catch(() => {});
-    await navTo(page, "Find jobs").catch(() => {});
-    await captureWindowPng(
-      app,
-      page,
-      path.join(screenshotsDir, "gate-c-find-jobs-1280x720.png"),
-    ).catch(() => {});
+  if (screenshotsDir && (!Array.isArray(areas) || areas.includes("home") || areas.includes("find-jobs"))) {
+    if (!Array.isArray(areas) || areas.includes("home")) {
+      await navTo(page, "Home").catch(() => {});
+      await captureWindowPng(
+        app,
+        page,
+        path.join(screenshotsDir, `gate-c-${tagPrefix}home-1280x720.png`),
+      ).catch(() => {});
+    }
+    if (!Array.isArray(areas) || areas.includes("find-jobs")) {
+      await navTo(page, "Find jobs").catch(() => {});
+      await captureWindowPng(
+        app,
+        page,
+        path.join(screenshotsDir, `gate-c-${tagPrefix}find-jobs-1280x720.png`),
+      ).catch(() => {});
+    }
   }
 
   // --- #10: Shortlisted worst-case paper visible height at 1280x720 & 1440x900 ---
+  if (runInv("gate_c_10_shortlisted_paper_height"))
   try {
     await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
@@ -5166,6 +6466,7 @@ export async function runGateC_GeometryVisual({
       (await page.locator("main iframe:visible").count()) > 0 ||
       (await page.locator("main [data-resume-writing]:visible").count()) > 0;
 
+    let paperIframeSearch = null;
     // If a stacked detail sheet is already open with a resume preview, measure it
     // directly instead of trying to click list rows behind the overlay.
     const sheetState = await getDetailSheetOverlayState(page);
@@ -5191,9 +6492,12 @@ export async function runGateC_GeometryVisual({
       await activateResumeTab();
 
       // On real-profile clones, row #0 can be queued/waiting without an iframe;
-      // scan up to 25 rows + ready filters + alternate tab so we measure an actual rendered resume preview.
+      // scan up to 25 rows + ready filters + alternate tab + SQL-guided lookup so we measure an actual rendered resume preview.
       if (!isSyntheticSeed && !(await hasVisiblePaperTarget())) {
-        await findShortlistedReadyIframeTarget(page, { maxRows: 25 });
+        paperIframeSearch = await findShortlistedReadyIframeTarget(page, {
+          maxRows: 25,
+          dataDir,
+        });
       }
     }
 
@@ -5201,8 +6505,13 @@ export async function runGateC_GeometryVisual({
     // (eligibility + stopReason + aggressiveReview + employerNeedsYou + cover letter!)
     const banners = await page.evaluate(() => {
       const vis = (sel) => {
-        const el = document.querySelector(sel);
-        return Boolean(el && (el.checkVisibility?.() ?? el.offsetParent !== null));
+        const el = [...document.querySelectorAll(sel)].find(
+          (node) =>
+            !node.closest('[data-kept-route="hidden"], [inert]') &&
+            (node.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) ??
+              node.offsetParent !== null),
+        );
+        return Boolean(el);
       };
       const mainText = document.querySelector("main")?.innerText ?? "";
       return {
@@ -5215,27 +6524,21 @@ export async function runGateC_GeometryVisual({
       };
     });
 
-    const measurements = [];
-    for (const [w, h] of [
-      [1280, 720],
-      [1440, 900],
-    ]) {
-      await setWindowContentSize(app, page, w, h);
-      await page.waitForTimeout(450);
-      const shotPath = screenshotsDir
-        ? path.join(screenshotsDir, `gate-c-shortlisted-${w}x${h}.png`)
-        : null;
-      if (shotPath) {
-        await captureWindowPng(app, page, shotPath).catch(() => {});
-      }
-      const geom = await page.evaluate(() => {
+    const measureVisibleResumePaper = async () =>
+      page.evaluate(() => {
         const vh = window.innerHeight;
         const iframe = [...document.querySelectorAll("main iframe")].find(
-          (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+          (el) =>
+            !el.closest('[data-kept-route="hidden"], [inert]') &&
+            el.getAttribute("aria-hidden") !== "true" &&
+            (el.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) ??
+              el.offsetParent !== null),
         );
         const target =
           iframe ??
-          document.querySelector("main [data-resume-writing]") ??
+          [...document.querySelectorAll("main [data-resume-writing]")].find(
+            (el) => !el.closest('[data-kept-route="hidden"], [inert]'),
+          ) ??
           null;
         if (!target) return { found: false, vh, visibleHeight: 0, ratio: 0 };
         const rect = target.getBoundingClientRect();
@@ -5262,32 +6565,168 @@ export async function runGateC_GeometryVisual({
           ratio: vh > 0 ? Math.round((visibleHeight / vh) * 1000) / 1000 : 0,
         };
       });
+
+    const measurements = [];
+    let longTitleMeasurement = null;
+    for (const [w, h] of [
+      [1280, 720],
+      [1440, 900],
+    ]) {
+      await setWindowContentSize(app, page, w, h);
+      await page.waitForTimeout(450);
+      const shotPath = screenshotsDir
+        ? path.join(screenshotsDir, `gate-c-shortlisted-${w}x${h}.png`)
+        : null;
+      if (shotPath) {
+        await captureWindowPng(app, page, shotPath).catch(() => {});
+      }
+      const geom = await measureVisibleResumePaper();
       measurements.push({ viewport: `${w}x${h}`, ...geom, screenshot: shotPath });
+
+      // D4 long-title guard at 1280x720: also verify that any taller/2-line title row
+      // (`titleHeight >= 34px`) among the first 4 visible Shortlisted rows keeps its
+      // visible resume paper >= 55% vh (>= 396px), then restore row 0 / initial selection.
+      if (w === 1280 && h === 720 && !(await getDetailSheetOverlayState(page)).covering) {
+        const rowScan = await page
+          .evaluate(() => {
+            const rows = [
+              ...document.querySelectorAll(
+                "main [data-list-row-id]:not([data-exiting])",
+              ),
+            ].filter(
+              (el) =>
+                !el.closest('[data-kept-route="hidden"], [inert]') &&
+                (el.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) ??
+                  el.offsetParent !== null),
+            );
+            const selectedRow = rows.find(
+              (r) =>
+                r.getAttribute("data-selected") === "true" ||
+                Boolean(r.querySelector('[aria-current="true"]')),
+            );
+            const initialRowId = selectedRow?.getAttribute("data-list-row-id") ?? rows[0]?.getAttribute("data-list-row-id") ?? null;
+            const candidates = rows
+              .slice(0, 4)
+              .map((row, index) => {
+                const rowId = row.getAttribute("data-list-row-id");
+                const selected = row === selectedRow;
+                const titleEl =
+                  row.querySelector("[data-row-title]") ??
+                  row.querySelector("strong");
+                const titleHeight = titleEl
+                  ? Math.round(titleEl.getBoundingClientRect().height * 10) / 10
+                  : 0;
+                const titleText = (titleEl?.textContent || "")
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 120);
+                return { index, rowId, selected, titleHeight, titleText };
+              })
+              .filter((r) => !r.selected && r.rowId && r.titleHeight >= 34)
+              .sort((a, b) => b.titleHeight - a.titleHeight);
+            return { initialRowId, candidates };
+          })
+          .catch(() => ({ initialRowId: null, candidates: [] }));
+
+        if (rowScan.candidates.length > 0) {
+          let clickedOtherRow = false;
+          for (const cand of rowScan.candidates) {
+            const candRow = page
+              .locator(`main [data-list-row-id="${cand.rowId}"]:visible`)
+              .first();
+            if ((await candRow.count()) === 0) continue;
+            await candRow.click({ timeout: 5_000 }).catch(() => {});
+            clickedOtherRow = true;
+            await page.waitForTimeout(450);
+            await activateResumeTab();
+            await page.waitForTimeout(250);
+            const candGeom = await measureVisibleResumePaper();
+            if (candGeom.found) {
+              const candShotPath =
+                screenshotsDir &&
+                (candGeom.visibleHeight < 396 || candGeom.ratio < 0.55)
+                  ? path.join(
+                      screenshotsDir,
+                      "gate-c-shortlisted-long-title-1280x720.png",
+                    )
+                  : null;
+              if (candShotPath) {
+                await captureWindowPng(app, page, candShotPath).catch(() => {});
+              }
+              longTitleMeasurement = {
+                viewport: "1280x720 (long-title)",
+                rowId: cand.rowId,
+                titleHeight: cand.titleHeight,
+                titleText: cand.titleText,
+                ...candGeom,
+                screenshot: candShotPath,
+              };
+              break;
+            }
+          }
+          if (clickedOtherRow) {
+            const restoreRow = rowScan.initialRowId
+              ? page
+                  .locator(
+                    `main [data-list-row-id="${rowScan.initialRowId}"]:visible`,
+                  )
+                  .first()
+              : page.locator("main [data-list-row-id]:visible").first();
+            const fallbackRow = page
+              .locator("main [data-list-row-id]:visible")
+              .first();
+            if ((await restoreRow.count()) > 0) {
+              await restoreRow.click({ timeout: 5_000 }).catch(() => {});
+            } else if ((await fallbackRow.count()) > 0) {
+              await fallbackRow.click({ timeout: 5_000 }).catch(() => {});
+            }
+            await page.waitForTimeout(450);
+            await activateResumeTab();
+          }
+        }
+      }
     }
 
     const anyFound = measurements.some((m) => m.found);
     const heightOk = measurements.every(
       (m) => m.found && m.visibleHeight >= 380 && m.ratio >= 0.55,
     );
+    const longTitleOk =
+      !longTitleMeasurement?.found ||
+      (longTitleMeasurement.visibleHeight >= 396 &&
+        longTitleMeasurement.ratio >= 0.55);
     const bannersAllActive =
       banners.eligibility &&
       banners.stopReason &&
       banners.aggressiveReview &&
       banners.employerNeedsYou;
 
+    const dbProbeForPaper = !isSyntheticSeed
+      ? (paperIframeSearch ?? queryShortlistedDraftTargets(dataDir))
+      : null;
+    const dbDraftCount =
+      dbProbeForPaper?.dbDraftCount ?? dbProbeForPaper?.totalDrafts ?? 0;
+    const dbHasDrafts = !isSyntheticSeed && dbDraftCount > 0;
+
     let paperStatus = "PASS";
     if (!anyFound) {
-      paperStatus = isSyntheticSeed ? "FAIL" : "UNEXERCISED";
-    } else if (!heightOk || (isSyntheticSeed && !bannersAllActive)) {
+      paperStatus = isSyntheticSeed
+        ? "FAIL"
+        : dbHasDrafts
+          ? "HARNESS_ERROR"
+          : "UNEXERCISED";
+    } else if (!heightOk || !longTitleOk || (isSyntheticSeed && !bannersAllActive)) {
       paperStatus = "FAIL";
     }
 
     results.push(
       makeGateResult("gate_c_10_shortlisted_paper_height", {
         status: paperStatus,
-        required: isSyntheticSeed || anyFound,
+        required: isSyntheticSeed || anyFound || dbHasDrafts,
         metric: {
           banners,
+          dbDraftCount: !isSyntheticSeed ? dbDraftCount : null,
+          dataLacksState: !anyFound && !isSyntheticSeed && !dbHasDrafts,
           measurements: measurements.map(
             ({ viewport, visibleHeight, vh, ratio }) => ({
               viewport,
@@ -5296,16 +6735,35 @@ export async function runGateC_GeometryVisual({
               ratio,
             }),
           ),
+          longTitleMeasurement: longTitleMeasurement
+            ? {
+                viewport: longTitleMeasurement.viewport,
+                rowId: longTitleMeasurement.rowId,
+                titleHeight: longTitleMeasurement.titleHeight,
+                titleText: longTitleMeasurement.titleText,
+                visibleHeight: longTitleMeasurement.visibleHeight,
+                vh: longTitleMeasurement.vh,
+                ratio: longTitleMeasurement.ratio,
+              }
+            : null,
         },
         threshold:
-          ">= 55% of viewport height AND >= 380px at 1280x720+ with all worst-case banners active",
-        detail: `${measurements
-          .map(
-            (m) =>
-              `${m.viewport}: ${m.visibleHeight}px / ${m.vh}px (${Math.round(m.ratio * 100)}%)`,
-          )
-          .join("; ")} | banners(elig=${banners.eligibility}, stop=${banners.stopReason}, aggr=${banners.aggressiveReview}, empNY=${banners.employerNeedsYou}, stale=${banners.staleQueued}, cover=${banners.coverLetterMentioned})`,
-        evidence: measurements[0]?.screenshot ?? null,
+          ">= 55% of viewport height AND >= 380px at 1280x720+ with all worst-case banners active (and >= 55% / >= 396px on any 2-line title row >= 34px in first 4 rows at 1280x720)",
+        detail:
+          !anyFound && dbHasDrafts
+            ? `HARNESS_ERROR: Cloned SQLite DB has ${dbDraftCount} Shortlisted/Approved draft(s) yet harness found no visible resume paper target`
+            : `${measurements
+                .map(
+                  (m) =>
+                    `${m.viewport}: ${m.visibleHeight}px / ${m.vh}px (${Math.round(m.ratio * 100)}%)`,
+                )
+                .join("; ")}${
+                longTitleMeasurement
+                  ? `; longTitle(${longTitleMeasurement.titleHeight}px): ${longTitleMeasurement.visibleHeight}px / ${longTitleMeasurement.vh}px (${Math.round(longTitleMeasurement.ratio * 100)}%)`
+                  : ""
+              } | banners(elig=${banners.eligibility}, stop=${banners.stopReason}, aggr=${banners.aggressiveReview}, empNY=${banners.employerNeedsYou}, stale=${banners.staleQueued}, cover=${banners.coverLetterMentioned})`,
+        evidence:
+          longTitleMeasurement?.screenshot ?? measurements[0]?.screenshot ?? null,
       }),
     );
   } catch (error) {
@@ -5321,6 +6779,7 @@ export async function runGateC_GeometryVisual({
   }
 
   // --- #11: Applications stage pills at 1280x720 ---
+  if (runInv("gate_c_11_applications_stage_pills"))
   try {
     await setWindowContentSize(app, page, 1280, 720);
     await navTo(page, "Applications");
@@ -5389,6 +6848,7 @@ export async function runGateC_GeometryVisual({
   }
 
   // --- #16: Profile -> Background structure (Projects, Links, Languages, no X | X, no duplicate URLs) ---
+  if (runInv("gate_c_16_profile_background_structure"))
   try {
     await navTo(page, "Profile");
     await page.waitForTimeout(350);
@@ -5503,7 +6963,7 @@ export async function runGateC_GeometryVisual({
     await setWindowContentSize(app, page, 1280, 720);
     await ensureAssistantClosed(page);
 
-    const screensToCrawl = [
+    const allCrawlScreens = [
       "Home",
       "Find jobs",
       "Shortlisted",
@@ -5512,23 +6972,56 @@ export async function runGateC_GeometryVisual({
       "Profile",
       "Settings",
     ];
+    let screensToCrawl = allCrawlScreens;
+    if (Array.isArray(areas) && areas.length > 0) {
+      const areaScreens = new Set(
+        areas
+          .flatMap((id) => DOGFOOD_AREA_MAP[id]?.screens ?? [])
+          .filter((s) => allCrawlScreens.includes(s)),
+      );
+      if (areaScreens.size > 0) {
+        screensToCrawl = allCrawlScreens.filter((s) => areaScreens.has(s));
+      } else {
+        screensToCrawl = ["Home"];
+      }
+    }
+    const activeAreas =
+      Array.isArray(areas) && areas.length > 0 ? new Set(areas) : null;
+    const hasArea = (areaId) => !activeAreas || activeAreas.has(areaId);
     const devTextFindings = [];
+    const rawDevTextScreensChecked = [];
     const overflowScreens = [];
     const wheelScrollChecks = [];
     const collectedBanners = [];
     const listViewportHeights = [];
     const occlusionFindings = [];
     const occlusionScreensChecked = [];
+    const occlusionEvalErrors = [];
     const listRowFindings = [];
     const listPackingFindings = [];
     const listPaintFindings = [];
     const listScreensChecked = [];
+    const listEvalErrors = [];
+    const contrastFindings = [];
+    const contrastScreensChecked = [];
+    const contrastEvalErrors = [];
     let listPngRegionsChecked = 0;
+    const controlOverlapFindings = [];
     const rowmateParityFindings = [];
+    const clickableTargetFindings = [];
     const choiceCardParityFindings = [];
     const dividerClearanceFindings = [];
+    const scrollSpyFindings = [];
     const geometryScreensChecked = [];
+    const geometryEvalErrors = [];
     const scrollVoidChecks = [];
+    const scrollVoidEvalErrors = [];
+    const truncationFindings = [];
+    const truncationScreensChecked = [];
+    const truncationEvalErrors = [];
+    const surfaceCalmFindings = [];
+    const surfaceCalmScreensChecked = [];
+    const surfaceCalmEvalErrors = [];
     const populatedListScreens = new Set([
       "Find jobs",
       "Shortlisted",
@@ -5537,9 +7030,9 @@ export async function runGateC_GeometryVisual({
     ]);
 
     const runOcclusionAudit = async (label) => {
-      occlusionScreensChecked.push(label);
-      const findings = await page
-        .evaluate(() => {
+      let findings;
+      try {
+        findings = await page.evaluate(() => {
           const main = document.querySelector("main");
           if (!main) return [];
           const isVisible = (el) => {
@@ -5677,17 +7170,315 @@ export async function runGateC_GeometryVisual({
               });
             }
           }
+
+          // 4) Check inner scroll-container & card bottom clipping on visible interactive buttons/controls
+          // (catches clipped card actions like Profile > Job sites `Set up with AI` / `Sign in yourself`)
+          const cardControls = [
+            ...main.querySelectorAll('button, a[href], [role="button"]'),
+          ].filter(isVisible);
+          for (const btn of cardControls) {
+            if (btn.closest('nav[aria-label*="pages" i], nav[aria-label="Site pages"]')) {
+              continue;
+            }
+            // Scrollable virtualized/flow list rows naturally cross the bottom fold of
+            // their scroll container; inner-container clipping targets action controls
+            // in cards/toolbars/detail panes rather than list items waiting below fold.
+            if (btn.closest("[data-list-row-id]")) {
+              continue;
+            }
+            const rect = btn.getBoundingClientRect();
+            if (rect.width < 12 || rect.height < 14) continue;
+            if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+            let clipAnc = null;
+            for (let cur = btn.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+              const st = getComputedStyle(cur);
+              if (/(auto|scroll)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 24) {
+                // Inside a genuinely scrollable container (beyond a tight ~24px edge clip);
+                // outer overflow-hidden frames above it are normal pane boundaries.
+                break;
+              }
+              if (/(hidden|clip|auto|scroll)/.test(st.overflowY)) {
+                const pr = cur.getBoundingClientRect();
+                if (pr.height > 0 && rect.top < pr.bottom - 2 && rect.bottom > pr.bottom + 2) {
+                  const isHiddenClip = /(hidden|clip)/.test(st.overflowY);
+                  const isUnscrolledBarelyOverflow =
+                    /(auto|scroll)/.test(st.overflowY) &&
+                    cur.scrollTop <= 2 &&
+                    cur.scrollHeight <= cur.clientHeight + 24;
+                  if (isHiddenClip || isUnscrolledBarelyOverflow) {
+                    clipAnc = {
+                      el: cur,
+                      bottom: pr.bottom,
+                      overflowY: st.overflowY,
+                      scrollHeight: Math.round(cur.scrollHeight),
+                      clientHeight: Math.round(cur.clientHeight),
+                    };
+                    break;
+                  }
+                }
+              }
+            }
+            if (clipAnc) {
+              const name = (btn.innerText || btn.getAttribute("aria-label") || btn.tagName)
+                .trim()
+                .replace(/\s+/g, " ")
+                .slice(0, 50);
+              issues.push({
+                kind: "inner_container_bottom_clipped",
+                control: `${btn.tagName.toLowerCase()}("${name}")`,
+                btnTop: Math.round(rect.top),
+                btnBottom: Math.round(rect.bottom),
+                clipBottom: Math.round(clipAnc.bottom),
+                overflowY: clipAnc.overflowY,
+                scrollHeight: clipAnc.scrollHeight,
+                clientHeight: clipAnc.clientHeight,
+              });
+            }
+          }
+
+          // 5) Check sticky ancestors INSIDE <main> slicing headings or controls underneath
+          // (catches Settings > Applying sticky tab bar slicing its section heading / first line!)
+          const innerStickies = [...main.querySelectorAll("*")]
+            .filter((el) => {
+              if (!isVisible(el)) return false;
+              const st = getComputedStyle(el);
+              if (st.position !== "sticky") return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 100 && r.height >= 20 && r.top >= 0 && r.bottom <= window.innerHeight * 0.5;
+            })
+            .map((el) => ({ el, rect: el.getBoundingClientRect() }));
+
+          if (innerStickies.length > 0) {
+            const stickyTargets = [
+              ...main.querySelectorAll('h1, h2, h3, legend, button, input:not([type="hidden"]), select'),
+            ].filter(isVisible);
+            for (const target of stickyTargets) {
+              const rect = target.getBoundingClientRect();
+              if (rect.width < 12 || rect.height < 10) continue;
+              for (const stItem of innerStickies) {
+                if (stItem.el === target || stItem.el.contains(target) || target.contains(stItem.el)) {
+                  continue;
+                }
+                const horizOverlap =
+                  Math.min(rect.right, stItem.rect.right) - Math.max(rect.left, stItem.rect.left);
+                if (horizOverlap <= 8) continue;
+                // Flag mid-element top slicing by the sticky bar (e.g., heading sliced in half by sticky tabs)
+                const slicedPx = Math.round((stItem.rect.bottom - rect.top) * 10) / 10;
+                const isMidElementSlice =
+                  slicedPx > 2 &&
+                  rect.top >= stItem.rect.top - 2 &&
+                  rect.bottom > stItem.rect.bottom + 2;
+                if (!isMidElementSlice) continue;
+                const scroller = getNearestScroller(target);
+                const isHeading = /^H[1-3]$|^LEGEND$/i.test(target.tagName);
+                // Always flag un-scrolled containers OR freshly anchored headings sliced mid-line
+                if (scroller.scrollTop <= 2 || isHeading) {
+                  const name = (
+                    target.getAttribute("aria-label") ||
+                    target.innerText ||
+                    target.textContent ||
+                    target.tagName
+                  )
+                    .trim()
+                    .replace(/\s+/g, " ")
+                    .slice(0, 50);
+                  issues.push({
+                    kind: "sticky_ancestor_occlusion",
+                    mask: `sticky:${stItem.el.tagName.toLowerCase()}`,
+                    control: `${target.tagName.toLowerCase()}("${name}")`,
+                    occludedPx: slicedPx,
+                    controlTop: Math.round(rect.top),
+                    maskBottom: Math.round(stItem.rect.bottom),
+                  });
+                  break;
+                }
+              }
+            }
+          }
           return issues;
-        })
-        .catch(() => []);
+        });
+      } catch (err) {
+        occlusionEvalErrors.push({
+          screen: label,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      occlusionScreensChecked.push(label);
       for (const issue of findings) {
         occlusionFindings.push({ screen: label, ...issue });
       }
     };
 
+    const runTextContrastAudit = async (label, theme = "light") => {
+      let findings;
+      try {
+        findings = await page.evaluate((activeTheme) => {
+          const roots = [
+            document.querySelector("main"),
+            document.querySelector('aside[data-assistant-sidebar]'),
+          ].filter(Boolean);
+          if (roots.length === 0) return [];
+
+          const parseRgb = (raw) => {
+            const s = String(raw || "").trim().toLowerCase();
+            if (!s || s === "transparent" || s === "none") {
+              return { r: 0, g: 0, b: 0, a: 0 };
+            }
+            const m =
+              /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/i.exec(
+                s,
+              );
+            if (m) {
+              const aRaw = m[4] === undefined ? 1 : Number(m[4]);
+              return {
+                r: Number(m[1]),
+                g: Number(m[2]),
+                b: Number(m[3]),
+                a: m[5] === "%" ? aRaw / 100 : aRaw,
+              };
+            }
+            const sm =
+              /^color\(srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)(?:\s*\/\s*([0-9.]+)(%?))?\s*\)$/i.exec(
+                s,
+              );
+            if (sm) {
+              const aRaw = sm[4] === undefined ? 1 : Number(sm[4]);
+              return {
+                r: Number(sm[1]) * 255,
+                g: Number(sm[2]) * 255,
+                b: Number(sm[3]) * 255,
+                a: sm[5] === "%" ? aRaw / 100 : aRaw,
+              };
+            }
+            return null;
+          };
+
+          const blend = (fg, bg) => {
+            const a = Math.max(0, Math.min(1, fg.a));
+            return {
+              r: fg.r * a + bg.r * (1 - a),
+              g: fg.g * a + bg.g * (1 - a),
+              b: fg.b * a + bg.b * (1 - a),
+              a: 1,
+            };
+          };
+
+          const relLum = (c) => {
+            const lin = (v) => {
+              const s = Math.max(0, Math.min(1, v / 255));
+              return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+          };
+
+          const contrast = (fg, bg) => {
+            const l1 = relLum(fg);
+            const l2 = relLum(bg);
+            const hi = Math.max(l1, l2);
+            const lo = Math.min(l1, l2);
+            return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+          };
+
+          const baseFallback =
+            activeTheme === "dark"
+              ? { r: 15, g: 17, b: 23, a: 1 }
+              : { r: 255, g: 255, b: 255, a: 1 };
+
+          const getEffectiveBg = (el) => {
+            const layers = [];
+            for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+              const st = getComputedStyle(cur);
+              if (st.backgroundImage && st.backgroundImage !== "none") {
+                return null;
+              }
+              const parsed = parseRgb(st.backgroundColor);
+              if (parsed && parsed.a > 0.01) {
+                layers.push(parsed);
+                if (parsed.a >= 0.99) break;
+              }
+            }
+            let acc = baseFallback;
+            for (let i = layers.length - 1; i >= 0; i -= 1) {
+              acc = blend(layers[i], acc);
+            }
+            return acc;
+          };
+
+          const issues = [];
+          const seenKeys = new Set();
+          for (const root of roots) {
+            if (root.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              continue;
+            }
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const text = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+              if (text.length < 2) continue;
+              const el = node.parentElement;
+              if (!el) continue;
+              if (
+                el.closest(
+                  '[data-kept-route="hidden"], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled, svg, script, style',
+                )
+              ) {
+                continue;
+              }
+              if (!(el.checkVisibility?.() ?? el.offsetParent !== null)) continue;
+              const rect = el.getBoundingClientRect();
+              if (rect.width < 4 || rect.height < 6) continue;
+              if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+              const st = getComputedStyle(el);
+              const opacity = parseFloat(st.opacity || "1");
+              if (opacity <= 0.1) continue;
+              const fgRaw = parseRgb(st.color);
+              const bgEff = getEffectiveBg(el);
+              if (!fgRaw || !bgEff) continue;
+              const fgEff = blend({ ...fgRaw, a: fgRaw.a * opacity }, bgEff);
+              const fontSizePx = parseFloat(st.fontSize || "14") || 14;
+              const fontWeight = parseInt(st.fontWeight || "400", 10) || 400;
+              const isLarge = fontSizePx >= 24 || (fontSizePx >= 18.66 && fontWeight >= 700);
+              const minRatio = isLarge ? 3.0 : 4.5;
+              const ratio = contrast(fgEff, bgEff);
+              if (ratio < minRatio - 0.05) {
+                const key = `${el.tagName}|${Math.round(fgEff.r)},${Math.round(fgEff.g)},${Math.round(fgEff.b)}|${Math.round(bgEff.r)},${Math.round(bgEff.g)},${Math.round(bgEff.b)}|${text.slice(0, 32)}`;
+                if (seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                issues.push({
+                  theme: activeTheme,
+                  tag: el.tagName.toLowerCase(),
+                  text: text.slice(0, 60),
+                  fg: `rgb(${Math.round(fgEff.r)}, ${Math.round(fgEff.g)}, ${Math.round(fgEff.b)})`,
+                  bg: `rgb(${Math.round(bgEff.r)}, ${Math.round(bgEff.g)}, ${Math.round(bgEff.b)})`,
+                  ratio,
+                  threshold: minRatio,
+                  fontSizePx: Math.round(fontSizePx * 10) / 10,
+                  fontWeight,
+                });
+                if (issues.length >= 20) return issues;
+              }
+            }
+          }
+          return issues;
+        }, theme);
+      } catch (err) {
+        contrastEvalErrors.push({
+          screen: `${label}[${theme}]`,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      contrastScreensChecked.push(`${label}[${theme}]`);
+      for (const issue of findings) {
+        contrastFindings.push({ screen: label, ...issue });
+      }
+    };
+
     const runListPaintAndPackingAudit = async (label) => {
-      const domAudit = await page
-        .evaluate(() => {
+      let domAudit;
+      try {
+        domAudit = await page.evaluate(() => {
           const main = document.querySelector("main");
           if (!main) return { hasListPane: false };
           const listPanes = [...main.querySelectorAll("section")].filter(
@@ -5745,6 +7536,10 @@ export async function runGateC_GeometryVisual({
               if (text.length === 0) continue;
               const clipped = getVisibleClippedRect(bar);
               if (clipped.width >= 20 && clipped.height >= 12) {
+                const textSampleWidth = Math.min(
+                  clipped.width,
+                  Math.max(160, text.length * 18),
+                );
                 paintTargets.push({
                   kind: "list_status_header",
                   pane: paneLabel,
@@ -5752,7 +7547,7 @@ export async function runGateC_GeometryVisual({
                   rect: {
                     x: clipped.x,
                     y: clipped.y,
-                    width: clipped.width,
+                    width: textSampleWidth,
                     height: clipped.height,
                   },
                 });
@@ -5902,8 +7697,14 @@ export async function runGateC_GeometryVisual({
             packingIssues,
             paintTargets,
           };
-        })
-        .catch(() => ({ hasListPane: false }));
+        });
+      } catch (err) {
+        listEvalErrors.push({
+          screen: label,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
 
       if (!domAudit.hasListPane) return;
       listScreensChecked.push(label);
@@ -5942,12 +7743,37 @@ export async function runGateC_GeometryVisual({
       }
     };
 
-    const runGeometryAndDividerAudit = async (label) => {
-      geometryScreensChecked.push(label);
-      const audit = await page
-        .evaluate(() => {
+    const runGeometryAndDividerAudit = async (
+      label,
+      { includeAssistant = false } = {},
+    ) => {
+      let audit;
+      try {
+        audit = await page.evaluate(({ includeAssistantPanel }) => {
           const main = document.querySelector("main");
-          if (!main) return { rowmates: [], choiceCards: [], dividers: [] };
+          if (!main) {
+            return {
+              controls: [],
+              rowmates: [],
+              smallTargets: [],
+              choiceCards: [],
+              dividers: [],
+            };
+          }
+          const roots = [main];
+          if (includeAssistantPanel) {
+            const assistantEl = document.querySelector(
+              'aside[data-assistant-sidebar], aside[aria-label="Assistant"]',
+            );
+            if (assistantEl) roots.push(assistantEl);
+          }
+          const queryAllRoots = (selector) => {
+            const out = [];
+            for (const root of roots) {
+              for (const el of root.querySelectorAll(selector)) out.push(el);
+            }
+            return out;
+          };
           const isVisible = (el) => {
             if (!el || el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
               return false;
@@ -5959,69 +7785,281 @@ export async function runGateC_GeometryVisual({
             return st.display !== "none" && st.visibility !== "hidden";
           };
 
+          const isSrOnly = (el, rect, st) => {
+            if (rect.width <= 1 && rect.height <= 1) return true;
+            if (st.clip === "rect(0px, 0px, 0px, 0px)" || st.clipPath === "inset(50%)") {
+              return true;
+            }
+            return el.classList?.contains("sr-only") ?? false;
+          };
+
+          const describeControl = (el) => {
+            const tag = el.tagName.toLowerCase();
+            const role = el.getAttribute("role");
+            const slot = el.getAttribute("data-slot");
+            const prefix = slot || role || tag;
+            const name = (
+              el.getAttribute("aria-label") ||
+              el.innerText ||
+              el.getAttribute("placeholder") ||
+              el.id ||
+              ""
+            )
+              .trim()
+              .replace(/\s+/g, " ")
+              .slice(0, 40);
+            return `${prefix}(${name})`;
+          };
+
           const rowmates = [];
+          const smallTargets = [];
           const choiceCards = [];
           const dividers = [];
 
-          // 1) Rowmate Input/Select + Button height parity (<= 2px)
-          const fields = [
-            ...main.querySelectorAll(
-              'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), select',
-            ),
-          ].filter(isVisible);
-          const buttons = [...main.querySelectorAll("button")].filter(isVisible);
-          const seenPairs = new Set();
+          // 0) Collect visible interactive controls for physical sibling overlap sensor (K2, S1)
+          const overlapSelector =
+            'button, a[href], input:not([type="hidden"]), select, [role="button"], [role="tab"], [role="combobox"], [role="radio"]';
+          const overlapNodeMap = new Map();
+          const rawOverlapEls = queryAllRoots(overlapSelector).filter((el) => {
+            if (!isVisible(el)) return false;
+            return true;
+          });
+          rawOverlapEls.forEach((el, idx) => overlapNodeMap.set(el, idx));
 
-          for (const field of fields) {
-            const fr = field.getBoundingClientRect();
-            if (fr.width < 12 || fr.height < 16) continue;
-            const fCenterY = (fr.top + fr.bottom) / 2;
-            const fParent = field.parentElement;
-            const fGrandParent = fParent?.parentElement ?? null;
+          const surfaceIndexMap = new Map();
+          let nextSurfaceIdx = 1;
+          const getElSurfaceTag = (el, prefix) => {
+            let tag = surfaceIndexMap.get(el);
+            if (!tag) {
+              tag = `${prefix}#${nextSurfaceIdx++}`;
+              surfaceIndexMap.set(el, tag);
+            }
+            return tag;
+          };
 
-            for (const btn of buttons) {
-              const br = btn.getBoundingClientRect();
-              if (br.width < 12 || br.height < 16) continue;
-              // Must share a nearby horizontal flex/grid row container
-              const sharesContainer =
-                btn.parentElement === fParent ||
-                (fGrandParent &&
-                  fGrandParent.contains(btn) &&
-                  /flex|grid/.test(getComputedStyle(fGrandParent).display));
-              if (!sharesContainer) continue;
-              // Skip icon-only buttons (no visible text) or tiny pill badges
-              const btnText = (btn.innerText || "").trim();
-              if (!btnText) continue;
-              const btnStyle = getComputedStyle(btn);
-              if (br.height <= 24 && parseFloat(btnStyle.borderRadius || "0") >= 99) {
-                continue;
+          const computeSurfaceId = (el) => {
+            const rootSurface = el.closest(
+              'aside[data-assistant-sidebar], aside[aria-label="Assistant"]',
+            )
+              ? "assistant"
+              : "main";
+            const overlay = el.closest(
+              '[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-overlay-panel]',
+            );
+            const parts = [overlay ? getElSurfaceTag(overlay, "overlay") : rootSurface];
+            // Separate distinct positioned z-index layers (e.g. sticky headers, z-10 quick-action buttons
+            // layered over a full-row SelectableRow, or input clear buttons) so controls in the SAME
+            // surface/layer are checked against each other without false-positiving across stacked layers.
+            for (
+              let cur = el;
+              cur && cur !== document.body && cur !== overlay;
+              cur = cur.parentElement
+            ) {
+              const cst = getComputedStyle(cur);
+              if (cst.position === "fixed" || cst.position === "sticky") {
+                parts.push(getElSurfaceTag(cur, cst.position));
+                break;
               }
-              const bCenterY = (br.top + br.bottom) / 2;
-              if (Math.abs(fCenterY - bCenterY) > 4) continue;
-              const gapRight = br.left - fr.right;
-              const gapLeft = fr.left - br.right;
+              if (
+                cst.position !== "static" &&
+                cst.zIndex !== "auto" &&
+                Number(cst.zIndex) > 0
+              ) {
+                parts.push(getElSurfaceTag(cur, `z${cst.zIndex}`));
+                break;
+              }
+            }
+            return parts.join(">");
+          };
+
+          const controls = [];
+          for (const el of rawOverlapEls) {
+            const rect = el.getBoundingClientRect();
+            const st = getComputedStyle(el);
+            if (isSrOnly(el, rect, st)) continue;
+            if (rect.width < 4 || rect.height < 4) continue;
+            if (
+              rect.bottom <= 0 ||
+              rect.top >= window.innerHeight ||
+              rect.right <= 0 ||
+              rect.left >= window.innerWidth
+            ) {
+              continue;
+            }
+            // Intersect with overflow-clipping ancestors so scrolled-off controls don't false-positive
+            let left = Math.max(0, rect.left);
+            let top = Math.max(0, rect.top);
+            let right = Math.min(window.innerWidth, rect.right);
+            let bottom = Math.min(window.innerHeight, rect.bottom);
+            for (
+              let cur = el.parentElement;
+              cur && cur !== document.body;
+              cur = cur.parentElement
+            ) {
+              const cst = getComputedStyle(cur);
+              if (/(hidden|clip|auto|scroll)/.test(cst.overflowX)) {
+                const cr = cur.getBoundingClientRect();
+                left = Math.max(left, cr.left);
+                right = Math.min(right, cr.right);
+              }
+              if (/(hidden|clip|auto|scroll)/.test(cst.overflowY)) {
+                const cr = cur.getBoundingClientRect();
+                top = Math.max(top, cr.top);
+                bottom = Math.min(bottom, cr.bottom);
+              }
+            }
+            if (right - left < 4 || bottom - top < 4) continue;
+            const ancestorIds = [];
+            for (
+              let cur = el.parentElement;
+              cur && cur !== document.body;
+              cur = cur.parentElement
+            ) {
+              const ancId = overlapNodeMap.get(cur);
+              if (ancId !== undefined) ancestorIds.push(ancId);
+            }
+            controls.push({
+              id: overlapNodeMap.get(el),
+              label: describeControl(el),
+              left,
+              top,
+              right,
+              bottom,
+              surfaceId: computeSurfaceId(el),
+              ancestorIds,
+            });
+          }
+
+          // 1) Broadened horizontal rowmate parity (K2): height delta <= 2px & center-Y delta <= 2px
+          // Covers native input/select, Radix combobox, radio, tab, SegmentedControl, and button<->button pairs.
+          const rowmateSelector = [
+            'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"])',
+            "select",
+            '[role="combobox"]',
+            '[role="radio"]',
+            '[role="tab"]',
+            '[data-slot="segmented-control"]',
+            "button",
+          ].join(", ");
+
+          const rawRowmateEls = queryAllRoots(rowmateSelector).filter(
+            (el) => {
+              if (!isVisible(el)) return false;
+              // Skip ChoiceCard radio buttons (checked separately by ChoiceCards parity)
+              if (el.matches('button[role="radio"]') && el.closest('[role="radiogroup"]')) {
+                return false;
+              }
+              // Skip Radix checkboxes and switches (square/toggle state controls, matching native input[type="checkbox"])
+              if (el.matches('button[role="checkbox"], button[role="switch"]')) {
+                return false;
+              }
+              // Skip buttons nested INSIDE a SegmentedControl (measure the SegmentedControl box itself)
+              const seg = el.closest('[data-slot="segmented-control"]');
+              if (seg && seg !== el) return false;
+              // Skip list-row buttons/checkboxes and table-cell links
+              if (el.closest("[data-list-row-id], td, th")) return false;
+              return true;
+            },
+          );
+
+          const rowmateItems = [];
+          for (const el of rawRowmateEls) {
+            const rect = el.getBoundingClientRect();
+            const st = getComputedStyle(el);
+            if (isSrOnly(el, rect, st)) continue;
+            if (rect.width < 12 || rect.height < 16) continue;
+            if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+            if (st.display === "inline") continue;
+            // Skip tiny pill badges (<= 24px rounded-full) and bare icon-only buttons
+            const isButton = el.tagName === "BUTTON" && !el.hasAttribute("role");
+            const text = (el.innerText || "").trim();
+            if (
+              isButton &&
+              rect.height <= 24 &&
+              parseFloat(st.borderRadius || "0") >= 99
+            ) {
+              continue;
+            }
+            if (isButton && !text) continue;
+            rowmateItems.push({
+              el,
+              rect,
+              centerY: (rect.top + rect.bottom) / 2,
+              parent: el.parentElement,
+              grandParent: el.parentElement?.parentElement ?? null,
+            });
+          }
+
+          const seenPairs = new Set();
+          for (let i = 0; i < rowmateItems.length; i += 1) {
+            const a = rowmateItems[i];
+            for (let j = i + 1; j < rowmateItems.length; j += 1) {
+              const b = rowmateItems[j];
+              if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+              const sharesDirectParent = a.parent && a.parent === b.parent;
+              const sharesFlexGrandParent =
+                (a.grandParent &&
+                  a.grandParent.contains(b.el) &&
+                  /flex|grid/.test(getComputedStyle(a.grandParent).display)) ||
+                (b.grandParent &&
+                  b.grandParent.contains(a.el) &&
+                  /flex|grid/.test(getComputedStyle(b.grandParent).display));
+              if (!sharesDirectParent && !sharesFlexGrandParent) continue;
+
+              const deltaCenterY = Math.round(Math.abs(a.centerY - b.centerY) * 10) / 10;
+              if (deltaCenterY > 4) continue;
+
+              const gapRight = b.rect.left - a.rect.right;
+              const gapLeft = a.rect.left - b.rect.right;
               const horizGap =
                 gapRight >= -2 ? gapRight : gapLeft >= -2 ? gapLeft : Infinity;
               if (horizGap > 40) continue;
 
-              const pairKey = `${Math.round(fr.left)}:${Math.round(fr.top)}|${Math.round(br.left)}:${Math.round(br.top)}`;
+              const pairKey = `${Math.round(a.rect.left)}:${Math.round(a.rect.top)}|${Math.round(b.rect.left)}:${Math.round(b.rect.top)}`;
               if (seenPairs.has(pairKey)) continue;
               seenPairs.add(pairKey);
 
-              const deltaH = Math.round(Math.abs(fr.height - br.height) * 10) / 10;
-              if (deltaH > 2) {
+              const deltaH = Math.round(Math.abs(a.rect.height - b.rect.height) * 10) / 10;
+              if (deltaH > 2 || deltaCenterY > 2) {
                 rowmates.push({
-                  field: `${field.tagName.toLowerCase()}(${(field.getAttribute("aria-label") || field.getAttribute("placeholder") || field.id || "").slice(0, 40)})`,
-                  button: btnText.replace(/\s+/g, " ").slice(0, 40),
-                  fieldHeight: Math.round(fr.height * 10) / 10,
-                  buttonHeight: Math.round(br.height * 10) / 10,
+                  field: describeControl(a.el),
+                  button: describeControl(b.el),
+                  fieldHeight: Math.round(a.rect.height * 10) / 10,
+                  buttonHeight: Math.round(b.rect.height * 10) / 10,
                   deltaH,
+                  deltaCenterY,
                 });
               }
             }
           }
 
-          // 2) Adjacent side-by-side ChoiceCards ([role="radiogroup"]) height & bottom-edge parity (<= 2px)
+          // 2) Clickable target floor (K3: >= 24x24px with >= 23px subpixel tolerance)
+          const targetEls = [
+            ...main.querySelectorAll(
+              'button, [role="button"], [role="tab"], [role="combobox"], select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"])',
+            ),
+          ].filter(isVisible);
+          for (const el of targetEls) {
+            if (el.tagName === "A") continue;
+            if (el.matches(":disabled, [aria-disabled='true']")) continue;
+            if (el.closest("[data-list-row-id]")) continue;
+            if (el.hasAttribute("data-handoff-link")) continue;
+            const rect = el.getBoundingClientRect();
+            const st = getComputedStyle(el);
+            if (isSrOnly(el, rect, st)) continue;
+            if (rect.width === 0 && rect.height === 0) continue;
+            if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+            if (st.display === "inline") continue;
+            if (rect.width < 23 || rect.height < 23) {
+              smallTargets.push({
+                control: describeControl(el),
+                width: Math.round(rect.width * 10) / 10,
+                height: Math.round(rect.height * 10) / 10,
+              });
+            }
+          }
+
+          // 3) Adjacent side-by-side ChoiceCards ([role="radiogroup"]) height & bottom-edge parity (K4, <= 2px)
           const radioGroups = [...main.querySelectorAll('[role="radiogroup"]')]
             .filter(isVisible)
             .map((group) => {
@@ -6076,42 +8114,93 @@ export async function runGateC_GeometryVisual({
             }
           }
 
-          // 3) Divider clearance (#8): controls above a top-bordered sibling keep >= 4px clearance
-          const stackContainers = new Set();
-          for (const el of main.querySelectorAll('[data-resume-pane="edit"]')) {
-            if (isVisible(el)) stackContainers.add(el);
-          }
-          for (const el of main.querySelectorAll("div, section")) {
-            if (!isVisible(el)) continue;
-            const cls = typeof el.className === "string" ? el.className : "";
-            if (cls.includes("[&>*+*]:border-t") || cls.includes("divide-y")) {
-              stackContainers.add(el);
-            }
-          }
-          for (const container of stackContainers) {
-            const children = [...container.children].filter(isVisible);
+          // 4) Divider clearance (S3): detect computed borderTopWidth / borderBottomWidth
+          // on vertically stacked siblings inside <main> and enforce >= 4px clearance on BOTH sides.
+          const formControlSelector =
+            'select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, [role="combobox"]';
+          const dividerContainers = [...main.querySelectorAll("div, section, form, fieldset, article")].filter(
+            (el) => {
+              if (!isVisible(el)) return false;
+              if (el.closest('table, [role="tablist"], [data-slot="segmented-control"]')) {
+                return false;
+              }
+              return el.children.length >= 2;
+            },
+          );
+          const seenDividerChecks = new Set();
+          for (const container of dividerContainers) {
+            const children = [...container.children].filter(
+              (ch) => isVisible(ch) && !ch.matches("[data-list-row-id]"),
+            );
             for (let i = 0; i + 1 < children.length; i += 1) {
               const prev = children[i];
               const next = children[i + 1];
-              const nextBorderTop = parseFloat(getComputedStyle(next).borderTopWidth || "0");
-              if (nextBorderTop < 0.5) continue;
-              const nextTop = next.getBoundingClientRect().top;
-              const prevControls = [
-                ...prev.querySelectorAll(
-                  'select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])',
-                ),
-              ].filter(isVisible);
+              if (prev.matches(formControlSelector) || next.matches(formControlSelector)) {
+                continue;
+              }
+              const pr = prev.getBoundingClientRect();
+              const nr = next.getBoundingClientRect();
+              if (pr.height < 8 || nr.height < 8) continue;
+              // Vertically stacked siblings only
+              if (nr.top < pr.bottom - 2) continue;
+              const horizOverlap =
+                Math.min(pr.right, nr.right) - Math.max(pr.left, nr.left);
+              if (horizOverlap < 24) continue;
+
+              const prevStyle = getComputedStyle(prev);
+              const nextStyle = getComputedStyle(next);
+              const hasTopBorder =
+                parseFloat(nextStyle.borderTopWidth || "0") >= 0.5 &&
+                nextStyle.borderTopStyle !== "none";
+              const hasBottomBorder =
+                parseFloat(prevStyle.borderBottomWidth || "0") >= 0.5 &&
+                prevStyle.borderBottomStyle !== "none";
+              if (!hasTopBorder && !hasBottomBorder) continue;
+
+              const dividerY = hasTopBorder ? nr.top : pr.bottom;
+              const containerLabel =
+                container.getAttribute("data-resume-pane") ||
+                container.getAttribute("aria-label") ||
+                container.getAttribute("data-testid") ||
+                "divider-stack";
+
+              // Above divider
+              const prevControls = [...prev.querySelectorAll(formControlSelector)].filter(
+                isVisible,
+              );
               for (const ctrl of prevControls) {
                 const cr = ctrl.getBoundingClientRect();
-                if (cr.height < 12) continue;
-                const clearancePx = Math.round((nextTop - cr.bottom) * 10) / 10;
+                if (cr.height < 12 || cr.bottom > dividerY + 2) continue;
+                const clearancePx = Math.round((dividerY - cr.bottom) * 10) / 10;
                 if (clearancePx < 4) {
+                  const key = `above|${Math.round(cr.left)}:${Math.round(cr.bottom)}|${Math.round(dividerY)}`;
+                  if (seenDividerChecks.has(key)) continue;
+                  seenDividerChecks.add(key);
                   dividers.push({
-                    container:
-                      container.getAttribute("data-resume-pane") ||
-                      container.getAttribute("aria-label") ||
-                      "divider-stack",
-                    control: `${ctrl.tagName.toLowerCase()}(${(ctrl.getAttribute("aria-label") || ctrl.closest("label")?.textContent?.trim() || ctrl.id || "").replace(/\s+/g, " ").slice(0, 40)})`,
+                    container: containerLabel,
+                    side: "above",
+                    control: describeControl(ctrl),
+                    clearancePx,
+                  });
+                }
+              }
+
+              // Below divider
+              const nextControls = [...next.querySelectorAll(formControlSelector)].filter(
+                isVisible,
+              );
+              for (const ctrl of nextControls) {
+                const cr = ctrl.getBoundingClientRect();
+                if (cr.height < 12 || cr.top < dividerY - 2) continue;
+                const clearancePx = Math.round((cr.top - dividerY) * 10) / 10;
+                if (clearancePx < 4) {
+                  const key = `below|${Math.round(cr.left)}:${Math.round(cr.top)}|${Math.round(dividerY)}`;
+                  if (seenDividerChecks.has(key)) continue;
+                  seenDividerChecks.add(key);
+                  dividers.push({
+                    container: containerLabel,
+                    side: "below",
+                    control: describeControl(ctrl),
                     clearancePx,
                   });
                 }
@@ -6119,26 +8208,829 @@ export async function runGateC_GeometryVisual({
             }
           }
 
-          return { rowmates, choiceCards, dividers };
-        })
-        .catch(() => ({ rowmates: [], choiceCards: [], dividers: [] }));
+          return { controls, rowmates, smallTargets, choiceCards, dividers };
+        }, { includeAssistantPanel: includeAssistant });
+      } catch (err) {
+        geometryEvalErrors.push({
+          screen: label,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
 
-      for (const item of audit.rowmates ?? []) {
-        rowmateParityFindings.push({ screen: label, ...item });
+      geometryScreensChecked.push(label);
+      const geomAudit = auditControlGeometryAndDividers(audit, {
+        screenName: label,
+      });
+      for (const item of geomAudit.controlOverlaps) {
+        controlOverlapFindings.push(item);
       }
-      for (const item of audit.choiceCards ?? []) {
-        choiceCardParityFindings.push({ screen: label, ...item });
+      for (const item of geomAudit.rowmates) {
+        rowmateParityFindings.push(item);
       }
-      for (const item of audit.dividers ?? []) {
-        dividerClearanceFindings.push({ screen: label, ...item });
+      for (const item of geomAudit.smallTargets) {
+        clickableTargetFindings.push(item);
+      }
+      for (const item of geomAudit.choiceCards) {
+        choiceCardParityFindings.push(item);
+      }
+      for (const item of geomAudit.dividers) {
+        dividerClearanceFindings.push(item);
+      }
+    };
+
+    const runPrimaryTitleTruncationAudit = async (
+      label,
+      { viewportWidth = 1280 } = {},
+    ) => {
+      let snapshot;
+      try {
+        snapshot = await page.evaluate(() => {
+          const main = document.querySelector("main");
+          if (!main) return null;
+          const isVisible = (el) => {
+            if (!el || el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              return false;
+            }
+            if (typeof el.checkVisibility === "function") {
+              return el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true });
+            }
+            const st = getComputedStyle(el);
+            return st.display !== "none" && st.visibility !== "hidden";
+          };
+
+          const detailHeadings = [];
+          const detailCompanies = [];
+          const seenCompanyEls = new Set();
+
+          // 1 & 2) Selected detail <h2> and company name (outside list panes)
+          const h2s = [...main.querySelectorAll("h2")].filter((el) => {
+            if (!isVisible(el)) return false;
+            if (el.closest("section.group\\/list")) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 16 && r.height > 10 && !el.classList.contains("sr-only");
+          });
+          for (const h2 of h2s) {
+            const text = (h2.innerText || h2.textContent || "").replace(/\s+/g, " ").trim();
+            if (text.length < 4) continue;
+            const r = h2.getBoundingClientRect();
+            const st = getComputedStyle(h2);
+            const lh = parseFloat(st.lineHeight || "") || (parseFloat(st.fontSize || "16") * 1.35);
+            const lineCount = lh > 0 ? Math.max(1, Math.round(r.height / lh)) : 1;
+            detailHeadings.push({
+              text,
+              scrollWidth: h2.scrollWidth,
+              clientWidth: h2.clientWidth,
+              scrollHeight: h2.scrollHeight,
+              clientHeight: h2.clientHeight,
+              lineCount,
+            });
+
+            // Locate associated company element in the same detail header / container
+            const headerRoot = h2.closest("header") ?? h2.parentElement?.parentElement ?? h2.parentElement;
+            if (headerRoot) {
+              const companyEl =
+                headerRoot.querySelector("[data-detail-company]") ??
+                [...headerRoot.querySelectorAll("p")].find(
+                  (p) =>
+                    isVisible(p) &&
+                    !p.hasAttribute("data-open-job-scope") &&
+                    (p.textContent || "").trim().length >= 2,
+                );
+              if (companyEl && !seenCompanyEls.has(companyEl)) {
+                seenCompanyEls.add(companyEl);
+                const cText = (companyEl.innerText || companyEl.textContent || "")
+                  .replace(/\s+/g, " ")
+                  .trim();
+                const words = cText.split(/\s+/).filter(Boolean);
+                const maxWordLen = words.reduce((m, w) => Math.max(m, w.length), 0);
+                const targets = [companyEl, ...companyEl.querySelectorAll("span")].filter(
+                  (el) => isVisible(el) && el.clientWidth > 0,
+                );
+                let worst = companyEl;
+                for (const t of targets) {
+                  if (t.scrollWidth - t.clientWidth > worst.scrollWidth - worst.clientWidth) {
+                    worst = t;
+                  }
+                }
+                detailCompanies.push({
+                  text: cText,
+                  scrollWidth: worst.scrollWidth,
+                  clientWidth: worst.clientWidth,
+                  longestTokenExceedsContainer:
+                    maxWordLen * 9 > Math.max(1, worst.clientWidth),
+                });
+              }
+            }
+          }
+
+          // 3) `[data-resume-toolbar-row="actions"]` single-row height check
+          let resumeActionRow = null;
+          const actionRowEl = [...main.querySelectorAll('[data-resume-toolbar-row="actions"]')].find(
+            isVisible,
+          );
+          if (actionRowEl) {
+            const ar = actionRowEl.getBoundingClientRect();
+            resumeActionRow = { height: ar.height, width: ar.width };
+          }
+
+          // 4) `[data-list-summary]` buttons/links unclipped
+          const listSummaryControls = [];
+          const summaryEls = [...main.querySelectorAll("[data-list-summary]")].filter(isVisible);
+          for (const summary of summaryEls) {
+            for (const ctrl of summary.querySelectorAll("button, a")) {
+              if (!isVisible(ctrl)) continue;
+              const cr = ctrl.getBoundingClientRect();
+              listSummaryControls.push({
+                text: (ctrl.innerText || ctrl.textContent || "").replace(/\s+/g, " ").trim(),
+                width: cr.width,
+                scrollWidth: ctrl.scrollWidth,
+                clientWidth: ctrl.clientWidth,
+              });
+            }
+          }
+
+          // 5a) List row title container width >= 200px at 1280px+
+          const listRowTitles = [];
+          const panes = [...main.querySelectorAll("section")].filter(
+            (el) => el.classList.contains("group/list") && isVisible(el),
+          );
+          for (const pane of panes) {
+            const paneWidth = pane.getBoundingClientRect().width;
+            const rows = [
+              ...pane.querySelectorAll("[data-list-row-id]:not([data-exiting])"),
+            ]
+              .filter(isVisible)
+              .slice(0, 6);
+            for (const row of rows) {
+              const titleEl =
+                row.querySelector("[data-row-title]") ??
+                row.querySelector("strong");
+              if (!titleEl || !isVisible(titleEl)) continue;
+              const tr = titleEl.getBoundingClientRect();
+              const tst = getComputedStyle(titleEl);
+              const tText = (titleEl.textContent || "").replace(/\s+/g, " ").trim();
+              listRowTitles.push({
+                rowId: row.getAttribute("data-list-row-id") ?? "?",
+                text: tText,
+                textLength: tText.length,
+                width: tr.width,
+                paneWidth,
+                isFlexGrow: parseFloat(tst.flexGrow || "0") > 0,
+                clippedX: titleEl.scrollWidth > titleEl.clientWidth + 1,
+              });
+            }
+          }
+
+          // 5b) Visible UI text floor >= 11.9px (excluding iframe, SVG, live-assistant)
+          const smallTextNodes = [];
+          const seenSmall = new Set();
+          const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const text = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+            if (text.length < 2) continue;
+            const el = node.parentElement;
+            if (!el) continue;
+            if (
+              el.closest(
+                '[data-kept-route="hidden"], [inert], [aria-hidden="true"], svg, iframe, script, style, sub, sup, [data-live-assistant]',
+              )
+            ) {
+              continue;
+            }
+            if (!isVisible(el)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 1 || r.height <= 1) continue;
+            if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+            const st = getComputedStyle(el);
+            const fontSizePx = parseFloat(st.fontSize || "14") || 14;
+            if (fontSizePx < 11.9) {
+              const key = `${el.tagName}|${Math.round(fontSizePx * 10)}|${text.slice(0, 30)}`;
+              if (!seenSmall.has(key)) {
+                seenSmall.add(key);
+                smallTextNodes.push({
+                  tag: el.tagName.toLowerCase(),
+                  text: text.slice(0, 60),
+                  fontSizePx,
+                });
+                if (smallTextNodes.length >= 15) break;
+              }
+            }
+          }
+
+          return {
+            detailHeadings,
+            detailCompanies,
+            resumeActionRow,
+            listSummaryControls,
+            listRowTitles,
+            smallTextNodes,
+          };
+        });
+      } catch (err) {
+        truncationEvalErrors.push({
+          screen: `${label}@${viewportWidth}`,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      if (!snapshot) return;
+      truncationScreensChecked.push(`${label}@${viewportWidth}`);
+      const issues = evaluateTitleTruncationSnapshot(snapshot, {
+        screenName: label,
+        viewportWidth,
+      });
+      for (const issue of issues) {
+        truncationFindings.push(issue);
+      }
+    };
+
+    const runSurfaceCalmAudit = async (
+      label,
+      { requireVisibleNotice = false, includeAssistant = false } = {},
+    ) => {
+      let snapshot;
+      try {
+        snapshot = await page.evaluate(({ includeAssistantPanel }) => {
+          const main = document.querySelector("main");
+          if (!main) return null;
+          const roots = [main];
+          if (includeAssistantPanel) {
+            const assistantEl = document.querySelector(
+              'aside[data-assistant-sidebar], aside[aria-label="Assistant"]',
+            );
+            if (assistantEl) roots.push(assistantEl);
+          }
+          const queryAllRoots = (selector) => {
+            const out = [];
+            for (const root of roots) {
+              for (const el of root.querySelectorAll(selector)) out.push(el);
+            }
+            return out;
+          };
+          const isVisible = (el) => {
+            if (!el || el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              return false;
+            }
+            if (typeof el.checkVisibility === "function") {
+              return el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true });
+            }
+            const st = getComputedStyle(el);
+            return st.display !== "none" && st.visibility !== "hidden";
+          };
+
+          const parseRgb = (raw) => {
+            const s = String(raw || "").trim().toLowerCase();
+            if (!s || s === "transparent" || s === "none") {
+              return { r: 0, g: 0, b: 0, a: 0 };
+            }
+            const m =
+              /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/i.exec(
+                s,
+              );
+            if (m) {
+              const aRaw = m[4] === undefined ? 1 : Number(m[4]);
+              return {
+                r: Number(m[1]),
+                g: Number(m[2]),
+                b: Number(m[3]),
+                a: m[5] === "%" ? aRaw / 100 : aRaw,
+              };
+            }
+            return null;
+          };
+
+          const compositeRgb = (fg, bg) => {
+            const a = Math.max(0, Math.min(1, fg?.a ?? 1));
+            return {
+              r: fg.r * a + bg.r * (1 - a),
+              g: fg.g * a + bg.g * (1 - a),
+              b: fg.b * a + bg.b * (1 - a),
+              a: 1,
+            };
+          };
+
+          const resolveEffectiveBg = (startEl) => {
+            const chain = [];
+            for (let cur = startEl; cur; cur = cur.parentElement) {
+              const bg = parseRgb(getComputedStyle(cur).backgroundColor);
+              if (bg && bg.a > 0.01) {
+                chain.push(bg);
+                if (bg.a >= 0.99) break;
+              }
+            }
+            const isDark = document.documentElement.dataset.theme === "dark";
+            let acc = isDark
+              ? { r: 21, g: 20, b: 19, a: 1 }
+              : { r: 242, g: 240, b: 236, a: 1 };
+            for (let i = chain.length - 1; i >= 0; i -= 1) {
+              acc = compositeRgb(chain[i], acc);
+            }
+            return acc;
+          };
+
+          // Resolve `--primary-fill` and `--warning-text` from `:root` via temporary probe
+          let primaryFillRgb = null;
+          let warningTextRgb = null;
+          const probe = document.createElement("span");
+          probe.style.backgroundColor = "var(--primary-fill)";
+          probe.style.color = "var(--warning-text)";
+          probe.style.display = "none";
+          document.body.appendChild(probe);
+          try {
+            const pst = getComputedStyle(probe);
+            primaryFillRgb = parseRgb(pst.backgroundColor);
+            warningTextRgb = parseRgb(pst.color);
+          } finally {
+            probe.remove();
+          }
+
+          const isPrimaryFillColor = (bg) => {
+            if (!bg || bg.a < 0.7 || !primaryFillRgb) return false;
+            return (
+              Math.abs(bg.r - primaryFillRgb.r) <= 18 &&
+              Math.abs(bg.g - primaryFillRgb.g) <= 18 &&
+              Math.abs(bg.b - primaryFillRgb.b) <= 18
+            );
+          };
+
+          const matchesWarningTokenColor = (fg) => {
+            if (!fg || fg.a < 0.5 || !warningTextRgb) return false;
+            return (
+              Math.abs(fg.r - warningTextRgb.r) <= 16 &&
+              Math.abs(fg.g - warningTextRgb.g) <= 16 &&
+              Math.abs(fg.b - warningTextRgb.b) <= 16
+            );
+          };
+
+          // 1) Visible filled primary CTAs grouped by pane region
+          const byRegion = new Map();
+          const allButtons = [...main.querySelectorAll("button")].filter((btn) => {
+            if (!isVisible(btn)) return false;
+            if (btn.matches(":disabled, [aria-disabled='true']")) return false;
+            // Toggle switches, checkboxes, radios, and tabs are state controls,
+            // not competing primary CTA buttons.
+            if (btn.matches('[role="switch"], [role="checkbox"], [role="radio"], [role="tab"]')) {
+              return false;
+            }
+            const r = btn.getBoundingClientRect();
+            return r.width >= 16 && r.height >= 16 && r.bottom > 0 && r.top < window.innerHeight;
+          });
+          for (const btn of allButtons) {
+            const st = getComputedStyle(btn);
+            const isPrimary =
+              btn.getAttribute("data-variant") === "primary" ||
+              isPrimaryFillColor(parseRgb(st.backgroundColor));
+            if (!isPrimary) continue;
+            const regionEl =
+              btn.closest('[role="dialog"]') ??
+              btn.closest('[data-resume-pane]') ??
+              btn.closest('[data-detail-pane]') ??
+              btn.closest('[data-job-detail-id]') ??
+              btn.closest('[data-locked-screen-top]') ??
+              btn.closest('section.group\\/list') ??
+              btn.closest('article') ??
+              btn.closest('aside') ??
+              btn.closest('section[aria-label]') ??
+              btn.closest('header') ??
+              main;
+            const regionKey =
+              regionEl.getAttribute("data-resume-pane") ||
+              regionEl.getAttribute("data-detail-pane") ||
+              regionEl.getAttribute("data-job-detail-id") ||
+              regionEl.getAttribute("aria-label") ||
+              regionEl.id ||
+              regionEl.tagName.toLowerCase();
+            const bucket = byRegion.get(regionEl) ?? { region: regionKey, buttons: [] };
+            bucket.buttons.push(
+              (btn.innerText || btn.getAttribute("aria-label") || "button")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 50),
+            );
+            byRegion.set(regionEl, bucket);
+          }
+          const primaryCtasByRegion = [...byRegion.values()];
+
+          // 2) Toolbar row budget (<= 2 vertical rows at 1280x720)
+          const toolbarGroups = [];
+          const resumeRows = [...main.querySelectorAll("[data-resume-toolbar-row]")].filter(
+            isVisible,
+          );
+          if (resumeRows.length > 0) {
+            const tops = [];
+            for (const row of resumeRows) {
+              const ctrls = [
+                ...row.querySelectorAll('button, select, input:not([type="hidden"]), [data-slot="segmented-control"]'),
+              ].filter(isVisible);
+              if (ctrls.length > 0) {
+                for (const c of ctrls) tops.push(c.getBoundingClientRect().top);
+              } else {
+                tops.push(row.getBoundingClientRect().top);
+              }
+            }
+            toolbarGroups.push({ label: "resume-toolbar", tops });
+          }
+          const explicitToolbars = [
+            ...main.querySelectorAll('[role="toolbar"], [data-list-toolbar]'),
+          ].filter(isVisible);
+          for (const tb of explicitToolbars) {
+            const ctrls = [
+              ...tb.querySelectorAll('button, select, input:not([type="hidden"]), [role="combobox"], [data-slot="segmented-control"]'),
+            ].filter(isVisible);
+            if (ctrls.length >= 2) {
+              toolbarGroups.push({
+                label: tb.getAttribute("aria-label") || "toolbar",
+                tops: ctrls.map((c) => c.getBoundingClientRect().top),
+              });
+            }
+          }
+
+          // 3) Wide (>= 240x28px) yellow-on-yellow banner candidates (main + open Assistant sidebar)
+          const wideBannerCandidates = [];
+          const seenBanners = new Set();
+          const walkerEls = queryAllRoots("div, section, aside, p, header, footer");
+          for (const el of walkerEls) {
+            if (!isVisible(el)) continue;
+            if (el.closest("svg, iframe")) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 240 || r.height < 28) continue;
+            if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+            const st = getComputedStyle(el);
+            const bg = parseRgb(st.backgroundColor);
+            if (!bg || bg.a <= 0.05) continue;
+            const text = (el.innerText || "").replace(/\s+/g, " ").trim();
+            if (text.length < 3) continue;
+            let fg = parseRgb(st.color);
+            const firstTextChild = [...el.querySelectorAll("p, span, strong, div")].find(
+              (ch) =>
+                isVisible(ch) &&
+                (ch.textContent || "").trim().length >= 3 &&
+                !ch.closest("button"),
+            );
+            if (firstTextChild) {
+              const childFg = parseRgb(getComputedStyle(firstTextChild).color);
+              if (childFg && childFg.a > 0.05) fg = childFg;
+            }
+            if (!fg) continue;
+            const key = `${Math.round(r.left)}:${Math.round(r.top)}:${Math.round(r.width)}:${Math.round(r.height)}`;
+            if (seenBanners.has(key)) continue;
+            seenBanners.add(key);
+            wideBannerCandidates.push({
+              width: r.width,
+              height: r.height,
+              fg,
+              bg,
+              text: text.slice(0, 80),
+            });
+          }
+
+          // 4) Stacked full-width status/notice bars per region (C3)
+          const statusBarSelector = [
+            '[role="status"]',
+            '[role="alert"]',
+            "[data-notice-bar]",
+            "[data-shortlist-eligibility]",
+            "[data-apply-failed]",
+            "[data-aggressive-approval-banner]",
+            "[data-employer-needs-you-callout]",
+            "[data-resume-stale-banner]",
+            "[data-resume-notice]",
+          ].join(", ");
+          const rawStatusBars = [...main.querySelectorAll(statusBarSelector)].filter(
+            (el) => {
+              if (!isVisible(el)) return false;
+              if (
+                el.closest(
+                  "[data-list-row-id], [data-sonner-toaster], [data-toast-region], [data-live-assistant], [data-list-status]",
+                )
+              ) {
+                return false;
+              }
+              const r = el.getBoundingClientRect();
+              if (r.height < 24 || r.height > 140) return false;
+              if (r.bottom <= 0 || r.top >= window.innerHeight) return false;
+              const txt = (el.innerText || el.textContent || "").trim();
+              if (txt.length < 4) return false;
+              return true;
+            },
+          );
+          const statusBarSet = new Set(rawStatusBars);
+          const topLevelStatusBars = rawStatusBars.filter((el) => {
+            for (let cur = el.parentElement; cur && cur !== main; cur = cur.parentElement) {
+              if (statusBarSet.has(cur)) return false;
+            }
+            return true;
+          });
+          const statusBarsByRegionMap = new Map();
+          for (const bar of topLevelStatusBars) {
+            const regionEl =
+              bar.closest("[data-resume-pane]") ??
+              bar.closest("[data-detail-pane]") ??
+              bar.closest("[data-job-detail-id]") ??
+              bar.closest("section.group\\/list") ??
+              main;
+            const regionRect = regionEl.getBoundingClientRect();
+            const r = bar.getBoundingClientRect();
+            if (regionRect.width <= 0 || r.width < regionRect.width * 0.6) continue;
+            // Only count bars positioned above / in the upper half of their region
+            if (r.top > regionRect.top + Math.max(260, regionRect.height * 0.55)) {
+              continue;
+            }
+            const regionKey =
+              regionEl.getAttribute("data-resume-pane") ||
+              regionEl.getAttribute("data-detail-pane") ||
+              regionEl.getAttribute("data-job-detail-id") ||
+              regionEl.getAttribute("aria-label") ||
+              (regionEl.classList.contains("group/list") ? "list-pane" : null) ||
+              regionEl.tagName.toLowerCase();
+            const bucket = statusBarsByRegionMap.get(regionEl) ?? {
+              region: regionKey,
+              bars: [],
+            };
+            bucket.bars.push({
+              width: r.width,
+              containerWidth: regionRect.width,
+              height: r.height,
+              top: r.top,
+              text: (bar.innerText || bar.textContent || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 80),
+            });
+            statusBarsByRegionMap.set(regionEl, bucket);
+          }
+          const stackedStatusBarsByRegion = [...statusBarsByRegionMap.values()];
+
+          // 5) Multi-line warning-amber body prose candidates (C2: >= 80 chars & >= 40px height)
+          const amberProseCandidates = [];
+          const seenProse = new Set();
+          for (const el of queryAllRoots("p, div, span, li, dd, blockquote")) {
+            if (!isVisible(el)) continue;
+            if (el.closest("button, a, svg, iframe, [data-live-assistant], [data-list-row-id]")) {
+              continue;
+            }
+            if (el.tagName !== "P" && el.querySelector("p, div, section, ul, ol")) {
+              continue;
+            }
+            const r = el.getBoundingClientRect();
+            if (r.height < 40 || r.width < 120) continue;
+            if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+            const text = (el.innerText || "").replace(/\s+/g, " ").trim();
+            if (text.length < 80) continue;
+            const fg = parseRgb(getComputedStyle(el).color);
+            if (!fg || fg.a <= 0.1) continue;
+            const key = `${Math.round(r.left)}:${Math.round(r.top)}:${text.slice(0, 40)}`;
+            if (seenProse.has(key)) continue;
+            seenProse.add(key);
+            amberProseCandidates.push({
+              text: text.slice(0, 120),
+              textLength: text.length,
+              height: r.height,
+              fg,
+              matchesWarningToken: matchesWarningTokenColor(fg),
+            });
+          }
+
+          // 6) Unselected interactive chip/control border contrast candidates (X1 >= 3.0:1)
+          const borderedControlCandidates = [];
+          const chipControlSelector = 'button, [role="tab"], [role="radio"]';
+          for (const el of queryAllRoots(chipControlSelector)) {
+            if (!isVisible(el)) continue;
+            if (el.matches(":disabled, [aria-disabled='true']")) continue;
+            if (el.closest("[data-list-row-id], [data-live-assistant]")) continue;
+            const r = el.getBoundingClientRect();
+            // Focus on interactive chips and toolbar/action buttons (not huge card panels)
+            if (r.width < 20 || r.height < 20 || r.height > 44 || r.width > 360) {
+              continue;
+            }
+            if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+            const selected =
+              el.getAttribute("aria-pressed") === "true" ||
+              el.getAttribute("aria-selected") === "true" ||
+              el.getAttribute("aria-checked") === "true" ||
+              el.getAttribute("data-state") === "active" ||
+              el.getAttribute("data-state") === "on" ||
+              el.getAttribute("data-active") === "true";
+            if (selected) continue;
+            const st = getComputedStyle(el);
+            const hasFullBorder =
+              parseFloat(st.borderTopWidth || "0") >= 0.5 &&
+              st.borderTopStyle !== "none" &&
+              parseFloat(st.borderBottomWidth || "0") >= 0.5 &&
+              st.borderBottomStyle !== "none" &&
+              parseFloat(st.borderLeftWidth || "0") >= 0.5 &&
+              st.borderLeftStyle !== "none" &&
+              parseFloat(st.borderRightWidth || "0") >= 0.5 &&
+              st.borderRightStyle !== "none";
+            if (!hasFullBorder) continue;
+            const borderColor = parseRgb(st.borderTopColor);
+            if (!borderColor || borderColor.a <= 0.05) continue;
+            const bg = parseRgb(st.backgroundColor);
+            const parentBg = resolveEffectiveBg(el.parentElement ?? main);
+            borderedControlCandidates.push({
+              label: (
+                el.getAttribute("aria-label") ||
+                el.innerText ||
+                el.tagName
+              )
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 60),
+              selected: false,
+              borderColor,
+              bg,
+              parentBg,
+            });
+          }
+
+          // 7) Visible list row visual lines for orphan trailing middle-dot (`·`) check (D2/T4)
+          const listRowLines = [];
+          const visibleRows = [
+            ...main.querySelectorAll("[data-list-row-id]:not([data-exiting])"),
+          ]
+            .filter((row) => {
+              if (!isVisible(row)) return false;
+              const r = row.getBoundingClientRect();
+              return r.height >= 24 && r.bottom > 0 && r.top < window.innerHeight;
+            })
+            .slice(0, 20);
+          for (const row of visibleRows) {
+            const fragments = [];
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            let tn;
+            while ((tn = walker.nextNode())) {
+              const txt = (tn.nodeValue || "").replace(/\s+/g, " ").trim();
+              if (!txt) continue;
+              const pel = tn.parentElement;
+              if (!pel || !isVisible(pel)) continue;
+              if (pel.closest('[aria-hidden="true"], .sr-only')) continue;
+              const range = document.createRange();
+              range.selectNodeContents(tn);
+              const rect = range.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              fragments.push({
+                text: txt,
+                left: rect.left,
+                midY: (rect.top + rect.bottom) / 2,
+              });
+            }
+            fragments.sort((a, b) => a.midY - b.midY || a.left - b.left);
+            const lineGroups = [];
+            for (const frag of fragments) {
+              const last = lineGroups[lineGroups.length - 1];
+              if (!last || Math.abs(frag.midY - last.midY) > 4) {
+                lineGroups.push({ midY: frag.midY, items: [frag] });
+              } else {
+                last.items.push(frag);
+              }
+            }
+            const lines = lineGroups.map((grp) =>
+              grp.items
+                .sort((a, b) => a.left - b.left)
+                .map((it) => it.text)
+                .join(" ")
+                .trim(),
+            );
+            listRowLines.push({
+              rowId: row.getAttribute("data-list-row-id") ?? "?",
+              lines,
+            });
+          }
+
+          // 8) Visible small circular warning dots (`<= 10x10px`, `--warning-text` / warm amber fill)
+          //    checked for orphan status (zero visible non-empty text sibling in immediate parent container,
+          //    or paired `<FitText data-fit-none>` collapsed to empty) (C2)
+          const warningDotCandidates = [];
+          for (const el of queryAllRoots("span, div, i")) {
+            if (!isVisible(el)) continue;
+            if (el.closest("svg, iframe, [data-live-assistant]")) continue;
+            if ((el.textContent || "").trim().length > 0) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 3 || r.width > 10 || r.height < 3 || r.height > 10) {
+              continue;
+            }
+            if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+            const st = getComputedStyle(el);
+            const bg = parseRgb(st.backgroundColor);
+            if (!bg || bg.a <= 0.2) continue;
+            const radiusPx = parseFloat(st.borderTopLeftRadius || "0");
+            const isCircular =
+              Math.abs(r.width - r.height) <= 2 &&
+              radiusPx >= Math.min(r.width, r.height) * 0.4;
+            if (!isCircular) continue;
+            const matchesWarningToken = matchesWarningTokenColor(bg);
+            // Unwrap a single-child empty `<span>` alignment wrapper (e.g. `h-lh` NoteDot/WarningDot)
+            let dotUnit = el;
+            let container = el.parentElement;
+            if (
+              container &&
+              container.tagName === "SPAN" &&
+              container.children.length === 1 &&
+              (container.textContent || "").trim().length === 0 &&
+              container.parentElement
+            ) {
+              dotUnit = container;
+              container = container.parentElement;
+            }
+            if (!container) continue;
+            const dotInsideInteractive = Boolean(
+              dotUnit.closest("button, a, [role='tab']"),
+            );
+            const nextEl = dotUnit.nextElementSibling;
+            const nextSiblingFitNone = Boolean(
+              nextEl &&
+                (nextEl.hasAttribute("data-fit-none") ||
+                  Boolean(nextEl.querySelector("[data-fit-none]"))) &&
+                (nextEl.innerText || "").trim().length === 0,
+            );
+            let visibleTextSiblingCount = 0;
+            for (const node of container.childNodes) {
+              if (node === dotUnit) continue;
+              if (node.nodeType === Node.TEXT_NODE) {
+                if ((node.nodeValue || "").trim().length > 0) {
+                  visibleTextSiblingCount += 1;
+                }
+              } else if (node.nodeType === Node.ELEMENT_NODE) {
+                const sib = node;
+                if (!isVisible(sib)) continue;
+                if (sib.matches('[aria-hidden="true"], .sr-only')) continue;
+                if (
+                  !dotInsideInteractive &&
+                  sib.matches('button, input, select, textarea, [role="button"]')
+                ) {
+                  continue;
+                }
+                const sr = sib.getBoundingClientRect();
+                if (sr.width <= 0 || sr.height <= 0) continue;
+                if ((sib.innerText || "").trim().length > 0) {
+                  visibleTextSiblingCount += 1;
+                }
+              }
+            }
+            warningDotCandidates.push({
+              width: r.width,
+              height: r.height,
+              isCircular,
+              bg,
+              matchesWarningToken,
+              visibleTextSiblingCount,
+              hasVisibleTextSibling: visibleTextSiblingCount > 0,
+              nextSiblingFitNone,
+              parentTag: container.tagName.toLowerCase(),
+              context: (container.innerText || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 80),
+            });
+          }
+
+          // 9) Count visibly rendered warning/notice copy so calming never passes by deleting notices
+          const noticeEls = [
+            ...main.querySelectorAll(
+              '[role="alert"], [data-shortlist-eligibility], [data-apply-failed], [data-aggressive-approval-banner], [data-employer-needs-you-callout], [data-resume-stale-banner], [data-resume-notice]',
+            ),
+          ].filter(
+            (el) => isVisible(el) && (el.innerText || el.textContent || "").trim().length >= 4,
+          );
+
+          return {
+            primaryCtasByRegion,
+            toolbarGroups,
+            wideBannerCandidates,
+            stackedStatusBarsByRegion,
+            amberProseCandidates,
+            borderedControlCandidates,
+            listRowLines,
+            warningDotCandidates,
+            visibleNoticeCount: noticeEls.length,
+          };
+        }, { includeAssistantPanel: includeAssistant });
+      } catch (err) {
+        surfaceCalmEvalErrors.push({
+          screen: label,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      if (!snapshot) return;
+      surfaceCalmScreensChecked.push(label);
+      const issues = evaluateSurfaceCalmSnapshot(snapshot, {
+        screenName: label,
+        requireVisibleNotice,
+      });
+      for (const issue of issues) {
+        surfaceCalmFindings.push(issue);
       }
     };
 
     const runScrollVoidAudit = async (label) => {
       await resetPrimaryScrollTop(page);
       await page.waitForTimeout(200);
-      const voidMetrics = await page
-        .evaluate(() => {
+      let voidMetrics;
+      try {
+        voidMetrics = await page.evaluate(() => {
           const main = document.querySelector("main");
           if (!main) return { found: false };
           const mainRect = main.getBoundingClientRect();
@@ -6179,8 +9071,14 @@ export async function runGateC_GeometryVisual({
             limitPx,
             ok: voidPx <= limitPx,
           };
-        })
-        .catch(() => ({ found: false }));
+        });
+      } catch (err) {
+        scrollVoidEvalErrors.push({
+          screen: label,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
       scrollVoidChecks.push({ screen: label, ...voidMetrics });
     };
 
@@ -6198,7 +9096,32 @@ export async function runGateC_GeometryVisual({
           .evaluate(() => {
             const docEl = document.documentElement;
             const main = document.querySelector("main");
-            const visibleText = main?.innerText ?? document.body?.innerText ?? "";
+            // Collect visible UI text excluding <code>/<pre> blocks so genuine code snippets
+            // do not false-positive on raw snake_case enum checks.
+            const collectVisibleUiText = (rootEl) => {
+              if (!rootEl) return "";
+              const chunks = [];
+              const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+              let n;
+              while ((n = walker.nextNode())) {
+                const parent = n.parentElement;
+                if (!parent) continue;
+                if (
+                  parent.closest(
+                    'code, pre, script, style, [data-learned-site-guidance], [data-kept-route="hidden"], [inert], [aria-hidden="true"]',
+                  )
+                ) {
+                  continue;
+                }
+                if (!(parent.checkVisibility?.() ?? parent.offsetParent !== null)) continue;
+                const t = (n.nodeValue ?? "").trim();
+                if (t) chunks.push(t);
+              }
+              return chunks.join("\n");
+            };
+            const visibleText = main
+              ? collectVisibleUiText(main)
+              : (document.body?.innerText ?? "");
             const overflowX = Math.max(
               0,
               Math.round((docEl?.scrollWidth ?? 0) - (docEl?.clientWidth ?? 0)),
@@ -6283,6 +9206,7 @@ export async function runGateC_GeometryVisual({
           .catch(() => null);
 
         if (!snapshot) return;
+        rawDevTextScreensChecked.push(label);
         const hits = scanForRawDevText(snapshot.visibleText);
         if (hits.length > 0) {
           devTextFindings.push({ screen: label, hits });
@@ -6309,8 +9233,116 @@ export async function runGateC_GeometryVisual({
       await inspectScreen(screenName);
       await runOcclusionAudit(screenName);
       await runListPaintAndPackingAudit(screenName);
+      if (runInv("gate_c_control_geometry_and_dividers")) {
+        await runGeometryAndDividerAudit(screenName);
+      }
+      if (runInv("gate_c_text_contrast")) {
+        await runTextContrastAudit(screenName, "light");
+      }
+      if (
+        runInv("gate_c_primary_title_truncation") &&
+        ["Shortlisted", "Find jobs", "Applications"].includes(screenName)
+      ) {
+        await runPrimaryTitleTruncationAudit(screenName, { viewportWidth: 1280 });
+      }
+      if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
+        await runSurfaceCalmAudit(screenName, {
+          requireVisibleNotice: Boolean(
+            isSyntheticSeed && screenName === "Shortlisted",
+          ),
+        });
+      }
 
-      // Also scan Shortlisted -> Edit and Changes tabs for raw dev text, occlusion, and divider clearance (#8)
+      // Home with Assistant panel OPEN at 1280x720: catches narrow-main button collisions & Assistant surface calm (K2/S1, C1/C2)
+      if (
+        screenName === "Home" &&
+        (hasArea("home") || hasArea("assistant")) &&
+        (runInv("gate_c_control_geometry_and_dividers") ||
+          runInv("gate_c_surface_calm_and_toolbar_budget"))
+      ) {
+        const assistantToggle = page
+          .locator(
+            '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
+          )
+          .first();
+        if (
+          (await assistantToggle.count().catch(() => 0)) > 0 &&
+          (await assistantToggle.isVisible().catch(() => false))
+        ) {
+          const isOpenNow =
+            (await assistantToggle.getAttribute("aria-pressed").catch(() => null)) ===
+            "true";
+          if (!isOpenNow) {
+            await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(400);
+          }
+          if (runInv("gate_c_control_geometry_and_dividers")) {
+            await runGeometryAndDividerAudit("Home:AssistantOpen", {
+              includeAssistant: true,
+            });
+          }
+          if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
+            await runSurfaceCalmAudit("Home:AssistantOpen", {
+              includeAssistant: true,
+            });
+          }
+          await ensureAssistantClosed(page);
+          await page.waitForTimeout(250);
+        }
+      }
+
+      // Applications: audit `Save view` rowmates AND `Board` view toolbar rowmates/dividers, then restore List view cleanly
+      if (
+        screenName === "Applications" &&
+        (runInv("gate_c_control_geometry_and_dividers") ||
+          runInv("gate_c_surface_calm_and_toolbar_budget"))
+      ) {
+        if (runInv("gate_c_control_geometry_and_dividers")) {
+          const saveViewBtn = page
+            .locator('main button[aria-label="Save view"]:visible')
+            .first();
+          if ((await saveViewBtn.count().catch(() => 0)) > 0) {
+            await saveViewBtn.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(250);
+            await runGeometryAndDividerAudit("Applications:SaveView");
+            const cancelBtn = page
+              .locator("main button:visible")
+              .filter({ hasText: /^Cancel$/i })
+              .first();
+            if ((await cancelBtn.count().catch(() => 0)) > 0) {
+              await cancelBtn.click({ timeout: 3_000 }).catch(() => {});
+            } else {
+              await page.keyboard.press("Escape").catch(() => {});
+            }
+            await page.waitForTimeout(200);
+          }
+        }
+
+        const boardBtn = page
+          .locator('main button:visible, main [role="tab"]:visible')
+          .filter({ hasText: /^Board$/i })
+          .first();
+        if ((await boardBtn.count().catch(() => 0)) > 0) {
+          await boardBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          if (runInv("gate_c_control_geometry_and_dividers")) {
+            await runGeometryAndDividerAudit("Applications:Board");
+          }
+          if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
+            await runSurfaceCalmAudit("Applications:Board");
+          }
+          const listBtn = page
+            .locator('main button:visible, main [role="tab"]:visible')
+            .filter({ hasText: /^List$/i })
+            .first();
+          if ((await listBtn.count().catch(() => 0)) > 0) {
+            await listBtn.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(300);
+          }
+        }
+      }
+
+      // Also scan Shortlisted -> Edit and Changes tabs for raw dev text, occlusion, and geometry/divider clearance (#8)
       if (screenName === "Shortlisted") {
         const editTab = page
           .locator("main")
@@ -6324,7 +9356,9 @@ export async function runGateC_GeometryVisual({
           await page.waitForTimeout(350);
           await inspectScreen("Shortlisted:Edit");
           await runOcclusionAudit("Shortlisted:Edit");
-          await runGeometryAndDividerAudit("Shortlisted:Edit");
+          if (runInv("gate_c_control_geometry_and_dividers")) {
+            await runGeometryAndDividerAudit("Shortlisted:Edit");
+          }
         }
         const changesTab = page
           .locator("main")
@@ -6338,6 +9372,9 @@ export async function runGateC_GeometryVisual({
           await page.waitForTimeout(350);
           await inspectScreen("Shortlisted:Changes");
           await runOcclusionAudit("Shortlisted:Changes");
+          if (runInv("gate_c_control_geometry_and_dividers")) {
+            await runGeometryAndDividerAudit("Shortlisted:Changes");
+          }
         }
         const resumeTab = page
           .locator("main")
@@ -6352,13 +9389,26 @@ export async function runGateC_GeometryVisual({
         }
       }
 
-      // Expand details / ALL Profile sub-tabs (`Background`, `Preferences`, `Job sites`, `Answers`)
+      // Expand details / ALL Profile sub-tabs (`Work history`, `Background`, `Preferences`, `Files`, `Job sites`, `Answers`)
       if (screenName === "Profile") {
         const profileSubTabs = [
-          { label: "Background", pattern: /^Background$/i },
-          { label: "Preferences", pattern: /^Preferences$/i },
-          { label: "Job sites", pattern: /^(?:Job sites|Sources)$/i },
-          { label: "Answers", pattern: /^Answers$/i },
+          ...(hasArea("profile")
+            ? [
+                {
+                  label: "Work history",
+                  pattern: /^(?:Work history|Experience)$/i,
+                },
+                { label: "Background", pattern: /^Background$/i },
+                { label: "Preferences", pattern: /^Preferences$/i },
+                { label: "Files", pattern: /^Files$/i },
+              ]
+            : []),
+          ...(hasArea("job-sites") || hasArea("profile")
+            ? [{ label: "Job sites", pattern: /^(?:Job sites|Sources)$/i }]
+            : []),
+          ...(hasArea("profile")
+            ? [{ label: "Answers", pattern: /^Answers$/i }]
+            : []),
         ];
         for (const sub of profileSubTabs) {
           if (await clickProfileTab(page, sub.pattern)) {
@@ -6368,17 +9418,27 @@ export async function runGateC_GeometryVisual({
             await runOcclusionAudit(subLabel);
             if (sub.label === "Job sites") {
               await runListPaintAndPackingAudit(subLabel);
+              if (runInv("gate_c_primary_title_truncation")) {
+                await runPrimaryTitleTruncationAudit(subLabel, {
+                  viewportWidth: 1280,
+                });
+              }
             }
-            if (sub.label === "Answers") {
+            if (runInv("gate_c_control_geometry_and_dividers")) {
               await runGeometryAndDividerAudit(subLabel);
+            }
+            if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
+              await runSurfaceCalmAudit(subLabel);
             }
           }
         }
       }
 
-      // Settings: check AI provider (#settings-ai-provider) AND scroll Settings > Applying into view!
+      // Settings: check AI provider (#settings-ai-provider), Applying, AND App & device (#settings-app-device) + scroll-spy!
       if (screenName === "Settings") {
-        await runGeometryAndDividerAudit("Settings:AI");
+        if (runInv("gate_c_control_geometry_and_dividers")) {
+          await runGeometryAndDividerAudit("Settings:AI");
+        }
         const scrolledApplying = await page
           .evaluate(() => {
             const target =
@@ -6393,12 +9453,75 @@ export async function runGateC_GeometryVisual({
           await page.waitForTimeout(350);
           await inspectScreen("Settings:Applying");
           await runOcclusionAudit("Settings:Applying");
-          await runGeometryAndDividerAudit("Settings:Applying");
+          if (runInv("gate_c_control_geometry_and_dividers")) {
+            await runGeometryAndDividerAudit("Settings:Applying");
+          }
+          if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
+            await runSurfaceCalmAudit("Settings:Applying");
+          }
+        }
+        const appDeviceNavLink = page
+          .locator('nav[aria-label="Settings sections"]')
+          .getByRole("link", { name: "App & device", exact: true })
+          .first();
+        let reachedAppDevice = false;
+        if ((await appDeviceNavLink.count().catch(() => 0)) > 0) {
+          await appDeviceNavLink.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(500);
+          reachedAppDevice = true;
+        } else {
+          reachedAppDevice = await page
+            .evaluate(() => {
+              const target =
+                document.querySelector("#settings-app-device") ??
+                document.querySelector('[data-testid="settings-ai-browser"]');
+              if (!target) return false;
+              target.scrollIntoView({ block: "start", behavior: "instant" });
+              return true;
+            })
+            .catch(() => false);
+          if (reachedAppDevice) await page.waitForTimeout(450);
+        }
+        if (reachedAppDevice) {
+          await inspectScreen("Settings:App & device");
+          await runOcclusionAudit("Settings:App & device");
+          if (runInv("gate_c_control_geometry_and_dividers")) {
+            await runGeometryAndDividerAudit("Settings:App & device");
+            // Assert sticky Settings scroll-spy marks `App & device` active (NOT `AI behavior`)
+            const spyCheck = await page
+              .evaluate(() => {
+                const nav = document.querySelector(
+                  'nav[aria-label="Settings sections"]',
+                );
+                if (!nav) return { hasNav: false, activeTab: null };
+                const active = nav.querySelector('a[aria-current="location"]');
+                return {
+                  hasNav: true,
+                  activeTab: active?.textContent?.trim() ?? null,
+                };
+              })
+              .catch(() => ({ hasNav: false, activeTab: null }));
+            if (spyCheck.hasNav && spyCheck.activeTab !== "App & device") {
+              scrollSpyFindings.push({
+                rule: "S5",
+                kind: "settings_scroll_spy_mismatch",
+                screen: "Settings:App & device",
+                expected: "App & device",
+                actual: spyCheck.activeTab ?? "none",
+              });
+            }
+          }
+          if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
+            await runSurfaceCalmAudit("Settings:App & device");
+          }
         }
       }
 
       // Real wheel-scroll verification on populated list panes (`gate_c_overflow_and_wheel_scroll`)
       if (populatedListScreens.has(screenName)) {
+        if (screenName === "Find jobs") {
+          await ensureFindJobsScrollableFilter(page);
+        }
         await resetPrimaryScrollTop(page);
         await page.waitForTimeout(100);
         const before = await readPrimaryScrollTop(page);
@@ -6474,12 +9597,193 @@ export async function runGateC_GeometryVisual({
     }
 
     // Path-dependent post-Settings revisits (#6 scroll void + occlusion on Home/Profile/Needs you)
-    for (const postScreen of ["Home", "Profile", "Needs you"]) {
-      await navTo(page, postScreen).catch(() => {});
-      await page.waitForTimeout(350);
-      await runScrollVoidAudit(`${postScreen}:after-Settings`);
-      if (postScreen === "Home") {
-        await runOcclusionAudit("Home:after-Settings");
+    if (runInv("gate_c_scroll_void")) {
+      if (!screensToCrawl.includes("Settings")) {
+        await navTo(page, "Settings").catch(() => {});
+        await page.waitForTimeout(350);
+      }
+      for (const postScreen of ["Home", "Profile", "Needs you"]) {
+        await navTo(page, postScreen).catch(() => {});
+        await page.waitForTimeout(350);
+        await runScrollVoidAudit(`${postScreen}:after-Settings`);
+        if (postScreen === "Home") {
+          await runOcclusionAudit("Home:after-Settings");
+        }
+      }
+    }
+
+    // 1440x900 anti-truncation sweep across Shortlisted, Find jobs, Applications, Profile > Job sites
+    if (runInv("gate_c_primary_title_truncation")) {
+      const wideTargets = screensToCrawl.filter((s) =>
+        ["Shortlisted", "Find jobs", "Applications", "Profile"].includes(s),
+      );
+      if (wideTargets.length > 0) {
+        try {
+          await setWindowContentSize(app, page, 1440, 900);
+          for (const targetScreen of wideTargets) {
+            await navTo(page, targetScreen).catch(() => {});
+            await page.waitForTimeout(350);
+            if (targetScreen === "Applications") {
+              await ensureApplicationsAllFilter(page);
+              await runPrimaryTitleTruncationAudit("Applications", {
+                viewportWidth: 1440,
+              });
+            } else if (targetScreen === "Shortlisted") {
+              await ensureShortlistedPopulatedTab(page);
+              await runPrimaryTitleTruncationAudit("Shortlisted", {
+                viewportWidth: 1440,
+              });
+            } else if (targetScreen === "Find jobs") {
+              await runPrimaryTitleTruncationAudit("Find jobs", {
+                viewportWidth: 1440,
+              });
+            } else if (targetScreen === "Profile") {
+              if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+                await page.waitForTimeout(350);
+                await runPrimaryTitleTruncationAudit("Profile:Job sites", {
+                  viewportWidth: 1440,
+                });
+              }
+            }
+          }
+        } finally {
+          await setWindowContentSize(app, page, 1280, 720);
+        }
+      }
+    }
+
+    // Dark-mode WCAG AA contrast verification across primary screens in scope (`gate_c_text_contrast`)
+    if (runInv("gate_c_text_contrast")) {
+      const darkContrastScreens = screensToCrawl.filter((s) =>
+        ["Home", "Shortlisted", "Needs you", "Applications", "Settings", "Find jobs", "Profile"].includes(s),
+      );
+      try {
+        await setEvidenceTheme(app, page, "dark");
+        for (const darkScreen of darkContrastScreens) {
+          await navTo(page, darkScreen).catch(() => {});
+          await page.waitForTimeout(300);
+          await runTextContrastAudit(darkScreen, "dark");
+        }
+      } finally {
+        await setEvidenceTheme(app, page, "restore");
+      }
+    }
+
+    // Overlay raw-dev-text scan (D3, T2): scan open Activity drawer, Assistant sidebar, and Command palette (⌘K)
+    // outside <main> (`[role="dialog"], [role="region"], aside, body`) so overlay leaks never escape.
+    if (runInv("gate_c_no_raw_dev_text")) {
+      const scanOpenOverlayForDevText = async (overlayLabel) => {
+        const visibleText = await page
+          .evaluate(() => {
+            const collectVisibleText = (rootEl, seenTextNodes) => {
+              if (!rootEl) return "";
+              const chunks = [];
+              const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+              let n;
+              while ((n = walker.nextNode())) {
+                if (seenTextNodes.has(n)) continue;
+                seenTextNodes.add(n);
+                const parent = n.parentElement;
+                if (!parent) continue;
+                if (
+                  parent.closest(
+                    'code, pre, script, style, [data-learned-site-guidance], [data-kept-route="hidden"], [inert], [aria-hidden="true"]',
+                  )
+                ) {
+                  continue;
+                }
+                if (!(parent.checkVisibility?.() ?? parent.offsetParent !== null)) {
+                  continue;
+                }
+                const t = (n.nodeValue ?? "").trim();
+                if (t) chunks.push(t);
+              }
+              return chunks.join("\n");
+            };
+            const seen = new Set();
+            const parts = [];
+            for (const sel of ['[role="dialog"]', '[role="region"]', "aside"]) {
+              for (const el of document.querySelectorAll(sel)) {
+                if (el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+                  continue;
+                }
+                if (!(el.checkVisibility?.() ?? el.offsetParent !== null)) continue;
+                const txt = collectVisibleText(el, seen);
+                if (txt) parts.push(txt);
+              }
+            }
+            if (document.body) {
+              const bodyTxt = collectVisibleText(document.body, seen);
+              if (bodyTxt) parts.push(bodyTxt);
+            }
+            return parts.join("\n");
+          })
+          .catch(() => "");
+        rawDevTextScreensChecked.push(overlayLabel);
+        const hits = scanForRawDevText(visibleText);
+        if (hits.length > 0) {
+          devTextFindings.push({ screen: overlayLabel, hits });
+        }
+      };
+
+      // Activity drawer (when `shell` area in scope)
+      if (hasArea("shell")) {
+        const activityBtn = page
+          .locator('header:not(main header) button:visible, aside button:visible')
+          .filter({ hasText: /^Activity\b/i })
+          .first();
+        if ((await activityBtn.count().catch(() => 0)) > 0) {
+          await activityBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          await scanOpenOverlayForDevText("Overlay:Activity");
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+          const stillExpanded =
+            (await activityBtn.getAttribute("aria-expanded").catch(() => null)) === "true";
+          if (stillExpanded) {
+            await activityBtn.click({ timeout: 3_000 }).catch(() => {});
+            await page.waitForTimeout(200);
+          }
+        }
+      }
+
+      // Assistant sidebar (when `assistant` area in scope)
+      if (hasArea("assistant")) {
+        const assistantToggle = page
+          .locator(
+            '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
+          )
+          .first();
+        if (
+          (await assistantToggle.count().catch(() => 0)) > 0 &&
+          (await assistantToggle.isVisible().catch(() => false))
+        ) {
+          const isOpenNow =
+            (await assistantToggle.getAttribute("aria-pressed").catch(() => null)) ===
+            "true";
+          if (!isOpenNow) {
+            await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(400);
+          }
+          await scanOpenOverlayForDevText("Overlay:Assistant");
+          await ensureAssistantClosed(page);
+          await page.waitForTimeout(200);
+        }
+      }
+
+      // Command palette (⌘K / Ctrl+K) (when `shell` area in scope)
+      if (hasArea("shell")) {
+        const cmdKShortcut =
+          process.platform === "darwin" ? "Meta+k" : "Control+k";
+        await page.keyboard.press(cmdKShortcut).catch(() => {});
+        await page.waitForTimeout(350);
+        const cmdKOpen =
+          (await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0;
+        if (cmdKOpen) {
+          await scanOpenOverlayForDevText("Overlay:CommandPalette");
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
       }
     }
 
@@ -6489,15 +9793,15 @@ export async function runGateC_GeometryVisual({
         status: devTextFindings.length === 0 ? "PASS" : "FAIL",
         required: true,
         metric: {
-          screensChecked: overflowScreens.map((s) => s.screen),
+          screensChecked: rawDevTextScreensChecked,
           findingCount: devTextFindings.length,
           findings: devTextFindings.slice(0, 10),
         },
         threshold:
-          "0 raw machine/dev error tokens (net::ERR_, page.goto:, Call log:, at Object., TypeError:, ReferenceError:, [object Object], NaN, standalone null/undefined, or internal resume field keys like section:summary:text / entry:experience:exp_1:bullet:b_1)",
+          "0 raw machine/dev error tokens (net::ERR_, page.goto:, Call log:, ZodError, stack traces, TypeError:, ReferenceError:, [object Object], NaN, standalone null/undefined, raw snake_case enum tokens, .env.local leaks, or internal colon field keys) across screens and open overlays",
         detail:
           devTextFindings.length === 0
-            ? `0 raw dev-text leaks across ${overflowScreens.length} screens/tabs`
+            ? `0 raw dev-text leaks across ${rawDevTextScreensChecked.length} screens/tabs/overlays`
             : `Found raw dev text on ${devTextFindings.map((f) => `${f.screen} (${f.hits.map((h) => `${h.rule}:"${h.excerpt}"`).join(", ")})`).join(" | ")}`,
       }),
     );
@@ -6614,40 +9918,54 @@ export async function runGateC_GeometryVisual({
     );
 
     // 4) gate_c_control_occlusion (post-install #1 & #3 pagination bottom clipping)
+    const occlusionOutcome = evaluateAuditOutcome({
+      screensChecked: occlusionScreensChecked,
+      evalErrors: occlusionEvalErrors,
+      findingsCount: occlusionFindings.length,
+    });
     results.push(
       makeGateResult("gate_c_control_occlusion", {
-        status: occlusionFindings.length === 0 ? "PASS" : "FAIL",
+        status: occlusionOutcome.status,
         required: true,
         metric: {
           screensChecked: occlusionScreensChecked,
+          evalErrors: occlusionEvalErrors,
           violationCount: occlusionFindings.length,
           violations: occlusionFindings.slice(0, 15),
         },
         threshold:
-          "0 interactive controls in <main> occluded > 1px by fixed/sticky chrome masks (incl. [data-job-finder-shell-header-mask]) and 0 pagination buttons clipped at bottom edge",
+          "0 interactive controls in <main> occluded > 1px by fixed/sticky chrome masks or inner sticky bars, and 0 pagination or inner-container buttons clipped at bottom edge",
         detail:
-          occlusionFindings.length === 0
-            ? `0 occlusion/clipping issues across ${occlusionScreensChecked.length} screens/sub-tabs`
-            : `${occlusionFindings.length} occlusion/clipping issue(s): ${occlusionFindings
-                .slice(0, 5)
-                .map((v) =>
-                  v.kind === "chrome_mask_occlusion"
-                    ? `${v.screen}:${v.control} occluded ${v.occludedPx}px by ${v.mask}`
-                    : `${v.screen}:${v.control} clipped bottom (${v.btnBottom}px > ${v.clipBottom}px)`,
-                )
-                .join(" | ")}`,
+          occlusionEvalErrors.length > 0
+            ? `Occlusion audit evaluation error(s): ${occlusionEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
+            : occlusionFindings.length === 0
+              ? `0 occlusion/clipping issues across ${occlusionScreensChecked.length} screens/sub-tabs`
+              : `${occlusionFindings.length} occlusion/clipping issue(s): ${occlusionFindings
+                  .slice(0, 5)
+                  .map((v) =>
+                    v.kind === "chrome_mask_occlusion" || v.kind === "sticky_ancestor_occlusion"
+                      ? `${v.screen}:${v.control} occluded ${v.occludedPx}px by ${v.mask}`
+                      : `${v.screen}:${v.control} clipped bottom (${v.btnBottom}px > ${v.clipBottom}px)`,
+                  )
+                  .join(" | ")}`,
       }),
     );
 
     // 5) gate_c_list_paint_and_packing (post-install #3 collapsed rows / blank header & #10 windowed gaps)
     const totalListIssues =
       listRowFindings.length + listPackingFindings.length + listPaintFindings.length;
+    const listOutcome = evaluateAuditOutcome({
+      screensChecked: listScreensChecked,
+      evalErrors: listEvalErrors,
+      findingsCount: totalListIssues,
+    });
     results.push(
       makeGateResult("gate_c_list_paint_and_packing", {
-        status: totalListIssues === 0 ? "PASS" : "FAIL",
+        status: listOutcome.status,
         required: true,
         metric: {
           screensChecked: listScreensChecked,
+          evalErrors: listEvalErrors,
           pngRegionsChecked: listPngRegionsChecked,
           rowIssues: listRowFindings.slice(0, 15),
           packingIssues: listPackingFindings.slice(0, 15),
@@ -6656,63 +9974,184 @@ export async function runGateC_GeometryVisual({
         threshold:
           "every ListPane row offsetHeight >= 48px with non-empty inner body & text rects, windowed rows pack within <= 2px gap, and every visible non-empty [data-list-status]/[data-list-row-id] paints >= 0.3% non-flat PNG pixels",
         detail:
-          totalListIssues === 0
-            ? `0 list paint/packing issues across ${listScreensChecked.length} list screen(s) (${listPngRegionsChecked} PNG regions verified)`
-            : `rowIssues=${listRowFindings.length}, packingIssues=${listPackingFindings.length}, blankPngRegions=${listPaintFindings.length} (${[
-                ...listRowFindings.slice(0, 2).map((i) => `${i.screen}:${i.kind}(${i.rowId},h=${i.offsetHeight ?? "?"})`),
-                ...listPackingFindings.slice(0, 2).map((i) => `${i.screen}:gap=${i.gapPx}px(${i.prevRowId}->${i.nextRowId})`),
-                ...listPaintFindings.slice(0, 2).map((i) => `${i.screen}:blank_${i.kind}(ratio=${i.nonFlatRatio})`),
-              ].join(" | ")})`,
+          listEvalErrors.length > 0
+            ? `List paint/packing evaluation error(s): ${listEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
+            : totalListIssues === 0
+              ? `0 list paint/packing issues across ${listScreensChecked.length} list screen(s) (${listPngRegionsChecked} PNG regions verified)`
+              : `rowIssues=${listRowFindings.length}, packingIssues=${listPackingFindings.length}, blankPngRegions=${listPaintFindings.length} (${[
+                  ...listRowFindings.slice(0, 2).map((i) => `${i.screen}:${i.kind}(${i.rowId},h=${i.offsetHeight ?? "?"})`),
+                  ...listPackingFindings.slice(0, 2).map((i) => `${i.screen}:gap=${i.gapPx}px(${i.prevRowId}->${i.nextRowId})`),
+                  ...listPaintFindings.slice(0, 2).map((i) => `${i.screen}:blank_${i.kind}(ratio=${i.nonFlatRatio})`),
+                ].join(" | ")})`,
       }),
     );
 
     // 6) gate_c_scroll_void (post-install #6 Settings -> Home/Profile/Needs you blank scroll)
     const failedScrollVoids = scrollVoidChecks.filter((c) => c.found && !c.ok);
+    const scrollVoidOutcome = evaluateAuditOutcome({
+      screensChecked: scrollVoidChecks.filter((c) => c.found).map((c) => c.screen),
+      evalErrors: scrollVoidEvalErrors,
+      findingsCount: failedScrollVoids.length,
+    });
     results.push(
       makeGateResult("gate_c_scroll_void", {
-        status: failedScrollVoids.length === 0 ? "PASS" : "FAIL",
+        status: scrollVoidOutcome.status,
         required: true,
         metric: {
           checks: scrollVoidChecks,
+          evalErrors: scrollVoidEvalErrors,
           failedCount: failedScrollVoids.length,
         },
         threshold:
           "after visiting Settings, main.scrollHeight - maxVisibleDescendantBottom <= max(240, clientHeight * 0.45) on Home, Profile, and Needs you",
-        detail: scrollVoidChecks
-          .map((c) =>
-            c.found
-              ? `${c.screen}:void=${c.voidPx}px/${c.limitPx}px(scrollH=${c.scrollHeight},maxBottom=${c.maxVisibleDescendantBottom})`
-              : `${c.screen}:no_main`,
-          )
-          .join("; "),
+        detail:
+          scrollVoidEvalErrors.length > 0
+            ? `Scroll-void evaluation error(s): ${scrollVoidEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
+            : scrollVoidChecks
+                .map((c) =>
+                  c.found
+                    ? `${c.screen}:void=${c.voidPx}px/${c.limitPx}px(scrollH=${c.scrollHeight},maxBottom=${c.maxVisibleDescendantBottom})`
+                    : `${c.screen}:no_main`,
+                )
+                .join("; "),
       }),
     );
 
-    // 7) gate_c_control_geometry_and_dividers (post-install #7 & #8)
+    // 7) gate_c_control_geometry_and_dividers (post-install #7 & #8 + K2/K3/K4/S1/S3/S5 across all screens & sub-tabs)
     const totalGeomIssues =
+      controlOverlapFindings.length +
       rowmateParityFindings.length +
+      clickableTargetFindings.length +
       choiceCardParityFindings.length +
-      dividerClearanceFindings.length;
+      dividerClearanceFindings.length +
+      scrollSpyFindings.length;
+    const geomOutcome = evaluateAuditOutcome({
+      screensChecked: geometryScreensChecked,
+      evalErrors: geometryEvalErrors,
+      findingsCount: totalGeomIssues,
+    });
     results.push(
       makeGateResult("gate_c_control_geometry_and_dividers", {
-        status: totalGeomIssues === 0 ? "PASS" : "FAIL",
+        status: geomOutcome.status,
         required: true,
         metric: {
           screensChecked: geometryScreensChecked,
+          evalErrors: geometryEvalErrors,
+          controlOverlapFindings: controlOverlapFindings.slice(0, 15),
           rowmateParityFindings: rowmateParityFindings.slice(0, 15),
+          clickableTargetFindings: clickableTargetFindings.slice(0, 15),
           choiceCardParityFindings: choiceCardParityFindings.slice(0, 15),
           dividerClearanceFindings: dividerClearanceFindings.slice(0, 15),
+          scrollSpyFindings: scrollSpyFindings.slice(0, 10),
         },
         threshold:
-          "rowmate Input/Select + Button height delta <= 2px, side-by-side ChoiceCards height & bottom spread <= 2px, and divider clearance >= 4px above bordered siblings",
+          "0 physical sibling control overlaps (>=2x2px, >=4px²), horizontal interactive rowmates match height & center-Y <= 2px, clickable targets >= 24x24px (>=23px tolerance), side-by-side ChoiceCards align height/bottom <= 2px, computed sibling dividers keep >= 4px clearance, and Settings #settings-app-device marks App & device active",
         detail:
-          totalGeomIssues === 0
-            ? `0 geometry/divider issues across [${geometryScreensChecked.join(", ")}]`
-            : `rowmates=${rowmateParityFindings.length}, choiceCards=${choiceCardParityFindings.length}, dividers=${dividerClearanceFindings.length} (${[
-                ...rowmateParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.field}(${f.fieldHeight}px) vs ${f.button}(${f.buttonHeight}px)`),
-                ...choiceCardParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.groupA}/${f.groupB}(dH=${f.heightSpread}px,dB=${f.bottomSpread}px)`),
-                ...dividerClearanceFindings.slice(0, 2).map((f) => `${f.screen}:${f.control}(clearance=${f.clearancePx}px)`),
-              ].join(" | ")})`,
+          geometryEvalErrors.length > 0
+            ? `Geometry/divider evaluation error(s): ${geometryEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
+            : totalGeomIssues === 0
+              ? `0 geometry/divider/overlap issues across [${geometryScreensChecked.join(", ")}]`
+              : `overlaps=${controlOverlapFindings.length}, rowmates=${rowmateParityFindings.length}, smallTargets=${clickableTargetFindings.length}, choiceCards=${choiceCardParityFindings.length}, dividers=${dividerClearanceFindings.length}, scrollSpy=${scrollSpyFindings.length} (${[
+                  ...controlOverlapFindings.slice(0, 2).map((f) => `${f.screen}:${f.controlA} overlaps ${f.controlB} (${f.overlapWidthPx}x${f.overlapHeightPx}px)`),
+                  ...rowmateParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.field}(${f.fieldHeight}px) vs ${f.button}(${f.buttonHeight}px, dH=${f.deltaH}px, dY=${f.deltaCenterY}px)`),
+                  ...clickableTargetFindings.slice(0, 2).map((f) => `${f.screen}:${f.control}(${f.width}x${f.height}px)`),
+                  ...choiceCardParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.groupA}/${f.groupB}(dH=${f.heightSpread}px,dB=${f.bottomSpread}px)`),
+                  ...dividerClearanceFindings.slice(0, 2).map((f) => `${f.screen}:${f.control}(${f.side}, clearance=${f.clearancePx}px)`),
+                  ...scrollSpyFindings.slice(0, 2).map((f) => `${f.screen}:expected=${f.expected},actual=${f.actual}`),
+                ].join(" | ")})`,
+      }),
+    );
+
+    // 8) gate_c_text_contrast (WCAG AA contrast in light & dark themes, incl. tinted alerts/banners)
+    const contrastOutcome = evaluateAuditOutcome({
+      screensChecked: contrastScreensChecked,
+      evalErrors: contrastEvalErrors,
+      findingsCount: contrastFindings.length,
+    });
+    results.push(
+      makeGateResult("gate_c_text_contrast", {
+        status: contrastOutcome.status,
+        required: true,
+        metric: {
+          screensChecked: contrastScreensChecked,
+          evalErrors: contrastEvalErrors,
+          violationCount: contrastFindings.length,
+          violations: contrastFindings.slice(0, 15),
+        },
+        threshold:
+          "visible UI text meets WCAG AA contrast (>= 4.5:1 normal text, >= 3.0:1 large text) across light and dark themes",
+        detail:
+          contrastEvalErrors.length > 0
+            ? `Contrast evaluation error(s): ${contrastEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
+            : contrastFindings.length === 0
+              ? `0 WCAG AA contrast violations across ${contrastScreensChecked.length} screen/theme check(s)`
+              : `${contrastFindings.length} contrast violation(s): ${contrastFindings
+                  .slice(0, 4)
+                  .map(
+                    (v) =>
+                      `${v.screen}[${v.theme}]:"${v.text}" ratio=${v.ratio} (<${v.threshold}, ${v.fg} on ${v.bg})`,
+                  )
+                  .join(" | ")}`,
+      }),
+    );
+
+    // 9) gate_c_primary_title_truncation (#36: D1–D3, T1 across 1280x720 & 1440x900)
+    const truncationOutcome = evaluateAuditOutcome({
+      screensChecked: truncationScreensChecked,
+      evalErrors: truncationEvalErrors,
+      findingsCount: truncationFindings.length,
+    });
+    results.push(
+      makeGateResult("gate_c_primary_title_truncation", {
+        status: truncationOutcome.status,
+        required: true,
+        metric: {
+          screensChecked: truncationScreensChecked,
+          evalErrors: truncationEvalErrors,
+          violationCount: truncationFindings.length,
+          violations: truncationFindings.slice(0, 15),
+        },
+        threshold:
+          "detail <h2> (<=110 chars) and company never double-truncate, Shortlisted actions toolbar <= 38px single-row, [data-list-summary] controls unclipped, list row title container >= 200px at 1280x720, and UI text >= 11.9px",
+        detail:
+          truncationEvalErrors.length > 0
+            ? `Anti-truncation evaluation error(s): ${truncationEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
+            : truncationFindings.length === 0
+              ? `0 truncation/typography-floor violations across [${truncationScreensChecked.join(", ")}]`
+              : `${truncationFindings.length} truncation issue(s): ${truncationFindings
+                  .slice(0, 4)
+                  .map((v) => `${v.screen}@${v.viewportWidth}:${v.kind}(${v.text ?? v.height ?? "?"})`)
+                  .join(" | ")}`,
+      }),
+    );
+
+    // 10) gate_c_surface_calm_and_toolbar_budget (#37: C1–C4 across 1280x720)
+    const calmOutcome = evaluateAuditOutcome({
+      screensChecked: surfaceCalmScreensChecked,
+      evalErrors: surfaceCalmEvalErrors,
+      findingsCount: surfaceCalmFindings.length,
+    });
+    results.push(
+      makeGateResult("gate_c_surface_calm_and_toolbar_budget", {
+        status: calmOutcome.status,
+        required: true,
+        metric: {
+          screensChecked: surfaceCalmScreensChecked,
+          evalErrors: surfaceCalmEvalErrors,
+          violationCount: surfaceCalmFindings.length,
+          violations: surfaceCalmFindings.slice(0, 15),
+        },
+        threshold:
+          "max 1 visible filled primary CTA per pane region, toolbars <= 2 vertical rows at 1280x720, zero wide (>=240x28px) yellow-on-yellow banners (incl. open Assistant), max 1 full-width status bar per region, 0 multi-line amber prose blocks, unselected bordered controls >= 3.0:1 border contrast, 0 orphan trailing middle-dots on list rows, 0 orphan warning dots without visible text sibling, and seeded notices stay visibly rendered",
+        detail:
+          surfaceCalmEvalErrors.length > 0
+            ? `Surface-calm evaluation error(s): ${surfaceCalmEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
+            : surfaceCalmFindings.length === 0
+              ? `0 surface-calm/toolbar-budget violations across ${surfaceCalmScreensChecked.length} screen/sub-tab check(s)`
+              : `${surfaceCalmFindings.length} surface-calm issue(s): ${surfaceCalmFindings
+                  .slice(0, 4)
+                  .map((v) => `${v.screen}:${v.kind}(${v.toolbar ?? v.control ?? v.region ?? v.line ?? v.text ?? v.context ?? v.detail ?? "?"})`)
+                  .join(" | ")}`,
       }),
     );
   } catch (error) {
@@ -6724,6 +10163,9 @@ export async function runGateC_GeometryVisual({
       "gate_c_list_paint_and_packing",
       "gate_c_scroll_void",
       "gate_c_control_geometry_and_dividers",
+      "gate_c_text_contrast",
+      "gate_c_primary_title_truncation",
+      "gate_c_surface_calm_and_toolbar_budget",
     ]) {
       if (!results.some((r) => r.id === id)) {
         results.push(
@@ -6739,7 +10181,7 @@ export async function runGateC_GeometryVisual({
     }
   }
 
-  return results;
+  return inScope ? results.filter((r) => inScope.has(r.id)) : results;
 }
 
 // ============================================================================
@@ -6967,8 +10409,52 @@ async function clickProfileTab(page, pattern) {
   return false;
 }
 
+/**
+ * Captures `evidence-onboarding-initial-1280x720.png` immediately after fresh-start
+ * first boot (before Gate A/C navigates away), returning the manifest record so
+ * `captureFullVisualEvidence` can include it without overwriting the Day-1 landing shot.
+ */
+export async function captureOnboardingInitialEvidence({
+  app,
+  page,
+  outDir,
+  screenshotsDir,
+}) {
+  mkdirSync(screenshotsDir, { recursive: true });
+  await ensureAssistantClosed(page).catch(() => {});
+  await setEvidenceTheme(app, page, "light").catch(() => {});
+  await setWindowContentSize(app, page, 1280, 720);
+  await page.waitForTimeout(300);
+  const absPath = path.join(
+    screenshotsDir,
+    "evidence-onboarding-initial-1280x720.png",
+  );
+  const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+  if (pngBuf) {
+    writeFileSync(absPath, pngBuf);
+  } else {
+    await captureWindowPng(app, page, absPath).catch(() => {});
+  }
+  if (!existsSync(absPath)) return null;
+  const fileBytes = pngBuf ?? readFileSync(absPath);
+  const sha256 = createHash("sha256").update(fileBytes).digest("hex");
+  return {
+    id: "onboarding-initial-1280x720",
+    area: "onboarding",
+    module: "job-finder",
+    screen: "Onboarding",
+    state: "guided-setup-initial",
+    theme: "light",
+    viewport: "1280x720",
+    relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
+    absolutePath: absPath,
+    bytes: statSync(absPath).size,
+    sha256,
+  };
+}
+
 // ============================================================================
-// AI Visual Evidence Bundle Collector (`--full` multi-state screenshots, v2)
+// AI Visual Evidence Bundle Collector (`--full` & `--area` screenshots, v3)
 // ============================================================================
 export async function captureFullVisualEvidence({
   app,
@@ -6976,11 +10462,55 @@ export async function captureFullVisualEvidence({
   outDir,
   screenshotsDir,
   isSyntheticSeed = true,
+  areas = null,
+  dataDir = null,
+  initialOnboardingRecord = null,
 }) {
   mkdirSync(screenshotsDir, { recursive: true });
+  const activeAreas = new Set(
+    Array.isArray(areas) && areas.length > 0 ? areas : POPULATED_AREA_IDS,
+  );
+  const hasArea = (areaId) => activeAreas.has(areaId);
   const records = [];
+
+  const collectVisualTelemetry = async () =>
+    page
+      .evaluate(() => {
+        const vh = window.innerHeight || 720;
+        const isVis = (el) =>
+          Boolean(
+            el &&
+              !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          );
+        const warningEls = [
+          ...document.querySelectorAll(
+            '[role="alert"], [data-shortlist-eligibility], [data-apply-failed], [data-aggressive-approval-banner], [data-employer-needs-you-callout], [data-resume-stale-banner], [data-companion-update-banner]',
+          ),
+        ].filter(isVis);
+        const topHeader = document.querySelector("header:not(main header)");
+        const headerBottom = topHeader && isVis(topHeader) ? topHeader.getBoundingClientRect().bottom : 0;
+        let topBannerHeight = 0;
+        for (const el of warningEls) {
+          const r = el.getBoundingClientRect();
+          if (r.top < vh * 0.55 && r.height > 0 && r.height < vh * 0.5) {
+            topBannerHeight += r.height;
+          }
+        }
+        const chromeHeightPct = Math.min(
+          100,
+          Math.round(((headerBottom + topBannerHeight) / Math.max(1, vh)) * 1000) / 10,
+        );
+        return {
+          warningSurfaceCount: warningEls.length,
+          chromeHeightPct,
+        };
+      })
+      .catch(() => ({ warningSurfaceCount: 0, chromeHeightPct: 0 }));
+
   const recordShot = async ({
     id,
+    area = "shell",
     module = "job-finder",
     screen,
     state,
@@ -6991,6 +10521,7 @@ export async function captureFullVisualEvidence({
     keepOverlay = false,
     resetApplicationsFilter = false,
     resetSearchInput = false,
+    useCompositorCapture = false,
     extra = null,
   }) => {
     await prepareForEvidenceScreenshot(page, {
@@ -7006,8 +10537,13 @@ export async function captureFullVisualEvidence({
         document.documentElement.style.colorScheme = t;
       }, theme)
       .catch(() => {});
+    const visualTelemetry = await collectVisualTelemetry();
     const absPath = path.join(screenshotsDir, fileName);
-    const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+    const pngBuf = await (
+      useCompositorCapture
+        ? captureCompositorWindowPngBuffer(app, page)
+        : captureWindowPngBuffer(app, page)
+    ).catch(() => null);
     if (pngBuf) {
       mkdirSync(path.dirname(absPath), { recursive: true });
       writeFileSync(absPath, pngBuf);
@@ -7015,6 +10551,8 @@ export async function captureFullVisualEvidence({
       await captureWindowPng(app, page, absPath).catch(() => {});
     }
     if (existsSync(absPath)) {
+      const fileBytes = pngBuf ?? readFileSync(absPath);
+      const sha256 = createHash("sha256").update(fileBytes).digest("hex");
       let paintAudit = null;
       if (pngBuf && module === "job-finder") {
         const paintTargets = await page
@@ -7040,10 +10578,14 @@ export async function captureFullVisualEvidence({
                 const w = Math.round(Math.min(vw, r.right) - Math.max(0, r.left));
                 const h = Math.round(Math.min(vh, r.bottom) - Math.max(0, r.top));
                 if (w >= 20 && h >= 12) {
+                  const textSampleWidth = Math.min(
+                    w,
+                    Math.max(160, txt.length * 18),
+                  );
                   targets.push({
                     kind: "list_status_header",
                     textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
-                    rect: { x: Math.round(Math.max(0, r.left)), y: Math.round(Math.max(0, r.top)), width: w, height: h },
+                    rect: { x: Math.round(Math.max(0, r.left)), y: Math.round(Math.max(0, r.top)), width: textSampleWidth, height: h },
                   });
                 }
               }
@@ -7066,15 +10608,32 @@ export async function captureFullVisualEvidence({
                 const txt = (row.textContent || "").trim();
                 if (!txt) continue;
                 const r = row.getBoundingClientRect();
-                const w = Math.round(Math.min(vw, r.right) - Math.max(0, r.left));
-                const h = Math.round(Math.min(vh, r.bottom) - Math.max(0, r.top));
+                let top = Math.max(0, r.top);
+                let bottom = Math.min(vh, r.bottom);
+                let left = Math.max(0, r.left);
+                let right = Math.min(vw, r.right);
+                for (let cur = row.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+                  const st = getComputedStyle(cur);
+                  if (/(hidden|clip|auto|scroll)/.test(st.overflowY)) {
+                    const pr = cur.getBoundingClientRect();
+                    top = Math.max(top, pr.top);
+                    bottom = Math.min(bottom, pr.bottom);
+                  }
+                  if (/(hidden|clip|auto|scroll)/.test(st.overflowX)) {
+                    const pr = cur.getBoundingClientRect();
+                    left = Math.max(left, pr.left);
+                    right = Math.min(right, pr.right);
+                  }
+                }
+                const w = Math.round(right - left);
+                const h = Math.round(bottom - top);
                 if (w >= 40 && h >= 24) {
                   rowsAdded += 1;
                   targets.push({
                     kind: "list_row",
                     rowId: row.getAttribute("data-list-row-id"),
                     textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
-                    rect: { x: Math.round(Math.max(0, r.left)), y: Math.round(Math.max(0, r.top)), width: w, height: h },
+                    rect: { x: Math.round(left), y: Math.round(top), width: w, height: h },
                   });
                 }
               }
@@ -7108,6 +10667,7 @@ export async function captureFullVisualEvidence({
       }
       records.push({
         id,
+        area,
         module,
         screen,
         state,
@@ -7116,11 +10676,42 @@ export async function captureFullVisualEvidence({
         relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
         absolutePath: absPath,
         bytes: statSync(absPath).size,
+        sha256,
+        visualTelemetry,
         ...(paintAudit ? { paintAudit } : {}),
         ...(extra ? extra : {}),
       });
     }
     return absPath;
+  };
+
+  // Positive-postcondition click helper for Shortlisted detail tabs (never returns true on failed click!)
+  const clickShortlistMode = async (pattern) => {
+    const btn = page.locator("main").getByRole("button", { name: pattern }).first();
+    if (
+      (await btn.count().catch(() => 0)) === 0 ||
+      !(await btn.isVisible().catch(() => false))
+    ) {
+      return false;
+    }
+    try {
+      await btn.click({ timeout: 5_000 });
+    } catch {
+      return false;
+    }
+    await page.waitForTimeout(350);
+    const activeConfirmed = await btn
+      .evaluate((el) => {
+        const ariaPressed = el.getAttribute("aria-pressed");
+        const ariaSelected = el.getAttribute("aria-selected");
+        const dataState = el.getAttribute("data-state");
+        if (ariaPressed !== null) return ariaPressed === "true";
+        if (ariaSelected !== null) return ariaSelected === "true";
+        if (dataState !== null) return dataState === "active";
+        return true;
+      })
+      .catch(() => false);
+    return activeConfirmed;
   };
 
   const viewports = [
@@ -7132,466 +10723,869 @@ export async function captureFullVisualEvidence({
   await setEvidenceTheme(app, page, "light");
 
   try {
-    // 1) Home (1280x720 + 1440x900, light)
-    await navTo(page, "Home").catch(() => {});
-    await page.waitForTimeout(350);
-    for (const [w, h] of viewports) {
-      await setWindowContentSize(app, page, w, h);
-      await recordShot({
-        id: `home-${w}x${h}`,
-        screen: "Home",
-        state: "default",
-        theme: "light",
-        viewport: `${w}x${h}`,
-        fileName: `evidence-home-${w}x${h}.png`,
-      });
-    }
-
-    // 2) Find jobs — active search + verified real scrolled state at 1280x720, plus 1440x900
-    await setWindowContentSize(app, page, 1280, 720);
-    await navTo(page, "Find jobs").catch(() => {});
-    await resetPrimaryScrollTop(page);
-    await page
-      .evaluate(async () => {
-        await window.nestor?.jobs?.run?.("start_search", {
-          depth: "quick",
-          postedWithin: "any",
-          sites: { all: true, except: [] },
-        });
-      })
-      .catch(() => {});
-    await page.waitForTimeout(350);
-    const activeFindPath = await recordShot({
-      id: "find-jobs-active-1280x720",
-      screen: "Find jobs",
-      state: "active-search",
-      theme: "light",
-      viewport: "1280x720",
-      fileName: "evidence-find-jobs-active-1280x720.png",
-      resetSearchInput: true,
-    });
-    const activeFindBytes = existsSync(activeFindPath)
-      ? readFileSync(activeFindPath)
-      : null;
-    const activeFindHash = activeFindBytes
-      ? createHash("sha256").update(activeFindBytes).digest("hex")
-      : null;
-
-    // Position mouse over the real scrollable Find jobs pane and smoothly scroll down!
-    await moveMouseToScrollableMain(page);
-    for (let i = 0; i < 12; i += 1) {
-      await page.mouse.wheel(0, 80).catch(() => {});
-      await page.waitForTimeout(20);
-    }
-    await page.waitForTimeout(250);
-    let scrollAfter = await readPrimaryScrollTop(page);
-    if (scrollAfter.scrollTop === 0) {
-      // Retry directly over first visible job row if the outer container did not capture wheel
-      const firstRow = page.locator("main [data-list-row-id]:visible").first();
-      const box = await firstRow.boundingBox().catch(() => null);
-      if (box) {
-        await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5).catch(() => {});
-        for (let i = 0; i < 12; i += 1) {
-          await page.mouse.wheel(0, 80).catch(() => {});
-          await page.waitForTimeout(20);
-        }
-        await page.waitForTimeout(250);
-        scrollAfter = await readPrimaryScrollTop(page);
-      }
-    }
-
-    const scrolledFindPath = path.join(
-      screenshotsDir,
-      "evidence-find-jobs-scrolled-1280x720.png",
-    );
-    await prepareForEvidenceScreenshot(page);
-    await captureWindowPng(app, page, scrolledFindPath).catch(() => {});
-    const scrolledFindBytes = existsSync(scrolledFindPath)
-      ? readFileSync(scrolledFindPath)
-      : null;
-    const scrolledFindHash = scrolledFindBytes
-      ? createHash("sha256").update(scrolledFindBytes).digest("hex")
-      : null;
-    if (existsSync(scrolledFindPath)) {
-      records.push({
-        id: "find-jobs-scrolled-1280x720",
-        module: "job-finder",
-        screen: "Find jobs",
-        state: "scrolled",
-        theme: "light",
-        viewport: "1280x720",
-        relativePath: path.relative(outDir, scrolledFindPath).replaceAll("\\", "/"),
-        absolutePath: scrolledFindPath,
-        bytes: statSync(scrolledFindPath).size,
-        scrollVerification: {
-          scrollTop: scrollAfter.scrollTop,
-          maxScrollTop: scrollAfter.maxScrollTop,
-          scrolled: scrollAfter.scrollTop > 0,
-          sha256Differs:
-            Boolean(activeFindHash && scrolledFindHash) &&
-            activeFindHash !== scrolledFindHash,
-          bytesDiffers:
-            Boolean(activeFindBytes && scrolledFindBytes) &&
-            !activeFindBytes.equals(scrolledFindBytes),
-        },
-      });
-    }
-    await resetPrimaryScrollTop(page);
-    await setWindowContentSize(app, page, 1440, 900);
-    await recordShot({
-      id: "find-jobs-1440x900",
-      screen: "Find jobs",
-      state: "active-search",
-      theme: "light",
-      viewport: "1440x900",
-      fileName: "evidence-find-jobs-1440x900.png",
-    });
-
-    // 3) Shortlisted — worst-case banners (Resume), Changes view, and Edit view at 1280x720 & 1440x900
-    await navTo(page, "Shortlisted").catch(() => {});
-    await page.waitForTimeout(450);
-    await ensureShortlistedPopulatedTab(page);
-    if (isSyntheticSeed) {
-      const auroraRow = page
-        .locator("main [data-list-row-id]:visible")
-        .filter({ hasText: /Aurora Systems/i })
-        .first();
-      if ((await auroraRow.count()) > 0) {
-        await auroraRow.click().catch(() => {});
-        await page.waitForTimeout(400);
-      }
-    } else {
-      // On real-profile clones, scan up to 25 rows + ready filters so Changes & Resume capture real drafts
-      await findShortlistedReadyIframeTarget(page, { maxRows: 25 }).catch(() => {});
-    }
-    const clickShortlistMode = async (pattern) => {
-      const btn = page.locator("main").getByRole("button", { name: pattern }).first();
-      if ((await btn.count()) > 0 && (await btn.isVisible())) {
-        await btn.click().catch(() => {});
-        await page.waitForTimeout(350);
-        return true;
-      }
-      return false;
-    };
-    for (const [w, h] of viewports) {
-      await setWindowContentSize(app, page, w, h);
-      await clickShortlistMode(/^Resume$/i);
-      await recordShot({
-        id: `shortlisted-banners-${w}x${h}`,
-        screen: "Shortlisted",
-        state: "worst-case-banners",
-        theme: "light",
-        viewport: `${w}x${h}`,
-        fileName: `evidence-shortlisted-banners-${w}x${h}.png`,
-        keepOverlay: true,
-      });
-      if (await clickShortlistMode(/^Changes\b/i)) {
-        await recordShot({
-          id: `shortlisted-changes-${w}x${h}`,
-          screen: "Shortlisted",
-          state: "changes-view",
-          theme: "light",
-          viewport: `${w}x${h}`,
-          fileName: `evidence-shortlisted-changes-${w}x${h}.png`,
-          keepOverlay: true,
-        });
-      }
-      if (await clickShortlistMode(/^Edit$/i)) {
-        await recordShot({
-          id: `shortlisted-edit-${w}x${h}`,
-          screen: "Shortlisted",
-          state: "edit-view",
-          theme: "light",
-          viewport: `${w}x${h}`,
-          fileName: `evidence-shortlisted-edit-${w}x${h}.png`,
-          keepOverlay: true,
-        });
-      }
-      await clickShortlistMode(/^Resume$/i);
-    }
-
-    // 4) Needs you — open choices + expanded uncertain sends at 1280x720 & 1440x900
-    await navTo(page, "Needs you").catch(() => {});
-    await page.waitForTimeout(450);
-    const showReceiptsBtn = page
-      .getByRole("region", { name: /Check uncertain sends/i })
-      .getByRole("button", { name: /Show receipts/i })
-      .first();
-    if ((await showReceiptsBtn.count()) > 0 && (await showReceiptsBtn.isVisible())) {
-      await showReceiptsBtn.click().catch(() => {});
-      await page.waitForTimeout(300);
-    }
-    for (const [w, h] of viewports) {
-      await setWindowContentSize(app, page, w, h);
-      await recordShot({
-        id: `needs-you-${w}x${h}`,
-        screen: "Needs you",
-        state: "open-choices-and-uncertain-sends",
-        theme: "light",
-        viewport: `${w}x${h}`,
-        fileName: `evidence-needs-you-${w}x${h}.png`,
-      });
-    }
-
-    // 5) Applications — ALWAYS click `All` filter pill first so list is populated!
-    await navTo(page, "Applications").catch(() => {});
-    await page.waitForTimeout(450);
-    await ensureApplicationsAllFilter(page);
-    await setWindowContentSize(app, page, 1280, 720);
-    await recordShot({
-      id: "applications-1280x720",
-      screen: "Applications",
-      state: "inline-stages",
-      theme: "light",
-      viewport: "1280x720",
-      fileName: "evidence-applications-1280x720.png",
-      resetApplicationsFilter: true,
-    });
-    const firstAppRow = page.locator("main [data-list-row-id]:visible").first();
-    if ((await firstAppRow.count()) > 0) {
-      await firstAppRow.click().catch(() => {});
-      await page.waitForTimeout(300);
-    }
-    const appSelect = page.locator("main select:visible").first();
-    if ((await appSelect.count()) > 0) {
-      await appSelect.focus().catch(() => {});
-      await page.waitForTimeout(250);
-      await recordShot({
-        id: "applications-dropdown-1280x720",
-        screen: "Applications",
-        state: "status-dropdown-focused",
-        theme: "light",
-        viewport: "1280x720",
-        fileName: "evidence-applications-dropdown-1280x720.png",
-        keepFocus: true,
-        keepOverlay: true,
-      });
-    }
-    await setWindowContentSize(app, page, 1440, 900);
-    await recordShot({
-      id: "applications-1440x900",
-      screen: "Applications",
-      state: "inline-stages",
-      theme: "light",
-      viewport: "1440x900",
-      fileName: "evidence-applications-1440x900.png",
-      resetApplicationsFilter: true,
-    });
-
-    // 6) Profile — Basics, Background, Preferences & Sources (Job sites)
-    await navTo(page, "Profile").catch(() => {});
-    await page.waitForTimeout(400);
-    await clickProfileTab(page, /^Basics$/i);
-    for (const [w, h] of viewports) {
-      await setWindowContentSize(app, page, w, h);
-      await recordShot({
-        id: `profile-basics-${w}x${h}`,
-        screen: "Profile",
-        state: "basics",
-        theme: "light",
-        viewport: `${w}x${h}`,
-        fileName: `evidence-profile-basics-${w}x${h}.png`,
-      });
-    }
-    if (await clickProfileTab(page, /^Background$/i)) {
-      for (const [w, h] of viewports) {
-        await setWindowContentSize(app, page, w, h);
-        await recordShot({
-          id: `profile-background-${w}x${h}`,
-          screen: "Profile",
-          state: "background",
-          theme: "light",
-          viewport: `${w}x${h}`,
-          fileName: `evidence-profile-background-${w}x${h}.png`,
-        });
-      }
-    }
-    await setWindowContentSize(app, page, 1280, 720);
-    if (await clickProfileTab(page, /^Preferences$/i)) {
-      await recordShot({
-        id: "profile-preferences-1280x720",
-        screen: "Profile",
-        state: "preferences",
-        theme: "light",
-        viewport: "1280x720",
-        fileName: "evidence-profile-preferences-1280x720.png",
-      });
-    }
-    if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-      for (const [w, h] of viewports) {
-        await setWindowContentSize(app, page, w, h);
-        await page.waitForTimeout(300);
-        await recordShot({
-          id: `profile-sources-${w}x${h}`,
-          screen: "Profile",
-          state: "sources",
-          theme: "light",
-          viewport: `${w}x${h}`,
-          fileName: `evidence-profile-sources-${w}x${h}.png`,
-        });
-      }
-    }
-
-    // 7) Settings — tabs settled at 1280x720 & 1440x900 + Settings > Applying scrolled into view
-    await navTo(page, "Settings").catch(() => {});
-    await page.waitForTimeout(450);
-    for (const [w, h] of viewports) {
-      await setWindowContentSize(app, page, w, h);
-      await recordShot({
-        id: `settings-${w}x${h}`,
-        screen: "Settings",
-        state: "tabs-settled",
-        theme: "light",
-        viewport: `${w}x${h}`,
-        fileName: `evidence-settings-${w}x${h}.png`,
-      });
-    }
-    await setWindowContentSize(app, page, 1280, 720);
-    const scrolledApplyingEvidence = await page
-      .evaluate(() => {
-        const target =
-          document.querySelector('[data-testid="settings-ai-applying"]') ??
-          document.querySelector("#settings-application-authority");
-        if (!target) return false;
-        target.scrollIntoView({ block: "start", behavior: "instant" });
-        return true;
-      })
-      .catch(() => false);
-    if (scrolledApplyingEvidence) {
-      await page.waitForTimeout(350);
-      await recordShot({
-        id: "settings-applying-1280x720",
-        screen: "Settings",
-        state: "applying-writing-controls",
-        theme: "light",
-        viewport: "1280x720",
-        fileName: "evidence-settings-applying-1280x720.png",
-      });
-      await resetPrimaryScrollTop(page);
-    }
-
-    // 8) Assistant panel open + Chat history dropdown open (`#710`)
-    await navTo(page, "Home").catch(() => {});
-    await page.waitForTimeout(300);
-    if (isSyntheticSeed) {
-      // Ensure multiple threads exist so the Chat history dropdown renders a real populated menu
-      await page
-        .evaluate(async () => {
-          const list = await window.nestor?.assistant?.listConversations?.();
-          const count = list?.conversations?.length ?? 0;
-          for (let i = count; i < 3; i += 1) {
-            await window.nestor?.assistant?.createConversation?.();
-          }
-        })
-        .catch(() => {});
-    }
-    const assistantToggle = page
-      .locator(
-        '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
-      )
-      .first();
-    if ((await assistantToggle.count()) > 0 && (await assistantToggle.isVisible())) {
-      const isOpenNow =
-        (await assistantToggle.getAttribute("aria-pressed")) === "true";
-      if (!isOpenNow) {
-        await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(450);
-      }
-      for (const [w, h] of viewports) {
-        await setWindowContentSize(app, page, w, h);
-        await recordShot({
-          id: `assistant-open-${w}x${h}`,
-          screen: "Assistant",
-          state: "panel-open",
-          theme: "light",
-          viewport: `${w}x${h}`,
-          fileName: `evidence-assistant-open-${w}x${h}.png`,
-          keepOverlay: true,
-        });
-      }
+    // 0) Onboarding (`fresh-start` empty DB sub-session or targeted `--area onboarding`)
+    if (hasArea("onboarding") && activeAreas.size === 1) {
       await setWindowContentSize(app, page, 1280, 720);
-      const historyBtn = page
-        .locator('aside[data-assistant-sidebar] button[aria-label="Chat history"]:visible')
-        .or(page.getByRole("button", { name: /^Chat history$/i }))
-        .first();
-      if ((await historyBtn.count().catch(() => 0)) > 0 && (await historyBtn.isVisible().catch(() => false))) {
-        await historyBtn.click({ timeout: 5_000 }).catch(() => {});
+      if (initialOnboardingRecord) {
+        records.push(initialOnboardingRecord);
+      } else {
+        await navTo(page, "Home").catch(() => {});
         await page.waitForTimeout(350);
+        const continueSetupBtn = page
+          .locator("main button:visible, main a:visible")
+          .filter({ hasText: /^(?:Continue setup|Start setup|Set up Nestor)$/i })
+          .first();
+        if ((await continueSetupBtn.count().catch(() => 0)) > 0) {
+          await continueSetupBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+        }
         await recordShot({
-          id: "assistant-history-dropdown-1280x720",
-          screen: "Assistant",
-          state: "history-dropdown",
+          id: "onboarding-initial-1280x720",
+          area: "onboarding",
+          screen: "Onboarding",
+          state: "guided-setup-initial",
           theme: "light",
           viewport: "1280x720",
-          fileName: "evidence-assistant-history-1280x720.png",
+          fileName: "evidence-onboarding-initial-1280x720.png",
+          keepOverlay: true,
+        });
+      }
+      for (const emptyNav of [
+        { screen: "Home", id: "onboarding-home" },
+        { screen: "Find jobs", id: "onboarding-find-jobs" },
+        { screen: "Settings", id: "onboarding-settings" },
+      ]) {
+        await navTo(page, emptyNav.screen).catch(() => {});
+        await page.waitForTimeout(350);
+        await recordShot({
+          id: `${emptyNav.id}-1280x720`,
+          area: "onboarding",
+          screen: emptyNav.screen,
+          state: "fresh-start-empty",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: `evidence-${emptyNav.id}-1280x720.png`,
+        });
+      }
+      await setEvidenceTheme(app, page, "dark");
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(350);
+      await recordShot({
+        id: "onboarding-dark-1280x720",
+        area: "onboarding",
+        screen: "Onboarding",
+        state: "fresh-start-dark",
+        theme: "dark",
+        viewport: "1280x720",
+        fileName: "evidence-onboarding-dark-1280x720.png",
+      });
+      return records;
+    }
+
+    // 1) Home (1280x720 + 1440x900, light)
+    if (hasArea("home")) {
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(350);
+      for (const [w, h] of viewports) {
+        await setWindowContentSize(app, page, w, h);
+        await recordShot({
+          id: `home-${w}x${h}`,
+          area: "home",
+          screen: "Home",
+          state: "default",
+          theme: "light",
+          viewport: `${w}x${h}`,
+          fileName: `evidence-home-${w}x${h}.png`,
+        });
+      }
+    }
+
+    // 1b) Shell overlays: ⌘K search modal, Activity drawer, BrowserPeek, collapsed sidebar rail
+    if (hasArea("shell")) {
+      await setWindowContentSize(app, page, 1280, 720);
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(300);
+
+      const cmdKShortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
+      await page.keyboard.press(cmdKShortcut).catch(() => {});
+      await page.waitForTimeout(350);
+      const cmdKOpen =
+        (await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0;
+      if (cmdKOpen) {
+        await recordShot({
+          id: "shell-command-palette-1280x720",
+          area: "shell",
+          screen: "Shell",
+          state: "command-palette-modal",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-shell-command-palette-1280x720.png",
           keepFocus: true,
           keepOverlay: true,
         });
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(200);
       }
-      await ensureAssistantClosed(page);
+
+      const activityBtn = page
+        .locator('header:not(main header) button:visible, aside button:visible')
+        .filter({ hasText: /^Activity\b/i })
+        .first();
+      if ((await activityBtn.count().catch(() => 0)) > 0) {
+        await activityBtn.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(350);
+        await recordShot({
+          id: "shell-activity-drawer-1280x720",
+          area: "shell",
+          screen: "Shell",
+          state: "activity-drawer",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-shell-activity-drawer-1280x720.png",
+          keepOverlay: true,
+        });
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(200);
+      }
+
+      const browserBtn = page
+        .locator('header:not(main header) button:visible')
+        .filter({ hasText: /^Browser\b/i })
+        .first();
+      if ((await browserBtn.count().catch(() => 0)) > 0) {
+        await browserBtn.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(400);
+        await recordShot({
+          id: "shell-browser-peek-1280x720",
+          area: "shell",
+          screen: "Shell",
+          state: "browser-peek",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-shell-browser-peek-1280x720.png",
+          keepOverlay: true,
+          useCompositorCapture: true,
+        });
+        await browserBtn.click({ timeout: 5_000 }).catch(async () => {
+          await page.keyboard.press("Escape").catch(() => {});
+        });
+        await page.waitForTimeout(250);
+      }
+
+      const railToggle = page
+        .locator(
+          'aside[aria-label="Job Finder sidebar"] button[aria-label*="Collapse" i]:visible, header:not(main header) button[aria-label*="sidebar" i]:visible',
+        )
+        .first();
+      if ((await railToggle.count().catch(() => 0)) > 0) {
+        await railToggle.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        await recordShot({
+          id: "shell-sidebar-collapsed-1280x720",
+          area: "shell",
+          screen: "Shell",
+          state: "sidebar-collapsed",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-shell-sidebar-collapsed-1280x720.png",
+        });
+        const expandToggle = page
+          .locator(
+            'aside[aria-label="Job Finder sidebar"] button[aria-label*="Expand" i]:visible, header:not(main header) button[aria-label*="sidebar" i]:visible',
+          )
+          .first();
+        if ((await expandToggle.count().catch(() => 0)) > 0) {
+          await expandToggle.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(250);
+        }
+      }
     }
 
-    // 9) Live Assistant shell at 1280x720 (switch via top-bar module switcher, then switch back)
-    try {
+    // 2) Find jobs — active search + verified real scrolled state at 1280x720, plus 1440x900
+    if (hasArea("find-jobs")) {
       await setWindowContentSize(app, page, 1280, 720);
-      await switchModuleViaTopBar(page, "live-assistant");
-      await page.waitForTimeout(500);
-      await recordShot({
-        id: "live-assistant-shell-1280x720",
-        module: "live-assistant",
-        screen: "Live Assistant",
-        state: "default",
+      await navTo(page, "Find jobs").catch(() => {});
+      await resetPrimaryScrollTop(page);
+      await ensureFindJobsScrollableFilter(page);
+      await page
+        .evaluate(async () => {
+          await window.nestor?.jobs?.run?.("start_search", {
+            depth: "quick",
+            postedWithin: "any",
+            sites: { all: true, except: [] },
+          });
+        })
+        .catch(() => {});
+      await page.waitForTimeout(350);
+      const activeFindPath = await recordShot({
+        id: "find-jobs-active-1280x720",
+        area: "find-jobs",
+        screen: "Find jobs",
+        state: "active-search",
         theme: "light",
         viewport: "1280x720",
-        fileName: "evidence-live-assistant-1280x720.png",
-        keepOverlay: true,
+        fileName: "evidence-find-jobs-active-1280x720.png",
+        resetSearchInput: true,
       });
-      await switchModuleViaTopBar(page, "job-finder");
-    } catch {
-      /* Ensure we are back in Job Finder even if switch failed */
-      await switchModuleViaTopBar(page, "job-finder").catch(() => {});
+      const activeFindBytes = existsSync(activeFindPath)
+        ? readFileSync(activeFindPath)
+        : null;
+      const activeFindHash = activeFindBytes
+        ? createHash("sha256").update(activeFindBytes).digest("hex")
+        : null;
+
+      await ensureFindJobsScrollableFilter(page);
+      await moveMouseToScrollableMain(page);
+      for (let i = 0; i < 12; i += 1) {
+        await page.mouse.wheel(0, 80).catch(() => {});
+        await page.waitForTimeout(20);
+      }
+      await page.waitForTimeout(250);
+      let scrollAfter = await readPrimaryScrollTop(page);
+      if (scrollAfter.scrollTop === 0) {
+        const firstRow = page.locator("main [data-list-row-id]:visible").first();
+        const box = await firstRow.boundingBox().catch(() => null);
+        if (box) {
+          await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5).catch(() => {});
+          for (let i = 0; i < 12; i += 1) {
+            await page.mouse.wheel(0, 80).catch(() => {});
+            await page.waitForTimeout(20);
+          }
+          await page.waitForTimeout(250);
+          scrollAfter = await readPrimaryScrollTop(page);
+        }
+      }
+
+      const scrolledFindPath = path.join(
+        screenshotsDir,
+        "evidence-find-jobs-scrolled-1280x720.png",
+      );
+      await prepareForEvidenceScreenshot(page);
+      const scrolledTelemetry = await collectVisualTelemetry();
+      await captureWindowPng(app, page, scrolledFindPath).catch(() => {});
+      const scrolledFindBytes = existsSync(scrolledFindPath)
+        ? readFileSync(scrolledFindPath)
+        : null;
+      const scrolledFindHash = scrolledFindBytes
+        ? createHash("sha256").update(scrolledFindBytes).digest("hex")
+        : null;
+      if (existsSync(scrolledFindPath)) {
+        records.push({
+          id: "find-jobs-scrolled-1280x720",
+          area: "find-jobs",
+          module: "job-finder",
+          screen: "Find jobs",
+          state: "scrolled",
+          theme: "light",
+          viewport: "1280x720",
+          relativePath: path.relative(outDir, scrolledFindPath).replaceAll("\\", "/"),
+          absolutePath: scrolledFindPath,
+          bytes: statSync(scrolledFindPath).size,
+          sha256: scrolledFindHash,
+          visualTelemetry: scrolledTelemetry,
+          scrollVerification: {
+            scrollTop: scrollAfter.scrollTop,
+            maxScrollTop: scrollAfter.maxScrollTop,
+            scrolled: scrollAfter.scrollTop > 0,
+            sha256Differs:
+              Boolean(activeFindHash && scrolledFindHash) &&
+              activeFindHash !== scrolledFindHash,
+            bytesDiffers:
+              Boolean(activeFindBytes && scrolledFindBytes) &&
+              !activeFindBytes.equals(scrolledFindBytes),
+          },
+        });
+      }
+      await resetPrimaryScrollTop(page);
+      await setWindowContentSize(app, page, 1440, 900);
+      await recordShot({
+        id: "find-jobs-1440x900",
+        area: "find-jobs",
+        screen: "Find jobs",
+        state: "active-search",
+        theme: "light",
+        viewport: "1440x900",
+        fileName: "evidence-find-jobs-1440x900.png",
+      });
     }
 
-    // 10) Narrow 1050x760 pass (Shortlisted + Applications, light)
-    await setWindowContentSize(app, page, 1050, 760);
-    await navTo(page, "Shortlisted").catch(() => {});
-    await page.waitForTimeout(400);
-    await ensureShortlistedPopulatedTab(page);
-    await clickShortlistMode(/^Resume$/i);
-    await recordShot({
-      id: "shortlisted-narrow-1050x760",
-      screen: "Shortlisted",
-      state: "narrow-layout",
-      theme: "light",
-      viewport: "1050x760",
-      fileName: "evidence-shortlisted-1050x760.png",
-      keepOverlay: true,
-    });
-    await navTo(page, "Applications").catch(() => {});
-    await page.waitForTimeout(400);
-    await ensureApplicationsAllFilter(page);
-    await recordShot({
-      id: "applications-narrow-1050x760",
-      screen: "Applications",
-      state: "narrow-layout",
-      theme: "light",
-      viewport: "1050x760",
-      fileName: "evidence-applications-1050x760.png",
-      resetApplicationsFilter: true,
-    });
+    // 3) Shortlisted — worst-case banners (Resume), Changes, Edit, Cover letter at 1280x720 & 1440x900
+    if (hasArea("shortlisted")) {
+      await navTo(page, "Shortlisted").catch(() => {});
+      await page.waitForTimeout(450);
+      await ensureShortlistedPopulatedTab(page);
+      if (isSyntheticSeed) {
+        const auroraRow = page
+          .locator("main [data-list-row-id]:visible")
+          .filter({ hasText: /Aurora Systems/i })
+          .first();
+        if ((await auroraRow.count()) > 0) {
+          await auroraRow.click().catch(() => {});
+          await page.waitForTimeout(400);
+        }
+      } else {
+        await findShortlistedReadyIframeTarget(page, { maxRows: 25, dataDir }).catch(() => {});
+      }
+      for (const [w, h] of viewports) {
+        await setWindowContentSize(app, page, w, h);
+        await clickShortlistMode(/^Resume$/i);
+        await recordShot({
+          id: `shortlisted-banners-${w}x${h}`,
+          area: "shortlisted",
+          screen: "Shortlisted",
+          state: "worst-case-banners",
+          theme: "light",
+          viewport: `${w}x${h}`,
+          fileName: `evidence-shortlisted-banners-${w}x${h}.png`,
+          keepOverlay: true,
+        });
+        if (await clickShortlistMode(/^Changes\b/i)) {
+          await recordShot({
+            id: `shortlisted-changes-${w}x${h}`,
+            area: "shortlisted",
+            screen: "Shortlisted",
+            state: "changes-view",
+            theme: "light",
+            viewport: `${w}x${h}`,
+            fileName: `evidence-shortlisted-changes-${w}x${h}.png`,
+            keepOverlay: true,
+          });
+        }
+        if (await clickShortlistMode(/^Edit$/i)) {
+          await recordShot({
+            id: `shortlisted-edit-${w}x${h}`,
+            area: "shortlisted",
+            screen: "Shortlisted",
+            state: "edit-view",
+            theme: "light",
+            viewport: `${w}x${h}`,
+            fileName: `evidence-shortlisted-edit-${w}x${h}.png`,
+            keepOverlay: true,
+          });
+        }
+        if (w === 1280 && (await clickShortlistMode(/^Cover letter\b/i))) {
+          if (isSyntheticSeed) {
+            await page
+              .evaluate(async (expectedText) => {
+                const selectedRow = document.querySelector(
+                  'main [data-list-row-id]:has([aria-current="true"]), main [data-list-row-id][data-selected="true"]',
+                );
+                const rawId = selectedRow?.getAttribute("data-list-row-id");
+                const jobId = rawId ? Number(rawId) : NaN;
+                if (!Number.isFinite(jobId)) return;
+                const existing = await window.nestor?.jobFinder?.getJobCoverLetter?.({
+                  jobId,
+                });
+                const text = String(existing?.letter?.text ?? existing?.text ?? "");
+                if (/Staff Platform Engineer/i.test(text)) {
+                  await window.nestor?.jobFinder?.saveJobCoverLetter?.({
+                    jobId,
+                    text: expectedText,
+                  });
+                }
+              }, DEFAULT_KITCHEN_SINK_COVER_LETTER_TEXT)
+              .catch(() => {});
+            await page.waitForTimeout(250);
+          }
+          await recordShot({
+            id: `shortlisted-cover-letter-${w}x${h}`,
+            area: "shortlisted",
+            screen: "Shortlisted",
+            state: "cover-letter-view",
+            theme: "light",
+            viewport: `${w}x${h}`,
+            fileName: `evidence-shortlisted-cover-letter-${w}x${h}.png`,
+            keepOverlay: true,
+          });
+        }
+        await clickShortlistMode(/^Resume$/i);
+      }
+    }
 
-    // 11) Dark Mode pass at 1280x720 (Home, Shortlisted, Needs you, Applications, Settings)
+    // 4) Needs you — Workbench, By application, All items, Saved answers + uncertain sends receipts
+    if (hasArea("needs-you")) {
+      await navTo(page, "Needs you").catch(() => {});
+      await page.waitForTimeout(450);
+      const showReceiptsBtn = page
+        .getByRole("region", { name: /Check uncertain sends/i })
+        .getByRole("button", { name: /Show receipts/i })
+        .first();
+      if ((await showReceiptsBtn.count()) > 0 && (await showReceiptsBtn.isVisible())) {
+        await showReceiptsBtn.click().catch(() => {});
+        await page.waitForTimeout(300);
+      }
+      for (const [w, h] of viewports) {
+        await setWindowContentSize(app, page, w, h);
+        await recordShot({
+          id: `needs-you-${w}x${h}`,
+          area: "needs-you",
+          screen: "Needs you",
+          state: "open-choices-and-uncertain-sends",
+          theme: "light",
+          viewport: `${w}x${h}`,
+          fileName: `evidence-needs-you-${w}x${h}.png`,
+        });
+      }
+      await setWindowContentSize(app, page, 1280, 720);
+      for (const nyTab of [
+        { re: /^By application\b/i, id: "needs-you-by-application", state: "by-application" },
+        { re: /^All items\b/i, id: "needs-you-all-items", state: "all-items" },
+        { re: /^Saved answers\b/i, id: "needs-you-saved-answers", state: "saved-answers" },
+      ]) {
+        const tabBtn = page
+          .locator('main [role="tab"]:visible, main button:visible')
+          .filter({ hasText: nyTab.re })
+          .first();
+        if ((await tabBtn.count().catch(() => 0)) > 0) {
+          await tabBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          await recordShot({
+            id: `${nyTab.id}-1280x720`,
+            area: "needs-you",
+            screen: "Needs you",
+            state: nyTab.state,
+            theme: "light",
+            viewport: "1280x720",
+            fileName: `evidence-${nyTab.id}-1280x720.png`,
+          });
+        }
+      }
+      const workbenchBtn = page
+        .locator('main [role="tab"]:visible, main button:visible')
+        .filter({ hasText: /^Workbench\b/i })
+        .first();
+      if ((await workbenchBtn.count().catch(() => 0)) > 0) {
+        await workbenchBtn.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(250);
+      }
+    }
+
+    // 5) Applications — List view, Board view, and status dropdown focused!
+    if (hasArea("applications")) {
+      await navTo(page, "Applications").catch(() => {});
+      await page.waitForTimeout(450);
+      await ensureApplicationsAllFilter(page);
+      await setWindowContentSize(app, page, 1280, 720);
+      await recordShot({
+        id: "applications-1280x720",
+        area: "applications",
+        screen: "Applications",
+        state: "inline-stages",
+        theme: "light",
+        viewport: "1280x720",
+        fileName: "evidence-applications-1280x720.png",
+        resetApplicationsFilter: true,
+      });
+      const firstAppRow = page.locator("main [data-list-row-id]:visible").first();
+      if ((await firstAppRow.count()) > 0) {
+        await firstAppRow.click().catch(() => {});
+        await page.waitForTimeout(300);
+      }
+      const appSelect = page.locator("main select:visible").first();
+      if ((await appSelect.count()) > 0) {
+        await appSelect.focus().catch(() => {});
+        await page.waitForTimeout(250);
+        await recordShot({
+          id: "applications-dropdown-1280x720",
+          area: "applications",
+          screen: "Applications",
+          state: "status-dropdown-focused",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-applications-dropdown-1280x720.png",
+          keepFocus: true,
+          keepOverlay: true,
+        });
+      }
+      const boardBtn = page
+        .locator('main button:visible, main [role="tab"]:visible')
+        .filter({ hasText: /^Board$/i })
+        .first();
+      if ((await boardBtn.count().catch(() => 0)) > 0) {
+        await boardBtn.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(400);
+        await recordShot({
+          id: "applications-board-1280x720",
+          area: "applications",
+          screen: "Applications",
+          state: "board-view",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-applications-board-1280x720.png",
+        });
+        const listBtn = page
+          .locator('main button:visible, main [role="tab"]:visible')
+          .filter({ hasText: /^List$/i })
+          .first();
+        if ((await listBtn.count().catch(() => 0)) > 0) {
+          await listBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(300);
+        }
+      }
+      await setWindowContentSize(app, page, 1440, 900);
+      await recordShot({
+        id: "applications-1440x900",
+        area: "applications",
+        screen: "Applications",
+        state: "inline-stages",
+        theme: "light",
+        viewport: "1440x900",
+        fileName: "evidence-applications-1440x900.png",
+        resetApplicationsFilter: true,
+      });
+    }
+
+    // 6) Profile — Basics, Work history/Experience, Background, Preferences, Files, Answers
+    if (hasArea("profile")) {
+      await navTo(page, "Profile").catch(() => {});
+      await page.waitForTimeout(400);
+      await clickProfileTab(page, /^Basics$/i);
+      for (const [w, h] of viewports) {
+        await setWindowContentSize(app, page, w, h);
+        await recordShot({
+          id: `profile-basics-${w}x${h}`,
+          area: "profile",
+          screen: "Profile",
+          state: "basics",
+          theme: "light",
+          viewport: `${w}x${h}`,
+          fileName: `evidence-profile-basics-${w}x${h}.png`,
+        });
+      }
+      await setWindowContentSize(app, page, 1280, 720);
+      if (await clickProfileTab(page, /^(?:Work history|Experience)$/i)) {
+        await recordShot({
+          id: "profile-work-history-1280x720",
+          area: "profile",
+          screen: "Profile",
+          state: "work-history",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-profile-work-history-1280x720.png",
+        });
+      }
+      if (await clickProfileTab(page, /^Background$/i)) {
+        for (const [w, h] of viewports) {
+          await setWindowContentSize(app, page, w, h);
+          await recordShot({
+            id: `profile-background-${w}x${h}`,
+            area: "profile",
+            screen: "Profile",
+            state: "background",
+            theme: "light",
+            viewport: `${w}x${h}`,
+            fileName: `evidence-profile-background-${w}x${h}.png`,
+          });
+        }
+      }
+      await setWindowContentSize(app, page, 1280, 720);
+      if (await clickProfileTab(page, /^Preferences$/i)) {
+        await recordShot({
+          id: "profile-preferences-1280x720",
+          area: "profile",
+          screen: "Profile",
+          state: "preferences",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-profile-preferences-1280x720.png",
+        });
+      }
+      if (await clickProfileTab(page, /^Files$/i)) {
+        await recordShot({
+          id: "profile-files-1280x720",
+          area: "profile",
+          screen: "Profile",
+          state: "files",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-profile-files-1280x720.png",
+        });
+      }
+      if (await clickProfileTab(page, /^Answers$/i)) {
+        await recordShot({
+          id: "profile-answers-1280x720",
+          area: "profile",
+          screen: "Profile",
+          state: "answers",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-profile-answers-1280x720.png",
+        });
+      }
+    }
+
+    // 6b) Profile › Job sites (dedicated `job-sites` area)
+    if (hasArea("job-sites")) {
+      await navTo(page, "Profile").catch(() => {});
+      await page.waitForTimeout(350);
+      if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+        for (const [w, h] of viewports) {
+          await setWindowContentSize(app, page, w, h);
+          await page.waitForTimeout(300);
+          await recordShot({
+            id: `profile-sources-${w}x${h}`,
+            area: "job-sites",
+            screen: "Profile",
+            state: "sources",
+            theme: "light",
+            viewport: `${w}x${h}`,
+            fileName: `evidence-profile-sources-${w}x${h}.png`,
+          });
+        }
+      }
+    }
+
+    // 7) Settings — AI behavior, Resumes, Applying, App & device
+    if (hasArea("settings")) {
+      await navTo(page, "Settings").catch(() => {});
+      await page.waitForTimeout(450);
+      await resetPrimaryScrollTop(page);
+      for (const [w, h] of viewports) {
+        await setWindowContentSize(app, page, w, h);
+        await recordShot({
+          id: `settings-${w}x${h}`,
+          area: "settings",
+          screen: "Settings",
+          state: "tabs-settled",
+          theme: "light",
+          viewport: `${w}x${h}`,
+          fileName: `evidence-settings-${w}x${h}.png`,
+        });
+      }
+      await setWindowContentSize(app, page, 1280, 720);
+      for (const sec of [
+        { label: "Resumes", id: "settings-resumes", state: "resumes-section" },
+        { label: "Applying", id: "settings-applying", state: "applying-writing-controls" },
+        { label: "App & device", id: "settings-app-device", state: "app-and-device" },
+      ]) {
+        const navLink = page
+          .locator('nav[aria-label="Settings sections"]')
+          .getByRole("link", { name: sec.label, exact: true })
+          .first();
+        let navigated = false;
+        if ((await navLink.count().catch(() => 0)) > 0) {
+          await navLink.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(450);
+          navigated = true;
+        } else if (sec.label === "Applying") {
+          navigated = await page
+            .evaluate(() => {
+              const target =
+                document.querySelector('[data-testid="settings-ai-applying"]') ??
+                document.querySelector("#settings-application-authority");
+              if (!target) return false;
+              target.scrollIntoView({ block: "start", behavior: "instant" });
+              return true;
+            })
+            .catch(() => false);
+          if (navigated) await page.waitForTimeout(350);
+        }
+        if (navigated) {
+          await recordShot({
+            id: `${sec.id}-1280x720`,
+            area: "settings",
+            screen: "Settings",
+            state: sec.state,
+            theme: "light",
+            viewport: "1280x720",
+            fileName: `evidence-${sec.id}-1280x720.png`,
+          });
+        }
+      }
+      await resetPrimaryScrollTop(page);
+    }
+
+    // 8) Assistant panel open + Chat history dropdown + CheckedOpenings card
+    if (hasArea("assistant")) {
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(300);
+      if (isSyntheticSeed) {
+        await page
+          .evaluate(async () => {
+            const list = await window.nestor?.assistant?.listConversations?.();
+            const count = list?.conversations?.length ?? 0;
+            for (let i = count; i < 3; i += 1) {
+              await window.nestor?.assistant?.createConversation?.();
+            }
+          })
+          .catch(() => {});
+      }
+      const assistantToggle = page
+        .locator(
+          '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
+        )
+        .first();
+      if ((await assistantToggle.count()) > 0 && (await assistantToggle.isVisible())) {
+        const isOpenNow =
+          (await assistantToggle.getAttribute("aria-pressed")) === "true";
+        if (!isOpenNow) {
+          await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(450);
+        }
+        await page
+          .evaluate(async () => {
+            const api = window.nestor?.assistant;
+            const list = await api?.listConversations?.();
+            const match = list?.conversations?.find(
+              (c) =>
+                c.id === "dogfood_conv_checked_openings" ||
+                /Regional job sites check/i.test(c.title ?? ""),
+            );
+            if (match?.id) {
+              await api?.selectConversation?.({ conversationId: match.id });
+            }
+          })
+          .catch(() => {});
+        await page.waitForTimeout(350);
+        await resetPrimaryScrollTop(page);
+
+        for (const [w, h] of viewports) {
+          await setWindowContentSize(app, page, w, h);
+          await resetPrimaryScrollTop(page);
+          await page.waitForTimeout(100);
+          await recordShot({
+            id: `assistant-open-${w}x${h}`,
+            area: "assistant",
+            screen: "Assistant",
+            state: "panel-open",
+            theme: "light",
+            viewport: `${w}x${h}`,
+            fileName: `evidence-assistant-open-${w}x${h}.png`,
+            keepOverlay: true,
+          });
+        }
+        await setWindowContentSize(app, page, 1280, 720);
+        await resetPrimaryScrollTop(page);
+        const historyBtn = page
+          .locator('aside[data-assistant-sidebar] button[aria-label="Chat history"]:visible')
+          .or(page.getByRole("button", { name: /^Chat history$/i }))
+          .first();
+        if ((await historyBtn.count().catch(() => 0)) > 0 && (await historyBtn.isVisible().catch(() => false))) {
+          await historyBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          await resetPrimaryScrollTop(page);
+          await recordShot({
+            id: "assistant-history-dropdown-1280x720",
+            area: "assistant",
+            screen: "Assistant",
+            state: "history-dropdown",
+            theme: "light",
+            viewport: "1280x720",
+            fileName: "evidence-assistant-history-1280x720.png",
+            keepFocus: true,
+            keepOverlay: true,
+          });
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+        await ensureAssistantClosed(page);
+      }
+    }
+
+    // 9) Live Assistant shell at 1280x720 Light & Dark
+    if (hasArea("live-assistant")) {
+      try {
+        await setWindowContentSize(app, page, 1280, 720);
+        await switchModuleViaTopBar(page, "live-assistant");
+        await page.waitForTimeout(500);
+        await recordShot({
+          id: "live-assistant-shell-1280x720",
+          area: "live-assistant",
+          module: "live-assistant",
+          screen: "Live Assistant",
+          state: "default",
+          theme: "light",
+          viewport: "1280x720",
+          fileName: "evidence-live-assistant-1280x720.png",
+          keepOverlay: true,
+        });
+        await setEvidenceTheme(app, page, "dark");
+        await recordShot({
+          id: "live-assistant-dark-1280x720",
+          area: "live-assistant",
+          module: "live-assistant",
+          screen: "Live Assistant",
+          state: "dark-mode",
+          theme: "dark",
+          viewport: "1280x720",
+          fileName: "evidence-live-assistant-dark-1280x720.png",
+          keepOverlay: true,
+        });
+        await setEvidenceTheme(app, page, "light");
+        await switchModuleViaTopBar(page, "job-finder");
+      } catch {
+        await setEvidenceTheme(app, page, "light").catch(() => {});
+        await switchModuleViaTopBar(page, "job-finder").catch(() => {});
+      }
+    }
+
+    // 10) Narrow 1050x760 pass across primary screens in scope
+    if (
+      hasArea("find-jobs") ||
+      hasArea("shortlisted") ||
+      hasArea("applications") ||
+      hasArea("needs-you")
+    ) {
+      await setWindowContentSize(app, page, 1050, 760);
+      if (hasArea("find-jobs")) {
+        await navTo(page, "Find jobs").catch(() => {});
+        await page.waitForTimeout(350);
+        await recordShot({
+          id: "find-jobs-narrow-1050x760",
+          area: "find-jobs",
+          screen: "Find jobs",
+          state: "narrow-layout",
+          theme: "light",
+          viewport: "1050x760",
+          fileName: "evidence-find-jobs-1050x760.png",
+        });
+      }
+      if (hasArea("shortlisted")) {
+        await navTo(page, "Shortlisted").catch(() => {});
+        await page.waitForTimeout(400);
+        await ensureShortlistedPopulatedTab(page);
+        await clickShortlistMode(/^Resume$/i);
+        await recordShot({
+          id: "shortlisted-narrow-1050x760",
+          area: "shortlisted",
+          screen: "Shortlisted",
+          state: "narrow-layout",
+          theme: "light",
+          viewport: "1050x760",
+          fileName: "evidence-shortlisted-1050x760.png",
+          keepOverlay: true,
+        });
+      }
+      if (hasArea("applications")) {
+        await navTo(page, "Applications").catch(() => {});
+        await page.waitForTimeout(400);
+        await ensureApplicationsAllFilter(page);
+        await recordShot({
+          id: "applications-narrow-1050x760",
+          area: "applications",
+          screen: "Applications",
+          state: "narrow-layout",
+          theme: "light",
+          viewport: "1050x760",
+          fileName: "evidence-applications-1050x760.png",
+          resetApplicationsFilter: true,
+        });
+      }
+    }
+
+    // 11) Dark Mode pass at 1280x720 across all primary areas in scope
     await setWindowContentSize(app, page, 1280, 720);
     await setEvidenceTheme(app, page, "dark");
     const darkTargets = [
-      { id: "home-dark-1280x720", screen: "Home", state: "dark-mode", fileName: "evidence-home-dark-1280x720.png" },
-      { id: "shortlisted-dark-1280x720", screen: "Shortlisted", state: "dark-mode", fileName: "evidence-shortlisted-dark-1280x720.png", keepOverlay: true },
-      { id: "needs-you-dark-1280x720", screen: "Needs you", state: "dark-mode", fileName: "evidence-needs-you-dark-1280x720.png" },
-      { id: "applications-dark-1280x720", screen: "Applications", state: "dark-mode", fileName: "evidence-applications-dark-1280x720.png", resetApplicationsFilter: true },
-      { id: "settings-dark-1280x720", screen: "Settings", state: "dark-mode", fileName: "evidence-settings-dark-1280x720.png" },
-    ];
+      { area: "home", id: "home-dark-1280x720", screen: "Home", state: "dark-mode", fileName: "evidence-home-dark-1280x720.png" },
+      { area: "find-jobs", id: "find-jobs-dark-1280x720", screen: "Find jobs", state: "dark-mode", fileName: "evidence-find-jobs-dark-1280x720.png" },
+      { area: "shortlisted", id: "shortlisted-dark-1280x720", screen: "Shortlisted", state: "dark-mode", fileName: "evidence-shortlisted-dark-1280x720.png", keepOverlay: true },
+      { area: "needs-you", id: "needs-you-dark-1280x720", screen: "Needs you", state: "dark-mode", fileName: "evidence-needs-you-dark-1280x720.png" },
+      { area: "applications", id: "applications-dark-1280x720", screen: "Applications", state: "dark-mode", fileName: "evidence-applications-dark-1280x720.png", resetApplicationsFilter: true },
+      { area: "profile", id: "profile-dark-1280x720", screen: "Profile", state: "dark-mode", fileName: "evidence-profile-dark-1280x720.png" },
+      { area: "settings", id: "settings-dark-1280x720", screen: "Settings", state: "dark-mode", fileName: "evidence-settings-dark-1280x720.png" },
+    ].filter((t) => hasArea(t.area));
+
     for (const target of darkTargets) {
       await navTo(page, target.screen).catch(() => {});
       await page.waitForTimeout(400);
@@ -7600,6 +11594,7 @@ export async function captureFullVisualEvidence({
       }
       await recordShot({
         id: target.id,
+        area: target.area,
         screen: target.screen,
         state: target.state,
         theme: "dark",
@@ -7608,21 +11603,79 @@ export async function captureFullVisualEvidence({
         keepOverlay: Boolean(target.keepOverlay),
         resetApplicationsFilter: Boolean(target.resetApplicationsFilter),
       });
+      if (target.screen === "Shortlisted") {
+        if (await clickShortlistMode(/^Edit$/i)) {
+          await recordShot({
+            id: "shortlisted-edit-dark-1280x720",
+            area: "shortlisted",
+            screen: "Shortlisted",
+            state: "edit-dark-mode",
+            theme: "dark",
+            viewport: "1280x720",
+            fileName: "evidence-shortlisted-edit-dark-1280x720.png",
+            keepOverlay: true,
+          });
+        }
+        if (await clickShortlistMode(/^Changes\b/i)) {
+          await recordShot({
+            id: "shortlisted-changes-dark-1280x720",
+            area: "shortlisted",
+            screen: "Shortlisted",
+            state: "changes-dark-mode",
+            theme: "dark",
+            viewport: "1280x720",
+            fileName: "evidence-shortlisted-changes-dark-1280x720.png",
+            keepOverlay: true,
+          });
+        }
+        await clickShortlistMode(/^Resume$/i);
+      }
     }
-    // Dark Mode Profile > Job sites at 1440x900 (showing rows + bottom pagination!)
-    await setWindowContentSize(app, page, 1440, 900);
-    await navTo(page, "Profile").catch(() => {});
-    await page.waitForTimeout(400);
-    if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-      await page.waitForTimeout(350);
-      await recordShot({
-        id: "profile-sources-dark-1440x900",
-        screen: "Profile",
-        state: "sources-dark-mode",
-        theme: "dark",
-        viewport: "1440x900",
-        fileName: "evidence-profile-sources-dark-1440x900.png",
-      });
+
+    if (hasArea("assistant")) {
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(250);
+      const assistantToggle = page
+        .locator(
+          '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
+        )
+        .first();
+      if ((await assistantToggle.count().catch(() => 0)) > 0 && (await assistantToggle.isVisible().catch(() => false))) {
+        const isOpenNow = (await assistantToggle.getAttribute("aria-pressed")) === "true";
+        if (!isOpenNow) {
+          await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(400);
+        }
+        await recordShot({
+          id: "assistant-dark-1280x720",
+          area: "assistant",
+          screen: "Assistant",
+          state: "panel-dark-mode",
+          theme: "dark",
+          viewport: "1280x720",
+          fileName: "evidence-assistant-dark-1280x720.png",
+          keepOverlay: true,
+        });
+        await ensureAssistantClosed(page);
+      }
+    }
+
+    if (hasArea("job-sites")) {
+      await setWindowContentSize(app, page, 1440, 900);
+      await navTo(page, "Profile").catch(() => {});
+      await page.waitForTimeout(400);
+      if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+        await page.waitForTimeout(350);
+        await recordShot({
+          id: "profile-sources-dark-1440x900",
+          area: "job-sites",
+          screen: "Profile",
+          state: "sources-dark-mode",
+          theme: "dark",
+          viewport: "1440x900",
+          fileName: "evidence-profile-sources-dark-1440x900.png",
+        });
+      }
     }
   } finally {
     await setEvidenceTheme(app, page, "restore");
@@ -7633,13 +11686,15 @@ export async function captureFullVisualEvidence({
 }
 
 // ============================================================================
-// Gate D — Short 30fps Smoothness Video Clip (--video, 60 Hz continuous scroll)
+// Gate D — Short 30fps Smoothness Video Clip (--video, 60 Hz CDP mouseWheel)
 // ============================================================================
 export async function runGateD_SmoothnessClip({
   app,
   page,
   clipsDir,
   durationSeconds = 10,
+  areas = null,
+  dataDir = null,
 }) {
   mkdirSync(clipsDir, { recursive: true });
   const framesDir = path.join(clipsDir, "frames-tmp");
@@ -7649,6 +11704,17 @@ export async function runGateD_SmoothnessClip({
   await setDogfoodHealthPhase(app, "gate_d:smoothness_clip");
   await ensureAssistantClosed(page);
   await setWindowContentSize(app, page, 1280, 720);
+
+  const activeAreas = Array.isArray(areas) && areas.length > 0 ? new Set(areas) : null;
+  const wantFindJobs =
+    !activeAreas ||
+    activeAreas.has("find-jobs") ||
+    activeAreas.has("shell") ||
+    activeAreas.has("home");
+  const wantShortlisted = !activeAreas || activeAreas.has("shortlisted");
+  const wantApplications = !activeAreas || activeAreas.has("applications");
+  const wantOnlyCustomScreen =
+    Boolean(activeAreas) && !wantFindJobs && !wantShortlisted && !wantApplications;
 
   // Kick background search so video captures smoothness under active load
   let searchStartError = null;
@@ -7664,8 +11730,30 @@ export async function runGateD_SmoothnessClip({
     searchStartError = err instanceof Error ? err.message : String(err);
   }
 
-  // Position on Find jobs BEFORE starting screencast so frame 0 begins immediately in motion
-  await navTo(page, "Find jobs").catch(() => {});
+  const initialScreen = wantFindJobs
+    ? "Find jobs"
+    : wantShortlisted
+      ? "Shortlisted"
+      : wantApplications
+        ? "Applications"
+        : activeAreas?.has("needs-you")
+          ? "Needs you"
+          : activeAreas?.has("settings")
+            ? "Settings"
+            : activeAreas?.has("profile") || activeAreas?.has("job-sites")
+              ? "Profile"
+              : "Find jobs";
+  await navTo(page, initialScreen).catch(() => {});
+  if (initialScreen === "Find jobs") {
+    await ensureFindJobsScrollableFilter(page);
+  } else if (initialScreen === "Shortlisted") {
+    await ensureShortlistedPopulatedTab(page);
+    await findShortlistedReadyIframeTarget(page, { maxRows: 10, dataDir }).catch(() => {});
+  } else if (initialScreen === "Applications") {
+    await ensureApplicationsAllFilter(page);
+  } else if (initialScreen === "Profile" && activeAreas?.has("job-sites")) {
+    await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
+  }
   await resetPrimaryScrollTop(page);
   await moveMouseToScrollableMain(page);
 
@@ -7705,6 +11793,7 @@ export async function runGateD_SmoothnessClip({
   const targetMs = Math.max(8, Math.min(12, durationSeconds)) * 1000;
   const scrollMotionByScreen = [];
   const workloadDuringClip = [];
+  let wheelTransport = "cdp";
   const fallbackWorkload = () => ({
     running: false,
     state: "unavailable",
@@ -7718,11 +11807,92 @@ export async function runGateD_SmoothnessClip({
     detail: "unavailable",
   });
 
-  // Smooth continuous 60 Hz wheel motion (~24px every 16ms) with dynamic
-  // boundary-reversing scrollTop tracking and per-screen workload sampling!
-  const scrollSmoothlyUntil = async (screenLabel, deadlineMs) => {
+  const dispatchWheelStep = async (point, deltaY) => {
+    const x = Math.round(point?.x ?? 640);
+    const y = Math.round(point?.y ?? 360);
+    if (wheelTransport === "cdp") {
+      try {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseWheel",
+          x,
+          y,
+          deltaX: 0,
+          deltaY,
+        });
+        return;
+      } catch {
+        wheelTransport = "playwright";
+      }
+    }
+    await page.mouse.wheel(0, deltaY).catch(() => {});
+  };
+
+  const readResumePaperScrollTop = async () =>
+    page
+      .evaluate(() => {
+        const main = document.querySelector("main");
+        if (!main) {
+          return { found: false, scrollTop: 0, maxScrollTop: 0, targetPoint: { x: 900, y: 420 } };
+        }
+        const detailRoot =
+          document.querySelector("main [data-resume-content]") ??
+          document.querySelector("main [data-resume-desk]") ??
+          document.querySelector("main iframe")?.parentElement ??
+          null;
+        if (!detailRoot) {
+          return { found: false, scrollTop: 0, maxScrollTop: 0, targetPoint: { x: 900, y: 420 } };
+        }
+        const candidates = [detailRoot, ...detailRoot.querySelectorAll("*")].filter((el) => {
+          if (el.closest('[data-kept-route="hidden"]')) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 120 || r.height < 120) return false;
+          const st = getComputedStyle(el);
+          return /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 20;
+        });
+        let target = candidates[0] ?? null;
+        if (!target) {
+          for (let cur = detailRoot.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+            const st = getComputedStyle(cur);
+            if (/(auto|scroll)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 20) {
+              target = cur;
+              break;
+            }
+          }
+        }
+        if (!target) {
+          const r = detailRoot.getBoundingClientRect();
+          return {
+            found: false,
+            scrollTop: 0,
+            maxScrollTop: 0,
+            targetPoint: {
+              x: Math.round(r.left + r.width * 0.5),
+              y: Math.round(r.top + r.height * 0.5),
+            },
+          };
+        }
+        const r = target.getBoundingClientRect();
+        return {
+          found: true,
+          scrollTop: Math.round(target.scrollTop),
+          maxScrollTop: Math.max(0, Math.round(target.scrollHeight - target.clientHeight)),
+          targetPoint: {
+            x: Math.round(Math.max(8, Math.min(window.innerWidth - 8, r.left + r.width * 0.5))),
+            y: Math.round(Math.max(8, Math.min(window.innerHeight - 8, r.top + r.height * 0.5))),
+          },
+        };
+      })
+      .catch(() => ({ found: false, scrollTop: 0, maxScrollTop: 0, targetPoint: { x: 900, y: 420 } }));
+
+  const scrollSmoothlyUntil = async (
+    screenLabel,
+    deadlineMs,
+    { readScroll = () => readPrimaryScrollTop(page) } = {},
+  ) => {
     const startWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
-    const startSnap = await readPrimaryScrollTop(page);
+    const startSnap = await readScroll();
+    const wheelPoint = startSnap.targetPoint ?? { x: 640, y: 360 };
+    await page.mouse.move(wheelPoint.x, wheelPoint.y).catch(() => {});
     let foundScrollable = Boolean(startSnap.found);
     let minScrollTop = startSnap.scrollTop;
     let maxScrollTopObserved = startSnap.scrollTop;
@@ -7752,10 +11922,8 @@ export async function runGateD_SmoothnessClip({
         reversals += 1;
       }
       direction = decision.direction;
-      await page.mouse.wheel(0, decision.deltaY).catch(() => {});
+      await dispatchWheelStep(wheelPoint, decision.deltaY);
       step += 1;
-      // Estimate incremental scroll between DOM reads so we react immediately
-      // while re-syncing against real DOM scrollTop every 2 wheel steps.
       curScrollTop = Math.max(
         0,
         Math.min(
@@ -7764,7 +11932,7 @@ export async function runGateD_SmoothnessClip({
         ),
       );
       if (step % 2 === 0) {
-        const cur = await readPrimaryScrollTop(page);
+        const cur = await readScroll();
         if (cur.found) foundScrollable = true;
         curScrollTop = cur.scrollTop;
         curMaxScrollTop = cur.found ? cur.maxScrollTop : 0;
@@ -7792,7 +11960,7 @@ export async function runGateD_SmoothnessClip({
       }
     }
 
-    const endSnap = await readPrimaryScrollTop(page);
+    const endSnap = await readScroll();
     const endWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
     if (endSnap.found) foundScrollable = true;
     minScrollTop = Math.min(minScrollTop, endSnap.scrollTop);
@@ -7838,50 +12006,177 @@ export async function runGateD_SmoothnessClip({
     });
   };
 
-  const shortlistedSwitchDuringClip = { clicks: 0, rowIds: [] };
+  const shortlistedSwitchDuringClip = {
+    clicks: 0,
+    failedClicks: 0,
+    switchSettledCount: 0,
+    rowIds: [],
+    settledRowIds: [],
+  };
+  const clipSegments = [];
+  if (wantFindJobs) clipSegments.push("Find jobs");
+  if (wantShortlisted) {
+    clipSegments.push("Shortlisted");
+    clipSegments.push("Shortlisted:paper");
+  }
+  if (wantApplications) clipSegments.push("Applications");
+  if (wantOnlyCustomScreen) clipSegments.push(initialScreen);
+
   try {
-    // Reserve ~1.5s at the end for Shortlisted job click-switching while keeping full
-    // continuous 60 Hz scrolling on Find jobs, Shortlisted, and Applications!
-    const scrollBudgetMs = Math.max(6_500, targetMs - 1_500);
+    const reserveSwitchMs = wantShortlisted ? 2_400 : 0;
+    const scrollBudgetMs = Math.max(5_000, targetMs - reserveSwitchMs);
+    const perSegmentMs = Math.max(
+      1_400,
+      Math.floor(scrollBudgetMs / Math.max(1, clipSegments.length)),
+    );
 
-    // 1) Find jobs (36% of scroll budget, continuous 60 Hz scrolling with boundary-aware reversal)
-    await scrollSmoothlyUntil("Find jobs", startedAt + Math.round(scrollBudgetMs * 0.36));
+    for (let idx = 0; idx < clipSegments.length; idx += 1) {
+      const seg = clipSegments[idx];
+      const segDeadline =
+        idx === clipSegments.length - 1
+          ? startedAt + scrollBudgetMs
+          : Math.min(startedAt + scrollBudgetMs, Date.now() + perSegmentMs);
+      if (Date.now() >= segDeadline) break;
 
-    // 2) Shortlisted (32% of scroll budget, continuous 60 Hz scrolling with boundary-aware reversal)
-    if (Date.now() - startedAt < scrollBudgetMs) {
+      if (seg === "Find jobs") {
+        if (idx > 0) {
+          await clickNavFast(page, "Find jobs");
+          await ensureFindJobsScrollableFilter(page);
+          await resetPrimaryScrollTop(page);
+        }
+        await scrollSmoothlyUntil("Find jobs", segDeadline);
+      } else if (seg === "Shortlisted") {
+        if (idx > 0) {
+          await clickNavFast(page, "Shortlisted");
+          await ensureShortlistedPopulatedTab(page);
+          await resetPrimaryScrollTop(page);
+        }
+        await scrollSmoothlyUntil("Shortlisted", segDeadline);
+      } else if (seg === "Shortlisted:paper") {
+        await scrollSmoothlyUntil("Shortlisted:paper", segDeadline, {
+          readScroll: readResumePaperScrollTop,
+        });
+      } else if (seg === "Applications") {
+        if (idx > 0) {
+          await clickNavFast(page, "Applications");
+          await ensureApplicationsAllFilter(page);
+          await resetPrimaryScrollTop(page);
+        }
+        await scrollSmoothlyUntil("Applications", segDeadline);
+      } else {
+        await scrollSmoothlyUntil(seg, segDeadline);
+      }
+    }
+
+    if (wantShortlisted) {
+      const switchStartMs = Date.now();
+      const switchDeadline = Math.max(
+        switchStartMs + reserveSwitchMs,
+        startedAt + targetMs,
+      );
       await clickNavFast(page, "Shortlisted");
       await ensureShortlistedPopulatedTab(page);
       await resetPrimaryScrollTop(page);
-      await moveMouseToScrollableMain(page);
-      await scrollSmoothlyUntil("Shortlisted", startedAt + Math.round(scrollBudgetMs * 0.68));
-    }
-
-    // 3) Applications — click `All` filter pill FIRST so populated applications scroll smoothly!
-    if (Date.now() - startedAt < scrollBudgetMs) {
-      await clickNavFast(page, "Applications");
-      await ensureApplicationsAllFilter(page);
-      await resetPrimaryScrollTop(page);
-      await moveMouseToScrollableMain(page);
-      await scrollSmoothlyUntil("Applications", startedAt + scrollBudgetMs);
-    }
-
-    // 4) Shortlisted job click-switch (~1.5s, clicking 2-3 rows so video reviewers see transitions too!)
-    const switchDeadline = Math.max(Date.now() + 1_500, startedAt + targetMs);
-    await clickNavFast(page, "Shortlisted");
-    await ensureShortlistedPopulatedTab(page);
-    await resetPrimaryScrollTop(page);
-    const switchRows = page.locator("main [data-list-row-id]:visible");
-    const availSwitchRows = Math.min(3, await switchRows.count().catch(() => 0));
-    for (let i = 0; i < availSwitchRows && Date.now() < switchDeadline; i += 1) {
-      await dismissDetailSheetIfCovering(page);
-      const targetRow = switchRows.nth(i);
-      const rid = await targetRow.getAttribute("data-list-row-id").catch(() => null);
-      await targetRow.click({ timeout: 3_000 }).catch(() => {});
-      shortlistedSwitchDuringClip.clicks += 1;
-      if (rid) shortlistedSwitchDuringClip.rowIds.push(rid);
-      const remaining = switchDeadline - Date.now();
-      if (remaining > 60) {
-        await page.waitForTimeout(Math.min(480, remaining));
+      const switchRows = page.locator("main [data-list-row-id]:visible");
+      const availSwitchRows = Math.min(3, await switchRows.count().catch(() => 0));
+      for (let i = 0; i < availSwitchRows; i += 1) {
+        const isLastClick = i === availSwitchRows - 1;
+        await dismissDetailSheetIfCovering(page);
+        const targetRow = switchRows.nth(i);
+        const rid = await targetRow.getAttribute("data-list-row-id").catch(() => null);
+        const expectedTitle = await targetRow
+          .evaluate((el) => {
+            const t =
+              el.querySelector("[data-row-title]") ??
+              el.querySelector("strong") ??
+              el;
+            return (t.textContent || "").replace(/\s+/g, " ").trim().slice(0, 48);
+          })
+          .catch(() => "");
+        let clickedOk = false;
+        try {
+          await targetRow.click({ timeout: 3_000 });
+          clickedOk = true;
+        } catch {
+          clickedOk = false;
+        }
+        if (clickedOk) {
+          shortlistedSwitchDuringClip.clicks += 1;
+          if (rid) shortlistedSwitchDuringClip.rowIds.push(rid);
+          // Wait for ResumePane (`data-resume-job-id` / `data-job-detail-id` or detail h2) to settle
+          const settleBudgetMs = isLastClick
+            ? Math.max(600, Math.min(1_000, switchDeadline - Date.now()))
+            : Math.max(300, Math.min(550, Math.floor((switchDeadline - Date.now() - 750) / Math.max(1, availSwitchRows - i))));
+          const settled = await page
+            .waitForFunction(
+              ({ targetId, targetTitle }) => {
+                const main = document.querySelector("main");
+                if (!main) return false;
+                const isVis = (el) =>
+                  Boolean(
+                    el &&
+                      !el.closest('[data-kept-route="hidden"], [inert]') &&
+                      (el.checkVisibility?.() ?? el.offsetParent !== null),
+                  );
+                const skeleton = [
+                  ...main.querySelectorAll("[data-resume-pane-skeleton]"),
+                ].some(isVis);
+                if (skeleton) return false;
+                if (targetId) {
+                  const matchedId = [
+                    ...main.querySelectorAll(
+                      "[data-resume-job-id], [data-job-detail-id]",
+                    ),
+                  ].some(
+                    (el) =>
+                      isVis(el) &&
+                      (el.getAttribute("data-resume-job-id") === targetId ||
+                        el.getAttribute("data-job-detail-id") === targetId),
+                  );
+                  if (matchedId) return true;
+                }
+                if (targetTitle && targetTitle.length >= 6) {
+                  const needle = targetTitle.slice(0, 24).toLowerCase();
+                  const h2Matched = [...main.querySelectorAll("h2")].some((h2) => {
+                    if (!isVis(h2) || h2.closest("section.group\\/list")) return false;
+                    return (h2.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                      .toLowerCase()
+                      .includes(needle);
+                  });
+                  if (h2Matched) return true;
+                }
+                return false;
+              },
+              { targetId: rid, targetTitle: expectedTitle },
+              { timeout: settleBudgetMs },
+            )
+            .then(() => true)
+            .catch(() => false);
+          if (settled) {
+            shortlistedSwitchDuringClip.switchSettledCount += 1;
+            if (rid) shortlistedSwitchDuringClip.settledRowIds.push(rid);
+          }
+        } else {
+          shortlistedSwitchDuringClip.failedClicks += 1;
+        }
+        if (isLastClick) {
+          // Hold settled state visibly, then gently scroll the settled resume so trailing frames stay live
+          await page.waitForTimeout(220);
+          const paperSnap = await readResumePaperScrollTop();
+          const pt = paperSnap.targetPoint ?? { x: 900, y: 420 };
+          await page.mouse.move(pt.x, pt.y).catch(() => {});
+          for (let t = 0; t < 8; t += 1) {
+            await dispatchWheelStep(pt, 24);
+            await page.waitForTimeout(16);
+          }
+          await page.waitForTimeout(120);
+        } else {
+          const remainingForRest = switchDeadline - Date.now() - 750;
+          const stepGap = Math.max(120, Math.min(280, Math.floor(remainingForRest / Math.max(1, availSwitchRows - 1 - i))));
+          await page.waitForTimeout(stepGap);
+        }
       }
     }
   } finally {
@@ -7903,8 +12198,34 @@ export async function runGateD_SmoothnessClip({
     perFrameGapsMs,
   } = metrics;
 
-  // Preserve real wall-clock timestamps via FFmpeg concat demuxer + `-fps_mode cfr -r 30`
-  // so a genuine UI freeze (including any trailing held frame!) is NEVER compressed out!
+  const frameTimestampsPath = path.join(clipsDir, "frame-timestamps.json");
+  const frameTimestamps = sortedFrames.map((f, idx) => ({
+    index: idx,
+    tsMs: Math.round(f.tsMs * 100) / 100,
+    receivedAtMs: f.receivedAtMs,
+    deltaMs:
+      idx === 0
+        ? 0
+        : Math.max(0, Math.round((f.tsMs - sortedFrames[idx - 1].tsMs) * 100) / 100),
+  }));
+  writeFileSync(
+    frameTimestampsPath,
+    JSON.stringify(
+      {
+        startedAtMs: startedAt,
+        endedAtMs: endedAt,
+        wallDurationMs,
+        capturedSpanMs,
+        trailingGapMs,
+        wheelTransport,
+        frames: frameTimestamps,
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+
   const mp4Path = path.join(clipsDir, "smoothness-10s-30fps.mp4");
   const concatPath = path.join(framesDir, "frames.txt");
   const ffmpegBin = resolveFfmpegPath();
@@ -7977,8 +12298,11 @@ export async function runGateD_SmoothnessClip({
         stutterFrames,
         stutterPct,
         perFrameGapsMs,
+        wheelTransport,
+        frameTimestampsPath,
         scrollMotionByScreen,
         shortlistedSwitchDuringClip,
+        switchSettledCount: shortlistedSwitchDuringClip.switchSettledCount,
         workloadDuringClip,
         searchStartError,
         ffmpegBin,
@@ -7991,7 +12315,7 @@ export async function runGateD_SmoothnessClip({
     ),
   );
 
-  const expectedPaneNames = new Set(["Find jobs", "Shortlisted", "Applications"]);
+  const expectedPaneNames = new Set(clipSegments);
   const targetPaneMotion = scrollMotionByScreen.filter((s) =>
     expectedPaneNames.has(s.screen),
   );
@@ -7999,6 +12323,10 @@ export async function runGateD_SmoothnessClip({
   const stalledScrollableScreens = scrollableScreens.filter(
     (s) => !(s.displacementPx > 0),
   );
+  const switchStuck =
+    wantShortlisted &&
+    shortlistedSwitchDuringClip.clicks > 0 &&
+    shortlistedSwitchDuringClip.switchSettledCount === 0;
   const minExpectedSpanMs = Math.round(targetMs * 0.6);
   let clipStatus = "PASS";
   if (maxGapMs > 1500) {
@@ -8006,6 +12334,8 @@ export async function runGateD_SmoothnessClip({
   } else if (encodedMp4Bytes <= 0) {
     clipStatus = "FAIL";
   } else if (stalledScrollableScreens.length > 0) {
+    clipStatus = "FAIL";
+  } else if (switchStuck) {
     clipStatus = "FAIL";
   } else if (
     sortedFrames.length < 30 ||
@@ -8028,16 +12358,19 @@ export async function runGateD_SmoothnessClip({
         maxGapMs,
         stutterPct,
         perFrameGapsMs,
+        wheelTransport,
         scrollMotionByScreen,
         stalledScrollableScreens: stalledScrollableScreens.map((s) => s.screen),
+        shortlistedSwitchDuringClip,
+        switchSettledCount: shortlistedSwitchDuringClip.switchSettledCount,
         workloadDuringClip,
         searchStartError,
         encodedMp4,
         encodedMp4Bytes,
         ffmpegBin,
       },
-      threshold: `frames >= 30, capturedSpan >= ${minExpectedSpanMs}ms, maxGap (incl. trailing held gap) <= 1500ms, encodedMp4Bytes > 0, and every scrollable pane among [Find jobs, Shortlisted, Applications] moves (displacementPx > 0)`,
-      detail: `${sortedFrames.length} frames over ${capturedSpanMs}ms (wall ${wallDurationMs}ms), gaps(p50=${perFrameGapsMs.p50Ms}ms, p95=${perFrameGapsMs.p95Ms}ms, max=${maxGapMs}ms, interFrame=${interFrameMaxGapMs}ms, trailing=${trailingGapMs}ms), stutter(>100ms)=${stutterPct}%, mp4Bytes=${encodedMp4Bytes}, scroll=[${scrollMotionByScreen.map((s) => `${s.screen}:${s.displacementPx}px(rev=${s.reversals})`).join(", ")}]${stalledScrollableScreens.length ? ` [STALLED: ${stalledScrollableScreens.map((s) => s.screen).join(", ")}]` : ""} (${encoderNote})`,
+      threshold: `frames >= 30, capturedSpan >= ${minExpectedSpanMs}ms, maxGap (incl. trailing held gap) <= 1500ms, encodedMp4Bytes > 0, Shortlisted switch settles when clicked, and every scrollable pane among [${clipSegments.join(", ")}] moves (displacementPx > 0)`,
+      detail: `${sortedFrames.length} frames over ${capturedSpanMs}ms (wall ${wallDurationMs}ms, wheel=${wheelTransport}), gaps(p50=${perFrameGapsMs.p50Ms}ms, p95=${perFrameGapsMs.p95Ms}ms, max=${maxGapMs}ms, interFrame=${interFrameMaxGapMs}ms, trailing=${trailingGapMs}ms), stutter(>100ms)=${stutterPct}%, mp4Bytes=${encodedMp4Bytes}${wantShortlisted ? `, switchSettled=${shortlistedSwitchDuringClip.switchSettledCount}/${shortlistedSwitchDuringClip.clicks}` : ""}, scroll=[${scrollMotionByScreen.map((s) => `${s.screen}:${s.displacementPx}px(rev=${s.reversals})`).join(", ")}]${stalledScrollableScreens.length ? ` [STALLED: ${stalledScrollableScreens.map((s) => s.screen).join(", ")}]` : ""} (${encoderNote})`,
       evidence: encodedMp4 ? mp4Path : manifestPath,
     }),
   ];
@@ -8371,6 +12704,7 @@ export async function runGateF_ShellAndCompanion({
   page,
   dataDir,
   appDir,
+  areas = null,
   isSyntheticSeed = true,
   preset = null,
   seedInfo = null,
@@ -8378,10 +12712,13 @@ export async function runGateF_ShellAndCompanion({
   screenshotsDir,
 }) {
   const results = [];
+  const inScope = Array.isArray(areas) ? getInScopeInvariantIds(areas) : null;
+  const runInv = (id) => !inScope || inScope.has(id);
 
   // --- F1: Companion status, stable extension sync & stale-build alert (C16) ---
   let staleClient = null;
   let pairedBrowserId = null;
+  if (runInv("gate_f_companion_sync_and_staleness"))
   try {
     await setDogfoodHealthPhase(app, "gate_f:companion_sync");
     await ensureAssistantClosed(page);
@@ -8446,6 +12783,7 @@ export async function runGateF_ShellAndCompanion({
 
       let staleBannerVisible = null;
       let settingsCalloutVisible = null;
+      let settingsScrollSpy = null;
       let staleConnected = false;
       let stalePairError = null;
 
@@ -8521,6 +12859,21 @@ export async function runGateF_ShellAndCompanion({
             }, pairedBrowserId)
             .catch(() => false);
 
+          // S5 guard: wait for programmatic scroll-spy to settle and verify the Settings
+          // sticky tab marks `App & device` active (NOT stuck on `AI behavior`).
+          await page.waitForTimeout(350);
+          settingsScrollSpy = await page
+            .evaluate(() => {
+              const nav = document.querySelector('nav[aria-label="Settings sections"]');
+              if (!nav) return { hasNav: false, activeTab: null };
+              const active = nav.querySelector('a[aria-current="location"]');
+              return {
+                hasNav: true,
+                activeTab: (active?.textContent ?? "").trim() || null,
+              };
+            })
+            .catch(() => ({ hasNav: false, activeTab: null }));
+
           if (screenshotsDir) {
             await captureWindowPng(
               app,
@@ -8544,11 +12897,16 @@ export async function runGateF_ShellAndCompanion({
         }
       }
 
+      const settingsScrollSpyOk =
+        !settingsCalloutVisible ||
+        !settingsScrollSpy?.hasNav ||
+        settingsScrollSpy.activeTab === "App & device";
       const staleCheckOk =
         !isSyntheticSeed ||
         (!stalePairError &&
           staleConnected &&
-          (staleBannerVisible === true || settingsCalloutVisible === true));
+          (staleBannerVisible === true || settingsCalloutVisible === true) &&
+          settingsScrollSpyOk);
       const companionOk =
         Boolean(status?.relayRunning) &&
         buildInfoMatches &&
@@ -8570,11 +12928,13 @@ export async function runGateF_ShellAndCompanion({
             staleConnected,
             staleBannerVisible,
             settingsCalloutVisible,
+            settingsScrollSpy,
+            settingsScrollSpyOk,
             stalePairError,
           },
           threshold:
-            "companion.getStatus() resolves cleanly, <userData>/browser-extension/build-info.json matches bundled buildId, and seeded stale browser triggers visible update alert",
-          detail: `relayRunning=${Boolean(status?.relayRunning)} (${getStatusMs}ms), buildId(bundle=${bundledBuildId ?? "none"}, userData=${userDataBuildId ?? "none"}, match=${buildInfoMatches}), staleAlert(connected=${staleConnected}, shellBanner=${staleBannerVisible}, settingsCallout=${settingsCalloutVisible}${stalePairError ? `, err=${stalePairError}` : ""})`,
+            'companion.getStatus() resolves cleanly, <userData>/browser-extension/build-info.json matches bundled buildId, seeded stale browser triggers visible update alert, and programmatic scroll to the Settings update callout activates "App & device" (aria-current="location")',
+          detail: `relayRunning=${Boolean(status?.relayRunning)} (${getStatusMs}ms), buildId(bundle=${bundledBuildId ?? "none"}, userData=${userDataBuildId ?? "none"}, match=${buildInfoMatches}), staleAlert(connected=${staleConnected}, shellBanner=${staleBannerVisible}, settingsCallout=${settingsCalloutVisible}, settingsScrollSpy=${settingsScrollSpy?.activeTab ?? "none"}${!settingsScrollSpyOk ? " [expected App & device]" : ""}${stalePairError ? `, err=${stalePairError}` : ""})`,
         }),
       );
     }
@@ -8601,6 +12961,7 @@ export async function runGateF_ShellAndCompanion({
   }
 
   // --- F2: Live Assistant shell switch & clean return to Job Finder (C17) ---
+  if (runInv("gate_f_live_assistant_shell"))
   try {
     await setDogfoodHealthPhase(app, "gate_f:live_assistant_shell");
     await setWindowContentSize(app, page, 1280, 720);
@@ -8699,6 +13060,7 @@ export async function runGateF_ShellAndCompanion({
   }
 
   // --- F3: Intra-app navigation survival for long-running bulk site check (post-install #9) ---
+  if (runInv("gate_f_in_flight_nav_survival"))
   try {
     await setDogfoodHealthPhase(app, "gate_f:in_flight_nav_survival");
     if (!isSyntheticSeed || preset === "fresh-start") {

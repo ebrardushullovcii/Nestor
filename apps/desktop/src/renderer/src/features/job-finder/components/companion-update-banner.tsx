@@ -139,41 +139,45 @@ export function CompanionUpdateBanner() {
   return (
     <div
       aria-live="polite"
-      className="mb-3 flex flex-col gap-3 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-5 py-3 text-(--warning-text) sm:flex-row sm:items-center sm:justify-between"
+      className="mb-3 flex flex-col gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-5 py-3 text-foreground sm:flex-row sm:items-center sm:justify-between"
       data-companion-update-banner
       role="status"
     >
-      <div className="grid min-w-0 gap-1">
-        <p className="text-sm font-medium">
-          Nestor Companion in {browserLabel} is out of date — reload it in{" "}
-          {browserLabel} so handoffs and manual submits work properly.
-        </p>
-        {openFailed ? (
-          <p className="text-xs">
-            Couldn’t open {browserLabel}. Open its extensions page yourself and
-            click Reload on Nestor Companion.
+      <div className="flex min-w-0 items-start gap-2.5">
+        <span
+          aria-hidden="true"
+          className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+        />
+        <div className="grid min-w-0 gap-1">
+          <p className="text-sm font-medium text-foreground">
+            Nestor Companion in {browserLabel} is out of date — reload it in{" "}
+            {browserLabel} so handoffs and manual submits work properly.
           </p>
-        ) : null}
+          {openFailed ? (
+            <p className="text-xs text-foreground-soft">
+              Couldn’t open {browserLabel}. Open its extensions page yourself and
+              click Reload on Nestor Companion.
+            </p>
+          ) : null}
+        </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
         <Button
-          className="text-xs font-medium normal-case tracking-normal"
           disabled={opening}
           onClick={() => void openExtensions(outdated.id)}
-          size="sm"
+          size="toolbar"
           type="button"
           variant="outline"
         >
           Open extensions
         </Button>
         <Button
-          className="text-xs font-medium normal-case tracking-normal"
           onClick={() => {
             void navigate(
               `${JOB_FINDER_ROUTE_PATHS.settings}#settings-app-device`,
             );
           }}
-          size="sm"
+          size="toolbar"
           type="button"
           variant="ghost"
         >
@@ -181,12 +185,11 @@ export function CompanionUpdateBanner() {
         </Button>
         <Button
           aria-label="Dismiss the Nestor Companion update message"
-          className="text-xs font-medium normal-case tracking-normal"
           onClick={() => {
             storeDismissed(true);
             setDismissed(true);
           }}
-          size="sm"
+          size="toolbar"
           type="button"
           variant="ghost"
         >

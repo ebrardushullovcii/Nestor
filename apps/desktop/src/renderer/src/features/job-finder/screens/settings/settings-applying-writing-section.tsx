@@ -191,7 +191,12 @@ function MoreChoices(props: {
 }) {
   return (
     <Disclosure
-      className="border-t border-(--surface-panel-border) pt-3"
+      // On the card's one measure, like the rows above: its hairline and
+      // its controls end at the same right edge instead of the card's.
+      className={cn(
+        "border-t border-(--surface-panel-border) pt-3",
+        SETTINGS_MEASURE_CLASS,
+      )}
       contentClassName="mt-1 grid min-w-0 gap-3"
       data-testid={props.testId}
       size="field"

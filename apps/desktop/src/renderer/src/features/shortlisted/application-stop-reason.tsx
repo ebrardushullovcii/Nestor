@@ -3,10 +3,10 @@ import { useEffect, useState } from "react";
 import { applyFailureLine } from "../applications/apply-failure";
 import { CompactNote } from "./compact-note";
 
-type StopState = "stopped" | "skipped" | "failed";
-type StopReason = { state: StopState; text: string | null };
+export type StopState = "stopped" | "skipped" | "failed";
+export type StopReason = { state: StopState; text: string | null };
 
-const STOP_LABEL: Record<StopState, string> = {
+export const STOP_LABEL: Record<StopState, string> = {
   failed: "Couldn’t apply",
   stopped: "Apply stopped",
   skipped: "Apply skipped",
@@ -24,6 +24,7 @@ async function readStopReason(
   failure: ShortlistedApplication | null,
 ): Promise<StopReason | null> {
   const api = window.nestor.jobFinder;
+  if (!api) return failure ? { state: "failed", text: applyFailureLine(failure.reason) } : null;
   let id = failure?.id;
   let reason = failure?.reason;
   let state: StopState = "failed";
@@ -55,35 +56,62 @@ async function readStopReason(
   return { state, text: applyFailureLine(reason) };
 }
 
-export function ApplicationStopReason(props: {
-  jobId: number;
-  failure: ShortlistedApplication | null;
-}) {
-  const { jobId, failure } = props;
-  const [reason, setReason] = useState<StopReason | null>(
-    failure ? { state: "failed", text: applyFailureLine(failure.reason) } : null,
-  );
+export function useApplicationStopReason(
+  jobId: number | null,
+  failure: ShortlistedApplication | null,
+  enabled = true,
+): StopReason | null {
+  const fallback: StopReason | null =
+    enabled && failure
+      ? { state: "failed", text: applyFailureLine(failure.reason) }
+      : null;
+  const [loaded, setLoaded] = useState<{
+    jobId: number | null;
+    failureKey: string;
+    reason: StopReason | null;
+  }>(() => ({
+    jobId,
+    failureKey: `${failure?.id ?? ""}:${failure?.triedAt ?? ""}:${failure?.reason ?? ""}`,
+    reason: fallback,
+  }));
+  const failureKey = `${failure?.id ?? ""}:${failure?.triedAt ?? ""}:${failure?.reason ?? ""}`;
   useEffect(() => {
+    if (!enabled || jobId === null) return undefined;
+    const targetJobId = jobId;
     let revision = 0;
     function refresh() {
       const requested = ++revision;
-      void readStopReason(jobId, failure)
+      void readStopReason(targetJobId, failure)
         .then((next) => {
-          if (revision === requested) setReason(next);
+          if (revision === requested) {
+            setLoaded({ jobId: targetJobId, failureKey, reason: next });
+          }
         })
         .catch(() => undefined);
     }
     refresh();
     const unsubscribe = window.nestor.jobFinder?.onApplicationsChange(
       (change) => {
-        if (change.ids === null || change.ids.includes(jobId)) refresh();
+        if (change.ids === null || change.ids.includes(targetJobId)) refresh();
       },
     );
     return () => {
       ++revision;
       unsubscribe?.();
     };
-  }, [jobId, failure]);
+  }, [enabled, jobId, failure, failureKey]);
+  if (!enabled || jobId === null) return null;
+  if (loaded.jobId !== jobId || loaded.failureKey !== failureKey) {
+    return fallback;
+  }
+  return loaded.reason;
+}
+
+export function ApplicationStopReason(props: {
+  jobId: number;
+  failure: ShortlistedApplication | null;
+}) {
+  const reason = useApplicationStopReason(props.jobId, props.failure, true);
   if (!reason?.text) return null;
   // One line in the pane's note strip, the rest a press away: the paper
   // keeps the height a four-line paragraph took above it.
@@ -94,6 +122,7 @@ export function ApplicationStopReason(props: {
       role="status"
       subject="why Apply stopped"
       text={reason.text}
+      tone={reason.state === "failed" ? "critical" : "neutral"}
     />
   );
 }

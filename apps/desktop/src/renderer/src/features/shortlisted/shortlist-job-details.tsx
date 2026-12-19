@@ -15,6 +15,97 @@ import {
 } from "@renderer/features/job-lists/job-evidence";
 import { EXCLUSION_KIND_LABEL, POSTING_LABEL } from "./resume-format";
 
+const EMPLOYMENT_TYPE_LABELS: Readonly<Record<string, string>> = {
+  fulltime: "Full-time",
+  full_time: "Full-time",
+  "full-time": "Full-time",
+  parttime: "Part-time",
+  part_time: "Part-time",
+  "part-time": "Part-time",
+  fulltime_permanent: "Full-time · Permanent",
+  full_time_permanent: "Full-time · Permanent",
+  parttime_permanent: "Part-time · Permanent",
+  part_time_permanent: "Part-time · Permanent",
+  fulltime_contract: "Full-time · Contract",
+  full_time_contract: "Full-time · Contract",
+  parttime_contract: "Part-time · Contract",
+  part_time_contract: "Part-time · Contract",
+  fulltime_temporary: "Full-time · Temporary",
+  full_time_temporary: "Full-time · Temporary",
+  parttime_temporary: "Part-time · Temporary",
+  part_time_temporary: "Part-time · Temporary",
+  permanent: "Permanent",
+  contract: "Contract",
+  contractor: "Contractor",
+  temporary: "Temporary",
+  temp: "Temporary",
+  internship: "Internship",
+  intern: "Internship",
+  freelance: "Freelance",
+  seasonal: "Seasonal",
+  volunteer: "Volunteer",
+};
+
+const EMPLOYMENT_SCHEDULE_TOKENS: Readonly<Record<string, string>> = {
+  fulltime: "Full-time",
+  parttime: "Part-time",
+};
+
+function titleCaseToken(token: string): string {
+  const lower = token.toLowerCase();
+  if (EMPLOYMENT_SCHEDULE_TOKENS[lower]) return EMPLOYMENT_SCHEDULE_TOKENS[lower];
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+/** Humanizes raw listing enums such as `fulltime_permanent` into plain prose. */
+export function formatEmploymentType(
+  raw: string | null | undefined,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const key = trimmed.toLowerCase().replace(/\s+/gu, "_");
+  const exact = EMPLOYMENT_TYPE_LABELS[key];
+  if (exact) return exact;
+  if (!trimmed.includes("_") && !/^[a-z]+(?:-[a-z]+)+$/u.test(trimmed)) {
+    return trimmed;
+  }
+  const parts = trimmed
+    .split(/[_-]+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return trimmed;
+  // Combine adjacent `full` + `time` or `part` + `time` tokens.
+  const merged: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const cur = parts[i]!.toLowerCase();
+    const next = parts[i + 1]?.toLowerCase();
+    if ((cur === "full" || cur === "part") && next === "time") {
+      merged.push(cur === "full" ? "Full-time" : "Part-time");
+      i += 1;
+    } else {
+      merged.push(titleCaseToken(parts[i]!));
+    }
+  }
+  if (
+    merged.length === 2 &&
+    (merged[0] === "Full-time" || merged[0] === "Part-time")
+  ) {
+    return `${merged[0]} · ${merged[1]}`;
+  }
+  return merged.join(" ");
+}
+
+function formatSeniority(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes("_")) return trimmed;
+  return trimmed
+    .split(/_+/u)
+    .filter(Boolean)
+    .map(titleCaseToken)
+    .join(" ");
+}
+
 /** Use the same loaded record as the resume, including its fit and the employer's words. */
 export function ShortlistJobDetails({
   job,
@@ -26,7 +117,11 @@ export function ShortlistJobDetails({
   onAsk?: () => void;
 }) {
   const description = cleanDescription(job.description, job);
-  const facts = [job.employmentType, job.salaryText, job.seniority]
+  const facts = [
+    formatEmploymentType(job.employmentType),
+    job.salaryText,
+    formatSeniority(job.seniority),
+  ]
     .filter(Boolean)
     .join(" · ");
   const summary = job.summary?.trim();
@@ -124,7 +219,7 @@ export function ShortlistJobDetailsButton({
         aria-haspopup="dialog"
         aria-label={label}
         onClick={() => setOpen(true)}
-        size="toolbar"
+        size="xs"
         title={label}
         variant="ghost"
       >

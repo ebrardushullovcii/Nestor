@@ -1,12 +1,20 @@
 import type { ReplyCheckAmbiguous, ReplyCheckState } from "@nestor/contracts";
-import { AlertCircle, ExternalLink, MailCheck, Settings, X } from "lucide-react";
+import {
+  AlertCircle,
+  ExternalLink,
+  MailCheck,
+  RotateCw,
+  Settings,
+  X,
+} from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 
+import { NoticeStack, type NoticeRow } from "./notice-stack";
 import { ReplyTracking } from "./reply-tracking";
 
-export function ReplyCheckNotice(props: {
+type ReplyCheckNoticeProps = {
   state: ReplyCheckState;
   ambiguous: readonly ReplyCheckAmbiguous[];
   onDismiss: () => void;
@@ -16,7 +24,19 @@ export function ReplyCheckNotice(props: {
    * own would close under the person.
    */
   onReview?: () => void;
-}) {
+  /** Runs the reply check again; offered beside a check that failed. */
+  onRetry?: () => void;
+};
+
+/** The reply check's notices folded into one status bar (C3). */
+export function ReplyCheckNotice(props: ReplyCheckNoticeProps) {
+  return <NoticeStack rows={useReplyCheckNoticeRows(props)} />;
+}
+
+/** The reply check's notices, as rows of the screen's single status bar. */
+export function useReplyCheckNoticeRows(
+  props: ReplyCheckNoticeProps,
+): NoticeRow[] {
   const { state, ambiguous, onDismiss } = props;
   const toReview = state.changesToReview?.count ?? 0;
   const changedNow = state.status === "completed" && state.undoId !== null && state.updatedApplications > 0;
@@ -32,82 +52,165 @@ export function ReplyCheckNotice(props: {
   const openBrowser = () => {
     void window.nestor.browser.command({ type: "open" });
   };
-  const message =
-    errored
-      ? `${state.summary ?? state.error ?? "Couldn't check your mailbox right now."}${earlier}`.trim()
-      : ambiguous.length > 0
-        ? ambiguous
-            .map((entry) => `${entry.company}: ${entry.reason}`)
-            .join(" · ")
-        : `${state.summary ??
-          (state.ambiguousCount
-            ? `${state.ambiguousCount} ${state.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${state.ambiguousCount === 1 ? "was" : "were"} left unchanged.`
-            : state.possibleMatches?.length
-              ? "Some replies could match more than one role."
-              : "")}${earlier}`.trim();
+  const hasReviewWork = changed || Boolean(state.possibleMatches?.length);
 
-  return (
-    <div
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1 text-xs text-foreground-soft"
-      data-reply-check-notice
-      role="status"
+  const reviewControl = hasReviewWork ? (
+    <ReplyTracking
+      review
+      adjacent={false}
+      updates={toReview || (changedNow ? state.updatedApplications : 0)}
+      possibleMatches={state.possibleMatches}
+      mailboxAvailability={state.availability}
+      {...(props.onReview
+        ? {
+            withDialog: false,
+            onOpenChange: (open: boolean) => {
+              if (open) props.onReview?.();
+            },
+          }
+        : {})}
+    />
+  ) : null;
+
+  const dismissButton = (
+    <Button
+      aria-label="Dismiss reply check notice"
+      onClick={onDismiss}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
     >
-      {changed && !errored ? (
+      <X aria-hidden />
+    </Button>
+  );
+
+  const aiSettings = (
+    <Button
+      onClick={() => void navigate("/job-finder/settings#settings-ai-behavior")}
+      size="xs"
+      type="button"
+      variant="outline"
+    >
+      <Settings aria-hidden />
+      AI settings
+    </Button>
+  );
+
+  // AI being unavailable overrides the notice the same way a failed check
+  // does: only the way to fix it, never review actions inside the error.
+  if (errored || aiUnavailable) {
+    // A check that could not run is its own problem, with only the ways to
+    // fix it. Earlier email updates waiting for review are unrelated to it,
+    // so they keep their own row and their own Review action instead of
+    // reading as part of the error ("AI is unavailable … 16 earlier updates
+    // from email to review [Review changes]").
+    const pending = toReview || (changedNow ? state.updatedApplications : 0);
+    const pendingMessage = pending > 0
+      ? `${pending} ${toReview > 0 ? "earlier " : ""}${pending === 1 ? "update" : "updates"} from email to review.`
+      : state.possibleMatches?.length
+        ? "Some earlier replies could match more than one role."
+        : null;
+    const rows: NoticeRow[] = [
+      {
+        key: "reply-check-error",
+        priority: 0,
+        attrs: {
+          "data-reply-check-notice": true,
+          "data-reply-check-notice-kind": "error",
+        },
+        icon: <AlertCircle aria-hidden className="size-3.5 shrink-0 text-(--warning-text)" />,
+        message: (
+          state.summary ??
+          state.error ??
+          (aiUnavailable
+            ? "AI is unavailable, so replies can't be checked right now."
+            : "Couldn't check your mailbox right now.")
+        ).trim(),
+        // The fix comes first: a check that could not run because AI is
+        // unavailable leads with the way to AI settings.
+        actions: (
+          <>
+            {aiUnavailable ? aiSettings : null}
+            {needsBrowser ? (
+              <Button
+                onClick={openBrowser}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <ExternalLink aria-hidden />
+                Open Browser
+              </Button>
+            ) : null}
+            {props.onRetry ? (
+              <Button
+                onClick={props.onRetry}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <RotateCw aria-hidden />
+                Retry
+              </Button>
+            ) : null}
+          </>
+        ),
+        dismiss: dismissButton,
+      },
+    ];
+    if (pendingMessage && reviewControl)
+      rows.push({
+        key: "reply-check-pending",
+        priority: 2,
+        attrs: { "data-reply-check-notice-kind": "pending-updates" },
+        icon: <MailCheck aria-hidden className="size-3.5 shrink-0 text-primary" />,
+        message: pendingMessage,
+        actions: reviewControl,
+      });
+    return rows;
+  }
+
+  const message =
+    ambiguous.length > 0
+      ? ambiguous
+          .map((entry) => `${entry.company}: ${entry.reason}`)
+          .join(" · ")
+      : `${state.summary ??
+        (state.ambiguousCount
+          ? `${state.ambiguousCount} ${state.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${state.ambiguousCount === 1 ? "was" : "were"} left unchanged.`
+          : state.possibleMatches?.length
+            ? "Some replies could match more than one role."
+            : "")}${earlier}`.trim();
+
+  return [
+    {
+      key: "reply-check",
+      priority: changed ? 1 : 2,
+      attrs: { "data-reply-check-notice": true },
+      icon: changed ? (
         <MailCheck aria-hidden className="size-3.5 shrink-0 text-primary" />
       ) : (
         <AlertCircle aria-hidden className="size-3.5 shrink-0 text-(--warning-text)" />
-      )}
-      <p className="min-w-0 flex-1 break-words text-foreground">{message}</p>
-      {/* The fix comes first: a check that could not run because AI is
-          unavailable leads with the way to AI settings. */}
-      {aiUnavailable ? (
-        <Button
-          onClick={() => void navigate("/job-finder/settings#settings-ai-behavior")}
-          size="xs"
-          type="button"
-          variant="outline"
-        >
-          <Settings aria-hidden />
-          AI settings
-        </Button>
-      ) : null}
-      {changed || state.possibleMatches?.length ? (
-        <ReplyTracking
-          review
-          adjacent={false}
-          updates={toReview || (changedNow ? state.updatedApplications : 0)}
-          possibleMatches={state.possibleMatches}
-          mailboxAvailability={state.availability}
-          {...(props.onReview
-            ? {
-                withDialog: false,
-                onOpenChange: (open: boolean) => {
-                  if (open) props.onReview?.();
-                },
-              }
-            : {})}
-        />
-      ) : null}
-      {needsBrowser ? (
-        <Button
-          onClick={openBrowser}
-          size="xs"
-          type="button"
-          variant="outline"
-        >
-          <ExternalLink aria-hidden />
-          Open Browser
-        </Button>
-      ) : null}
-      <Button
-        aria-label="Dismiss reply check notice"
-        onClick={onDismiss}
-        size="icon-xs"
-        type="button"
-        variant="ghost"
-      >
-        <X aria-hidden />
-      </Button>
-    </div>
-  );
+      ),
+      message,
+      actions: (
+        <>
+          {aiUnavailable ? aiSettings : null}
+          {reviewControl}
+          {needsBrowser ? (
+            <Button
+              onClick={openBrowser}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <ExternalLink aria-hidden />
+              Open Browser
+            </Button>
+          ) : null}
+        </>
+      ),
+      dismiss: dismissButton,
+    },
+  ];
 }

@@ -494,3 +494,182 @@ test("verifyDogfoodGate enforces latest clean full passing verdict.json receipts
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("verifyDogfoodGate v3 rejects targeted PASS, --full --no-video PASS, incomplete areas, and lets newer targeted FAIL override older full PASS", () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), "install-dogfood-v3-test-"));
+  try {
+    const headSha = "1234567890abcdef1234567890abcdef12345678";
+
+    // (a) Targeted `--area` PASS is rejected even when passed=true and dirty=false
+    const targetedOnlyDir = path.join(tempRoot, "case-targeted-only");
+    mkdirSync(path.join(targetedOnlyDir, "run-1"), { recursive: true });
+    writeFileSync(
+      path.join(targetedOnlyDir, "run-1", "verdict.json"),
+      JSON.stringify({
+        schemaVersion: 3,
+        sha: headSha,
+        platform: "darwin",
+        mode: "targeted",
+        scope: "targeted",
+        areas: ["shortlisted"],
+        allAreasCovered: false,
+        videoIncluded: true,
+        installEligible: false,
+        dirty: false,
+        passed: true,
+        finishedAt: "2026-12-19T10:00:00.000Z",
+      }),
+      "utf8",
+    );
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [targetedOnlyDir],
+        }),
+      /Targeted --area runs.*never install-eligible/,
+    );
+
+    // (b) `--full --no-video` PASS (`videoIncluded: false`) is rejected
+    const noVideoDir = path.join(tempRoot, "case-no-video");
+    mkdirSync(path.join(noVideoDir, "run-1"), { recursive: true });
+    writeFileSync(
+      path.join(noVideoDir, "run-1", "verdict.json"),
+      JSON.stringify({
+        schemaVersion: 3,
+        sha: headSha,
+        platform: "darwin",
+        mode: "full",
+        scope: "full",
+        areas: ["shell", "home", "find-jobs"],
+        allAreasCovered: true,
+        videoIncluded: false,
+        installEligible: false,
+        dirty: false,
+        passed: true,
+        finishedAt: "2026-12-19T10:10:00.000Z",
+      }),
+      "utf8",
+    );
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [noVideoDir],
+        }),
+      /videoIncluded=false|--no-video/,
+    );
+
+    // (c) `--full` PASS with `allAreasCovered: false` is rejected
+    const partialAreasDir = path.join(tempRoot, "case-partial-areas");
+    mkdirSync(path.join(partialAreasDir, "run-1"), { recursive: true });
+    writeFileSync(
+      path.join(partialAreasDir, "run-1", "verdict.json"),
+      JSON.stringify({
+        schemaVersion: 3,
+        sha: headSha,
+        platform: "darwin",
+        mode: "full",
+        scope: "full",
+        areas: ["shortlisted"],
+        allAreasCovered: false,
+        videoIncluded: true,
+        installEligible: false,
+        dirty: false,
+        passed: true,
+        finishedAt: "2026-12-19T10:20:00.000Z",
+      }),
+      "utf8",
+    );
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [partialAreasDir],
+        }),
+      /allAreasCovered=false/,
+    );
+
+    // (d) Clean v3 full PASS succeeds, AND a newer targeted `--area` FAIL on the exact same HEAD blocks install!
+    const overrideDir = path.join(tempRoot, "case-override");
+    mkdirSync(path.join(overrideDir, "run-full-pass"), { recursive: true });
+    const fullPassPath = path.join(overrideDir, "run-full-pass", "verdict.json");
+    writeFileSync(
+      fullPassPath,
+      JSON.stringify({
+        schemaVersion: 3,
+        sha: headSha,
+        platform: "darwin",
+        mode: "full",
+        scope: "full",
+        areas: ["shell", "home", "find-jobs", "shortlisted"],
+        allAreasCovered: true,
+        videoIncluded: true,
+        installEligible: true,
+        dirty: false,
+        passed: true,
+        finishedAt: "2026-12-19T11:00:00.000Z",
+      }),
+      "utf8",
+    );
+
+    const verifiedFull = verifyDogfoodGate({
+      options: { withoutDogfood: false },
+      headSha,
+      isDirty: false,
+      platform: "darwin",
+      env: {},
+      searchDirs: [overrideDir],
+    });
+    assert.equal(verifiedFull.bypassed, false);
+    assert.equal(verifiedFull.verdictPath, fullPassPath);
+
+    // Now write a newer targeted `--area shortlisted` FAIL for the exact same HEAD SHA
+    mkdirSync(path.join(overrideDir, "run-targeted-fail"), { recursive: true });
+    writeFileSync(
+      path.join(overrideDir, "run-targeted-fail", "verdict.json"),
+      JSON.stringify({
+        schemaVersion: 3,
+        sha: headSha,
+        platform: "darwin",
+        mode: "targeted",
+        scope: "targeted",
+        areas: ["shortlisted"],
+        allAreasCovered: false,
+        videoIncluded: true,
+        installEligible: false,
+        dirty: false,
+        passed: false,
+        summary: { PASS: 15, FAIL: 1, UNEXERCISED: 1, INCONCLUSIVE: 0, HARNESS_ERROR: 0 },
+        finishedAt: "2026-12-19T11:30:00.000Z",
+      }),
+      "utf8",
+    );
+    assert.throws(
+      () =>
+        verifyDogfoodGate({
+          options: { withoutDogfood: false },
+          headSha,
+          isDirty: false,
+          platform: "darwin",
+          env: {},
+          searchDirs: [overrideDir],
+        }),
+      /Latest matching verdict FAILED.*scope="targeted".*shortlisted/,
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

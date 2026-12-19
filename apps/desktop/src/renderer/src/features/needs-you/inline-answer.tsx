@@ -78,7 +78,7 @@ export const InlineAnswer = forwardRef<
           <select
             aria-describedby={unlisted ? hintId : undefined}
             aria-label={label}
-            className="h-9 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-small)"
+            className="h-8 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-small)"
             disabled={disabled}
             onChange={(event) => onChange(event.target.value)}
             ref={ref as React.Ref<HTMLSelectElement>}
@@ -242,12 +242,12 @@ export const InlineAnswer = forwardRef<
   return (
     <Input
       aria-label={label}
-      className="h-9"
       disabled={disabled}
       maxLength={20000}
       onChange={(event) => onChange(event.target.value)}
       placeholder={question.input === "number" ? "A number" : "Your answer"}
       ref={ref as React.Ref<HTMLInputElement>}
+      size="toolbar"
       type={question.input === "number" ? "number" : "text"}
       value={value}
     />

@@ -114,7 +114,12 @@ export function ProposalCardActions(props: {
   };
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1" data-proposal-actions>
+      {/* Right-aligned beside the item's fields; a wrapped row keeps them at
+          the end so Keep never lands under a field label. */}
+      <div
+        className="ml-auto flex flex-wrap items-center gap-1"
+        data-proposal-actions
+      >
         <Button
           aria-label={props.kept ? `Undo keep for ${subject}` : `Keep ${subject}`}
           aria-pressed={props.kept}
@@ -159,14 +164,14 @@ export function ProposalCardActions(props: {
       </div>
       {revising && !props.disabled ? (
         <form
-          className="flex flex-wrap items-center gap-1"
+          className="flex basis-full flex-wrap items-center gap-1"
           data-revise-proposal-form
           onSubmit={submit}
         >
           <Input
             aria-label={`What should change in ${subject}`}
             autoFocus
-            className="h-7 min-w-40 flex-1 text-xs"
+            className="min-w-40 flex-1"
             onChange={(event) => setPrompt(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -176,18 +181,20 @@ export function ProposalCardActions(props: {
               }
             }}
             placeholder={`e.g. "mostly fine, just don't mention C++"`}
+            size="toolbar"
             value={prompt}
           />
+          {/* The named 32px toolbar box, as tall as the field beside them. */}
           <Button
             disabled={!prompt.trim() || props.regenerating}
-            size="xs"
+            size="toolbar"
             type="submit"
           >
             {props.regenerating ? "Regenerating…" : "Regenerate"}
           </Button>
           <Button
             onClick={() => setRevising(false)}
-            size="xs"
+            size="toolbar"
             type="button"
             variant="ghost"
           >

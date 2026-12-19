@@ -9,6 +9,7 @@ import type {
   SourceInstructionArtifact,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { FitText } from "@renderer/components/ui/fit-text";
 import { Input } from "@renderer/components/ui/input";
 import { useToast } from "@renderer/components/ui/toast";
 import {
@@ -93,7 +94,7 @@ import {
 } from "./profile-discovery-target-row";
 import { SiteIcon } from "../site-icon";
 import { StatusBadge } from "../status-badge";
-import { formatSiteYieldRowLine } from "./profile-site-yield-card";
+import { formatSiteYieldRowCandidates } from "./profile-site-yield-card";
 import {
   describeSiteProfile,
   siteSignedOutAt,
@@ -327,7 +328,10 @@ export function ProfileJobSourcesTab(
       {(list.error ?? detailError) ? (
         <p role="alert">{list.error ?? detailError}</p>
       ) : null}
-      <div className="split:h-[clamp(18rem,calc(100dvh-25rem),38rem)]">
+      {/* At 1280×720, keep the split tall enough for the detail header +
+          account card actions above the fold (~344px) while leaving room
+          inside the 720px viewport for the bottom Site pages pagination bar. */}
+      <div className="split:h-[clamp(21.5rem,calc(100dvh-23.5rem),39rem)]">
         <ListDetailLayout
           detailId="profile-sites-list-detail"
           list={
@@ -436,24 +440,56 @@ export function ProfileJobSourcesTab(
               }
               renderRow={(row, state) => {
                 const verification = describeSiteVerification(row);
-                const yieldLine = formatSiteYieldRowLine(
+                const yieldCandidates = formatSiteYieldRowCandidates(
                   yieldBySiteId[String(row.id)],
                 );
+                const yieldLine = yieldCandidates[0] ?? null;
                 const siteProfile = row.siteProfile
                   ? describeSiteProfile(row.siteProfile, row).label
                   : null;
-                const statusLine = [
+                const healthLabel =
                   (row.health === "unknown" &&
                     (siteProfile || yieldLine || row.lastSearchedAt)) ||
                   // "Signed out" already says what the sign-in health would.
                   siteSignedOutAt(row.siteProfile, row)
                     ? null
-                    : describeHealth(row.health),
-                  siteProfile,
-                  yieldLine,
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
+                    : describeHealth(row.health);
+                const prefixParts = [healthLabel, siteProfile].filter(
+                  (part): part is string => Boolean(part),
+                );
+                const statusCandidates = [
+                  ...new Set(
+                    (yieldCandidates.length > 0
+                      ? [
+                          ...yieldCandidates.map((candidate) =>
+                            [...prefixParts, candidate].join(" · "),
+                          ),
+                          ...(prefixParts.length > 0
+                            ? [prefixParts.join(" · ")]
+                            : []),
+                          ...(healthLabel ? [healthLabel] : []),
+                        ]
+                      : [
+                          ...(prefixParts.length > 0
+                            ? [prefixParts.join(" · ")]
+                            : []),
+                          ...(healthLabel ? [healthLabel] : []),
+                        ]
+                    ).filter(Boolean),
+                  ),
+                ];
+                const fullStatusLine = statusCandidates[0] ?? "";
+                const statusNode =
+                  statusCandidates.length > 1 ? (
+                    <FitText
+                      candidates={statusCandidates}
+                      className="text-inherit"
+                      keepShortest
+                      title={fullStatusLine}
+                    />
+                  ) : (
+                    fullStatusLine
+                  );
                 return (
                   <ListRowFrame
                     {...state}
@@ -461,7 +497,12 @@ export function ProfileJobSourcesTab(
                     title={row.label}
                     titleLead={<SiteIcon url={row.url} />}
                     meta={row.url}
-                    status={statusLine}
+                    status={statusNode}
+                    nameParts={{
+                      badge: row.enabled ? "On" : "Off",
+                      status: fullStatusLine || null,
+                      trailing: verification?.listLabel ?? null,
+                    }}
                     trailing={
                       verification ? (
                         <StatusBadge tone={verification.tone}>
@@ -469,10 +510,6 @@ export function ProfileJobSourcesTab(
                         </StatusBadge>
                       ) : undefined
                     }
-                    nameParts={{
-                      badge: row.enabled ? "On" : "Off",
-                      trailing: verification?.listLabel ?? null,
-                    }}
                     badge={
                       <span className="text-xs">
                         {row.enabled ? "On" : "Off"}

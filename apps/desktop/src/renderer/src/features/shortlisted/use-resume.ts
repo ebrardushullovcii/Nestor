@@ -9,12 +9,13 @@ import type {
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { setPendingCloseSave } from "@renderer/pages/job-finder-window-close-guard";
+import { applyFailureLine } from "../applications/apply-failure";
+import type { StopReason, StopState } from "./application-stop-reason";
 
 /** How long after the last edit the draft saves itself. */
 const SAVE_DELAY_MS = 800;
@@ -40,9 +41,61 @@ interface CachedResumeView {
   templates: ResumeTemplates;
   draft: ResumeDraft | null;
   page: ResumePreviewResult | null;
+  stopReason: StopReason | null;
+}
+
+function toStopState(state: string): StopState | null {
+  return state === "stopped" || state === "skipped" || state === "failed"
+    ? state
+    : null;
+}
+
+function sameStopReason(
+  a: StopReason | null,
+  b: StopReason | null,
+): boolean {
+  return (
+    a === b ||
+    (a !== null && b !== null && a.state === b.state && a.text === b.text)
+  );
+}
+
+/** Reads any stopped/skipped/failed application reason alongside the resume so
+ * notices commit in the exact same frame as the title and preview paper. */
+async function loadStopReason(jobId: number): Promise<StopReason | null> {
+  const api = (window.nestor as Partial<typeof window.nestor> | undefined)
+    ?.jobFinder;
+  if (!api?.applicationsForJobs) return null;
+  try {
+    const [row] = await api.applicationsForJobs({ jobIds: [jobId] });
+    const rowState = row ? toStopState(row.state) : null;
+    if (!row || !rowState) return null;
+    try {
+      const record = await api.getApplicationDetails({ id: row.id });
+      if (record) {
+        const recordState = toStopState(record.application.state);
+        if (!recordState) return null;
+        return {
+          state: recordState,
+          text:
+            record.summary?.trim() ||
+            applyFailureLine(
+              record.detail?.trim() || record.application.error || row.error,
+            ),
+        };
+      }
+    } catch {
+      // Fall back to the row's recorded error when application details fail.
+    }
+    return { state: rowState, text: applyFailureLine(row.error) };
+  } catch {
+    return null;
+  }
 }
 
 const resumeCache = new Map<number, CachedResumeView>();
+let cacheGeneration = 0;
+const prefetching = new Set<number>();
 
 function readResumeCache(jobId: number): CachedResumeView | undefined {
   const entry = resumeCache.get(jobId);
@@ -64,11 +117,107 @@ function writeResumeCache(jobId: number, entry: CachedResumeView): void {
 }
 
 function invalidateResumeCache(ids: readonly number[] | null): void {
+  cacheGeneration += 1;
   if (ids === null) {
     resumeCache.clear();
     return;
   }
   for (const id of ids) resumeCache.delete(id);
+}
+
+const PREFETCH_IDLE_DELAY_MS = 120;
+
+async function prefetchOneResume(jobId: number): Promise<void> {
+  if (resumeCache.has(jobId) || prefetching.has(jobId)) return;
+  const resumesApi = (
+    window.nestor as Partial<typeof window.nestor> | undefined
+  )?.resumes;
+  if (!resumesApi?.run || !resumesApi.preview) return;
+  const generation = cacheGeneration;
+  prefetching.add(jobId);
+  try {
+    const [view, stopReason] = await Promise.all([
+      resumesApi.run("get_resume", { jobId }),
+      loadStopReason(jobId),
+    ]);
+    if (generation !== cacheGeneration) return;
+    const nextDraft = view.resume?.draft ?? null;
+    if (nextDraft === null) {
+      writeResumeCache(jobId, {
+        job: view.job,
+        resume: view.resume,
+        templates: view.templates,
+        draft: null,
+        page: null,
+        stopReason,
+      });
+      return;
+    }
+    const drawing = await renderPreview(jobId, nextDraft);
+    if (generation !== cacheGeneration || drawing.page === null) return;
+    writeResumeCache(jobId, {
+      job: view.job,
+      resume: view.resume,
+      templates: view.templates,
+      draft: nextDraft,
+      page: drawing.page,
+      stopReason,
+    });
+  } catch {
+    // Opportunistic warm-up: real selection handles errors visibly.
+  } finally {
+    prefetching.delete(jobId);
+  }
+}
+
+/**
+ * Warms `resumeCache` on idle for the first 5 visible Shortlisted rows and the
+ * immediate neighbors of `activeId` so switching rows hits cache with zero IPC
+ * wait. Runs only while Shortlisted is the shown kept route.
+ */
+export function usePrefetchResumes(
+  rows: readonly { id: number }[],
+  activeId: number | null,
+  enabled: boolean,
+): void {
+  const candidates: number[] = [];
+  const seen = new Set<number>();
+  const add = (id: number | undefined) => {
+    if (id === undefined || id === activeId || seen.has(id)) return;
+    seen.add(id);
+    candidates.push(id);
+  };
+  if (enabled && rows.length > 0) {
+    const activeIndex =
+      activeId === null ? -1 : rows.findIndex((row) => row.id === activeId);
+    if (activeIndex >= 0) {
+      add(rows[activeIndex + 1]?.id);
+      add(rows[activeIndex - 1]?.id);
+      add(rows[activeIndex + 2]?.id);
+    }
+    for (let i = 0; i < Math.min(5, rows.length); i++) {
+      add(rows[i]?.id);
+    }
+  }
+  const key = candidates.join(",");
+
+  useEffectWhileKeptRouteShown(() => {
+    if (!key) return undefined;
+    const ids = key.split(",").map(Number);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const id of ids) {
+          if (cancelled) return;
+          await prefetchOneResume(id);
+        }
+      })();
+    }, PREFETCH_IDLE_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [key]);
 }
 
 function reuseDrawing(
@@ -133,6 +282,7 @@ export function useResume(jobId: number | null) {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [drawing, setDrawing] = useState<DrawingState | null>(null);
+  const [stopReason, setStopReason] = useState<StopReason | null>(null);
   const [previewRequest, retryPreview] = useState(0);
   // The last read of this job's resume failed: with nothing shown yet the
   // pane says so in place of the page; over a page already shown it is one
@@ -149,7 +299,8 @@ export function useResume(jobId: number | null) {
     job: JobDetail | null;
     templates: ResumeTemplates;
     drawing: DrawingState | null;
-  }>({ job, templates, drawing });
+    stopReason: StopReason | null;
+  }>({ job, templates, drawing, stopReason });
   const history = useRef(emptyHistory());
   const saving = useRef(new Map<number, Promise<boolean>>());
   const loadSequence = useRef(0);
@@ -165,7 +316,7 @@ export function useResume(jobId: number | null) {
     draft: stateMatchesJob ? draft : null,
     dirty: stateMatchesJob ? dirty : false,
   };
-  displayed.current = { job, templates, drawing };
+  displayed.current = { job, templates, drawing, stopReason };
   const shownJob = useRef<number | null>(null);
   const mounted = useRef(true);
   /**
@@ -207,7 +358,7 @@ export function useResume(jobId: number | null) {
       if (retained?.draft === current) unsaved.current.delete(id);
       else if (retained) unsaved.current.set(id, { ...retained, resume: next });
       conflictedJobs.current.delete(id);
-      resumeCache.delete(id);
+      invalidateResumeCache([id]);
       syncCloseProtection();
       return next;
     },
@@ -216,6 +367,7 @@ export function useResume(jobId: number | null) {
 
   const load = useCallback(async (id: number) => {
     const sequence = ++loadSequence.current;
+    const stopReasonPromise = loadStopReason(id);
     let view: ResumeCommandOutputs["get_resume"];
     try {
       view = await window.nestor.resumes.run("get_resume", { jobId: id });
@@ -230,13 +382,19 @@ export function useResume(jobId: number | null) {
             draft: null,
             dirty: false,
           };
-          displayed.current = { job: null, templates: [], drawing: null };
+          displayed.current = {
+            job: null,
+            templates: [],
+            drawing: null,
+            stopReason: null,
+          };
           setJob(null);
           setTemplates([]);
           setResume(null);
           setDraft(null);
           setDirty(false);
           setDrawing(null);
+          setStopReason(null);
           setSaveError(null);
           setSaveStatus("saved");
         }
@@ -261,15 +419,21 @@ export function useResume(jobId: number | null) {
 
     const retained = unsaved.current.get(id);
     const isSwitchingJob = displayed.current.job?.id !== id;
-    const applyDirtyView = () => {
+    const commitStopReason = (nextStopReason: StopReason | null) =>
+      setStopReason((current) =>
+        sameStopReason(current, nextStopReason) ? current : nextStopReason,
+      );
+    const applyDirtyView = (nextStopReason: StopReason | null) => {
       displayed.current = {
         ...displayed.current,
         job: view.job,
         templates: view.templates,
+        stopReason: nextStopReason,
       };
       setLoadError(null);
       setJob(view.job);
       setTemplates(view.templates);
+      commitStopReason(nextStopReason);
       if (view.resume?.updatedAt !== latest.current.resume?.updatedAt) {
         conflicted.current = true;
         setSaveStatus("failed");
@@ -278,13 +442,15 @@ export function useResume(jobId: number | null) {
     };
 
     if (!latest.current.dirty && retained) {
-      const nextDrawing =
+      const [nextDrawing, nextStopReason] = await Promise.all([
         reuseDrawing(
           displayed.current.drawing,
           id,
           isSwitchingJob,
           retained.draft,
-        ) ?? (await renderPreview(id, retained.draft));
+        ) ?? renderPreview(id, retained.draft),
+        stopReasonPromise,
+      ]);
       if (
         !mounted.current ||
         sequence !== loadSequence.current ||
@@ -306,6 +472,7 @@ export function useResume(jobId: number | null) {
         job: view.job,
         templates: view.templates,
         drawing: nextDrawing,
+        stopReason: nextStopReason,
       };
       setLoadError(null);
       setJob(view.job);
@@ -314,6 +481,7 @@ export function useResume(jobId: number | null) {
       setDraft(retained.draft);
       setDirty(true);
       setDrawing(nextDrawing);
+      commitStopReason(nextStopReason);
       if (hasConflict) {
         setSaveStatus("failed");
         setSaveError(CONFLICT_ERROR);
@@ -325,7 +493,14 @@ export function useResume(jobId: number | null) {
     }
 
     if (latest.current.dirty) {
-      applyDirtyView();
+      const nextStopReason = await stopReasonPromise;
+      if (
+        !mounted.current ||
+        sequence !== loadSequence.current ||
+        latest.current.jobId !== id
+      )
+        return;
+      applyDirtyView(nextStopReason);
       return;
     }
 
@@ -348,16 +523,26 @@ export function useResume(jobId: number | null) {
           JSON.stringify(latest.current.resume?.draft) ===
             JSON.stringify(nextDraft)))
     ) {
+      const nextStopReason = await stopReasonPromise;
+      if (
+        !mounted.current ||
+        sequence !== loadSequence.current ||
+        latest.current.jobId !== id ||
+        saving.current.has(id)
+      )
+        return;
       latest.current = { ...latest.current, resume: view.resume };
       displayed.current = {
         ...displayed.current,
         job: view.job,
         templates: view.templates,
+        stopReason: nextStopReason,
       };
       setLoadError(null);
       setJob(view.job);
       setTemplates(view.templates);
       setResume(view.resume);
+      commitStopReason(nextStopReason);
       if (
         !unsaved.current.has(id) &&
         !dirtyWhileHidden.current &&
@@ -371,16 +556,19 @@ export function useResume(jobId: number | null) {
           templates: view.templates,
           draft: nextDraft,
           page: currentDrawing.page,
+          stopReason: nextStopReason,
         });
       }
       return;
     }
 
-    const nextDrawing =
+    const [nextDrawing, nextStopReason] = await Promise.all([
       nextDraft === null
         ? null
         : (reuseDrawing(currentDrawing, id, isSwitchingJob, nextDraft) ??
-          (await renderPreview(id, nextDraft)));
+          renderPreview(id, nextDraft)),
+      stopReasonPromise,
+    ]);
 
     if (
       !mounted.current ||
@@ -391,7 +579,7 @@ export function useResume(jobId: number | null) {
       return;
 
     if (latest.current.dirty || unsaved.current.has(id)) {
-      if (displayed.current.job?.id === id) applyDirtyView();
+      if (displayed.current.job?.id === id) applyDirtyView(nextStopReason);
       return;
     }
 
@@ -414,6 +602,7 @@ export function useResume(jobId: number | null) {
       job: view.job,
       templates: view.templates,
       drawing: nextDrawing,
+      stopReason: nextStopReason,
     };
     setLoadError(null);
     setSaveError(null);
@@ -424,6 +613,7 @@ export function useResume(jobId: number | null) {
     setResume(view.resume);
     setDraft(nextDraft);
     setDrawing(nextDrawing);
+    commitStopReason(nextStopReason);
 
     if (
       !dirtyWhileHidden.current &&
@@ -436,6 +626,7 @@ export function useResume(jobId: number | null) {
         templates: view.templates,
         draft: nextDraft,
         page: nextDrawing?.page ?? null,
+        stopReason: nextStopReason,
       });
     }
   }, []);
@@ -508,8 +699,10 @@ export function useResume(jobId: number | null) {
   // A new job starts from its cached clean view (while the store verifies
   // freshness) or keeps the previous job steady on screen until load()
   // finishes with both the resume and its rendered preview; edits on the job
-  // left behind save in the background.
-  useLayoutEffect(() => {
+  // left behind save in the background. Running in `useEffect` (post-paint)
+  // ensures clicking a row paints the left-list highlight on Frame 0 before
+  // any right-pane swap or IPC work runs.
+  useEffect(() => {
     mounted.current = true;
     const left = shownJob.current;
     shownJob.current = jobId;
@@ -520,20 +713,26 @@ export function useResume(jobId: number | null) {
     history.current = emptyHistory();
     conflicted.current = false;
     dirtyWhileHidden.current = false;
-    setDirty(false);
-    setLoadError(null);
-    setSaveError(null);
-    setSaveStatus("saved");
+    setDirty((current) => (current ? false : current));
+    setLoadError((current) => (current !== null ? null : current));
+    setSaveError((current) => (current !== null ? null : current));
+    setSaveStatus((current) => (current !== "saved" ? "saved" : current));
 
     if (jobId === null) {
       loadSequence.current += 1;
       latest.current = { jobId: null, resume: null, draft: null, dirty: false };
-      displayed.current = { job: null, templates: [], drawing: null };
+      displayed.current = {
+        job: null,
+        templates: [],
+        drawing: null,
+        stopReason: null,
+      };
       setJob(null);
       setTemplates([]);
       setResume(null);
       setDraft(null);
       setDrawing(null);
+      setStopReason(null);
       syncCloseProtection();
       return;
     }
@@ -562,12 +761,14 @@ export function useResume(jobId: number | null) {
         job: cached.job,
         templates: cached.templates,
         drawing: cachedDrawing,
+        stopReason: cached.stopReason,
       };
       setJob(cached.job);
       setTemplates(cached.templates);
       setResume(cached.resume);
       setDraft(cached.draft);
       setDrawing(cachedDrawing);
+      setStopReason(cached.stopReason);
       syncCloseProtection();
       void load(jobId);
       return;
@@ -601,6 +802,21 @@ export function useResume(jobId: number | null) {
       }),
     [],
   );
+
+  useEffect(() => {
+    const jobFinder = (
+      window.nestor as Partial<typeof window.nestor> | undefined
+    )?.jobFinder;
+    if (!jobFinder?.onApplicationsChange) return undefined;
+    return jobFinder.onApplicationsChange((change) => {
+      invalidateResumeCache(change.ids);
+      const id = latest.current.jobId;
+      if (id !== null && (change.ids === null || change.ids.includes(id))) {
+        if (onShownChange.current) onShownChange.current();
+        else dirtyWhileHidden.current = true;
+      }
+    });
+  }, []);
 
   useEffectWhileKeptRouteShown(() => {
     onShownChange.current = () => void refresh();
@@ -646,12 +862,13 @@ export function useResume(jobId: number | null) {
               templates: displayed.current.templates,
               draft: next.draft,
               page: currentDrawing.page,
+              stopReason: displayed.current.stopReason,
             });
           } else {
-            resumeCache.delete(id);
+            invalidateResumeCache([id]);
           }
         } else {
-          resumeCache.delete(id);
+          invalidateResumeCache([id]);
         }
         setSaveStatus("saved");
         setSaveError(null);
@@ -749,6 +966,7 @@ export function useResume(jobId: number | null) {
                 templates: displayed.current.templates,
                 draft: currentResume.draft,
                 page: next,
+                stopReason: displayed.current.stopReason,
               });
             }
           },
@@ -783,7 +1001,7 @@ export function useResume(jobId: number | null) {
           resume: latest.current.resume,
           draft: next,
         });
-        resumeCache.delete(latest.current.jobId);
+        invalidateResumeCache([latest.current.jobId]);
       }
       latest.current = { ...latest.current, draft: next, dirty: true };
       setDraft(next);
@@ -890,7 +1108,7 @@ export function useResume(jobId: number | null) {
     if (latest.current.jobId !== null) {
       unsaved.current.delete(latest.current.jobId);
       conflictedJobs.current.delete(latest.current.jobId);
-      resumeCache.delete(latest.current.jobId);
+      invalidateResumeCache([latest.current.jobId]);
     }
     history.current = emptyHistory();
     // An explicit discard must also replace unsaved text when the remote
@@ -943,6 +1161,7 @@ export function useResume(jobId: number | null) {
       retryPreview((n) => n + 1);
     },
     loadError,
+    stopReason: displayedJobId !== null ? stopReason : null,
     edit,
     undo: history.current.past.length ? () => stepHistory("past") : null,
     redo: history.current.future.length ? () => stepHistory("future") : null,

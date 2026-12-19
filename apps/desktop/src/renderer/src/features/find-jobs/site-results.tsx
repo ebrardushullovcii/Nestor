@@ -256,9 +256,9 @@ export function SiteResults(props: {
       .catch((reason: unknown) => {
         if (live)
           setError(
-            reason instanceof Error
-              ? reason.message
-              : "Could not load site results.",
+            describeFailure(reason, {
+              unknownSentence: "Could not load site results.",
+            }).userMessage,
           );
       });
     return () => {
@@ -271,7 +271,7 @@ export function SiteResults(props: {
       <Button
         aria-expanded={open}
         aria-haspopup="dialog"
-        className={cn(props.showFailures && "text-(--warning-text)")}
+        className="gap-1.5"
         onClick={() => {
           if (open) {
             setPlacement(null);
@@ -294,6 +294,13 @@ export function SiteResults(props: {
         type="button"
         variant="ghost"
       >
+        {/* Sites with failures: a small warning dot, not amber text (C2). */}
+        {props.showFailures ? (
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+          />
+        ) : null}
         What each site found
         <ChevronDown aria-hidden="true" />
       </Button>

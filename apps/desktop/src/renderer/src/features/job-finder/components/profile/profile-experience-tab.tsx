@@ -230,9 +230,9 @@ export function ProfileExperienceTab({
               disabled={isProfileSetupPending}
               pending={isProfileSetupPending}
               onClick={handleAddExperience}
+              size="field"
               type="button"
               variant="secondary"
-              className="h-11 px-4"
             >
               Add experience
             </Button>
@@ -285,13 +285,13 @@ export function ProfileExperienceTab({
                   {origin !== "suggestion" ? (
                     <Button
                       aria-label={`Remove ${recordTitle}`}
-                      className="text-destructive hover:text-destructive"
+                      className="text-foreground-soft hover:text-destructive"
                       disabled={isProfileSetupPending}
                       pending={isProfileSetupPending}
                       onClick={() => handleRemoveExperience(index)}
                       size="compact"
                       type="button"
-                      variant="outline"
+                      variant="ghost"
                     >
                       Remove
                     </Button>
@@ -383,7 +383,7 @@ export function ProfileExperienceTab({
                     </legend>
                     {/* A preference row, not a table header: the boxed
                         checkboxes drew a rule segment above every option. */}
-                    <div className="flex min-h-11 flex-wrap items-center gap-x-5 gap-y-2">
+                    <div className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-2">
                       {workModeValues.map((workMode) => (
                         <Controller
                           key={workMode}
@@ -574,9 +574,9 @@ export function ProfileExperienceTab({
                 disabled={isProfileSetupPending}
                 pending={isProfileSetupPending}
                 onClick={handleAddExperience}
+                size="field"
                 type="button"
                 variant="secondary"
-                className="h-11 px-4"
               >
                 Add experience
               </Button>
@@ -584,9 +584,9 @@ export function ProfileExperienceTab({
                 <Button
                   disabled={isProfileSetupPending}
                   onClick={onContinueWithoutWorkHistory}
+                  size="field"
                   type="button"
                   variant="ghost"
-                  className="h-11 px-4"
                 >
                   Continue without adding a role
                 </Button>

@@ -92,13 +92,16 @@ const jobFinderListRowBadgeSlotClassName =
 const jobFinderListRowLinesClassName = "grid min-w-0 gap-1.5";
 
 /**
- * The row title itself. Each of the three lines is one line tall and cut with
- * an ellipsis: a long title or employer used to wrap, so rows ran two to four
- * lines and the list jumped in height row to row. The details pane beside the
- * list shows the full text.
+ * The row title itself, in the published row-title token (`--text-item`,
+ * 14px). It wraps to two lines at most, then cuts with an ellipsis: one line
+ * cut both the title and the employer twice over in a narrow column, while
+ * two lines show a full title and a third never comes. Lists whose titles can
+ * wrap measure each row (`ListPane`'s `variableRowHeight`) so 1- and 2-line
+ * rows pack without gaps. The details pane beside the list shows the full
+ * text.
  */
 const jobFinderListRowTitleClassName =
-  "min-w-0 truncate text-(length:--text-heading-3) text-(--text-headline)";
+  "line-clamp-2 min-w-0 flex-1 whitespace-normal break-words text-(length:--text-item) font-semibold leading-5 text-(--text-headline)";
 
 /** The meta line under the title: employer, location, source. */
 const jobFinderListRowMetaClassName =

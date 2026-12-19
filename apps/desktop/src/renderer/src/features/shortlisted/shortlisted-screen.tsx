@@ -17,6 +17,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -64,7 +65,7 @@ import {
 } from "./resume-format";
 import { ResumePane } from "./resume-pane";
 import { ShortlistStatusFilter } from "./shortlist-status-filter";
-import { describeError, useResume } from "./use-resume";
+import { describeError, usePrefetchResumes, useResume } from "./use-resume";
 import {
   useShortlistTab,
   type ShortlistedSort,
@@ -80,13 +81,6 @@ import { aiAccessWait } from "../applications/ai-access-wait";
 
 type RetryGroup = "failures" | "postings";
 type RecheckScope = "all" | "unverified" | "settled";
-
-/**
- * A list notice's button: the whole width of the list column, its words
- * wrapping inside it, so a 240px column never pushes it past its edge.
- */
-const LIST_NOTICE_ACTION_CLASS =
-  "h-auto min-h-6 w-full whitespace-normal py-1 leading-4";
 
 function isUnverifiedPostingRetry(row: ShortlistedRow): boolean {
   return (
@@ -308,6 +302,7 @@ export function ShortlistedScreen() {
   const [dismissedBlockerKey, setDismissedBlockerKey] = useState<string | null>(
     null,
   );
+  const [blockersExpanded, setBlockersExpanded] = useState(false);
   const dismissBlockersButtonRef = useRef<HTMLButtonElement | null>(null);
   const showBlockersButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingBlockerFocusRef = useRef<"show" | "dismiss" | null>(null);
@@ -334,6 +329,12 @@ export function ShortlistedScreen() {
     getScroller, activeId, activate: setActiveId, list,
   });
   const view = useResume(activeId);
+  usePrefetchResumes(list.rows, activeId, !list.loading);
+  const [displayedJobId, setDisplayedJobId] = useState<number | null>(null);
+  const visualActiveId =
+    activeId !== null && displayedJobId !== null && list.rows.some((row) => row.id === displayedJobId)
+      ? displayedJobId
+      : activeId;
   const {
     selectedCount,
     counting,
@@ -392,6 +393,7 @@ export function ShortlistedScreen() {
   useEffect(() => {
     if (employerBlockers.length === 0 || employerBlockerKey === null) {
       setDismissedBlockerKey(null);
+      setBlockersExpanded(false);
     }
   }, [employerBlockers.length, employerBlockerKey]);
   useEffect(() => {
@@ -1274,12 +1276,28 @@ export function ShortlistedScreen() {
     return () => window.removeEventListener("keydown", onKey);
   }, [approveAndApply]);
 
+  const openRow = useCallback(
+    (id: number) => {
+      setActiveId(id);
+      sheet.openIfStacked();
+    },
+    [setActiveId, sheet.openIfStacked],
+  );
   const toggle = useCallback(
     (id: number, shiftKey: boolean) =>
       setSelection((current) =>
         toggleSelection(current, id, shiftKey, latest.current.list.rows),
       ),
     [setSelection],
+  );
+  const listDetailState = useMemo(
+    () => ({
+      stage: tab,
+      text,
+      selectedIds: [...selection.ids],
+      all: selection.all,
+    }),
+    [tab, text, selection.ids, selection.all],
   );
   const { toReview, withApply } = shortlistTabCounts(list.counts);
   const approved = list.counts.resume;
@@ -1362,29 +1380,39 @@ export function ShortlistedScreen() {
   })();
   const allApplying =
     selectedCount === 0 && bulkReadyTotal === 0 && applyingLabel.length > 0;
-  // Beside an individual approval action, make it clear which other job
-  // Apply would send. A save in flight can't change that destination.
-  const otherReadyJob =
-    bulkReadyTotal === 1 &&
-    bulkReadyRows.length === 1 &&
-    activeRow?.resume?.state === "ready" &&
-    !activeRow.application &&
-    activeRow.id !== bulkReadyRows[0]?.id
+  // When only 1 job is ready to apply in this tab, name it explicitly so
+  // "Apply to 1 job" never feels ambiguous beside "Approved 0".
+  const singleReadyJob =
+    bulkReadyTotal === 1 && bulkReadyRows.length === 1
       ? bulkReadyRows[0]
       : undefined;
   const applyLabel = allApplying
     ? applyingLabel
     : bulkReadyTotal === 0
-      ? "No resumes ready to apply"
-      : bulkReadyTotal === 1
-        ? "Apply to 1 job"
-        : `Apply to all ${jobsText(bulkReadyTotal)}`;
-  const openJob = view.job?.id === activeId ? view.job : null;
+      ? "No jobs ready to apply"
+      : singleReadyJob
+        ? `Apply to ${singleReadyJob.company || singleReadyJob.title}`
+        : bulkReadyTotal === 1
+          ? "Apply to 1 ready job"
+          : `Apply to all ${jobsText(bulkReadyTotal)}`;
+  const applyTooltip = allApplying
+    ? `${applyLabel}. Follow these jobs in Applications.`
+    : bulkReadyTotal === 0
+      ? tab === "shortlisted"
+        ? "No jobs in this tab are ready to apply yet. Aggressive drafts require individual approval first."
+        : "No approved jobs are ready to apply right now."
+      : singleReadyJob
+        ? `Apply to ${singleReadyJob.title}${singleReadyJob.company ? ` at ${singleReadyJob.company}` : ""}${tab === "shortlisted" ? " (ready to apply without separate approval)" : ""}`
+        : bulkReadyTotal === 1
+          ? "Apply to the 1 ready job in this tab (non-Aggressive resumes can apply directly from To review)."
+          : `Apply to ${jobsText(bulkReadyTotal)} ready in this tab${tab === "shortlisted" ? " (Aggressive drafts still require individual approval)" : ""}.`;
+  // Keep eligibility matched to `view.job` (not `activeId`) so the note strip
+  // stays synchronized with the displayed job snapshot during switches.
+  const openJob = view.job;
   const eligibility = openJob?.fit?.eligibility;
   // A posting check's verdict supersedes the earlier fit's eligibility read,
   // the same way the row marks that fit an "Earlier score".
-  const postingVerdict =
-    activeRow?.id === openJob?.id ? activeRow?.resume?.postingResult : undefined;
+  const postingVerdict = displayedRow?.resume?.postingResult;
   const eligibilityNote =
     openJob?.facts.employerPageLocation?.eligibilityNote ??
     (eligibility &&
@@ -1440,26 +1468,21 @@ export function ShortlistedScreen() {
           onClick={() =>
             void apply(
               "all",
-              otherReadyJob ? { namedJobId: otherReadyJob.id } : {},
+              singleReadyJob ? { namedJobId: singleReadyJob.id } : {},
             )
           }
           pending={busy === "apply"}
           size="toolbar"
-          title={
-            allApplying
-              ? `${applyLabel}. Follow these jobs in Applications.`
-              : otherReadyJob
-                ? `Apply to ${otherReadyJob.title} at ${otherReadyJob.company}`
-                : undefined
+          title={applyTooltip}
+          variant={
+            bulkReadyTotal === 0 ||
+            allApplying ||
+            (tab === "shortlisted" && !reading.sheet && activeId !== null)
+              ? "outline"
+              : "primary"
           }
         >
-          {otherReadyJob ? (
-            <span className="max-w-56 truncate">
-              Apply to {otherReadyJob.company || otherReadyJob.title}
-            </span>
-          ) : (
-            <span className="max-w-64 truncate">{applyLabel}</span>
-          )}
+          <span className="max-w-64 truncate">{applyLabel}</span>
         </Button>
       </>
     ) : null;
@@ -1697,12 +1720,7 @@ export function ShortlistedScreen() {
         sheet={{ open: sheet.open && activeId !== null, onClose: sheet.close }}
         sheetAlways={reading.sheet}
         sheetOverAssistant
-        state={{
-          stage: tab,
-          text,
-          selectedIds: [...selection.ids],
-          all: selection.all,
-        }}
+        state={listDetailState}
         detail={
           <div className="flex h-full min-h-0 min-w-0 flex-col">
             <div className="min-h-0 flex-1">
@@ -1723,6 +1741,7 @@ export function ShortlistedScreen() {
                 onApprove={() => void approve()}
                 onApproveAndApply={() => void approveAndApply()}
                 onBack={sheet.close}
+                onDisplayedJobIdChange={setDisplayedJobId}
                 onMoveBack={() => void moveBack()}
                 bulkActive={selectedCount > 0}
                 eligibilityNote={eligibilityNote}
@@ -1733,11 +1752,12 @@ export function ShortlistedScreen() {
         }
         list={
           <div className="flex h-full min-h-0 min-w-0 flex-col">
-            {/* Job titles get two lines in the narrow list column so similar
-                roles stay distinguishable; rows still share one measured height. */}
-            <div className="min-h-0 flex-1 [&_li[data-list-row-id]_strong[title]]:min-h-[2lh] [&_li[data-list-row-id]_strong[title]]:line-clamp-2 [&_li[data-list-row-id]_strong[title]]:whitespace-normal [&_li[data-list-row-id]_strong[title]]:break-words">
+            {/* The shared row title wraps up to two lines without reserving
+                a blank second line on 1-line titles; variableRowHeight packs
+                rows tightly with 0px gap across every width. */}
+            <div className="min-h-0 flex-1">
               <ListPane<ShortlistedRow>
-            activeId={activeId}
+            activeId={visualActiveId}
             bulkActions={
               <>
                 {tab === "shortlisted" &&
@@ -1885,10 +1905,7 @@ export function ShortlistedScreen() {
             renderRow={(row, state) => (
               <ShortlistedListRow
                 {...state}
-                onActivate={(id) => {
-                  setActiveId(id);
-                  sheet.openIfStacked();
-                }}
+                onActivate={openRow}
                 onDemand={Boolean(list.statusCounts?.on_demand)}
                 onToggle={toggle}
                 row={row}
@@ -1922,60 +1939,59 @@ export function ShortlistedScreen() {
                   <option value="best_fit">Best fit</option>
                   <option value="recent">Recent</option>
                 </select>
-                {/* The list's own notices sit at the head of the list they are
-                    about (bulk Apply, the batch), not over the whole split:
-                    there they took their height from the resume paper. */}
+              </div>
+            }
+            notice={
+              overLimit.length > 0 ||
+              employerBlockerKey !== null ||
+              applyEmployerNotices.length > 0 ||
+              applySkips.length > 0 ? (
+                /* The list's own notices sit at the head of the list they are
+                   about (bulk Apply, the batch), cleanly outside [data-list-toolbar]
+                   and not over the whole split so they never take height from the paper. */
                 <div
-                  className="grid min-w-0 basis-full gap-2 empty:hidden"
+                  className="grid min-w-0 gap-2 empty:hidden"
                   data-shortlisted-list-notices
                 >
+                  {/* Calm cards in ordinary ink with one amber dot: a yellow
+                      block here outshouted the resume beside it. */}
                   {overLimit.length > 0 ? (
                     <p
-                      className="max-h-20 overflow-y-auto text-xs leading-4 text-(--warning-text)"
+                      className="flex max-h-20 items-start gap-1.5 overflow-y-auto text-xs leading-4 text-foreground-soft"
                       role="status"
                     >
-                      Weekly employer limits for this batch.{" "}
-                      {overLimit
-                        .map(({ company, count, remaining }) =>
-                          `${company} has ${plural(remaining, "slot")} left for ${plural(count, "selected job")}`,
-                        )
-                        .join(". ")}.
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-lh shrink-0 items-center"
+                      >
+                        <span className="size-1.5 rounded-full bg-(--warning-text)" />
+                      </span>
+                      <span className="min-w-0">
+                        Weekly employer limits for this batch.{" "}
+                        {overLimit
+                          .map(({ company, count, remaining }) =>
+                            `${company} has ${plural(remaining, "slot")} left for ${plural(count, "selected job")}`,
+                          )
+                          .join(". ")}.
+                      </span>
                     </p>
                   ) : null}
                   {employerBlockerKey !== null &&
                   dismissedBlockerKey !== employerBlockerKey ? (
                     <div
-                      className="grid min-w-0 gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) py-1.5 pr-1 pl-2.5 text-xs leading-4 text-(--warning-text)"
+                      className="grid min-w-0 gap-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-secondary/40 px-2.5 pt-2 pb-3 text-xs leading-4 text-foreground-soft"
                       data-shortlisted-employer-blockers
                       role="status"
                     >
-                      <div className="flex min-w-0 items-start gap-1">
-                        <div className="grid max-h-28 min-w-0 flex-1 gap-1 overflow-y-auto py-0.5 [overflow-wrap:anywhere]">
-                          <p>{`${plural(blockedBulkCount, "ready job")} blocked by Needs you:`}</p>
-                          {employerBlockers.slice(0, 3).map((blocker) => (
-                            <button
-                              key={blocker.employerKey}
-                              className="block w-fit max-w-full p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
-                              onClick={() =>
-                                void navigate(
-                                  `/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`,
-                                )
-                              }
-                              type="button"
-                            >
-                              {`${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`}
-                            </button>
-                          ))}
-                          {employerBlockers.length > 3 ? (
-                            <button
-                              className="block w-fit max-w-full p-0 text-left font-medium underline decoration-current/50 underline-offset-2 hover:decoration-current"
-                              onClick={() => void navigate("/job-finder/actions")}
-                              type="button"
-                            >
-                              {`+${(employerBlockers.length - 3).toLocaleString()} more`}
-                            </button>
-                          ) : null}
-                        </div>
+                      <div className="flex min-w-0 items-center gap-1">
+                        <p className="flex min-w-0 flex-1 items-center gap-1.5 font-medium text-foreground">
+                          <span aria-hidden="true" className="inline-flex h-lh shrink-0 items-center">
+                            <span className="size-1.5 rounded-full bg-(--warning-text)" />
+                          </span>
+                          <span className="min-w-0 truncate" title={`${plural(blockedBulkCount, "ready job")} blocked by Needs you`}>
+                            {`${blockedBulkCount.toLocaleString()} blocked by Needs you`}
+                          </span>
+                        </p>
                         <Button
                           aria-label="Dismiss employer Needs you notice"
                           onClick={() => {
@@ -1990,50 +2006,88 @@ export function ShortlistedScreen() {
                           <X aria-hidden="true" />
                         </Button>
                       </div>
-                      {selectedCount === 0 && unblockedBulkTotal > 0 ? (
-                        <Button
-                          className={LIST_NOTICE_ACTION_CLASS}
-                          disabled={busy !== null || list.loading}
-                          onClick={() =>
-                            void apply("all", { skipEmployersWithOpenNeedsYou: true })
-                          }
-                          size="xs"
-                          variant="outline"
-                        >
-                          {`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
-                        </Button>
+                      <div className="grid min-w-0">
+                        {(blockersExpanded ? employerBlockers : employerBlockers.slice(0, 2)).map((blocker) => {
+                          const detail = `${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`;
+                          return (
+                            <button
+                              key={blocker.employerKey}
+                              aria-label={detail}
+                              className="group/blocker flex min-h-6 w-full min-w-0 items-center gap-1.5 pl-3 text-left"
+                              onClick={() => void navigate(`/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`)}
+                              title={detail}
+                              type="button"
+                            >
+                              <span className="min-w-0 truncate underline decoration-current/40 underline-offset-2 group-hover/blocker:text-foreground group-hover/blocker:decoration-current">
+                                {blocker.company}
+                              </span>
+                              <span className="shrink-0 whitespace-nowrap tabular-nums text-foreground-muted">
+                                {`(${blocker.openTaskCount.toLocaleString()} open)`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {(selectedCount === 0 && unblockedBulkTotal > 0) || employerBlockers.length > 2 ? (
+                        <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5">
+                          {selectedCount === 0 && unblockedBulkTotal > 0 ? (
+                            <Button
+                              aria-label={`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
+                              className="w-auto min-w-0 max-w-full whitespace-nowrap"
+                              disabled={busy !== null || list.loading}
+                              onClick={() => void apply("all", { skipEmployersWithOpenNeedsYou: true })}
+                              size="xs"
+                              title={`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
+                              variant="outline"
+                            >
+                              <span className="truncate">{`Apply to ${unblockedBulkTotal.toLocaleString()} unblocked`}</span>
+                            </Button>
+                          ) : null}
+                          {employerBlockers.length > 2 ? (
+                            <Button
+                              aria-expanded={blockersExpanded}
+                              className="shrink-0 whitespace-nowrap"
+                              onClick={() => setBlockersExpanded((open) => !open)}
+                              size="xs"
+                              type="button"
+                              variant="ghost"
+                            >
+                              {blockersExpanded ? "Show less" : `+${(employerBlockers.length - 2).toLocaleString()} more`}
+                            </Button>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
                   ) : employerBlockerKey !== null ? (
-                    <div
-                      className="grid min-w-0 gap-1.5 text-xs text-foreground-soft"
-                      data-shortlisted-employer-blockers-collapsed
-                    >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-foreground-soft" data-shortlisted-employer-blockers-collapsed>
                       {selectedCount === 0 && unblockedBulkTotal > 0 ? (
                         <Button
-                          className={LIST_NOTICE_ACTION_CLASS}
+                          aria-label={`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
+                          className="w-auto min-w-0 max-w-full whitespace-nowrap"
                           disabled={busy !== null || list.loading}
-                          onClick={() =>
-                            void apply("all", { skipEmployersWithOpenNeedsYou: true })
-                          }
+                          onClick={() => void apply("all", { skipEmployersWithOpenNeedsYou: true })}
                           size="xs"
+                          title={`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
                           variant="outline"
                         >
-                          {`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
+                          <span className="truncate">{`Apply to ${unblockedBulkTotal.toLocaleString()} unblocked`}</span>
                         </Button>
                       ) : null}
                       <Button
+                        aria-label={`Show blocked ${employerBlockers.length === 1 ? "employer" : "employers"} (${blockedBulkCount.toLocaleString()})`}
+                        className="w-auto min-w-0 max-w-full whitespace-nowrap"
                         onClick={() => {
                           pendingBlockerFocusRef.current = "dismiss";
                           setDismissedBlockerKey(null);
                         }}
-                        className={LIST_NOTICE_ACTION_CLASS}
                         ref={showBlockersButtonRef}
                         size="xs"
                         type="button"
                         variant="ghost"
                       >
-                        {`Show blocked ${employerBlockers.length === 1 ? "employer" : "employers"} (${blockedBulkCount.toLocaleString()})`}
+                        <span className="truncate">
+                          {`Show blocked ${employerBlockers.length === 1 ? "employer" : "employers"} (${blockedBulkCount.toLocaleString()})`}
+                        </span>
                       </Button>
                     </div>
                   ) : null}
@@ -2050,7 +2104,7 @@ export function ShortlistedScreen() {
                         {applyEmployerNotices.map((notice) => (
                           <button
                             key={notice.employerKey}
-                            className="max-w-full text-left font-medium text-foreground underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                            className="inline-flex min-h-6 max-w-full items-center py-0.5 text-left font-medium text-foreground underline decoration-current/50 underline-offset-2 hover:decoration-current"
                             onClick={() =>
                               void navigate(
                                 `/job-finder/actions?employer=${encodeURIComponent(notice.company)}`,
@@ -2103,10 +2157,11 @@ export function ShortlistedScreen() {
                     </div>
                   ) : null}
                 </div>
-              </div>
+              ) : undefined
             }
             total={matching}
             totalCapped={totalCapped}
+            variableRowHeight
             windowed
           />
             </div>
@@ -2216,10 +2271,7 @@ function useReadingLayout() {
       ? READING_LIST_MAX
       : Math.min(
           READING_LIST_MAX,
-          Math.max(
-            READING_LIST_MIN,
-            width - READING_GAP - READING_DETAIL_MIN - 96,
-          ),
+          Math.max(READING_LIST_MIN, width - READING_GAP - READING_DETAIL_MIN),
         );
   return {
     getScroller,
@@ -2227,9 +2279,14 @@ function useReadingLayout() {
     sheet,
     measured: width !== null,
     columnsClassName: "split:grid-cols-[var(--reading-list)_minmax(0,1fr)]",
-    // Snapped to 16 px, so resizing the window settles in a few steps.
+    // Snapped down to 8 px, so resizing the window settles in a few steps
+    // and the snap never takes the paper below its minimum (992 px at
+    // 1280x720: a 264 px list beside a 712 px pane).
     style: {
-      "--reading-list": `${Math.round(list / 16) * 16}px`,
+      "--reading-list": `${Math.max(
+        READING_LIST_MIN,
+        Math.floor(list / 8) * 8,
+      )}px`,
     } as CSSProperties,
   };
 }
@@ -2257,14 +2314,27 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
     : describeResume(row.resume, canApplyToJob(row), props.onDemand);
   const showStatus = !TAB_NAMES.has(status.label);
   const employerBlockerLabel = row.employerNeedsYou
-    ? `${row.employerNeedsYou.openTaskCount} employer Needs you`
+    ? row.employerNeedsYou.openTaskCount === 1
+      ? "1 Needs you item"
+      : `${row.employerNeedsYou.openTaskCount.toLocaleString()} Needs you items`
     : null;
   const level = row.resume ? LEVEL_LABEL[row.resume.level] : null;
-  const levelLine = level ? `${level} resume` : null;
   const pacing = !row.application ? describeEmployerPacing(row) : null;
-  const statusLine = [pacing, levelLine, showStatus && employerBlockerLabel]
+  const statusLine = [pacing, level, showStatus && employerBlockerLabel]
     .filter(Boolean)
     .join(" · ");
+  const statusCandidates = [
+    ...new Set([
+      statusLine,
+      ...(pacing && row.employerPacing
+        ? [pacing, `${row.employerPacing.used}/${row.employerPacing.limit} this week`]
+        : []),
+      ...(level && showStatus && employerBlockerLabel
+        ? [`${level} · ${employerBlockerLabel}`]
+        : []),
+      ...(level ? [level] : []),
+    ].filter(Boolean)),
+  ];
   const earlierScore = Boolean(row.fitStale || row.resume?.postingResult);
   const fitLabel =
     row.fitScore !== null && earlierScore
@@ -2277,16 +2347,9 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
       exiting={props.exiting}
       motion={props.motion}
       index={props.index}
+      measureRef={props.measureRef}
       setSize={props.setSize}
       top={props.top}
-      badge={
-        <Fit
-          labelClassName="sr-only @[22rem]/row:not-sr-only"
-          score={row.fitScore}
-          stage={row.stage}
-          stale={earlierScore}
-        />
-      }
       checked={props.checked}
       id={row.id}
       meta={[row.company, row.location].filter(Boolean).join(" · ")}
@@ -2298,31 +2361,46 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
       }}
       onActivate={props.onActivate}
       onToggle={props.onToggle}
+      // The score leads the third line, so the title has the whole first.
       status={
-        statusLine ? (
-          <FitText
-            candidates={[
-              statusLine,
-              ...(pacing && row.employerPacing
-                ? [pacing, `${row.employerPacing.used}/${row.employerPacing.limit} this week`]
-                : []),
-              ...(level && showStatus && employerBlockerLabel
-                ? [`${level} · ${employerBlockerLabel}`]
-                : []),
-              ...(level ? [level] : []),
-            ]}
-            title={
-              row.resume
-                ? `${statusLine} — ${LEVEL_HINT[row.resume.level]}`
-                : statusLine
-            }
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Fit
+            labelClassName="sr-only @[22rem]/row:not-sr-only"
+            score={row.fitScore}
+            stage={row.stage}
+            stale={earlierScore}
           />
-        ) : null
+          {statusLine ? (
+            <>
+              <span
+                aria-hidden="true"
+                className="shrink-0 [&:has(+[data-fit-none])]:invisible"
+              >
+                ·
+              </span>
+              <FitText
+                boxClassName="min-w-0 flex-1"
+                candidates={statusCandidates}
+                title={
+                  row.resume
+                    ? `${statusLine} — ${LEVEL_HINT[row.resume.level]}`
+                    : statusLine
+                }
+              />
+            </>
+          ) : null}
+        </span>
       }
       title={row.title}
       trailing={
         showStatus ? (
-          <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+          status.label === "Posting unverified" ? (
+            <span className="truncate text-xs text-foreground-muted">
+              {status.label}
+            </span>
+          ) : (
+            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+          )
         ) : employerBlockerLabel ? (
           <StatusBadge tone="warning">{employerBlockerLabel}</StatusBadge>
         ) : null

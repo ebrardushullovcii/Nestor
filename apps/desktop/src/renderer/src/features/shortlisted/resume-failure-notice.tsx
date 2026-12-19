@@ -94,7 +94,12 @@ export function ResumeFailureNotice({
       >
         <div className={FAILURE_NOTICE_BODY_CLASS}>
           {info ? (
-            <p className="font-medium text-foreground">{info.heading}</p>
+            <p className="flex items-start gap-1.5 font-medium text-foreground">
+              <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+                <span className="size-1.5 rounded-full bg-(--warning-text)" />
+              </span>
+              <span>{info.heading}</span>
+            </p>
           ) : null}
           <ResumeErrorText error={resume.error} />
           <p>
@@ -129,7 +134,12 @@ export function ResumeFailureNotice({
         role="status"
       >
         <div className={FAILURE_NOTICE_BODY_CLASS}>
-          <p className="font-medium text-foreground">{info.heading}</p>
+          <p className="flex items-start gap-1.5 font-medium text-foreground">
+            <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+              <span className="size-1.5 rounded-full bg-(--warning-text)" />
+            </span>
+            <span>{info.heading}</span>
+          </p>
           {resume.error ? (
             <ResumeErrorText error={resume.error} />
           ) : null}
@@ -180,7 +190,12 @@ export function ResumeFailureNotice({
       >
         <div className={FAILURE_NOTICE_BODY_CLASS}>
           {info ? (
-            <p className="font-medium text-foreground">{info.heading}</p>
+            <p className="flex items-start gap-1.5 font-medium text-foreground">
+              <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+                <span className="size-1.5 rounded-full bg-(--warning-text)" />
+              </span>
+              <span>{info.heading}</span>
+            </p>
           ) : null}
           <ResumeErrorText error={resume.error} />
           {resume.failure?.stage === "write" &&
@@ -210,7 +225,7 @@ function ResumeErrorText({ error }: { error: string | null }) {
   if (!message) return null;
   return (
     <>
-      <p className="text-(--warning-text)">{message}</p>
+      <p className="text-foreground-soft">{message}</p>
       {technicalDetails ? (
         <Disclosure
           className="text-xs text-foreground-muted"

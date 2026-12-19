@@ -4,14 +4,21 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 
-/** Unreviewed jobs survive the next empty check and a workspace restart. */
-export function BoardCheckNotice({ onReview }: { onReview: () => void }) {
+import type { NoticeRow } from "./notice-stack";
+
+/**
+ * The job-board updates notice, as one row of the screen's single status bar
+ * (`NoticeStack`). Unreviewed jobs survive the next empty check and a
+ * workspace restart.
+ */
+export function useBoardCheckNoticeRow(
+  enabled: boolean,
+  onReview: () => void,
+): NoticeRow | null {
   const [changes, setChanges] = useState<ReplyCheckSchedule["boardChanges"]>();
-  // Keep the last contents only for the closing animation. The grid
-  // collapses its own row and the parent layout's gap together.
-  const previous = useRef<ReplyCheckSchedule["boardChanges"]>(undefined);
   const revision = useRef(0);
   useEffect(() => {
+    if (!enabled) return;
     const read = async () => {
       const current = ++revision.current;
       try {
@@ -29,10 +36,9 @@ export function BoardCheckNotice({ onReview }: { onReview: () => void }) {
       revision.current++;
       stop();
     };
-  }, []);
-  const visible = Boolean(changes?.count);
-  if (visible) previous.current = changes;
-  const { count, through } = previous.current ?? { count: 0, through: 0 };
+  }, [enabled]);
+  if (!enabled || !changes?.count) return null;
+  const { count, through } = changes;
   const dismiss = async () => {
     const current = ++revision.current;
     try {
@@ -44,37 +50,26 @@ export function BoardCheckNotice({ onReview }: { onReview: () => void }) {
       // Keep the notice and its Review action if the acknowledgement failed.
     }
   };
-  return (
-    <div
-      inert={!visible}
-      aria-hidden={!visible}
-      className={`-mt-1.5 grid min-w-0 transition-[grid-template-rows,opacity] duration-(--duration-base) ease-(--ease-standard) motion-reduce:transition-none ${visible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
-    >
-      <div className="min-h-0 overflow-clip">
-        {count ? (
-          <div
-            role="status"
-            className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-1 text-xs text-foreground-soft"
-          >
-            <ListChecks aria-hidden className="size-3.5 shrink-0 text-primary" />
-            <p className="min-w-0 flex-1 text-foreground">
-              {count === 1 ? "1 new update" : count + " new updates"} from job
-              boards
-            </p>
-            <Button variant="outline" size="xs" onClick={onReview}>
-              Review board changes
-            </Button>
-            <Button
-              aria-label="Dismiss job board updates"
-              size="icon-xs"
-              variant="ghost"
-              onClick={() => void dismiss()}
-            >
-              <X aria-hidden />
-            </Button>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
+  return {
+    key: "board-updates",
+    priority: 1,
+    attrs: { "data-board-check-notice": true },
+    icon: <ListChecks aria-hidden className="size-3.5 shrink-0 text-primary" />,
+    message: `${count === 1 ? "1 new update" : `${count} new updates`} from job boards`,
+    actions: (
+      <Button variant="outline" size="xs" onClick={onReview}>
+        Review board changes
+      </Button>
+    ),
+    dismiss: (
+      <Button
+        aria-label="Dismiss job board updates"
+        size="icon-xs"
+        variant="ghost"
+        onClick={() => void dismiss()}
+      >
+        <X aria-hidden />
+      </Button>
+    ),
+  };
 }

@@ -779,6 +779,7 @@ export function HomeScreen() {
         <ReplyCheckNotice
           ambiguous={replyCheck.ambiguous}
           onDismiss={replyCheck.dismissNotice}
+          onRetry={() => void replyCheck.checkReplies()}
           state={replyCheck.state}
         />
       ) : null}
@@ -910,6 +911,14 @@ function HomeDashboard(props: {
                   // Any answer counts here, rejections included; the
                   // pipeline's Heard back row is only the open replies.
                   // Named apart so the two never read as one number.
+                  //
+                  // The rate counts each application's recorded stage (a
+                  // reply, assessment, interview, offer or rejection,
+                  // however it was recorded); the chart below counts email
+                  // replies by the day they arrived. "83% response rate"
+                  // above "0 replies received" read as a contradiction, so
+                  // the line says what it counts and, when no answer came
+                  // by email in the chart's window, says that too.
                   <>
                     <strong className="text-foreground">
                       {formatHomePercent(heardBack, sentRecently)}
@@ -917,7 +926,14 @@ function HomeDashboard(props: {
                     response rate · {heardBack.toLocaleString()} of the{" "}
                     {sentRecently.toLocaleString()}{" "}
                     {sentRecently === 1 ? "application" : "applications"} sent
-                    in the last 30 days got an answer, rejections included
+                    in the last 30 days{" "}
+                    {heardBack === 1 ? "has" : "have"} an answer recorded as a
+                    stage update, rejections included
+                    {heardBack > 0 &&
+                    summary.days.length > 0 &&
+                    summary.days.every((day) => day.replies === 0)
+                      ? ` · none arrived as an email reply in the last ${summary.days.length} days`
+                      : ""}
                   </>
                 ) : (
                   "No applications recorded as sent in the last 30 days"
@@ -941,8 +957,11 @@ function HomeDashboard(props: {
           ) : null}
         </div>
       </div>
+      {/* Two columns only when each has real room: with the Assistant open
+      at 1280px <main> narrows to ~800px, and the cards stack full width
+      instead of a narrow strip beside empty space. */}
       <div className="@container/queues">
-        <div className="grid min-w-0 items-start gap-4 @3xl/queues:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 items-start gap-4 @4xl/queues:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
           <section aria-labelledby="home-next" className={PANEL}>
             <h2
               className="mb-2 text-sm font-semibold text-(--text-headline)"
@@ -961,14 +980,19 @@ function HomeDashboard(props: {
               <ul className="grid min-w-0">
                 {queue.map((step, index) => (
                   <li
-                    className="flex min-w-0 items-center justify-between gap-3 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
+                    // The text and its action share line one and wrap apart
+                    // before they ever touch; category links take their own
+                    // full-width line under both, so no button overlaps
+                    // another at any width (K2, S1).
+                    className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
                     key={step.id}
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-56">
                       <p className="break-words text-sm font-medium text-(--text-headline)">
                         {step.text}
                         {step.id === "follow-ups" ? (
-                          <span className="ml-2 inline-block whitespace-nowrap text-xs font-semibold text-(--warning-text)">
+                          <span className="ml-2 inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
+                            <WarningDot />
                             Due now
                           </span>
                         ) : null}
@@ -980,22 +1004,25 @@ function HomeDashboard(props: {
                           {step.detail}
                         </p>
                       ) : null}
-                      {step.links && step.links.length > 0 ? (
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {step.links.map((link) => (
-                            <Button
-                              key={link.to}
-                              onClick={() => navigate(link.to)}
-                              size="compact"
-                              variant="outline"
-                            >
-                              {link.label}
-                            </Button>
-                          ))}
-                        </div>
-                      ) : null}
                     </div>
+                    {step.links && step.links.length > 0 ? (
+                      <div className="order-last flex w-full min-w-0 flex-wrap items-center gap-2">
+                        {step.links.map((link) => (
+                          <Button
+                            className="max-w-full min-w-0"
+                            key={link.to}
+                            onClick={() => navigate(link.to)}
+                            size="compact"
+                            title={link.label}
+                            variant="outline"
+                          >
+                            <span className="truncate">{link.label}</span>
+                          </Button>
+                        ))}
+                      </div>
+                    ) : null}
                     <Button
+                      className="ml-auto shrink-0"
                       onClick={() => navigate(step.to)}
                       size="compact"
                       variant={index === 0 ? "primary" : "outline"}
@@ -1169,14 +1196,16 @@ function FirstRunHome(props: {
     // will be, Coming up beside it, and the week's four numbers under them,
     // waiting ("–") for the first application. The first screen reads as
     // one composed page, not one card in a corner.
-    <div className="grid min-w-0 gap-4" data-home-first-run>
+    // Container queries, not viewport ones: the Assistant drawer narrows
+    // <main> at the same window width.
+    <div className="@container/firstrun grid min-w-0 gap-4" data-home-first-run>
       {props.hasAiAccountNeed ? null : (
         <AiConnectionStatus
           onOpenSettings={() => props.navigate(JOB_FINDER_SETTINGS_AI_HREF)}
           surface="home"
         />
       )}
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
+      <div className="grid min-w-0 items-start gap-4 @4xl/firstrun:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
         <div className="grid min-w-0 gap-4">
           {nextInPath && later.length === 0 ? null : (
             <section aria-labelledby="home-next" className={cn(PANEL, "p-6")}>
@@ -1318,11 +1347,12 @@ function FirstRunHome(props: {
                       className={cn(
                         "text-xs",
                         step.warning
-                          ? "text-(--warning-text)"
+                          ? "flex items-start gap-1.5 text-foreground"
                           : "text-foreground-soft",
                       )}
                     >
-                      {step.detail}
+                      {step.warning ? <WarningDot /> : null}
+                      <span className="min-w-0">{step.detail}</span>
                     </span>
                   </span>
                   {nextInPath && index === current && next ? (
@@ -1356,7 +1386,7 @@ function FirstRunHome(props: {
         className={cn(PANEL, "grid min-w-0 p-0")}
       >
         <div
-          className="grid min-w-0 sm:grid-cols-2 xl:grid-cols-4"
+          className="grid min-w-0 @xl/firstrun:grid-cols-2 @4xl/firstrun:grid-cols-4"
           role="group"
           aria-label="This week"
         >
@@ -1388,6 +1418,15 @@ function FirstRunHome(props: {
 }
 
 /** A skeleton line one text line tall, for the blocks below. */
+/** The calm warning mark (C2): a 6px dot beside neutral text, never amber copy. */
+function WarningDot() {
+  return (
+    <span aria-hidden className="flex h-lh shrink-0 items-center">
+      <span className="size-1.5 rounded-full bg-(--warning-text)" />
+    </span>
+  );
+}
+
 function Bar(props: { className: string }) {
   return <span className={cn("skeleton block", props.className)} />;
 }
@@ -1470,7 +1509,7 @@ function HomeSkeleton() {
 
 function StatTile(props: { label: string; value: string; detail: ReactNode }) {
   return (
-    <div className="grid content-start gap-1 border-(--surface-panel-border) px-4 py-3 not-first:border-t sm:nth-2:border-t-0 sm:even:border-l xl:not-first:border-t-0 xl:not-first:border-l">
+    <div className="grid content-start gap-1 border-(--surface-panel-border) px-4 py-3 not-first:border-t @xl/firstrun:nth-2:border-t-0 @xl/firstrun:even:border-l @4xl/firstrun:not-first:border-t-0 @4xl/firstrun:not-first:border-l">
       <span className="text-xs text-foreground-soft">{props.label}</span>
       <span className="text-(length:--text-heading-2) font-semibold leading-tight text-(--text-headline)">
         {props.value}
@@ -1521,10 +1560,11 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
           <span
             className={cn(
               overdue
-                ? "font-semibold text-(--warning-text)"
+                ? "inline-flex items-center gap-1.5 font-semibold text-foreground"
                 : "font-medium text-(--text-headline)",
             )}
           >
+            {overdue ? <WarningDot /> : null}
             {describeDue(item.at)}
           </span>
           <span className="text-foreground-soft">

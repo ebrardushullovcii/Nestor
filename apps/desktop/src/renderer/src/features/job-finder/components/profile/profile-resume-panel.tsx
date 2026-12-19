@@ -656,11 +656,17 @@ export function ProfileResumePanel({
         </div>
         {visibleImportError ? (
           <div
-            className="flex w-full flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-sm leading-6 text-(--warning-text)"
+            className="flex w-full flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-3 py-2 text-sm leading-6 text-foreground"
             data-profile-resume-import-error
             role="alert"
           >
-            <p className="min-w-0 flex-1 basis-80">{visibleImportError}</p>
+            <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
+              <span
+                aria-hidden="true"
+                className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+              />
+              <p className="min-w-0 flex-1">{visibleImportError}</p>
+            </div>
             {onDismissImportError ? (
               <Button
                 aria-label="Dismiss import error"
@@ -787,10 +793,10 @@ export function ProfileResumePanel({
 
             <div className="flex flex-wrap gap-2.5">
               <Button
-                className="h-11 px-4"
                 disabled={Boolean(importDisabledReason)}
                 pending={isImportResumePending}
                 onClick={onImportResume}
+                size="field"
                 type="button"
                 variant="secondary"
               >
@@ -798,7 +804,6 @@ export function ProfileResumePanel({
                 {hasImportedResume ? "Replace resume" : "Import resume"}
               </Button>
               <Button
-                className="h-11 px-4"
                 disabled={
                   isAnalyzeProfilePending ||
                   !resumeTextReadyToAnalyze ||
@@ -806,6 +811,7 @@ export function ProfileResumePanel({
                 }
                 pending={isAnalyzeProfilePending}
                 onClick={onAnalyzeProfileFromResume}
+                size="field"
                 type="button"
                 variant="primary"
               >
@@ -848,11 +854,17 @@ export function ProfileResumePanel({
             ) : null}
             {visibleImportError ? (
               <div
-                className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-4 py-3 text-sm leading-6 text-(--warning-text)"
+                className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
                 data-profile-resume-import-error
                 role="alert"
               >
-                <p className="min-w-0 flex-1 basis-80">{visibleImportError}</p>
+                <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                  />
+                  <p className="min-w-0 flex-1">{visibleImportError}</p>
+                </div>
                 {onDismissImportError ? (
                   <Button
                     aria-label="Dismiss import error"
@@ -868,12 +880,18 @@ export function ProfileResumePanel({
             ) : null}
             {originalFileNeedsReimport ? (
               <div
-                className="rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-4 py-3 text-sm leading-6 text-(--warning-text)"
+                className="flex items-start gap-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
                 role="alert"
               >
-                The saved original resume cannot be verified for applications.
-                Replace it to create a new private copy; your extracted profile
-                details will stay available until the new import finishes.
+                <span
+                  aria-hidden="true"
+                  className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                />
+                <span>
+                  The saved original resume cannot be verified for applications.
+                  Replace it to create a new private copy; your extracted profile
+                  details will stay available until the new import finishes.
+                </span>
               </div>
             ) : null}
           </article>

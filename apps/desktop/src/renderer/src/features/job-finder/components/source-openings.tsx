@@ -260,6 +260,11 @@ export function OpeningAction({
   ) : null;
 }
 
+// Enabled reads as an outline button; disabled is a faint label with no
+// fill or edge, so a disabled pager button never looks like a filled pill.
+export const OPENINGS_PAGER_BUTTON_CLASS =
+  "disabled:border-transparent disabled:bg-transparent disabled:text-foreground-muted disabled:opacity-60";
+
 export function SourceOpenings({
   site,
   answer,
@@ -350,10 +355,44 @@ export function SourceOpenings({
               setQuery(event.target.value);
             }}
           />
+          {rows.length > PAGE && (
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-xs whitespace-nowrap text-foreground-muted tabular-nums">
+                {first + 1}–{end} of {rows.length.toLocaleString()}
+              </span>
+              {/* Never split: Previous and Next stay put from page to page. */}
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={OPENINGS_PAGER_BUTTON_CLASS}
+                  disabled={!current}
+                  onClick={(event) => {
+                    pager.hold(event.currentTarget);
+                    setPage(current - 1);
+                  }}
+                >
+                  Previous openings
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={OPENINGS_PAGER_BUTTON_CLASS}
+                  disabled={end === rows.length}
+                  onClick={(event) => {
+                    pager.hold(event.currentTarget);
+                    setPage(current + 1);
+                  }}
+                >
+                  Next openings
+                </Button>
+              </div>
+            </div>
+          )}
           {rows.length === 0 ? (
             <p role="status">No openings match this filter.</p>
           ) : (
-            <ul className="grid content-start gap-2" ref={pager.listRef}>
+            <ul className="grid content-start gap-2">
               {rows.slice(first, end).map((row, index) => {
                 const url = row.url;
                 return (
@@ -363,26 +402,34 @@ export function SourceOpenings({
                         <button
                           type="button"
                           disabled={disabled}
-                          className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-medium hover:underline"
+                          className="inline-flex max-w-full min-w-0 items-start gap-1 text-left font-medium hover:underline"
                           title={row.title}
                           onClick={() => visit(url)}
                         >
-                          <span className="truncate">{row.title}</span>
-                          <ExternalLink className="size-3 shrink-0" aria-hidden />
+                          <span className="line-clamp-2 wrap-break-word">
+                            {row.title}
+                          </span>
+                          <ExternalLink
+                            className="mt-1 size-3 shrink-0"
+                            aria-hidden
+                          />
                         </button>
                       ) : (
                         <button
                           type="button"
                           disabled={disabled}
                           aria-label={`Open site for ${row.title}`}
-                          className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-medium hover:underline"
+                          className="inline-flex max-w-full min-w-0 items-start gap-1 text-left font-medium hover:underline"
                           title={row.title}
                           onClick={() => visit(site.url)}
                         >
-                          <span className="truncate">
+                          <span className="line-clamp-2 wrap-break-word">
                             {row.title} · Open site
                           </span>
-                          <ExternalLink className="size-3 shrink-0" aria-hidden />
+                          <ExternalLink
+                            className="mt-1 size-3 shrink-0"
+                            aria-hidden
+                          />
                         </button>
                       )}
                       {(() => {
@@ -416,38 +463,6 @@ export function SourceOpenings({
                 );
               })}
             </ul>
-          )}
-          {rows.length > PAGE && (
-            <div className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 text-xs text-foreground-muted tabular-nums">
-                {first + 1}–{end} of {rows.length.toLocaleString()}
-              </span>
-              {/* Never split: Previous and Next stay put from page to page. */}
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={!current}
-                  onClick={(event) => {
-                    pager.hold(event.currentTarget);
-                    setPage(current - 1);
-                  }}
-                >
-                  Previous openings
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={end === rows.length}
-                  onClick={(event) => {
-                    pager.hold(event.currentTarget);
-                    setPage(current + 1);
-                  }}
-                >
-                  Next openings
-                </Button>
-              </div>
-            </div>
           )}
         </>
       )}

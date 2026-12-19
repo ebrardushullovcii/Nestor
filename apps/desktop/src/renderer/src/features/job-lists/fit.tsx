@@ -73,8 +73,9 @@ export const FitMeter = memo(function FitMeter(props: {
 /**
  * The one way a fit is shown, in a row and in the details: the score, the
  * meter and one label form ("Strong fit", "Good fit", "Stretch fit", "Weak
- * fit", "Not scored yet"). `labelClassName` lets a narrow row keep the label
- * for assistive tech only; the score and the meter still carry the step.
+ * fit", "Not scored yet"). A list row (one that passes `labelClassName`)
+ * keeps the label for assistive tech and the tooltip only; the score and the
+ * meter carry the step.
  */
 export const Fit = memo(function Fit(props: {
   score: number | null;
@@ -105,10 +106,16 @@ export const Fit = memo(function Fit(props: {
       </span>
     );
   const wrapBase = detail ? FIT_DETAIL_WRAP_CLASS : FIT_ROW_WRAP_CLASS;
+  // In a list row (a row passes `labelClassName`) the score and the marks
+  // carry the step, so "Good fit" beside "82 ●●●○" is said once, to
+  // assistive tech and in the tooltip, and the title keeps that room. The
+  // details pane still shows the words.
   const labelClass = earlierInRow
     ? FIT_LABEL_EARLIER_CLASS
     : !props.stale && props.labelClassName
-      ? `${detail ? FIT_LABEL_DETAIL_CLASS : FIT_LABEL_ROW_CLASS} ${props.labelClassName}`
+      ? detail
+        ? `${FIT_LABEL_DETAIL_CLASS} ${props.labelClassName}`
+        : "sr-only"
       : detail
         ? FIT_LABEL_DETAIL_CLASS
         : FIT_LABEL_ROW_CLASS;

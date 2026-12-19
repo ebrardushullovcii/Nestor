@@ -99,8 +99,25 @@ function siteHost(url: string): string {
   }
 }
 
-export const describeError = (error: unknown) =>
-  error instanceof Error ? error.message : "Could not save this answer.";
+export const describeError = (error: unknown): string => {
+  const fallback = "Could not load or save this answer. Try again.";
+  if (!(error instanceof Error)) return fallback;
+  const raw = error.message
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "")
+    .trim();
+  if (
+    !raw ||
+    raw.length > 240 ||
+    /^\[?\s*\{/.test(raw) ||
+    /\b(?:invalid_enum_value|invalid_type|ZodError|too_small|unrecognized_keys)\b/i.test(
+      raw,
+    ) ||
+    /\bat\s+\S+\s+\(/.test(raw)
+  ) {
+    return fallback;
+  }
+  return raw;
+};
 
 /**
  * The one application an item waits on, as Apply recorded it: what went on
@@ -700,6 +717,18 @@ export function TaskPane(props: {
   }
   // The list promotes this same keyed editor once its first paint is ready.
   if (props.onPrepared) return null;
+  // Save and continue sits in its own bar under the scrolling content, a
+  // sibling rather than a sticky child, so no text can run beneath it.
+  const answerForm =
+    loaded &&
+    available &&
+    task?.kind === "question" &&
+    !linkedRoleFinished &&
+    !hasSharedDraft &&
+    !openedForAnotherRole &&
+    !task.source &&
+    !isStepHandoverPrompt(task.prompt) &&
+    (task.input !== "file" || !!draft.answer);
   return (
     <section
       id={detailId}
@@ -708,8 +737,9 @@ export function TaskPane(props: {
       aria-busy={!loaded || busy}
       data-toast-keep-clear={task?.kind === "question" || undefined}
       data-needs-detail-id={task?.id}
-      className="surface-panel-shell min-h-0 min-w-0 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
+      className="surface-panel-shell flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
     >
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-4" data-task-pane-scroll>
       {!loaded ? (
         <p role="status">Loading question…</p>
       ) : !task || (task.kind === "question" && !details.applications.length) ? (
@@ -979,7 +1009,7 @@ export function TaskPane(props: {
                               event.target.value as CandidateAssetKind,
                             )
                           }
-                          className="h-9 min-w-0 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-sm"
+                          className="h-10 min-w-0 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-sm"
                         >
                           {(
                             [
@@ -1001,6 +1031,7 @@ export function TaskPane(props: {
                       </label>
                       <Button
                         disabled={busy || needsRole}
+                        size="field"
                         onClick={() =>
                           void act(async () => {
                             if (!role) return;
@@ -1138,7 +1169,7 @@ export function TaskPane(props: {
                     <label className="grid gap-1 text-sm">
                       Where to reuse this answer
                       <select
-                        className="h-9 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2"
+                        className="h-10 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2"
                         disabled={busy}
                         value={allSitesCountry === country ? "global" : "site"}
                         onChange={(event) =>
@@ -1165,22 +1196,6 @@ export function TaskPane(props: {
                   draft={draft}
                   allSites={!!draft.workbench || allSites}
                 />
-              ) : null}
-              {/* The pane's one way forward, so it is the filled action. */}
-              {task.input !== "file" || draft.answer ? (
-                <Button
-                  disabled={busy || needsRole || !draft.answer.trim()}
-                  onClick={() => void act(answer)}
-                  variant="primary"
-                >
-                  {busy
-                    ? answered ? "Saved" : "Saving…"
-                    : task.eligibilityContinuation &&
-                        draft.answer ===
-                          ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
-                      ? eligibilityOption(task, draft.answer)
-                      : "Save and continue"}
-                </Button>
               ) : null}
             </>
           ) : task.blockedUrl ? (
@@ -1421,6 +1436,28 @@ export function TaskPane(props: {
               Reload saved draft
             </Button>
           ) : null}
+        </div>
+      ) : null}
+      </div>
+      {/* The pane's one way forward, so it is the filled action, pinned
+          at the card's bottom edge. */}
+      {answerForm && task?.kind === "question" ? (
+        <div
+          className="shrink-0 border-t border-(--surface-panel-border) bg-(--surface-panel-shell) px-5 py-2.5"
+          data-task-pane-footer
+        >
+          <Button
+            disabled={busy || needsRole || !draft.answer.trim()}
+            onClick={() => void act(answer)}
+            variant="primary"
+          >
+            {busy
+              ? answered ? "Saved" : "Saving…"
+              : task.eligibilityContinuation &&
+                  draft.answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+                ? eligibilityOption(task, draft.answer)
+                : "Save and continue"}
+          </Button>
         </div>
       ) : null}
     </section>

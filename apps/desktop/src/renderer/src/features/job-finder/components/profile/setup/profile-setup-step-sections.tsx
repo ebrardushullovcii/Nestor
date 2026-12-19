@@ -330,13 +330,17 @@ export function ProfileSetupImportStep(props: {
 
         {props.interruptedImportMessage ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) p-3 text-sm leading-6 text-(--warning-text)"
+            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
             data-profile-setup-import-interrupted
             role="status"
           >
-            <p className="min-w-0 flex-1 basis-80">
-              {props.interruptedImportMessage}
-            </p>
+            <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
+              <span
+                aria-hidden="true"
+                className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+              />
+              <p className="min-w-0 flex-1">{props.interruptedImportMessage}</p>
+            </div>
             {props.onRetryInterruptedImport &&
             props.interruptedImportFileName ? (
               <Button
@@ -355,21 +359,27 @@ export function ProfileSetupImportStep(props: {
 
         {needsReadableText ? (
           <div
-            className="rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) p-3 text-sm leading-6 text-(--warning-text)"
+            className="rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
             role="status"
           >
-            <p className="font-semibold">
-              The file was saved, but Job Finder could not read text from it, so
-              nothing was extracted into your profile yet.
+            <p className="flex items-start gap-2 font-semibold text-foreground">
+              <span
+                aria-hidden="true"
+                className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+              />
+              <span>
+                The file was saved, but Job Finder could not read text from it, so
+                nothing was extracted into your profile yet.
+              </span>
             </p>
-            <p className="mt-1">
+            <p className="mt-1 text-foreground-soft">
               Choose Import resume to try again — text-based PDFs, TXT, or
               Markdown files read most reliably — or continue by entering your
               details manually. You can also paste plain text into the resume
               from the full Profile screen.
             </p>
             {importRecoveryWarnings.length > 0 ? (
-              <ul className="mt-2 grid list-none gap-1 border-t border-(--warning-border) pt-2 text-(length:--text-body) leading-6">
+              <ul className="mt-2 grid list-none gap-1 border-t border-(--surface-panel-border) pt-2 text-(length:--text-body) leading-6 text-foreground-soft">
                 {importRecoveryWarnings.map((warning) => (
                   <li key={warning}>{warning}</li>
                 ))}

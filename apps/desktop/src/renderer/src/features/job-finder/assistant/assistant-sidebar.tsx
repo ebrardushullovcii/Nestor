@@ -40,6 +40,7 @@ import type {
 import {
   ASSISTANT_NAVIGATION_STATE,
   ASSISTANT_MESSAGE_MAX_CHARS,
+  getAiProviderPreset,
 } from "@nestor/contracts";
 
 import { cn } from "@renderer/lib/cn";
@@ -59,7 +60,11 @@ import {
   useAssistant,
 } from "./assistant-provider";
 import { useAssistantConversation } from "./use-assistant-conversation";
-import { useAiConnectionState } from "../components/ai-connection-status";
+import {
+  AI_PROVIDER_STATE_CHANGED_EVENT,
+  useAiConnectionState,
+} from "../components/ai-connection-status";
+import { formatDateTime } from "../lib/format-date";
 
 /**
  * A transcript scrolled away from its start slides under an opaque top edge
@@ -244,6 +249,17 @@ function Elapsed(props: { since: string }) {
   return <span className="tabular-nums">{seconds}s</span>;
 }
 
+/** "Dec 18, 4:02 PM · 6 messages", or "Empty" for a chat never used. */
+function describeConversationMeta(conversation: AssistantConversation): string {
+  const when = formatDateTime(
+    conversation.lastMessageAt ?? conversation.updatedAt,
+  );
+  const count = conversation.messageCount;
+  const size =
+    count > 0 ? `${count} ${count === 1 ? "message" : "messages"}` : "Empty";
+  return [when, size].filter(Boolean).join(" · ");
+}
+
 function HistoryMenu(props: {
   conversations: AssistantConversation[];
   currentId: string | null;
@@ -300,14 +316,22 @@ function HistoryMenu(props: {
       <button
         aria-current={conversation.id === props.currentId ? "true" : undefined}
         className={cn(
-          "min-w-0 flex-1 truncate rounded-(--radius-button) px-2 py-1.5 text-left text-(length:--text-small) outline-none hover:bg-secondary focus-ring",
+          "grid min-w-0 flex-1 rounded-(--radius-button) px-2 py-1.5 text-left text-(length:--text-small) outline-none hover:bg-secondary focus-ring",
           conversation.id === props.currentId && "font-semibold",
         )}
         onClick={() => props.onSelect(conversation.id)}
         title={conversation.title}
         type="button"
       >
-        {conversation.title}
+        <span className="truncate">{conversation.title}</span>
+        {/* Two chats can share a title ("New chat"); when and how long
+            each one is tells them apart. */}
+        <span
+          className="truncate text-xs font-normal text-foreground-muted tabular-nums"
+          data-assistant-history-meta
+        >
+          {describeConversationMeta(conversation)}
+        </span>
       </button>
       {confirming === conversation.id ? (
         <button
@@ -546,6 +570,7 @@ function AssistantSidebarPanel() {
     answerQuestion,
     loadOlder,
     clearError,
+    refreshStatus,
   } = useAssistantConversation({
     onOpenRoute: async (route) => {
       await showScreen(route);
@@ -558,7 +583,22 @@ function AssistantSidebarPanel() {
   });
   // "No API key yet" is a setup step, not an outage: say what to do and
   // where, and hold Send until the AI can answer.
-  const aiConnection = useAiConnectionState();
+  //
+  // Both reads follow Settings: the status and the provider state were read
+  // once at launch, so a provider configured afterwards (or a key the main
+  // process loaded late) left this saying "AI isn't set up" while Settings
+  // showed the configured provider. They are read again whenever Settings
+  // saves AI changes and when the window regains focus.
+  useEffect(() => {
+    const reread = () => void refreshStatus();
+    window.addEventListener(AI_PROVIDER_STATE_CHANGED_EVENT, reread);
+    window.addEventListener("focus", reread);
+    return () => {
+      window.removeEventListener(AI_PROVIDER_STATE_CHANGED_EVENT, reread);
+      window.removeEventListener("focus", reread);
+    };
+  }, [refreshStatus]);
+  const aiConnection = useAiConnectionState(state.status);
   const needsAiSetup = Boolean(
     state.status &&
       !state.status.available &&
@@ -566,6 +606,13 @@ function AssistantSidebarPanel() {
       aiConnection &&
       !aiConnection.effective.hasApiKey,
   );
+  // A provider already chosen in Settings is not "not set up": say which one
+  // is selected and that its key could not be used, so this never contradicts
+  // Settings.
+  const aiSetupNotice =
+    aiConnection && aiConnection.effective.source !== "default"
+      ? `AI is unavailable right now. ${getAiProviderPreset(aiConnection.effective.providerId).label} is selected, but no API key is available for it.`
+      : "AI isn’t set up yet. Choose a provider and add an API key to start chatting.";
   const { draft, active, edit } = useComposerDraft(
     state.conversationId,
     selection,
@@ -768,12 +815,57 @@ function AssistantSidebarPanel() {
 
   // Follow new text only while the person is at the bottom.
   const followedHeight = useRef(0);
+  // Opening a chat whose latest reply is taller than the thread (a checked
+  // openings card) used to land at its bottom: the card's filter and date
+  // controls were cut off above and a lone "openings" line was left at the
+  // top edge. Until the person scrolls or something new arrives, the
+  // "bottom" a chat opens on is the start of that latest message instead.
+  const anchorLatestStart = useRef(false);
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const thread = threadRef.current;
     if (!thread) return;
     followedHeight.current = thread.scrollHeight;
-    thread.scrollTo({ top: thread.scrollHeight, behavior });
+    let top = thread.scrollHeight;
+    if (anchorLatestStart.current) {
+      const items = thread.querySelectorAll<HTMLElement>(
+        "[data-assistant-message]",
+      );
+      const latest = items[items.length - 1];
+      if (latest) {
+        const height = latest.getBoundingClientRect().height;
+        if (height > thread.clientHeight - 24) {
+          top =
+            thread.scrollTop +
+            latest.getBoundingClientRect().top -
+            thread.getBoundingClientRect().top -
+            8;
+        }
+      }
+    }
+    thread.scrollTo({ top, behavior });
   }, []);
+  // A running turn or the person's own scroll ends the open-on-latest-start
+  // landing and returns to ordinary bottom following. (Messages arriving
+  // for the chat just opened keep it: that is the chat loading.)
+  useEffect(() => {
+    if (running) anchorLatestStart.current = false;
+  }, [running]);
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (!thread) return undefined;
+    const release = () => {
+      if (!anchorLatestStart.current) return;
+      anchorLatestStart.current = false;
+      const gap = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+      setAtBottom(gap < 40);
+    };
+    const events = ["wheel", "touchstart", "keydown"] as const;
+    for (const type of events)
+      thread.addEventListener(type, release, { passive: true });
+    return () => {
+      for (const type of events) thread.removeEventListener(type, release);
+    };
+  }, [setAtBottom]);
   // The latest also moves without a new message: a card grows (Add shows its
   // Undo and Search row, Compare its openings), the composer grows, or the
   // panel is shown after loading while hidden. Keep following those too.
@@ -807,6 +899,7 @@ function AssistantSidebarPanel() {
     scrollToBottom,
   ]);
   useLayoutEffect(() => {
+    anchorLatestStart.current = true;
     scrollToBottom();
     setAtBottom(true);
     setMentionQuery(null);
@@ -817,6 +910,9 @@ function AssistantSidebarPanel() {
     const thread = threadRef.current;
     if (!thread) return;
     markThreadScrolled(thread);
+    // The open-on-latest-start landing is the chat's resting place, not the
+    // person scrolling away from the bottom.
+    if (anchorLatestStart.current) return;
     const gap = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
     // Growth above the bottom shifts the scroll by itself (scroll anchoring)
     // before the resize is seen; that is not the person scrolling away.
@@ -1325,13 +1421,15 @@ function AssistantSidebarPanel() {
             warns before a message is sent. */}
         {needsAiSetup ? (
           <div
-            className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-(--surface-panel-shell-border) px-3 py-2 text-(length:--text-small) text-(--warning-text)"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-(--surface-panel-shell-border) bg-(--surface-panel) px-3 py-2 text-(length:--text-small) text-foreground"
             data-assistant-needs-ai-setup
             role="status"
           >
-            <span className="min-w-0 flex-1">
-              AI isn’t set up yet. Choose a provider and add an API key to
-              start chatting.
+            <span className="flex min-w-0 flex-1 items-start gap-2">
+              <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+                <span className="size-1.5 rounded-full bg-(--warning-text)" />
+              </span>
+              <span className="min-w-0">{aiSetupNotice}</span>
             </span>
             <button
               className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 font-medium text-(--link) transition-colors hover:text-(--link-hover) focus-ring"
@@ -1387,7 +1485,7 @@ function AssistantSidebarPanel() {
               <div className="flex flex-wrap gap-1.5" data-assistant-starters>
                 {starters.map((starter) => (
                   <button
-                    className="rounded-full border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-primary/40 hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-muted-foreground disabled:opacity-60 disabled:hover:border-(--surface-panel-border) disabled:hover:bg-(--surface-panel)"
+                    className="rounded-full border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-primary/40 hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-foreground-soft disabled:hover:border-(--surface-panel-border) disabled:hover:bg-(--surface-panel)"
                     // While the AI service is unreachable (the banner above
                     // says so) a starter could only fail; it comes back
                     // when the service does.

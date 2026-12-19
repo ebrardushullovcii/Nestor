@@ -57,9 +57,16 @@ export interface SiteCheckTarget {
  * Concise Site Check verification badge shared by the Job sites list row and
  * the above-the-fold detail header so verified sites stand out from unchecked
  * Healthy sites.
+ *
+ * A green "Verified" next to "Failed" read as a contradiction: the guidance
+ * was verified once, but the site's latest search did not work. When the
+ * site's health says it is failing, blocked or signed out, the badge only
+ * says the guidance is saved, in a neutral tone, and the health line beside
+ * it carries the problem.
  */
 export function describeSiteVerification(
-  site: Pick<JobSite, "instructionStatus" | "lastVerifiedAt">,
+  site: Pick<JobSite, "instructionStatus" | "lastVerifiedAt"> &
+    Partial<Pick<JobSite, "health">>,
 ): {
   listLabel: string;
   detailLabel: string;
@@ -68,8 +75,23 @@ export function describeSiteVerification(
   const verifiedDate = site.lastVerifiedAt
     ? formatDate(site.lastVerifiedAt)
     : null;
+  const healthNeedsAttention =
+    site.health === "failed" ||
+    site.health === "blocked" ||
+    site.health === "needs_sign_in";
   switch (site.instructionStatus) {
     case "validated":
+      if (healthNeedsAttention) {
+        return {
+          listLabel: verifiedDate
+            ? `Guidance saved · ${verifiedDate}`
+            : "Guidance saved",
+          detailLabel: verifiedDate
+            ? `Search guidance saved · ${verifiedDate}`
+            : "Search guidance saved",
+          tone: "neutral",
+        };
+      }
       return {
         listLabel: verifiedDate ? `Verified · ${verifiedDate}` : "Verified",
         detailLabel: verifiedDate
@@ -247,16 +269,25 @@ export function ProfileDiscoveryTargetRow(
       className="surface-panel-shell flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
       id={detailId}
     >
-      <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-(--surface-panel-border) px-5 py-3">
+      <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-(--surface-panel-border) px-4 py-2.5">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 className="min-w-0 break-words font-display text-lg font-semibold">
             {site.label}
           </h2>
-          <p className="min-w-0 break-all text-xs text-foreground-muted">
-            <span className="text-sm text-foreground-soft">{site.url}</span>
-            {site.lastSearchedAt
-              ? ` · Last searched ${formatDateTime(site.lastSearchedAt)}`
-              : null}
+          {/* The separator is its own spaced item, so a wrapped or long
+              address never runs into it ("arbeitnow.com/· Last"). */}
+          <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs text-foreground-muted">
+            <span className="min-w-0 break-all text-sm text-foreground-soft">
+              {site.url}
+            </span>
+            {site.lastSearchedAt ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">
+                  Last searched {formatDateTime(site.lastSearchedAt)}
+                </span>
+              </>
+            ) : null}
           </p>
           {verification ? (
             <StatusBadge className="shrink-0" tone={verification.tone}>
@@ -280,7 +311,7 @@ export function ProfileDiscoveryTargetRow(
             onClick={() => props.onRunSourceDebug(targetId)}
             pending={isTargetSourceDebugPending}
           >
-            Check source
+            Check site
           </Button>
           <Button
             type="button"
@@ -310,7 +341,11 @@ export function ProfileDiscoveryTargetRow(
           </Button>
         </div>
       </header>
-      <div className="@container/site-detail grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto p-5">
+      <div
+        // Compact rhythm plus a bottom clearance: the last control in the
+        // pane always scrolls fully clear of the panel's bottom border.
+        className="@container/site-detail grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-4 overflow-y-auto px-4 pt-4 pb-6 scroll-pb-6"
+      >
         {error ? (
           <p role="alert" className="text-sm text-(--warning-text)">
             {error}

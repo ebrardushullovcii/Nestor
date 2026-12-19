@@ -103,14 +103,14 @@
     0 0 0 2px var(--surface-panel);
 }
 .browser-peek-trigger.is-needs-you .browser-trigger-badge {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   margin: 0;
   background: var(--warning-text);
   color: #1a1408;
-  font-size: 9px;
+  font-size: var(--text-tiny);
   font-weight: 800;
-  line-height: 13px;
+  line-height: 16px;
   text-align: center;
   box-shadow: 0 0 0 2px
     color-mix(in srgb, var(--warning-text) 9%, var(--surface-panel));
@@ -131,8 +131,19 @@
   inset: 0;
   /* Leave the left-rail navigation uncovered while in peek mode so clicks on
      Applications, Needs you, etc. land directly on the rail instead of being
-     swallowed by the scrim. Expanded mode reclaims left: 0 below. */
-  left: var(--job-finder-side-width, 0px);
+     swallowed by the scrim. The cut-out starts under the header, so the
+     header blurs edge to edge and no label ("Job Finder") is cut mid-word;
+     clip-path also clips hit-testing, so the rail stays clickable. Expanded
+     mode drops the cut-out below. */
+  --browser-peek-rail: var(--job-finder-side-width, 0px);
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% 100%,
+    var(--browser-peek-rail) 100%,
+    var(--browser-peek-rail) var(--job-finder-header-height, 3rem),
+    0 var(--job-finder-header-height, 3rem)
+  );
   /* The assistant sidebar docks beside the browser; the native page never
      paints under it (ADR 0038). */
   right: var(--assistant-sidebar-reserved, 0px);
@@ -145,7 +156,7 @@
   /* The header behind this backdrop is blurred and inert while the browser
      is open, so the panel does not reserve the header's height: it starts
      just under the macOS traffic lights and takes the rest of the window. */
-  padding: 40px 32px 24px;
+  padding: 40px 32px 24px calc(var(--browser-peek-rail) + 32px);
   animation: browser-fade var(--duration-base) ease-out;
 }
 .browser-peek {
@@ -173,7 +184,7 @@
     var(--elevation-overlay);
 }
 .browser-peek-backdrop:has(.is-expanded) {
-  left: 0;
+  clip-path: none;
   padding: 0;
 }
 /* The backdrop blurs the header only as far as the sidebar, so a sidebar
@@ -307,7 +318,8 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   letter-spacing: 0.01em;
 }
 .browser-address input::placeholder {
-  color: color-mix(in srgb, var(--muted-foreground) 70%, transparent);
+  /* Secondary text floor (X1, >= 4.5:1): a faded muted tone read 3.21:1. */
+  color: var(--foreground-soft);
 }
 .browser-address-status {
   display: inline-flex;
@@ -604,9 +616,23 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   min-height: 120px;
   position: relative;
   border-radius: var(--radius-panel);
-  background: #fff;
+  /* The native page paints over this; until it does, a themed surface and a
+     quiet centered cue instead of a stark white void. */
+  background: var(--surface-well);
   overflow: hidden;
   border: 1px solid var(--control-border);
+}
+.browser-page-cue {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--foreground-soft);
+  font-size: var(--text-small);
+  pointer-events: none;
 }
 .browser-page-viewport.is-blank {
   background: var(--background);
@@ -915,7 +941,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   height: 34px;
   border-radius: var(--radius-panel);
   font-family: var(--font-headline);
-  font-size: 15px;
+  font-size: var(--text-title);
   font-weight: 700;
   flex-shrink: 0;
   background: color-mix(in srgb, var(--brand, var(--primary)) 18%, transparent);
@@ -1188,7 +1214,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
 
 @media (max-width: 1100px) {
   .browser-peek-backdrop {
-    padding: 40px 18px 18px;
+    padding: 40px 18px 18px calc(var(--browser-peek-rail) + 18px);
   }
 }
 @media (max-width: 900px) {
@@ -1199,7 +1225,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
     padding: 0 10px;
   }
   .browser-peek-backdrop {
-    padding: 40px 12px 12px;
+    padding: 40px 12px 12px calc(var(--browser-peek-rail) + 12px);
   }
   .browser-welcome-notes {
     flex-direction: column;
