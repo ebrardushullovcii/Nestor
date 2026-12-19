@@ -12856,6 +12856,7 @@ export async function runGateF_ShellAndCompanion({
           status.expectedExtensionBuildId === bundledBuildId);
 
       let staleBannerVisible = null;
+      const lockedBannerGeometry = [];
       let settingsCalloutVisible = null;
       let settingsScrollSpy = null;
       let staleConnected = false;
@@ -12910,14 +12911,65 @@ export async function runGateF_ShellAndCompanion({
           await page.waitForTimeout(450);
           staleBannerVisible = await page
             .evaluate(() => {
-              const alerts = [...document.querySelectorAll('[role="alert"]')].filter(
-                (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+              const banners = [
+                ...document.querySelectorAll("[data-companion-update-banner]"),
+              ].filter(
+                (el) =>
+                  !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+                  (el.checkVisibility?.() ?? el.offsetParent !== null),
               );
-              return alerts.some((el) =>
+              return banners.some((el) =>
                 /Nestor Companion/i.test(el.innerText || el.textContent || ""),
               );
             })
             .catch(() => false);
+
+          // Shell notices on LOCKED screens (owner report Dec 19: the banner sat
+          // half under the header on Shortlisted). The banner must sit fully
+          // below the header, the locked <main> must not be scrolled, and the
+          // screen must still end inside the window.
+          for (const screen of ["Shortlisted", "Applications", "Find jobs", "Profile"]) {
+            await navTo(page, screen).catch(() => {});
+            await page.waitForTimeout(450);
+            const geo = await page
+              .evaluate(() => {
+                const isVis = (el) =>
+                  Boolean(
+                    el &&
+                      !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+                      (el.checkVisibility?.() ?? el.offsetParent !== null),
+                  );
+                const banner = [
+                  ...document.querySelectorAll("[data-companion-update-banner]"),
+                ].find(isVis);
+                const main = document.querySelector("main");
+                const header = document.querySelector("header:not(main header)");
+                if (!banner || !main) return { banner: Boolean(banner), main: Boolean(main) };
+                const b = banner.getBoundingClientRect();
+                const m = main.getBoundingClientRect();
+                const headerBottom = header && isVis(header) ? header.getBoundingClientRect().bottom : m.top;
+                const shown = [...main.querySelectorAll('[data-kept-route="shown"]')].find(isVis);
+                const screenBottom = shown ? shown.getBoundingClientRect().bottom : null;
+                return {
+                  banner: true,
+                  main: true,
+                  bannerTop: Math.round(b.top),
+                  clipTop: Math.round(Math.max(m.top, headerBottom)),
+                  mainScrollTop: Math.round(main.scrollTop),
+                  locked: getComputedStyle(main).overflowY === "hidden",
+                  screenBottom: screenBottom === null ? null : Math.round(screenBottom),
+                  mainBottom: Math.round(m.bottom),
+                };
+              })
+              .catch((err) => ({ error: String(err) }));
+            const clipped =
+              !geo?.banner ||
+              geo.error ||
+              geo.bannerTop < geo.clipTop + 4 ||
+              (geo.locked && geo.mainScrollTop !== 0) ||
+              (geo.locked && geo.screenBottom !== null && geo.screenBottom > geo.mainBottom + 1);
+            lockedBannerGeometry.push({ screen, ...geo, ok: !clipped });
+          }
 
           await navTo(page, "Settings").catch(() => {});
           await page.waitForTimeout(450);
@@ -12979,7 +13031,10 @@ export async function runGateF_ShellAndCompanion({
         !isSyntheticSeed ||
         (!stalePairError &&
           staleConnected &&
-          (staleBannerVisible === true || settingsCalloutVisible === true) &&
+          staleBannerVisible === true &&
+          settingsCalloutVisible === true &&
+          lockedBannerGeometry.length > 0 &&
+          lockedBannerGeometry.every((g) => g.ok) &&
           settingsScrollSpyOk);
       const companionOk =
         Boolean(status?.relayRunning) &&
@@ -13004,11 +13059,12 @@ export async function runGateF_ShellAndCompanion({
             settingsCalloutVisible,
             settingsScrollSpy,
             settingsScrollSpyOk,
+            lockedBannerGeometry,
             stalePairError,
           },
           threshold:
-            'companion.getStatus() resolves cleanly, <userData>/browser-extension/build-info.json matches bundled buildId, seeded stale browser triggers visible update alert, and programmatic scroll to the Settings update callout activates "App & device" (aria-current="location")',
-          detail: `relayRunning=${Boolean(status?.relayRunning)} (${getStatusMs}ms), buildId(bundle=${bundledBuildId ?? "none"}, userData=${userDataBuildId ?? "none"}, match=${buildInfoMatches}), staleAlert(connected=${staleConnected}, shellBanner=${staleBannerVisible}, settingsCallout=${settingsCalloutVisible}, settingsScrollSpy=${settingsScrollSpy?.activeTab ?? "none"}${!settingsScrollSpyOk ? " [expected App & device]" : ""}${stalePairError ? `, err=${stalePairError}` : ""})`,
+            'companion.getStatus() resolves cleanly, <userData>/browser-extension/build-info.json matches bundled buildId, seeded stale browser shows the shell banner AND the Settings callout, the shell banner sits fully below the header with the locked <main> unscrolled and the screen inside the window on Shortlisted, Applications, Find jobs and Profile (S5), and programmatic scroll to the Settings update callout activates "App & device" (aria-current="location")',
+          detail: `relayRunning=${Boolean(status?.relayRunning)} (${getStatusMs}ms), buildId(bundle=${bundledBuildId ?? "none"}, userData=${userDataBuildId ?? "none"}, match=${buildInfoMatches}), staleAlert(connected=${staleConnected}, shellBanner=${staleBannerVisible}, settingsCallout=${settingsCalloutVisible}, settingsScrollSpy=${settingsScrollSpy?.activeTab ?? "none"}${!settingsScrollSpyOk ? " [expected App & device]" : ""}, lockedBanner=${lockedBannerGeometry.map((g) => `${g.screen}:${g.ok ? "ok" : `CLIPPED(top=${g.bannerTop}<clip=${g.clipTop}+4,scrollTop=${g.mainScrollTop},screenBottom=${g.screenBottom}>${g.mainBottom})`}`).join(",")}${stalePairError ? `, err=${stalePairError}` : ""})`,
         }),
       );
     }
