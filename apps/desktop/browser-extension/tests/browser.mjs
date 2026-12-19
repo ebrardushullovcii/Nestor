@@ -23,8 +23,8 @@ async function desktopModule(file) {
   return (await runnerImport(path, { ssr: { noExternal: [/^@nestor/] } }))
     .module;
 }
-const { pairTab } = await desktopModule("tab-pairing.ts");
-const { meetingTab } = await desktopModule("meeting-tab.ts");
+const { pairTab } = await desktopModule("meeting/tab-pairing.ts");
+const { meetingTab } = await desktopModule("meeting/meeting-tab.ts");
 const { CompanionRelay } = await desktopModule(
   "../services/browser/companion/companion-relay.ts",
 );

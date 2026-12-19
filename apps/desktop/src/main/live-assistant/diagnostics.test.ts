@@ -7,14 +7,14 @@ import {
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type { StreamingEngine } from "@nestor/live-assistant";
 import { expect, test, vi } from "vitest";
-import { testModel } from "./test-model";
-import { createAudioTest, testAudio } from "./test-audio";
+import { testModel } from "./answering/test-model";
+import { createAudioTest, testAudio } from "./transcription/test-audio";
 
 const { answer, route } = vi.hoisted(() => ({
   answer: vi.fn<LiveAnswerModel["answer"]>(),
   route: vi.fn(),
 }));
-vi.mock("./answer-route", () => ({ buildAnswerRoute: route }));
+vi.mock("./answering/answer-route", () => ({ buildAnswerRoute: route }));
 vi.mock("electron", () => ({
   nativeImage: {
     createFromBitmap: (pixels: Buffer) => ({ toPNG: () => pixels }),

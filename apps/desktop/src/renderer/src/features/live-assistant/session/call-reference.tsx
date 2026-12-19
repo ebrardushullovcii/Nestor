@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import type { LiveInterviewBrief } from "@nestor/contracts";
 import { AfterPin } from "../popup/pin-button";
-import { InterviewBrief } from "./job-brief";
+import { InterviewBrief } from "../prep/job-brief";
 
 function answerLabel(activity: number) {
   return activity ? "Answers •" : "Answers";

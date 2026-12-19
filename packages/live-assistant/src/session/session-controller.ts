@@ -5,7 +5,7 @@ import type {
   LiveStartSessionInputSchema,
 } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
-import type { JobPreparation, createInterviewPrep } from "./call-prep";
+import type { JobPreparation, createInterviewPrep } from "../prep/call-prep";
 import { isoAt, type LiveServices } from "../live-services";
 
 /**

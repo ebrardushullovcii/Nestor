@@ -1,6 +1,6 @@
 import type { LiveInterviewEntry } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dayKey, scheduleFor, type RoundEntry } from "../session/schedule";
+import { dayKey, scheduleFor, type RoundEntry } from "../schedule/schedule";
 
 export type Interviews = ReturnType<typeof useInterviews>;
 

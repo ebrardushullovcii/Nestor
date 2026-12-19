@@ -41,11 +41,11 @@ import {
   audioApplications,
   startApplication,
   stopApplication,
-} from "./application-audio";
+} from "./transcription/application-audio";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { isWorkspace } from "./event-broadcast";
 import { readiness } from "./readiness";
-import { testModel } from "./test-model";
+import { testModel } from "./answering/test-model";
 import { listInterviews, searchJobs } from "./job-context-port";
 
 type Handler = (

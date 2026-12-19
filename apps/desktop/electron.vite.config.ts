@@ -235,11 +235,11 @@ const mainConfig = {
         index: path.resolve(currentDir, "src/main/bootstrap.ts"),
         "overlap-worker": path.resolve(
           currentDir,
-          "src/main/live-assistant/overlap-worker.ts",
+          "src/main/live-assistant/transcription/overlap-worker.ts",
         ),
         "speech-worker": path.resolve(
           currentDir,
-          "src/main/live-assistant/speech-worker.ts",
+          "src/main/live-assistant/transcription/speech-worker.ts",
         ),
         "discovery-cpu-worker": path.resolve(
           currentDir,

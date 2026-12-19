@@ -4,8 +4,8 @@ import type {
   LiveSession,
 } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Draft } from "../session/call-details";
-import { entryKey, resolveRound, type RoundEntry } from "../session/schedule";
+import type { Draft } from "../setup/call-details";
+import { entryKey, resolveRound, type RoundEntry } from "../schedule/schedule";
 import type { LiveTab } from "../shell/workspace-navigation";
 import { useInterviews, type Interviews } from "./use-interviews";
 

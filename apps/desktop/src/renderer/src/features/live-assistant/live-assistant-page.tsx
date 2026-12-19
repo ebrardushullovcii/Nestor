@@ -14,7 +14,7 @@ import { WorkspaceSettings } from "@renderer/components/workspace/workspace-sett
 import { callStatus } from "./session/call-status";
 import { OpenAutomation } from "./settings/automation";
 import type { AutomationKey } from "./settings/automation-options";
-import { useCallCapture } from "./capture/use-call-capture";
+import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
 import { CallLeaveGuard } from "./session/call-leave-guard";
 
@@ -26,7 +26,7 @@ import { LiveAssistantHeader } from "./shell/live-assistant-header";
 import { WorkspaceNavigation } from "./shell/workspace-navigation";
 import { ShortcutGuide } from "./shell/shortcut-guide";
 import type { LiveViewState } from "./state/apply-live-event";
-import { InterviewOverview } from "./session/schedule-overview";
+import { InterviewOverview } from "./schedule/schedule-overview";
 import {
   useCallWorkspace,
   type CallWorkspace,

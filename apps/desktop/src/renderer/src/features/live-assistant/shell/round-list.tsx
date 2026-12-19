@@ -2,9 +2,9 @@ import { AudioLines, CirclePause, CalendarDays, Plus } from "lucide-react";
 import type { LiveInterviewEntry, LiveSession } from "@nestor/contracts";
 import { cn } from "@renderer/lib/cn";
 import type { JobNavigation } from "./job-list";
-import { SavedCall, MoreCalls } from "../history/history-screen";
-import { useHistory } from "../history/use-history";
-import { entryKey, dateLabel, dayKey } from "../session/schedule";
+import { SavedCall, MoreCalls } from "../review/history-screen";
+import { useHistory } from "../review/use-history";
+import { entryKey, dateLabel, dayKey } from "../schedule/schedule";
 export function ActiveRound({
   nav,
   compact,

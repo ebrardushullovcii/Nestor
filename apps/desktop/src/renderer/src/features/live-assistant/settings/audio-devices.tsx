@@ -6,7 +6,7 @@ import type {
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { openMicrophone } from "../capture/audio-recorder";
+import { openMicrophone } from "../transcription/audio-recorder";
 import { ChoiceSetting, type SaveSettings } from "./setting-fields";
 
 type Props = { capture: LiveAssistantSettings["capture"]; save: SaveSettings };

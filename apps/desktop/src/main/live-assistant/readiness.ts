@@ -1,7 +1,7 @@
 import type { LiveReadiness } from "@nestor/contracts";
 import { planHotkeys, type LiveAssistant } from "@nestor/live-assistant";
 import { systemPreferences } from "electron";
-import { createSessionHotkeys } from "./session-hotkeys";
+import { createSessionHotkeys } from "./hotkeys/session-hotkeys";
 
 // User-initiated, synchronous probe. Never replace the running call's bindings.
 export function readiness(core: LiveAssistant): LiveReadiness {

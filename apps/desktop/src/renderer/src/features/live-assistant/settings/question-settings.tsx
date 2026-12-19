@@ -1,5 +1,5 @@
-import { BrowserOptions } from "../session/browser-options";
-import { ShareSettings } from "../session/share-settings";
+import { BrowserOptions } from "../meeting/browser-options";
+import { ShareSettings } from "../meeting/share-settings";
 import {
   LIVE_DEFAULT_PAUSE_MS,
   type LiveAssistantSettings,

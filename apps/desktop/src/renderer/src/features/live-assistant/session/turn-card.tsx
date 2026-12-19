@@ -1,7 +1,7 @@
-import { AnswerActions } from "../ask/answer-actions";
+import { AnswerActions } from "../answering/answer-actions";
 import { LIVE_NO_ANSWER_MARKER, type LiveTurn } from "@nestor/contracts";
-import { ChatQuestion, ChatReply } from "../ask/chat-parts";
-import { CopyMessage } from "../ask/copy-message";
+import { ChatQuestion, ChatReply } from "../answering/chat-parts";
+import { CopyMessage } from "../answering/copy-message";
 import { PinButton } from "../popup/pin-button";
 
 const TRIGGER_LABEL: Record<LiveTurn["trigger"], string> = {

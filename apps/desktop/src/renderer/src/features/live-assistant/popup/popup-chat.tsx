@@ -1,13 +1,13 @@
-import { MeetingIndicator } from "../session/meeting-controls";
+import { MeetingIndicator } from "../meeting/meeting-controls";
 import { activeShortcut } from "../settings/shortcut-labels";
-import { CurrentQuestion } from "../ask/current-question";
+import { CurrentQuestion } from "../answering/current-question";
 import { ArrowDown } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import type { LiveTurn, LiveMeetingState } from "@nestor/contracts";
 import { useLiveValue } from "../state/live-store";
-import { AskBox } from "../ask/ask-box";
-import { SuggestionList } from "../ask/suggestion-list";
+import { AskBox } from "../answering/ask-box";
+import { SuggestionList } from "../answering/suggestion-list";
 import { TurnCard } from "../session/turn-card";
 
 const Message = memo(TurnCard);

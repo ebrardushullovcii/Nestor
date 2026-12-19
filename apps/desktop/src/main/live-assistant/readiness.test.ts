@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 const unregister = vi.hoisted(() => vi.fn());
-import { createSessionHotkeys } from "./session-hotkeys";
+import { createSessionHotkeys } from "./hotkeys/session-hotkeys";
 vi.mock("electron", () => ({
   globalShortcut: {
     isRegistered: vi.fn((key: string) => key === "Alt+A"),
