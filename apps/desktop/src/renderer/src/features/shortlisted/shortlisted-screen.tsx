@@ -98,6 +98,19 @@ function isSettledPostingRetry(row: ShortlistedRow): boolean {
   );
 }
 
+/**
+ * A rough AI cost for writing resumes again, from measured usage on the
+ * default model (about $0.003 to write one, up to about $0.01 when the
+ * posting is read again first). An estimate, never a quote.
+ */
+function formatRewriteCost(count: number): string {
+  const low = count * 0.003;
+  const high = count * 0.01;
+  const usd = (value: number) =>
+    value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
+  return low === high ? usd(low) : `${usd(low)}–${usd(high)}`;
+}
+
 function retryGroup(row: ShortlistedRow): RetryGroup | null {
   if (row.resume?.state !== "failed") return null;
   if (
@@ -287,7 +300,9 @@ export function ShortlistedScreen() {
       setSheetOpen(true);
   }, [reading.measured, reading.sheet, setSheetOpen]);
   const [confirmBulkAggressive, setConfirmBulkAggressive] = useState(false);
+  const [confirmRewrite, setConfirmRewrite] = useState(false);
   const [busy, setBusy] = useState<
+    | "rewrite"
     | "approve"
     | "approve_apply"
     | "apply"
@@ -495,6 +510,10 @@ export function ShortlistedScreen() {
     0,
     Math.min(retryCounts.postings, unverifiedPostings),
   );
+  // Ticked jobs Write again can restart: written drafts and plain failures.
+  const rewritableSelected = selecting
+    ? readySelected + aggressiveSelected + Math.max(0, retryCounts.failures)
+    : 0;
   const settledExcludedPostings = Math.max(
     0,
     retryCounts.postings - unverifiedPostings,
@@ -1201,6 +1220,71 @@ export function ShortlistedScreen() {
     [showToast, target],
   );
 
+  /**
+   * Writes the ticked jobs' resumes again with the current system, at each
+   * job's own level: written drafts and plain failures. Rewriting replaces the
+   * draft, so an approval on it is cleared and Aggressive drafts need approving
+   * again. Posting-check failures keep their own Recheck action.
+   */
+  async function rewriteSelected() {
+    if (busy !== null) return;
+    setBusy("rewrite");
+    const requests = new Map<number, string | undefined>();
+    const errors: string[] = [];
+    try {
+      const collect = (rows: readonly ShortlistedRow[]) => {
+        for (const row of rows) {
+          if (!isSelected(selection, row.id)) continue;
+          if (row.resume?.state === "ready") requests.set(row.id, undefined);
+          else if (retryGroup(row) === "failures" && row.resume?.failedAt)
+            requests.set(row.id, row.resume.failedAt);
+        }
+      };
+      if (!selection.all) collect(list.rows);
+      else {
+        let cursor: string | null = null;
+        do {
+          const page: ShortlistedPage = await window.nestor.resumes.run(
+            "list_shortlisted",
+            { ...filter, sort, cursor, limit: 200 },
+          );
+          collect(page.rows);
+          cursor = page.nextCursor;
+        } while (cursor !== null);
+      }
+      for (const [jobId, expectedFailedAt] of requests) {
+        try {
+          await window.nestor.resumes.run("rewrite_resume", {
+            jobId,
+            ...(expectedFailedAt ? { expectedFailedAt } : {}),
+          });
+        } catch (error) {
+          errors.push(describeError(error));
+        }
+      }
+      setSelection((current) =>
+        current === selection ? NO_SELECTION : current,
+      );
+      const started = requests.size - errors.length;
+      showToast({
+        title: started
+          ? `Writing ${plural(started, "resume")} again`
+          : "No resumes restarted",
+        ...(errors.length
+          ? {
+              tone: "warning",
+              description: `${errors.length} couldn’t restart. ${errors[0]}`,
+            }
+          : {}),
+      });
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setBusy(null);
+      void list.refresh();
+    }
+  }
+
   async function retryResumes(
     group: RetryGroup,
     options?: { scope?: RecheckScope },
@@ -1857,6 +1941,49 @@ export function ShortlistedScreen() {
                         ).toLocaleString()
                   }`.trim()}
                 </Button>
+                {tab === "shortlisted" && rewritableSelected > 0 ? (
+                  <>
+                    <Button
+                      aria-label={`Write ${rewritableSelected.toLocaleString()} selected resumes again`}
+                      disabled={busy !== null || counting}
+                      onClick={() => setConfirmRewrite(true)}
+                      pending={busy === "rewrite"}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      {`Write again ${counting ? "" : rewritableSelected.toLocaleString()}`.trim()}
+                    </Button>
+                    <Dialog
+                      description={`Each resume is written again with the current system at its own level. This replaces the current draft and clears its approval, so Aggressive drafts need approving again. Estimated AI cost: about ${formatRewriteCost(rewritableSelected)}. Failed posting checks are not included; use Recheck for those.`}
+                      footer={
+                        <>
+                          <Button
+                            onClick={() => setConfirmRewrite(false)}
+                            size="toolbar"
+                            type="button"
+                            variant="ghost"
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            onClick={() => {
+                              setConfirmRewrite(false);
+                              void rewriteSelected();
+                            }}
+                            size="toolbar"
+                            type="button"
+                          >
+                            {`Write ${rewritableSelected.toLocaleString()} again`}
+                          </Button>
+                        </>
+                      }
+                      onClose={() => setConfirmRewrite(false)}
+                      open={confirmRewrite}
+                      size="sm"
+                      title={`Write ${rewritableSelected.toLocaleString()} resumes again?`}
+                    />
+                  </>
+                ) : null}
                 {tab === "shortlisted" && aggressiveSelected > 0 ? (
                   <>
                     <Button
