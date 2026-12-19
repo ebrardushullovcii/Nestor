@@ -6658,6 +6658,10 @@ export async function runGateC_GeometryVisual({
 
         if (rowScan.candidates.length > 0) {
           let clickedOtherRow = false;
+          // Measure EVERY 2-line-title candidate among the first 4 visible rows
+          // and keep the worst-case (minimum visibleHeight) row so a 2-line title
+          // WITH an active notice (e.g. row 2527) is never masked by an earlier
+          // notice-free 2-line row.
           for (const cand of rowScan.candidates) {
             const candRow = page
               .locator(`main [data-list-row-id="${cand.rowId}"]:visible`)
@@ -6670,26 +6674,32 @@ export async function runGateC_GeometryVisual({
             await page.waitForTimeout(250);
             const candGeom = await measureVisibleResumePaper();
             if (candGeom.found) {
-              const candShotPath =
-                screenshotsDir &&
-                (candGeom.visibleHeight < 396 || candGeom.ratio < 0.55)
-                  ? path.join(
-                      screenshotsDir,
-                      "gate-c-shortlisted-long-title-1280x720.png",
-                    )
-                  : null;
-              if (candShotPath) {
-                await captureWindowPng(app, page, candShotPath).catch(() => {});
+              const isWorse =
+                !longTitleMeasurement ||
+                candGeom.visibleHeight < longTitleMeasurement.visibleHeight;
+              if (isWorse) {
+                const candShotPath =
+                  screenshotsDir &&
+                  (candGeom.visibleHeight < 396 || candGeom.ratio < 0.55)
+                    ? path.join(
+                        screenshotsDir,
+                        "gate-c-shortlisted-long-title-1280x720.png",
+                      )
+                    : null;
+                if (candShotPath) {
+                  await captureWindowPng(app, page, candShotPath).catch(
+                    () => {},
+                  );
+                }
+                longTitleMeasurement = {
+                  viewport: "1280x720 (long-title)",
+                  rowId: cand.rowId,
+                  titleHeight: cand.titleHeight,
+                  titleText: cand.titleText,
+                  ...candGeom,
+                  screenshot: candShotPath,
+                };
               }
-              longTitleMeasurement = {
-                viewport: "1280x720 (long-title)",
-                rowId: cand.rowId,
-                titleHeight: cand.titleHeight,
-                titleText: cand.titleText,
-                ...candGeom,
-                screenshot: candShotPath,
-              };
-              break;
             }
           }
           if (clickedOtherRow) {
@@ -8821,9 +8831,10 @@ export async function runGateC_GeometryVisual({
             });
           }
 
-          // 6) Unselected interactive chip/control border contrast candidates (X1 >= 3.0:1)
+          // 6) Unselected interactive chip/control/field border contrast candidates (X1 >= 3.0:1)
           const borderedControlCandidates = [];
-          const chipControlSelector = 'button, [role="tab"], [role="radio"]';
+          const chipControlSelector =
+            'button, [role="tab"], [role="radio"], select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])';
           for (const el of queryAllRoots(chipControlSelector)) {
             if (!isVisible(el)) continue;
             if (el.matches(":disabled, [aria-disabled='true']")) continue;

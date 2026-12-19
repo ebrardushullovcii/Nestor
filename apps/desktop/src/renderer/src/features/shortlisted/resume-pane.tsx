@@ -926,7 +926,7 @@ export function ResumePane(props: {
       // The one detail frame (Find jobs, Applications, Needs you share it):
       // a bordered panel, with the paper's desk as the only level inside.
       className={cn(
-        "@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-1",
+        "@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-0.5 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-1",
       )}
       id={detailId}
     >
