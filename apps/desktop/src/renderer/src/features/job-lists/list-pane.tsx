@@ -641,7 +641,7 @@ export function useRowPress(
  * starts or ends; never when a row is ticked.
  */
 export const LIST_ROW_SELECT_PAD_CLASS =
-  "transition-[background-color,box-shadow,padding-left] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:pl-11";
+  "transition-[padding-left] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:pl-11";
 
 const LIST_ROW_CHECK_TOP_CLASS =
   "invisible absolute inset-y-0 left-0 z-20 flex w-11 cursor-pointer justify-center opacity-0 transition-[opacity,visibility] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:visible group-data-[selecting=true]/list:opacity-100 items-start pt-4";

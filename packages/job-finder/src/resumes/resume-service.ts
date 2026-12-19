@@ -133,7 +133,7 @@ const RESUME_PIPELINE_LIMITS: Record<SpeedLevel, ResumePipelineLimits> = {
 const WRITER_BUFFER_SIZE = 4;
 const SEARCH_RECHECK_MS = 2_000;
 const AUTOMATIC_START_DELAY_MS = 1_500;
-const AUTOMATIC_START_STAGGER_MS = 25;
+const AUTOMATIC_START_STAGGER_MS = 50;
 /** How long a write the AI turned away waits before the queue tries again. */
 const BUSY_RETRY_MS = 30_000;
 
@@ -1207,7 +1207,14 @@ export function createResumeService(deps: ResumeServiceDeps) {
     }
     let queuedAny = false;
     let staggerIndex = 0;
-    for (const jobId of resumes.listUnwritten(50, rejectedRequests)) {
+    const batchLimit = Math.min(
+      50,
+      Math.max(
+        effectiveVerifyAutoLimit() + effectiveWriteAutoLimit() + WRITER_BUFFER_SIZE,
+        12,
+      ),
+    );
+    for (const jobId of resumes.listUnwritten(batchLimit, rejectedRequests)) {
       queuedAny = true;
       if (running.has(jobId) || deferredManual.has(jobId)) continue;
       if (!scheduled.has(jobId)) {

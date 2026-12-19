@@ -2527,6 +2527,34 @@ export function auditControlGeometryAndDividers(
 }
 
 /**
+ * Pure trailing-scroll-void evaluator for `gate_c_scroll_void`.
+ * A container that cannot scroll (`scrollHeight - clientHeight <= 4`) cannot
+ * scroll into phantom blank space below its content, even when an empty-state
+ * screen intentionally occupies less than `clientHeight` (e.g., empty Needs you).
+ */
+export function computeTrailingScrollVoid({
+  scrollHeight,
+  clientHeight,
+  maxVisibleDescendantBottom,
+}) {
+  const scrollH = Math.round(Number(scrollHeight) || 0);
+  const clientH = Math.round(Number(clientHeight) || 0);
+  const maxBottom = Math.round(Number(maxVisibleDescendantBottom) || 0);
+  const scrollablePx = Math.max(0, scrollH - clientH);
+  const voidPx = scrollablePx <= 4 ? 0 : Math.max(0, scrollH - maxBottom);
+  const limitPx = Math.max(240, Math.round(clientH * 0.45));
+  return {
+    scrollHeight: scrollH,
+    clientHeight: clientH,
+    maxVisibleDescendantBottom: maxBottom,
+    scrollablePx,
+    voidPx,
+    limitPx,
+    ok: voidPx <= limitPx,
+  };
+}
+
+/**
  * Pure helper detecting orphaned small circular warning dots (`C2`):
  * a visible dot (`width <= 10 && height <= 10`, circular, using `--warning-text`
  * or warm amber background) whose immediate parent container has zero visible
@@ -8801,8 +8829,15 @@ export async function runGateC_GeometryVisual({
             if (el.matches(":disabled, [aria-disabled='true']")) continue;
             if (el.closest("[data-list-row-id], [data-live-assistant]")) continue;
             const r = el.getBoundingClientRect();
-            // Focus on interactive chips and toolbar/action buttons (not huge card panels)
-            if (r.width < 20 || r.height < 20 || r.height > 44 || r.width > 360) {
+            // Focus on interactive chips, toolbar/action buttons, and choice/radio cards
+            // (Settings ChoiceCards, browser mode cards, resume template cards) while
+            // skipping huge full-pane layout containers.
+            const isChoiceCard = el.matches(
+              '[role="radio"], [data-choice-id], [data-external-browser-mode], [data-resume-template-option]',
+            );
+            const maxH = isChoiceCard ? 260 : 44;
+            const maxW = isChoiceCard ? 520 : 360;
+            if (r.width < 20 || r.height < 20 || r.height > maxH || r.width > maxW) {
               continue;
             }
             if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
@@ -9060,13 +9095,15 @@ export async function runGateC_GeometryVisual({
           const scrollHeight = Math.round(main.scrollHeight);
           const clientHeight = Math.round(main.clientHeight);
           const maxBottom = Math.round(maxVisibleDescendantBottom);
-          const voidPx = Math.max(0, scrollHeight - maxBottom);
+          const scrollablePx = Math.max(0, scrollHeight - clientHeight);
+          const voidPx = scrollablePx <= 4 ? 0 : Math.max(0, scrollHeight - maxBottom);
           const limitPx = Math.max(240, Math.round(clientHeight * 0.45));
           return {
             found: true,
             scrollHeight,
             clientHeight,
             maxVisibleDescendantBottom: maxBottom,
+            scrollablePx,
             voidPx,
             limitPx,
             ok: voidPx <= limitPx,
@@ -13318,6 +13355,9 @@ export async function runGateF_RestartPersistence({
       const headlineInput = activePage
         .locator('main input[name="identity.headline"]:visible')
         .first();
+      await headlineInput
+        .waitFor({ state: "visible", timeout: 8_000 })
+        .catch(() => {});
       if ((await headlineInput.count().catch(() => 0)) > 0) {
         const currentVal = await headlineInput.inputValue().catch(() => "");
         const sentinel = currentVal.includes("RestartVerified")
@@ -13326,7 +13366,11 @@ export async function runGateF_RestartPersistence({
         await headlineInput.fill(sentinel);
         await headlineInput.blur();
         editedHeadline = sentinel;
-        await activePage.waitForTimeout(1500);
+        // Wait for useProfileAutosave (350ms debounce + SQLite write), then also
+        // leave Profile briefly so unmount flush settles deterministically on Windows.
+        await activePage.waitForTimeout(1800);
+        await navTo(activePage, "Home").catch(() => {});
+        await activePage.waitForTimeout(600);
       }
 
       // If Profile had no visible dismissible item, dismiss a real visible
@@ -13400,6 +13444,11 @@ export async function runGateF_RestartPersistence({
         const headlineInput = activePage
           .locator('main input[name="identity.headline"]:visible')
           .first();
+        // Wait for Profile > Basics to hydrate from SQLite after cold relaunch (Windows
+        // cold boot can take >850ms before Profile finishes mounting its form controls).
+        await headlineInput
+          .waitFor({ state: "visible", timeout: 10_000 })
+          .catch(() => {});
         persistedHeadlineActual =
           (await headlineInput.count().catch(() => 0)) > 0
             ? await headlineInput.inputValue().catch(() => null)

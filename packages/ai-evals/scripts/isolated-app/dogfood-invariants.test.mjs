@@ -41,6 +41,7 @@ import {
   computeHeaderDriftPx,
   computeNextScrollDirection,
   computeSmoothnessFrameMetrics,
+  computeTrailingScrollVoid,
   createCompanionPairingClientCrypto,
   evaluateAuditOutcome,
   evaluateSurfaceCalmSnapshot,
@@ -1919,4 +1920,36 @@ test("findOrphanWarningDots and evaluateSurfaceCalmSnapshot catch orphaned warni
     viaCalm.filter((v) => v.kind === "orphan_warning_dot").length,
     2,
   );
+});
+
+test("computeTrailingScrollVoid ignores non-scrollable empty screens while catching genuine scrollable blank voids", () => {
+  // Empty Needs you on Windows: scrollHeight === clientHeight (752px), content ends at 217px -> scrollablePx=0 -> voidPx=0
+  const emptyNonScrollable = computeTrailingScrollVoid({
+    scrollHeight: 752,
+    clientHeight: 752,
+    maxVisibleDescendantBottom: 217,
+  });
+  assert.equal(emptyNonScrollable.scrollablePx, 0);
+  assert.equal(emptyNonScrollable.voidPx, 0);
+  assert.equal(emptyNonScrollable.ok, true);
+
+  // Genuine phantom trailing scroll void on Home (e.g., hidden kept-route inflating scrollHeight to 2400px)
+  const phantomVoid = computeTrailingScrollVoid({
+    scrollHeight: 2400,
+    clientHeight: 720,
+    maxVisibleDescendantBottom: 1400,
+  });
+  assert.equal(phantomVoid.scrollablePx, 1680);
+  assert.equal(phantomVoid.voidPx, 1000);
+  assert.equal(phantomVoid.ok, false);
+
+  // Healthy scrollable screen with normal 73px bottom breathing room
+  const healthyScrollable = computeTrailingScrollVoid({
+    scrollHeight: 1502,
+    clientHeight: 672,
+    maxVisibleDescendantBottom: 1429,
+  });
+  assert.equal(healthyScrollable.scrollablePx, 830);
+  assert.equal(healthyScrollable.voidPx, 73);
+  assert.equal(healthyScrollable.ok, true);
 });

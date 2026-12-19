@@ -452,7 +452,7 @@ export function DailyRunControl() {
             "border-(--primary-fill) bg-(--info-surface) text-(--headline-primary)",
           schedule?.enabled &&
             !isActive &&
-            "border-(--surface-panel-border) text-(--headline-primary)",
+            "border-(--control-border) text-(--headline-primary)",
         )}
         data-daily-run-trigger
         onClick={togglePopover}
