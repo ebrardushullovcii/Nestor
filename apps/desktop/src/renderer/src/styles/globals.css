@@ -594,7 +594,8 @@
 
   --field: #ffffff;
   --field-strong: #ffffff;
-  --field-border: #958f85;
+  /* Matches --border-strong (#857f75): >= 3.26:1 on --surface, >= 3.44:1 on --background (X1). */
+  --field-border: #857f75;
   --field-border-hover: #6b665e;
   --field-shadow: none;
   --field-focus-border: #1f6a5e;

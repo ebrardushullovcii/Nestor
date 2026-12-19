@@ -1605,7 +1605,7 @@ export function ShortlistedScreen() {
       contentClassName="flex flex-col overflow-hidden"
       lockContentHeight
       lockStacked
-      topClassName="pb-1.5"
+      topClassName="pb-1"
       topContent={
         // A resume open as a sheet over the list (1024, or beside the
         // docked assistant) folds the page title and tabs away: the paper
