@@ -1,4 +1,4 @@
-import { AnswerContext } from "../ask/answer-context";
+import { AnswerContext } from "../answering/answer-context";
 import { AudioLines, X } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Button } from "@renderer/components/ui/button";

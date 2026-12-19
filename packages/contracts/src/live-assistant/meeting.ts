@@ -12,6 +12,17 @@ export const LIVE_TAB_AUDIO = {
   label: "Connected meeting tab",
 } as const;
 
+/**
+ * 16 kHz mono samples per audio packet: 96 ms, three VAD frames, the size the
+ * speech worker takes. The extension and the app's packetizer are tied to it.
+ */
+export const LIVE_PCM_PACKET_SAMPLES = 1536;
+// Base64 of the packet's 16-bit samples; 3072 bytes encode without padding.
+const pcm = z
+  .string()
+  .length(((LIVE_PCM_PACKET_SAMPLES * 2) / 3) * 4)
+  .regex(/^[A-Za-z0-9+/]+$/);
+
 export type LiveTabCommand =
   | { type: "arm"; audio: boolean }
   | { type: "stop" }
@@ -42,7 +53,6 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("connected"),
-      features: z.literal(3).optional(),
       app: z.enum(["Meet", "Teams", "Zoom"]),
     })
     .strict(),
@@ -51,19 +61,13 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("participantAudio"),
       name: z.string().trim().min(1).max(70),
-      pcm: z
-        .string()
-        .length(5464)
-        .regex(/^[A-Za-z0-9+/]{5462}==$/),
+      pcm,
     })
     .strict(),
   z
     .object({
       type: z.literal("audio"),
-      pcm: z
-        .string()
-        .length(1368)
-        .regex(/^[A-Za-z0-9+/]{1366}==$/),
+      pcm,
     })
     .strict(),
   z
@@ -91,7 +95,7 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
       type: z.literal("image"),
       id: z.string().uuid(),
       jpeg: z.string().max(6990508),
-      // 160 × 96 bytes of luminance, base64. Older extensions send JPEG only.
+      // 160 × 96 bytes of luminance, base64, sent only when asked for.
       sample: z.string().length(20480).optional(),
     })
     .strict(),

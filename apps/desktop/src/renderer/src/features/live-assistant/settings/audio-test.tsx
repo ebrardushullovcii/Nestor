@@ -1,7 +1,10 @@
 import type { LiveAssistantSettings, LiveSpeaker } from "@nestor/contracts";
 import { useRef, useState, useEffect } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { sampleAudio, type AudioTestProgress } from "../capture/audio-sample";
+import {
+  sampleAudio,
+  type AudioTestProgress,
+} from "../transcription/audio-sample";
 
 export function AudioTest({ settings }: { settings: LiveAssistantSettings }) {
   const [state, setState] = useState<AudioTestProgress | null>(null);

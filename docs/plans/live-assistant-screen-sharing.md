@@ -13,13 +13,13 @@ display and keep Nestor on the other one.
 ## What Nestor does today
 
 - **Screen sharing protection** defaults on for new profiles. Electron requests protection
-  for [the live popup and pins](../../apps/desktop/src/main/live-assistant/popup-native.ts)
+  for [the live popup and pins](../../apps/desktop/src/main/live-assistant/popup/popup-native.ts)
   and [the main window while it shows Live Assistant](../../apps/desktop/src/main/live-assistant/event-broadcast.ts).
   The setting records what Nestor requests. It cannot tell us what another person sees.
 - **Hide or restore** (Option+Shift+V on Mac by default) hides the popups locally and
   minimizes the workspace. Transcription can continue. Dimming a popup only changes its opacity.
 - **Screenshot and answer** (Option+Shift+S by default) temporarily hides the assistant
-  and [checks visibility before and after capture](../../apps/desktop/src/main/live-assistant/screen-capture.ts).
+  and [checks visibility before and after capture](../../apps/desktop/src/main/live-assistant/meeting/screen-capture.ts).
   Those checks apply only to the image Nestor sends to the model.
 
 ## Why results vary

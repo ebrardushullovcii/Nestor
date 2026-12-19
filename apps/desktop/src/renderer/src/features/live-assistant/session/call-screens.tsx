@@ -5,14 +5,14 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import type { LiveViewState } from "../state/apply-live-event";
 import type { CallWorkspace } from "../state/use-call-workspace";
-import type { CaptureProblems } from "../capture/use-call-capture";
+import type { CaptureProblems } from "../transcription/use-call-capture";
 import type { SettingsSectionId } from "../settings/settings-screen";
-import { SavedCalls } from "../history/history-screen";
-import { SessionReview } from "../history/session-review";
-import { InterviewBrief } from "./job-brief";
+import { SavedCalls } from "../review/history-screen";
+import { SessionReview } from "../review/session-review";
+import { InterviewBrief } from "../prep/job-brief";
 import { LiveCallView } from "./live-call-view";
-import { RoundHeader } from "./round-header";
-import { StartCallForm } from "./start-call-form";
+import { RoundHeader } from "../setup/round-header";
+import { StartCallForm } from "../setup/start-call-form";
 
 type Props = {
   view: LiveViewState;

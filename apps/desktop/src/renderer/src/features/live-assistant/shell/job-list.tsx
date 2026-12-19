@@ -1,16 +1,16 @@
 import { CalendarDays, ChevronDown, ChevronRight } from "lucide-react";
 import { ActiveRound, JobRounds } from "./round-list";
-import { PastGroups, GroupLabel } from "../history/history-screen";
+import { PastGroups, GroupLabel } from "../review/history-screen";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { CalendarPanel } from "../session/schedule-calendar";
+import { CalendarPanel } from "../schedule/schedule-calendar";
 import { Button } from "@renderer/components/ui/button";
 import type { CallWorkspace } from "../state/use-call-workspace";
-import { dayKey } from "../session/schedule";
+import { dayKey } from "../schedule/schedule";
 import { useState } from "react";
 import { Search } from "lucide-react";
 import { Input } from "@renderer/components/ui/input";
 import { cn } from "@renderer/lib/cn";
-import { dateLabel } from "../session/schedule";
+import { dateLabel } from "../schedule/schedule";
 import type { LiveInterviewEntry } from "@nestor/contracts";
 import type { Interviews } from "../state/use-interviews";
 

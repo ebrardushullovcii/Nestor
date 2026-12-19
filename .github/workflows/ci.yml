@@ -67,7 +67,6 @@ jobs:
         shell: bash
         run: >-
           node --test
-          apps/desktop/browser-extension/tests/protocol.test.mjs
           apps/desktop/scripts/agent-qa/support.test.mjs
           apps/desktop/scripts/install-desktop.test.mjs
           apps/desktop/scripts/replica-apply-model.test.mjs

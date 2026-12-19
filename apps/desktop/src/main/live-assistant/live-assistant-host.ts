@@ -13,17 +13,26 @@ import {
 import { app } from "electron";
 import path from "node:path";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
-import { finishApplication } from "./application-audio";
-import { runAction } from "./call-actions";
-import { createAudioTest } from "./test-audio";
-import { buildAnswerRoute } from "./answer-route";
+import { finishApplication } from "./transcription/application-audio";
+import { runAction } from "./hotkeys/call-actions";
+import { createAudioTest } from "./transcription/test-audio";
+import { buildAnswerRoute } from "./answering/answer-route";
 import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
-import { createPopupWindow, type PopupWindow } from "./popup-window";
-import { MeetingWindow } from "./meeting-window";
-import { captureScreen } from "./screen-capture";
-import { createSessionHotkeys, type SessionHotkeys } from "./session-hotkeys";
-import { installSpeechModel, speechModelFolder } from "./speech-model";
-import { streamingRoute, waitForSpeechWorkers } from "./streaming-route";
+import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
+import { MeetingWindow } from "./meeting/meeting-window";
+import { captureScreen } from "./meeting/screen-capture";
+import {
+  createSessionHotkeys,
+  type SessionHotkeys,
+} from "./hotkeys/session-hotkeys";
+import {
+  installSpeechModel,
+  speechModelFolder,
+} from "./transcription/speech-model";
+import {
+  streamingRoute,
+  waitForSpeechWorkers,
+} from "./transcription/streaming-route";
 import { resolveJob } from "./job-context-port";
 
 /** Live Assistant inside Electron main: the core plus its windows and hotkeys. */

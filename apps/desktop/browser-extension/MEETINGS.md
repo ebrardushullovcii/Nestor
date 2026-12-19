@@ -32,12 +32,12 @@ The meeting module uses a separate message type over the authenticated local con
 
 A document-scoped observer coalesces changes and checks again once per second. Speaker detection reads enabled labels, participant activity fields, recent caption authors and optionally a distinctive tile highlight. Names need consistent evidence across a speech interval. Browser participant IDs stay in the document. No WebRTC connection interception or voice matching is used. Ambiguity leaves the speaker unnamed. Layout, language and provider changes affect detection. Names can appear in saved transcripts and AI context. The video track is disabled between requests. Tab audio normally uses one local 16 kHz mono stream with separate playback. No video or raw audio recording is written by this module.
 
-**Separate overlapping voices** is an additional opt-in under **Settings → Questions → Show speaker names**. With live English Parakeet and **Connected meeting tab** audio, the extension can also send two individually labeled, playing remote audio tracks to the local desktop app. This requires the service to expose them on distinct participant tiles. Nestor keeps a rolling 12-second audio buffer in memory. A pause, source change or disconnect clears it. If only mixed audio is available, the local separation model can attempt to recover two unnamed lines. Check the wording before sending. Two visible names alone cannot establish who said each part.
+**Separate overlapping voices** is an additional opt-in under **Settings → Questions → Advanced**, with the other speaker-name sources. Turning it on also turns on **Show speaker names**. With live English Parakeet and **Connected meeting tab** audio, the extension can also send two individually labeled, playing remote audio tracks to the local desktop app. This requires the service to expose them on distinct participant tiles. Nestor keeps a rolling 12-second audio buffer in memory. A pause, source change or disconnect clears it. If only mixed audio is available, the local separation model can attempt to recover two unnamed lines. Check the wording before sending. Two visible names alone cannot establish who said each part.
 
 Run from the repository root with a recent Playwright Chrome for Testing installation. Set CHROMIUM_BIN if needed. The browser check uses disposable profiles, intercepted Meet, Teams and Zoom layouts, local WebRTC video, generated sound in separate tabs and the desktop relay. It exercises the actual extension against synthetic pages. Real service layouts need separate checks.
 
 ```sh
 node apps/desktop/browser-extension/build.mjs
-node --test apps/desktop/browser-extension/tests/protocol.test.mjs
+pnpm exec vitest run apps/desktop/browser-extension
 node apps/desktop/browser-extension/tests/browser.mjs
 ```

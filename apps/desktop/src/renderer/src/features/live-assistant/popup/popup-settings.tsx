@@ -1,4 +1,4 @@
-import { MeetingControls } from "../session/meeting-controls";
+import { MeetingControls } from "../meeting/meeting-controls";
 import { useLiveValue } from "../state/live-store";
 import { MousePointerClick, SlidersHorizontal, X } from "lucide-react";
 import { AssistantVisibility } from "../session/assistant-visibility";

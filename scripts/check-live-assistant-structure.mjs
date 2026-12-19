@@ -11,37 +11,63 @@ import { liveAssistantEntries } from "../eslint.live-assistant.mjs";
  * renderer feature neither reaches into nor is reached from other features.
  */
 
+/**
+ * One folder per job, named the same in every layer that has code for it, so
+ * work on a job opens the same folder in the core, main and the renderer. A
+ * layer's root holds only its wiring (composition, IPC, events, the page).
+ */
+const JOBS = [
+  "transcription",
+  "answering",
+  "session",
+  "prep",
+  "meeting",
+  "popup",
+  "hotkeys",
+  "review",
+  "settings",
+];
+const pick = (...names) => {
+  const unknown = names.filter((name) => !JOBS.includes(name));
+  if (unknown.length) throw new Error(`Not a Live Assistant job: ${unknown}`);
+  return names;
+};
 const AREAS = [
   { root: "packages/contracts/src/live-assistant", folders: [] },
   {
     root: "packages/live-assistant/src",
-    folders: [
-      "session",
+    folders: pick(
       "transcription",
       "answering",
+      "session",
+      "prep",
       "hotkeys",
       "review",
       "settings",
-    ],
+    ),
   },
   { root: "packages/ai-providers/src/live-assistant", folders: [] },
   { root: "packages/db/src/live-assistant", folders: [] },
-  { root: "apps/desktop/src/main/live-assistant", folders: [] },
+  {
+    root: "apps/desktop/src/main/live-assistant",
+    folders: pick("transcription", "answering", "meeting", "popup", "hotkeys"),
+  },
   {
     root: "apps/desktop/src/renderer/src/features/live-assistant",
+    // Renderer-only: the page frame, the store, call setup and the schedule.
     folders: [
-      "state",
+      ...JOBS.filter((name) => name !== "hotkeys"),
       "shell",
-      "session",
-      "history",
-      "settings",
-      "popup",
-      "capture",
-      "ask",
+      "state",
+      "setup",
+      "schedule",
     ],
   },
 ];
 const RETIRED = [
+  "apps/desktop/src/renderer/src/features/live-assistant/capture",
+  "apps/desktop/src/renderer/src/features/live-assistant/ask",
+  "apps/desktop/src/renderer/src/features/live-assistant/history",
   "apps/desktop/src/main/services/live-assistant",
   "apps/desktop/src/main/routes/live-assistant.ts",
   "apps/desktop/src/main/setup/register-live-assistant-routes.ts",

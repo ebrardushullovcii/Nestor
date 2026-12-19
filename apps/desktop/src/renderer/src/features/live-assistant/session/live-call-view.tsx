@@ -1,4 +1,4 @@
-import { AnswerContext } from "../ask/answer-context";
+import { AnswerContext } from "../answering/answer-context";
 import { memo } from "react";
 
 import { AudioLines, MessagesSquare } from "lucide-react";
@@ -7,7 +7,7 @@ import { callStatus } from "./call-status";
 import { LIVE_TECHNICAL_INTERVIEWS, type LiveSpeaker } from "@nestor/contracts";
 import { AnswerChat } from "../popup/popup-chat";
 
-import type { CaptureProblems } from "../capture/use-call-capture";
+import type { CaptureProblems } from "../transcription/use-call-capture";
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
 import { CallReference } from "./call-reference";
 import { CallControls } from "./call-controls";

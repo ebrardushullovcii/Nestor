@@ -16,10 +16,10 @@ import {
   type LiveCoachingBridge,
   type LiveAnswerAction,
 } from "@nestor/contracts";
-import { interviewCoach } from "./session/call-coach";
-import { coaching } from "./session/coaching-actions";
+import { interviewCoach } from "./prep/call-coach";
+import { coaching } from "./prep/coaching-actions";
 import type { LiveAssistantStore } from "@nestor/db";
-import { callPipelines, callActions } from "./session/call-pipelines";
+import { callPipelines, callActions } from "./call-pipelines";
 import { createLiveRoutes } from "./live-routes";
 import { isoAt, servicesFor, type LiveAssistantDeps } from "./live-services";
 import {
@@ -30,7 +30,7 @@ import {
   createSessionController,
   type SessionController,
 } from "./session/session-controller";
-import { createInterviewPrep } from "./session/call-prep";
+import { createInterviewPrep } from "./prep/call-prep";
 import { createMeetingSummaries } from "./review/meeting-summaries";
 
 import { applySettingsPatch } from "./settings/apply-settings-patch";

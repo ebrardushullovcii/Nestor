@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   configureMediaPermissions,
   enableSystemAudioLoopback,
-} from "./live-assistant/media-permissions";
+} from "./live-assistant/transcription/media-permissions";
 import { registerCoreDesktopRoutes } from "./setup/register-core-routes";
 import {
   attachEmbeddedBrowserWhenLoaded,

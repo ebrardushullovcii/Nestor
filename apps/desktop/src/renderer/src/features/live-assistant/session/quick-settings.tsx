@@ -1,4 +1,4 @@
-import { MeetingControls } from "../session/meeting-controls";
+import { MeetingControls } from "../meeting/meeting-controls";
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
 import { AssistantVisibility } from "./assistant-visibility";
 import { useState } from "react";
