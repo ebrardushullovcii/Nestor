@@ -111,33 +111,33 @@ export function ProfileSiteYieldCard(props: {
       </div>
 
       <div className="grid min-w-0 grid-cols-2 gap-2 @md/site-detail:grid-cols-4">
-        <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <span className="text-xs text-muted-foreground">Spend</span>
           <strong
-            className="text-sm font-semibold text-foreground"
+            className="text-sm font-semibold tabular-nums text-foreground"
             data-testid="site-yield-spend"
           >
             {formatSpend(metrics.spendUsd)}
           </strong>
         </div>
 
-        <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <span className="text-xs text-muted-foreground">Fit ≥ 65 found</span>
           <strong
-            className="text-sm font-semibold text-foreground"
+            className="text-sm font-semibold tabular-nums text-foreground"
             data-testid="site-yield-fit65"
           >
             {metrics.fit65Found.toLocaleString()}
           </strong>
         </div>
 
-        <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <span className="text-xs text-muted-foreground">$/fit ≥ 65</span>
           <strong
             className={
               metrics.spendUsd > 0 && metrics.fit65Found === 0
-                ? "text-sm font-semibold text-(--warning-text)"
-                : "text-sm font-semibold text-foreground"
+                ? "text-sm font-semibold tabular-nums text-(--warning-text)"
+                : "text-sm font-semibold tabular-nums text-foreground"
             }
             data-testid="site-yield-cost-per-fit"
           >
@@ -145,12 +145,12 @@ export function ProfileSiteYieldCard(props: {
           </strong>
         </div>
 
-        <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <span className="text-xs text-muted-foreground">
             Applied / Submitted
           </span>
           <strong
-            className="text-sm font-semibold text-foreground"
+            className="text-sm font-semibold tabular-nums text-foreground"
             data-testid="site-yield-submit-rate"
           >
             {applyLabel}

@@ -5,6 +5,7 @@ import {
 } from "@nestor/contracts";
 import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 
+import { cleanFormLabel } from "./answer-sheet";
 import { formProgress } from "./form-progress";
 import { receiptCheckedBy } from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
@@ -66,7 +67,8 @@ function sentence(text: string): string {
 }
 
 function quoted(prompt: string): string {
-  return `“${plain(prompt).replace(/^[“"]|[”"]$/gu, "")}”`;
+  const cleaned = cleanFormLabel(plain(prompt).replace(/^[“"]|[”"]$/gu, ""));
+  return `“${cleaned}”`;
 }
 
 /**
@@ -116,7 +118,10 @@ export function taskAction(
     if (task.askReason?.check === "question_classification")
       return `Nestor could not read the question ${quoted(prompt)}. This is a Nestor problem, not missing information. Press “Open application” to check the form; you do not need to enter saved facts again.`;
     if (task.input === "file")
-      return `Choose the file for ${quoted(prompt)}${options.onApplication ? here : ""}.`;
+      return options.promptInBody
+        ? "Choose the file below."
+        : `Choose the file for ${quoted(prompt)}${options.onApplication ? here : ""}.`;
+    if (options.promptInBody) return "Answer the question below.";
     return `Give your answer to ${quoted(prompt)}${options.onApplication ? here : ""}.`;
   }
   const summary =
@@ -357,7 +362,7 @@ export function sentStatus(details: ApplicationDetails): string {
 /** The line as plain text, as it reads on screen. */
 export function actionNeededText(line: ActionNeeded): string {
   return [
-    `ACTION NEEDED — ${line.site}: ${line.action}`,
+    `Action needed — ${line.site}: ${line.action}`,
     line.done === null ? null : `Done so far: ${line.done}`,
     line.sent === null ? null : `Sent: ${line.sent}`,
   ]

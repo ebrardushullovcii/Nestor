@@ -1946,7 +1946,7 @@ export function ResumeDiffPanel(props: {
             ref={noteInput}
             rows={1}
             aria-label="Rewrite note"
-            className="min-h-8 max-h-28 [field-sizing:content] min-w-0 resize-y rounded-(--radius-field) border border-(--control-border) bg-card px-2 py-1.5 text-xs text-foreground placeholder:text-foreground-soft focus:ring-1 focus:ring-ring"
+            className="min-h-8 max-h-28 [field-sizing:content] min-w-0 resize-none rounded-(--radius-field) border border-(--control-border) bg-card px-2 py-1.5 text-xs text-foreground placeholder:text-foreground-soft focus:ring-1 focus:ring-ring"
             disabled={disabled || regenerating}
             id={`rewrite-note-${draft.id}`}
             onChange={(event) => setNote(event.target.value)}

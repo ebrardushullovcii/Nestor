@@ -193,7 +193,7 @@ export function ProfileAnswersTab() {
   };
 
   return (
-    <div className="grid gap-10 p-5" data-profile-answers>
+    <div className="grid gap-8" data-profile-answers>
       <ProfileSectionHeader
         action={
           <Button

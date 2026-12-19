@@ -15,7 +15,7 @@ export function ActionNeededLine(props: {
       data-action-needed
     >
       <span className="font-semibold">
-        {props.parked ? "PARKED" : "ACTION NEEDED"} — {line.site}:
+        {props.parked ? "Parked" : "Action needed"} — {line.site}:
       </span>{" "}
       {line.action}
       {line.done === null ? null : (

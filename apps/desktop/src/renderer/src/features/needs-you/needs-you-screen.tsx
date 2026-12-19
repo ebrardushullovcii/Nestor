@@ -1666,10 +1666,30 @@ function NeedsYouList(
   const allItemsKnown = countsKnown && applicationCount !== undefined;
   // The Workbench and the badge count cards: a question one answer covers
   // is one, however many items in this list it links.
+  const workload = needsYouWorkload(counts);
   const workbenchCount =
-    needsYouWorkload(counts).cards +
+    workload.cards +
     standalone +
     (applicationCount ?? 0);
+  const headerDescription =
+    allItemsKnown && workbenchCount > 0
+      ? [
+          `${workbenchCount.toLocaleString()} waiting for you`,
+          allItems > workbenchCount
+            ? `${allItems.toLocaleString()} individual items`
+            : null,
+          workload.blocked
+            ? `holding up ${workload.blocked.toLocaleString()} ${workload.blocked === 1 ? "application" : "applications"}`
+            : null,
+          workload.parked
+            ? `${workload.parked.toLocaleString()} parked for later`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : workload.parked
+        ? `Nothing waiting for you · ${workload.parked.toLocaleString()} parked for later`
+        : "Answer questions, finish browser steps and review applications.";
   const { openReady } = useOpenReady();
   const [visibleReadyRows, visibleUncertainRows] = useMemo(() => {
     if (!employer) return [ready.rows, uncertain.rows] as const;
@@ -1971,7 +1991,7 @@ function NeedsYouList(
               ) : undefined
             }
             title="Needs you"
-            description="Answer once. Finish the steps only you can do."
+            description={headerDescription}
           />
           <SegmentedControl
             className="self-start"

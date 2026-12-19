@@ -10,7 +10,7 @@ export function CompanionUpdateCallout(props: {
 }) {
   return (
     <div
-      className="grid min-w-0 gap-2 rounded-(--radius-small) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-3 py-2.5 text-(length:--text-small) leading-5 text-foreground"
+      className="grid min-w-0 gap-2 rounded-(--radius-small) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-3 py-3 text-(length:--text-small) leading-5 text-foreground"
       data-testid={`external-browser-update-${props.browserId}`}
       role="alert"
     >

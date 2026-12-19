@@ -9170,7 +9170,17 @@ export async function runGateC_GeometryVisual({
               ...document.querySelectorAll(
                 '[role="alert"], [data-shortlist-eligibility], [data-apply-failed], [data-aggressive-approval-banner], [data-employer-needs-you-callout], [data-resume-stale-banner]',
               ),
-            ].filter((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+            ].filter(
+              (el) =>
+                !el.closest(
+                  '[data-kept-route="hidden"], [inert], [aria-hidden="true"]',
+                ) &&
+                (el.checkVisibility?.({
+                  checkOpacity: true,
+                  checkVisibilityCSS: true,
+                }) ??
+                  el.offsetParent !== null),
+            );
             const banners = bannerEls.map((el) => ({
               text: (el.innerText || el.textContent || "").trim().slice(0, 400),
               buttons: [...el.querySelectorAll("button")]
@@ -9186,7 +9196,15 @@ export async function runGateC_GeometryVisual({
             let contentVisiblePx = 0;
             if (main) {
               const listRows = [...main.querySelectorAll("[data-list-row-id]")].filter(
-                (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+                (el) =>
+                  !el.closest(
+                    '[data-kept-route="hidden"], [inert], [aria-hidden="true"]',
+                  ) &&
+                  (el.checkVisibility?.({
+                    checkOpacity: true,
+                    checkVisibilityCSS: true,
+                  }) ??
+                    el.offsetParent !== null),
               );
               let contentEl = null;
               if (listRows.length > 0) {
@@ -9209,6 +9227,14 @@ export async function runGateC_GeometryVisual({
               if (!contentEl) {
                 const scrollables = [main, ...main.querySelectorAll("*")].filter(
                   (el) => {
+                    if (
+                      el !== main &&
+                      el.closest(
+                        '[data-kept-route="hidden"], [inert], [aria-hidden="true"]',
+                      )
+                    ) {
+                      return false;
+                    }
                     const rect = el.getBoundingClientRect();
                     if (rect.width < 120 || rect.height < 120) return false;
                     const st = getComputedStyle(el);

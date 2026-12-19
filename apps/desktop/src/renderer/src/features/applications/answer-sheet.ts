@@ -31,7 +31,7 @@ const SECTION_SEPARATOR = /\s+[—–›]\s+/u;
  * "Availability — Preferred start date": a section repeated by the form's
  * own label path is shown once, and the required-field star is dropped.
  */
-function cleanLabel(label: string): string {
+export function cleanFormLabel(label: string): string {
   const parts: string[] = [];
   for (const part of label.split(SECTION_SEPARATOR)) {
     const trimmed = part.replace(/\s*\*+$/u, "").trim();
@@ -51,6 +51,8 @@ function cleanLabel(label: string): string {
     : joined;
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+const cleanLabel = cleanFormLabel;
 
 /** Answers that end an item: "… in India No", "… group None of the above". */
 const SHORT_ANSWER =
