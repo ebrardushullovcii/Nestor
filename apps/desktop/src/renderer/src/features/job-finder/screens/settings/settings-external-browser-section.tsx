@@ -376,7 +376,9 @@ export function SettingsExternalBrowserSection({
           />
 
           <div className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) py-3 last:pb-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {/* Status pills share the row with 32px compact buttons, so they
+                take the same 32px tier (K2) instead of sitting ~26px tall. */}
+            <div className="flex min-w-0 flex-wrap items-center gap-2 [&>[data-external-browser-status]]:h-8">
               {statusPill}
               {anyUpdateRequired ? (
                 <Pill tone="warning">Reload extension</Pill>

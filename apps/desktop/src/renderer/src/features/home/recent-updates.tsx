@@ -114,7 +114,7 @@ export function RecentUpdates({
               </span>
             </button>
             <Button
-              size="compact"
+              size="default"
               variant="ghost"
               disabled={busy}
               onClick={() => void undo(change)}

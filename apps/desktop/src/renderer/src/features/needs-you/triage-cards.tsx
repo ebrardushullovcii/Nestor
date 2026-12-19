@@ -293,7 +293,7 @@ function useRolePicker(
       <label className="grid min-w-0 gap-1 text-(length:--text-small) text-foreground-soft">
         {singleRole ? "Role" : "Company or role"}
         <select
-          className="h-9 min-w-0 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2 text-foreground"
+          className="h-8 min-w-0 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2 text-foreground"
           disabled={busy}
           onChange={(event) => {
             const next = event.target.value;

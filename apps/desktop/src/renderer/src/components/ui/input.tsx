@@ -5,7 +5,7 @@ import { cn } from "../../lib/utils";
 /**
  * `size` is the published control scale, not the native numeric `size`
  * attribute (which is why it is omitted from the base props). `default` is the
- * 44px form-field box that `Button size="field"` pairs with; `toolbar` is the
+ * 40px form-field box that `Button size="field"` pairs with; `toolbar` is the
  * 32px ambient-chrome box that `Button size="toolbar"` and
  * `SelectTrigger size="toolbar"` pair with, so a toolbar row is one declared
  * height instead of an `h-9` input beside `h-8` segments.

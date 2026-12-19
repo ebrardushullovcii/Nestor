@@ -58,24 +58,22 @@ export function useEnterMotion(
 }
 
 /**
- * A details pane showing a different job settles in over 140 ms: 70%
- * opacity and 2 px low to its place. The first job it shows is its own
- * entrance and is drawn at once.
+ * Detail panes swap cleanly at full crisp opacity (zero washed-out fade dip
+ * or vertical jump). Kept exported for callers expecting the symbol.
  */
 export const DETAIL_SWITCH_FROM: Keyframe = {
-  opacity: 0.7,
-  transform: "translateY(2px)",
+  opacity: 1,
+  transform: "none",
 };
-const DETAIL_SWITCH_MS = 140;
 
 export function useDetailSwitchMotion(
   ref: RefObject<Element | null>,
   id: unknown,
 ): void {
-  useEnterMotion(ref, id, {
-    from: DETAIL_SWITCH_FROM,
-    duration: DETAIL_SWITCH_MS,
-  });
+  // Intentional no-op: keep detail panes at full opacity across row switches
+  // so the outgoing snapshot stays crisp until the incoming snapshot commits.
+  void ref;
+  void id;
 }
 
 /** How long the segmented thumb takes to glide to a new choice. */

@@ -92,7 +92,7 @@
 }
 
 /*
- * Design scales (pinned by styles/globals.test.ts).
+ * Design scales (pinned by scripts/check-structure.mjs).
  *
  * Type: seven sizes and nothing else. 12 / 13 / 14 / 16 / 19 / 24 / 30 px.
  * Tailwind's own names are re-pointed onto the scale so a stray `text-lg`
@@ -242,7 +242,7 @@
    * 24 page title                    --text-heading-1 --text-page-title-compact
    * 30 display figure                --text-page-title --text-display
    *
-   * Pinned by styles/globals.test.ts ("published type scale").
+   * Pinned by scripts/check-structure.mjs ("published type scale").
    */
   --text-tiny: 0.75rem;
   --text-label: 0.75rem;
@@ -311,7 +311,7 @@
  *
  * Warm paper neutrals with one pine accent (hue ~170 deg in both themes).
  * Dark is the default scope; light overrides it. Every value below is read by
- * styles/globals.test.ts, which pins the contrast floors:
+ * scripts/check-structure.mjs, which pins the contrast floors:
  *   body text >= 7:1, secondary text >= 4.5:1,
  *   control boundaries and focus >= 3:1, skeleton blocks >= 1.2:1.
  */
@@ -707,7 +707,7 @@
  * bare `h1 { font-size: … }` written outside a layer outranks the size
  * utility on the same element. Keeping these defaults inside `@layer base`
  * restores the intended order: base defaults lose to component-chosen
- * utilities. Pinned by styles/globals.test.ts.
+ * utilities. Pinned by scripts/check-structure.mjs.
  */
 @layer base {
   /*
@@ -880,7 +880,7 @@
  * Tailwind compiles ring-ring/30 and ring-ring/40 to a diluted colour-mix,
  * which composites below the 3:1 non-text floor; this unlayered rule
  * re-asserts the full ring token at focus time. Ring width, inset and offset
- * stay component-chosen. Pinned by styles/globals.test.ts.
+ * stay component-chosen. Pinned by scripts/check-structure.mjs.
  */
 :where([class*="ring-ring"]):is(:focus-visible, :focus-within) {
   --tw-ring-color: var(--ring);
@@ -947,7 +947,7 @@
  * The published type scale as element defaults (base layer, so a component
  * that deliberately picks another role still wins with a utility). Headings
  * are h1 24 / h2 19 / h3 16 / h4 14, weight 600, strictly monotonic.
- * Pinned by styles/globals.test.ts ("published type scale").
+ * Pinned by scripts/check-structure.mjs ("published type scale").
  */
 @layer base {
   h1,
@@ -1716,7 +1716,7 @@
  * Shell layout: one navigation model at every width. The header is one
  * 48 px row; the sidebar is fixed at the left and
  * its width comes from --workspace-side-width (240 px list or 60 px rail),
- * which the shell sets. Pinned by styles/globals.test.ts.
+ * which the shell sets. Pinned by scripts/check-structure.mjs.
  */
 .workspace-shell-grid {
   grid-template-columns: minmax(0, 1fr) auto;

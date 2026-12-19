@@ -439,7 +439,7 @@ export function StoredProfileScreen() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="min-w-0 flex-1 text-foreground">
             {enabledSites.unguided.length > 0
-              ? `Nestor hasn’t verified how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"} yet.`
+              ? `Nestor hasn’t verified how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"} yet`
               : `Nestor has verified how to search ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"}`}
             {enabledSites.blocked.length > 0 ? (
               <span className="text-foreground-soft">
@@ -447,11 +447,11 @@ export function StoredProfileScreen() {
               </span>
             ) : null}
           </p>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
             {bulkCheck?.running ? (
               <>
                 <span
-                  className="text-xs text-foreground-soft tabular-nums"
+                  className="min-w-0 break-words text-xs text-foreground-soft tabular-nums"
                   role="status"
                 >
                   {bulkCheck.stopping

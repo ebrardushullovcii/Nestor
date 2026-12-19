@@ -286,10 +286,10 @@ export function QuestionsByApplication({
                   <button
                     type="button"
                     data-waiting-application={row.id}
-                    className="flex w-full flex-wrap items-center justify-between gap-2 rounded-(--radius-field) px-2 py-3 text-left hover:bg-(--surface-panel-shell)"
+                    className="flex w-full items-center justify-between gap-3 rounded-(--radius-field) px-2 py-3 text-left hover:bg-(--surface-panel-shell)"
                     onClick={() => void navigate(applicationStepsRoute(row.id))}
                   >
-                    <span className="grid min-w-0 gap-1 break-words">
+                    <span className="grid min-w-0 flex-1 gap-1 break-words">
                       <strong className="text-sm">
                         {row.company || row.title}
                       </strong>
@@ -299,7 +299,7 @@ export function QuestionsByApplication({
                           .join(" · ")}
                       </span>
                     </span>
-                    <span className="text-sm text-foreground-soft">
+                    <span className="shrink-0 whitespace-nowrap text-sm text-foreground-soft">
                       {description} ›
                     </span>
                   </button>

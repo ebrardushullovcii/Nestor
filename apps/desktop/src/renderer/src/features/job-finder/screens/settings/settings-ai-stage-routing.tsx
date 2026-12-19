@@ -245,7 +245,7 @@ export function SettingsAiStageRouting(props: {
                 </select>
 
                 <Button
-                  size="sm"
+                  size="default"
                   variant="ghost"
                   disabled={!hasOverride}
                   onClick={() =>

@@ -19,6 +19,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -34,9 +35,20 @@ import {
   workRoot,
 } from "./common.mjs";
 import {
+  DOGFOOD_AREA_IDS,
+  POPULATED_AREA_IDS,
+  formatDogfoodAreasList,
+  getInScopeInvariantIds,
+  renderCouncilBriefMarkdown,
+  resolveDefaultPresetForAreas,
+  resolveDogfoodAreas,
+} from "./dogfood-areas.mjs";
+import {
   DOGFOOD_INVARIANT_IDS,
+  DOGFOOD_INVARIANTS,
   DOGFOOD_STATUSES,
   captureFullVisualEvidence,
+  captureOnboardingInitialEvidence,
   closeElectronAppSafely,
   collectPdfEvidenceBundle,
   runGateA_ActiveLoad,
@@ -66,45 +78,55 @@ const PRESET_REPLICA_SITE_COUNTS = Object.freeze({
   "fresh-start": 0,
 });
 
-const HELP = `dogfood: automated whole-app verification gate & preset launcher for Nestor Desktop
+const HELP = `dogfood: automated whole-app & targeted verification gate for Nestor Desktop
 
 Usage:
   pnpm dogfood --quick [--preset <name>] [--out <dir>] [--app-dir <path>]
-  pnpm dogfood --full [--preset <name> | --data <real-profile-dir>] [--live-ai] [--video] [--minutes 5] [--out <dir>] [--app-dir <path>]
-  pnpm dogfood --open [--preset <name> | --data <real-profile-dir>] [--live-ai] [--keep] [--out <dir>] [--app-dir <path>]
+  pnpm dogfood --area <id[,id...]> [--preset <name> | --data <real-profile-dir>] [--no-video] [--load-seconds 15] [--out <dir>]
+  pnpm dogfood --full [--preset <name> | --data <real-profile-dir>] [--live-ai] [--no-video] [--no-onboarding] [--minutes 5] [--out <dir>]
+  pnpm dogfood --list-areas
+  pnpm dogfood --open [--preset <name> | --data <real-profile-dir>] [--live-ai] [--keep] [--out <dir>]
   pnpm dogfood --seed-only [--preset <name>] [--out <dir>]
 
 Modes:
-  --quick             Fast automated gate (default preset: quick)
-  --full              Full pre-install gate + AI visual evidence bundle + restart persistence (default preset: scale when --data is omitted)
-  --open              Launch an isolated interactive Nestor window in any preset state (network stays blocked; never touches real profile)
-  --seed-only         Seed a synthetic preset workspace on disk and print its path without launching Electron
+  --quick                Fast automated cross-app invariant smoke (video off by default; NEVER install-eligible)
+  --area <id[,id...]>    Targeted full-fidelity verification for 1+ canonical areas (video ON by default; NEVER install-eligible)
+  --full                 Full pre-install gate across all canonical areas + visual evidence + 30fps video + restart persistence (video ON by default)
+  --list-areas           Print all 12 canonical area IDs, default presets, and descriptions, then exit 0
+  --open                 Launch an isolated interactive Nestor window in any preset state (network stays blocked; never touches real profile)
+  --seed-only            Seed a synthetic preset workspace on disk and print its path without launching Electron
 
 Presets (--preset <name>):
-  quick               Worst-case kitchen-sink seed (~255 jobs, 18 replica sites, all simultaneous Shortlisted banners)
-  scale               Big fake-data stress seed (2,500+ jobs, 48 replica sites, 250+ shortlisted, 220+ applications, 25+ Needs you)
-  needs-you-storm     Heavy Needs You (45+ open tasks), multi-job sibling-employer blockers, and 12+ uncertain sends
-  daily-run           Daily Run enabled + cycle history + interrupted search sites (Continue reading) + live mid-cycle run
-  fresh-start         Empty day-1 onboarding state (0 jobs, 0 sites, no resume, no API key)
+  quick                  Worst-case kitchen-sink seed (~255 jobs, 18 replica sites, all simultaneous Shortlisted banners)
+  scale                  Big fake-data stress seed (2,500+ jobs, 48 replica sites, 250+ shortlisted, 220+ applications, 25+ Needs you)
+  needs-you-storm        Heavy Needs You (45+ open tasks), multi-job sibling-employer blockers, and 12+ uncertain sends
+  daily-run              Daily Run enabled + cycle history + interrupted search sites (Continue reading) + live mid-cycle run
+  fresh-start            Empty day-1 onboarding state (0 jobs, 0 sites, no resume, no API key)
 
 Options:
-  --preset <name>     Synthetic scale/state preset (${DOGFOOD_PRESETS.join(", ")})
-  --data <dir>        Safe private clone of a real profile data folder (VACUUM INTO snapshot;
-                      network stays blocked and synthetic mutations are disabled)
-  --load              Enable active background Search/Fit/Resume load (on by default)
-  --live-ai           Use configured live AI provider (.env) and run Gate E PDF copy audit
-  --video             Record 8-12s 30fps smoothness clip (Gate D) into <out>/clips/
-  --minutes <n>       Active-load duration budget in minutes for --full (default 5)
-  --out <dir>         Output directory for verdict.json, report.md, evidence-manifest.json, screenshots, clips
-                      (or target data directory for --seed-only)
-  --app-dir <path>    Path to built apps/desktop/out directory (default apps/desktop/out)
-  --keep              Keep temporary cloned/seeded data directory for debugging
-  -h, --help          Show this help text
+  --preset <name>        Synthetic scale/state preset (${DOGFOOD_PRESETS.join(", ")})
+  --data <dir>           Safe private clone of a real profile data folder (VACUUM INTO snapshot;
+                         network stays blocked and synthetic mutations are disabled)
+  --load                 Enable active background Search/Fit/Resume load (on by default)
+  --live-ai              Use configured live AI provider (.env) and run Gate E PDF copy audit
+  --video / --no-video   Record 30fps smoothness clip (Gate D) into <out>/clips/ (default: ON for --full and --area, OFF for --quick)
+  --replica-delay-ms <n> Per-request replica/model delay during Gate D clips on synthetic runs (default 120)
+  --load-seconds <n>     Active-load duration in seconds for Gate A (default 15 for --area)
+  --no-onboarding        Skip the fresh-start onboarding sub-session during synthetic --full runs
+  --minutes <n>          Active-load duration budget in minutes for --full (default 5)
+  --out <dir>            Output directory for verdict.json, report.md, evidence-manifest.json, council-brief.md, screenshots, clips
+                         (or target data directory for --seed-only)
+  --app-dir <path>       Path to built apps/desktop/out directory (default apps/desktop/out)
+  --keep                 Keep temporary cloned/seeded data directory for debugging
+  -h, --help             Show this help text
 `;
 
 export function parseDogfoodArgs(argv = []) {
   const options = {
     mode: null,
+    scope: null,
+    areas: [],
+    listAreas: false,
     preset: null,
     explicitPreset: false,
     data: null,
@@ -112,13 +134,22 @@ export function parseDogfoodArgs(argv = []) {
     seedOnly: false,
     load: true,
     liveAi: false,
-    video: false,
+    video: null,
+    replicaDelayMs: 120,
+    loadSeconds: null,
+    noOnboarding: false,
     minutes: 5,
     out: null,
     appDir: null,
     keep: false,
     help: false,
   };
+
+  let explicitQuick = false;
+  let explicitFull = false;
+  let explicitVideo = false;
+  let explicitNoVideo = false;
+  const rawAreaArgs = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -131,14 +162,30 @@ export function parseDogfoodArgs(argv = []) {
       return next;
     };
     if (arg === "-h" || arg === "--help") options.help = true;
-    else if (arg === "--quick") options.mode = "quick";
-    else if (arg === "--full") options.mode = "full";
-    else if (arg === "--open") options.open = true;
+    else if (arg === "--list-areas") options.listAreas = true;
+    else if (arg === "--quick") {
+      explicitQuick = true;
+      options.mode = "quick";
+    } else if (arg === "--full") {
+      explicitFull = true;
+      options.mode = "full";
+    } else if (arg === "--area") {
+      rawAreaArgs.push(takeValue());
+    } else if (arg.startsWith("--area=")) {
+      rawAreaArgs.push(arg.slice("--area=".length));
+    } else if (arg === "--open") options.open = true;
     else if (arg === "--seed-only") options.seedOnly = true;
     else if (arg === "--load") options.load = true;
     else if (arg === "--live-ai") options.liveAi = true;
-    else if (arg === "--video") options.video = true;
-    else if (arg === "--keep") options.keep = true;
+    else if (arg === "--video") {
+      explicitVideo = true;
+      options.video = true;
+    } else if (arg === "--no-video") {
+      explicitNoVideo = true;
+      options.video = false;
+    } else if (arg === "--no-onboarding") {
+      options.noOnboarding = true;
+    } else if (arg === "--keep") options.keep = true;
     else if (arg === "--preset") {
       options.preset = takeValue();
       options.explicitPreset = true;
@@ -154,6 +201,30 @@ export function parseDogfoodArgs(argv = []) {
         throw new Error("--minutes requires a positive number");
       }
       options.minutes = n;
+    } else if (arg === "--load-seconds") {
+      const n = Number(takeValue());
+      if (!Number.isFinite(n) || n <= 0) {
+        throw new Error("--load-seconds requires a positive number");
+      }
+      options.loadSeconds = n;
+    } else if (arg.startsWith("--load-seconds=")) {
+      const n = Number(arg.slice("--load-seconds=".length));
+      if (!Number.isFinite(n) || n <= 0) {
+        throw new Error("--load-seconds requires a positive number");
+      }
+      options.loadSeconds = n;
+    } else if (arg === "--replica-delay-ms") {
+      const n = Number(takeValue());
+      if (!Number.isFinite(n) || n < 0) {
+        throw new Error("--replica-delay-ms requires a non-negative number");
+      }
+      options.replicaDelayMs = Math.round(n);
+    } else if (arg.startsWith("--replica-delay-ms=")) {
+      const n = Number(arg.slice("--replica-delay-ms=".length));
+      if (!Number.isFinite(n) || n < 0) {
+        throw new Error("--replica-delay-ms requires a non-negative number");
+      }
+      options.replicaDelayMs = Math.round(n);
     } else if (arg.startsWith("--data=")) {
       options.data = path.resolve(arg.slice("--data=".length));
     } else if (arg.startsWith("--out=")) {
@@ -171,8 +242,17 @@ export function parseDogfoodArgs(argv = []) {
     }
   }
 
-  if (options.help) return options;
+  if (options.help || options.listAreas) return options;
 
+  if (explicitQuick && explicitFull) {
+    throw new Error("Cannot combine --quick and --full");
+  }
+  if (explicitVideo && explicitNoVideo) {
+    throw new Error("Cannot combine --video and --no-video");
+  }
+  if (rawAreaArgs.length > 0 && (explicitQuick || explicitFull)) {
+    throw new Error("Cannot combine --area with --full or --quick");
+  }
   if (options.seedOnly && options.open) {
     throw new Error("--seed-only and --open are mutually exclusive");
   }
@@ -188,18 +268,60 @@ export function parseDogfoodArgs(argv = []) {
     );
   }
 
+  if (rawAreaArgs.length > 0) {
+    options.areas = resolveDogfoodAreas(rawAreaArgs);
+    options.mode = "targeted";
+    if (options.areas.includes("onboarding") && options.data) {
+      throw new Error(
+        "--area onboarding cannot be combined with --data (onboarding requires a fresh-start empty DB)",
+      );
+    }
+    if (
+      options.areas.length === 1 &&
+      options.areas[0] === "onboarding" &&
+      options.explicitPreset &&
+      options.preset !== "fresh-start"
+    ) {
+      throw new Error(
+        `--area onboarding requires preset "fresh-start" (received "${options.preset}")`,
+      );
+    }
+  }
+
+  // Never let `--video` silently switch mode to `full`!
   if (!options.mode) {
     options.mode =
-      options.data ||
-      options.video ||
-      options.liveAi ||
-      options.preset === "scale"
+      options.data || options.liveAi || options.preset === "scale"
         ? "full"
         : "quick";
   }
 
+  options.scope = options.mode;
+
+  if (options.mode === "full") {
+    options.areas = [
+      ...POPULATED_AREA_IDS,
+      ...(!options.data && !options.noOnboarding ? ["onboarding"] : []),
+    ];
+  } else if (options.mode === "quick") {
+    options.areas = [];
+  }
+
+  if (options.video === null) {
+    options.video = options.mode === "full" || options.mode === "targeted";
+  }
+
+  if (options.mode === "targeted" && options.loadSeconds === null) {
+    options.loadSeconds = 15;
+  }
+
   if (!options.data && !options.preset) {
-    options.preset = options.mode === "full" ? "scale" : "quick";
+    options.preset =
+      options.mode === "targeted"
+        ? resolveDefaultPresetForAreas(options.areas)
+        : options.mode === "full"
+          ? "scale"
+          : "quick";
   }
 
   return options;
@@ -515,20 +637,250 @@ function formatStatusCell(g) {
   return status;
 }
 
+const STATUS_SEVERITY = Object.freeze({
+  HARNESS_ERROR: 5,
+  FAIL: 4,
+  INCONCLUSIVE: 3,
+  UNEXERCISED: 2,
+  PASS: 1,
+});
+
+/**
+ * Reconciles executed gate results against the full registered `DOGFOOD_INVARIANTS`
+ * list so invariant counts always reconcile 100% (closing the 34 vs 33 mismatch).
+ */
+export function reconcileVerdictGates({
+  executedGates = [],
+  mode = "full",
+  areas = [],
+  liveAi = false,
+  videoIncluded = false,
+} = {}) {
+  const byId = new Map();
+  const extraNonRegistered = [];
+  for (const g of executedGates) {
+    if (!g?.id) continue;
+    if (!DOGFOOD_INVARIANT_IDS.includes(g.id)) {
+      extraNonRegistered.push(g);
+      continue;
+    }
+    const existing = byId.get(g.id);
+    if (!existing) {
+      byId.set(g.id, g);
+    } else {
+      const prevSev = STATUS_SEVERITY[existing.status] ?? 0;
+      const nextSev = STATUS_SEVERITY[g.status] ?? 0;
+      if (nextSev > prevSev) {
+        byId.set(g.id, {
+          ...g,
+          detail: `${existing.detail} | [merged] ${g.detail}`,
+        });
+      }
+    }
+  }
+
+  const inScopeSet =
+    mode === "targeted" && Array.isArray(areas) && areas.length > 0
+      ? getInScopeInvariantIds(areas)
+      : new Set(DOGFOOD_INVARIANT_IDS);
+
+  const gates = [];
+  const outOfScopeInvariants = [];
+
+  for (const meta of DOGFOOD_INVARIANTS) {
+    const existing = byId.get(meta.id);
+    if (!inScopeSet.has(meta.id)) {
+      outOfScopeInvariants.push({
+        id: meta.id,
+        bugRef: meta.bugRef,
+        gate: meta.gate,
+        status: "SKIPPED_OUT_OF_SCOPE",
+        reason: "out_of_area_scope",
+      });
+      continue;
+    }
+    if (existing) {
+      gates.push(existing);
+      continue;
+    }
+    // Emit explicit honest optional UNEXERCISED records for registered invariants
+    // that were intentionally disabled by CLI flags (`--live-ai` off, `--no-video`, `--quick`).
+    let reason = "not_executed";
+    let required = false;
+    let detail = "Not executed in this run";
+    if (meta.id === "gate_e_resume_copy_audit" && !liveAi) {
+      reason = "live_ai_not_enabled";
+      detail = "Skipped: --live-ai not enabled (pass --live-ai to audit fresh live-generated PDFs)";
+    } else if (meta.id === "gate_d_smoothness_clip" && !videoIncluded) {
+      reason = "video_not_enabled";
+      detail = "Skipped: smoothness clip disabled (--quick or --no-video)";
+    } else if (meta.id === "gate_f_restart_persistence" && mode === "quick") {
+      reason = "quick_mode_skips_restart";
+      detail = "Skipped in --quick mode (exercised in --full and --area shell)";
+    } else {
+      reason = "missing_from_run";
+      required = true;
+      detail = "Registered in-scope invariant did not emit a result";
+    }
+    gates.push({
+      id: meta.id,
+      bugRef: meta.bugRef,
+      gate: meta.gate,
+      status: required ? "HARNESS_ERROR" : "UNEXERCISED",
+      pass: false,
+      required,
+      reason,
+      metric: null,
+      threshold: meta.title,
+      detail,
+      evidence: null,
+    });
+  }
+
+  for (const extra of extraNonRegistered) {
+    gates.push(extra);
+  }
+
+  return {
+    gates,
+    outOfScopeInvariants,
+    registeredInvariantCount: DOGFOOD_INVARIANTS.length,
+    inScopeInvariantCount: gates.filter((g) => DOGFOOD_INVARIANT_IDS.includes(g.id)).length,
+  };
+}
+
+/**
+ * Pure installer-eligibility predicate written into `verdict.json` v3 and
+ * verified independently by `apps/desktop/scripts/install-desktop.mjs`.
+ */
+export function computeInstallEligibility({
+  mode,
+  scope,
+  passed,
+  dirty,
+  allAreasCovered,
+  videoIncluded,
+} = {}) {
+  return Boolean(
+    passed === true &&
+      dirty === false &&
+      mode === "full" &&
+      scope === "full" &&
+      allAreasCovered === true &&
+      videoIncluded === true,
+  );
+}
+
+/**
+ * Lightweight local HTTP delay proxy used during Gate D smoothness clips on
+ * synthetic runs so Search/Fit stay actively running throughout the entire
+ * 8-10s clip instead of draining in < 1s. Always binds loopback `127.0.0.1`
+ * only and adds 0ms when `getDelayMs()` returns 0.
+ */
+async function startDelayProxy(
+  upstreamOrigin,
+  getDelayMs,
+  { rewriteUpstreamPort = null } = {},
+) {
+  const upstream = new URL(upstreamOrigin);
+  const upstreamPort = Number(upstream.port);
+  let proxyPort = 0;
+
+  const server = http.createServer((req, res) => {
+    const delayMs = Math.max(0, Number(getDelayMs?.() ?? 0));
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const forward = () => {
+        const headers = { ...req.headers, host: `${upstream.hostname}:${upstreamPort}` };
+        delete headers["accept-encoding"];
+        const proxyReq = http.request(
+          {
+            hostname: upstream.hostname,
+            port: upstreamPort,
+            path: req.url,
+            method: req.method,
+            headers,
+          },
+          (proxyRes) => {
+            const ct = String(proxyRes.headers["content-type"] ?? "");
+            const shouldRewrite =
+              rewriteUpstreamPort &&
+              /(?:text\/|application\/json|application\/javascript)/i.test(ct);
+            if (!shouldRewrite) {
+              res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+              proxyRes.pipe(res);
+              return;
+            }
+            const resChunks = [];
+            proxyRes.on("data", (c) => resChunks.push(c));
+            proxyRes.on("end", () => {
+              const rawText = Buffer.concat(resChunks).toString("utf8");
+              const rewritten = rawText.replace(
+                new RegExp(`http://127\\.0\\.0\\.\\d+:${rewriteUpstreamPort}`, "g"),
+                `http://127.0.0.1:${proxyPort}`,
+              );
+              const outBuf = Buffer.from(rewritten, "utf8");
+              const outHeaders = { ...proxyRes.headers };
+              outHeaders["content-length"] = String(outBuf.length);
+              delete outHeaders["transfer-encoding"];
+              res.writeHead(proxyRes.statusCode ?? 200, outHeaders);
+              res.end(outBuf);
+            });
+          },
+        );
+        proxyReq.on("error", (err) => {
+          if (!res.headersSent) {
+            res.writeHead(502);
+            res.end(`dogfood delay proxy error: ${err.message}`);
+          }
+        });
+        if (body.length > 0) proxyReq.write(body);
+        proxyReq.end();
+      };
+      if (delayMs > 0) {
+        setTimeout(forward, delayMs);
+      } else {
+        forward();
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  proxyPort = server.address().port;
+  return {
+    port: proxyPort,
+    origin: `http://127.0.0.1:${proxyPort}`,
+    rewriteUrl(rawUrl) {
+      return String(rawUrl).replace(
+        new RegExp(`http://127\\.0\\.0\\.\\d+:${upstreamPort}`, "g"),
+        `http://127.0.0.1:${proxyPort}`,
+      );
+    },
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
 function renderReportMarkdown(verdict) {
   const s = verdict.summary ?? summarizeGateStatuses(verdict.gates);
   const lines = [
     `# Nestor Dogfood Verdict — ${verdict.passed ? "PASS" : "FAIL"}`,
     "",
     `- **Commit SHA:** \`${verdict.sha}\` (dirty: \`${verdict.dirty}\`)`,
-    `- **Mode:** \`${verdict.mode}\` | **Preset:** \`${verdict.preset ?? "real-profile"}\` | **Network:** \`${verdict.network}\``,
+    `- **Mode / Scope:** \`${verdict.mode}\` / \`${verdict.scope ?? verdict.mode}\` | **Install Eligible:** \`${Boolean(verdict.installEligible)}\` | **Video:** \`${Boolean(verdict.videoIncluded)}\``,
+    `- **Areas (${(verdict.areas ?? []).length}):** ${(verdict.areas ?? []).map((a) => `\`${a}\``).join(", ") || "quick-smoke"} (allAreasCovered: \`${Boolean(verdict.allAreasCovered)}\`)`,
+    `- **Preset:** \`${verdict.preset ?? "real-profile"}\` | **Network:** \`${verdict.network}\``,
     `- **Host:** \`${verdict.host}\` (\`${verdict.platform}\`)`,
     `- **Data:** \`${verdict.dataKind}\` (DB: ${Math.round((verdict.dbBytes / (1024 * 1024)) * 100) / 100} MB)`,
     `- **AI Mode:** \`${verdict.aiMode}\` | **Active Load:** \`${verdict.loadOn}\``,
     `- **Window:** ${verdict.startedAt} → ${verdict.finishedAt}`,
-    `- **Counts:** PASS=${s.PASS}, FAIL=${s.FAIL}, UNEXERCISED=${s.UNEXERCISED}, INCONCLUSIVE=${s.INCONCLUSIVE}, HARNESS_ERROR=${s.HARNESS_ERROR} (registered: ${DOGFOOD_INVARIANT_IDS.length})`,
+    `- **Counts:** PASS=${s.PASS}, FAIL=${s.FAIL}, UNEXERCISED=${s.UNEXERCISED}, INCONCLUSIVE=${s.INCONCLUSIVE}, HARNESS_ERROR=${s.HARNESS_ERROR} (inScope: ${verdict.inScopeInvariantCount ?? verdict.gates.length}, outOfScope: ${(verdict.outOfScopeInvariants ?? []).length}, registered: ${verdict.registeredInvariantCount ?? DOGFOOD_INVARIANT_IDS.length})`,
     ...(verdict.evidenceManifest
       ? [`- **Evidence Manifest:** \`${verdict.evidenceManifest}\``]
+      : []),
+    ...(verdict.councilBrief
+      ? [`- **Blind Council Brief:** \`${verdict.councilBrief}\``]
       : []),
     "",
     "## Gate Results",
@@ -552,6 +904,7 @@ function buildEvidenceManifest({
   clipsDir,
   pdfs,
   seedInfo,
+  councilBriefPath = null,
 }) {
   const clips = [];
   const metricsPath = path.join(clipsDir, "smoothness-metrics.json");
@@ -564,10 +917,14 @@ function buildEvidenceManifest({
     }
     const mp4Path =
       metrics?.mp4Path && existsSync(metrics.mp4Path) ? metrics.mp4Path : null;
+    const frameTimestampsPath =
+      metrics?.frameTimestampsPath && existsSync(metrics.frameTimestampsPath)
+        ? metrics.frameTimestampsPath
+        : path.join(clipsDir, "frame-timestamps.json");
     clips.push({
       id: "smoothness-10s-30fps",
       description:
-        "Timestamp-accurate 30fps smoothness clip (scrolling + switching screens under active Search/Fit load)",
+        "Timestamp-accurate 30fps smoothness clip (60Hz CDP mouseWheel scrolling + detail/resume switches under active Search/Fit load)",
       mp4RelativePath: mp4Path
         ? path.relative(outDir, mp4Path).replaceAll("\\", "/")
         : null,
@@ -576,6 +933,10 @@ function buildEvidenceManifest({
         .relative(outDir, metricsPath)
         .replaceAll("\\", "/"),
       metricsAbsolutePath: metricsPath,
+      frameTimestampsRelativePath: existsSync(frameTimestampsPath)
+        ? path.relative(outDir, frameTimestampsPath).replaceAll("\\", "/")
+        : null,
+      wheelTransport: metrics?.wheelTransport ?? null,
       encodedMp4: Boolean(mp4Path),
       encodedMp4Bytes:
         metrics?.encodedMp4Bytes ?? (mp4Path ? statSync(mp4Path).size : 0),
@@ -589,6 +950,11 @@ function buildEvidenceManifest({
       stutterPct: metrics?.stutterPct ?? 0,
       perFrameGapsMs: metrics?.perFrameGapsMs ?? null,
       scrollMotionByScreen: metrics?.scrollMotionByScreen ?? [],
+      shortlistedSwitchDuringClip: metrics?.shortlistedSwitchDuringClip ?? null,
+      switchSettledCount:
+        metrics?.switchSettledCount ??
+        metrics?.shortlistedSwitchDuringClip?.switchSettledCount ??
+        null,
       workloadDuringClip: metrics?.workloadDuringClip ?? [],
       searchStartError: metrics?.searchStartError ?? null,
       encoderNote: metrics?.encoderNote ?? null,
@@ -596,18 +962,65 @@ function buildEvidenceManifest({
   }
 
   const samplesPath = path.join(outDir, "generated-samples.md");
+  const auditGateIds = [
+    "gate_b_transition_stability",
+    "gate_c_control_occlusion",
+    "gate_c_list_paint_and_packing",
+    "gate_c_scroll_void",
+    "gate_c_control_geometry_and_dividers",
+    "gate_c_text_contrast",
+    "gate_f_in_flight_nav_survival",
+  ];
+  const geometryAndPaintAudit = {
+    gates: Object.fromEntries(
+      auditGateIds
+        .map((id) => {
+          const g = verdict.gates.find((entry) => entry.id === id);
+          return g
+            ? [
+                id,
+                {
+                  status: g.status,
+                  detail: g.detail,
+                  metric: g.metric,
+                },
+              ]
+            : null;
+        })
+        .filter(Boolean),
+    ),
+    screenshotPaintAnomalies: screenshots
+      .filter((s) => (s.paintAudit?.blankCount ?? 0) > 0)
+      .map((s) => ({
+        id: s.id,
+        area: s.area ?? null,
+        screen: s.screen,
+        viewport: s.viewport,
+        theme: s.theme,
+        blankRegions: s.paintAudit.blankRegions,
+      })),
+  };
+
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt: new Date().toISOString(),
     sha: verdict.sha,
     dirty: verdict.dirty,
     mode: verdict.mode,
+    scope: verdict.scope,
+    areas: verdict.areas,
+    allAreasCovered: verdict.allAreasCovered,
+    videoIncluded: verdict.videoIncluded,
+    installEligible: verdict.installEligible,
     preset: verdict.preset,
     dataKind: verdict.dataKind,
     network: verdict.network,
     platform: verdict.platform,
     host: verdict.host,
     outDir,
+    councilBriefPath: councilBriefPath
+      ? path.relative(outDir, councilBriefPath).replaceAll("\\", "/")
+      : null,
     seedSummary: seedInfo
       ? {
           preset: seedInfo.preset,
@@ -630,9 +1043,13 @@ function buildEvidenceManifest({
         consoleErrorCount: verdict.rendererErrors.consoleErrorCount,
       },
     },
+    geometryAndPaintAudit,
     reports: {
       verdictJson: "verdict.json",
       reportMd: "report.md",
+      councilBriefMd: councilBriefPath
+        ? path.relative(outDir, councilBriefPath).replaceAll("\\", "/")
+        : null,
       generatedSamplesMd: existsSync(samplesPath)
         ? "generated-samples.md"
         : null,
@@ -720,7 +1137,12 @@ async function runOpenInteractive(options) {
     const { _electron } = requireDesktop("playwright");
     app = await _electron.launch({
       executablePath: requireDesktop("electron"),
-      args: ["-r", path.join(import.meta.dirname, "instance-patch.cjs"), appDir],
+      args: [
+        "--disable-backgrounding-occluded-windows",
+        "-r",
+        path.join(import.meta.dirname, "instance-patch.cjs"),
+        appDir,
+      ],
       cwd: desktopDir,
       env: buildLaunchEnv(appDir, dataDir, {
         liveAi: options.liveAi,
@@ -742,12 +1164,20 @@ async function runOpenInteractive(options) {
 
     if (seedInfo?.kitchenSinkJobId) {
       await page
-        .evaluate(async (jobId) => {
-          await window.nestor?.jobFinder?.saveJobCoverLetter?.({
-            jobId,
-            text: "Dear Aurora Systems hiring team,\n\nI have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your Staff Platform Engineer role.\n\nBest,\nRiley Okafor",
-          });
-        }, seedInfo.kitchenSinkJobId)
+        .evaluate(
+          async ({ jobId, text }) => {
+            await window.nestor?.jobFinder?.saveJobCoverLetter?.({
+              jobId,
+              text,
+            });
+          },
+          {
+            jobId: seedInfo.kitchenSinkJobId,
+            text:
+              seedInfo.kitchenSinkCoverLetterText ??
+              "Dear Aurora Systems hiring team,\n\nI have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core role.\n\nBest,\nRiley Okafor",
+          },
+        )
         .catch(() => {});
     }
 
@@ -807,6 +1237,10 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     process.stdout.write(HELP);
     return { exitCode: 0, verdict: null };
   }
+  if (options.listAreas) {
+    process.stdout.write(formatDogfoodAreasList());
+    return { exitCode: 0, verdict: null };
+  }
   if (options.seedOnly) {
     return runSeedOnly(options);
   }
@@ -828,13 +1262,40 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   mkdirSync(screenshotsDir, { recursive: true });
 
   const isRealData = Boolean(options.data);
+  const isFull = options.mode === "full";
+  const isTargeted = options.mode === "targeted";
+  const isQuick = options.mode === "quick";
+  const populatedAreas = isQuick
+    ? null
+    : options.areas.filter((areaId) => areaId !== "onboarding");
+  const runStandaloneOnboarding =
+    isTargeted &&
+    options.areas.length === 1 &&
+    options.areas[0] === "onboarding";
+  const runOnboardingSubSession =
+    !isRealData &&
+    !runStandaloneOnboarding &&
+    ((isFull && !options.noOnboarding) ||
+      (isTargeted && options.areas.includes("onboarding")));
+  const collectVisualBundle = isFull || isTargeted;
+  const activeRunAreas = isQuick
+    ? null
+    : runStandaloneOnboarding
+      ? ["onboarding"]
+      : populatedAreas;
+
   const preset = isRealData ? null : (options.preset ?? "quick");
   const dataDir = mkdtempSync(path.join(tempRoot, "nestor-dogfood-data-"));
+  let onboardingDataDir = null;
   const appDir = createIsolatedAppCopy(options.appDir);
 
   let replica = null;
+  let replicaProxy = null;
   let model = null;
+  let modelProxy = null;
+  let activeClipDelayMs = 0;
   let app = null;
+  let onboardingApp = null;
   const gates = [];
   const rendererErrors = { pageErrors: [], consoleErrors: [] };
   let dbBytes = 0;
@@ -846,9 +1307,9 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     if (isRealData) {
       const cloned = cloneProfileDataDir(options.data, dataDir);
       dbBytes = cloned.dbBytes;
-    } else if (preset === "fresh-start") {
+    } else if (preset === "fresh-start" || runStandaloneOnboarding) {
       seedInfo = await seedPresetWorkspace(dataDir, {
-        preset,
+        preset: "fresh-start",
         siteUrls: [],
         resumeFile: undefined,
       });
@@ -856,29 +1317,65 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       dbBytes = existsSync(sqlitePath) ? statSync(sqlitePath).size : 0;
     } else {
       replica = await startReplicaSites(appDir);
+      if (options.replicaDelayMs > 0) {
+        const replicaUrl = new URL(replica.url);
+        replicaProxy = await startDelayProxy(
+          replicaUrl.origin,
+          () => activeClipDelayMs,
+          { rewriteUpstreamPort: Number(replicaUrl.port) },
+        );
+      }
       if (!options.liveAi) {
         model = await startPerfModel();
+        if (options.replicaDelayMs > 0 && model?.env?.NESTOR_AI_BASE_URL) {
+          const modelOrigin = new URL(model.env.NESTOR_AI_BASE_URL).origin;
+          modelProxy = await startDelayProxy(
+            modelOrigin,
+            () => activeClipDelayMs,
+          );
+        }
       }
       const resumeFile = copySyntheticBaseResume(dataDir);
       const siteCount = PRESET_REPLICA_SITE_COUNTS[preset] ?? 18;
+      const rawSiteUrls = pickSites(replica.manifest, siteCount);
+      const siteUrls = replicaProxy
+        ? rawSiteUrls.map((u) => replicaProxy.rewriteUrl(u))
+        : rawSiteUrls;
       seedInfo = await seedPresetWorkspace(dataDir, {
         preset,
-        siteUrls: pickSites(replica.manifest, siteCount),
+        siteUrls,
         resumeFile,
       });
       const sqlitePath = path.join(dataDir, "job-finder.sqlite");
       dbBytes = existsSync(sqlitePath) ? statSync(sqlitePath).size : 0;
     }
 
+    const effectiveModelEnv =
+      preset === "fresh-start" || runStandaloneOnboarding
+        ? undefined
+        : model?.env
+          ? modelProxy
+            ? { ...model.env, NESTOR_AI_BASE_URL: `${modelProxy.origin}/v1` }
+            : model.env
+          : undefined;
+
     const { _electron } = requireDesktop("playwright");
-    const launchElectronInstance = async (errorBucket) => {
+    const launchElectronInstance = async (
+      errorBucket,
+      { targetDataDir = dataDir, disableModel = false } = {},
+    ) => {
       const launchedApp = await _electron.launch({
         executablePath: requireDesktop("electron"),
-        args: ["-r", path.join(import.meta.dirname, "instance-patch.cjs"), appDir],
+        args: [
+          "--disable-backgrounding-occluded-windows",
+          "-r",
+          path.join(import.meta.dirname, "instance-patch.cjs"),
+          appDir,
+        ],
         cwd: desktopDir,
-        env: buildLaunchEnv(appDir, dataDir, {
-          liveAi: options.liveAi,
-          modelEnv: preset === "fresh-start" ? undefined : model?.env,
+        env: buildLaunchEnv(appDir, targetDataDir, {
+          liveAi: disableModel ? false : options.liveAi,
+          modelEnv: disableModel ? undefined : effectiveModelEnv,
         }),
         timeout: 60_000,
       });
@@ -915,15 +1412,36 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     app = initialLaunch.app;
     let page = initialLaunch.page;
 
+    // For standalone onboarding (`--area onboarding`), capture the true Day-1 landing
+    // screen right after first boot BEFORE Gate A/C navigates away!
+    let standaloneInitialOnboardingRecord = null;
+    if (runStandaloneOnboarding && collectVisualBundle) {
+      await page.waitForTimeout(900);
+      standaloneInitialOnboardingRecord = await captureOnboardingInitialEvidence({
+        app,
+        page,
+        outDir,
+        screenshotsDir,
+      }).catch(() => null);
+    }
+
     // Save a Cover Letter on Shortlisted Job 1 so ALL simultaneous banners + cover letter are active!
     if (seedInfo?.kitchenSinkJobId) {
       await page
-        .evaluate(async (jobId) => {
-          await window.nestor?.jobFinder?.saveJobCoverLetter?.({
-            jobId,
-            text: "Dear Aurora Systems hiring team,\n\nI have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your Staff Platform Engineer role.\n\nBest,\nRiley Okafor",
-          });
-        }, seedInfo.kitchenSinkJobId)
+        .evaluate(
+          async ({ jobId, text }) => {
+            await window.nestor?.jobFinder?.saveJobCoverLetter?.({
+              jobId,
+              text,
+            });
+          },
+          {
+            jobId: seedInfo.kitchenSinkJobId,
+            text:
+              seedInfo.kitchenSinkCoverLetterText ??
+              "Dear Aurora Systems hiring team,\n\nI have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core role.\n\nBest,\nRiley Okafor",
+          },
+        )
         .catch(() => {});
     }
 
@@ -934,37 +1452,48 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         page,
         mode: options.mode,
         minutes: options.minutes,
+        loadSeconds: options.loadSeconds,
         isSyntheticSeed: !isRealData,
         preset,
         rendererErrors,
         screenshotsDir,
+        areas: activeRunAreas,
       })),
     );
 
     // Gate B — Dead-Control, Isolation & State-Persistence Crawler
-    gates.push(
-      ...(await runGateB_ControlCrawler({
-        app,
-        page,
-        isSyntheticSeed: !isRealData,
-        seedInfo,
-        screenshotsDir,
-      })),
-    );
+    if (!runStandaloneOnboarding) {
+      gates.push(
+        ...(await runGateB_ControlCrawler({
+          app,
+          page,
+          isSyntheticSeed: !isRealData,
+          seedInfo,
+          screenshotsDir,
+          areas: activeRunAreas,
+          dataDir,
+        })),
+      );
+    }
 
-    // Gate C — Worst-Case Geometry, Raw-Text, Overflow, Wheel & Banner Invariants
+    // Gate C — Worst-Case Geometry, Raw-Text, Overflow, Wheel, Banner & Contrast Invariants
     gates.push(
       ...(await runGateC_GeometryVisual({
         app,
         page,
         isSyntheticSeed: !isRealData,
         screenshotsDir,
+        areas: activeRunAreas,
+        dataDir,
       })),
     );
 
-    // Full AI Visual Evidence Bundle (--full): light + dark + narrow + Live Assistant + Assistant history
-    if (options.mode === "full") {
-      if (preset === "daily-run") {
+    // Full AI Visual Evidence Bundle (--full and --area): light + dark + narrow + sub-tabs + overlays
+    if (collectVisualBundle) {
+      if (
+        preset === "daily-run" &&
+        (!activeRunAreas || activeRunAreas.includes("find-jobs"))
+      ) {
         await page
           .evaluate(async () => {
             await window.nestor?.dailyRun?.action?.({ action: "run_now" });
@@ -978,37 +1507,54 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         outDir,
         screenshotsDir,
         isSyntheticSeed: !isRealData,
+        areas: activeRunAreas,
+        dataDir,
+        initialOnboardingRecord: standaloneInitialOnboardingRecord,
       });
     }
 
-    // Gate D — Short 30fps Smoothness Video Clip (--video)
-    if (options.video) {
+    // Gate D — 30fps Smoothness Video Clip (default ON for --full and --area; OFF for --quick or --no-video)
+    if (options.video && !runStandaloneOnboarding) {
+      activeClipDelayMs = isRealData ? 0 : options.replicaDelayMs;
+      try {
+        gates.push(
+          ...(await runGateD_SmoothnessClip({
+            app,
+            page,
+            clipsDir,
+            durationSeconds: isTargeted ? 8 : 10,
+            areas: activeRunAreas,
+            dataDir,
+          })),
+        );
+      } finally {
+        activeClipDelayMs = 0;
+      }
+    }
+
+    // Gate F (Part 1) — Companion Sync/Staleness, Live Assistant Shell & Nav Survival
+    if (!runStandaloneOnboarding) {
       gates.push(
-        ...(await runGateD_SmoothnessClip({
+        ...(await runGateF_ShellAndCompanion({
           app,
           page,
-          clipsDir,
-          durationSeconds: 10,
+          dataDir,
+          appDir,
+          isSyntheticSeed: !isRealData,
+          preset,
+          seedInfo,
+          rendererErrors,
+          screenshotsDir,
+          areas: activeRunAreas,
         })),
       );
     }
 
-    // Gate F (Part 1) — Companion Sync/Staleness & Live Assistant Shell (runs in --quick & --full)
-    gates.push(
-      ...(await runGateF_ShellAndCompanion({
-        app,
-        page,
-        dataDir,
-        appDir,
-        isSyntheticSeed: !isRealData,
-        seedInfo,
-        rendererErrors,
-        screenshotsDir,
-      })),
-    );
-
-    // Gate F (Part 2) — Clean Shutdown SQLite Integrity + Full Relaunch Persistence (--full)
-    if (options.mode === "full") {
+    // Gate F (Part 2) — Clean Shutdown SQLite Integrity + Full Relaunch Persistence (--full or --area shell)
+    if (
+      isFull ||
+      (isTargeted && Array.isArray(populatedAreas) && populatedAreas.includes("shell"))
+    ) {
       const restartOutcome = await runGateF_RestartPersistence({
         app,
         page,
@@ -1027,7 +1573,10 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     }
 
     // Gate E — Real Output & Copy Audit (--live-ai)
-    if (options.liveAi) {
+    if (
+      options.liveAi &&
+      (!isTargeted || (Array.isArray(populatedAreas) && populatedAreas.includes("shortlisted")))
+    ) {
       gates.push(
         ...(await runGateE_OutputAudit({
           dataDir,
@@ -1037,13 +1586,90 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       );
     }
 
-    // Collect rendered PDF page PNGs + extracted text for `--full` evidence manifest
-    if (options.mode === "full") {
+    // Collect rendered PDF page PNGs + extracted text for visual evidence manifest
+    if (
+      collectVisualBundle &&
+      !runStandaloneOnboarding &&
+      (!isTargeted || (Array.isArray(populatedAreas) && populatedAreas.includes("shortlisted")))
+    ) {
       pdfEvidence = await collectPdfEvidenceBundle({
         dataDir,
         outDir,
         runStartedAtMs,
       }).catch(() => []);
+    }
+
+    // Lightweight Day-1 Onboarding (`fresh-start`) sub-session for synthetic `--full`
+    // (unless `--no-onboarding`) or mixed `--area ...,onboarding`.
+    if (runOnboardingSubSession) {
+      await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
+      app = null;
+      onboardingDataDir = mkdtempSync(
+        path.join(tempRoot, "nestor-dogfood-onboarding-"),
+      );
+      await seedPresetWorkspace(onboardingDataDir, {
+        preset: "fresh-start",
+        siteUrls: [],
+        resumeFile: undefined,
+      });
+      const onboardingErrors = { pageErrors: [], consoleErrors: [] };
+      const onboardingLaunch = await launchElectronInstance(onboardingErrors, {
+        targetDataDir: onboardingDataDir,
+        disableModel: true,
+      });
+      onboardingApp = onboardingLaunch.app;
+      const onboardingPage = onboardingLaunch.page;
+      // Let cold Electron launch finish initial hydration before capturing
+      // Day-1 onboarding landing screen and measuring onboarding interaction latency.
+      await onboardingPage.waitForTimeout(900);
+      const initialOnboardingRecord = await captureOnboardingInitialEvidence({
+        app: onboardingApp,
+        page: onboardingPage,
+        outDir,
+        screenshotsDir,
+      }).catch(() => null);
+
+      gates.push(
+        ...(await runGateA_ActiveLoad({
+          app: onboardingApp,
+          page: onboardingPage,
+          mode: "targeted",
+          loadSeconds: 8,
+          isSyntheticSeed: true,
+          preset: "fresh-start",
+          rendererErrors: onboardingErrors,
+          screenshotsDir,
+          screenshotTag: "onboarding",
+          areas: ["onboarding"],
+        })),
+      );
+      gates.push(
+        ...(await runGateC_GeometryVisual({
+          app: onboardingApp,
+          page: onboardingPage,
+          isSyntheticSeed: true,
+          screenshotsDir,
+          screenshotTag: "onboarding",
+          areas: ["onboarding"],
+          dataDir: onboardingDataDir,
+        })),
+      );
+      const onboardingShots = await captureFullVisualEvidence({
+        app: onboardingApp,
+        page: onboardingPage,
+        outDir,
+        screenshotsDir,
+        isSyntheticSeed: true,
+        areas: ["onboarding"],
+        dataDir: onboardingDataDir,
+        initialOnboardingRecord,
+      });
+      evidenceScreenshots.push(...onboardingShots);
+
+      await closeElectronAppSafely(onboardingApp, { timeoutMs: 15_000 }).catch(
+        () => {},
+      );
+      onboardingApp = null;
     }
   } catch (error) {
     gates.push({
@@ -1060,7 +1686,12 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       evidence: null,
     });
   } finally {
+    await closeElectronAppSafely(onboardingApp, { timeoutMs: 15_000 }).catch(
+      () => {},
+    );
     await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
+    await modelProxy?.close().catch(() => {});
+    await replicaProxy?.close().catch(() => {});
     await model?.close().catch(() => {});
     await replica?.stop().catch(() => {});
     try {
@@ -1085,31 +1716,105 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     rmSync(appDir, { recursive: true, force: true });
     if (options.keep) {
       process.stdout.write(`Kept dogfood data dir: ${dataDir}\n`);
+      if (onboardingDataDir) {
+        process.stdout.write(
+          `Kept onboarding dogfood data dir: ${onboardingDataDir}\n`,
+        );
+      }
     } else {
       rmSync(dataDir, { recursive: true, force: true });
+      if (onboardingDataDir) {
+        rmSync(onboardingDataDir, { recursive: true, force: true });
+      }
     }
   }
 
+  // Propagate any blank/collapsed regions detected on visual evidence screenshots
+  // straight into `gate_c_list_paint_and_packing` so silent paint drops during
+  // evidence capture can never pass the verdict.
+  const evidencePaintAnomalies = evidenceScreenshots
+    .filter((s) => (s.paintAudit?.blankCount ?? 0) > 0)
+    .map((s) => ({
+      id: s.id,
+      area: s.area ?? null,
+      screen: s.screen,
+      viewport: s.viewport,
+      theme: s.theme,
+      blankRegions: s.paintAudit.blankRegions,
+    }));
+  if (evidencePaintAnomalies.length > 0) {
+    const paintGate = gates.find((g) => g.id === "gate_c_list_paint_and_packing");
+    if (paintGate) {
+      paintGate.status = "FAIL";
+      paintGate.pass = false;
+      paintGate.metric = {
+        ...(paintGate.metric ?? {}),
+        evidencePaintAnomalies,
+      };
+      const summaryText = evidencePaintAnomalies
+        .map(
+          (a) =>
+            `${a.id}:${a.blankRegions.map((b) => `${b.kind}(${b.reason || "blank"})`).join(",")}`,
+        )
+        .join("; ");
+      paintGate.detail = `${paintGate.detail}; evidenceBlankShots=${evidencePaintAnomalies.length} (${summaryText})`;
+    }
+  }
+
+  const videoIncluded = Boolean(options.video && !runStandaloneOnboarding);
+  const reconciled = reconcileVerdictGates({
+    executedGates: gates,
+    mode: options.mode,
+    areas: options.areas,
+    liveAi: options.liveAi,
+    videoIncluded,
+  });
+  const finalGates = reconciled.gates;
+
   const finishedAt = new Date().toISOString();
-  const summary = summarizeGateStatuses(gates);
-  const blockingGates = gates.filter(
+  const summary = summarizeGateStatuses(finalGates);
+  const blockingGates = finalGates.filter(
     (g) =>
       g.status !== "PASS" && !(g.required === false && g.status === "UNEXERCISED"),
   );
-  const passed = gates.length > 0 && blockingGates.length === 0;
+  const passed = finalGates.length > 0 && blockingGates.length === 0;
+  const allAreasCovered = Boolean(
+    isFull &&
+      POPULATED_AREA_IDS.every((id) => options.areas.includes(id)) &&
+      (isRealData || options.noOnboarding || options.areas.includes("onboarding")),
+  );
+  const installEligible = computeInstallEligibility({
+    mode: options.mode,
+    scope: options.scope,
+    passed,
+    dirty,
+    allAreasCovered,
+    videoIncluded,
+  });
+
   const dataKind = isRealData
     ? "real_profile_clone"
     : preset === "quick"
       ? "synthetic_kitchen_sink"
       : `synthetic_${preset.replaceAll("-", "_")}`;
 
-  const manifestPath =
-    options.mode === "full" ? path.join(outDir, "evidence-manifest.json") : null;
+  const manifestPath = collectVisualBundle
+    ? path.join(outDir, "evidence-manifest.json")
+    : null;
+  const councilBriefPath = collectVisualBundle
+    ? path.join(outDir, "council-brief.md")
+    : null;
 
   const verdict = {
+    schemaVersion: 3,
     sha,
     dirty,
     mode: options.mode,
+    scope: options.scope,
+    areas: options.areas,
+    allAreasCovered,
+    videoIncluded,
+    installEligible,
     preset,
     network: "block",
     host: os.hostname(),
@@ -1119,8 +1824,12 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     aiMode: options.liveAi ? "live" : "scripted",
     loadOn: options.load,
     passed,
+    registeredInvariantCount: reconciled.registeredInvariantCount,
+    inScopeInvariantCount: reconciled.inScopeInvariantCount,
+    outOfScopeInvariants: reconciled.outOfScopeInvariants,
     summary,
     ...(manifestPath ? { evidenceManifest: "evidence-manifest.json" } : {}),
+    ...(councilBriefPath ? { councilBrief: "council-brief.md" } : {}),
     ...(seedInfo
       ? {
           seedSummary: {
@@ -1144,7 +1853,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     },
     startedAt,
     finishedAt,
-    gates,
+    gates: finalGates,
   };
 
   const verdictPath = path.join(outDir, "verdict.json");
@@ -1152,7 +1861,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   writeFileSync(verdictPath, JSON.stringify(verdict, null, 2), "utf8");
   writeFileSync(reportPath, renderReportMarkdown(verdict), "utf8");
 
-  if (manifestPath) {
+  if (manifestPath && councilBriefPath) {
     const manifest = buildEvidenceManifest({
       verdict,
       outDir,
@@ -1160,16 +1869,27 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       clipsDir,
       pdfs: pdfEvidence,
       seedInfo,
+      councilBriefPath,
     });
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+    const councilBriefMd = renderCouncilBriefMarkdown({
+      verdict,
+      manifest,
+      screenshots: manifest.screenshots,
+      clips: manifest.clips,
+      pdfs: manifest.pdfs,
+    });
+    writeFileSync(councilBriefPath, councilBriefMd, "utf8");
   }
 
   process.stdout.write(
     `\nDogfood ${passed ? "PASSED" : "FAILED"} ` +
-      `(PASS=${summary.PASS}, FAIL=${summary.FAIL}, UNEXERCISED=${summary.UNEXERCISED}, INCONCLUSIVE=${summary.INCONCLUSIVE}, HARNESS_ERROR=${summary.HARNESS_ERROR})\n` +
+      `(mode=${options.mode}, scope=${options.scope}, areas=${options.areas.length || "quick"}, installEligible=${installEligible}, video=${videoIncluded}; ` +
+      `PASS=${summary.PASS}, FAIL=${summary.FAIL}, UNEXERCISED=${summary.UNEXERCISED}, INCONCLUSIVE=${summary.INCONCLUSIVE}, HARNESS_ERROR=${summary.HARNESS_ERROR})\n` +
       `  verdict:  ${verdictPath}\n` +
       `  report:   ${reportPath}\n` +
-      (manifestPath ? `  manifest: ${manifestPath}\n` : ""),
+      (manifestPath ? `  manifest: ${manifestPath}\n` : "") +
+      (councilBriefPath ? `  council:  ${councilBriefPath}\n` : ""),
   );
   if (!passed) {
     for (const failed of blockingGates) {
@@ -1185,6 +1905,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     verdictPath,
     reportPath,
     manifestPath,
+    councilBriefPath,
   };
 }
 

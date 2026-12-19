@@ -222,6 +222,8 @@ export function ProfileFilesTab({
           disabled={controlsDisabled}
           onClick={() => void addFile()}
           pending={pendingAction === "import"}
+          // Beside the 40px select: the field tier, so both match (K2).
+          size="field"
           type="button"
           variant="secondary"
         >
@@ -292,6 +294,8 @@ export function ProfileFilesTab({
                 </Button>
                 <Button
                   aria-label={`Remove ${asset.originalName}`}
+                  // The same quiet Remove as every other Profile tab.
+                  className="text-foreground-soft hover:text-destructive"
                   disabled={controlsDisabled}
                   onClick={() => void removeFile(asset)}
                   pending={pendingAction === asset.id}

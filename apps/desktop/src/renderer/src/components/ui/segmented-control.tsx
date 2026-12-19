@@ -32,7 +32,7 @@ export interface SegmentedControlOption<TValue extends string> {
   readonly title?: string;
 }
 
-export type SegmentedControlSize = "toolbar" | "field";
+export type SegmentedControlSize = "xs" | "toolbar" | "field";
 /**
  * `segmented` is the in-toolbar choice (sunken track, raised thumb).
  * `tabs` is the page-section switch: the same buttons and keyboard model,
@@ -41,11 +41,13 @@ export type SegmentedControlSize = "toolbar" | "field";
 export type SegmentedControlVariant = "segmented" | "tabs";
 
 const SEGMENTED_CONTROL_TRACK_SIZE_CLASS = {
-  toolbar: "h-8",
-  field: "h-10",
+  xs: "h-6 p-0",
+  toolbar: "h-8 p-0.5",
+  field: "h-10 p-0.5",
 } as const satisfies Record<SegmentedControlSize, string>;
 
 const SEGMENTED_CONTROL_SEGMENT_SIZE_CLASS = {
+  xs: "px-2 text-xs",
   toolbar: "px-2.5 text-(length:--text-small)",
   field: "px-3.5 text-sm",
 } as const satisfies Record<SegmentedControlSize, string>;
@@ -133,7 +135,7 @@ function SegmentedControl<TValue extends string>({
         isTabs
           ? "inline-flex h-9 w-fit max-w-full items-stretch gap-1 border-b border-(--border-subtle)"
           : cn(
-              "inline-flex w-fit max-w-full items-center gap-0.5 overflow-hidden rounded-(--radius-button) bg-(--segment-track) p-0.5",
+              "inline-flex w-fit max-w-full items-center gap-0.5 overflow-hidden rounded-(--radius-button) bg-(--segment-track)",
               SEGMENTED_CONTROL_TRACK_SIZE_CLASS[size],
             ),
         className,

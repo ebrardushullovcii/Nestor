@@ -152,7 +152,12 @@ export function SettingsResumeLevel(props: {
         </p>
       )}
       {shown === "aggressive" ? (
-        <p className="text-sm leading-6 text-(--warning-text)" role="status">
+        // Same words, calm surface: neutral well, 2px warning accent and
+        // body-contrast text instead of a block of amber prose (C2).
+        <p
+          className="rounded-(--radius-field) border-l-2 border-(--warning-text) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground"
+          role="status"
+        >
           {STRONG_REWRITE_WARNING}
         </p>
       ) : shown ? (

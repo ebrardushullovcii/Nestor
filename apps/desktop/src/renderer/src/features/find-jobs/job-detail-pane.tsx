@@ -27,6 +27,7 @@ import {
 } from "@renderer/features/job-lists";
 import type { TriageAction } from "./triage-actions";
 import { SavedFitHistory } from "./saved-fit-history";
+import { formatEmploymentType } from "@renderer/features/job-finder/lib/format-employment-type";
 
 /**
  * The detail pane while a job loads, laid out block for block like the
@@ -46,7 +47,7 @@ export function JobDetailSkeleton(props: { immediate?: boolean }) {
       <LoadingPlaceholder immediate={props.immediate ?? false}>
         <div className="grid shrink-0 gap-3 border-b border-(--surface-panel-border) px-6 py-5">
           <div className="grid gap-1">
-            <div className="flex min-h-[1lh] items-center text-(length:--text-heading-2) leading-[1.3]">
+            <div className="flex min-h-[1lh] items-center text-(length:--text-heading-2) leading-snug">
               <span className="skeleton block h-[0.8em] w-2/3" />
             </div>
             <div className="flex min-h-[1lh] items-center text-(length:--text-description)">
@@ -207,7 +208,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
       : `Listed on ${job.sightings[0]?.sourceLabel ?? job.sourceLabel}`;
   const facts = [
     job.salaryText,
-    job.employmentType,
+    formatEmploymentType(job.employmentType),
     job.seniority,
     posted
       ? `Posted ${posted}`
@@ -222,7 +223,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
       aria-label="Job details"
       data-job-detail-id={job.id}
       ref={detailRef}
-      className="surface-panel-shell flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) [contain:content]"
+      className="surface-panel-shell flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
       id={detailId}
     >
       {props.onBack ? (

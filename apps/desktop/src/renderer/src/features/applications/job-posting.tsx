@@ -13,6 +13,7 @@ import {
 } from "@renderer/features/job-lists";
 
 import { formatDay } from "./tracker-format";
+import { formatEmploymentType } from "@renderer/features/job-finder/lib/format-employment-type";
 
 /** "jobs.example.com/roles/123": enough of an address to know where it goes. */
 function shortUrl(url: string): string {
@@ -106,7 +107,7 @@ export function JobPosting(props: {
       : null;
   const formUrl =
     !hideFormLinks && recordedFormUrl !== listingUrl ? recordedFormUrl : null;
-  const terms = [job.employmentType, job.seniority].filter(
+  const terms = [formatEmploymentType(job.employmentType), job.seniority].filter(
     (value): value is string => Boolean(value),
   );
   const posted = describeAge(job.postedAt);

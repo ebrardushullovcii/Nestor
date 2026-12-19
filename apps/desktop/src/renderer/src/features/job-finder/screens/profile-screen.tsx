@@ -718,10 +718,16 @@ export function ProfileScreen(props: {
       bottomContent={
         backgroundMergeNotice && hasBackgroundConflict ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--warning-border) bg-(--warning-surface) px-4 py-2 text-sm leading-6 text-(--warning-text) sm:px-5"
+            className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-4 py-2 text-sm leading-6 text-foreground sm:px-5"
             role="status"
           >
-            <span>{backgroundMergeNotice}</span>
+            <span className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+              />
+              <span>{backgroundMergeNotice}</span>
+            </span>
             {hasBackgroundConflict ? (
               <Button
                 onClick={() => {
@@ -983,7 +989,7 @@ export function ProfileScreen(props: {
                     />
                   </div>
                 ) : null}
-                <fieldset className="m-0 min-w-0 border-0 p-0 disabled:opacity-80">
+                <div className="min-w-0">
                   {props.recordPaging}
                   {props.recordStatus ?? (
                     <ProfileActiveSectionContent
@@ -1018,7 +1024,7 @@ export function ProfileScreen(props: {
                       sourceInstructionArtifacts={sourceInstructionArtifacts}
                     />
                   )}
-                </fieldset>
+                </div>
               </div>
             </div>
           </div>

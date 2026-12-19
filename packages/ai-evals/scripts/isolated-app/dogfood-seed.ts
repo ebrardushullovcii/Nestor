@@ -9,6 +9,9 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  AssistantCardReviewSchema,
+  AssistantConversationSchema,
+  AssistantMessageSchema,
   JobFinderSettingsSchema,
   JobSearchPreferencesSchema,
   JobSearchSettingsSchema,
@@ -23,6 +26,7 @@ import {
   type FoundJob,
   type ResumeDraft,
 } from "@nestor/contracts";
+import { createAssistantRepository } from "@nestor/db";
 import {
   approveOriginalResumesForTests,
   createJobFinderRepository,
@@ -140,6 +144,32 @@ const PRESET_CONFIGS: Record<DogfoodPreset, PresetConfig> = {
   },
 };
 
+// Realistic worst-case dynamic job titles (exact 51-, 69-, and 110-char strings)
+// and multi-word employer names so `gate_c_primary_title_truncation` exercises
+// real-world wrapping, zero double-truncation, and row-width budgets in `quick` & `scale`.
+const LONG_STRESS_TITLES = [
+  // 51 chars
+  "Senior Frontend Engineer — Design Systems & Tooling",
+  // 69 chars
+  "Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core",
+  // 110 chars
+  "Staff Principal Distributed Systems & Local-First Desktop Architect (Electron, SQLite, TypeScript — Worldwide)",
+] as const;
+
+export const KITCHEN_SINK_JOB_TITLE = LONG_STRESS_TITLES[1];
+export const KITCHEN_SINK_EMPLOYER = "Aurora Systems";
+export const KITCHEN_SINK_COVER_LETTER_TEXT =
+  `Dear ${KITCHEN_SINK_EMPLOYER} hiring team,\n\n` +
+  `I have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your ${KITCHEN_SINK_JOB_TITLE} role.\n\n` +
+  `Best,\nRiley Okafor`;
+
+const MULTI_WORD_EMPLOYERS = [
+  "Tether Operations Limited",
+  "Northwind Cloud Infrastructure Holdings",
+  "Meridian Financial Technologies Group",
+  "Solstice Enterprise Systems Corporation",
+] as const;
+
 const TITLES = [
   "Senior Frontend Engineer",
   "Platform Engineer",
@@ -161,6 +191,7 @@ const TITLES = [
   "Mobile & Cross-Platform Engineer",
   "Engineering Manager, Core UI",
   "Applied AI Product Engineer",
+  ...LONG_STRESS_TITLES,
 ];
 
 const COMPANY_PREFIXES = [
@@ -209,7 +240,7 @@ const COMPANY_SUFFIXES = [
   "Software",
 ];
 
-const COMPANIES: string[] = [];
+const COMPANIES: string[] = [...MULTI_WORD_EMPLOYERS];
 for (const prefix of COMPANY_PREFIXES) {
   for (const suffix of COMPANY_SUFFIXES.slice(0, 4)) {
     COMPANIES.push(`${prefix} ${suffix}`);
@@ -456,6 +487,9 @@ export interface DogfoodSeedResult {
   partialSearchSites: number;
   dailyRunEnabled: boolean;
   kitchenSinkJobId: number;
+  kitchenSinkJobTitle: string | null;
+  kitchenSinkEmployer: string | null;
+  kitchenSinkCoverLetterText: string | null;
   changesSecondJobId: number;
   staleQueuedJobId: number;
   auroraSiblingJobId: number;
@@ -565,6 +599,9 @@ export async function seedDogfoodWorkspace(input: {
         partialSearchSites: 0,
         dailyRunEnabled: false,
         kitchenSinkJobId: 0,
+        kitchenSinkJobTitle: null,
+        kitchenSinkEmployer: null,
+        kitchenSinkCoverLetterText: null,
         changesSecondJobId: 0,
         staleQueuedJobId: 0,
         auroraSiblingJobId: 0,
@@ -820,7 +857,12 @@ export async function seedDogfoodWorkspace(input: {
       fieldCandidates: [ghostNullCandidate, validHeadlineCandidate],
     });
 
-    // Seed job sites (replica URLs when provided, else synthetic example.test URLs)
+    // Seed job sites (replica URLs when provided, else synthetic example.test URLs).
+    // All enabled replica sites remain unguided (`instruction_status` != 'validated')
+    // so `Profile › Job sites` always exposes `Check N sites` on >= 3 local-replica sites.
+    // When a preset has <= 25 enabled sites (e.g. `quick` with 18), add disabled archive
+    // sites so `Profile › Job sites` ("All" view) exceeds the 25-row page size and exercises
+    // `Site pages` pagination without slowing down active Search or bulk checks.
     const sites = createJobSitesStore(store);
     const siteUrls =
       input.siteUrls && input.siteUrls.length > 0
@@ -831,6 +873,23 @@ export async function seedDogfoodWorkspace(input: {
           );
     for (let from = 0; from < siteUrls.length; from += 100) {
       sites.add({ text: siteUrls.slice(from, from + 100).join("\n") });
+    }
+    let disabledSiteCount = 0;
+    if (siteUrls.length > 0 && siteUrls.length <= 25) {
+      const extraDisabledUrls = Array.from(
+        { length: 28 - siteUrls.length },
+        (_, i) => `https://archived-board-${i + 1}.example.test/careers`,
+      );
+      sites.add({ text: extraDisabledUrls.join("\n") });
+      store.transaction(() => {
+        const disableStmt = store.sql(
+          `UPDATE job_sites SET enabled = 0 WHERE url = ?`,
+        );
+        for (const url of extraDisabledUrls) {
+          disableStmt.run(url);
+        }
+      });
+      disabledSiteCount = extraDisabledUrls.length;
     }
 
     const replicaBase =
@@ -983,11 +1042,75 @@ export async function seedDogfoodWorkspace(input: {
       }
     }
 
-    // Add 1 ultra-long company/title/URL stress row to `found` so truncation & horizontal-overflow
-    // invariants always exercise worst-case string geometry on `quick` and `scale`.
+    // Add realistic 51-, 69-, and 110-char title + multi-word employer stress rows (plus an
+    // ultra-long URL stress row) to `found` so anti-truncation & horizontal-overflow invariants
+    // always exercise worst-case dynamic strings near the top of `Find jobs` on `quick` and `scale`.
     const stressFound = store.saveFoundJobs({
       searchId: null,
       jobs: [
+        {
+          title: LONG_STRESS_TITLES[1], // 69 chars
+          company: MULTI_WORD_EMPLOYERS[0], // "Tether Operations Limited"
+          location: "Remote (European Union / UK)",
+          workModes: ["remote"],
+          url: `${replicaOrigin}/greenhouse/jobs/stress-title-69-2026`,
+          applyUrl: `${replicaOrigin}/greenhouse/apply/1`,
+          sourceId: "dogfood-stress",
+          sourceLabel: "careers.tether-ops.example.test",
+          sourceJobId: "dogfood-stress-69",
+          postedAt: BASE_ISO,
+          salaryText: "€115,000 - €140,000",
+          salaryMin: 115000,
+          salaryMax: 140000,
+          salaryCurrency: "EUR",
+          seniority: "Senior",
+          employmentType: "Full-time",
+          summary:
+            "69-character title + multi-word employer stress row for anti-truncation verification.",
+          description: buildDescription(996, true),
+        },
+        {
+          title: LONG_STRESS_TITLES[2], // 110 chars
+          company: MULTI_WORD_EMPLOYERS[1], // "Northwind Cloud Infrastructure Holdings"
+          location: "Remote (Global — US / EU Overlap)",
+          workModes: ["remote"],
+          url: `${replicaOrigin}/greenhouse/jobs/stress-title-110-2026`,
+          applyUrl: `${replicaOrigin}/greenhouse/apply/2`,
+          sourceId: "dogfood-stress",
+          sourceLabel: "careers.northwind-holdings.example.test",
+          sourceJobId: "dogfood-stress-110",
+          postedAt: BASE_ISO,
+          salaryText: "€135,000 - €165,000",
+          salaryMin: 135000,
+          salaryMax: 165000,
+          salaryCurrency: "EUR",
+          seniority: "Principal",
+          employmentType: "Full-time",
+          summary:
+            "110-character title + multi-word employer stress row for anti-truncation verification.",
+          description: buildDescription(997, true),
+        },
+        {
+          title: LONG_STRESS_TITLES[0], // 51 chars
+          company: MULTI_WORD_EMPLOYERS[2], // "Meridian Financial Technologies Group"
+          location: "London, UK (Hybrid)",
+          workModes: ["hybrid"],
+          url: `${replicaOrigin}/greenhouse/jobs/stress-title-51-2026`,
+          applyUrl: `${replicaOrigin}/greenhouse/apply/3`,
+          sourceId: "dogfood-stress",
+          sourceLabel: "careers.meridian-fintech.example.test",
+          sourceJobId: "dogfood-stress-51",
+          postedAt: BASE_ISO,
+          salaryText: "£95,000 - £120,000",
+          salaryMin: 95000,
+          salaryMax: 120000,
+          salaryCurrency: "GBP",
+          seniority: "Senior",
+          employmentType: "Full-time",
+          summary:
+            "51-character title + multi-word employer stress row for anti-truncation verification.",
+          description: buildDescription(998, true),
+        },
         {
           title:
             "Principal Distributed Desktop Runtime & Cross-Platform Accessibility Architecture Engineer (Electron / SQLite / Chromium)",
@@ -1015,29 +1138,29 @@ export async function seedDogfoodWorkspace(input: {
       ],
     });
     if (stressFound.ids.length > 0) {
-      store.setFit([
-        {
-          id: stressFound.ids[0]!,
-          score: 86,
+      store.setFit(
+        stressFound.ids.map((id, idx) => ({
+          id,
+          score: [96, 95, 94, 86][idx] ?? 86,
           summary:
-            "Strong fit (86): direct match on desktop runtime and accessibility architecture.",
+            "Strong fit: direct match on desktop runtime, Electron, and TypeScript architecture.",
           reasons: ["Electron & SQLite depth", "Remote EU compatible"],
           gaps: [],
-        },
-      ]);
+        })),
+      );
     }
 
     // -------------------------------------------------------------------------
     // Shortlisted worst-case kitchen-sink jobs (ALWAYS at top of Shortlisted
     // via highest fit_score + newest stage_at so even 250+ scale lists keep
-    // Aurora Systems as row #0 and Solstice Labs as row #1!)
+    // Aurora Systems as row #0 and Northwind/Solstice as row #1!)
     // -------------------------------------------------------------------------
     const specialShortlisted = store.saveFoundJobs({
       searchId: null,
       jobs: [
         {
-          title: "Staff Platform Engineer — Kitchen Sink",
-          company: "Aurora Systems",
+          title: KITCHEN_SINK_JOB_TITLE, // 69 chars: exercises full header wrapping + >=55% paper height
+          company: KITCHEN_SINK_EMPLOYER,
           location: "Berlin, Germany (Hybrid)",
           workModes: ["hybrid"],
           url: `${replicaOrigin}/greenhouse/jobs/kitchen-sink-1`,
@@ -1057,8 +1180,8 @@ export async function seedDogfoodWorkspace(input: {
           description: buildDescription(901),
         },
         {
-          title: "Senior Frontend Architect — Changes Persistence",
-          company: "Solstice Labs",
+          title: LONG_STRESS_TITLES[0], // 51 chars
+          company: MULTI_WORD_EMPLOYERS[0], // "Tether Operations Limited"
           location: "Remote (Europe)",
           workModes: ["remote"],
           url: `${replicaOrigin}/greenhouse/jobs/changes-2`,
@@ -1078,7 +1201,7 @@ export async function seedDogfoodWorkspace(input: {
           description: buildDescription(902),
         },
         {
-          title: "Principal Distributed Systems Engineer — Stale Draft",
+          title: LONG_STRESS_TITLES[2], // 110 chars
           company: "Aurora Systems",
           location: "Remote (Europe)",
           workModes: ["remote"],
@@ -1174,13 +1297,13 @@ export async function seedDogfoodWorkspace(input: {
 
     const kitchenSinkDraft = buildTailoredDraft(kitchenSinkJobId, {
       id: "draft_dogfood_kitchen_sink",
-      headline: "Staff Platform & Desktop Engineer",
+      headline: "Frontend Desktop Engineer — Electron & TypeScript",
       summaryText:
-        "Staff engineer who architects fast local-first Electron applications, SQLite persistence layers, and resilient UI systems.",
+        "Frontend desktop engineer who architects fast local-first Electron applications, SQLite persistence layers, and resilient TypeScript UI systems.",
       bulletText:
         "Architected responsive Electron + SQLite workflows sustaining sub-16ms interactions under heavy background sync.",
       assumption:
-        "Emphasized platform-level ownership based on your Staff Frontend Engineer scope at Northwind Studio.",
+        "Emphasized cross-platform Electron and TypeScript core desktop ownership based on your Staff Frontend Engineer scope at Northwind Studio.",
     });
     const changesSecondDraft = buildTailoredDraft(changesSecondJobId, {
       id: "draft_dogfood_changes_2",
@@ -1190,7 +1313,7 @@ export async function seedDogfoodWorkspace(input: {
       bulletText:
         "Built accessible React component architecture and keyboard-first triage workflows across 20,000+ rows.",
       assumption:
-        "Framed design-system work around Solstice Labs' multi-workspace frontend requirements.",
+        "Framed design-system work around Tether Operations Limited's multi-workspace frontend requirements.",
     });
     const staleQueuedDraft = buildTailoredDraft(staleQueuedJobId, {
       id: "draft_dogfood_stale_3",
@@ -1393,8 +1516,8 @@ export async function seedDogfoodWorkspace(input: {
           description: buildDescription(910),
         },
         {
-          title: "Senior TypeScript Engineer (Applied)",
-          company: "Vesper Data",
+          title: LONG_STRESS_TITLES[1], // 69 chars
+          company: MULTI_WORD_EMPLOYERS[0], // "Tether Operations Limited"
           location: "Remote",
           workModes: ["remote"],
           url: `${replicaOrigin}/greenhouse/jobs/applied-1`,
@@ -1413,8 +1536,8 @@ export async function seedDogfoodWorkspace(input: {
           description: buildDescription(911),
         },
         {
-          title: "UI Systems Engineer (Assessment)",
-          company: "Cobalt Labs",
+          title: LONG_STRESS_TITLES[0], // 51 chars
+          company: MULTI_WORD_EMPLOYERS[1], // "Northwind Cloud Infrastructure Holdings"
           location: "Remote",
           workModes: ["remote"],
           url: `${replicaOrigin}/greenhouse/jobs/assessment-1`,
@@ -2437,7 +2560,7 @@ export async function seedDogfoodWorkspace(input: {
         "How many years of production TypeScript experience do you have?",
         "years production typescript",
         "7",
-        "experience",
+        "other",
         "Years of TypeScript",
         "number",
         "[]",
@@ -2451,7 +2574,7 @@ export async function seedDogfoodWorkspace(input: {
         "What is your expected annual base salary in EUR?",
         "expected annual salary eur",
         "105000",
-        "compensation",
+        "salary_expectation",
         "Expected salary (EUR)",
         "number",
         "[]",
@@ -2465,7 +2588,7 @@ export async function seedDogfoodWorkspace(input: {
         "What is your current notice period?",
         "notice period",
         "30 days",
-        "availability",
+        "notice_period",
         "Notice period",
         "text",
         "[]",
@@ -2479,7 +2602,7 @@ export async function seedDogfoodWorkspace(input: {
         "Country of residence (when Kosovo is absent from dropdown)",
         "country residence fallback",
         "Portugal",
-        "location",
+        "relocation",
         "Country fallback",
         "text",
         "[]",
@@ -2503,6 +2626,129 @@ export async function seedDogfoodWorkspace(input: {
       }
     });
 
+    // -------------------------------------------------------------------------
+    // Seed one Assistant thread with a multi-city `CheckedOpenings` card (12
+    // openings across 3 pages of 5) so `gate_b_transition_stability` exercises
+    // `Next openings` pointer stability even without live web requests.
+    // -------------------------------------------------------------------------
+    const assistantDbPath = path.join(
+      path.dirname(input.file),
+      "assistant.sqlite",
+    );
+    const assistantRepo = createAssistantRepository({
+      filePath: assistantDbPath,
+    });
+    try {
+      const convId = "dogfood_conv_checked_openings";
+      const userMsgId = "dogfood_msg_checked_openings_user";
+      const assistantMsgId = "dogfood_msg_checked_openings_assistant";
+      const boardUrl = replicaBase;
+      const boardLabel = "Aurora Replica Board";
+      const conv = AssistantConversationSchema.parse({
+        id: convId,
+        title: "Regional job sites check",
+        status: "active",
+        source: "assistant",
+        jobId: null,
+        createdAt: BASE_ISO,
+        updatedAt: BASE_ISO,
+        lastMessageAt: BASE_ISO,
+        messageCount: 2,
+      });
+      await assistantRepo.upsertConversation(conv);
+      await assistantRepo.upsertMessage(
+        AssistantMessageSchema.parse({
+          id: userMsgId,
+          conversationId: convId,
+          clientMessageId: null,
+          role: "user",
+          origin: "sidebar",
+          parts: [
+            {
+              type: "text",
+              text: "Find regional engineering boards with open roles matching my profile.",
+            },
+          ],
+          turnId: null,
+          context: null,
+          contextResultSetIds: [],
+          migratedFrom: null,
+          createdAt: BASE_ISO,
+          updatedAt: null,
+        }),
+      );
+      await assistantRepo.upsertMessage(
+        AssistantMessageSchema.parse({
+          id: assistantMsgId,
+          conversationId: convId,
+          clientMessageId: null,
+          role: "assistant",
+          origin: "sidebar",
+          parts: [
+            {
+              type: "text",
+              text: "Here is a regional engineering board candidate with 12 previously saved multi-city openings across Europe and remote locations. Run Continue checking to verify live openings.",
+            },
+            {
+              type: "recommended_sources",
+              summary:
+                "Regional engineering board candidate with 12 saved multi-city openings (unchecked)",
+              sources: [
+                {
+                  url: boardUrl,
+                  label: boardLabel,
+                  reason: "Matches TypeScript, React, and Electron roles in EU timezones.",
+                  region: "Europe / Remote",
+                },
+              ],
+            },
+          ],
+          turnId: null,
+          context: null,
+          contextResultSetIds: [],
+          migratedFrom: null,
+          createdAt: "2026-11-15T10:01:00.000Z",
+          updatedAt: null,
+        }),
+      );
+      const multiCityLocations = [
+        "Berlin, Germany; Munich, Germany; Zurich, Switzerland; London, UK; Amsterdam, Netherlands; Dublin, Ireland; Lisbon, Portugal; Remote (Europe)",
+        "Remote (EU)",
+        "London, UK; Paris, France; Madrid, Spain; Barcelona, Spain; Milan, Italy; Warsaw, Poland; Stockholm, Sweden; Copenhagen, Denmark",
+        "Lisbon, Portugal",
+        "Amsterdam, Netherlands; Rotterdam, Netherlands; Utrecht, Netherlands; Brussels, Belgium; Vienna, Austria; Prague, Czech Republic",
+        "Remote (Global)",
+        "Zurich, Switzerland; Geneva, Switzerland; Basel, Switzerland; Munich, Germany; Frankfurt, Germany; Hamburg, Germany; Berlin, Germany",
+        "Dublin, Ireland",
+        "Stockholm, Sweden; Oslo, Norway; Helsinki, Finland; Copenhagen, Denmark; Tallinn, Estonia; Remote (Nordics / EU)",
+        "Remote (US / EU Overlap)",
+        "Toronto, Canada; Vancouver, Canada; Montreal, Canada; London, UK; Berlin, Germany; Lisbon, Portugal; Remote (Atlantic)",
+        "Berlin, Germany",
+      ];
+      await assistantRepo.saveCardReview(
+        AssistantCardReviewSchema.parse({
+          type: "recommended_sources",
+          conversationId: convId,
+          messageId: assistantMsgId,
+          partIndex: 1,
+          choices: [[boardUrl, true]],
+          comparing: [boardUrl],
+          picks: multiCityLocations.map((location, idx) => ({
+            board: boardUrl,
+            url: `${replicaOrigin}/greenhouse/jobs/dogfood-opening-${idx + 1}`,
+            title: `${TITLES[idx % TITLES.length]} — Multi-City Role ${idx + 1}`,
+            location,
+            postedAt: `2026-11-${String(14 - (idx % 12)).padStart(2, "0")}T09:00:00.000Z`,
+            checked: BASE_MS,
+          })),
+          batches: [],
+        }),
+      );
+      await assistantRepo.setCurrentConversationId(convId);
+    } finally {
+      await assistantRepo.close();
+    }
+
     const totalJobsSeeded =
       allIds.length +
       stressFound.ids.length +
@@ -2514,7 +2760,7 @@ export async function seedDogfoodWorkspace(input: {
     return {
       preset,
       jobs: totalJobsSeeded,
-      sites: siteUrls.length,
+      sites: siteUrls.length + disabledSiteCount,
       unratedJobs: unratedCount,
       shortlistedJobs:
         specialShortlisted.ids.length + extraShortlistedIds.length,
@@ -2523,6 +2769,9 @@ export async function seedDogfoodWorkspace(input: {
       partialSearchSites: seededPartialSites,
       dailyRunEnabled: cfg.seedDailyRun,
       kitchenSinkJobId,
+      kitchenSinkJobTitle: KITCHEN_SINK_JOB_TITLE,
+      kitchenSinkEmployer: KITCHEN_SINK_EMPLOYER,
+      kitchenSinkCoverLetterText: KITCHEN_SINK_COVER_LETTER_TEXT,
       changesSecondJobId,
       staleQueuedJobId,
       auroraSiblingJobId: auroraSiblingJobId!,

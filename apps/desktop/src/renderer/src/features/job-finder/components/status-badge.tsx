@@ -43,7 +43,7 @@ export function StatusBadge({
   return (
     <Badge
       className={cn(
-        "inline-block w-auto min-w-0 max-w-full shrink whitespace-normal break-words text-center leading-4 [overflow-wrap:anywhere]",
+        "inline-block w-auto min-w-0 max-w-full shrink whitespace-normal break-words text-center leading-4 transition-none [overflow-wrap:anywhere]",
         readyToSend && "inline-flex items-center gap-1",
         toneClassName,
         className,

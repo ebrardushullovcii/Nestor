@@ -15,10 +15,12 @@ import {
 import {
   FILTER_CHIP_ACTIVE_CLASS,
   FILTER_CHIP_CLASS,
+  FILTER_CHIP_XS_CLASS,
 } from "@renderer/components/ui/chip";
 import {
   Archive,
   ArchiveRestore,
+  ChevronDown,
   Columns3,
   Download,
   ListChecks,
@@ -26,7 +28,15 @@ import {
   MailCheck,
   Save,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
@@ -101,8 +111,10 @@ import {
 } from "./tracker-format";
 import { describeError } from "./use-application";
 import { ReplyTracking, type ChangeScope } from "./reply-tracking";
-import { BoardCheckNotice } from "./board-check-notice";
-import { ReplyCheckNotice } from "./reply-check-notice";
+import { useBoardCheckNoticeRow } from "./board-check-notice";
+import { BoardOverflowCue } from "./board-overflow-cue";
+import { NoticeStack } from "./notice-stack";
+import { useReplyCheckNoticeRows } from "./reply-check-notice";
 import { useReplyCheck } from "./use-reply-check";
 import { savedFileToast } from "@renderer/features/job-finder/lib/saved-file-toast";
 import { useLockedFrameUnscrolled } from "./use-locked-frame-unscrolled";
@@ -513,6 +525,16 @@ export function ApplicationsScreen() {
     setReplyScope(source);
     setReplyTracking(source);
   };
+  const boardNotice = useBoardCheckNoticeRow(hasSentApplications, () =>
+    reviewChanges("board"),
+  );
+  const replyNotices = useReplyCheckNoticeRows({
+    ambiguous: replyCheck.ambiguous,
+    onDismiss: replyCheck.dismissNotice,
+    onReview: () => reviewChanges("mailbox"),
+    onRetry: () => void replyCheck.checkReplies(),
+    state: replyCheck.state,
+  });
   const reviewReplies = searchParams.get("review") === "replies";
   useEffectWhileKeptRouteShown(() => {
     if (reviewReplies) {
@@ -616,12 +638,13 @@ export function ApplicationsScreen() {
   const searchInput = (
     <Input
       aria-label="Find an application"
-      className="h-8 min-w-32 flex-1"
+      className="min-w-32 flex-1"
       id={FILTER_ID}
       onChange={(event) =>
         setFilter((f) => ({ ...f, text: event.target.value }))
       }
       placeholder="Company or role"
+      size="toolbar"
       type="search"
       value={filter.text}
     />
@@ -637,34 +660,41 @@ export function ApplicationsScreen() {
   const quickView = (next: Partial<FilterState>) => {
     setFilter({ ...NO_FILTER, ...next });
   };
+  const unconfirmedChip = (
+    <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
+      toolbar={prefs.layout === "board"}
+      onClick={() => quickView({ activity: "unconfirmed" })} />
+  );
+  // Secondary quick filters and modifiers live behind one Filters menu, so
+  // the pipeline stages keep a single row and the list keeps its height at
+  // 1280×720 with both notices showing. Every filter stays one click away.
+  const secondaryActiveCount = [
+    filter.due,
+    rejectedOnly,
+    filter.activity === "recent_replies",
+    filter.quietForDays !== null,
+    filter.archived,
+    Boolean(filter.tag),
+  ].filter(Boolean).length;
   const filters = (
     <div
-      // One flowing wrap: the quick filters, stages, Quiet, Archived and
-      // Save view pack into two rows at 1280px instead of each group opening
-      // its own row. The groups keep their roles and names (`contents` only
-      // drops their box).
-      className="@container/filters flex min-w-0 flex-wrap items-center gap-1"
+      // Row one is the pipeline in order: All, every stage, then the
+      // Filters menu for everything else and Save view at the end.
+      className={cn(
+        "@container/filters flex min-w-0 flex-wrap items-center",
+        prefs.layout === "board" ? "gap-2" : "gap-1",
+      )}
       data-application-filters
     >
       <div className="contents" role="group" aria-label="Quick filters">
         <FilterChip
           label="All"
+          toolbar={prefs.layout === "board"}
           active={!filter.archived && !filter.statuses.length && !filter.activity && !filter.due && !filter.quietForDays && !filter.tag && !filter.text}
           count={total}
           countKnown={list.countsKnown}
           onClick={() => setFilter(NO_FILTER)}
         />
-        <FilterChip label="Needs follow-up" active={filter.due}
-          count={dueCount} countKnown={list.countsKnown}
-          onClick={() => quickView({ due: true, sort: "next" })} />
-        <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
-          onClick={() => quickView({ activity: "unconfirmed" })} />
-        <FilterChip label="Rejected" active={rejectedOnly}
-          count={counts.rejected} countKnown={list.countsKnown}
-          onClick={() => quickView({ statuses: ["rejected"] })} />
-        <FilterChip label="Recent replies" active={filter.activity === "recent_replies"}
-          title="Applications with replies in the last 7 days"
-          onClick={() => quickView({ activity: "recent_replies" })} />
       </div>
       {prefs.layout === "board" ? (
         <div className="min-w-40">{searchInput}</div>
@@ -676,7 +706,7 @@ export function ApplicationsScreen() {
           // this one compact menu at every width, never a second row of the
           // same stages as chips above the columns. The list shows every stage
           // as a chip instead.
-          className="h-7 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
+          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
           onChange={(event) => {
             const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
             setFilter((f) => ({
@@ -722,11 +752,11 @@ export function ApplicationsScreen() {
             />
           ) : null}
           {visibleGroups.map((group) => (
+            <Fragment key={group.id}>
             <FilterChip
               active={!filter.archived && groupId === group.id}
               count={countGroup(counts, group.statuses)}
               countKnown={list.countsKnown}
-              key={group.id}
               label={group.label}
               {...(group.hint ? { title: group.hint } : {})}
               onClick={() =>
@@ -747,97 +777,121 @@ export function ApplicationsScreen() {
                 })
               }
             />
+            {/* Unconfirmed sends sit right after the sent stage they qualify. */}
+            {group.id === "applied" ? unconfirmedChip : null}
+            </Fragment>
           ))}
+          {visibleGroups.some((group) => group.id === "applied")
+            ? null
+            : unconfirmedChip}
         </div>
-      ) : null}
-      <FilterChip
-        active={filter.quietForDays !== null}
-        label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
-        onClick={() =>
-          setFilter((f) => ({
-            ...f,
-            archived: false,
-            activity: null,
-            due: false,
-            statuses: [],
-            quietForDays: f.quietForDays === null ? QUIET_DAYS : null,
-          }))
-        }
-      />
-      {archivedCount > 0 || filter.archived ? (
+      ) : (
+        unconfirmedChip
+      )}
+      <ApplicationFiltersMenu
+        activeCount={secondaryActiveCount}
+        toolbar={prefs.layout === "board"}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="More filters">
+        <FilterChip label="Needs follow-up" active={filter.due}
+          count={dueCount} countKnown={list.countsKnown}
+          onClick={() => quickView({ due: true, sort: "next" })} />
+        <FilterChip label="Recent replies" active={filter.activity === "recent_replies"}
+          title="Applications with replies in the last 7 days"
+          onClick={() => quickView({ activity: "recent_replies" })} />
+        <FilterChip label="Rejected" active={rejectedOnly}
+          count={counts.rejected} countKnown={list.countsKnown}
+          onClick={() => quickView({ statuses: ["rejected"] })} />
         <FilterChip
-          active={filter.archived}
-          count={archivedCount}
-          countKnown={list.countsKnown}
-          label="Archived"
-          onClick={() => {
-            if (!filter.archived && prefs.layout === "board") {
-              setPrefs((p) => ({ ...p, layout: "list" }));
-            }
+          active={filter.quietForDays !== null}
+          label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
+          onClick={() =>
             setFilter((f) => ({
               ...f,
-              archived: !f.archived,
+              archived: false,
               activity: null,
               due: false,
-              statuses: !f.archived ? [] : f.statuses,
-              quietForDays: !f.archived ? null : f.quietForDays,
-            }));
-          }}
-        />
-      ) : null}
-      {tags.length > 0 ? (
-        <select
-          aria-label="Tag"
-          className="h-7 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
-          onChange={(event) =>
-            setFilter((f) => ({ ...f, tag: event.target.value || null }))
+              statuses: [],
+              quietForDays: f.quietForDays === null ? QUIET_DAYS : null,
+            }))
           }
-          value={filter.tag ?? ""}
-        >
-          <option value="">Any tag</option>
-          {tags.map(({ tag, count }) => (
-            <option key={tag} value={tag}>
-              {tag} ({count})
-            </option>
-          ))}
-        </select>
-      ) : null}
-      {singleView ? (
-        <Button
-          aria-label={`Open view ${singleView.name}`}
-          className="max-w-56 min-w-0 shrink"
-          onClick={() => applyView(singleView)}
-          size="xs"
-          title={singleView.name}
-          variant="outline"
-        >
-          <span className="truncate">{singleView.name}</span>
-        </Button>
-      ) : views.length > 1 ? (
-        <select
-          aria-label="Saved views"
-          className="h-7 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs"
-          onChange={(event) => {
-            const view = views.find((v) => String(v.id) === event.target.value);
-            if (view) applyView(view);
-          }}
-          value=""
-        >
-          <option value="">Saved views…</option>
-          {views.map((view) => (
-            <option key={view.id} value={view.id}>
-              {view.name}
-            </option>
-          ))}
-        </select>
-      ) : null}
+        />
+        {archivedCount > 0 || filter.archived ? (
+          <FilterChip
+            active={filter.archived}
+            count={archivedCount}
+            countKnown={list.countsKnown}
+            label="Archived"
+            onClick={() => {
+              if (!filter.archived && prefs.layout === "board") {
+                setPrefs((p) => ({ ...p, layout: "list" }));
+              }
+              setFilter((f) => ({
+                ...f,
+                archived: !f.archived,
+                activity: null,
+                due: false,
+                statuses: !f.archived ? [] : f.statuses,
+                quietForDays: !f.archived ? null : f.quietForDays,
+              }));
+            }}
+          />
+        ) : null}
+        {tags.length > 0 ? (
+          <select
+            aria-label="Tag"
+            className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
+            onChange={(event) =>
+              setFilter((f) => ({ ...f, tag: event.target.value || null }))
+            }
+            value={filter.tag ?? ""}
+          >
+            <option value="">Any tag</option>
+            {tags.map(({ tag, count }) => (
+              <option key={tag} value={tag}>
+                {tag} ({count})
+              </option>
+            ))}
+          </select>
+        ) : null}
+        {singleView ? (
+          <Button
+            aria-label={`Open view ${singleView.name}`}
+            className="max-w-56 min-w-0 shrink"
+            onClick={() => applyView(singleView)}
+            size="toolbar"
+            title={singleView.name}
+            variant="outline"
+          >
+            <span className="truncate">{singleView.name}</span>
+          </Button>
+        ) : views.length > 1 ? (
+          <select
+            aria-label="Saved views"
+            className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
+            onChange={(event) => {
+              const view = views.find((v) => String(v.id) === event.target.value);
+              if (view) applyView(view);
+            }}
+            value=""
+          >
+            <option value="">Saved views…</option>
+            {views.map((view) => (
+              <option key={view.id} value={view.id}>
+                {view.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        </div>
+      </ApplicationFiltersMenu>
       {naming === null ? (
         <Button
           aria-label="Save view"
-          className="ml-auto h-6 shrink-0 px-2 text-xs has-[>svg]:px-1.5"
+          className="ml-auto shrink-0"
           data-save-view
           onClick={() => setNaming("")}
-          size="toolbar"
+          size="xs"
           title="Save these filters as a view"
           variant="ghost"
         >
@@ -846,7 +900,7 @@ export function ApplicationsScreen() {
         </Button>
       ) : (
         <form
-          className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1"
+          className="ml-auto flex basis-full min-w-0 max-w-full flex-wrap items-center justify-end gap-1"
           onSubmit={(event) => {
             event.preventDefault();
             if (naming.trim()) void saveView(naming.trim());
@@ -855,12 +909,13 @@ export function ApplicationsScreen() {
           <Input
             aria-label="Name this view"
             autoFocus
-            className="h-7 w-40 text-xs"
+            className="w-40"
             onChange={(event) => setNaming(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") setNaming(null);
             }}
             placeholder="Name this view"
+            size="toolbar"
             value={naming}
           />
           <Button disabled={!naming.trim()} size="toolbar" type="submit">
@@ -916,9 +971,10 @@ export function ApplicationsScreen() {
       }
       lockContentHeight
       lockStacked={prefs.layout !== "board"}
-      topClassName="pb-1"
+      // The board's columns get 8px clear of the toolbar; the list keeps its height.
+      topClassName={prefs.layout === "board" ? "pb-2" : "pb-1.5"}
       topContent={
-        <div className="flex min-w-0 flex-col gap-1.5" ref={headerRef}>
+        <div className="flex min-w-0 flex-col gap-1" ref={headerRef}>
           {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={
@@ -1025,17 +1081,14 @@ export function ApplicationsScreen() {
             description="Every application, where it stands and what is next."
             title="Applications"
           />
-          {hasSentApplications ? (
-            <BoardCheckNotice onReview={() => reviewChanges("board")} />
-          ) : null}
-          {replyCheck.showNotice ? (
-            <ReplyCheckNotice
-              ambiguous={replyCheck.ambiguous}
-              onDismiss={replyCheck.dismissNotice}
-              onReview={() => reviewChanges("mailbox")}
-              state={replyCheck.state}
-            />
-          ) : null}
+          {/* One status bar for every notice (C3); the rest fold behind +N more. */}
+          <NoticeStack
+            animate
+            rows={[
+              ...(boardNotice ? [boardNotice] : []),
+              ...(replyCheck.showNotice ? replyNotices : []),
+            ]}
+          />
           {filters}
         </div>
       }
@@ -1074,6 +1127,7 @@ export function ApplicationsScreen() {
             }}
             sheetOpen={sheetOpen && activeId !== null}
           />
+          {sheetOpen && activeId !== null ? null : <BoardOverflowCue />}
           {sheetOpen && activeId !== null ? (
             <BoardDetailSheet onClose={() => setSheetOpen(false)}>
               {detail}
@@ -1165,7 +1219,7 @@ export function ApplicationsScreen() {
                     <select
                       aria-busy={moving || undefined}
                       aria-label={`Move ${plural(selectedCount, "selected application")} to`}
-                      className="h-8 rounded-(--radius-button) border border-(--control-border) bg-card px-2 text-(length:--text-small) font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                      className="h-8 rounded-(--radius-button) border border-(--control-border) bg-card px-2 text-(length:--text-small) font-medium outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
                       disabled={moving}
                       onChange={(event) => {
                         const status = event.target.value as Exclude<
@@ -1253,6 +1307,7 @@ export function ApplicationsScreen() {
               error={list.error}
               onRetry={handleListRetry}
               noun="application"
+              variableRowHeight
               windowed
               onLoadMore={handleListLoadMore}
               onSelectionChange={setSelection}
@@ -1267,7 +1322,7 @@ export function ApplicationsScreen() {
                   <ViewOptions prefs={prefs} setPrefs={setPrefs} />
                   <select
                     aria-label="Sort"
-                    className="h-8 shrink-0 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-xs"
+                    className="h-8 shrink-0 rounded-(--radius-field) border border-(--control-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
                     onChange={(event) =>
                       setFilter((f) => ({
                         ...f,
@@ -1307,15 +1362,15 @@ function FilterChip(props: {
   countKnown?: boolean;
   active: boolean;
   onClick: () => void;
+  /** Beside 32px toolbar fields, the chip takes the same tier (K2). */
+  toolbar?: boolean;
 }) {
   return (
     <button
       aria-pressed={props.active}
       title={props.title}
       className={cn(
-        FILTER_CHIP_CLASS,
-        // A compact pill: every stage stays inline in two rows at 1280px.
-        "h-6 gap-1 px-2 text-xs",
+        props.toolbar ? FILTER_CHIP_CLASS : FILTER_CHIP_XS_CLASS,
         props.active && FILTER_CHIP_ACTIVE_CLASS,
       )}
       onClick={props.onClick}
@@ -1331,6 +1386,97 @@ function FilterChip(props: {
         />
       ) : null}
     </button>
+  );
+}
+
+/**
+ * The secondary filters (follow-ups, replies, Rejected, Quiet, Archived, tags,
+ * saved views) behind one compact button, so the pipeline stages keep one row
+ * above the list. The button shows how many of them are on.
+ */
+function ApplicationFiltersMenu(props: {
+  activeCount: number;
+  children: ReactNode;
+  toolbar?: boolean;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const open = placement !== null;
+
+  useEffectWhileKeptRouteShown(() => () => setPlacement(null), []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDismiss = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key === "Escape") {
+          setPlacement(null);
+          buttonRef.current?.focus();
+        }
+        return;
+      }
+      const target = event.target as Node;
+      if (
+        !surfaceRef.current?.contains(target) &&
+        !buttonRef.current?.contains(target)
+      ) {
+        setPlacement(null);
+      }
+    };
+    window.addEventListener("mousedown", onDismiss);
+    window.addEventListener("keydown", onDismiss);
+    return () => {
+      window.removeEventListener("mousedown", onDismiss);
+      window.removeEventListener("keydown", onDismiss);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className={cn(
+          props.toolbar ? FILTER_CHIP_CLASS : FILTER_CHIP_XS_CLASS,
+          props.activeCount > 0 && FILTER_CHIP_ACTIVE_CLASS,
+        )}
+        data-application-filters-menu
+        onClick={() => {
+          if (open) {
+            setPlacement(null);
+            return;
+          }
+          const rect = buttonRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          const width = 320;
+          setPlacement({
+            top: rect.bottom + 6,
+            left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+            width,
+            maxHeight: Math.max(200, window.innerHeight - rect.bottom - 16),
+          });
+        }}
+        ref={buttonRef}
+        title="More filters: follow-ups, replies, Rejected, Quiet, Archived, tags and saved views"
+        type="button"
+      >
+        Filters
+        {props.activeCount > 0 ? (
+          <span className="tabular-nums">· {props.activeCount}</span>
+        ) : null}
+        <ChevronDown aria-hidden className="size-3" />
+      </button>
+      <Popover
+        className="grid gap-2 p-3"
+        label="More filters"
+        open={open}
+        placement={placement ?? { top: 0, left: 0 }}
+        ref={surfaceRef}
+      >
+        {props.children}
+      </Popover>
+    </>
   );
 }
 
@@ -1539,7 +1685,9 @@ const ApplicationRow = memo(function ApplicationRow(
   return (
     <li
       className="@container/approw relative min-w-0"
+      data-index={props.index}
       data-list-row-id={row.id}
+      ref={props.measureRef}
       {...listRowPlacement(props)}
     >
       <ListRowCheck
@@ -1580,7 +1728,7 @@ const ApplicationRow = memo(function ApplicationRow(
             {row.company}
           </span>
           <span
-            className="truncate text-xs text-foreground-soft"
+            className="line-clamp-2 text-xs text-foreground-soft"
             title={tags ? `${row.title} · ${tags}` : row.title}
           >
             {row.title}
@@ -1692,7 +1840,7 @@ function applicationRowGridClassName(stage: boolean, timing: boolean) {
   return cn(
     "grid w-full items-center gap-3 rounded-none border-x-0 border-t-0 border-b border-b-(--surface-panel-border) pr-4 text-left text-sm focus-visible:z-10",
     stage && timing
-      ? "grid-cols-[minmax(8rem,1fr)_9.5rem] @2xl/approw:grid-cols-[minmax(10rem,1fr)_9.5rem_minmax(11rem,1fr)]"
+      ? "grid-cols-[minmax(8rem,1fr)_9.5rem] @2xl/approw:grid-cols-[minmax(14rem,1.65fr)_9.5rem_minmax(10rem,1fr)]"
       : stage
         ? "grid-cols-[minmax(8rem,1fr)_9.5rem]"
         : timing

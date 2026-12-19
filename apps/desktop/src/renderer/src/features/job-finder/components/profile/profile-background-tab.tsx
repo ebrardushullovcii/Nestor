@@ -129,9 +129,9 @@ export function ProfileBackgroundTab({
                 disabled={isProfileSetupPending}
                 pending={isProfileSetupPending}
                 onClick={handleAddEducation}
+                size="field"
                 type="button"
                 variant="secondary"
-                className="h-11 px-4"
               >
                 Add education
               </Button>
@@ -139,9 +139,9 @@ export function ProfileBackgroundTab({
                 disabled={isProfileSetupPending}
                 pending={isProfileSetupPending}
                 onClick={handleAddCertification}
+                size="field"
                 type="button"
                 variant="secondary"
-                className="h-11 px-4"
               >
                 Add certification
               </Button>

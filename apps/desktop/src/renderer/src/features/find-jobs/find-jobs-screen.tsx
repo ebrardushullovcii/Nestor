@@ -1309,11 +1309,29 @@ export function FindJobsScreen() {
   const summary = useMemo(() => {
     const unscored = scope.unscored;
     const matchingText = `${scope.matching.toLocaleString()}${totalCapped ? "+" : ""}`;
+    // The list read caps its below-floor count at 1,000. "1,000+ below good
+    // fit" under a near-empty list hid where thousands of jobs went. Without
+    // a text, date or review filter every found job not listed is either
+    // below the floor or not scored yet, and the stage count is exact, so
+    // the line says that exact number instead of the cap.
+    const exactRest =
+      list.belowFloorCapped &&
+      !review &&
+      !dateFiltered &&
+      !text.trim() &&
+      !totalCapped &&
+      scope.found > scope.matching
+        ? scope.found - scope.matching
+        : null;
     const floorScope =
       stage === "found" && floor !== null
         ? {
-            below: scope.below,
-            belowText: `${scope.below.toLocaleString()}${list.belowFloorCapped ? "+" : ""}`,
+            below: exactRest ?? scope.below,
+            belowText:
+              exactRest !== null
+                ? exactRest.toLocaleString()
+                : `${scope.below.toLocaleString()}${list.belowFloorCapped ? "+" : ""}`,
+            belowIncludesUnscored: exactRest !== null,
             // "of all found" only without a text filter, which counts apart.
             ofAll: !dateFiltered && !text.trim() && scope.found > scope.matching,
             unscored,
@@ -1327,7 +1345,7 @@ export function FindJobsScreen() {
       : `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
     const belowPart =
       floorScope && floorScope.below > 0 && floor !== null
-        ? `${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}`
+        ? `${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}${floorScope.belowIncludesUnscored ? " or not scored" : ""}`
         : null;
     const eligibilityReview =
       review === "new_good" && !list.loading && !list.error
@@ -1341,18 +1359,15 @@ export function FindJobsScreen() {
             {part}
           </SummaryPart>
         ));
+    // Live fit progress is already rendered in the search status bar directly
+    // above the list (`Checking fit for …`), so the list summary only notes
+    // queued/deferred jobs when fit is idle/paused rather than repeating it.
     const fitStatus =
       status.fitRunning === false && checkingFit + recheckingFit > 0
         ? status.fitWaitingOnApply
           ? `${plural(checkingFit + recheckingFit, "job")} waiting for fit (Apply active)`
-          : `${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`
-        : checkingFit > 0 && recheckingFit > 0
-          ? `Checking fit for ${checkingFit.toLocaleString()} new and ${recheckingFit.toLocaleString()} earlier…`
-          : recheckingFit > 0
-            ? `Re-checking fit for ${plural(recheckingFit, "job")}`
-            : checkingFit > 0
-              ? `Checking fit for ${checkingFit.toLocaleString()} more…`
-              : null;
+          : `${plural(checkingFit + recheckingFit, "job")} waiting for fit`
+        : null;
     const hasLatestToggle =
       showDates && Boolean(status.search) && counts.found > 0;
     const hasReviewToggle = !review && stage === "found" && counts.found > 0;
@@ -1361,7 +1376,7 @@ export function FindJobsScreen() {
     return (
       <span className={SUMMARY_LINE_CLASS}>
         <span
-          className="flex basis-full min-w-0 items-center gap-x-3.5 whitespace-nowrap tabular-nums"
+          className="flex basis-full min-w-0 flex-wrap items-center gap-x-3.5 gap-y-0.5 tabular-nums"
           data-list-scope
         >
           {floorScope && floorScope.unscored > 0 ? (
@@ -1390,41 +1405,40 @@ export function FindJobsScreen() {
           )}
           {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
             <SummaryPart className="shrink-0">
-              <button
-                // A link in a 20px line: its own box is 24px tall (2px above
-                // and below the text), and the negative margin keeps the line
-                // at 20px; the summary wrapper's padding keeps the box unclipped.
-                className="inline-block shrink-0 whitespace-nowrap -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+              <Button
+                className="shrink-0 px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
                 onClick={() => chooseFloor(null)}
+                size="xs"
                 type="button"
+                variant="ghost"
               >
-                Show all
-              </button>
+                {/* A nearly empty list out of many found says how many
+                    "Show all" brings back. */}
+                {scope.matching <= 3 && scope.found > scope.matching
+                  ? `Show all ${scope.found.toLocaleString()}`
+                  : "Show all"}
+              </Button>
             </SummaryPart>
           ) : null}
         </span>
         {hasActionRow ? (
-          <span
-            className={
-              review
-                ? "flex basis-full min-w-0 flex-wrap items-center gap-x-3.5"
-                : "flex basis-full min-w-0 items-center gap-x-3.5"
-            }
-          >
+          <span className="flex basis-full min-w-0 flex-wrap items-center gap-x-3.5 gap-y-0.5">
             {hasLatestToggle ? (
               <SummaryPart className="shrink-0" first>
-                <button
-                  className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+                <Button
+                  className="px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
                   data-find-jobs-latest
                   onClick={() => setLatestOnly((value) => !value)}
                   aria-pressed={latestOnly}
+                  size="xs"
                   title="Filter by when Nestor first found the job, regardless of when the employer posted it"
                   type="button"
+                  variant="ghost"
                 >
                   {latestOnly
                     ? "Latest search only · Clear"
                     : "New in latest search"}
-                </button>
+                </Button>
               </SummaryPart>
             ) : null}
             {review ? (
@@ -1472,29 +1486,30 @@ export function FindJobsScreen() {
               </>
             ) : hasReviewToggle ? (
               <SummaryPart className="shrink-0" first={!hasLatestToggle}>
-                <button
-                  className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium whitespace-nowrap text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+                <Button
+                  className="px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
                   onClick={() => {
                     setReviewText(normalText);
                     setReview("all");
                   }}
+                  size="xs"
                   title="Search every fit level, full descriptions and past fit reasons without using AI"
                   type="button"
+                  variant="ghost"
                 >
                   Review saved jobs
-                </button>
+                </Button>
               </SummaryPart>
             ) : null}
             {fitStatus === null ? null : (
+              // Sized to its whole phrase (flex-auto, not flex-1's zero
+              // basis): when it does not fit beside the toggles it wraps onto
+              // its own line instead of shrinking to "Che…".
               <SummaryPart
-                className="min-w-0 flex-1"
+                className="min-w-0 flex-auto"
                 first={!hasLatestToggle && !review && !hasReviewToggle}
               >
-                <span
-                  className="block truncate"
-                  role="status"
-                  title={fitStatus}
-                >
+                <span className="block" role="status">
                   {fitStatus}
                 </span>
               </SummaryPart>
@@ -1713,7 +1728,10 @@ export function FindJobsScreen() {
         />
         {statusBesideTabs ? (
           <SearchStatus
-            className="mb-0.5 flex-1"
+            // Stay on one crisp row beside the tabs at >=960px (never flip to a
+            // second row mid-search and trigger CLS); compact recovery buttons
+            // and short FitText candidates keep everything single-line.
+            className="mb-0.5 flex-1 flex-nowrap"
             error={searchError}
             noSites={siteTotal === 0}
             onDismissError={clearSearchError}
@@ -1880,7 +1898,7 @@ export function FindJobsScreen() {
     <div
       // The same stable scrollbar lane as every other route, so the page's
       // right edge does not jump between routes.
-      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto pt-2 [scrollbar-gutter:stable]"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
       ref={screenRef}
     >
       {pageHeader}
@@ -1942,6 +1960,8 @@ export function FindJobsScreen() {
             toolbar={listToolbar}
             total={matching}
             totalCapped={totalCapped}
+            estimatedRowHeight={72}
+            variableRowHeight
             windowed
           />
         }

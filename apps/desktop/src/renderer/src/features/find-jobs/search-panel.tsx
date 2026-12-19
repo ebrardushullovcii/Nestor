@@ -185,9 +185,9 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
     const short = pending
       ? `Stopped with ${plural(pending.unfinished, "site")} unfinished.`
       : "Search stopped.";
-    return [...new Set([full, short, "Search stopped."])];
+    return [...new Set([full, short, "Search stopped.", "Stopped"])];
   }
-  if (search.state === "failed") return [full, "Search failed."];
+  if (search.state === "failed") return [full, "Search failed.", "Failed"];
   const { failed, needsYou, partial } = status.progress ?? {};
   if (failed || needsYou || partial) {
     const short = failed
@@ -195,7 +195,12 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
       : needsYou
         ? `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`
         : `${plural(partial!, "site")} more to read.`;
-    return [...new Set([full, short, "Search incomplete."])];
+    const ultraShort = failed
+      ? `${failed.toLocaleString()} failed`
+      : needsYou
+        ? `${needsYou.toLocaleString()} need you`
+        : `${partial!.toLocaleString()} left`;
+    return [...new Set([full, short, ultraShort, "Incomplete"])];
   }
   const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
   const short = `Last search ${when}: ${compactSearchCounts(search)}.`;
@@ -804,8 +809,12 @@ export function SearchStatus(props: {
       (!running &&
         props.status.fitError === NESTOR_REQUEST_REJECTED_MESSAGE) ? (
         <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+          />
           <p
-            className="min-w-0 flex-1 truncate text-(length:--text-small) text-(--warning-text)"
+            className="min-w-0 flex-1 truncate text-(length:--text-small) text-foreground"
             role="alert"
             title={actionError ?? props.status.fitError ?? undefined}
           >
@@ -846,14 +855,25 @@ export function SearchStatus(props: {
       ) : idle.length === 0 ? (
         <span className="flex-1" data-status-spacer />
       ) : (
-        <FitText
-          boxClassName="min-w-0 flex-1"
-          candidates={[...new Set(idle)]}
-          className={cn(
-            "text-(length:--text-small)",
-            failed ? "text-(--warning-text)" : "text-foreground-muted",
-          )}
-        />
+        <>
+          {/* A stopped or failed search reads in neutral text with a small
+              warning dot, never a line of amber prose (C2). The dot hides
+              with its words when no line fits, never left on its own. */}
+          {failed ? (
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-full bg-(--warning-text) [&:has(+[data-fit-none])]:hidden"
+            />
+          ) : null}
+          <FitText
+            boxClassName="min-w-0 flex-1"
+            candidates={[...new Set(idle)]}
+            className={cn(
+              "text-(length:--text-small)",
+              failed ? "text-foreground" : "text-foreground-muted",
+            )}
+          />
+        </>
       )}
       {needsSetup ? (
         <Button
@@ -897,7 +917,7 @@ export function SearchStatus(props: {
       ) : scoreDeferred && props.onRescoreMissingStale ? (
         <Button
           className="shrink-0"
-          size="xs"
+          size="toolbar"
           type="button"
           variant="outline"
           onClick={props.onRescoreMissingStale}

@@ -61,7 +61,7 @@ jobs:
       # Correctness tests allow slow disks and retry one transient failure.
       - name: Vitest suites
         run: >-
-          pnpm exec vitest run --maxWorkers=4 --minWorkers=4
+          pnpm exec vitest run --maxWorkers=2 --minWorkers=2
           --testTimeout=30000 --hookTimeout=30000 --retry=1
       - name: Node script and harness tests
         shell: bash

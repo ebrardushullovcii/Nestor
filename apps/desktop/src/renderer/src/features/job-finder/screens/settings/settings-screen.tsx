@@ -40,13 +40,18 @@ import {
 import { SettingsApplyingWritingSection } from "./settings-applying-writing-section";
 import { SettingsLeaveGuard } from "./settings-leave-guard";
 import { SettingsRuntimeSummary } from "./settings-runtime-summary";
-import { focusSettingsSection } from "./settings-section-anchor";
+import {
+  focusSettingsSection,
+  SETTINGS_SECTION_LANDING_GAP_PX,
+} from "./settings-section-anchor";
 import { SettingsSupportControls } from "./settings-support-controls";
 import { SettingsUnsavedChangesBar } from "./settings-unsaved-changes-bar";
 import { SettingsWorkspaceControls } from "./settings-workspace-controls";
 
+// Short enough to stay beside the title at 1280px (the header shows its
+// description whole or not at all), and the same words as the skeleton.
 export const SETTINGS_PAGE_DESCRIPTION =
-  "Most settings save as you go: a choice when you pick it, typed text when you pause or leave the field. AI provider and key changes apply when you save them.";
+  "Most settings save as you go. AI provider and key changes apply when you save them.";
 
 // `Application authority` was product vocabulary, not user vocabulary.
 // The boundary and every permission it describes are
@@ -111,12 +116,32 @@ function settingsSectionLandingLine(scroller: HTMLElement): number {
   );
 }
 
+/**
+ * Whether every section shown under a tab has left the scroller's view: all
+ * of them above the landing line, or all below the scroller's bottom edge.
+ */
+function heldTabOutOfView(tabId: string, scroller: HTMLElement): boolean {
+  const elements = settingsSections
+    .filter((section) => section.tabId === tabId)
+    .map((section) => document.getElementById(section.id))
+    .filter((element): element is HTMLElement => element !== null);
+  const first = elements[0];
+  const last = elements.at(-1);
+  if (!first || !last) return false;
+  return (
+    last.getBoundingClientRect().bottom <= settingsSectionLandingLine(scroller) ||
+    first.getBoundingClientRect().top >= scroller.getBoundingClientRect().bottom
+  );
+}
+
 // The sticky section subnav sits over the page scroller. Its wrapped height is
 // layout-dependent (it wraps at native zoom levels and narrow windows), so its
 // scroll clearance is derived from the rendered nav height plus a breathing
 // gap, with a raised fallback that covers the widest realistic wrap before the
 // first measurement lands (and where ResizeObserver is unavailable).
-export const SETTINGS_SUBNAV_BOTTOM_GAP_PX = 12;
+// Matches SETTINGS_SECTION_LANDING_GAP_PX: a jump lands the section heading
+// and its first description line a full line-gap below the band.
+export const SETTINGS_SUBNAV_BOTTOM_GAP_PX = SETTINGS_SECTION_LANDING_GAP_PX;
 export const SETTINGS_SUBNAV_WRAPPED_ROW_HEIGHT_PX = 40;
 export const SETTINGS_SUBNAV_WRAPPED_ROW_GAP_PX = 4;
 export const SETTINGS_SUBNAV_VERTICAL_PADDING_PX = 16;
@@ -314,15 +339,35 @@ export function SettingsScreen(props: {
       frame = 0;
       const held = heldTabIdRef.current;
       const heldFor = performance.now() - heldAtRef.current;
+      const landingLine = settingsSectionLandingLine(scroller);
+      // Within 24px of the end counts: fractional zoom, scroll padding and
+      // the unsaved bar's clearance can leave the last pixels unreachable.
+      const atEnd =
+        scroller.scrollTop > 0 &&
+        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 24;
+      const heldTop = held
+        ? document.getElementById(held)?.getBoundingClientRect().top
+        : undefined;
       // Back at the very top, the first section is in view whatever was
       // clicked before: a held later tab is let go once the click's own
       // scroll has had time to leave the top (it starts within a frame).
+      // At the end, a held tab whose top has scrolled past the line its
+      // click lands on was moved by a later scroll (a jump to the end, a
+      // script), so the last tab is current; a tab too short to reach the
+      // line keeps its hold.
       if (
         held &&
-        held !== settingsTabs[0]?.id &&
-        scroller.scrollTop <= 1 &&
-        heldFor > SETTINGS_HOLD_TOP_RELEASE_MS
+        ((held !== settingsTabs[0]?.id &&
+          scroller.scrollTop <= 1 &&
+          heldFor > SETTINGS_HOLD_TOP_RELEASE_MS) ||
+          heldTabOutOfView(held, scroller) ||
+          (atEnd &&
+            heldTop !== undefined &&
+            heldTop < landingLine - 2 * SETTINGS_SCROLL_SPY_TOLERANCE_PX))
       ) {
+        // A scroll no wheel or pointer caused (a jump to the end, a script)
+        // that moved the held tab's sections out of view ends the hold too:
+        // it left Settings stuck on AI behavior at the bottom of the page.
         heldTabIdRef.current = null;
       } else if (held) {
         // At the top too soon to tell: look again once the window has passed,
@@ -337,9 +382,6 @@ export function SettingsScreen(props: {
         setActiveSectionId(held);
         return;
       }
-      const landingLine = settingsSectionLandingLine(scroller);
-      const atEnd =
-        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
       let current: (typeof settingsSections)[number] | null = null;
       for (const section of settingsSections) {
         const element = document.getElementById(section.id);
@@ -347,7 +389,7 @@ export function SettingsScreen(props: {
         if (element.getBoundingClientRect().top <= landingLine)
           current = section;
       }
-      if (atEnd && scroller.scrollTop > 0) {
+      if (atEnd) {
         const last = settingsSections.at(-1);
         if (last) current = last;
       }
@@ -364,6 +406,11 @@ export function SettingsScreen(props: {
     for (const type of SETTINGS_USER_SCROLL_EVENTS)
       scroller.addEventListener(type, releaseHeldTab, { passive: true });
     window.addEventListener("resize", schedule);
+    // Cards that grow late (a status alert, a loaded diagnostics list) move
+    // the sections without a scroll event; look again when the page resizes.
+    const resized =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    resized?.observe(root);
     // At scrollTop 0 the first section is already active. When returning to
     // a kept Settings page at the top without a hash, reset the active tab.
     if (scroller.scrollTop > 0) schedule();
@@ -377,6 +424,7 @@ export function SettingsScreen(props: {
       for (const type of SETTINGS_USER_SCROLL_EVENTS)
         scroller.removeEventListener(type, releaseHeldTab);
       window.removeEventListener("resize", schedule);
+      resized?.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
   }, []);
@@ -552,7 +600,11 @@ export function SettingsScreen(props: {
         // second row of underlined tabs.
         // Exactly as wide as the cards under it: a negative margin made the
         // band and its rule overhang the column on both sides.
-        className="sticky top-0 z-30 min-w-0 border-b border-(--surface-panel-border) bg-(--background)"
+        // The shadow is an opaque strip of page colour under the rule, so a
+        // card scrolling under the band never shows its corners as a sliver
+        // just below the underline (S5).
+        className="sticky top-0 z-30 min-w-0 border-b border-(--surface-panel-border) bg-(--background) shadow-[0_8px_0_0_var(--background)]"
+        data-settings-subnav
         ref={subnavRef}
       >
         <div

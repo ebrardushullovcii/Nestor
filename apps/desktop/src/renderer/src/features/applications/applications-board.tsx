@@ -401,10 +401,16 @@ function BoardCard(props: {
       }}
       type="button"
     >
-      <span className="truncate font-semibold" title={row.company}>
+      <span
+        className="line-clamp-2 font-semibold wrap-break-word"
+        title={row.company}
+      >
         {row.company}
       </span>
-      <span className="truncate text-foreground-soft" title={row.title}>
+      <span
+        className="line-clamp-2 text-foreground-soft wrap-break-word"
+        title={row.title}
+      >
         {row.title}
       </span>
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">

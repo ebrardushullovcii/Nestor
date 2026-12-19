@@ -152,13 +152,10 @@ export function syncFitContext(
       AND NOT ${ACTIVE_OR_OPEN_APPLICATION}
       AND j.fit_stale <> 4 AND NOT ${READY_FOR_FIT}`).run();
   } else {
-    sql(`UPDATE jobs AS j SET fit_stale=CASE
-        WHEN j.fit_stale = 5 THEN 5
-        WHEN j.fit_stale IN (1,2) THEN j.fit_stale
-        ELSE 4
-      END
+    sql(`UPDATE jobs AS j SET fit_stale=4
       WHERE j.fit_score>=0 AND j.stage IN ('found','hidden')
       AND j.hide_owner IS NOT 'closed_listing'
+      AND j.fit_stale NOT IN (1, 2, 4, 5)
       AND NOT ${ALWAYS_TERMINAL_FIT_OUTCOME}
       AND NOT ${ACTIVE_OR_OPEN_APPLICATION}`).run();
   }

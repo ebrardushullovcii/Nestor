@@ -13,9 +13,11 @@ import {
 } from "@renderer/components/ui/select";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import {
+  OPENINGS_PAGER_BUTTON_CLASS,
   openingKey,
   postedDate,
   type useOpeningActions,
+  useStableOpeningsPager,
 } from "./source-openings";
 
 type Preview = JobCommandOutput<"preview_source_lead">;
@@ -265,6 +267,11 @@ export function CheckedOpenings({
   );
   const start = current * PAGE;
   const end = Math.min(start + PAGE, list.length);
+  const pager = useStableOpeningsPager(
+    current,
+    list.length > PAGE,
+    [filter, period, query, focus?.key ?? ""].join("\u0000"),
+  );
   function show(value: Filter) {
     setFilter(value);
     setFocus(null);
@@ -399,8 +406,8 @@ export function CheckedOpenings({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <SegmentedControl<Filter>
               label="Show openings"
-              className="h-auto flex-wrap"
-              segmentClassName="h-7 px-2"
+              className="flex-wrap"
+              size="toolbar"
               value={filter}
               onValueChange={show}
               options={[
@@ -454,6 +461,53 @@ export function CheckedOpenings({
               <span className="wrap-anywhere">{focus.name}</span>
             </div>
           )}
+          {/* The pager sits above the rows: a short last page then leaves
+              no reserved blank below it, and Previous and Next never move. */}
+          {list.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span
+                className="min-w-0 flex-1 text-xs text-foreground-muted tabular-nums"
+                role="status"
+              >
+                {/* The range never breaks across lines ("11–12 of 12"). */}
+                <span className="whitespace-nowrap">
+                  {start + 1}–{end} of {list.length.toLocaleString()}
+                </span>
+                {grouped
+                  ? ` ${list.length === 1 ? "title" : "titles"} · ${matches.length.toLocaleString()} postings`
+                  : ""}
+              </span>
+              {list.length > PAGE && (
+                // Never split: Previous and Next stay put from page to page.
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={OPENINGS_PAGER_BUTTON_CLASS}
+                    disabled={busy || !current}
+                    onClick={(event) => {
+                      pager.hold(event.currentTarget);
+                      setPage(current - 1);
+                    }}
+                  >
+                    Previous openings
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={OPENINGS_PAGER_BUTTON_CLASS}
+                    disabled={busy || end === list.length}
+                    onClick={(event) => {
+                      pager.hold(event.currentTarget);
+                      setPage(current + 1);
+                    }}
+                  >
+                    Next openings
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
           {!list.length ? (
             <p role="status">
               {terms.length || period !== "any" || focus
@@ -465,7 +519,7 @@ export function CheckedOpenings({
                     : "All these openings are already saved."}
             </p>
           ) : (
-            <ul className="divide-y divide-(--surface-panel-border)">
+            <ul className="content-start divide-y divide-(--surface-panel-border)">
               {list.slice(start, end).map((group) => {
                 const { row, id, pick } = group[0]!;
                 const { key, title, site, url } = row;
@@ -494,9 +548,17 @@ export function CheckedOpenings({
                           setPage(0);
                         }}
                       >
-                        <span className="grid min-w-0 flex-1 gap-0.5 wrap-anywhere">
-                          <span className="font-medium">{title}</span>
-                          <span className="text-xs font-normal text-foreground-muted">
+                        <span className="grid min-w-0 flex-1 gap-0.5">
+                          <span
+                            className="line-clamp-2 font-medium wrap-break-word"
+                            title={title}
+                          >
+                            {title}
+                          </span>
+                          <span
+                            className="truncate text-xs font-normal text-foreground-muted"
+                            title={[site.label, ...places].join(" · ")}
+                          >
                             {[
                               site.label,
                               places.slice(0, 3).join(" · "),
@@ -525,25 +587,31 @@ export function CheckedOpenings({
                 const name = duplicate
                   ? locationName + " · " + url
                   : locationName;
+                const meta = [
+                  site.label,
+                  row.location,
+                  row.previous
+                    ? "From an earlier check"
+                    : row.unverified && "Unverified link",
+                  row.posted == null ? "Date unknown" : postedDate(row.postedAt),
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 const info = (
-                  <span className="grid min-w-0 gap-0.5 wrap-anywhere">
-                    <span className="font-medium">{title}</span>
+                  <span className="grid min-w-0 gap-0.5">
                     <span
-                      className="text-xs text-foreground-muted"
-                      title={site.url}
+                      className="line-clamp-2 font-medium wrap-break-word"
+                      title={title}
                     >
-                      {[
-                        site.label,
-                        row.location,
-                        row.previous
-                          ? "From an earlier check"
-                          : row.unverified && "Unverified link",
-                        row.posted == null
-                          ? "Date unknown"
-                          : postedDate(row.postedAt),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+                      {title}
+                    </span>
+                    {/* Single-line meta keeps every page row the same height;
+                        the full multi-city list is on hover. */}
+                    <span
+                      className="truncate text-xs text-foreground-muted"
+                      title={`${meta}\n${site.url}`}
+                    >
+                      {meta}
                     </span>
                     {duplicate && (
                       <span className="text-xs text-foreground-muted">
@@ -608,39 +676,6 @@ export function CheckedOpenings({
                 );
               })}
             </ul>
-          )}
-          {list.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className="mr-auto text-xs text-foreground-muted"
-                role="status"
-              >
-                {start + 1}–{end} of {list.length.toLocaleString()}
-                {grouped
-                  ? ` ${list.length === 1 ? "title" : "titles"} · ${matches.length.toLocaleString()} postings`
-                  : ""}
-              </span>
-              {list.length > PAGE && (
-                <>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy || !current}
-                    onClick={() => setPage(current - 1)}
-                  >
-                    Previous openings
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || end === list.length}
-                    onClick={() => setPage(current + 1)}
-                  >
-                    Next openings
-                  </Button>
-                </>
-              )}
-            </div>
           )}
         </>
       )}

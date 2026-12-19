@@ -18,6 +18,7 @@ import {
 } from "./settings-ai-provider-form";
 import { SettingsAiSpendSummary } from "./settings-ai-spend-summary";
 import { sentInLastThirtyDays } from "@renderer/features/home/home-sent";
+import { announceAiProviderStateChanged } from "../../components/ai-connection-status";
 
 function normalizeStageOverrides(
   overrides: AiStageOverrides,
@@ -192,7 +193,7 @@ export function SettingsAiProviderSection() {
 
     if (trimmedKey && !currentState.encryptionAvailable) {
       setErrorMessage(
-        "OS keychain encryption is unavailable here, so API keys cannot be saved in-app. Configure NESTOR_AI_API_KEY in .env.local instead.",
+        "OS keychain encryption is unavailable here, so API keys cannot be saved in-app. Set NESTOR_AI_API_KEY in your environment instead.",
       );
       return false;
     }
@@ -232,6 +233,7 @@ export function SettingsAiProviderSection() {
           apiKey: trimmedKey,
         });
         setState(afterKey);
+        announceAiProviderStateChanged();
         if (keyRevisionRef.current === saveKeyRevision) {
           setApiKeyInput("");
         }
@@ -246,6 +248,7 @@ export function SettingsAiProviderSection() {
       if (draftChanged || currentState.settings.configuredInApp) {
         const next = await aiBridge.updateSettings(settingsPayload);
         setState(next);
+        announceAiProviderStateChanged();
         if (draftRevisionRef.current === saveDraftRevision) {
           setDraft(seedDraftFromState(next));
         }
@@ -353,9 +356,10 @@ export function SettingsAiProviderSection() {
       draftRevisionRef.current += 1;
       keyRevisionRef.current += 1;
       setState(next);
+      announceAiProviderStateChanged();
       setDraft(seedDraftFromState(next));
       setApiKeyInput("");
-      setStatusMessage("Reverted to .env.local / built-in defaults.");
+      setStatusMessage("Reverted to default settings.");
     } catch (reason) {
       setErrorMessage(
         reason instanceof Error
@@ -379,6 +383,7 @@ export function SettingsAiProviderSection() {
         apiKey: apiKeyInput.trim(),
       });
       setState(next);
+      announceAiProviderStateChanged();
       if (keyRevisionRef.current === saveKeyRevision) {
         setApiKeyInput("");
       }
@@ -402,6 +407,7 @@ export function SettingsAiProviderSection() {
         providerId: draft.providerId,
       });
       setState(next);
+      announceAiProviderStateChanged();
       setStatusMessage("Saved API key removed from OS keychain.");
     } catch (reason) {
       setErrorMessage(

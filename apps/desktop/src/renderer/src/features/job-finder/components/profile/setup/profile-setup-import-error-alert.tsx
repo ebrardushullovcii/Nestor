@@ -82,20 +82,29 @@ export function ProfileSetupImportErrorAlert(props: {
   return (
     <div
       className={cn(
-        "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) p-3 text-sm leading-6 text-(--warning-text) scroll-mt-4 sm:scroll-mt-[4rem] xl:scroll-mt-[4rem]",
+        "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground scroll-mt-4 sm:scroll-mt-[4rem] xl:scroll-mt-[4rem]",
         props.className,
       )}
       data-profile-setup-import-error
       ref={ref}
       role="alert"
     >
-      <div className="grid min-w-0 flex-1 basis-80 gap-1">
-        <p>{message}</p>
-        {kept ? (
-          <p className="font-medium" data-profile-setup-import-kept-resume>
-            {kept}
-          </p>
-        ) : null}
+      <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
+        <span
+          aria-hidden="true"
+          className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+        />
+        <div className="grid min-w-0 flex-1 gap-1">
+          <p>{message}</p>
+          {kept ? (
+            <p
+              className="font-medium text-foreground-soft"
+              data-profile-setup-import-kept-resume
+            >
+              {kept}
+            </p>
+          ) : null}
+        </div>
       </div>
       {props.actions || props.onDismiss ? (
         <div className="flex shrink-0 items-center gap-2">

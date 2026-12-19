@@ -214,7 +214,7 @@ export function ActivityPanel(props: {
   }
 
   return (
-    <div className="grid gap-4">
+    <div className="grid gap-4 pb-3">
       {props.feed.requestRejected ? (
         <p
           className="px-1 text-(length:--text-small) text-foreground-soft"

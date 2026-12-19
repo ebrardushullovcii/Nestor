@@ -1,10 +1,21 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import {
+  PINNED_DOGFOOD_INVARIANT_IDS,
   checkDocumentedPnpmScripts,
   checkDogfoodInvariants,
+  checkGlobalsCssContract,
+  checkRendererUiDesignLint,
+  checkUiDesignRuleDocHooks,
+  checkUiDesignRules,
   countTextLines,
   evaluateMonolithRatchet,
   extractDocumentedPnpmScripts,
@@ -328,6 +339,255 @@ describe("check-structure documented pnpm scripts and dogfood invariants", () =>
       expect(statusProblems.some((p) => p.includes("DOGFOOD_STATUSES"))).toBe(
         true,
       );
+      expect(
+        statusProblems.some((p) =>
+          p.includes("gate_c_primary_title_truncation"),
+        ),
+      ).toBe(true);
+      expect(
+        statusProblems.some((p) =>
+          p.includes("gate_c_surface_calm_and_toolbar_budget"),
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("check-structure UI design rules & globals.css contract", () => {
+  test("passes doc hooks and restored globals.css scale + WCAG contrast contract on the real repo", () => {
+    expect(PINNED_DOGFOOD_INVARIANT_IDS).toHaveLength(37);
+    expect(checkUiDesignRuleDocHooks()).toEqual([]);
+    expect(checkGlobalsCssContract()).toEqual([]);
+  });
+
+  test("fails when docs/UI_DESIGN_RULES.md or AGENTS.md reference is missing", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "nestor-ui-doc-"));
+    try {
+      writeFileSync(path.join(tempDir, "AGENTS.md"), "# Nestor\n", "utf8");
+      const problems = checkUiDesignRuleDocHooks(tempDir);
+      expect(problems).toHaveLength(2);
+      expect(problems[0]).toContain("docs/UI_DESIGN_RULES.md");
+      expect(problems[1]).toContain("AGENTS.md");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("catches globals.css off-scale text size, off-scale radius, and low-contrast palette tokens", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "nestor-ui-css-"));
+    try {
+      const stylesDir = path.join(
+        tempDir,
+        "apps/desktop/src/renderer/src/styles",
+      );
+      mkdirSync(stylesDir, { recursive: true });
+      const realCss = path.join(
+        process.cwd(),
+        "apps/desktop/src/renderer/src/styles/globals.css",
+      );
+      const original = readFileSync(realCss, "utf8");
+      const broken = original
+        .replace("--text-small: 0.8125rem;", "--text-small: 0.9375rem;")
+        .replace("--radius-field: 0.375rem;", "--radius-field: 0.5rem;")
+        .replace("--muted-foreground: #5c5750;", "--muted-foreground: #d8d4cd;");
+      writeFileSync(path.join(stylesDir, "globals.css"), broken, "utf8");
+
+      const problems = checkGlobalsCssContract(tempDir);
+      expect(problems.some((p) => p.includes("--text-small"))).toBe(true);
+      expect(problems.some((p) => p.includes("--radius-field"))).toBe(true);
+      expect(problems.some((p) => p.includes("--muted-foreground"))).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces T3, K1, C1/C2, and X2 lint rules accurately without false positives", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "nestor-ui-lint-"));
+    try {
+      const rendererSrc = path.join(tempDir, "apps/desktop/src/renderer/src");
+      mkdirSync(path.join(rendererSrc, "features/shortlisted"), {
+        recursive: true,
+      });
+      mkdirSync(path.join(rendererSrc, "features/job-finder/components"), {
+        recursive: true,
+      });
+      mkdirSync(path.join(rendererSrc, "features/live-assistant/session"), {
+        recursive: true,
+      });
+      mkdirSync(path.join(rendererSrc, "components/ui"), { recursive: true });
+      mkdirSync(path.join(rendererSrc, "styles"), { recursive: true });
+
+      // 1) Violations in Job Finder code
+      writeFileSync(
+        path.join(rendererSrc, "features/shortlisted/bad-ui.tsx"),
+        [
+          "export function BadUi() {",
+          '  return (',
+          '    <div className="[&_[data-slot=button].h-8]:h-7 text-[15px] leading-[1.3]">',
+          '      <Button className="h-11 px-4" onClick={() => console.log(1 > 0)}>Save</Button>',
+          '      <Input className={cn("h-7 w-40")} />',
+          '      <div className="rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-4 py-3 text-(--warning-text)">Banner</div>',
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(rendererSrc, "features/job-finder/components/bad.css"),
+        ".tiny { font-size: 9px; }\n.odd { font-size: 15px; }\n.ok { font-size: 14px; }\n",
+        "utf8",
+      );
+
+      // 2) Benign code that MUST NOT false-positive
+      writeFileSync(
+        path.join(rendererSrc, "features/shortlisted/good-ui.tsx"),
+        [
+          "// Comments mentioning text-[15px] and h-11 are ignored",
+          "export function GoodUi() {",
+          "  return (",
+          '    <header className="flex h-11 min-h-11 items-center">',
+          '      <span className="skeleton h-7 w-72" />',
+          '      <Input className="min-h-11 file:h-7" />',
+          '      <Button size="sm" className="min-h-11">Ok</Button>',
+          '      <span className="inline-flex rounded-full bg-(--warning-surface) px-2 text-xs text-(--warning-text)">3</span>',
+          "    </header>",
+          "  );",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(rendererSrc, "features/job-finder/components/status-badge.tsx"),
+        'export const TONES = { warning: "bg-(--warning-surface) text-(--warning-text)" };\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(rendererSrc, "components/ui/textarea.tsx"),
+        'export const cls = "leading-[1.45] file:h-7";\n',
+        "utf8",
+      );
+
+      // 3) Live Assistant (Vigan's module) reports non-blocking warning ONLY
+      writeFileSync(
+        path.join(rendererSrc, "features/live-assistant/session/round.tsx"),
+        'export const cls = "text-[11px] text-[15px]";\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(rendererSrc, "styles/live-assistant.css"),
+        ".chip { font-size: 11px; }\n",
+        "utf8",
+      );
+
+      const res = checkRendererUiDesignLint(tempDir);
+      expect(res.problems.some((p) => p.includes("text-[15px]"))).toBe(true);
+      expect(res.problems.some((p) => p.includes("leading-[1.3]"))).toBe(true);
+      expect(
+        res.problems.some((p) => p.includes("[&_[data-slot=button].h-8]:h-7")),
+      ).toBe(true);
+      expect(
+        res.problems.some((p) => p.includes("h-11") && p.includes("<Button>")),
+      ).toBe(true);
+      expect(
+        res.problems.some((p) => p.includes("h-7") && p.includes("<Input>")),
+      ).toBe(true);
+      expect(res.problems.some((p) => p.includes("[C1/C2]"))).toBe(true);
+      expect(res.problems.some((p) => p.includes("font-size: 9px"))).toBe(true);
+      expect(res.problems.some((p) => p.includes("font-size: 15px"))).toBe(true);
+
+      // Benign files & components/ui & live-assistant must NOT appear in problems
+      expect(res.problems.some((p) => p.includes("good-ui.tsx"))).toBe(false);
+      expect(res.problems.some((p) => p.includes("status-badge.tsx"))).toBe(
+        false,
+      );
+      expect(res.problems.some((p) => p.includes("components/ui"))).toBe(false);
+      expect(res.problems.some((p) => p.includes("live-assistant"))).toBe(
+        false,
+      );
+
+      // Live Assistant produces non-blocking informational warning
+      expect(res.warnings).toHaveLength(1);
+      expect(res.warnings[0]).toContain("Live Assistant");
+
+      // Full checkUiDesignRules aggregates doc + globals + lint problems cleanly
+      const fullRes = checkUiDesignRules(tempDir);
+      expect(fullRes.problems.length).toBeGreaterThan(res.problems.length);
+      expect(fullRes.warnings).toHaveLength(1);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces static C2 multi-line amber <p> prose lint without false positives on compact alerts/hints or Live Assistant", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "nestor-ui-c2-prose-"));
+    try {
+      const rendererSrc = path.join(tempDir, "apps/desktop/src/renderer/src");
+      mkdirSync(path.join(rendererSrc, "features/job-finder/screens/settings"), {
+        recursive: true,
+      });
+      mkdirSync(path.join(rendererSrc, "features/live-assistant/session"), {
+        recursive: true,
+      });
+
+      writeFileSync(
+        path.join(
+          rendererSrc,
+          "features/job-finder/screens/settings/bad-amber-prose.tsx",
+        ),
+        [
+          "export function BadAmberProse({ warningCopy }: { warningCopy: string }) {",
+          "  return (",
+          "    <div>",
+          '      <p className="text-sm leading-6 text-(--warning-text)" role="status">{warningCopy}</p>',
+          '      <p className="text-sm text-(--warning-text)" role="status">This mode allows aggressive resume rewriting across every section and requires manual review before applying to employers.</p>',
+          '      <p className="text-sm text-(--warning-text)">Unmarked body-size amber prose paragraph.</p>',
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      writeFileSync(
+        path.join(
+          rendererSrc,
+          "features/job-finder/screens/settings/good-amber-compact.tsx",
+        ),
+        [
+          "export function GoodAmberCompact({ error }: { error: string }) {",
+          "  return (",
+          "    <div>",
+          '      <p role="alert" className="text-sm leading-6 text-(--warning-text)">{error}</p>',
+          '      <p className="text-xs leading-5 text-(--warning-text)">Compact form hint about adding a currency code before matching.</p>',
+          '      <p className="text-sm leading-6 text-(--warning-text)" role="status">Choose at least one so searches know what to look for.</p>',
+          '      <p className="rounded-(--radius-field) border-l-2 border-(--warning-text) bg-(--surface-well) px-3 py-2 text-sm leading-5 text-foreground" role="status">Calm neutral well warning prose with accent bar.</p>',
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // Live Assistant (X2) must never fail CI
+      writeFileSync(
+        path.join(rendererSrc, "features/live-assistant/session/call-setup.tsx"),
+        'export function CallSetup() { return <p className="pb-3 text-sm text-(--warning-text)">Live assistant warning</p>; }\n',
+        "utf8",
+      );
+
+      const res = checkRendererUiDesignLint(tempDir);
+      const c2Hits = res.problems.filter((p) => p.includes("[C2]"));
+      expect(c2Hits).toHaveLength(3);
+      expect(res.problems.some((p) => p.includes("good-amber-compact.tsx"))).toBe(
+        false,
+      );
+      expect(res.problems.some((p) => p.includes("live-assistant"))).toBe(false);
+
+      // Real repo passes with 0 lint problems
+      expect(checkRendererUiDesignLint().problems).toEqual([]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

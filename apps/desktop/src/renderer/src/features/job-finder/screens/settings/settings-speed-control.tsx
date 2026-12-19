@@ -389,15 +389,17 @@ export function SettingsSpeedControl({
       description="How much Job Finder does at once while it searches and applies."
       footer={
         <div className="grid gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="min-w-0 flex-1 text-(length:--text-small) leading-5 text-foreground-soft">
+          {/* The disclosure sits under the paragraph it expands, aligned to
+              its text, instead of floating mid-height beside four lines. */}
+          <div className="grid justify-items-start gap-1">
+            <p className="min-w-0 text-(length:--text-small) leading-5 text-foreground-soft">
               {describeSpeedLimits(previewLimits)}{" "}
               {memoryComparisonSentence(previewLimits, isExactStandard)}
             </p>
             <button
               aria-controls={customPanelId}
               aria-expanded={customOpen}
-              className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 text-(length:--text-small) font-medium text-primary outline-none hover:bg-accent focus-ring"
+              className="-ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 text-(length:--text-small) font-medium text-primary outline-none hover:bg-accent focus-ring"
               onClick={() => setCustomOpen((open) => !open)}
               type="button"
             >
@@ -533,7 +535,7 @@ export function SettingsSpeedControl({
 
           {aboveStandard ? (
             <p
-              className="rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-(length:--text-small) leading-5 text-(--warning-text)"
+              className="rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
               role="note"
             >
               {effectiveLabel} uses more memory and spends your AI limits

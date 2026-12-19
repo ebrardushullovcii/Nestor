@@ -359,7 +359,7 @@ function EmployerAnswerEditor(props: {
       <label className="grid gap-1 text-(length:--text-small) text-foreground-soft">
         Later forms use it for
         <select
-          className="h-9 min-w-0 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2 text-foreground"
+          className="h-8 min-w-0 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2 text-foreground"
           disabled={busy}
           onChange={(event) => setUse(event.target.value as EmployerAnswerUse)}
           value={use}

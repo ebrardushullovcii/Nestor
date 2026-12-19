@@ -54,7 +54,7 @@ function keyStatusLabel(
     ) {
       return {
         text: "Optional for bundled route",
-        tone: "active" as const,
+        tone: "neutral" as const,
         hasSavedKey: false,
       };
     }
@@ -72,8 +72,10 @@ function keyStatusLabel(
     };
   }
   return {
-    text: `Using .env.local (${entry.maskedKey ?? "configured"})`,
-    tone: "active" as const,
+    // Desktop wording: the key comes from the app's environment, not from a
+    // file a person is expected to know about. Neutral, not the info blue.
+    text: `Using an environment key (${entry.maskedKey ?? "configured"})`,
+    tone: "neutral" as const,
     hasSavedKey: false,
   };
 }
@@ -155,7 +157,7 @@ export function SettingsAiProviderForm({
             {state.effective.source === "in_app"
               ? "Active configuration comes from your in-app settings."
               : state.effective.source === "env"
-                ? "Active configuration currently falls back to .env.local."
+                ? "Active configuration currently uses your environment settings."
                 : "Using default OpenCode Go route."}
           </p>
         </div>
@@ -354,7 +356,7 @@ export function SettingsAiProviderForm({
               onChange={(event) => onApiKeyInputChange(event.target.value)}
             />
             <Button
-              size="sm"
+              size="default"
               variant="outline"
               disabled={
                 savingKey || !apiKeyInput.trim() || !state.encryptionAvailable
@@ -366,7 +368,7 @@ export function SettingsAiProviderForm({
             </Button>
             {activeKeyInfo.hasSavedKey ? (
               <Button
-                size="sm"
+                size="default"
                 variant="ghost"
                 disabled={savingKey}
                 onClick={onClearKey}
@@ -378,7 +380,7 @@ export function SettingsAiProviderForm({
           {!state.encryptionAvailable ? (
             <p className="text-xs text-(--warning-text)">
               OS keychain encryption is unavailable here, so keys cannot be
-              saved in-app. Configure NESTOR_AI_API_KEY in .env.local instead.
+              saved in-app. Set NESTOR_AI_API_KEY in your environment instead.
             </p>
           ) : (
             <p className="text-xs text-muted-foreground">
@@ -438,7 +440,7 @@ export function SettingsAiProviderForm({
             disabled={saving}
             onClick={onResetToEnv}
           >
-            Use .env.local defaults
+            Use default settings
           </Button>
         ) : null}
         {hasUnsavedChanges && !saving ? (

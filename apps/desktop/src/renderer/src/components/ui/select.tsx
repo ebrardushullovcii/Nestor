@@ -25,7 +25,7 @@ function SelectValue({
 /**
  * `toolbar` is the published 32px ambient-chrome box shared with
  * `Button size="toolbar"` and `Input size="toolbar"`, so a toolbar row stops
- * mixing an `h-9` select with `h-8` segments. `default` stays the 44px form
+ * mixing an `h-9` select with `h-8` segments. `default` stays the 40px form
  * field paired with `Button size="field"`; `sm` is retained unchanged.
  */
 function SelectTrigger({

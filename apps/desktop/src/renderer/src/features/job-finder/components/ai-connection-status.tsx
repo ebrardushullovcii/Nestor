@@ -58,7 +58,7 @@ export function describeAiConnectionState(
     const sourceNote =
       state.effective.source === "in_app"
         ? "configured in Settings"
-        : "configured via .env.local";
+        : "configured from environment";
 
     if (!model && effective.providerId === "custom") {
       return {
@@ -81,7 +81,7 @@ export function describeAiConnectionState(
     const keyPhrase =
       state.effective.keySource === "keychain"
         ? "API key in OS keychain"
-        : "API key from .env.local";
+        : "API key from environment";
     return {
       kind: "in_app",
       tone: "ready",
@@ -98,7 +98,7 @@ export function describeAiConnectionState(
     return {
       kind: "env",
       tone: "ready",
-      summary: `AI: ${routeLabel} — configured via .env.local with ${keyPhrase}.`,
+      summary: `AI: ${routeLabel} — configured from environment with ${keyPhrase}.`,
       actionLabel: "Settings > AI",
     };
   }
@@ -112,14 +112,45 @@ export function describeAiConnectionState(
 }
 
 /**
+ * Fired in this window when Settings saves the AI provider, a key, or clears
+ * one, so every surface that reads the connection (the Assistant's setup
+ * notice, Home, guided setup) re-reads it instead of keeping the state it
+ * read at mount and contradicting Settings.
+ */
+export const AI_PROVIDER_STATE_CHANGED_EVENT = "nestor:ai-provider-state-changed";
+
+export function announceAiProviderStateChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(AI_PROVIDER_STATE_CHANGED_EVENT));
+}
+
+/**
  * Reads the current AI provider control state from the desktop bridge without
  * running any network check or mutating settings. Returns null when the bridge
  * is unavailable (such as in isolated unit tests).
+ *
+ * The same state Settings shows: it is read again when Settings saves a
+ * change, when the window regains focus, and whenever `refreshKey` changes
+ * (a caller passes what it already watches, such as the Assistant's status).
  */
-export function useAiConnectionState(): AiProviderControlState | null {
+export function useAiConnectionState(
+  refreshKey?: unknown,
+): AiProviderControlState | null {
   const aiBridge =
     typeof window !== "undefined" ? window.nestor?.ai : undefined;
   const [state, setState] = useState<AiProviderControlState | null>(null);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const reread = () => setRevision((current) => current + 1);
+    window.addEventListener(AI_PROVIDER_STATE_CHANGED_EVENT, reread);
+    window.addEventListener("focus", reread);
+    return () => {
+      window.removeEventListener(AI_PROVIDER_STATE_CHANGED_EVENT, reread);
+      window.removeEventListener("focus", reread);
+    };
+  }, []);
 
   useEffect(() => {
     if (!aiBridge?.getState) return undefined;
@@ -130,12 +161,12 @@ export function useAiConnectionState(): AiProviderControlState | null {
         if (active) setState(next);
       })
       .catch(() => {
-        if (active) setState(null);
+        // Keep the last good read: a failed re-read is not a missing key.
       });
     return () => {
       active = false;
     };
-  }, [aiBridge]);
+  }, [aiBridge, revision, refreshKey]);
 
   return state;
 }
@@ -163,7 +194,8 @@ export function AiConnectionStatus(props: {
     <div
       className={cn(
         "flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-(length:--text-small) leading-5",
-        isWarning ? "text-(--warning-text)" : "text-foreground-soft",
+        // A warning reads in body text beside its 6px dot, not amber (C2).
+        isWarning ? "text-foreground" : "text-foreground-soft",
         props.className,
       )}
       data-ai-connection-status={presentation.kind}
@@ -175,8 +207,8 @@ export function AiConnectionStatus(props: {
         <span
           aria-hidden="true"
           className={cn(
-            "size-2 shrink-0 rounded-full",
-            isWarning ? "bg-(--warning-text)" : "bg-(--info-text)",
+            "shrink-0 rounded-full",
+            isWarning ? "size-1.5 bg-(--warning-text)" : "size-2 bg-(--info-text)",
           )}
         />
         <span className="min-w-0">{presentation.summary}</span>

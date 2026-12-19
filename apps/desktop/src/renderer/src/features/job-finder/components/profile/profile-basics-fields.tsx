@@ -224,7 +224,7 @@ export function ProfileBasicsFields(props: {
             </FieldLabel>
             <ProfileInput
               id={fieldId("preferred-name")}
-              placeholder="Full name to use on resumes and applications"
+              placeholder="Name on resumes"
               {...register("identity.preferredDisplayName")}
             />
           </Field>

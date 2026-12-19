@@ -150,13 +150,17 @@ export function ProfileSetupSummaryCards(props: {
           ) : null}
           {props.interruptedImportMessage ? (
             <div
-              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) p-3 text-sm leading-6 text-(--warning-text)"
+              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
               data-profile-setup-import-interrupted
               role="status"
             >
-              <p className="min-w-0 flex-1 basis-80">
-                {props.interruptedImportMessage}
-              </p>
+              <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
+                <span
+                  aria-hidden="true"
+                  className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                />
+                <p className="min-w-0 flex-1">{props.interruptedImportMessage}</p>
+              </div>
               {props.onRetryInterruptedImport &&
               props.interruptedImportFileName ? (
                 <Button
@@ -885,7 +889,7 @@ export function ProfileSetupReviewQueueCard(props: {
                         </div>
                       ) : null}
                       {item.status === "pending" ? (
-                        <div className="mt-3 flex flex-wrap gap-2">
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
                           <Button
                             aria-controls={
                               isUnsavedRecordSuggestion(item, props.profile)
@@ -950,6 +954,10 @@ export function ProfileSetupReviewQueueCard(props: {
                                 props.isReviewItemPending(item.id)
                               }
                               pending={isRowReviewActionPending}
+                              // The quiet way out sits at the row's far end,
+                              // on the same line or wrapped, never as a stray
+                              // button under the first one.
+                              className="ml-auto"
                               onClick={() =>
                                 applyReviewAction(item.id, "dismiss")
                               }

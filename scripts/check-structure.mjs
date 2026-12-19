@@ -1,5 +1,11 @@
 import fs from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -627,6 +633,808 @@ export function checkDocumentedPnpmScripts({
   return problems;
 }
 
+export const PINNED_DOGFOOD_INVARIANT_IDS = Object.freeze([
+  "gate_a_workload_overlap",
+  "gate_a_main_event_loop_stalls",
+  "gate_a_interaction_p95",
+  "gate_a_window_responding",
+  "gate_a_dropdown_stability",
+  "gate_a_daily_run_honest_progress",
+  "gate_a_memory_and_process_ceiling",
+  "gate_a_no_focus_theft",
+  "gate_a_cls_and_header_stability",
+  "gate_b_01_applying_controls",
+  "gate_b_03_needs_you_uppercase_choice",
+  "gate_b_04_05_uncertain_sends_order_and_isolation",
+  "gate_b_07_shortlisted_click_to_edit",
+  "gate_b_08_needs_you_skip_grammar",
+  "gate_b_09_shortlisted_changes_persistence",
+  "gate_b_12_profile_suggestions_clean_and_focus",
+  "gate_b_18_settings_tab_scroll_spy",
+  "gate_b_transition_stability",
+  "gate_c_10_shortlisted_paper_height",
+  "gate_c_11_applications_stage_pills",
+  "gate_c_16_profile_background_structure",
+  "gate_c_no_raw_dev_text",
+  "gate_c_count_agreement_and_banners",
+  "gate_c_overflow_and_wheel_scroll",
+  "gate_c_control_occlusion",
+  "gate_c_list_paint_and_packing",
+  "gate_c_scroll_void",
+  "gate_c_control_geometry_and_dividers",
+  "gate_c_text_contrast",
+  "gate_c_primary_title_truncation",
+  "gate_c_surface_calm_and_toolbar_budget",
+  "gate_d_smoothness_clip",
+  "gate_e_resume_copy_audit",
+  "gate_f_restart_persistence",
+  "gate_f_companion_sync_and_staleness",
+  "gate_f_live_assistant_shell",
+  "gate_f_in_flight_nav_survival",
+]);
+
+function hexLuminance(hex) {
+  const channels = [1, 3, 5].map((index) => {
+    const channel = Number.parseInt(hex.slice(index, index + 2), 16) / 255;
+    return channel <= 0.03928
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function hexContrast(a, b) {
+  const x = hexLuminance(a);
+  const y = hexLuminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+function extractCssScope(css, selector) {
+  const start = css.indexOf(selector);
+  if (start < 0) return null;
+  const openBrace = css.indexOf("{", start);
+  if (openBrace < 0) return null;
+  let depth = 1;
+  let i = openBrace + 1;
+  while (i < css.length && depth > 0) {
+    if (css[i] === "{") depth += 1;
+    else if (css[i] === "}") depth -= 1;
+    i += 1;
+  }
+  return depth === 0 ? css.slice(start, i) : null;
+}
+
+function readHexToken(scope, name) {
+  const m = scope.match(
+    new RegExp(`(?:^|\\n)\\s*${escapeRegExp(name)}\\s*:\\s*(#[0-9a-f]{6})\\s*;`, "i"),
+  );
+  return m ? m[1].toLowerCase() : null;
+}
+
+/**
+ * Verifies `docs/UI_DESIGN_RULES.md` exists and is referenced in `AGENTS.md`.
+ */
+export function checkUiDesignRuleDocHooks(cwd = rootDir) {
+  const problems = [];
+  const rulesPath = path.join(cwd, "docs/UI_DESIGN_RULES.md");
+  const agentsPath = path.join(cwd, "AGENTS.md");
+  if (!existsSync(rulesPath)) {
+    problems.push("Missing canonical UI design spec: docs/UI_DESIGN_RULES.md");
+  }
+  if (!existsSync(agentsPath)) {
+    problems.push("Missing AGENTS.md for UI design rules hook verification");
+  } else {
+    const agents = readFileSync(agentsPath, "utf8");
+    if (!agents.includes("docs/UI_DESIGN_RULES.md")) {
+      problems.push(
+        "AGENTS.md must reference docs/UI_DESIGN_RULES.md as a permanent UI rule hook",
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * Restores the `globals.css` design-token contract (7-step type scale,
+ * 4-step radius scale, light/dark color-scheme & WCAG contrast floors).
+ */
+export function checkGlobalsCssContract(cwd = rootDir) {
+  const relPath = "apps/desktop/src/renderer/src/styles/globals.css";
+  const fullPath = path.join(cwd, relPath);
+  if (!existsSync(fullPath)) {
+    return [`Missing renderer design token stylesheet: ${relPath}`];
+  }
+  const css = readFileSync(fullPath, "utf8").replace(/\r\n/g, "\n");
+  const problems = [];
+
+  const themeBlock = extractCssScope(css, "@theme {");
+  const rootScope = extractCssScope(css, ":root {");
+  const darkScope = extractCssScope(css, ':root,\n:root[data-theme="dark"]');
+  const lightScope = extractCssScope(css, ':root[data-theme="light"]');
+
+  if (!themeBlock) problems.push(`${relPath}: missing @theme { ... } block`);
+  if (!rootScope) problems.push(`${relPath}: missing :root { ... } block`);
+  if (!darkScope) {
+    problems.push(`${relPath}: missing :root, :root[data-theme="dark"] scope`);
+  }
+  if (!lightScope) {
+    problems.push(`${relPath}: missing :root[data-theme="light"] scope`);
+  }
+  if (problems.length > 0) return problems;
+
+  const allowedTypePx = [12, 13, 14, 16, 19, 24, 30];
+  const remToPx = (remStr) => {
+    const m = /^([\d.]+)rem$/.exec(String(remStr ?? "").trim());
+    return m ? Math.round(Number(m[1]) * 16 * 1000) / 1000 : Number.NaN;
+  };
+
+  // 1) @theme Tailwind text size & line-height pins
+  const expectedThemeText = [
+    ["xs", 12, 16],
+    ["sm", 14, 20],
+    ["base", 16, 24],
+    ["lg", 19, 26],
+    ["xl", 24, 32],
+    ["2xl", 30, 36],
+  ];
+  for (const [step, expectedPx, expectedLhPx] of expectedThemeText) {
+    const sizeMatch = themeBlock.match(
+      new RegExp(`--text-${escapeRegExp(step)}\\s*:\\s*([\\d.]+rem)\\s*;`),
+    );
+    if (!sizeMatch) {
+      problems.push(`${relPath}: @theme missing --text-${step}`);
+    } else {
+      const px = remToPx(sizeMatch[1]);
+      if (px !== expectedPx) {
+        problems.push(
+          `${relPath}: @theme --text-${step} is ${px}px (expected ${expectedPx}px)`,
+        );
+      }
+    }
+    const lhMatch = themeBlock.match(
+      new RegExp(
+        `--text-${escapeRegExp(step)}--line-height\\s*:\\s*([\\d.]+rem)\\s*;`,
+      ),
+    );
+    if (!lhMatch) {
+      problems.push(`${relPath}: @theme missing --text-${step}--line-height`);
+    } else {
+      const lhPx = remToPx(lhMatch[1]);
+      if (lhPx !== expectedLhPx) {
+        problems.push(
+          `${relPath}: @theme --text-${step}--line-height is ${lhPx}px (expected ${expectedLhPx}px)`,
+        );
+      }
+    }
+  }
+
+  // 2) :root role tokens stay strictly on the 7-step type scale & headings stay monotonic
+  const roleMatches = [
+    ...rootScope.matchAll(/(?:^|\n)\s*(--text-[a-z0-9-]+)\s*:\s*([\d.]+rem)\s*;/g),
+  ];
+  const usedPx = new Set();
+  for (const [, name, value] of roleMatches) {
+    const px = remToPx(value);
+    if (!allowedTypePx.includes(px)) {
+      problems.push(
+        `${relPath}: :root token ${name} = ${px}px is off the 7-step scale (${allowedTypePx.join("/")})`,
+      );
+    } else {
+      usedPx.add(px);
+    }
+  }
+  const sortedUsed = [...usedPx].sort((a, b) => a - b);
+  if (
+    sortedUsed.length !== allowedTypePx.length ||
+    sortedUsed.some((v, idx) => v !== allowedTypePx[idx])
+  ) {
+    problems.push(
+      `${relPath}: :root --text-* tokens must cover all 7 scale steps (${allowedTypePx.join("/")}); found (${sortedUsed.join("/")})`,
+    );
+  }
+  const readRootPx = (name) => {
+    const m = rootScope.match(
+      new RegExp(`(?:^|\\n)\\s*${escapeRegExp(name)}\\s*:\\s*([\\d.]+rem)\\s*;`),
+    );
+    return m ? remToPx(m[1]) : Number.NaN;
+  };
+  const h1 = readRootPx("--text-heading-1");
+  const h2 = readRootPx("--text-heading-2");
+  const h3 = readRootPx("--text-heading-3");
+  const h4 = readRootPx("--text-heading-4");
+  if (!(h1 > h2 && h2 > h3 && h3 > h4)) {
+    problems.push(
+      `${relPath}: heading tokens must stay strictly monotonic (h1=${h1}, h2=${h2}, h3=${h3}, h4=${h4})`,
+    );
+  }
+
+  // 3) 4-step radius scale (`0.25rem` / `0.375rem` / `0.625rem` + full)
+  const allowedRadii = new Set(["0.25rem", "0.375rem", "0.625rem"]);
+  const requiredRootRadii = {
+    "--radius-small": "0.25rem",
+    "--radius-field": "0.375rem",
+    "--radius-panel": "0.625rem",
+  };
+  for (const [tokenName, expectedVal] of Object.entries(requiredRootRadii)) {
+    const m = rootScope.match(
+      new RegExp(`(?:^|\\n)\\s*${escapeRegExp(tokenName)}\\s*:\\s*([\\d.]+rem)\\s*;`),
+    );
+    if (!m || m[1] !== expectedVal) {
+      problems.push(
+        `${relPath}: :root ${tokenName} must be ${expectedVal} (found ${m ? m[1] : "missing"})`,
+      );
+    }
+  }
+  for (const [scopeName, scopeText] of [
+    ["@theme", themeBlock],
+    [":root", rootScope],
+  ]) {
+    for (const match of scopeText.matchAll(
+      /(--radius-[a-z0-9-]+)\s*:\s*([\d.]+rem)\s*;/g,
+    )) {
+      if (!allowedRadii.has(match[2])) {
+        problems.push(
+          `${relPath}: ${scopeName} ${match[1]} = ${match[2]} is outside the 4-step radius scale (0.25rem, 0.375rem, 0.625rem, full)`,
+        );
+      }
+    }
+  }
+
+  // 4) Palette WCAG contrast floors for light & dark scopes
+  if (!/(?:^|\n)\s*color-scheme\s*:\s*dark\s*;/.test(darkScope)) {
+    problems.push(`${relPath}: dark scope must declare color-scheme: dark;`);
+  }
+  if (!/(?:^|\n)\s*color-scheme\s*:\s*light\s*;/.test(lightScope)) {
+    problems.push(`${relPath}: light scope must declare color-scheme: light;`);
+  }
+
+  const TEXT_SURFACES = [
+    "--background",
+    "--card",
+    "--popover",
+    "--surface",
+    "--surface-panel",
+    "--surface-panel-raised",
+    "--surface-well",
+    "--secondary",
+    "--muted",
+    "--accent",
+    "--sidebar-bg",
+    "--shell-header-bg",
+    "--nav-active-surface",
+    "--accent-tint",
+    "--field",
+  ];
+  const CONTROL_SURFACES = [
+    "--background",
+    "--card",
+    "--popover",
+    "--surface-panel",
+    "--surface-panel-raised",
+    "--sidebar-bg",
+    "--field",
+  ];
+  const FIELD_SURFACES = [
+    "--card",
+    "--surface-panel",
+    "--surface-panel-raised",
+    "--popover",
+    "--field",
+  ];
+
+  for (const [themeName, scope] of [
+    ["light", lightScope],
+    ["dark", darkScope],
+  ]) {
+    const checkFloor = (fgName, surfaces, floor) => {
+      const fg = readHexToken(scope, fgName);
+      if (!fg) {
+        problems.push(`${relPath}: ${themeName} theme missing hex token ${fgName}`);
+        return;
+      }
+      for (const bgName of surfaces) {
+        const bg = readHexToken(scope, bgName);
+        if (!bg) {
+          problems.push(`${relPath}: ${themeName} theme missing hex token ${bgName}`);
+          continue;
+        }
+        const ratio = hexContrast(fg, bg);
+        if (ratio < floor) {
+          problems.push(
+            `${relPath}: ${themeName} ${fgName} (${fg}) on ${bgName} (${bg}) is ${ratio.toFixed(2)}:1 (< ${floor}:1)`,
+          );
+        }
+      }
+    };
+
+    for (const body of [
+      "--foreground",
+      "--card-foreground",
+      "--popover-foreground",
+      "--secondary-foreground",
+      "--accent-foreground",
+      "--nav-active-foreground",
+      "--text-headline",
+      "--headline-primary",
+    ]) {
+      checkFloor(body, TEXT_SURFACES, 7);
+    }
+
+    for (const secondary of [
+      "--foreground-soft",
+      "--muted-foreground",
+      "--link",
+      "--primary",
+    ]) {
+      checkFloor(secondary, TEXT_SURFACES, 4.5);
+    }
+    checkFloor("--disabled-foreground", CONTROL_SURFACES, 4.5);
+
+    for (const boundary of [
+      "--border-strong",
+      "--control-border-hover",
+      "--field-border-hover",
+      "--field-focus-border",
+      "--ring",
+      "--nav-active-bar",
+      "--row-selected-bar",
+    ]) {
+      checkFloor(boundary, CONTROL_SURFACES, 3);
+    }
+    checkFloor("--nav-active-bar", ["--nav-active-surface"], 3);
+    checkFloor("--row-selected-bar", ["--surface-strong"], 3);
+    checkFloor("--field-border", FIELD_SURFACES, 3);
+    checkFloor(
+      "--segment-thumb-border",
+      ["--segment-track", "--card", "--surface-panel"],
+      3,
+    );
+    checkFloor(
+      "--primary-fill-foreground",
+      ["--primary-fill", "--primary-fill-hover", "--primary-fill-pressed"],
+      4.5,
+    );
+    checkFloor("--primary-fill", ["--card", "--background"], 3);
+
+    for (const [textTok, surfTok] of [
+      ["--success-text", "--success-surface"],
+      ["--warning-text", "--warning-surface"],
+      ["--info-text", "--info-surface"],
+      ["--destructive", "--danger-surface"],
+    ]) {
+      checkFloor(textTok, [surfTok], 4.5);
+    }
+  }
+
+  return problems;
+}
+
+/**
+ * Strips JS/TS comments while preserving line count and string literals so
+ * comments describing banned tokens never trigger false-positive lint hits.
+ */
+function stripJsCommentsPreserveLines(source) {
+  let out = "";
+  let i = 0;
+  const len = source.length;
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+    // Preserve strings and template literals verbatim
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = source[i];
+        out += c;
+        if (c === "\\" && i + 1 < len) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < len && source[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "  ";
+      i += 2;
+      while (i < len) {
+        if (source[i] === "*" && source[i + 1] === "/") {
+          out += "  ";
+          i += 2;
+          break;
+        }
+        out += source[i] === "\n" ? "\n" : " ";
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function stripCssCommentsPreserveLines(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, (match) =>
+    match.replace(/[^\n]/g, " "),
+  );
+}
+
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i += 1) {
+    if (text[i] === "\n") line += 1;
+  }
+  return line;
+}
+
+/**
+ * Finds JSX opening tags for specific control components (handling multiline
+ * attributes, nested `{...}` expressions, and quoted strings accurately).
+ */
+function findJsxOpeningTags(source, tagNames) {
+  const tags = [];
+  const tagRe = new RegExp(`<(${tagNames.join("|")})(?=[\\s/>])`, "g");
+  let match;
+  while ((match = tagRe.exec(source)) !== null) {
+    const tagName = match[1];
+    const start = match.index;
+    let i = start + match[0].length;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < source.length) {
+      const ch = source[i];
+      if (quote) {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "{") {
+        braceDepth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+        i += 1;
+        continue;
+      }
+      if (ch === ">" && braceDepth === 0) {
+        tags.push({
+          tagName,
+          start,
+          text: source.slice(start, i + 1),
+        });
+        break;
+      }
+      i += 1;
+    }
+  }
+  return tags;
+}
+
+/**
+ * Extracts the `className` attribute expression from a single JSX opening tag.
+ */
+function extractClassNameAttr(tagText) {
+  const m = /\bclassName\s*=\s*/.exec(tagText);
+  if (!m) return null;
+  let i = m.index + m[0].length;
+  const first = tagText[i];
+  if (first === '"' || first === "'") {
+    const end = tagText.indexOf(first, i + 1);
+    return end > i ? tagText.slice(i, end + 1) : null;
+  }
+  if (first === "{") {
+    let depth = 1;
+    let j = i + 1;
+    let quote = null;
+    while (j < tagText.length && depth > 0) {
+      const ch = tagText[j];
+      if (quote) {
+        if (ch === "\\") {
+          j += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        j += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+        j += 1;
+        continue;
+      }
+      if (ch === "{") depth += 1;
+      else if (ch === "}") depth -= 1;
+      j += 1;
+    }
+    return depth === 0 ? tagText.slice(i, j) : null;
+  }
+  return null;
+}
+
+function listRendererUiFiles(rootDirPath) {
+  const rendererSrc = path.join(rootDirPath, "apps/desktop/src/renderer/src");
+  if (!existsSync(rendererSrc)) return [];
+  const results = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      if (
+        entry === "node_modules" ||
+        entry === "__tests__" ||
+        entry === "__mocks__" ||
+        entry === "test-fixtures"
+      ) {
+        continue;
+      }
+      const full = path.join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (
+        /\.(?:ts|tsx|css)$/.test(entry) &&
+        !/\.(?:test|spec)\.(?:ts|tsx|js|jsx)$/.test(entry)
+      ) {
+        results.push({
+          full,
+          rel: toPosixPath(path.relative(rootDirPath, full)),
+        });
+      }
+    }
+  };
+  walk(rendererSrc);
+  return results;
+}
+
+const COMPACT_WARNING_PILL_FILES = new Set([
+  "status-badge.tsx",
+  "job-finder-shell.tsx",
+  "settings-external-browser-parts.tsx",
+]);
+
+const BLOCK_BANNER_LAYOUT_RE =
+  /(?:^|[\s"'`])(?:px-[3-9]|py-[2-9]|py-2\.5|p-[3-9]|rounded-\(--radius-(?:panel|field|small)\)|grid|flex-col|border-b|w-full)(?=$|[\s"'`])/;
+
+/**
+ * Static renderer UI design rules linter (T3, K1, C1/C2, X1/X2).
+ * Excludes `features/live-assistant/` and `live-assistant.css` from failing CI
+ * (reports off-scale drift there as non-blocking warnings only).
+ */
+export function checkRendererUiDesignLint(cwd = rootDir) {
+  const problems = [];
+  const warnings = [];
+  const files = listRendererUiFiles(cwd);
+
+  const liveAssistantOffScaleFiles = new Map();
+
+  for (const { full, rel } of files) {
+    const raw = readFileSync(full, "utf8").replace(/\r\n/g, "\n");
+    const isLiveAssistant =
+      rel.startsWith("apps/desktop/src/renderer/src/features/live-assistant/") ||
+      rel === "apps/desktop/src/renderer/src/styles/live-assistant.css";
+
+    if (isLiveAssistant) {
+      const cleaned = rel.endsWith(".css")
+        ? stripCssCommentsPreserveLines(raw)
+        : stripJsCommentsPreserveLines(raw);
+      const hits = [
+        ...cleaned.matchAll(
+          /(?<![A-Za-z0-9_-])(?:text|leading)-\[\d[^\]]*\]|\bfont-size\s*:\s*(?:[1-9]|1[01]|15)(?:\.\d+)?px\b/gi,
+        ),
+      ];
+      if (hits.length > 0) {
+        liveAssistantOffScaleFiles.set(rel, hits.length);
+      }
+      continue;
+    }
+
+    // Primitive internals under components/ui/** are exempt from caller-side lint
+    if (rel.startsWith("apps/desktop/src/renderer/src/components/ui/")) {
+      continue;
+    }
+
+    if (rel.endsWith(".css")) {
+      const cleaned = stripCssCommentsPreserveLines(raw);
+      for (const match of cleaned.matchAll(
+        /\bfont-size\s*:\s*(?:[1-9]|1[01]|15)(?:\.\d+)?px\b/gi,
+      )) {
+        const line = lineNumberAt(cleaned, match.index);
+        problems.push(
+          `${rel}:${line}: [T3] off-scale raw CSS \`${match[0].trim()}\` (use 7-step type tokens from globals.css)`,
+        );
+      }
+      continue;
+    }
+
+    const cleaned = stripJsCommentsPreserveLines(raw);
+
+    // 1) T3: raw arbitrary font size `text-[N` or `leading-[N` in Job Finder .tsx
+    if (rel.endsWith(".tsx")) {
+      for (const match of cleaned.matchAll(
+        /(?<![A-Za-z0-9_-])(?:text|leading)-\[\d[^\]]*\]/g,
+      )) {
+        const line = lineNumberAt(cleaned, match.index);
+        problems.push(
+          `${rel}:${line}: [T3] raw arbitrary typography utility \`${match[0]}\` (use globals.css 7-step scale tokens)`,
+        );
+      }
+    }
+
+    // 2) K1: banned height-override CSS child hacks (`[&_[data-slot=button].h-8]:h-7`, etc.)
+    for (const match of cleaned.matchAll(
+      /\[&_\[data-slot=(?:button|input|select-trigger|segmented-control)\][^\]]*\]:h-(?:5|7|11)\b/g,
+    )) {
+      const line = lineNumberAt(cleaned, match.index);
+      problems.push(
+        `${rel}:${line}: [K1] banned control height-override hack \`${match[0]}\` (pick a named control size tier)`,
+      );
+    }
+
+    // 3) K1: banned off-tier `h-5`/`h-7`/`h-11` on <Button>, <Input>, <SelectTrigger>, <SegmentedControl>
+    if (rel.endsWith(".tsx")) {
+      const controlTags = findJsxOpeningTags(cleaned, [
+        "Button",
+        "Input",
+        "SelectTrigger",
+        "SegmentedControl",
+      ]);
+      for (const tag of controlTags) {
+        const classExpr = extractClassNameAttr(tag.text);
+        if (!classExpr) continue;
+        // Inspect string literals inside className to avoid matching unrelated JS expressions
+        for (const lit of classExpr.matchAll(/(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g)) {
+          const literalBody = lit[0].slice(1, -1);
+          const offTier =
+            /(?:^|\s)(?:(?:sm|md|lg|xl|2xl|split|stacked|hover|focus|focus-visible):)?(h-(?:5|7|11))(?=$|\s)/.exec(
+              literalBody,
+            );
+          if (offTier) {
+            const line = lineNumberAt(cleaned, tag.start);
+            problems.push(
+              `${rel}:${line}: [K1] off-tier height \`${offTier[1]}\` on <${tag.tagName}> (pick a named size tier: xs/sm/default/field)`,
+            );
+          }
+        }
+      }
+    }
+
+    // 4) C1/C2: yellow-on-yellow block banners (`bg-(--warning-surface)` + `text-(--warning-text)`)
+    const baseName = path.basename(rel);
+    const stringMatches = [
+      ...cleaned.matchAll(/(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g),
+    ];
+    for (const m of stringMatches) {
+      const text = m[0].slice(1, -1);
+      if (
+        !text.includes("bg-(--warning-surface)") ||
+        !text.includes("text-(--warning-text)")
+      ) {
+        continue;
+      }
+      const isCompactPill =
+        /\brounded-full\b/.test(text) || /\binline-flex\b/.test(text);
+      const isAllowedPillToneMap =
+        COMPACT_WARNING_PILL_FILES.has(baseName) &&
+        !BLOCK_BANNER_LAYOUT_RE.test(text);
+      if (isCompactPill || isAllowedPillToneMap) continue;
+      const line = lineNumberAt(cleaned, m.index);
+      problems.push(
+        `${rel}:${line}: [C1/C2] yellow-on-yellow block banner (\`bg-(--warning-surface)\` + \`text-(--warning-text)\`); use neutral \`--surface-panel\`/\`--surface-well\` + warning dot/accent bar + \`text-foreground\``,
+      );
+    }
+
+    // 5) C2: multi-line warning-amber body prose (`<p ... text-(--warning-text)>`)
+    // Excludes compact `role="alert"` form errors and `text-xs` / `--text-tiny` single-line hints.
+    if (rel.endsWith(".tsx")) {
+      const pTags = findJsxOpeningTags(cleaned, ["p"]);
+      for (const tag of pTags) {
+        if (tag.text.endsWith("/>")) continue;
+        const classExpr = extractClassNameAttr(tag.text);
+        if (!classExpr || !classExpr.includes("text-(--warning-text)")) {
+          continue;
+        }
+        // Exclude compact role="alert" form errors
+        if (/\brole\s*=\s*(?:["']alert["']|\{\s*["']alert["']\s*\})/.test(tag.text)) {
+          continue;
+        }
+        // Exclude compact small-size / single-line truncated hints
+        if (
+          /\b(?:text-xs|truncate|whitespace-nowrap)\b/.test(classExpr) ||
+          classExpr.includes("text-(length:--text-tiny)")
+        ) {
+          continue;
+        }
+        const openEnd = tag.start + tag.text.length;
+        const closeIdx = cleaned.indexOf("</p>", openEnd);
+        if (closeIdx < 0) continue;
+        const innerRaw = cleaned.slice(openEnd, closeIdx);
+        // Extract visible static text (removing JSX tags and `{...}` expressions)
+        const staticText = innerRaw
+          .replace(/<[^>]+>/g, " ")
+          .replace(/\{[^}]*\}/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        const hasJsxExpr = /\{[^}]+\}/.test(innerRaw);
+        const hasRoleStatus = /\brole\s*=\s*(?:["']status["']|\{\s*["']status["']\s*\})/.test(
+          tag.text,
+        );
+        const hasSingleLineIndicator =
+          /\bflex\b/.test(classExpr) && /\bitems-center\b/.test(classExpr);
+        const hasRelaxedProseLeading = /\bleading-(?:6|7|relaxed|loose)\b/.test(
+          classExpr,
+        );
+        const hasBodyProseSize =
+          /\b(?:text-sm|text-base)\b/.test(classExpr) ||
+          classExpr.includes("text-(length:--text-item)");
+
+        const isLongLiteralProse = staticText.length >= 80;
+        const isRelaxedDynamicProse =
+          hasRelaxedProseLeading && (hasJsxExpr || staticText.length >= 80);
+        const isUnmarkedBodyAmberParagraph =
+          !hasRoleStatus && !hasSingleLineIndicator && hasBodyProseSize;
+
+        if (
+          isLongLiteralProse ||
+          isRelaxedDynamicProse ||
+          isUnmarkedBodyAmberParagraph
+        ) {
+          const line = lineNumberAt(cleaned, tag.start);
+          problems.push(
+            `${rel}:${line}: [C2] multi-line warning-amber body prose on \`<p>\` (\`text-(--warning-text)\`); use neutral surface + 2px \`border-(--warning-text)\` accent bar + \`text-foreground\``,
+          );
+        }
+      }
+    }
+  }
+
+  if (liveAssistantOffScaleFiles.size > 0) {
+    const totalHits = [...liveAssistantOffScaleFiles.values()].reduce(
+      (sum, count) => sum + count,
+      0,
+    );
+    warnings.push(
+      `[X2 info] Live Assistant (owned by Vigan, non-blocking) has ${totalHits} off-scale size reference(s) across ${liveAssistantOffScaleFiles.size} file(s).`,
+    );
+  }
+
+  return { problems, warnings };
+}
+
+/**
+ * Full static UI Design Rules gate wired into `pnpm structure:check`,
+ * `pnpm verify:quick`, and CI.
+ */
+export function checkUiDesignRules(cwd = rootDir) {
+  const docProblems = checkUiDesignRuleDocHooks(cwd);
+  const globalsProblems = checkGlobalsCssContract(cwd);
+  const lint = checkRendererUiDesignLint(cwd);
+  return {
+    problems: [...docProblems, ...globalsProblems, ...lint.problems],
+    warnings: lint.warnings,
+  };
+}
+
 /**
  * Verifies the dogfood permanent-invariant registry exists and exports
  * non-empty, unique invariant IDs so regressions cannot be silently deleted.
@@ -674,6 +1482,14 @@ export async function checkDogfoodInvariants(cwd = rootDir) {
     seen.add(id);
   }
 
+  for (const pinnedId of PINNED_DOGFOOD_INVARIANT_IDS) {
+    if (!seen.has(pinnedId)) {
+      problems.push(
+        `${relPath}: missing pinned permanent invariant "${pinnedId}" (cannot be silently deleted)`,
+      );
+    }
+  }
+
   if (Array.isArray(mod.DOGFOOD_INVARIANTS)) {
     const metaIds = mod.DOGFOOD_INVARIANTS.map((item) => item?.id);
     if (
@@ -699,6 +1515,82 @@ export async function checkDogfoodInvariants(cwd = rootDir) {
       problems.push(
         `${relPath}: must export DOGFOOD_STATUSES containing ${requiredStatuses.join(", ")}`,
       );
+    }
+  }
+
+  // Verify shared area registry (`dogfood-areas.mjs`) maps every registered invariant
+  // cleanly with zero orphan invariants and zero unknown invariant references.
+  const areasRelPath =
+    "packages/ai-evals/scripts/isolated-app/dogfood-areas.mjs";
+  const areasFullPath = path.join(cwd, areasRelPath);
+  if (!existsSync(areasFullPath)) {
+    problems.push(`Missing dogfood area registry: ${areasRelPath}`);
+    return problems;
+  }
+
+  let areasMod;
+  try {
+    areasMod = await import(
+      `${pathToFileURL(areasFullPath).href}?t=${Date.now()}-${Math.random().toString(36).slice(2)}`
+    );
+  } catch (error) {
+    problems.push(
+      `Failed to import ${areasRelPath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return problems;
+  }
+
+  const areas = areasMod.DOGFOOD_AREAS;
+  const areaIds = areasMod.DOGFOOD_AREA_IDS;
+  if (!Array.isArray(areas) || areas.length !== 12) {
+    problems.push(
+      `${areasRelPath}: DOGFOOD_AREAS must export all 12 canonical areas (found ${Array.isArray(areas) ? areas.length : 0})`,
+    );
+  } else {
+    const seenAreaIds = new Set();
+    const mappedInvariants = new Set();
+    for (const area of areas) {
+      if (!area?.id || typeof area.id !== "string") {
+        problems.push(`${areasRelPath}: area entry missing string id`);
+        continue;
+      }
+      if (seenAreaIds.has(area.id)) {
+        problems.push(`${areasRelPath}: duplicate area id "${area.id}"`);
+      }
+      seenAreaIds.add(area.id);
+      if (!Array.isArray(area.invariants) || area.invariants.length === 0) {
+        problems.push(
+          `${areasRelPath}: area "${area.id}" must declare at least one invariant`,
+        );
+        continue;
+      }
+      for (const invId of area.invariants) {
+        if (!seen.has(invId)) {
+          problems.push(
+            `${areasRelPath}: area "${area.id}" references unknown invariant "${invId}"`,
+          );
+        } else {
+          mappedInvariants.add(invId);
+        }
+      }
+    }
+
+    if (
+      !Array.isArray(areaIds) ||
+      areaIds.length !== areas.length ||
+      areaIds.some((id, idx) => id !== areas[idx]?.id)
+    ) {
+      problems.push(
+        `${areasRelPath}: DOGFOOD_AREA_IDS does not match DOGFOOD_AREAS`,
+      );
+    }
+
+    for (const invId of seen) {
+      if (!mappedInvariants.has(invId)) {
+        problems.push(
+          `${areasRelPath}: orphan invariant "${invId}" from DOGFOOD_INVARIANTS is not mapped to any area in DOGFOOD_AREAS`,
+        );
+      }
     }
   }
 
@@ -826,6 +1718,17 @@ async function main() {
     process.exit(1);
   }
   console.log("Documented pnpm script verification passed.");
+
+  const uiDesignRules = checkUiDesignRules(rootDir);
+  for (const warning of uiDesignRules.warnings) {
+    console.log(warning);
+  }
+  if (uiDesignRules.problems.length > 0) {
+    console.error("UI design rules verification FAILED:");
+    for (const problem of uiDesignRules.problems) console.error(`  - ${problem}`);
+    process.exit(1);
+  }
+  console.log("UI design rules verification passed.");
 
   const dogfoodInvariantProblems = await checkDogfoodInvariants(rootDir);
   if (dogfoodInvariantProblems.length > 0) {

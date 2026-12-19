@@ -213,6 +213,29 @@ function formatEntryTitle(entry: ResumeDraftEntry): {
   return { title, subtitle };
 }
 
+const NULL_PROFILE_KEY: object = {};
+const diffCache = new WeakMap<ResumeDraft, WeakMap<object, ResumeBaseDiff>>();
+
+export const EMPTY_RESUME_BASE_DIFF: ResumeBaseDiff = {
+  appliedNote: null,
+  headline: null,
+  summary: null,
+  entries: [],
+  skills: null,
+  totalChanges: 0,
+};
+
+/** Returns a previously computed diff for `(draft, baseProfile)` in O(1), or null. */
+export function peekCachedResumeBaseDiff(
+  draft: ResumeDraft | null | undefined,
+  baseProfile?: ResumeBaseProfile | null,
+): ResumeBaseDiff | null {
+  if (!draft) return EMPTY_RESUME_BASE_DIFF;
+  const byProfile = diffCache.get(draft);
+  if (!byProfile) return null;
+  return byProfile.get(baseProfile ?? NULL_PROFILE_KEY) ?? null;
+}
+
 /**
  * Deterministically computes what changed between the candidate's base profile
  * and a tailored resume draft, pairing every change with its concise 1-line
@@ -222,16 +245,24 @@ export function computeResumeBaseDiff(
   draft: ResumeDraft | null | undefined,
   baseProfile?: ResumeBaseProfile | null,
 ): ResumeBaseDiff {
-  if (!draft) {
-    return {
-      appliedNote: null,
-      headline: null,
-      summary: null,
-      entries: [],
-      skills: null,
-      totalChanges: 0,
-    };
+  if (!draft) return EMPTY_RESUME_BASE_DIFF;
+  const profileKey = baseProfile ?? NULL_PROFILE_KEY;
+  const cached = diffCache.get(draft)?.get(profileKey);
+  if (cached) return cached;
+  const computed = computeResumeBaseDiffUncached(draft, baseProfile);
+  let byProfile = diffCache.get(draft);
+  if (!byProfile) {
+    byProfile = new WeakMap<object, ResumeBaseDiff>();
+    diffCache.set(draft, byProfile);
   }
+  byProfile.set(profileKey, computed);
+  return computed;
+}
+
+function computeResumeBaseDiffUncached(
+  draft: ResumeDraft,
+  baseProfile?: ResumeBaseProfile | null,
+): ResumeBaseDiff {
 
   let appliedNote: string | null = null;
   for (const section of draft.sections) {

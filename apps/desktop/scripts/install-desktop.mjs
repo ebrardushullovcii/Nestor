@@ -443,17 +443,24 @@ export function findDogfoodVerdict({
     };
   }
 
-  // NEVER accept an older PASS if the latest verdict for this commit + platform FAILED!
+  // NEVER accept an older PASS if the latest verdict for this commit + platform FAILED
+  // in ANY scope (including targeted `--area` or `--quick` runs)!
   const latestAny = matching[0];
   if (
     latestAny.verdict.passed !== true ||
     hasDisqualifyingSummary(latestAny.verdict)
   ) {
+    const failScope =
+      latestAny.verdict.scope ?? latestAny.verdict.mode ?? "unknown";
+    const failAreas =
+      Array.isArray(latestAny.verdict.areas) && latestAny.verdict.areas.length > 0
+        ? ` areas=[${latestAny.verdict.areas.join(",")}]`
+        : "";
     return {
       ok: false,
       verdictPath: latestAny.filePath,
       verdict: latestAny.verdict,
-      reason: `Latest matching verdict FAILED (${latestAny.filePath}); an older PASS cannot override a newer FAIL.`,
+      reason: `Latest matching verdict FAILED (mode="${latestAny.verdict.mode ?? "unknown"}", scope="${failScope}"${failAreas}, ${latestAny.filePath}); an older PASS cannot override a newer FAIL.`,
       searchedLocations,
     };
   }
@@ -463,11 +470,19 @@ export function findDogfoodVerdict({
     : matching;
 
   if (modeMatching.length === 0) {
+    const latestMode = latestAny.verdict.mode ?? "unknown";
+    const latestScope = latestAny.verdict.scope ?? latestMode;
+    const scopeHint =
+      latestMode === "targeted" || latestScope === "targeted"
+        ? `Targeted --area runs (${(latestAny.verdict.areas ?? []).join(", ") || "subset"}) are never install-eligible; run full dogfood before installing.`
+        : latestMode === "quick" || latestScope === "quick"
+          ? "--quick smoke runs are never install-eligible; run full dogfood before installing."
+          : `latest verdict was mode="${latestMode}".`;
     return {
       ok: false,
       verdictPath: latestAny.filePath,
       verdict: latestAny.verdict,
-      reason: `No "${requiredMode}" verdict.json found for commit ${headSha} on ${platform} (latest verdict was mode="${latestAny.verdict.mode ?? "unknown"}").`,
+      reason: `No "${requiredMode}" verdict.json found for commit ${headSha} on ${platform} (${scopeHint})`,
       searchedLocations,
     };
   }
@@ -486,12 +501,55 @@ export function findDogfoodVerdict({
     };
   }
 
-  if (latestRequired.verdict.dirty === true) {
+  if (latestRequired.verdict.dirty !== false) {
     return {
       ok: false,
       verdictPath: latestRequired.filePath,
       verdict: latestRequired.verdict,
-      reason: `Latest "${requiredMode}" verdict was recorded on a dirty worktree (${latestRequired.filePath}). Commit changes and re-run dogfood.`,
+      reason: `Latest "${requiredMode}" verdict was recorded on a dirty worktree (dirty=${String(latestRequired.verdict.dirty)}, ${latestRequired.filePath}). Commit changes and re-run dogfood.`,
+      searchedLocations,
+    };
+  }
+
+  if (
+    latestRequired.verdict.scope === "targeted" ||
+    latestRequired.verdict.scope === "quick"
+  ) {
+    return {
+      ok: false,
+      verdictPath: latestRequired.filePath,
+      verdict: latestRequired.verdict,
+      reason: `Latest verdict has non-installable scope="${latestRequired.verdict.scope}" (${latestRequired.filePath}). Targeted and quick runs are never install-eligible.`,
+      searchedLocations,
+    };
+  }
+
+  if (latestRequired.verdict.allAreasCovered === false) {
+    return {
+      ok: false,
+      verdictPath: latestRequired.filePath,
+      verdict: latestRequired.verdict,
+      reason: `Latest "${requiredMode}" verdict did not cover all canonical areas (allAreasCovered=false, ${latestRequired.filePath}). Run full dogfood across all areas.`,
+      searchedLocations,
+    };
+  }
+
+  if (latestRequired.verdict.videoIncluded === false) {
+    return {
+      ok: false,
+      verdictPath: latestRequired.filePath,
+      verdict: latestRequired.verdict,
+      reason: `Latest "${requiredMode}" verdict excluded 30fps smoothness video (videoIncluded=false / --no-video, ${latestRequired.filePath}). Re-run \`pnpm dogfood --full\` with video enabled.`,
+      searchedLocations,
+    };
+  }
+
+  if (latestRequired.verdict.installEligible === false) {
+    return {
+      ok: false,
+      verdictPath: latestRequired.filePath,
+      verdict: latestRequired.verdict,
+      reason: `Latest "${requiredMode}" verdict is marked installEligible=false (${latestRequired.filePath}). Re-run a clean full dogfood with video enabled.`,
       searchedLocations,
     };
   }
@@ -532,7 +590,7 @@ export function verifyDogfoodGate({
     throw new Error(
       [
         "Cannot verify pnpm dogfood receipt: unable to determine git HEAD SHA.",
-        "Run `pnpm dogfood --full --data <real-profile-copy> --video` first, or pass --without-dogfood to override.",
+        "Run `pnpm dogfood --full --data <real-profile-copy>` first, or pass --without-dogfood to override.",
       ].join("\n"),
     );
   }
@@ -542,7 +600,7 @@ export function verifyDogfoodGate({
       [
         "Install blocked: git working tree has uncommitted changes (git status --porcelain is non-empty).",
         "An uncommitted edit cannot reuse an older commit's PASS receipt.",
-        "Commit your changes and run `pnpm dogfood --full --data <real-profile-copy> --video` on the clean commit,",
+        "Commit your changes and run `pnpm dogfood --full --data <real-profile-copy>` on the clean commit,",
         "or pass --without-dogfood to override locally with a warning.",
       ].join("\n"),
     );
@@ -561,10 +619,10 @@ export function verifyDogfoodGate({
       [
         `Install blocked: ${result.reason}`,
         `Searched: ${result.searchedLocations.join(", ")}`,
-        `Required: latest clean verdict.json with sha="${headSha}", platform="${platform}", mode="${requiredMode}", passed=true.`,
+        `Required: latest clean verdict.json with sha="${headSha}", platform="${platform}", mode="${requiredMode}", scope="full", allAreasCovered=true, videoIncluded=true, installEligible=true, passed=true.`,
         "Run:",
-        "  pnpm dogfood --full --data <real-profile-copy> --video",
-        "  (or set NESTOR_DOGFOOD_VERDICT=<path> to a matching full PASS receipt)",
+        "  pnpm dogfood --full --data <real-profile-copy>",
+        "  (video is ON by default for --full; or set NESTOR_DOGFOOD_VERDICT=<path> to a matching full PASS receipt)",
         "To bypass locally with a loud warning, re-run with --without-dogfood.",
       ].join("\n"),
     );

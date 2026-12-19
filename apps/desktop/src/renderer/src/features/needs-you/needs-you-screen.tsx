@@ -407,11 +407,9 @@ function Workbench(
       workbench={props.workbench}
       key={props.byApplication ? "application" : "workbench"}
       byApplication={props.byApplication}
-      followUp={
-        props.byApplication
-          ? props.followUp
-          : { ...props.followUp, recipients: queues.progress }
-      }
+      // Every view counts continued applications the same way: roles already
+      // listed under Check uncertain sends are not counted twice (T1).
+      followUp={{ ...props.followUp, recipients: queues.progress }}
       applicationCount={
         pending || failed ? null : ready.rows.length + uncertain.rows.length
       }
@@ -459,7 +457,8 @@ function Workbench(
                 data-needs-group="ready"
                 className="grid min-w-0 gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
               >
-                <h2 className="font-medium">
+                {/* The same heading role as Check uncertain sends (T2). */}
+                <h2 className="text-sm font-medium text-foreground">
                   Ready to send · {ready.rows.length}
                 </h2>
                 <ul className="grid min-w-0 divide-y divide-(--surface-panel-border)">
@@ -487,7 +486,13 @@ function Workbench(
                           </p>
                         ) : null}
                       </div>
-                      <Button size="sm" onClick={() => review(row.jobId)}>
+                      {/* One calm action per row: a list of ready sends must not
+                          stack a filled primary button on every line. */}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => review(row.jobId)}
+                      >
                         Review application
                       </Button>
                       <Button
@@ -1934,7 +1939,7 @@ function NeedsYouList(
       lockStacked
       topContent={
         <div
-          className="grid gap-3 pb-4"
+          className="grid gap-2 pb-3"
           data-needs-editing={editing ? "true" : "false"}
           data-needs-employer={employer || undefined}
           data-needs-list-state={JSON.stringify({
@@ -1949,13 +1954,8 @@ function NeedsYouList(
           <PageHeader
             actions={
               tab === "tasks" ? (
-                <SavedAnswersLink
-                  count={
-                    countsKnown
-                      ? counts.saved + (counts.employerAnswers ?? 0)
-                      : undefined
-                  }
-                />
+                // The same plain link as Workbench and By application.
+                <SavedAnswersLink />
               ) : tab === "saved" ? (
                 <Button
                   size="sm"
@@ -2082,7 +2082,9 @@ function NeedsYouList(
           {tab === "tasks" && !showingSheet && (employerSummaries.length > 0 || employer) ? (
             <div
               aria-label="Filter by employer"
-              className="flex flex-wrap items-center gap-1.5"
+              // One row that scrolls sideways, so many employers never push
+              // the answer pane down; the padding keeps focus rings unclipped.
+              className="-m-1 flex min-w-0 items-center gap-1.5 overflow-x-auto p-1 [scrollbar-width:thin] [&>button]:shrink-0"
               data-needs-employer-strip
             >
               <Button
@@ -2101,7 +2103,6 @@ function NeedsYouList(
                   <Button
                     key={entry.employerKey}
                     aria-pressed={selected}
-                    className="max-w-full"
                     onClick={() =>
                       setEmployerFilter(selected ? "" : entry.company)
                     }
@@ -2123,7 +2124,6 @@ function NeedsYouList(
               ) ? (
                 <Button
                   aria-pressed
-                  className="max-w-full"
                   onClick={() => setEmployerFilter("")}
                   size="toolbar"
                   title={employer}
@@ -2274,7 +2274,8 @@ function NeedsYouList(
               <Input
                 id="needs-you-filter"
                 aria-label="Filter Needs you"
-                className="h-8 min-w-0 flex-1"
+                className="min-w-0 flex-1"
+                size="toolbar"
                 type="search"
                 value={text}
                 onChange={(event) => setText(event.target.value)}

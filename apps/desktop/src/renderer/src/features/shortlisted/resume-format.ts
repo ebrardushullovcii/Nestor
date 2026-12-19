@@ -139,7 +139,7 @@ export function describeResume(
       if (resume.recoverableRead)
         return {
           label: "Posting unverified",
-          tone: "warning",
+          tone: "muted",
           detail: resume.error,
         };
       if (resume.postingResult)

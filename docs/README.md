@@ -10,5 +10,6 @@ Read only what the task needs. Code shows current behavior; ADRs record delibera
 | package ownership, data flow, boundary rules | `docs/ARCHITECTURE.md`                                                              |
 | cross-package contract invariants            | `docs/CONTRACTS.md` (field detail lives in `packages/contracts`)                    |
 | which check to run, stop rules, safety rules | `docs/TESTING.md`                                                                   |
-| AI model and provider setup                  | `docs/AI_PROVIDER_SETUP.md`                                                         |
-| UI design references                         | `docs/Design/README.md`                                                             |
+| AI model and provider setup                                           | `docs/AI_PROVIDER_SETUP.md`                                                         |
+| UI typography, controls, spacing, anti-truncation & calm-surface rules | `docs/UI_DESIGN_RULES.md`                                                           |
+| UI design references                                                  | `docs/Design/README.md`                                                             |

@@ -325,7 +325,7 @@ export function ProfileSiteAccountCard(props: {
   return (
     <section
       aria-labelledby={headingId}
-      className="grid min-w-0 scroll-mt-3 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) p-3 focus-ring"
+      className="grid min-w-0 scroll-mt-3 scroll-mb-6 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) p-3 focus-ring"
       data-testid="site-account-card"
       // A Needs you step opens the site with this card in view and focused.
       id={`site-${site.id}-account`}
@@ -379,9 +379,8 @@ export function ProfileSiteAccountCard(props: {
               and <strong>{props.accountEmail}</strong>
             </>
           ) : null}
-          , then fill your profile for Easy Apply and upload your original
-          resume. You can also sign in yourself first and let Nestor finish the
-          profile. Setup never applies to a job.
+          , fill your profile for Easy Apply and upload your original resume.
+          Or sign in yourself first. Setup never applies to a job.
         </p>
       ) : null}
       <div className="flex min-w-0 flex-wrap gap-2">

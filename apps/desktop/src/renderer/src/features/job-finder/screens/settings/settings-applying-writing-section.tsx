@@ -191,7 +191,12 @@ function MoreChoices(props: {
 }) {
   return (
     <Disclosure
-      className="border-t border-(--surface-panel-border) pt-3"
+      // On the card's one measure, like the rows above: its hairline and
+      // its controls end at the same right edge instead of the card's.
+      className={cn(
+        "border-t border-(--surface-panel-border) pt-3",
+        SETTINGS_MEASURE_CLASS,
+      )}
       contentClassName="mt-1 grid min-w-0 gap-3"
       data-testid={props.testId}
       size="field"
@@ -419,7 +424,9 @@ export function SettingsApplyingWritingSection(props: {
           SETTINGS_MEASURE_CLASS,
         )}
       >
-        <Field>
+        {/* Both groups fill the shared grid row (label row, then a 1fr card
+            row) so all five cards share one top and one bottom edge. */}
+        <Field className="grid-rows-[auto_1fr] content-stretch">
           <FieldLabel>Cover letters</FieldLabel>
           <ChoiceCards
             aria-label="When to write a cover letter"
@@ -431,7 +438,7 @@ export function SettingsApplyingWritingSection(props: {
             value={draft.applying.coverLetterPolicy}
           />
         </Field>
-        <Field>
+        <Field className="grid-rows-[auto_1fr] content-stretch">
           <FieldLabel>Written answers</FieldLabel>
           <ChoiceCards
             aria-label="How long written answers are"
@@ -517,7 +524,7 @@ export function SettingsApplyingWritingSection(props: {
                   maxApplicationsPerEmployerPerWeek: null,
                 }));
               }}
-              size="sm"
+              size="field"
               type="button"
               variant="outline"
             >
@@ -529,7 +536,7 @@ export function SettingsApplyingWritingSection(props: {
                 setPacingInput({ text: "3", error: null });
                 editApplying(() => ({ maxApplicationsPerEmployerPerWeek: 3 }));
               }}
-              size="sm"
+              size="field"
               type="button"
               variant="outline"
             >
@@ -573,6 +580,10 @@ export function SettingsApplyingWritingSection(props: {
               checked={draft.applying.preApprovedDeclarations.includes(
                 choice.kind,
               )}
+              // In a multi-column grid every cell keeps its hairline and top
+              // padding; the list-only first-row reset would lift cell one
+              // 12px above its row neighbours.
+              className="first:border-t first:pt-3"
               description={choice.description}
               key={choice.kind}
               label={choice.label}

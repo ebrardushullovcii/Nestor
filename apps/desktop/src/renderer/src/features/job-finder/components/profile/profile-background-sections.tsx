@@ -208,9 +208,9 @@ export function ProfileBackgroundSupportingDetailSection(props: {
               disabled={props.isProfileSetupPending}
               pending={props.isProfileSetupPending}
               onClick={handleAddProject}
+              size="field"
               type="button"
               variant="secondary"
-              className="h-11 px-4"
             >
               Add project
             </Button>
@@ -218,9 +218,9 @@ export function ProfileBackgroundSupportingDetailSection(props: {
               disabled={props.isProfileSetupPending}
               pending={props.isProfileSetupPending}
               onClick={handleAddLink}
+              size="field"
               type="button"
               variant="secondary"
-              className="h-11 px-4"
             >
               Add link
             </Button>
@@ -228,9 +228,9 @@ export function ProfileBackgroundSupportingDetailSection(props: {
               disabled={props.isProfileSetupPending}
               pending={props.isProfileSetupPending}
               onClick={handleAddLanguage}
+              size="field"
               type="button"
               variant="secondary"
-              className="h-11 px-4"
             >
               Add language
             </Button>
@@ -269,6 +269,7 @@ export function ProfileBackgroundSupportingDetailSection(props: {
                     Project details
                   </p>
                   <Button
+                    className="text-foreground-soft hover:text-destructive"
                     disabled={props.isProfileSetupPending}
                     pending={props.isProfileSetupPending}
                     onClick={() => handleRemoveProject(index)}
@@ -409,6 +410,7 @@ export function ProfileBackgroundSupportingDetailSection(props: {
                     Link details
                   </p>
                   <Button
+                    className="text-foreground-soft hover:text-destructive"
                     disabled={props.isProfileSetupPending}
                     pending={props.isProfileSetupPending}
                     onClick={() => handleRemoveLink(index)}
@@ -501,6 +503,7 @@ export function ProfileBackgroundSupportingDetailSection(props: {
                     Language details
                   </p>
                   <Button
+                    className="text-foreground-soft hover:text-destructive"
                     disabled={props.isProfileSetupPending}
                     pending={props.isProfileSetupPending}
                     onClick={() => handleRemoveLanguage(index)}
@@ -839,9 +842,9 @@ export function ProfileBackgroundProofBankSection(props: {
             disabled={props.isProfileSetupPending}
             pending={props.isProfileSetupPending}
             onClick={handleAddProof}
+            size="field"
             type="button"
             variant="secondary"
-            className="h-11 px-4"
           >
             Add evidence
           </Button>
@@ -878,6 +881,7 @@ export function ProfileBackgroundProofBankSection(props: {
                   Proof details
                 </p>
                 <Button
+                  className="text-foreground-soft hover:text-destructive"
                   disabled={props.isProfileSetupPending}
                   pending={props.isProfileSetupPending}
                   onClick={() => handleRemoveProof(index)}

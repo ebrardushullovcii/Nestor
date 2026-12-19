@@ -84,6 +84,7 @@ import {
   describeStructuredFailure,
   plainApplyReason,
 } from "./apply-failure";
+import { splitAnswerSheetItems, splitAnswerSheetRow } from "./answer-sheet";
 import { isRecordedEmployerForm, JobPosting } from "./job-posting";
 import { evidenceSource, isReopenedForCheck } from "./receipt-basis";
 import { describeRecord, EvidenceReview } from "./sent-review";
@@ -153,7 +154,7 @@ function RecordJumps(props: { letter: boolean; answers: number }) {
     >
       {sections.map((section) => (
         <button
-          className="inline-flex h-7 items-center gap-1.5 rounded-full border border-(--surface-panel-border) px-2.5 text-xs font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-(--surface-panel-border) px-2.5 text-(length:--text-small) font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
           key={section}
           onClick={(event) => jump(event.currentTarget, section)}
           type="button"
@@ -499,10 +500,7 @@ function HandoffText(props: { text: string }) {
   const end = /\.\s+(?=[A-Z])|\.$/u.exec(rest);
   const sheet = (end ? rest.slice(0, end.index) : rest).trim();
   const after = end ? rest.slice(end.index + 1).trim() : "";
-  const items = sheet
-    .split(/,\s+(?=[A-Z])/u)
-    .map((item) => item.trim())
-    .filter(Boolean);
+  const items = splitAnswerSheetItems(sheet);
   return (
     <span className="grid min-w-0 gap-2" data-handoff-text>
       {lead ? (
@@ -533,13 +531,35 @@ function HandoffText(props: { text: string }) {
             Copy answers
           </Button>
         </span>
-        <ul className="grid min-w-0 gap-0.5 border-l-2 border-(--surface-panel-border) pl-3 text-foreground-soft">
-          {items.map((item, index) => (
-            <li className="min-w-0 break-words" key={`${index}:${item}`}>
-              <TextWithLinks text={item} />
-            </li>
-          ))}
-        </ul>
+        <dl
+          className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-4 border-l-2 border-(--surface-panel-border) pl-3"
+          data-handoff-answer-rows
+        >
+          {items.map((item, index) => {
+            const row = splitAnswerSheetRow(item);
+            return (
+              <div
+                className="col-span-full grid min-w-0 grid-cols-subgrid items-baseline border-b border-(--surface-panel-border)/60 py-1 last:border-b-0"
+                key={`${index}:${item}`}
+              >
+                {row.answer === null ? (
+                  <dd className="col-span-full min-w-0 break-words text-foreground-soft">
+                    <TextWithLinks text={row.question} />
+                  </dd>
+                ) : (
+                  <>
+                    <dt className="min-w-0 break-words text-foreground-soft">
+                      <TextWithLinks text={row.question} />
+                    </dt>
+                    <dd className="min-w-0 max-w-64 break-words text-right font-medium text-foreground">
+                      <TextWithLinks text={row.answer} />
+                    </dd>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </dl>
       </span>
       {after ? (
         <span className="min-w-0 break-words text-foreground-soft">
@@ -790,7 +810,7 @@ export function ApplicationDetail(props: {
   const offline = useDeviceOffline();
   const framed = props.framed ?? true;
   const headerClass = cn(
-    "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-4",
+    "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-3",
     framed && "border-b border-(--surface-panel-border) px-6 py-5",
   );
   const { application, error: readError, reload } = useApplication(props.jobId);
@@ -1069,6 +1089,31 @@ export function ApplicationDetail(props: {
 
   const composerDraft = Boolean(title || body || due || place);
   const composerOpen = composer || composerDraft;
+  const identityActions = (
+    <>
+      <Button
+        data-open-resume
+        onClick={() => void navigate(savedJobHref(job.id, "shortlisted"))}
+        size="toolbar"
+        title="Open resume and cover letter in Shortlisted"
+        type="button"
+        variant="ghost"
+      >
+        <FileText aria-hidden />
+        Resume
+      </Button>
+      {!hideListingLink ? (
+        <Button
+          onClick={() => openUrlInJobFinderBrowser(job.url)}
+          size="toolbar"
+          variant="ghost"
+        >
+          <ExternalLink aria-hidden />
+          Listing
+        </Button>
+      ) : null}
+    </>
+  );
 
   return (
     <section
@@ -1096,36 +1141,77 @@ export function ApplicationDetail(props: {
           what="This application"
         />
       ) : null}
-      {/* Led by where it stands and what is next; logging a reply or an
-          interview is one step away, not the biggest thing on the pane. */}
+      {/* Keep the pinned header compact (identity + single-line status/actions)
+          so multi-paragraph status or handoff narratives scroll cleanly below. */}
       <header className={headerClass}>
-        <div className="flex min-w-0 items-start gap-3">
-          <ApplicationTitle job={row} />
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              data-open-resume
-              onClick={() => void navigate(savedJobHref(job.id, "shortlisted"))}
-              size="toolbar"
-              title="Open resume and cover letter in Shortlisted"
-              type="button"
-              variant="ghost"
-            >
-              <FileText aria-hidden />
-              Resume
-            </Button>
-            {!hideListingLink ? (
-              <Button
-                onClick={() => openUrlInJobFinderBrowser(job.url)}
-                size="toolbar"
-                variant="ghost"
-              >
-                <ExternalLink aria-hidden />
-                Listing
-              </Button>
-            ) : null}
+        <ApplicationTitle job={row} />
+        {applyOwned ? (
+          <div className="flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+              {identityActions}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {!row.archivedAt && row.status === "not_sent" ? (
+                <Button
+                  data-archive-application
+                  disabled={archiving}
+                  onClick={() => {
+                    setArchiving(true);
+                    void setArchived({ ids: [job.id] }, true).finally(() =>
+                      setArchiving(false),
+                    );
+                  }}
+                  size="toolbar"
+                  title="Archive out of the active queue (receipts and history are preserved)"
+                  type="button"
+                  variant="outline"
+                >
+                  <Archive aria-hidden />
+                  Archive
+                </Button>
+              ) : null}
+              <StopApply details={work} />
+            </div>
           </div>
-        </div>
+        ) : (
+          <>
+            <div className="-ml-2.5 flex flex-wrap items-center gap-1">
+              {identityActions}
+            </div>
+            <StageStatus
+              archived={Boolean(row.archivedAt)}
+              archiving={archiving}
+              canArchive={!row.archivedAt && isArchivableStatus(row.status)}
+              canMarkNoReply={isQuietAppliedRow(row)}
+              markingNoReply={markingNoReply}
+              statusSource={row.statusSource}
+              onArchive={() => {
+                setArchiving(true);
+                void setArchived({ ids: [job.id] }, true).finally(() =>
+                  setArchiving(false),
+                );
+              }}
+              onChange={(next) => void setStatus({ ids: [job.id] }, next)}
+              onMarkNoReply={() => {
+                setMarkingNoReply(true);
+                void setStatus({ ids: [job.id] }, "no_reply").finally(() =>
+                  setMarkingNoReply(false),
+                );
+              }}
+              status={row.status}
+            />
+          </>
+        )}
+      </header>
 
+      <div
+        className={cn(
+          "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4",
+          framed && "min-h-0 flex-1 overflow-y-auto px-6 py-5",
+        )}
+        data-locked-pane-scroll-region={framed ? true : undefined}
+      >
         {row.archivedAt ? (
           <div
             className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-muted) px-3 py-2 text-sm"
@@ -1153,36 +1239,8 @@ export function ApplicationDetail(props: {
             </Button>
           </div>
         ) : null}
-
         {applyOwned ? (
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
-            {/* Stop rides on Apply's status line, quiet, so the forward
-                actions below keep one row. */}
-            <div className="flex min-h-6 min-w-0 flex-wrap items-center justify-between gap-2">
-              <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-              <div className="flex items-center gap-2">
-                {!row.archivedAt && row.status === "not_sent" ? (
-                  <Button
-                    data-archive-application
-                    disabled={archiving}
-                    onClick={() => {
-                      setArchiving(true);
-                      void setArchived({ ids: [job.id] }, true).finally(() =>
-                        setArchiving(false),
-                      );
-                    }}
-                    size="toolbar"
-                    title="Archive out of the active queue (receipts and history are preserved)"
-                    type="button"
-                    variant="outline"
-                  >
-                    <Archive aria-hidden />
-                    Archive
-                  </Button>
-                ) : null}
-                <StopApply details={work} />
-              </div>
-            </div>
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 empty:hidden">
             {effectiveWork === "uncertain" && work ? (
               <UnconfirmedSendNote details={work} offline={offline} />
             ) : effectiveWork === "uncertain" && row.receiptCheckPending ? (
@@ -1240,9 +1298,7 @@ export function ApplicationDetail(props: {
                 ) : null}
               </div>
             ) : (
-              <div className="grid gap-0.5">
-                {/* A blocked handoff with its own recorded steps below (and
-                    Apply's action line in the body) says nothing new here. */}
+              <div className="grid gap-0.5 empty:hidden">
                 {effectiveWork === "blocked" &&
                 work &&
                 row.workError?.trim() &&
@@ -1299,33 +1355,7 @@ export function ApplicationDetail(props: {
               </div>
             ) : null}
           </div>
-        ) : (
-          <StageStatus
-            archived={Boolean(row.archivedAt)}
-            archiving={archiving}
-            canArchive={!row.archivedAt && isArchivableStatus(row.status)}
-            canMarkNoReply={isQuietAppliedRow(row)}
-            markingNoReply={markingNoReply}
-            statusSource={row.statusSource}
-            onArchive={() => {
-              setArchiving(true);
-              void setArchived({ ids: [job.id] }, true).finally(() =>
-                setArchiving(false),
-              );
-            }}
-            onChange={(next) => void setStatus({ ids: [job.id] }, next)}
-            onMarkNoReply={() => {
-              setMarkingNoReply(true);
-              void setStatus({ ids: [job.id] }, "no_reply").finally(() =>
-                setMarkingNoReply(false),
-              );
-            }}
-            status={row.status}
-          />
-        )}
-
-        {/* Off Apply's status line (a stage set by hand), the reason stands
-            on its own here. */}
+        ) : null}
         {stopReason &&
         !(applyOwned && stopCopy) &&
         structuredOutcome?.kind !== "person_not_sent" &&
@@ -1340,15 +1370,6 @@ export function ApplicationDetail(props: {
             {row.nextTitle} · {formatWhen(row.nextAt)}
           </p>
         ) : null}
-      </header>
-
-      <div
-        className={cn(
-          "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4",
-          framed && "min-h-0 flex-1 overflow-y-auto px-6 py-5",
-        )}
-        data-locked-pane-scroll-region={framed ? true : undefined}
-      >
         {work && (record?.sent || hideFormLinks) ? (
           <EvidenceReview key={work.application.id} details={work} job={job} hideFormLinks={hideFormLinks} />
         ) : null}
@@ -1388,11 +1409,11 @@ export function ApplicationDetail(props: {
           </span>
           {row.tags.map((value) => (
             <span
-              className="inline-flex h-7 items-center gap-0.5 rounded-full border border-(--surface-panel-border) pr-0.5 pl-2.5 text-xs"
+              className="inline-flex h-8 items-center gap-0.5 rounded-full border border-(--surface-panel-border) pr-0.5 pl-2.5 text-(length:--text-small)"
               key={value}
             >
               {value}
-              {/* A 24px target inside the 28px chip, not the bare 12px ×. */}
+              {/* A 24px target inside the 32px chip, not the bare 12px ×. */}
               <button
                 aria-label={`Remove tag ${value}`}
                 className="inline-flex size-6 items-center justify-center rounded-full text-foreground-muted outline-none hover:bg-accent hover:text-foreground focus-ring"
@@ -1415,9 +1436,10 @@ export function ApplicationDetail(props: {
           <form className="min-w-0 max-w-full" onSubmit={(event) => void addTag(event)}>
             <Input
               aria-label="Add a tag"
-              className="h-8 w-48 max-w-full text-xs"
+              className="w-48 max-w-full"
               onChange={(event) => editDraft({ tag: event.target.value })}
               placeholder="Add a tag"
+              size="toolbar"
               value={tag}
             />
           </form>

@@ -18,8 +18,7 @@ export type Feedback = { tone: Tone; text: string } | null;
 const TONE_CLASS: Record<Tone, string> = {
   positive:
     "border-(--success-border) bg-(--success-surface) text-(--success-text)",
-  warning:
-    "border-(--warning-border) bg-(--warning-surface) text-(--warning-text)",
+  warning: "border-(--surface-panel-border) bg-(--surface-panel) text-foreground",
   neutral: "border-(--surface-panel-border) bg-secondary text-foreground-soft",
   danger: "border-destructive/40 bg-(--danger-surface) text-destructive",
 };
@@ -81,7 +80,15 @@ export function Pill(props: { tone: Tone; children: ReactNode }) {
       )}
       data-external-browser-status={props.tone}
     >
-      <span aria-hidden="true" className="size-2 rounded-full bg-current" />
+      <span
+        aria-hidden="true"
+        className={cn(
+          "rounded-full",
+          props.tone === "warning"
+            ? "size-1.5 bg-(--warning-text)"
+            : "size-2 bg-current",
+        )}
+      />
       {props.children}
     </span>
   );

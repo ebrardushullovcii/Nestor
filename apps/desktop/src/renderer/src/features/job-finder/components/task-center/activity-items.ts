@@ -25,6 +25,11 @@ import {
 } from "../../lib/job-finder-route-hrefs";
 import { APPLICATION_WORK_TONE } from "../../lib/application-status-tone";
 import { effectiveApplicationWorkState } from "../../lib/application-work-state";
+import {
+  describeFailure,
+  plainBrowserFailureText,
+  plainRecordedJobFinderText,
+} from "../../lib/describe-failure";
 import type { BadgeTone } from "../../lib/job-finder-types";
 
 /**
@@ -174,6 +179,23 @@ function tone(status: ActivityStatus): BadgeTone {
   return "muted";
 }
 
+/**
+ * Recorded failure text in the words Activity shows: browser-automation and
+ * Chromium wording (`page.goto: net::ERR_*`), stack traces and IPC wrappers
+ * become one plain sentence, and any remaining address reads as its site.
+ */
+function plainDetail(value: string | null | undefined, fallback: string): string {
+  const text = plainRecordedJobFinderText(value?.trim() ?? "");
+  if (!text) return fallback;
+  const browser = plainBrowserFailureText(text);
+  if (browser.technicalDetails) return browser.message;
+  if (/\n\s+at\s|\bError invoking remote method\b/u.test(text))
+    return describeFailure(text, { unknownSentence: fallback }).userMessage;
+  return text.replace(/https?:\/\/([^/\s"')]+)[^\s"')]*/gu, (_url, host: string) =>
+    host.replace(/^www\./u, ""),
+  );
+}
+
 function plural(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
 }
@@ -204,7 +226,7 @@ export function toActivityItems(
         search.state === "running"
           ? `${search.sourcesDone} of ${plural(search.sourcesTotal, "site")} read · ${newJobs}`
           : search.state === "failed"
-            ? (search.error ?? "The search could not finish")
+            ? plainDetail(search.error, "The search could not finish")
             : newJobs,
       badge: search.aiAccessPaused
         ? "AI access paused"
@@ -264,12 +286,12 @@ export function toActivityItems(
           ? "AI access paused"
           : "Writing failed";
     const failedDetail = resume.recoverableRead
-      ? (resume.error ?? "The posting could not be verified")
+      ? plainDetail(resume.error, "The posting could not be verified")
       : resume.postingResult
-        ? resume.postingResult.reason || resume.error || failedBadge
+        ? plainDetail(resume.postingResult.reason || resume.error, failedBadge)
         : resume.failure?.kind === "ai_access"
-          ? (resume.error ?? "AI access paused")
-          : (resume.error ?? "Resume writing failed");
+          ? plainDetail(resume.error, "AI access paused")
+          : plainDetail(resume.error, "Resume writing failed");
     items.push({
       id: `resume:${resume.jobId}:${resume.state}:${resume.at}`,
       kind: "resume",
@@ -381,7 +403,7 @@ export function toActivityItems(
       kind: "application",
       status: words.status,
       title: application.title,
-      detail: `${application.company} · ${words.status === "stopped" && application.error?.trim() ? application.error : words.detail}`,
+      detail: `${application.company} · ${words.status === "stopped" ? plainDetail(application.error, words.detail) : words.detail}`,
       badge: words.badge,
       tone:
         words.tone ??

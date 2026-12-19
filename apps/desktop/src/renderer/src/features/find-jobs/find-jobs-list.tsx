@@ -67,11 +67,11 @@ const FLOOR_CHOICES = [
 ] as const satisfies readonly SegmentedControlOption<string>[];
 
 /**
- * One Find jobs row in two lines: the title with its fit, then the
- * employer and place, then why it fits (which keeps at least half the line,
- * the place giving way first), with the age at the line's end. Where it
- * was listed lives in the details. Memoized, so a J press re-renders only
- * the row it leaves and the row it opens; the handlers must be stable.
+ * One Find jobs row in two lines: the title (up to 2 lines) with its fit,
+ * then the employer and place (kept visible ahead of the fit reason), with
+ * the age at the line's end. Where it was listed lives in the details.
+ * Memoized, so a J press re-renders only the row it leaves and the row it
+ * opens; the handlers must be stable.
  */
 export const FindJobsRow = memo(function FindJobsRow(
   props: ListRowState & {
@@ -116,7 +116,7 @@ export const FindJobsRow = memo(function FindJobsRow(
             </span>
           ) : null}
           <Fit
-            labelClassName="sr-only @xs/row:not-sr-only"
+            labelClassName="sr-only @[22rem]/row:not-sr-only"
             score={row.fitScore}
             stage={row.stage}
             stale={row.fitStale === true}
@@ -125,7 +125,7 @@ export const FindJobsRow = memo(function FindJobsRow(
       ),
       metaTrailing: age ? (
         <span
-          className="hidden shrink-0 whitespace-nowrap text-(length:--text-small) text-foreground-soft @md/row:inline"
+          className="hidden shrink-0 whitespace-nowrap text-(length:--text-small) text-foreground-soft @[30rem]/row:inline"
           data-row-age
           title={
             postedAge ? `Posted ${postedAge}` : `${age} · Posting date unknown`
@@ -142,7 +142,9 @@ export const FindJobsRow = memo(function FindJobsRow(
         trailing: postedAge ? `Posted ${postedAge}` : age,
       },
       meta: withNotice(describeWhere(row)),
-      metaMinimum: withNotice(row.company.trim()),
+      metaMinimum: withNotice(
+        [row.company.trim(), row.location.trim()].filter(Boolean).join(" · "),
+      ),
       metaReason: sources ? `Via ${sources}` : reason || undefined,
       metaReasonShort:
         !sources && !row.stageNote && row.fitSummary
@@ -158,6 +160,7 @@ export const FindJobsRow = memo(function FindJobsRow(
       exiting={props.exiting}
       motion={props.motion}
       index={props.index}
+      measureRef={props.measureRef}
       setSize={props.setSize}
       top={props.top}
       badge={content.badge}

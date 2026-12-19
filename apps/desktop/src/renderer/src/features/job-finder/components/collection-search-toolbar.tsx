@@ -472,6 +472,7 @@ export function CollectionSavedViews(props: {
               onChange={(event) => setName(event.target.value)}
               placeholder="Name this view"
               ref={nameInputRef}
+              size="toolbar"
               value={name}
             />
             <Button
@@ -488,7 +489,7 @@ export function CollectionSavedViews(props: {
                 }
                 setName("");
               }}
-              size="sm"
+              size="toolbar"
               type="button"
               variant="secondary"
             >
