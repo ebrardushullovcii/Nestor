@@ -1,7 +1,26 @@
-/* global performance */
-import { participants, nameOf, visible, local } from "./participants.mjs";
-import { presenter, surface, stagePresenters } from "./presentation.mjs";
-import { recentChat } from "./meeting-chat.mjs";
+import {
+  participants,
+  nameOf,
+  visible,
+  local,
+  type AudioTile,
+} from "./participants";
+import { presenter, surface, stagePresenters } from "./presentation";
+import { recentChat } from "./meeting-chat";
+import type { SignalsData, Surface, TabSettings } from "./types";
+
+interface Caption {
+  time: number;
+  name: string;
+  node: Element;
+  last: ChildNode | null;
+}
+export interface MeetingSample {
+  data: SignalsData;
+  media?: Surface | undefined;
+  audioTiles?: AudioTile[];
+}
+
 const controls = [
   "speaking",
   "speaker:",
@@ -15,15 +34,15 @@ const controls = [
 ]
   .map((k) => '[aria-label*="' + k + '" i]')
   .join(",");
-export function inspectMeeting(changed, root) {
-  let previousPresenter,
+export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
+  let previousPresenter: string | undefined,
     shareId = 0;
-  const freshness = new WeakMap();
+  const freshness = new WeakMap<Element, Caption>();
   const readTiles = participants(root);
   // A recently changed caption with a dedicated author field can identify its
   // speaker. Old captions stay on screen, so ignore static lines after 2.5 s.
   function captionAuthors() {
-    const authors = new Set();
+    const authors = new Set<string>();
     const history = freshness;
     const nodes = root.querySelectorAll(
       '[data-caption-speaker], [data-tid="closed-caption-speaker-name"], [data-tid="caption-speaker-name"], .closed-caption-user-name, .live-transcription-speaker-name, [aria-label*="captions" i] [data-speaker-name]',
@@ -59,9 +78,9 @@ export function inspectMeeting(changed, root) {
     return authors;
   }
 
-  return function sample(settings) {
-    const result = { type: "signals", labels: [] };
-    let media;
+  return function sample(settings: TabSettings): MeetingSample {
+    const result: SignalsData = { type: "signals", labels: [] };
+    let media: Surface | undefined;
     if (
       !settings.speakerNames &&
       !settings.detectSharing &&
@@ -76,13 +95,13 @@ export function inspectMeeting(changed, root) {
     const presenters =
       settings.detectSharing || settings.cropPresentation
         ? stagePresenters(root)
-        : new Set();
+        : new Set<string>();
     let ownShare = [...presenters].some((name) => localNames.has(name));
     const nodes = root.querySelectorAll(controls);
     if (nodes.length > 128) return { data: result, media };
     for (const el of nodes) {
       if (!visible(el) || el.closest('[role="log"]')) continue;
-      const label = el.getAttribute("aria-label").trim();
+      const label = el.getAttribute("aria-label")!.trim();
       if (label.length > 180) continue;
       const name = presenter(label);
       if (
@@ -111,7 +130,7 @@ export function inspectMeeting(changed, root) {
       !ownShare && presenters.size === 1 ? [...presenters][0] : undefined;
     if (remote) {
       media = surface(remote, root);
-      if (media?.detached) remote = undefined;
+      if (media && "detached" in media) remote = undefined;
     }
     if (remote !== previousPresenter) {
       previousPresenter = remote;
@@ -122,8 +141,9 @@ export function inspectMeeting(changed, root) {
       result.labels.push("Remote presenter is presenting");
       if (settings.speakerNames || settings.participants)
         result.presenter = remote;
-      if (media?.loading) result.loading = true;
-      else if (media) result.resolution = media.width + "×" + media.height;
+      if (media && "loading" in media) result.loading = true;
+      else if (media && "box" in media)
+        result.resolution = media.width + "×" + media.height;
     }
     if (settings.meetingChat) result.chat = recentChat(root);
     if (settings.participants) result.people = people;
@@ -132,7 +152,7 @@ export function inspectMeeting(changed, root) {
       ? speakers
       : settings.captionNames
         ? captionAuthors()
-        : new Set();
+        : new Set<string>();
     const source = candidates.size ? candidates : borders;
     const [speaker] = source;
     if (
@@ -152,7 +172,7 @@ export function inspectMeeting(changed, root) {
       (speakers.size || !candidates.size) &&
       [...source].every((name) => !duplicate.has(name) && !localNames.has(name))
     )
-      result.activePair = [...source];
+      result.activePair = [...source] as [string, string];
     return { data: result, media, audioTiles };
   };
 }

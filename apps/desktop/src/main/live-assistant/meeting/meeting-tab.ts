@@ -133,12 +133,6 @@ export function meetingTab(
     sampleFor: (bytes: Uint8Array) => samples.get(bytes),
     capture(sample = false) {
       return new Promise<Buffer>((resolve, reject) => {
-        if (settings?.cropPresentation && client.features !== 3)
-          return reject(
-            new Error(
-              "Update Browser Companion before capturing a presentation.",
-            ),
-          );
         if (!settings || settings.paused || request)
           return reject(new Error("Check your meeting tab and try again."));
         const id = randomUUID();

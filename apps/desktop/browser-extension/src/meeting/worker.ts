@@ -1,16 +1,30 @@
-/* global chrome, setTimeout, clearTimeout, clearInterval */
-import { provider, parseCommand } from "./protocol.mjs";
-import { candidates, documentView, listen, update } from "./tab-watch.mjs";
+import { isJsonObject, type JsonObject } from "../shared/protocol";
+import { provider, parseCommand } from "./protocol";
+import { candidates, documentView, listen, update } from "./tab-watch";
+import type {
+  FromOffscreen,
+  MeetingSession,
+  TabCapture,
+  TabSettings,
+  ToDesktop,
+  ToOffscreen,
+} from "./types";
 
-let transport;
-let session;
+type Reply = Extract<ToDesktop, { type: "failed" | "image" }>;
+
+let transport: (id: string, payload: ToDesktop) => boolean;
+let session: MeetingSession | undefined;
 let closing = Promise.resolve();
 
-function send(value) {
+function send(value: ToDesktop) {
   if (session && !transport(session.id, value)) stopMeeting();
 }
 
-export function stopMeeting() {
+function toMedia(current: MeetingSession, message: ToOffscreen) {
+  current.port!.postMessage(message);
+}
+
+export function stopMeeting(): void {
   const old = session;
   if (!old) return;
   session = undefined;
@@ -36,7 +50,9 @@ export function stopMeeting() {
 
 // Only the toolbar gesture selects a tab. No URL or tab id from the desktop
 // is accepted, and no meeting tab is added to Job Finder's debugger or groups.
-export async function meetingCommand({ id, command }) {
+export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
+  const { id } = request;
+  const command = isJsonObject(request.command) ? request.command : undefined;
   if (command?.type === "discover") return candidates();
   if (typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id))
     throw new Error("Invalid meeting.");
@@ -62,7 +78,7 @@ export async function meetingCommand({ id, command }) {
   return { ok: true };
 }
 
-export function meetingClick(tabId, url) {
+export function meetingClick(tabId: number, url: string | undefined): boolean {
   if (!session) return false;
   if (session.tabId === tabId) {
     stopMeeting();
@@ -80,21 +96,22 @@ export function meetingClick(tabId, url) {
   return true;
 }
 
-async function connect(current) {
+async function connect(current: MeetingSession) {
   await closing;
   if (current !== session) return;
-  const tab = await chrome.tabs.get(current.tabId);
+  const tabId = current.tabId!;
+  const tab = await chrome.tabs.get(tabId);
   if (!tab.active || tab.incognito || tab.pendingUrl || tab.url !== current.url)
     throw new Error("Meeting tab changed.");
   const [probe] = await chrome.scripting.executeScript({
-    target: { tabId: current.tabId },
+    target: { tabId },
     func: () => true,
   });
   if (session !== current) return;
   if (!probe?.documentId) return stopMeeting();
   current.documentId = probe.documentId;
   await chrome.scripting.executeScript({
-    target: { tabId: current.tabId, documentIds: [current.documentId] },
+    target: { tabId, documentIds: [current.documentId] },
     files: ["meeting-watch.js"],
   });
   if (current !== session) return;
@@ -107,13 +124,13 @@ async function connect(current) {
   await current.opening;
 }
 
-function configure(current, settings) {
+function configure(current: MeetingSession, settings: TabSettings) {
   current.settings = settings;
   clearInterval(current.monitor);
-  current.port.postMessage({ type: "pause", paused: settings.paused });
+  toMedia(current, { type: "pause", paused: settings.paused });
   if (current.pending) reply(current, { type: "failed", id: current.pending });
   update(current);
-  const tabId = current.tabId;
+  const tabId = current.tabId!;
   void chrome.action
     .setBadgeText({ tabId, text: settings.paused ? "II" : "LIVE" })
     .catch(() => {});
@@ -122,14 +139,14 @@ function configure(current, settings) {
     .catch(() => {});
 }
 
-function reply(current, message) {
+function reply(current: MeetingSession, message: Reply) {
   if (session !== current || message.id !== current.pending) return;
   clearTimeout(current.captureTimer);
   current.pending = null;
   send(message);
 }
 
-async function capture(current, { id, sample }) {
+async function capture(current: MeetingSession, { id, sample }: TabCapture) {
   if (current.pending || current.settings?.paused !== false)
     return send({ type: "failed", id });
   current.pending = id;
@@ -140,27 +157,29 @@ async function capture(current, { id, sample }) {
   try {
     const view = await documentView(current);
     if (current !== session || current.pending !== id) return;
+    const media = view?.media;
+    const box = media && "box" in media ? media : undefined;
     if (
-      view?.media?.loading ||
-      (current.settings.cropPresentation && !view?.media?.box)
+      (media && "loading" in media) ||
+      (current.settings.cropPresentation && !box)
     )
       return reply(current, { type: "failed", id });
-    const crop = current.settings.cropPresentation ? view.media : undefined;
+    const crop = current.settings.cropPresentation ? box : undefined;
     current.frameView = JSON.stringify(view);
-    current.port.postMessage({ type: "capture", id, sample, crop });
+    toMedia(current, { type: "capture", id, ...(sample && { sample }), crop });
   } catch {
     if (current === session) stopMeeting();
   }
 }
 
-async function fromMedia(current, message) {
+async function fromMedia(current: MeetingSession, message: FromOffscreen) {
   if (current !== session) return;
   if (message.type === "ready") {
     await documentView(current);
     if (session !== current) return;
     current.started = true;
     clearTimeout(current.deadline);
-    send({ type: "connected", app: current.app, features: 3 });
+    send({ type: "connected", app: current.app! });
     return;
   }
   if (current.settings?.paused !== false) return;
@@ -177,8 +196,11 @@ async function fromMedia(current, message) {
   reply(current, message);
 }
 
-function openMedia(port) {
+function openMedia(port: chrome.runtime.Port) {
   const current = session;
+  function stop() {
+    if (current === session) stopMeeting();
+  }
   if (port.name === "meeting-signals")
     return listen(
       current,
@@ -196,23 +218,22 @@ function openMedia(port) {
   )
     return port.disconnect();
   current.port = port;
-  function stop() {
-    if (current === session) stopMeeting();
-  }
   port.onDisconnect.addListener(stop);
   port.onMessage.addListener(
-    (message) => void fromMedia(current, message).catch(stop),
+    (message) => void fromMedia(current, message as FromOffscreen).catch(stop),
   );
   chrome.tabCapture
-    .getMediaStreamId({ targetTabId: current.tabId })
+    .getMediaStreamId({ targetTabId: current.tabId! })
     .then((streamId) => {
       if (session === current)
-        port.postMessage({ type: "start", streamId, audio: current.audio });
+        toMedia(current, { type: "start", streamId, audio: current.audio });
     })
     .catch(stop);
 }
 
-export function installMeetings(sendToDesktop) {
+export function installMeetings(
+  sendToDesktop: (id: string, payload: ToDesktop) => boolean,
+): void {
   transport = sendToDesktop;
   chrome.runtime.onConnect.addListener(openMedia);
   chrome.tabs.onUpdated.addListener((id, change) => {

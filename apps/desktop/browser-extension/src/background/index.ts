@@ -2,7 +2,7 @@
 // and the onboarding/settings pages together. Every listener is registered synchronously at startup, as MV3 requires
 // for events to wake a suspended worker.
 
-import { installMeetings, meetingClick, stopMeeting } from "../meeting/worker.mjs"
+import { installMeetings, meetingClick, stopMeeting } from "../meeting/worker"
 import { STORAGE } from "../shared/state"
 import { connect, initConnection, isConnected, nudge, RECONNECT_ALARM, sendMeeting, setupReconnectAlarm } from "./connection"
 import * as DebuggerHub from "./debugger-hub"

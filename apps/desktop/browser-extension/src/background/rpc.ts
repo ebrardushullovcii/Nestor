@@ -12,7 +12,7 @@ import {
   type RpcRequest,
   type RpcResult,
 } from "../shared/protocol"
-import { meetingCommand } from "../meeting/worker.mjs"
+import { meetingCommand } from "../meeting/worker"
 import * as DebuggerHub from "./debugger-hub"
 import { CompanionError, errorText } from "./link"
 import type { NetQuiet } from "./net-quiet"

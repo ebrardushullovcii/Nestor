@@ -1,11 +1,15 @@
+import type { LIVE_PCM_PACKET_SAMPLES } from "@nestor/contracts";
+
 // Three 32 ms VAD frames per packet. Inputs are at most one packet long.
+const PACKET: typeof LIVE_PCM_PACKET_SAMPLES = 1536;
+
 export function packetize() {
-  let samples = new Int16Array(1536);
+  let samples = new Int16Array(PACKET);
   let size = 0;
   function flush() {
     if (!size) return null;
     const packet = { samples, endOfUtterance: false };
-    samples = new Int16Array(1536);
+    samples = new Int16Array(PACKET);
     size = 0;
     return packet;
   }

@@ -20,6 +20,7 @@ declare namespace chrome {
       readonly url?: string
       readonly origin?: string
       readonly frameId?: number
+      readonly documentId?: string
       readonly tab?: tabs.Tab
     }
     interface Port {
@@ -75,6 +76,8 @@ declare namespace chrome {
       readonly groupId: number
       readonly pinned: boolean
       readonly active: boolean
+      readonly incognito: boolean
+      readonly discarded: boolean
       readonly status?: "unloaded" | "loading" | "complete"
       readonly openerTabId?: number
     }
@@ -95,6 +98,7 @@ declare namespace chrome {
       readonly status?: "unloaded" | "loading" | "complete"
       readonly url?: string
       readonly groupId?: number
+      readonly discarded?: boolean
     }
     interface GroupOptions {
       tabIds: number | number[]
@@ -105,7 +109,7 @@ declare namespace chrome {
     function get(tabId: number): Promise<Tab>
     function update(tabId: number, properties: UpdateProperties): Promise<Tab | undefined>
     function remove(tabIds: number | number[]): Promise<void>
-    function query(info: { active?: boolean; windowId?: number; groupId?: number; currentWindow?: boolean }): Promise<Tab[]>
+    function query(info: { active?: boolean; windowId?: number; groupId?: number; currentWindow?: boolean; url?: string | string[] }): Promise<Tab[]>
     function group(options: GroupOptions): Promise<number>
     function ungroup(tabIds: number | number[]): Promise<void>
     function sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<unknown>
@@ -244,11 +248,35 @@ declare namespace chrome {
   }
 
   export namespace scripting {
+    interface InjectionTarget {
+      tabId: number
+      frameIds?: number[]
+      documentIds?: string[]
+      allFrames?: boolean
+    }
+    interface InjectionResult<Result> {
+      readonly documentId: string
+      readonly frameId: number
+      readonly result?: Result
+    }
     function executeScript(injection: {
-      target: { tabId: number; frameIds?: number[]; allFrames?: boolean }
+      target: InjectionTarget
       files: string[]
       injectImmediately?: boolean
     }): Promise<unknown[]>
+    function executeScript<Result>(injection: {
+      target: InjectionTarget
+      func: () => Result
+    }): Promise<InjectionResult<Awaited<Result>>[]>
+  }
+
+  export namespace offscreen {
+    function createDocument(parameters: { url: string; reasons: "USER_MEDIA"[]; justification: string }): Promise<void>
+    function closeDocument(): Promise<void>
+  }
+
+  export namespace tabCapture {
+    function getMediaStreamId(options: { targetTabId: number }): Promise<string>
   }
 
   export namespace notifications {

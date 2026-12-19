@@ -1,9 +1,18 @@
-/* global chrome, URL, setInterval, clearInterval */
-import { provider } from "./protocol.mjs";
+import { provider } from "./protocol";
+import type {
+  FromWatcher,
+  MeetingApp,
+  MeetingSession,
+  MeetingView,
+  ToDesktop,
+  ToWatcher,
+} from "./types";
 
 // Discovery discloses provider counts only. Never forward URLs, meeting codes,
 // window titles or browser tab identifiers to the renderer.
-export async function candidates() {
+export async function candidates(): Promise<{
+  counts: Partial<Record<MeetingApp, number>>;
+}> {
   const tabs = await chrome.tabs.query({
     url: [
       "https://meet.google.com/*",
@@ -14,7 +23,7 @@ export async function candidates() {
       "https://*.zoom.com/*",
     ],
   });
-  const counts = {};
+  const counts: Partial<Record<MeetingApp, number>> = {};
   for (const tab of tabs) {
     if (tab.incognito || tab.discarded || !tab.url) continue;
     const app = provider(tab.url);
@@ -35,17 +44,23 @@ export async function candidates() {
   return { counts };
 }
 
-export function listen(current, port, send, stop) {
+export function listen(
+  current: MeetingSession | undefined,
+  port: chrome.runtime.Port,
+  send: (data: ToDesktop) => void,
+  stop: () => void,
+): void {
   if (
     !current?.documentId ||
     port.sender?.tab?.id !== current.tabId ||
-    port.sender.documentId !== current.documentId ||
+    port.sender?.documentId !== current.documentId ||
     current.signals
   )
     return port.disconnect();
   current.signals = port;
   port.onDisconnect.addListener(stop);
-  port.onMessage.addListener(({ revision, ended, data }) => {
+  port.onMessage.addListener((message) => {
+    const { revision, ended, data } = message as FromWatcher;
     if (current.revision !== revision || current.settings?.paused !== false)
       return;
     if (ended) return stop();
@@ -61,12 +76,17 @@ export function listen(current, port, send, stop) {
   if (current.settings) update(current);
 }
 
-export function update(current) {
+function post(port: chrome.runtime.Port, message: ToWatcher) {
+  port.postMessage(message);
+}
+
+export function update(current: MeetingSession): void {
   clearInterval(current.monitor);
   current.revision = (current.revision ?? 0) + 1;
-  if (!current.signals) return;
-  const settings = current.settings;
-  current.signals.postMessage({
+  const signals = current.signals;
+  if (!signals) return;
+  const settings = current.settings!;
+  post(signals, {
     settings: current.audio
       ? settings
       : { ...settings, participantAudio: false },
@@ -74,17 +94,19 @@ export function update(current) {
   });
   // Worker heartbeats also work for inactive tabs with throttled timers.
   if (!settings.paused)
-    current.monitor = setInterval(() => current.signals.postMessage({}), 1000);
+    current.monitor = setInterval(() => post(signals, {}), 1000);
 }
 
-export async function documentView(current) {
-  const tab = await chrome.tabs.get(current.tabId);
+export async function documentView(
+  current: MeetingSession,
+): Promise<MeetingView | undefined> {
+  const tab = await chrome.tabs.get(current.tabId!);
   if (tab.pendingUrl || tab.url !== current.url) throw new Error("Tab changed");
   const [result] = await chrome.scripting.executeScript({
-    target: { tabId: current.tabId, documentIds: [current.documentId] },
+    target: { tabId: current.tabId!, documentIds: [current.documentId!] },
     func: () => globalThis.nestorMeetingView?.() ?? {},
   });
   if (result?.documentId !== current.documentId)
     throw new Error("Document changed");
-  return result.result;
+  return result!.result;
 }

@@ -1,8 +1,7 @@
-import { URL } from "node:url";
-import { test } from "node:test";
-import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { provider, parseCommand } from "../src/meeting/protocol.mjs";
+import { expect, test } from "vitest";
+import { provider, parseCommand } from "./protocol";
+
 test("provider requires a supported HTTPS meeting host", () => {
   for (const [host, app] of Object.entries({
     "meet.google.com": "Meet",
@@ -12,7 +11,7 @@ test("provider requires a supported HTTPS meeting host", () => {
     "app.zoom.us": "Zoom",
     "zoom.com": "Zoom",
   }))
-    assert.equal(provider("https://" + host + "/my-room"), app);
+    expect(provider("https://" + host + "/my-room")).toBe(app);
   for (const url of [
     null,
     "",
@@ -23,7 +22,7 @@ test("provider requires a supported HTTPS meeting host", () => {
     "https://test@zoom.us",
     "https://zoom.us:8080",
   ])
-    assert.equal(provider(url), undefined);
+    expect(provider(url)).toBeUndefined();
 });
 
 test("only bounded captures and complete boolean settings reach the tab", () => {
@@ -36,12 +35,10 @@ test("only bounded captures and complete boolean settings reach the tab", () => 
     visualSpeaker: false,
   };
   const request = { type: "capture", id: randomUUID() };
-  assert.deepEqual(
+  expect(
     parseCommand(JSON.stringify({ ...settings, unrelated: "discard" })),
-    settings,
-  );
-  assert.deepEqual(
-    parseCommand(JSON.stringify({ ...request, tabId: 99 })),
+  ).toEqual(settings);
+  expect(parseCommand(JSON.stringify({ ...request, tabId: 99 }))).toEqual(
     request,
   );
   for (const raw of [
@@ -53,5 +50,28 @@ test("only bounded captures and complete boolean settings reach the tab", () => 
     JSON.stringify({ type: "capture", id: "nope" }),
     JSON.stringify({ type: "start" }),
   ])
-    assert.equal(parseCommand(raw), undefined);
+    expect(parseCommand(raw)).toBeUndefined();
+});
+
+test("optional settings pass only as booleans, and a sample only when true", () => {
+  const settings = {
+    type: "settings",
+    paused: false,
+    speakerNames: true,
+    captionNames: true,
+    detectSharing: false,
+    visualSpeaker: false,
+  };
+  expect(
+    parseCommand(
+      JSON.stringify({ ...settings, meetingChat: true, participants: "yes" }),
+    ),
+  ).toEqual({ ...settings, meetingChat: true });
+  const id = randomUUID();
+  expect(
+    parseCommand(JSON.stringify({ type: "capture", id, sample: true })),
+  ).toEqual({ type: "capture", id, sample: true });
+  expect(
+    parseCommand(JSON.stringify({ type: "capture", id, sample: false })),
+  ).toEqual({ type: "capture", id });
 });

@@ -1,20 +1,14 @@
-/* global innerWidth, innerHeight, getComputedStyle */
-import {
-  visible,
-  local,
-  nameOf,
-  teamsStage,
-  streamName,
-} from "./participants.mjs";
+import { visible, local, nameOf, teamsStage, streamName } from "./participants";
+import type { Crop, Surface } from "./types";
 
 const teamsShare = teamsStage + ' [data-stream-type="ScreenSharing"][data-tid]';
 const teamsMedia =
   teamsShare + ' [data-tid="calling-stream"][data-type="screen-sharing"]';
 
-export function stagePresenters(root) {
-  const names = new Set();
+export function stagePresenters(root: Document): Set<string> {
+  const names = new Set<string>();
   for (const stream of root.querySelectorAll(teamsMedia)) {
-    const tile = stream.closest(teamsShare);
+    const tile = stream.closest<HTMLElement>(teamsShare);
     if (
       !tile ||
       !visible(stream) ||
@@ -43,7 +37,7 @@ const surfaceSelector = [
   '[aria-label*="shared content" i]',
 ].join(",");
 
-export function presenter(label) {
+export function presenter(label: string): string | undefined {
   const match =
     /^(.+?)(?: is (?:now )?(?:presenting|sharing (?:their |the |a )?(?:screen|window|presentation|content))| \(presenting\))[.!]?$/iu.exec(
       label,
@@ -58,7 +52,7 @@ export function presenter(label) {
 // Meet puts the speaker's camera and their shared screen in separate
 // tiles. The remote viewing control is inside the presentation tile and
 // may be hidden until hover. Require the same name on the live stage.
-function meetPresentation(node, remote) {
+function meetPresentation(node: Element, remote: string) {
   if (node.ownerDocument.location.hostname !== "meet.google.com") return false;
   const selector = "main [data-participant-id][data-tile-media-id]";
   const tile = node.closest(selector);
@@ -68,47 +62,51 @@ function meetPresentation(node, remote) {
   )) {
     if (control.closest(selector) !== tile) continue;
     const match = /^don['’]t watch (.+?)['’]s presentation$/iu.exec(
-      control.getAttribute("aria-label"),
+      control.getAttribute("aria-label")!,
     );
     if (match && nameOf(match[1]) === remote) return true;
   }
   return false;
 }
 
+// Elements can come from the Zoom client's frame, where `instanceof` checks
+// against this window's classes fail. Read the tag name instead.
+const isVideo = (node: Element): node is HTMLVideoElement =>
+  node.tagName === "VIDEO";
+
 // A crop must be traceable to a single labelled media element. A participant
 // camera can also fill the screen, so never pick by area alone.
-export function surface(remote, root) {
-  let found;
+export function surface(remote: string, root: Document): Surface | undefined {
+  let found: Crop | undefined;
   let detached = false;
-  for (const node of root.querySelectorAll("video,canvas")) {
+  for (const node of root.querySelectorAll<
+    HTMLVideoElement | HTMLCanvasElement
+  >("video,canvas")) {
     if (local(node)) continue;
     const meetTile = meetPresentation(node, remote);
     if (!meetTile && !node.closest(surfaceSelector)) continue;
     if (!visible(node)) {
       // Meet can retain the presenting label and tile after disconnecting
       // the video. A visible video waiting for its first frame is different.
-      if (
-        meetTile &&
-        node.tagName === "VIDEO" &&
-        !node.srcObject &&
-        !node.currentSrc
-      )
+      if (meetTile && isVideo(node) && !node.srcObject && !node.currentSrc)
         detached = true;
       continue;
     }
     const r = node.getBoundingClientRect();
     if (r.width < 160 || r.height < 90) continue;
     if (found) return;
-    const video = node.tagName === "VIDEO";
-    const width = video ? node.videoWidth : node.width;
-    const height = video ? node.videoHeight : node.height;
-    const track = video && node.srcObject?.getVideoTracks?.()[0];
+    const video = isVideo(node) ? node : undefined;
+    const width = video ? video.videoWidth : node.width;
+    const height = video ? video.videoHeight : node.height;
+    const track = (
+      video?.srcObject as MediaStream | null | undefined
+    )?.getVideoTracks?.()[0];
     if (
       !width ||
       !height ||
       (video &&
-        (node.readyState < 2 ||
-          node.ended ||
+        (video.readyState < 2 ||
+          video.ended ||
           track?.muted ||
           track?.readyState === "ended"))
     )
@@ -126,7 +124,7 @@ export function surface(remote, root) {
     const right = Math.min(innerWidth, r.right - padX),
       bottom = Math.min(innerHeight, r.bottom - padY);
     if (right - left < 160 || bottom - top < 90) continue;
-    const box = [
+    const box: Crop["box"] = [
       left / innerWidth,
       top / innerHeight,
       right / innerWidth,

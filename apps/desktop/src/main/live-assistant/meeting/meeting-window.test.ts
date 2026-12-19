@@ -4,6 +4,7 @@ import {
   LiveAssistantSettingsSchema,
   type LiveSession,
   type LiveTabCommand,
+  LIVE_PCM_PACKET_SAMPLES,
   LIVE_TAB_AUDIO,
 } from "@nestor/contracts";
 import { MeetingWindow } from "./meeting-window";
@@ -152,7 +153,7 @@ test("audio is opt-in and stops on pause and source change", async () => {
   start();
   const receive = vi.fn<(samples: Float32Array) => void>();
   meeting.listenAudio(receive);
-  const pcm = Buffer.alloc(1024);
+  const pcm = Buffer.alloc(LIVE_PCM_PACKET_SAMPLES * 2);
   pcm.writeInt16LE(-16384);
   const packet = { type: "audio", pcm: pcm.toString("base64") };
   await connect();

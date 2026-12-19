@@ -7,7 +7,6 @@ import {
 import type { CompanionRelay } from "../../services/browser/companion/companion-relay";
 
 export interface MeetingLink {
-  readonly features?: number;
   send(command: LiveTabCommand): void;
   close(): void;
   listen(receive: (data: LiveTabResponse) => void): void;
@@ -34,7 +33,7 @@ export function pairTab(
       if (listener) return end();
       clearTimeout(timer);
       events.connected(
-        { ...link, features: data.features ?? 2 },
+        link,
         data.app + " · " + (channel.browserName ?? "Browser") + " tab",
       );
     } else if (
