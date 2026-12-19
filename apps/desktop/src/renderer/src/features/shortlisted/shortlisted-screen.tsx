@@ -65,6 +65,10 @@ import {
 } from "./resume-format";
 import { ResumePane } from "./resume-pane";
 import { ShortlistStatusFilter } from "./shortlist-status-filter";
+import {
+  runBulkRewriteSelected,
+  ShortlistedBulkConfirmActions,
+} from "./shortlisted-bulk-actions";
 import { describeError, usePrefetchResumes, useResume } from "./use-resume";
 import {
   useShortlistTab,
@@ -96,19 +100,6 @@ function isSettledPostingRetry(row: ShortlistedRow): boolean {
     Boolean(row.resume.postingResult) &&
     !row.resume.recoverableRead
   );
-}
-
-/**
- * A rough AI cost for writing resumes again, from measured usage on the
- * default model (about $0.003 to write one, up to about $0.01 when the
- * posting is read again first). An estimate, never a quote.
- */
-function formatRewriteCost(count: number): string {
-  const low = count * 0.003;
-  const high = count * 0.01;
-  const usd = (value: number) =>
-    value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
-  return low === high ? usd(low) : `${usd(low)}–${usd(high)}`;
 }
 
 function retryGroup(row: ShortlistedRow): RetryGroup | null {
@@ -299,8 +290,6 @@ export function ShortlistedScreen() {
     )
       setSheetOpen(true);
   }, [reading.measured, reading.sheet, setSheetOpen]);
-  const [confirmBulkAggressive, setConfirmBulkAggressive] = useState(false);
-  const [confirmRewrite, setConfirmRewrite] = useState(false);
   const [busy, setBusy] = useState<
     | "rewrite"
     | "approve"
@@ -1229,43 +1218,17 @@ export function ShortlistedScreen() {
   async function rewriteSelected() {
     if (busy !== null) return;
     setBusy("rewrite");
-    const requests = new Map<number, string | undefined>();
-    const errors: string[] = [];
     try {
-      const collect = (rows: readonly ShortlistedRow[]) => {
-        for (const row of rows) {
-          if (!isSelected(selection, row.id)) continue;
-          if (row.resume?.state === "ready") requests.set(row.id, undefined);
-          else if (retryGroup(row) === "failures" && row.resume?.failedAt)
-            requests.set(row.id, row.resume.failedAt);
-        }
-      };
-      if (!selection.all) collect(list.rows);
-      else {
-        let cursor: string | null = null;
-        do {
-          const page: ShortlistedPage = await window.nestor.resumes.run(
-            "list_shortlisted",
-            { ...filter, sort, cursor, limit: 200 },
-          );
-          collect(page.rows);
-          cursor = page.nextCursor;
-        } while (cursor !== null);
-      }
-      for (const [jobId, expectedFailedAt] of requests) {
-        try {
-          await window.nestor.resumes.run("rewrite_resume", {
-            jobId,
-            ...(expectedFailedAt ? { expectedFailedAt } : {}),
-          });
-        } catch (error) {
-          errors.push(describeError(error));
-        }
-      }
+      const { started, errors } = await runBulkRewriteSelected({
+        selection,
+        rows: list.rows,
+        filter,
+        sort,
+        isPlainFailure: (row) => retryGroup(row) === "failures",
+      });
       setSelection((current) =>
         current === selection ? NO_SELECTION : current,
       );
-      const started = requests.size - errors.length;
       showToast({
         title: started
           ? `Writing ${plural(started, "resume")} again`
@@ -1941,94 +1904,18 @@ export function ShortlistedScreen() {
                         ).toLocaleString()
                   }`.trim()}
                 </Button>
-                {tab === "shortlisted" && rewritableSelected > 0 ? (
-                  <>
-                    <Button
-                      aria-label={`Write ${rewritableSelected.toLocaleString()} selected resumes again`}
-                      disabled={busy !== null || counting}
-                      onClick={() => setConfirmRewrite(true)}
-                      pending={busy === "rewrite"}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      {`Write again ${counting ? "" : rewritableSelected.toLocaleString()}`.trim()}
-                    </Button>
-                    <Dialog
-                      description={`Each resume is written again with the current system at its own level. This replaces the current draft and clears its approval, so Aggressive drafts need approving again. Estimated AI cost: about ${formatRewriteCost(rewritableSelected)}. Failed posting checks are not included; use Recheck for those.`}
-                      footer={
-                        <>
-                          <Button
-                            onClick={() => setConfirmRewrite(false)}
-                            size="toolbar"
-                            type="button"
-                            variant="ghost"
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            onClick={() => {
-                              setConfirmRewrite(false);
-                              void rewriteSelected();
-                            }}
-                            size="toolbar"
-                            type="button"
-                          >
-                            {`Write ${rewritableSelected.toLocaleString()} again`}
-                          </Button>
-                        </>
-                      }
-                      onClose={() => setConfirmRewrite(false)}
-                      open={confirmRewrite}
-                      size="sm"
-                      title={`Write ${rewritableSelected.toLocaleString()} resumes again?`}
-                    />
-                  </>
-                ) : null}
-                {tab === "shortlisted" && aggressiveSelected > 0 ? (
-                  <>
-                    <Button
-                      aria-label={`Approve ${(readySelected + aggressiveSelected).toLocaleString()} selected, including ${aggressiveSelected.toLocaleString()} Aggressive`}
-                      disabled={busy !== null || counting}
-                      onClick={() => setConfirmBulkAggressive(true)}
-                      size="toolbar"
-                      variant="outline"
-                    >
-                      {`Approve all ${counting ? "" : (readySelected + aggressiveSelected).toLocaleString()}`.trim()}
-                    </Button>
-                    <Dialog
-                      description={`${aggressiveSelected.toLocaleString()} of these are Aggressive drafts. Their proposed assumptions stretch your experience, and approving here skips reading them one by one. Apply sends each approved draft exactly as it is now. A draft that changes before approval finishes is left for you to review.`}
-                      footer={
-                        <>
-                          <Button
-                            onClick={() => setConfirmBulkAggressive(false)}
-                            size="toolbar"
-                            type="button"
-                            variant="ghost"
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            onClick={() => {
-                              setConfirmBulkAggressive(false);
-                              void approve({
-                                selected: true,
-                                includeAggressive: true,
-                              });
-                            }}
-                            size="toolbar"
-                            type="button"
-                          >
-                            {`Approve ${(readySelected + aggressiveSelected).toLocaleString()} resumes`}
-                          </Button>
-                        </>
-                      }
-                      onClose={() => setConfirmBulkAggressive(false)}
-                      open={confirmBulkAggressive}
-                      size="sm"
-                      title={`Approve ${(readySelected + aggressiveSelected).toLocaleString()} resumes without reviewing each?`}
-                    />
-                  </>
-                ) : null}
+                <ShortlistedBulkConfirmActions
+                  aggressiveSelected={aggressiveSelected}
+                  busy={busy}
+                  counting={counting}
+                  onConfirmApproveAll={() =>
+                    void approve({ selected: true, includeAggressive: true })
+                  }
+                  onConfirmRewrite={() => void rewriteSelected()}
+                  readySelected={readySelected}
+                  rewritableSelected={rewritableSelected}
+                  tab={tab}
+                />
                 {tab === "shortlisted" ? (
                   // A written resume can be applied with as it is: approval
                   // is the person's marker, never a step before Apply.
