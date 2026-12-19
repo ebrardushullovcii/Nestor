@@ -133,7 +133,7 @@ export function StartupResetRecoveryBanner() {
   return (
     <div
       aria-live="polite"
-      className="surface-card-tint mb-3 flex flex-col gap-3 rounded-(--radius-panel) border border-border/30 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+      className="surface-card-tint flex flex-col gap-3 rounded-(--radius-panel) border border-border/30 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
       data-startup-reset-recovery-banner
       role="status"
     >

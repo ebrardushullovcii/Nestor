@@ -286,6 +286,7 @@ export function ShortlistedScreen() {
     )
       setSheetOpen(true);
   }, [reading.measured, reading.sheet, setSheetOpen]);
+  const [confirmBulkAggressive, setConfirmBulkAggressive] = useState(false);
   const [busy, setBusy] = useState<
     | "approve"
     | "approve_apply"
@@ -670,7 +671,19 @@ export function ShortlistedScreen() {
 
   /** Approves the open resume, or the ticked ones, and opens the next. */
   const approve = useCallback(
-    async (options: { queueApply?: boolean; selected?: boolean } = {}) => {
+    async (
+      options: {
+        queueApply?: boolean;
+        selected?: boolean;
+        /**
+         * Bulk approval of ticked Aggressive drafts, after the person confirmed
+         * it in a dialog. Each is approved against the exact draft version read
+         * here, so a draft rewritten meanwhile fails instead of being approved
+         * unseen.
+         */
+        includeAggressive?: boolean;
+      } = {},
+    ) => {
       const { activeId, view, selection, tab, filter, sort, busy } =
         latest.current;
       if (busy !== null || approvalPending.current) return;
@@ -692,6 +705,10 @@ export function ShortlistedScreen() {
       let queuedCount = 0;
       let queueError: string | null = null;
       let skippedAggressive = 0;
+      const includeAggressive = ticked && !!options.includeAggressive;
+      // Aggressive job id -> the exact draft version this batch approves.
+      const aggressiveVersions = new Map<number, string>();
+      const pendingAggressive: number[] = [];
       try {
         const ids: number[] = [];
         if (ticked && selection.all) {
@@ -713,7 +730,10 @@ export function ShortlistedScreen() {
                 row.resume?.state === "ready"
               ) {
                 if (row.resume.level === "aggressive") {
-                  skippedAggressive += 1;
+                  if (includeAggressive) {
+                    pendingAggressive.push(row.id);
+                    titles.set(row.id, row.title);
+                  } else skippedAggressive += 1;
                 } else {
                   ids.push(row.id);
                   titles.set(row.id, row.title);
@@ -732,7 +752,11 @@ export function ShortlistedScreen() {
                 candidate.resume?.state === "ready"
               ) {
                 if (candidate.resume.level === "aggressive") {
-                  skippedAggressive += 1;
+                  if (includeAggressive) {
+                    ids.push(id);
+                    aggressiveVersions.set(id, candidate.resume.updatedAt);
+                    titles.set(id, candidate.job.title);
+                  } else skippedAggressive += 1;
                 } else {
                   ids.push(id);
                   titles.set(id, candidate.job.title);
@@ -743,6 +767,24 @@ export function ShortlistedScreen() {
             }
           }
         } else if (activeId !== null) ids.push(activeId);
+        // Select-all pages carry no draft version: read each Aggressive
+        // draft once so the approval names the version confirmed now.
+        for (const id of pendingAggressive) {
+          try {
+            const candidate = await window.nestor.resumes.run("get_resume", {
+              jobId: id,
+            });
+            if (
+              candidate.resume?.state === "ready" &&
+              candidate.resume.level === "aggressive"
+            ) {
+              ids.push(id);
+              aggressiveVersions.set(id, candidate.resume.updatedAt);
+            }
+          } catch (error) {
+            failures.set(id, describeError(error));
+          }
+        }
         if (ids.length === 0 && failures.size === 0)
           showToast({
             title:
@@ -760,7 +802,9 @@ export function ShortlistedScreen() {
             // before approval, including edits made during a long batch.
             await view.flush({ ids: [id] });
             const expectedUpdatedAt =
-              !ticked && id === activeId ? view.latestUpdatedAt(id) : undefined;
+              !ticked && id === activeId
+                ? view.latestUpdatedAt(id)
+                : aggressiveVersions.get(id);
             await window.nestor.resumes.run("approve_resume", {
               jobId: id,
               ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
@@ -1813,6 +1857,51 @@ export function ShortlistedScreen() {
                         ).toLocaleString()
                   }`.trim()}
                 </Button>
+                {tab === "shortlisted" && aggressiveSelected > 0 ? (
+                  <>
+                    <Button
+                      aria-label={`Approve ${(readySelected + aggressiveSelected).toLocaleString()} selected, including ${aggressiveSelected.toLocaleString()} Aggressive`}
+                      disabled={busy !== null || counting}
+                      onClick={() => setConfirmBulkAggressive(true)}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      {`Approve all ${counting ? "" : (readySelected + aggressiveSelected).toLocaleString()}`.trim()}
+                    </Button>
+                    <Dialog
+                      description={`${aggressiveSelected.toLocaleString()} of these are Aggressive drafts. Their proposed assumptions stretch your experience, and approving here skips reading them one by one. Apply sends each approved draft exactly as it is now. A draft that changes before approval finishes is left for you to review.`}
+                      footer={
+                        <>
+                          <Button
+                            onClick={() => setConfirmBulkAggressive(false)}
+                            size="toolbar"
+                            type="button"
+                            variant="ghost"
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            onClick={() => {
+                              setConfirmBulkAggressive(false);
+                              void approve({
+                                selected: true,
+                                includeAggressive: true,
+                              });
+                            }}
+                            size="toolbar"
+                            type="button"
+                          >
+                            {`Approve ${(readySelected + aggressiveSelected).toLocaleString()} resumes`}
+                          </Button>
+                        </>
+                      }
+                      onClose={() => setConfirmBulkAggressive(false)}
+                      open={confirmBulkAggressive}
+                      size="sm"
+                      title={`Approve ${(readySelected + aggressiveSelected).toLocaleString()} resumes without reviewing each?`}
+                    />
+                  </>
+                ) : null}
                 {tab === "shortlisted" ? (
                   // A written resume can be applied with as it is: approval
                   // is the person's marker, never a step before Apply.

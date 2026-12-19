@@ -1485,20 +1485,44 @@ export function JobFinderShell({
           <div
             className={cn(
               SHELL_ROUTE_CONTAINER_BASE_CLASS,
-              usesLockedScreenLayout ? "h-full min-h-0" : "min-h-full",
+              usesLockedScreenLayout
+                ? "flex h-full min-h-0 flex-col"
+                : "min-h-full",
             )}
             data-job-finder-route-container
             ref={routeContainerRef}
             style={SHELL_ROUTE_SECTION_GAP_STYLE}
           >
+            {/* Shell-wide notices sit in their own row above the screen. On a
+                locked screen the screen gets only the height left below them,
+                so a notice never pushes the screen past the window and gets
+                scrolled under the header. */}
+            <div
+              className={cn(
+                "grid shrink-0 gap-3 pb-3 empty:hidden",
+                usesLockedScreenLayout && "pt-3",
+              )}
+              data-shell-notices
+            >
+              <Suspense fallback={null}>
+                <StartupResetRecoveryBanner key={location.pathname} />
+                <CompanionUpdateBanner />
+                <AiServicePausedLine />
+              </Suspense>
+            </div>
             {/* Each screen mounts fresh per path inside the outlet, except
-                the kept lists, so the container itself is not keyed. */}
-            <Suspense fallback={null}>
-              <StartupResetRecoveryBanner key={location.pathname} />
-              <CompanionUpdateBanner />
-              <AiServicePausedLine />
-            </Suspense>
-            {children}
+                the kept lists, so the container itself is not keyed. The
+                wrapper is always rendered (layout-transparent on scrolling
+                screens) so switching between locked and scrolling screens
+                never re-parents, and so never remounts, the kept routes. */}
+            <div
+              className={
+                usesLockedScreenLayout ? "flex min-h-0 flex-1 flex-col" : "contents"
+              }
+              data-shell-screen-slot
+            >
+              {children}
+            </div>
           </div>
         </main>
       </div>

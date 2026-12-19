@@ -139,7 +139,7 @@ export function CompanionUpdateBanner() {
   return (
     <div
       aria-live="polite"
-      className="mb-3 flex flex-col gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-5 py-3 text-foreground sm:flex-row sm:items-center sm:justify-between"
+      className="flex flex-col gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-5 py-3 text-foreground sm:flex-row sm:items-center sm:justify-between"
       data-companion-update-banner
       role="status"
     >
