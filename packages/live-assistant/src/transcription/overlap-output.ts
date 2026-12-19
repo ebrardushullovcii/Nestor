@@ -1,19 +1,17 @@
 import type { LiveAudioChunkInput } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import { cleanTranscript } from "./speech-filter";
-import type { TranscribedChunk } from "./transcription-lanes";
+import type { TranscribedChunk } from "./transcribed-chunk";
 
 type Recovery = NonNullable<NonNullable<LiveServices["meeting"]>["overlap"]>;
 type Voices = Awaited<ReturnType<Recovery["recover"]>>;
 
 function enabled(services: LiveServices) {
-  const { questions, transcription, capture } = services.settings();
+  const { questions, capture } = services.settings();
   return (
     questions.recoverOverlap &&
     questions.speakerNames &&
     capture.systemAudio &&
-    transcription.streaming &&
-    transcription.model === "parakeet" &&
     services.meeting?.selected()
   );
 }

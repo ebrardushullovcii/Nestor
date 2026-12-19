@@ -33,10 +33,6 @@ export function audioChange(
 ) {
   const { microphone, microphoneId, ...previous } = old.capture;
   const { microphone: enabled, microphoneId: id, ...current } = next.capture;
-  if (
-    JSON.stringify(previous) !== JSON.stringify(current) ||
-    JSON.stringify(old.transcription) !== JSON.stringify(next.transcription)
-  )
-    return "all";
+  if (JSON.stringify(previous) !== JSON.stringify(current)) return "all";
   return microphone !== enabled || microphoneId !== id ? "microphone" : "none";
 }

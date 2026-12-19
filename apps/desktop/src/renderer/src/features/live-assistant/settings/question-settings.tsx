@@ -5,53 +5,48 @@ import {
   type LiveAssistantSettings,
 } from "@nestor/contracts";
 import {
-  ToggleSetting,
+  AI_REQUESTS,
   ChoiceSetting,
+  download,
+  needs,
+  screenPermission,
   SettingsSection,
   TextSetting,
+  ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
+import { AdvancedSettings, turnedOn } from "./advanced-settings";
 
 import { QuestionMode } from "../session/question-mode";
+
+type Questions = LiveAssistantSettings["questions"];
+type SaveQuestions = (patch: Partial<Questions>) => Promise<void>;
 
 /** What happens when the other side finishes saying something. */
 export function QuestionSettings(props: {
   settings: LiveAssistantSettings;
   save: SaveSettings;
 }) {
-  const { questions } = props.settings;
-  const save = (patch: Partial<LiveAssistantSettings["questions"]>) =>
-    props.save({ questions: patch });
+  const { questions, interviewTools } = props.settings;
+  const save: SaveQuestions = (patch) => props.save({ questions: patch });
   return (
-    <SettingsSection title="Questions">
+    <SettingsSection
+      title="Questions"
+      detail="What Nestor does when the other person asks something."
+    >
       <QuestionMode mode={questions.mode} smart={questions.smart} showHint />
       <ToggleSetting
-        label="Group follow-ups"
-        hint="Add clarifications to the same question for up to 20 seconds. Smart questions keeps unfinished setups for up to a minute. Your edits stay in place."
-        checked={questions.joinFollowUps}
-        onChange={(joinFollowUps) => save({ joinFollowUps })}
-      />
-      <ToggleSetting
         label="Smart questions"
-        hint="Filter small talk and identify follow-ups with the Compaction model, or Chat if shared. Sends short speech excerpts after pauses in Suggest and Automatic. May use credits."
+        hint="Skips small talk and spots follow-ups by sending short speech excerpts to your Compaction model."
+        tags={[AI_REQUESTS]}
         checked={questions.smart}
         onChange={(smart) => save({ smart })}
       />
       <ToggleSetting
-        label="Track multi-part questions"
-        hint="Show a checklist for distinct questions and ask AI to address each part in order."
-        checked={props.settings.interviewTools.trackParts}
-        onChange={(trackParts) =>
-          props.save({ interviewTools: { trackParts } })
-        }
-      />
-      <ToggleSetting
-        label="Questions to ask back"
-        hint="When invited, suggest two questions based on the interview. Uses your answer mode."
-        checked={props.settings.interviewTools.closingQuestions}
-        onChange={(closingQuestions) =>
-          props.save({ interviewTools: { closingQuestions } })
-        }
+        label="Group follow-ups"
+        hint="Adds a clarification to the question before it, within 20 seconds (a minute with Smart questions)."
+        checked={questions.joinFollowUps}
+        onChange={(joinFollowUps) => save({ joinFollowUps })}
       />
       <ChoiceSetting
         label="Visual questions"
@@ -61,75 +56,136 @@ export function QuestionSettings(props: {
           { value: "suggest", label: "Suggest screenshot" },
           { value: "automatic", label: "Automatic" },
         ]}
-        hint="Choose a window or tab in Quick settings each call. Automatic sends that selection to the screenshot model for visual questions in Automatic answer mode when sharing is detected. Otherwise you choose."
+        hint="Whether a screenshot of the shared window goes with questions about the screen. Pick the window in Quick settings each call."
+        tags={screenPermission()}
         onChange={(visuals) => void save({ visuals })}
       />
+      <ToggleSetting
+        label="Show speaker names"
+        hint="Labels lines with the meeting’s names instead of Them. Names are saved with the transcript."
+        tags={[needs("call audio")]}
+        checked={questions.speakerNames}
+        onChange={(speakerNames) => save({ speakerNames })}
+      />
+      <ToggleSetting
+        label="Track multi-part questions"
+        hint="Shows a checklist when one question has several parts, and answers them in order."
+        checked={interviewTools.trackParts}
+        onChange={(trackParts) =>
+          props.save({ interviewTools: { trackParts } })
+        }
+      />
+      <ToggleSetting
+        label="Questions to ask back"
+        hint="Suggests two questions of your own when they invite them."
+        tags={[AI_REQUESTS]}
+        checked={interviewTools.closingQuestions}
+        onChange={(closingQuestions) =>
+          props.save({ interviewTools: { closingQuestions } })
+        }
+      />
+      <AdvancedQuestions questions={questions} save={save} />
+    </SettingsSection>
+  );
+}
+
+/** Browser, screen-share, name-finding and timing options, folded away. */
+function AdvancedQuestions({
+  questions,
+  save,
+}: {
+  questions: Questions;
+  save: SaveQuestions;
+}) {
+  return (
+    <AdvancedSettings
+      note={turnedOn([
+        questions.visuals !== "manual" && questions.followShare,
+        questions.participants,
+        questions.meetingChat,
+        questions.cropPresentation,
+        questions.discoverMeetings,
+        questions.captionNames,
+        questions.visualSpeaker,
+        questions.recoverOverlap,
+      ])}
+    >
+      <ShareSettings questions={questions} save={(patch) => void save(patch)} />
       <BrowserOptions
         questions={questions}
         save={(patch) => void save(patch)}
       />
-      <ShareSettings questions={questions} save={(patch) => void save(patch)} />
       <ToggleSetting
         label="Suggest meeting sources"
-        hint="Suggest meeting windows and count likely meeting tabs in your paired browser at call start or resume. You choose the source."
+        hint="Points out the likely meeting window or tab when a call starts. You still choose."
         checked={questions.discoverMeetings}
         onChange={(discoverMeetings) => save({ discoverMeetings })}
       />
-      <Names questions={questions} save={save} />
+      <NameSources questions={questions} save={save} />
       <TextSetting
         label="Pause before sending or suggesting (ms)"
-        hint={`Default is ${LIVE_DEFAULT_PAUSE_MS} ms. Choose 200–30,000 ms. Increase it for mid-sentence pauses. Smart questions can take up to one extra pause (max 2 seconds). Answer now skips both waits.`}
+        hint={`How long a silence ends their question. Default ${LIVE_DEFAULT_PAUSE_MS} ms; raise it if they pause mid-sentence. Answer now never waits.`}
         value={String(questions.waitForPauseMs)}
         onSave={(value) => save({ waitForPauseMs: Number(value) })}
       />
       <TextSetting
         label="Suggestions to keep"
-        hint="Older ones drop off; the newest is always on top."
+        hint="Older suggestions drop off; the newest stays on top."
         value={String(questions.maxSuggestions)}
         onSave={(value) => save({ maxSuggestions: Number(value) })}
       />
-    </SettingsSection>
+    </AdvancedSettings>
   );
 }
 
-function Names({
+/** Extra ways to find a speaker’s name; each one turns speaker names on. */
+function NameSources({
   questions,
   save,
 }: {
-  questions: LiveAssistantSettings["questions"];
-  save: (patch: Partial<LiveAssistantSettings["questions"]>) => Promise<void>;
+  questions: Questions;
+  save: SaveQuestions;
 }) {
+  const withNames = (patch: Partial<Questions>, on: boolean) =>
+    save(
+      on && !questions.speakerNames ? { ...patch, speakerNames: true } : patch,
+    );
+  const turnsOn = questions.speakerNames ? "" : " Turns on Show speaker names.";
   return (
     <>
-      {" "}
       <ToggleSetting
-        label="Show speaker names"
-        hint="With call audio, use the selected meeting’s speaker labels when available. Names are saved with the transcript and may be included in AI context. Uncertain speech stays labeled Them."
-        checked={questions.speakerNames}
-        onChange={(speakerNames) => save({ speakerNames })}
+        label="Caption names"
+        hint={
+          "Reads the speaker from the meeting’s live captions when no tile is labeled. Turn captions on in the meeting app." +
+          turnsOn
+        }
+        checked={questions.captionNames}
+        onChange={(captionNames) => withNames({ captionNames }, captionNames)}
       />
-      {questions.speakerNames ? (
-        <>
-          <ToggleSetting
-            label="Separate overlapping voices"
-            hint="Experimental · Requires Parakeet live English. Use available participant tracks from the connected audio tab or retry short overlaps locally. Downloads Conv-TasNet (20 MB). Review results before sending."
-            checked={questions.recoverOverlap}
-            onChange={(recoverOverlap) => save({ recoverOverlap })}
-          />
-          <ToggleSetting
-            label="Caption names"
-            hint="If no active speaker is labeled, try names from visible meeting captions. Turn captions on in the meeting app."
-            checked={questions.captionNames}
-            onChange={(captionNames) => save({ captionNames })}
-          />
-          <ToggleSetting
-            label="Active tile border"
-            hint="As a last resort, check for one highlighted, named tile. This may sample the selected window locally. Samples are discarded."
-            checked={questions.visualSpeaker}
-            onChange={(visualSpeaker) => save({ visualSpeaker })}
-          />
-        </>
-      ) : null}
+      <ToggleSetting
+        label="Active tile border"
+        hint={
+          "As a last resort, uses the one highlighted video tile. Looks at the meeting window locally and keeps nothing." +
+          turnsOn
+        }
+        tags={screenPermission()}
+        checked={questions.visualSpeaker}
+        onChange={(visualSpeaker) =>
+          withNames({ visualSpeaker }, visualSpeaker)
+        }
+      />
+      <ToggleSetting
+        label="Separate overlapping voices"
+        hint={
+          "Experimental. Splits short moments when two people talk at once. Review those lines before sending." +
+          turnsOn
+        }
+        tags={[download("20 MB")]}
+        checked={questions.recoverOverlap}
+        onChange={(recoverOverlap) =>
+          withNames({ recoverOverlap }, recoverOverlap)
+        }
+      />
     </>
   );
 }

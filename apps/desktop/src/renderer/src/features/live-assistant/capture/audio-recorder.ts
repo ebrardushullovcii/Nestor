@@ -1,6 +1,4 @@
 import type { LiveAudioChunkInput, LiveSpeaker } from "@nestor/contracts";
-import type { Segment } from "./speech-segmenter";
-import { pcmWav } from "./pcm-wav";
 import workletUrl from "./speech-worklet?worker&url";
 
 export type RecordedChunk = Omit<LiveAudioChunkInput, "sessionId">;
@@ -33,29 +31,30 @@ export async function openSystemAudio(): Promise<MediaStream> {
 interface RecordingOptions {
   heartbeat?: () => void;
   speaker: LiveSpeaker;
-  streaming: boolean;
-  chunkSeconds: number;
-  waitForPauseMs: number;
   send: (chunk: RecordedChunk) => void;
   onProblem: (error: unknown) => void;
 }
 
+/** One 96 ms, 16 kHz mono packet. The speech model decides where speech ends. */
+interface PcmPacket {
+  samples: Int16Array;
+  endOfUtterance: boolean;
+}
+
 export function sendSamples(
-  options: Pick<RecordingOptions, "speaker" | "streaming" | "send">,
-  data: Segment,
+  options: Pick<RecordingOptions, "speaker" | "send">,
+  data: PcmPacket,
 ) {
-  const now = Date.now() - (data.retainedMs ?? 0);
+  const now = Date.now();
   const ms = data.samples.length / 16;
   options.send({
     speaker: options.speaker,
-    mimeType: options.streaming ? "audio/pcm" : "audio/wav",
-    bytes: options.streaming
-      ? new Uint8Array(
-          data.samples.buffer,
-          data.samples.byteOffset,
-          data.samples.byteLength,
-        )
-      : pcmWav(data.samples, 16000),
+    mimeType: "audio/pcm",
+    bytes: new Uint8Array(
+      data.samples.buffer,
+      data.samples.byteOffset,
+      data.samples.byteLength,
+    ),
     startedAt: new Date(now - ms).toISOString(),
     endedAt: new Date(now).toISOString(),
     endOfUtterance: data.endOfUtterance,
@@ -64,7 +63,6 @@ export function sendSamples(
 
 /** Continuous, mono capture on the audio thread, with no audible output. */
 export function recordChunks(stream: MediaStream, options: RecordingOptions) {
-  let waitForPauseMs = options.waitForPauseMs;
   let complete: (() => void) | undefined;
   const context = new AudioContext({ sampleRate: 16_000 });
   let stopped = false;
@@ -95,22 +93,15 @@ export function recordChunks(stream: MediaStream, options: RecordingOptions) {
   const start = async () => {
     await context.audioWorklet.addModule(workletUrl);
     if (stopped) return;
-    const { chunkSeconds } = options;
     node = new AudioWorkletNode(context, "live-speech", {
       channelCount: 1,
       channelCountMode: "explicit",
       numberOfOutputs: 0,
-      processorOptions: {
-        speaker: options.speaker,
-        chunkSeconds,
-        waitForPauseMs,
-        streaming: options.streaming,
-      },
     });
     node.onprocessorerror = () => fail(new Error("Audio processing stopped."));
     node.port.onmessage = ({
       data,
-    }: MessageEvent<Segment | "finished" | "alive">) => {
+    }: MessageEvent<PcmPacket | "finished" | "alive">) => {
       if (stopped) return;
       if (data === "finished") return stop();
       pulse = performance.now();
@@ -136,9 +127,5 @@ export function recordChunks(stream: MediaStream, options: RecordingOptions) {
       node!.port.postMessage("finish");
     });
   }
-  function setPause(ms: number) {
-    waitForPauseMs = ms;
-    if (!stopped && !options.streaming) node?.port.postMessage(ms);
-  }
-  return { stop, finish, setPause };
+  return { stop, finish };
 }

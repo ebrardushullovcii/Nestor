@@ -22,13 +22,6 @@ export type LiveHotkeyAction = z.infer<typeof LiveHotkeyActionSchema>;
 /** An Electron accelerator such as `Alt+Shift+A`, or null for no hotkey. */
 const AcceleratorSchema = z.string().trim().min(1).max(64).nullable();
 
-/** Any local CLI; `{audio}`, `{output}`, `{language}` and `{source}` are filled per chunk. */
-const CommandEngineSchema = z.object({
-  kind: z.literal("command"),
-  command: z.string().trim().max(1_000).default(""),
-  timeoutMs: z.number().int().min(1_000).max(120_000).default(15_000),
-});
-
 const BoundsSchema = z.object({
   x: z.number().int(),
   y: z.number().int(),
@@ -51,19 +44,6 @@ const CaptureSettingsSchema = z.object({
   application: LiveAudioApplicationSchema.nullable().default(null),
   microphone: z.boolean().default(true),
   systemAudio: z.boolean().default(true),
-  chunkSeconds: z.number().int().min(2).max(15).default(4),
-  language: z.string().trim().min(2).max(16).default("en"),
-});
-
-export const LiveSpeechModelSchema = z.enum(["fastconformer", "parakeet"]);
-export type LiveSpeechModel = z.infer<typeof LiveSpeechModelSchema>;
-
-const TranscriptionSettingsSchema = z.object({
-  model: LiveSpeechModelSchema.default("fastconformer"),
-  streaming: z.boolean().default(false),
-  engine: z
-    .discriminatedUnion("kind", [CommandEngineSchema])
-    .default({ kind: "command" }),
 });
 
 export const LiveModelTaskSchema = z.enum([
@@ -198,7 +178,6 @@ export const LiveAssistantSettingsSchema = z.object({
   autoRoles: z.boolean().default(false),
   autoCompare: z.boolean().default(false),
   capture: CaptureSettingsSchema.default({}),
-  transcription: TranscriptionSettingsSchema.default({}),
   answer: AnswerSettingsSchema.default({}),
   questions: QuestionSettingsSchema.default({}),
   hotkeys: HotkeySettingsSchema.default({}),
@@ -219,7 +198,6 @@ export const LiveAssistantSettingsPatchSchema = z
     autoRoles: z.boolean(),
     autoCompare: z.boolean(),
     capture: CaptureSettingsSchema.partial(),
-    transcription: TranscriptionSettingsSchema.partial(),
     answer: AnswerSettingsSchema.partial(),
     questions: QuestionSettingsSchema.partial(),
     hotkeys: HotkeySettingsSchema.partial(),

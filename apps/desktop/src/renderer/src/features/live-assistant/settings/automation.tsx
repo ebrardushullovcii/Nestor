@@ -5,45 +5,18 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { useLiveValue } from "../state/live-store";
 import {
+  AI_REQUESTS,
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
+import { AdvancedSettings, turnedOn } from "./advanced-settings";
 import { SummaryOption } from "./speech-options";
+import {
+  automationOptions as options,
+  type AutomationKey,
+} from "./automation-options";
 
-const options = {
-  autoCompact: [
-    "Summarize older context during calls",
-    "Update live summary",
-    "During long calls, send older transcript lines and completed Q&As to your compaction model, even in manual mode. Live answers can use the summary until the call ends. Extra AI charges may apply.",
-  ],
-  autoSummary: [
-    "Summarize after each call",
-    "Generate summary",
-    "Get meeting notes and feedback on spoken replies. Your AI provider receives the transcript, questions, notes and call context.",
-  ],
-  autoBrief: [
-    "Prepare the job brief",
-    "Summarize job with AI",
-    "Your AI provider receives the posting, call context and available listings.",
-  ],
-  autoCompany: [
-    "Summarize the company",
-    "Summarize company with AI",
-    "Your AI provider receives the posting and available listings.",
-  ],
-  autoRoles: [
-    "Find other roles",
-    "Find roles",
-    "Check public listings or saved jobs for advertised pay. No AI credits.",
-  ],
-  autoCompare: [
-    "Compare roles with AI",
-    "Compare roles with AI",
-    "Your AI provider receives the posting and listed roles, including advertised pay.",
-  ],
-} as const;
-export type AutomationKey = keyof typeof options;
 export const OpenAutomation = createContext<
   ((key: AutomationKey) => void) | null
 >(null);
@@ -58,17 +31,13 @@ function Option({
 }) {
   if (name === "autoSummary")
     return <SummaryOption checked={settings.autoSummary} save={save} />;
-  const hint =
-    name === "autoCompact"
-      ? ""
-      : name === "autoCompare"
-        ? "When listings are found, including manual searches. "
-        : "When you start a linked call. ";
+  const [label, , , hint, ai] = options[name];
   return (
     <ToggleSetting
-      label={options[name][0]}
+      label={label}
       checked={settings[name]}
-      hint={hint + options[name][2]}
+      hint={hint}
+      tags={ai ? [AI_REQUESTS] : undefined}
       onChange={(value) => save({ [name]: value })}
     />
   );
@@ -82,24 +51,32 @@ export function AutomationSettings({
   save: SaveSettings;
   focus?: AutomationKey | undefined;
 }) {
+  const names = Object.keys(options) as AutomationKey[];
+  const advanced = names.filter((name) => options[name][5]);
+  const row = (name: AutomationKey) => (
+    <div
+      key={name}
+      data-focused={focus === name}
+      className="-mx-2 border-t border-(--surface-panel-border) px-2 py-3 first:border-t-0 data-[focused=true]:rounded-lg data-[focused=true]:bg-(--nav-active-surface)"
+      ref={(node) => {
+        if (node && name === focus) node.scrollIntoView?.({ block: "nearest" });
+      }}
+    >
+      <Option name={name} settings={settings} save={save} />
+    </div>
+  );
   return (
     <SettingsSection
       title="Automation"
-      detail="Choose what runs automatically. AI requests may use credits."
+      detail="What runs on its own. You can still run each one by hand from the call."
     >
-      {(Object.keys(options) as AutomationKey[]).map((name) => (
-        <div
-          key={name}
-          data-focused={focus === name}
-          className="-mx-2 border-t border-(--surface-panel-border) px-2 py-3 first:border-t-0 data-[focused=true]:rounded-lg data-[focused=true]:bg-(--nav-active-surface)"
-          ref={(node) => {
-            if (node && name === focus)
-              node.scrollIntoView?.({ block: "nearest" });
-          }}
-        >
-          <Option name={name} settings={settings} save={save} />
-        </div>
-      ))}
+      {names.filter((name) => !options[name][5]).map(row)}
+      <AdvancedSettings
+        open={!!focus && advanced.includes(focus)}
+        note={turnedOn(advanced.map((name) => settings[name]))}
+      >
+        {advanced.map(row)}
+      </AdvancedSettings>
     </SettingsSection>
   );
 }

@@ -10,6 +10,9 @@ import {
 } from "@renderer/components/ui/select";
 import { Switch } from "@renderer/components/ui/switch";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { Badge } from "@renderer/components/ui/badge";
+import { Download, Link2, ShieldCheck, Sparkles } from "lucide-react";
+import { desktopPlatform } from "@renderer/components/workspace/platform";
 
 import {
   SettingsRow,
@@ -22,12 +25,63 @@ import {
   CardDescription,
 } from "@renderer/components/ui/card";
 
-export function SettingRow(props: {
+/** What a setting costs or needs, shown beside its name. */
+export interface SettingTag {
+  kind: "ai" | "download" | "needs" | "permission";
+  label: string;
+}
+/** Sends extra requests to your AI provider, which may charge for them. */
+export const AI_REQUESTS: SettingTag = { kind: "ai", label: "AI requests" };
+export const download = (size: string): SettingTag => ({
+  kind: "download",
+  label: size + " download",
+});
+export const needs = (what: string): SettingTag => ({
+  kind: "needs",
+  label: "Needs " + what,
+});
+/** A system permission the operating system asks for once. */
+export const permission = (what: string): SettingTag => ({
+  kind: "permission",
+  label: what + " permission",
+});
+/** macOS asks once before Nestor can see windows or hear other apps. */
+export const screenPermission = (): SettingTag[] =>
+  desktopPlatform() === "darwin"
+    ? [permission("Screen & System Audio Recording")]
+    : [];
+const tagLook = {
+  ai: { Icon: Sparkles, variant: "default" },
+  download: { Icon: Download, variant: "outline" },
+  needs: { Icon: Link2, variant: "secondary" },
+  permission: { Icon: ShieldCheck, variant: "secondary" },
+} as const;
+
+function Tags({ tags }: { tags?: readonly SettingTag[] | undefined }) {
+  return tags?.map(({ kind, label }) => {
+    const { Icon, variant } = tagLook[kind];
+    return (
+      <Badge
+        key={label}
+        variant={variant}
+        className="ml-1.5 align-middle font-normal"
+      >
+        <Icon aria-hidden />
+        {label}
+      </Badge>
+    );
+  });
+}
+
+interface RowText {
   label: string;
   hint?: string | undefined;
-  children: ReactNode;
-  toggle?: boolean;
-}) {
+  tags?: readonly SettingTag[] | undefined;
+}
+
+export function SettingRow(
+  props: RowText & { children: ReactNode; toggle?: boolean },
+) {
   return (
     <SettingsRow
       className={
@@ -35,21 +89,26 @@ export function SettingRow(props: {
           ? "grid-cols-[minmax(0,1fr)_auto] items-center md:grid-cols-[minmax(0,1fr)_auto]"
           : "md:grid-cols-[minmax(0,1fr)_16rem]"
       }
-      label={props.label}
+      label={
+        <>
+          {props.label}
+          <Tags tags={props.tags} />
+        </>
+      }
       description={props.hint}
       control={props.children}
     />
   );
 }
 
-export function ToggleSetting(props: {
-  label: string;
-  hint?: string;
-  checked: boolean;
-  onChange: (value: boolean) => void | Promise<void>;
-}) {
+export function ToggleSetting(
+  props: RowText & {
+    checked: boolean;
+    onChange: (value: boolean) => void | Promise<void>;
+  },
+) {
   return (
-    <SettingRow toggle label={props.label} hint={props.hint}>
+    <SettingRow toggle {...props}>
       <Switch
         aria-label={props.label}
         checked={props.checked}
@@ -60,15 +119,15 @@ export function ToggleSetting(props: {
 }
 
 /** A text field that saves when it loses focus, not on every key. */
-export function TextSetting(props: {
-  label: string;
-  hint?: string | undefined;
-  value: string;
-  multiline?: boolean;
-  placeholder?: string;
-  invalid?: boolean;
-  onSave: (value: string) => Promise<void>;
-}) {
+export function TextSetting(
+  props: RowText & {
+    value: string;
+    multiline?: boolean;
+    placeholder?: string;
+    invalid?: boolean;
+    onSave: (value: string) => Promise<void>;
+  },
+) {
   const [draft, setDraft] = useState<{ text: string }>();
   const save = async () => {
     if (!draft) return;
@@ -84,7 +143,7 @@ export function TextSetting(props: {
     onBlur: () => void save(),
   };
   return (
-    <SettingRow label={props.label} hint={props.hint}>
+    <SettingRow label={props.label} hint={props.hint} tags={props.tags}>
       {props.multiline ? (
         <Textarea
           {...shared}
@@ -103,16 +162,16 @@ export function TextSetting(props: {
   );
 }
 
-export function ChoiceSetting<T extends string>(props: {
-  label: string;
-  hint?: string;
-  value: T;
-  onOpen?: () => void;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange: (value: T) => void;
-}) {
+export function ChoiceSetting<T extends string>(
+  props: RowText & {
+    value: T;
+    onOpen?: () => void;
+    options: ReadonlyArray<{ value: T; label: string }>;
+    onChange: (value: T) => void;
+  },
+) {
   return (
-    <SettingRow label={props.label} hint={props.hint}>
+    <SettingRow label={props.label} hint={props.hint} tags={props.tags}>
       <Select
         value={props.value}
         onOpenChange={(open) => {

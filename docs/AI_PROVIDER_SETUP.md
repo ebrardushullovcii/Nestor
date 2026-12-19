@@ -5,9 +5,8 @@ on OpenCode Go through the Responses API (`high` reasoning effort). Text, tools,
 assistant, resume vision and browser vision use this route unless an explicit
 existing role override or Settings > AI stage route is configured. There is no
 implicit MiMo or Contributor fallback. Live Assistant has its own answer route
-in its Settings (same model at `low` by default) and either local English streaming
-or a local transcription command such as Hex. Optional summaries use the same
-AI provider as live answers.
+in its Settings (same model at `low` by default) and transcribes speech locally
+with Parakeet. Optional summaries use the same AI provider as live answers.
 
 ## Production defaults and overrides
 

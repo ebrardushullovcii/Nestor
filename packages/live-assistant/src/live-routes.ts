@@ -1,7 +1,4 @@
-import type {
-  LiveAnswerModel,
-  LiveTranscriptionEngine,
-} from "@nestor/ai-providers";
+import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type {
   LiveAudioChunkInput,
   LiveAssistantSettings,
@@ -34,13 +31,13 @@ export interface StreamingEngine {
 export interface LiveRouteFactories {
   readonly transcription: (
     settings: LiveAssistantSettings,
-  ) => LiveRoute<LiveTranscriptionEngine | StreamingEngine>;
+  ) => LiveRoute<StreamingEngine>;
   readonly answer: (settings: LiveModelSettings) => LiveRoute<LiveAnswerModel>;
 }
 
 /** Rebuilt on configuration changes outside popup preferences; read on every chunk and question. */
 export interface LiveRoutes {
-  readonly engine: () => LiveTranscriptionEngine | StreamingEngine | null;
+  readonly engine: () => StreamingEngine | null;
   readonly model: (task?: LiveModelTask) => LiveAnswerModel | null;
   readonly status: (
     task?: LiveModelTask,

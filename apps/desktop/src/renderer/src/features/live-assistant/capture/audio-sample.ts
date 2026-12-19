@@ -1,6 +1,5 @@
 import type { LiveAssistantSettings, LiveSpeaker } from "@nestor/contracts";
 import { captureSource } from "./capture-source";
-import { pcmWav } from "./pcm-wav";
 
 export type AudioTestProgress = {
   message: string;
@@ -46,7 +45,7 @@ export function sampleAudio(
   speaker: LiveSpeaker,
   update: (state: AudioTestProgress) => void,
 ) {
-  const { capture, transcription } = settings;
+  const { capture } = settings;
   const samples = new Int16Array(1536 * 42);
   let size = 0;
   let stopped = false;
@@ -70,10 +69,7 @@ export function sampleAudio(
     update({ message: "Transcribing…" });
     const { text, latencyMs } = await window.nestor.liveAssistant.testAudio({
       speaker,
-      mimeType: transcription.streaming ? "audio/pcm" : "audio/wav",
-      bytes: transcription.streaming
-        ? new Uint8Array(samples.buffer)
-        : pcmWav(samples, 16000),
+      bytes: new Uint8Array(samples.buffer),
     });
     processing = false;
     if (stopped) return;
@@ -82,11 +78,8 @@ export function sampleAudio(
   const { release } = captureSource({
     speaker,
     sessionId: null,
-    streaming: true,
     microphoneId: capture.microphoneId,
     applicationId: capture.application?.id ?? null,
-    chunkSeconds: capture.chunkSeconds,
-    waitForPauseMs: settings.questions.waitForPauseMs,
     report: (_speaker, message) => fail(message),
     async send(chunk) {
       if (stopped || size >= samples.length) return;

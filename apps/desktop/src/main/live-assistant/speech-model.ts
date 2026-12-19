@@ -1,25 +1,9 @@
-import type { LiveSpeechModel } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-// NVIDIA FastConformer, sherpa-onnx int8 conversion (CC BY 4.0), and Silero VAD (MIT).
-const repository =
-  "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms-int8/resolve/2253b9ace8a22074f5e5f0fe9102c248185c34dd";
-const fastconformer = [
-  [
-    "model.int8.onnx",
-    repository + "/model.int8.onnx",
-    "bf402c371a293707e90413c5df85484c8bc3aaa7081289c0007aab5ee8ac8e22",
-  ],
-  [
-    "tokens.txt",
-    repository + "/tokens.txt",
-    "618dc110fc2213886b52e063ff42329bbdf37a266ca7705184090fa5f39f3131",
-  ],
-] as const;
-
+// Silero VAD (MIT) detects speech for the local recognizer.
 const silero = [
   "silero.onnx",
   "https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx",
@@ -48,7 +32,7 @@ const parakeet = [
 ] as const;
 // Joris Cosentino et al., Conv-TasNet Libri2Mix sepclean, 16 kHz.
 // Unmodified ONNX export by welcomyou, CC BY-SA 4.0.
-type Model = LiveSpeechModel | "overlap";
+type Model = "parakeet" | "overlap";
 const files = {
   overlap: [
     [
@@ -57,32 +41,22 @@ const files = {
       "22185d8e13bf5251c0eeab09e52099ac76c063cd9a5e5df1f5c242f535f6f151",
     ],
   ] as const,
-  fastconformer: [silero, ...fastconformer],
   parakeet: [silero, ...parakeet],
 };
 
-export const speechModelFolder = (
-  home: string,
-  model: Model = "fastconformer",
-) =>
+export const speechModelFolder = (home: string, model: Model = "parakeet") =>
   path.join(
     home,
     "speech",
-    model === "overlap"
-      ? "overlap-v1"
-      : model === "parakeet"
-        ? "parakeet-unified-en-q8-v1"
-        : "fastconformer-en-v1",
+    model === "overlap" ? "overlap-v1" : "parakeet-unified-en-q8-v1",
   );
-export const speechModelReady = (
-  folder: string,
-  model: Model = "fastconformer",
-) => files[model].every(([name]) => existsSync(path.join(folder, name)));
+export const speechModelReady = (folder: string, model: Model = "parakeet") =>
+  files[model].every(([name]) => existsSync(path.join(folder, name)));
 
 const installing = new Map<string, Promise<void>>();
 export function installSpeechModel(
   folder: string,
-  model: Model = "fastconformer",
+  model: Model = "parakeet",
 ): Promise<void> {
   const pending = installing.get(folder);
   if (pending) return pending;

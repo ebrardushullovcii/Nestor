@@ -21,13 +21,10 @@ import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
 import { QuestionSettings } from "./question-settings";
-import { AutomationSettings, type AutomationKey } from "./automation";
+import { AutomationSettings } from "./automation";
+import type { AutomationKey } from "./automation-options";
 import { Settings2 } from "lucide-react";
-import {
-  SettingsSection,
-  TextSetting,
-  type SaveSettings,
-} from "./setting-fields";
+import { SettingsSection, type SaveSettings } from "./setting-fields";
 
 const sections = [
   { value: "audio", label: "Audio", Icon: AudioLines },
@@ -69,26 +66,12 @@ function SettingsGroup({
   switch (section) {
     case "audio":
       return (
-        <>
-          <CaptureSettings
-            active={active}
-            settings={settings}
-            status={status}
-            save={save}
-          />
-          <SettingsSection
-            title="Custom spellings"
-            detail="Applies locally to future transcript text, including names and technical terms. Use one correction per line."
-          >
-            <TextSetting
-              multiline
-              label="Heard = preferred spelling"
-              placeholder={"kube control = kubectl\npost gres = PostgreSQL"}
-              value={settings.interviewTools.vocabulary}
-              onSave={(vocabulary) => save({ interviewTools: { vocabulary } })}
-            />
-          </SettingsSection>
-        </>
+        <CaptureSettings
+          active={active}
+          settings={settings}
+          status={status}
+          save={save}
+        />
       );
     case "questions":
       return <QuestionSettings settings={settings} save={save} />;

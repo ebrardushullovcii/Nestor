@@ -1,5 +1,5 @@
 import type { LiveSpeaker } from "@nestor/contracts";
-import { createSpeechSegmenter, packetize } from "./speech-segmenter";
+import { packetize } from "../../../../../shared/pcm-packets";
 import {
   openMicrophone,
   openSystemAudio,
@@ -14,16 +14,12 @@ interface SourcePlan {
   applicationId: string | null;
   send: (chunk: RecordedChunk) => Promise<void>;
   speaker: LiveSpeaker;
-  streaming: boolean;
-  chunkSeconds: number;
-  waitForPauseMs: number;
   heartbeat?: () => void;
   report: (speaker: LiveSpeaker, detail: string, denied?: boolean) => void;
 }
 
 /** Stop works even while the OS is still asking for permission. */
 export function captureSource(plan: SourcePlan) {
-  let waitForPauseMs = plan.waitForPauseMs;
   let recorder: ReturnType<typeof recordChunks> | undefined;
   const pending = new Set<Promise<void>>();
   let cancelled = false;
@@ -49,12 +45,7 @@ export function captureSource(plan: SourcePlan) {
     const release = () => stream.getTracks().forEach((track) => track.stop());
     if (cancelled) return release();
     try {
-      recorder = recordChunks(stream, {
-        ...plan,
-        waitForPauseMs,
-        send,
-        onProblem,
-      });
+      recorder = recordChunks(stream, { ...plan, send, onProblem });
     } catch (error) {
       release();
       throw error;
@@ -77,11 +68,7 @@ export function captureSource(plan: SourcePlan) {
     release();
     await Promise.all(pending);
   }
-  function setPause(ms: number) {
-    waitForPauseMs = ms;
-    recorder?.setPause(ms);
-  }
-  return { release, finish, setPause };
+  return { release, finish };
 }
 
 function recordApplication(
@@ -92,9 +79,7 @@ function recordApplication(
   cancelled: () => boolean,
 ): ReturnType<typeof recordChunks> {
   const { onProblem, applicationId } = plan;
-  const segment = plan.streaming
-    ? packetize()
-    : createSpeechSegmenter({ ...plan, sampleRate: 16000 });
+  const segment = packetize();
   const stop = window.nestor.liveAssistant.captureApplication(
     {
       applicationId,
@@ -121,9 +106,6 @@ function recordApplication(
   );
   return {
     stop,
-    setPause(ms) {
-      if ("setPause" in segment) segment.setPause(ms);
-    },
     finish() {
       const tail = segment.flush();
       if (tail) sendSamples(plan, tail);

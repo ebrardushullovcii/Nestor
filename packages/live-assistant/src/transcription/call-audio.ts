@@ -8,10 +8,7 @@ import { createLiveCaptions } from "./live-captions";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
-import {
-  createTranscriptionLanes,
-  type TranscribedChunk,
-} from "./transcription-lanes";
+import type { TranscribedChunk } from "./transcribed-chunk";
 import { createUtteranceGrouper, type Utterance } from "./utterance-grouper";
 
 /** Audio in; transcript lines and finished utterances from them out. */
@@ -101,31 +98,16 @@ export function createCallAudio(
 
   const output = overlapOutput(services, onResult);
   const captions = createLiveCaptions(services, output.append, preview);
-  const lanes = createTranscriptionLanes(services, {
-    session: deps.session,
-    engine: () => {
-      const engine = deps.routes.engine();
-      return engine && "transcribe" in engine ? engine : null;
-    },
-    onResult,
-  });
 
   return {
     receive(chunk) {
       if (!wanted(chunk, services, deps)) return;
       const engine = deps.routes.engine();
-      if (chunk.mimeType === "audio/pcm") {
-        if (engine && "open" in engine) {
-          output.buffer(chunk);
-          captions.push(engine, chunk);
-        }
-      } else if (!engine || "transcribe" in engine)
-        lanes.push(chunk, finishing);
+      if (!engine || chunk.mimeType !== "audio/pcm") return;
+      output.buffer(chunk);
+      captions.push(engine, chunk);
     },
-    resetMicrophone() {
-      lanes.resetMicrophone();
-      captions.resetMicrophone();
-    },
+    resetMicrophone: () => captions.resetMicrophone(),
     setPause: captions.setPause,
     showPending,
     preview: read,
@@ -138,7 +120,7 @@ export function createCallAudio(
       finishing = true;
       utterances.drain();
       if (finishCapture) await finishCapture();
-      await Promise.all([captions.finish(), lanes.drain()]);
+      await captions.finish();
       await output.finish();
     },
     stop() {
@@ -146,7 +128,6 @@ export function createCallAudio(
       preview("");
       finishing = false;
       captions.stop();
-      lanes.stop();
       utterances.stop();
     },
   };

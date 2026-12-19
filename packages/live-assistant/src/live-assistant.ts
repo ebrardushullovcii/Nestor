@@ -96,13 +96,13 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   const coach = interviewCoach(services, routes, resolveJob);
   const pipelines = callPipelines(services, session, routes);
   const status = () => ({ ...routes.status(), hotkeyConflicts });
+  const emitStatus = () => services.emit({ type: "status", status: status() });
   const stopCall = (status: "ended" | "interrupted") => {
     draft = null;
     pipelines.stop();
     prep.clear();
     return session.end(status);
   };
-
   const openSessionId = () => session.current()?.id ?? null;
   return {
     ...coaching({ services, session, coach, summaries, pipelines }),
@@ -140,12 +140,12 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       if (affectsContext(patch))
         session.context.configure(session.current()?.turnCount ?? 0);
       services.emit({ type: "settings", settings });
-      if (!popupOnly) services.emit({ type: "status", status: status() });
+      if (!popupOnly) emitStatus();
       return settings;
     },
     reportHotkeyConflicts(conflicts) {
       hotkeyConflicts = conflicts;
-      services.emit({ type: "status", status: status() });
+      emitStatus();
     },
     endSession: endCall(session, pipelines, () => {
       stopCall("ended");

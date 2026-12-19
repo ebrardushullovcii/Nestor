@@ -44,29 +44,18 @@ function useSource(
   const handle = useRef<ReturnType<typeof captureSource> | undefined>(
     undefined,
   );
-  const { chunkSeconds } = settings.capture;
   const sourceId =
     speaker === "me"
       ? settings.capture.microphoneId
       : (settings.capture.application?.id ?? null);
-  const { streaming } = settings.transcription;
-  const { waitForPauseMs } = settings.questions;
-  const pause = useRef(waitForPauseMs);
-  useEffect(() => {
-    pause.current = waitForPauseMs;
-    handle.current?.setPause(waitForPauseMs);
-  }, [waitForPauseMs]);
   useEffect(() => {
     setError("");
     if (!sessionId) return;
     const source = captureSource({
       sessionId,
       speaker,
-      streaming,
-      chunkSeconds,
       microphoneId: speaker === "me" ? sourceId : null,
       applicationId: speaker === "them" ? sourceId : null,
-      waitForPauseMs: pause.current,
       send: (chunk) =>
         window.nestor.liveAssistant.sendAudio({ sessionId, ...chunk }),
       report: (_, detail) => setError(detail),
@@ -76,6 +65,6 @@ function useSource(
       handle.current = undefined;
       source.release();
     };
-  }, [sessionId, speaker, sourceId, streaming, chunkSeconds]);
+  }, [sessionId, speaker, sourceId]);
   return { handle, error };
 }

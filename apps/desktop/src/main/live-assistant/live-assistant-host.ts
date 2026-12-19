@@ -2,7 +2,6 @@ import type {
   LiveAssistantEvent,
   LiveAssistantSettings,
   LiveHotkeyAction,
-  LiveSpeechModel,
 } from "@nestor/contracts";
 import { createLiveAssistantStore } from "@nestor/db";
 import {
@@ -26,7 +25,6 @@ import { createSessionHotkeys, type SessionHotkeys } from "./session-hotkeys";
 import { installSpeechModel, speechModelFolder } from "./speech-model";
 import { streamingRoute, waitForSpeechWorkers } from "./streaming-route";
 import { resolveJob } from "./job-context-port";
-import { buildTranscriptionRoute } from "./transcription-route";
 
 /** Live Assistant inside Electron main: the core plus its windows and hotkeys. */
 export interface LiveAssistantHost {
@@ -36,7 +34,7 @@ export interface LiveAssistantHost {
   readonly popup: PopupWindow;
   readonly endSession: (sessionId: string, closePins: boolean) => Promise<void>;
   readonly installOverlap: () => Promise<void>;
-  readonly enableStreaming: (model: LiveSpeechModel) => Promise<void>;
+  readonly installSpeechModel: () => Promise<void>;
   readonly broadcast: EventBroadcast;
   readonly runAction: (action: LiveHotkeyAction) => Promise<void>;
 }
@@ -145,13 +143,10 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   if (host) return host;
   const home = resolveDesktopUserDataDirectory(app);
   const transcription: LiveRouteFactories["transcription"] = (settings) =>
-    settings.transcription.streaming
-      ? streamingRoute(currentDir, {
-          folder: speechModelFolder(home, settings.transcription.model),
-          model: settings.transcription.model,
-          pauseMs: settings.questions.waitForPauseMs,
-        })
-      : buildTranscriptionRoute(settings);
+    streamingRoute(currentDir, {
+      folder: speechModelFolder(home),
+      pauseMs: settings.questions.waitForPauseMs,
+    });
   const meeting = new MeetingWindow({ dir: currentDir, home });
   const core = openCore(meeting, transcription, async () => {
     const hidden = popup.hidden();
@@ -189,15 +184,10 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     ...parts,
     installOverlap: () =>
       installSpeechModel(speechModelFolder(home, "overlap"), "overlap"),
-    async enableStreaming(model) {
-      const sessionId = core.getState().session?.id;
-      await installSpeechModel(speechModelFolder(home, model), model);
-      if (host?.core !== core) return;
-      if (core.getState().session?.id !== sessionId)
-        throw new Error(
-          "The model is ready. Enable captions in Settings when convenient.",
-        );
-      core.updateSettings({ transcription: { streaming: true, model } });
+    async installSpeechModel() {
+      await installSpeechModel(speechModelFolder(home));
+      // The route reads the folder when built; an empty update rebuilds it.
+      if (host?.core === core) core.updateSettings({});
     },
     runAction: (action) => runAction(parts, action),
   };

@@ -4,7 +4,6 @@ export {
   browserProcessCandidates,
   type WindowsBrowserForegroundInput,
 } from "./windows-foreground";
-export { createSpeechDecoder } from "./streaming-speech";
 export {
   callAudioHelper,
   listAudioApplications,

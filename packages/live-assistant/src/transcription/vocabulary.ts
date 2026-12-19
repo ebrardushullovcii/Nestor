@@ -1,5 +1,5 @@
 import type { LiveServices } from "../live-services";
-import type { TranscribedChunk } from "./transcription-lanes";
+import type { TranscribedChunk } from "./transcribed-chunk";
 // User-provided literal spellings. One pass prevents A → B → C chains.
 // Never send the dictionary itself to a model.
 export function vocabulary() {

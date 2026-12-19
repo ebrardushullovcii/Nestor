@@ -11,7 +11,7 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "../settings/setting-fields";
-import { SpeechOptions } from "../settings/speech-options";
+import { SpeechModel } from "../settings/speech-options";
 import type { SettingsSectionId } from "../settings/settings-screen";
 
 export const steps = ["Details", "Audio", "Answers"] as const;
@@ -80,7 +80,7 @@ export function SetupAudio({
       detail={
         status.transcription.ready
           ? "Audio starts only when you run a test or start the call."
-          : "Enable captions or set a local command in Settings. You can also start with audio off."
+          : "Download the speech model to transcribe the call. You can also start with audio off."
       }
     >
       {status.transcription.ready ? (
@@ -88,14 +88,7 @@ export function SetupAudio({
       ) : null}
       <div className="grid gap-2 border-t border-(--surface-panel-border) pt-4 first:border-0 first:pt-0">
         <h3 className="text-sm font-medium">Transcription</h3>
-        <SpeechOptions
-          selected={
-            settings.transcription.streaming
-              ? settings.transcription.model
-              : "command"
-          }
-          ready={status.transcription.ready}
-        />
+        <SpeechModel ready={status.transcription.ready} />
       </div>
     </SettingsSection>
   );

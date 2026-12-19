@@ -24,7 +24,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   updateDraft: "live-assistant:update-draft",
   prepare: "live-assistant:prepare",
   openPosting: "live-assistant:open-posting",
-  enableStreaming: "live-assistant:enable-streaming",
+  installSpeechModel: "live-assistant:install-speech-model",
   listInterviews: "live-assistant:list-interviews",
   searchJobs: "live-assistant:search-jobs",
   linkJob: "live-assistant:link-job",
