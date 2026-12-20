@@ -58,222 +58,224 @@ describe("site_quota_cooldowns scoped storage, resets, and legacy migration", ()
   it("supports simultaneous employer cooldowns on one multi-tenant host, unclipped 90d rolling windows, explicit observed resetAt, and targeted manual retry clearing", () => {
     makeTempDb((file) => {
       const store = openJobStore(file);
-      const resumes = createResumeStore(store);
-      const applications = createApplicationStore(store);
-      const daily = createDailyRunStore(store);
-      const host = "https://ats.example.test";
-      const otherOrigin = "https://direct.alpha.example.test";
-      const now = Date.parse("2026-12-13T12:00:00.000Z");
+      try {
+        const resumes = createResumeStore(store);
+        const applications = createApplicationStore(store);
+        const daily = createDailyRunStore(store);
+        const host = "https://ats.example.test";
+        const otherOrigin = "https://direct.alpha.example.test";
+        const now = Date.now();
 
-      const alpha1 = addShortlistedJob(store, resumes, {
-        title: "Alpha Backend",
-        company: "Alpha Corp",
-        url: `${host}/alpha/1`,
-      });
-      const alpha2 = addShortlistedJob(store, resumes, {
-        title: "Alpha Frontend",
-        company: "Alpha Corp.",
-        url: `${host}/alpha/2`,
-      });
-      const alphaOtherOrigin = addShortlistedJob(store, resumes, {
-        title: "Alpha Direct",
-        company: "Alpha Corp",
-        url: `${otherOrigin}/jobs/1`,
-      });
-      const gamma1 = addShortlistedJob(store, resumes, {
-        title: "Gamma Eng",
-        company: "Gamma Inc",
-        url: `${host}/gamma/1`,
-      });
-      const beta1 = addShortlistedJob(store, resumes, {
-        title: "Beta Eng",
-        company: "Beta Labs",
-        url: `${host}/beta/1`,
-      });
-
-      // Record Alpha 90-day rolling window (2160h, unclipped!) and Gamma explicit observed resetAt.
-      const alphaCooldown = applications.recordSiteQuotaCooldown({
-        origin: `${host}/alpha/1`,
-        quote: "Alpha Corp allows at most 2 applications in 90 days.",
-        scope: "employer",
-        employer: "Alpha Corp",
-        resetKind: "rolling_window",
-        cooldownHours: 2160,
-        resetHint: "2 applications in 90 days",
-        now,
-      });
-      expect(alphaCooldown).toMatchObject({
-        origin: host,
-        scope: "employer",
-        employer: "Alpha Corp",
-        employerKey: "alpha",
-        resetKind: "rolling_window",
-        resetAt: null,
-        windowHours: 2160,
-        expiresAt: new Date(now + 2160 * 3_600_000).toISOString(),
-      });
-
-      const gammaResetAt = "2026-12-20T09:00:00.000Z";
-      const gammaCooldown = applications.recordSiteQuotaCooldown({
-        origin: `${host}/gamma/1`,
-        quote: "Gamma Inc quota resets on Dec 20 at 09:00 UTC.",
-        scope: "employer",
-        employer: "Gamma Inc",
-        resetKind: "observed_reset",
-        resetAt: gammaResetAt,
-        resetHint: "Resets Dec 20 at 09:00 UTC",
-        now,
-      });
-      expect(gammaCooldown).toMatchObject({
-        origin: host,
-        scope: "employer",
-        employer: "Gamma Inc",
-        employerKey: "gamma",
-        resetKind: "observed_reset",
-        resetAt: gammaResetAt,
-        expiresAt: gammaResetAt,
-      });
-
-      // Lookup behavior: Alpha & Gamma match only their own employer; Beta & origin-without-company return null.
-      expect(
-        applications.getActiveSiteQuotaCooldown(host, {
-          company: "Alpha Corp.",
-          now,
-        })?.employerKey,
-      ).toBe("alpha");
-      expect(
-        applications.getActiveSiteQuotaCooldown(host, {
-          company: "Gamma Inc",
-          now,
-        })?.employerKey,
-      ).toBe("gamma");
-      expect(
-        applications.getActiveSiteQuotaCooldown(host, {
-          company: "Beta Labs",
-          now,
-        }),
-      ).toBeNull();
-      expect(
-        applications.getActiveSiteQuotaCooldown(otherOrigin, {
-          company: "Alpha Corp",
-          now,
-        }),
-      ).toBeNull();
-      expect(applications.getActiveSiteQuotaCooldown(host, now)).toBeNull();
-
-      // Bulk apply skips Alpha & Gamma on host, queues Beta on host AND Alpha on unrelated origin!
-      const bulk = applications.applyJobs(
-        {
-          selection: { ids: [alpha1, alpha2, alphaOtherOrigin, gamma1, beta1] },
-          bulk: true,
-        },
-        "autonomous_submit",
-      );
-      expect(bulk.queuedJobIds.sort((a, b) => a - b)).toEqual(
-        [alphaOtherOrigin, beta1].sort((a, b) => a - b),
-      );
-      expect(
-        bulk.skipped.map((s) => ({ jobId: s.jobId, reason: s.reason })),
-      ).toEqual([
-        { jobId: alpha1, reason: "site_quota_cooldown" },
-        { jobId: alpha2, reason: "site_quota_cooldown" },
-        { jobId: gamma1, reason: "site_quota_cooldown" },
-      ]);
-
-      // Daily pre-gate blocks Alpha & Gamma before expiry, allows fresh Beta, and allows Gamma right after exact resetAt.
-      const betaFresh = store.saveFoundJobs({
-        searchId: null,
-        jobs: [
-          {
-            title: "Beta Fresh",
-            company: "Beta Labs",
-            location: "Remote",
-            workModes: ["remote"],
-            url: `${host}/beta/2`,
-            applyUrl: `${host}/beta/2`,
-            sourceId: "replica",
-            sourceLabel: "Replica",
-            sourceJobId: `${host}/beta/2`,
-            postedAt: null,
-            salaryText: null,
-            salaryMin: null,
-            salaryMax: null,
-            salaryCurrency: null,
-            seniority: null,
-            employmentType: null,
-            summary: null,
-            description: "Fresh role",
-          },
-        ],
-      }).added[0]!;
-      store.setStage([alpha1, gamma1], "found");
-      const gateBefore = daily.createCyclePreGate({ nowMs: now + 60_000 });
-      expect(
-        gateBefore.evaluate({
-          id: alpha1,
+        const alpha1 = addShortlistedJob(store, resumes, {
+          title: "Alpha Backend",
           company: "Alpha Corp",
           url: `${host}/alpha/1`,
-          applyUrl: `${host}/alpha/1`,
-        }),
-      ).toBe("site_quota_cooldown");
-      expect(
-        gateBefore.evaluate({
-          id: betaFresh,
-          company: "Beta Labs",
-          url: `${host}/beta/2`,
-          applyUrl: `${host}/beta/2`,
-        }),
-      ).toBe("allow");
-      const gateAfterGammaReset = daily.createCyclePreGate({
-        nowMs: Date.parse(gammaResetAt) + 1000,
-      });
-      expect(
-        gateAfterGammaReset.evaluate({
-          id: gamma1,
+        });
+        const alpha2 = addShortlistedJob(store, resumes, {
+          title: "Alpha Frontend",
+          company: "Alpha Corp.",
+          url: `${host}/alpha/2`,
+        });
+        const alphaOtherOrigin = addShortlistedJob(store, resumes, {
+          title: "Alpha Direct",
+          company: "Alpha Corp",
+          url: `${otherOrigin}/jobs/1`,
+        });
+        const gamma1 = addShortlistedJob(store, resumes, {
+          title: "Gamma Eng",
           company: "Gamma Inc",
           url: `${host}/gamma/1`,
-          applyUrl: `${host}/gamma/1`,
-        }),
-      ).toBe("allow");
-      expect(
-        gateAfterGammaReset.evaluate({
-          id: alpha1,
-          company: "Alpha Corp",
-          url: `${host}/alpha/1`,
-          applyUrl: `${host}/alpha/1`,
-        }),
-      ).toBe("site_quota_cooldown");
+        });
+        const beta1 = addShortlistedJob(store, resumes, {
+          title: "Beta Eng",
+          company: "Beta Labs",
+          url: `${host}/beta/1`,
+        });
 
-      // Explicit single-user manual retry on Alpha clears ONLY Alpha's cooldown, preserving Gamma's!
-      store.setStage([alpha1], "shortlisted");
-      applications.applyJobs(
-        { selection: { ids: [alpha1] }, bulk: false },
-        "autonomous_submit",
-      );
-      const alphaRow = applications.forJobs([alpha1])[0]!;
-      expect(
-        applications.pauseQueuedForSiteQuota(host, "Paused", {
+        // Record Alpha 90-day rolling window (2160h, unclipped!) and Gamma explicit observed resetAt.
+        const alphaCooldown = applications.recordSiteQuotaCooldown({
+          origin: `${host}/alpha/1`,
+          quote: "Alpha Corp allows at most 2 applications in 90 days.",
           scope: "employer",
+          employer: "Alpha Corp",
+          resetKind: "rolling_window",
+          cooldownHours: 2160,
+          resetHint: "2 applications in 90 days",
+          now,
+        });
+        expect(alphaCooldown).toMatchObject({
+          origin: host,
+          scope: "employer",
+          employer: "Alpha Corp",
           employerKey: "alpha",
-        }),
-      ).toBe(1);
-      expect(
-        applications.retryPreparation(alphaRow.id, alphaRow.attempt),
-      ).toBe(true);
-      expect(
-        applications.getActiveSiteQuotaCooldown(host, {
-          company: "Alpha Corp",
-          now,
-        }),
-      ).toBeNull();
-      expect(
-        applications.getActiveSiteQuotaCooldown(host, {
-          company: "Gamma Inc",
-          now,
-        })?.employerKey,
-      ).toBe("gamma");
+          resetKind: "rolling_window",
+          resetAt: null,
+          windowHours: 2160,
+          expiresAt: new Date(now + 2160 * 3_600_000).toISOString(),
+        });
 
-      store.close();
+        const gammaResetAt = new Date(now + 7 * 24 * 3_600_000).toISOString();
+        const gammaCooldown = applications.recordSiteQuotaCooldown({
+          origin: `${host}/gamma/1`,
+          quote: "Gamma Inc quota resets in 7 days.",
+          scope: "employer",
+          employer: "Gamma Inc",
+          resetKind: "observed_reset",
+          resetAt: gammaResetAt,
+          resetHint: "Resets in 7 days",
+          now,
+        });
+        expect(gammaCooldown).toMatchObject({
+          origin: host,
+          scope: "employer",
+          employer: "Gamma Inc",
+          employerKey: "gamma",
+          resetKind: "observed_reset",
+          resetAt: gammaResetAt,
+          expiresAt: gammaResetAt,
+        });
+
+        // Lookup behavior: Alpha & Gamma match only their own employer; Beta & origin-without-company return null.
+        expect(
+          applications.getActiveSiteQuotaCooldown(host, {
+            company: "Alpha Corp.",
+            now,
+          })?.employerKey,
+        ).toBe("alpha");
+        expect(
+          applications.getActiveSiteQuotaCooldown(host, {
+            company: "Gamma Inc",
+            now,
+          })?.employerKey,
+        ).toBe("gamma");
+        expect(
+          applications.getActiveSiteQuotaCooldown(host, {
+            company: "Beta Labs",
+            now,
+          }),
+        ).toBeNull();
+        expect(
+          applications.getActiveSiteQuotaCooldown(otherOrigin, {
+            company: "Alpha Corp",
+            now,
+          }),
+        ).toBeNull();
+        expect(applications.getActiveSiteQuotaCooldown(host, now)).toBeNull();
+
+        // Bulk apply skips Alpha & Gamma on host, queues Beta on host AND Alpha on unrelated origin!
+        const bulk = applications.applyJobs(
+          {
+            selection: { ids: [alpha1, alpha2, alphaOtherOrigin, gamma1, beta1] },
+            bulk: true,
+          },
+          "autonomous_submit",
+        );
+        expect(bulk.queuedJobIds.sort((a, b) => a - b)).toEqual(
+          [alphaOtherOrigin, beta1].sort((a, b) => a - b),
+        );
+        expect(
+          bulk.skipped.map((s) => ({ jobId: s.jobId, reason: s.reason })),
+        ).toEqual([
+          { jobId: alpha1, reason: "site_quota_cooldown" },
+          { jobId: alpha2, reason: "site_quota_cooldown" },
+          { jobId: gamma1, reason: "site_quota_cooldown" },
+        ]);
+
+        // Daily pre-gate blocks Alpha & Gamma before expiry, allows fresh Beta, and allows Gamma right after exact resetAt.
+        const betaFresh = store.saveFoundJobs({
+          searchId: null,
+          jobs: [
+            {
+              title: "Beta Fresh",
+              company: "Beta Labs",
+              location: "Remote",
+              workModes: ["remote"],
+              url: `${host}/beta/2`,
+              applyUrl: `${host}/beta/2`,
+              sourceId: "replica",
+              sourceLabel: "Replica",
+              sourceJobId: `${host}/beta/2`,
+              postedAt: null,
+              salaryText: null,
+              salaryMin: null,
+              salaryMax: null,
+              salaryCurrency: null,
+              seniority: null,
+              employmentType: null,
+              summary: null,
+              description: "Fresh role",
+            },
+          ],
+        }).added[0]!;
+        store.setStage([alpha1, gamma1], "found");
+        const gateBefore = daily.createCyclePreGate({ nowMs: now + 60_000 });
+        expect(
+          gateBefore.evaluate({
+            id: alpha1,
+            company: "Alpha Corp",
+            url: `${host}/alpha/1`,
+            applyUrl: `${host}/alpha/1`,
+          }),
+        ).toBe("site_quota_cooldown");
+        expect(
+          gateBefore.evaluate({
+            id: betaFresh,
+            company: "Beta Labs",
+            url: `${host}/beta/2`,
+            applyUrl: `${host}/beta/2`,
+          }),
+        ).toBe("allow");
+        const gateAfterGammaReset = daily.createCyclePreGate({
+          nowMs: Date.parse(gammaResetAt) + 1000,
+        });
+        expect(
+          gateAfterGammaReset.evaluate({
+            id: gamma1,
+            company: "Gamma Inc",
+            url: `${host}/gamma/1`,
+            applyUrl: `${host}/gamma/1`,
+          }),
+        ).toBe("allow");
+        expect(
+          gateAfterGammaReset.evaluate({
+            id: alpha1,
+            company: "Alpha Corp",
+            url: `${host}/alpha/1`,
+            applyUrl: `${host}/alpha/1`,
+          }),
+        ).toBe("site_quota_cooldown");
+
+        // Explicit single-user manual retry on Alpha clears ONLY Alpha's cooldown, preserving Gamma's!
+        store.setStage([alpha1], "shortlisted");
+        applications.applyJobs(
+          { selection: { ids: [alpha1] }, bulk: false },
+          "autonomous_submit",
+        );
+        const alphaRow = applications.forJobs([alpha1])[0]!;
+        expect(
+          applications.pauseQueuedForSiteQuota(host, "Paused", {
+            scope: "employer",
+            employerKey: "alpha",
+          }),
+        ).toBe(1);
+        expect(
+          applications.retryPreparation(alphaRow.id, alphaRow.attempt),
+        ).toBe(true);
+        expect(
+          applications.getActiveSiteQuotaCooldown(host, {
+            company: "Alpha Corp",
+            now,
+          }),
+        ).toBeNull();
+        expect(
+          applications.getActiveSiteQuotaCooldown(host, {
+            company: "Gamma Inc",
+            now,
+          })?.employerKey,
+        ).toBe("gamma");
+      } finally {
+        store.close();
+      }
     });
   });
 
