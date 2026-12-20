@@ -15,7 +15,7 @@ test("the speech model offers one download and reports a failure for retry", asy
     .mockResolvedValue(undefined);
   vi.stubGlobal("nestor", { liveAssistant: { installSpeechModel } });
   const { rerender } = render(<SpeechModel ready={false} />);
-  expect(screen.getByText(/734 MB download/)).toBeDefined();
+  expect(screen.getByText(/542 MB download/)).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "Download" }));
   expect((await screen.findByRole("alert")).textContent).toContain("verify");
   fireEvent.click(screen.getByRole("button", { name: "Download" }));

@@ -237,6 +237,11 @@ try {
   assert.equal(sample.length, 160 * 96);
   assert.ok(sample[48 * 160 + 80] > 0);
   assert.equal(bridge.sampleFor(new Uint8Array()), undefined);
+  // A still view is not encoded again: the tab answers "unchanged" and the
+  // app reuses the frame it kept, along with its sample.
+  const again = await bridge.capture(true);
+  assert.equal(again, frame);
+  assert.ok(packets.some((item) => item.type === "unchanged"));
 
   const pixelOf = (shot) =>
     decoy.evaluate(async (jpeg) => {
@@ -250,6 +255,26 @@ try {
     }, shot);
   const pixel = await pixelOf(shot);
   assert.ok(pixel[1] > pixel[0] && pixel[1] > pixel[2]);
+  // Any visible change is encoded again: a color of the same brightness, or
+  // one short line of text, such as code typed in a shared editor.
+  let kept = frame;
+  for (const change of [
+    '<div style="position:fixed;inset:0;background:#c81e1e"></div>',
+    '<p style="position:fixed;top:300px;left:560px;margin:0;font:16px monospace;color:#fff">const answer = 42;</p>',
+  ]) {
+    await page.evaluate(
+      (html) =>
+        document.body.insertAdjacentHTML(
+          "beforeend",
+          '<div id="view-change">' + html + "</div>",
+        ),
+      change,
+    );
+    const next = await bridge.capture(true);
+    assert.notEqual(next, kept);
+    kept = next;
+    await page.evaluate(() => document.getElementById("view-change").remove());
+  }
   await page.evaluate(() => {
     document.body.insertAdjacentHTML(
       "beforeend",

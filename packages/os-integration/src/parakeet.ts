@@ -1,21 +1,14 @@
 import path from "node:path";
 import type { Session, Stream, TranscribeModel } from "transcribe-cpp";
-import { createSpeechActivity, type SpeechOptions } from "./speech-activity";
+import {
+  createSpeechActivity,
+  speechDetector,
+  type SpeechOptions,
+} from "./speech-activity";
+import { transcribeRuntime } from "./transcribe-runtime";
 
-// Koffi loads the library by native path, outside Electron's virtual ASAR filesystem.
 async function load(folder: string) {
-  const runtime = await import("transcribe-cpp");
-  const dir = runtime.artifactDir();
-  const unpacked = dir.replace(/\.asar([/\\])/, ".asar.unpacked$1");
-  if (unpacked !== dir)
-    process.env.TRANSCRIBE_LIBRARY = path.join(
-      unpacked,
-      process.platform === "win32"
-        ? "transcribe.dll"
-        : process.platform === "darwin"
-          ? "libtranscribe.dylib"
-          : "libtranscribe.so",
-    );
+  const runtime = await transcribeRuntime();
   const model = await runtime.TranscribeModel.load(
     path.join(folder, "model.gguf"),
   );
@@ -52,6 +45,7 @@ type Handle = { model: TranscribeModel; session: Session };
 // A transcribe.cpp model permits just one active stream across all sessions.
 // Reuse it across turns. Only overlapping speech needs a second mmap of the GGUF.
 export function createParakeetDecoder(options: SpeechOptions) {
+  const detector = speechDetector(options.folder);
   const handles = new Set<Handle>();
   const idle: Handle[] = [];
   async function acquire() {
@@ -61,7 +55,7 @@ export function createParakeetDecoder(options: SpeechOptions) {
   }
   return {
     create: () =>
-      speaker(createSpeechActivity(options), acquire, (handle) =>
+      speaker(createSpeechActivity(options, detector.load), acquire, (handle) =>
         idle.push(handle),
       ),
     dispose() {
@@ -71,6 +65,7 @@ export function createParakeetDecoder(options: SpeechOptions) {
       }
       handles.clear();
       idle.length = 0;
+      detector.dispose();
     },
   };
 }
@@ -111,7 +106,7 @@ function speaker(
 
   return {
     async push(samples: Float32Array) {
-      const speech = activity(samples);
+      const speech = await activity(samples);
       if (!speech) return;
       if (!active) {
         const handle = await acquire();
@@ -127,12 +122,15 @@ function speaker(
         });
         active = { handle, stream };
       }
+      let changed = false;
       for (const frame of speech.frames) {
         length += frame.length;
         if (length <= audio.length) audio.set(frame, length - frame.length);
-        await active.stream.feed(frame);
+        changed = (await active.stream.feed(frame)).resultChanged || changed;
       }
       if (speech.final) return finish();
+      // Text changes once per 560 ms chunk, not on every 32 ms frame.
+      if (!changed) return;
       const text = active.stream.text.full.trim();
       if (text === previous) return;
       previous = text;

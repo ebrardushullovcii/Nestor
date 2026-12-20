@@ -5,7 +5,12 @@ import type { LiveTabCommand, LiveTabResponse } from "@nestor/contracts";
 
 export type MeetingApp = "Meet" | "Teams" | "Zoom";
 export type TabSettings = Extract<LiveTabCommand, { type: "settings" }>;
-export type TabCapture = { type: "capture"; id: string; sample?: true };
+export type TabCapture = {
+  type: "capture";
+  id: string;
+  sample?: true;
+  since?: string;
+};
 export type ToDesktop = LiveTabResponse;
 export type SignalsData = Extract<LiveTabResponse, { type: "signals" }>;
 export type ParticipantAudioData = Extract<
@@ -32,12 +37,21 @@ export interface MeetingView {
 export type ToOffscreen =
   | { type: "start"; streamId: string; audio: boolean }
   | { type: "pause"; paused: boolean }
-  | { type: "capture"; id: string; sample?: true; crop: Crop | undefined }
+  | {
+      type: "capture";
+      id: string;
+      sample?: true;
+      since?: string;
+      crop: Crop | undefined;
+    }
   | { type: "stop" };
 /** Offscreen document → service worker. */
 export type FromOffscreen =
   | { type: "ready" }
-  | Extract<LiveTabResponse, { type: "audio" | "image" | "failed" }>;
+  | Extract<
+      LiveTabResponse,
+      { type: "audio" | "image" | "failed" | "unchanged" }
+    >;
 
 /** Service worker → page watcher. An empty message is a heartbeat. */
 export type ToWatcher =

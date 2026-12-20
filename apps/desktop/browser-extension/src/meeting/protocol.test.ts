@@ -75,3 +75,22 @@ test("optional settings pass only as booleans, and a sample only when true", () 
     parseCommand(JSON.stringify({ type: "capture", id, sample: false })),
   ).toEqual({ type: "capture", id });
 });
+
+test("a capture names its kept frame only with a sample and a valid id", () => {
+  const id = randomUUID();
+  const since = randomUUID();
+  const capture = (extra: object) =>
+    parseCommand(JSON.stringify({ type: "capture", id, ...extra }));
+  expect(capture({ sample: true, since })).toEqual({
+    type: "capture",
+    id,
+    sample: true,
+    since,
+  });
+  expect(capture({ sample: false, since })).toEqual({ type: "capture", id });
+  expect(capture({ sample: true, since: "nope" })).toEqual({
+    type: "capture",
+    id,
+    sample: true,
+  });
+});

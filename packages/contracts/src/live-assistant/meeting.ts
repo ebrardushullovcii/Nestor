@@ -27,7 +27,9 @@ export type LiveTabCommand =
   | { type: "arm"; audio: boolean }
   | { type: "stop" }
   | ({ type: "settings" } & LiveTabSettings)
-  | { type: "capture"; id: string; sample: boolean };
+  // `since` names the last frame the app kept. The tab answers "unchanged"
+  // when its view still matches that frame, without encoding a new one.
+  | { type: "capture"; id: string; sample: boolean; since?: string };
 
 const speaker = z.string().trim().min(1).max(70).optional();
 const person = z
@@ -90,6 +92,7 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z.object({ type: z.literal("failed"), id: z.string().uuid() }).strict(),
+  z.object({ type: z.literal("unchanged"), id: z.string().uuid() }).strict(),
   z
     .object({
       type: z.literal("image"),

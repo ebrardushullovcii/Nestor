@@ -47,10 +47,10 @@ export function SpeechModel(props: { ready: boolean }) {
           <p className="text-xs text-muted-foreground">
             {props.ready
               ? "Installed. Speech is transcribed on this computer and never leaves it as audio."
-              : "Needed to transcribe calls. One 734 MB download, checked before use. Audio stays on this computer."}
+              : "Needed to transcribe calls. One 542 MB download, checked before use. Audio stays on this computer."}
           </p>
           <p className="text-xs text-muted-foreground">
-            NVIDIA Open Model License · Q8_0 conversion by handy-computer
+            NVIDIA Open Model License · Q5_K_M conversion by handy-computer
           </p>
         </div>
         {props.ready ? null : (

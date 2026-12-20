@@ -21,7 +21,7 @@
  *
  * Needs `pnpm build` and an AI key the app can read (`.env.local` or the
  * vault). Each launch uses a throwaway NESTOR_USER_DATA_DIR. The Parakeet
- * model (734 MB) is downloaded once into --speech-cache (default
+ * model (542 MB) is downloaded once into --speech-cache (default
  * ~/.cache/nestor/e2e-speech) and shared by those profiles.
  *
  *   node ./scripts/live-assistant-e2e.mjs [--effort low|medium|high]

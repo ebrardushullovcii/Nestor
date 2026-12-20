@@ -1,7 +1,12 @@
-import { createElement, type ReactElement } from "react";
+import { createElement, memo, type ReactElement } from "react";
 import { markdownContent, markdownLayout } from "./markdown-content";
 
-export function AssistantMarkdown({ content }: { content: string }) {
+// Parsing is the cost. Skip it whenever a parent re-renders with the same text.
+export const AssistantMarkdown = memo(function AssistantMarkdown({
+  content,
+}: {
+  content: string;
+}) {
   let key = 0;
   const blocks = markdownContent<ReactElement>(
     content,
@@ -17,4 +22,4 @@ export function AssistantMarkdown({ content }: { content: string }) {
       {blocks}
     </div>
   );
-}
+});

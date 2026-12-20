@@ -44,13 +44,21 @@ export function TranscriptList(props: {
   );
 }
 
-// The lines array stays stable while the live captions change.
+// The lines array stays stable while the live captions change, and each
+// finished line object stays the same, so a new line renders only itself.
 const FinishedLines = memo(function FinishedLines(props: {
   lines: readonly LiveTranscriptLine[];
 }) {
-  return props.lines.map((line) => (
+  return props.lines.map((line) => <FinishedLine key={line.id} line={line} />);
+});
+
+const FinishedLine = memo(function FinishedLine({
+  line,
+}: {
+  line: LiveTranscriptLine;
+}) {
+  return (
     <li
-      key={line.id}
       className="grid gap-1 text-[13px] leading-5"
       data-speaker={line.speaker}
     >
@@ -69,7 +77,7 @@ const FinishedLines = memo(function FinishedLines(props: {
       </div>
       <span className="text-foreground">{line.text}</span>
     </li>
-  ));
+  );
 });
 
 const clock = new Intl.DateTimeFormat(undefined, {

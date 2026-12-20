@@ -55,6 +55,10 @@ type Unread = Exclude<
 type NoneUnread<Keys extends never> = Keys;
 export type EverySettingRead = NoneUnread<Unread>;
 
+const uuid = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value);
+
 export function parseCommand(
   raw: unknown,
 ): TabSettings | TabCapture | undefined {
@@ -76,14 +80,13 @@ export function parseCommand(
         ...optional.filter((key) => typeof value[key] === "boolean"),
       ].map((key) => [key, value[key]]),
     ) as unknown as TabSettings;
-  if (
-    value?.type === "capture" &&
-    typeof value.id === "string" &&
-    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value.id)
-  )
+  if (value?.type === "capture" && uuid(value.id))
     return {
       type: "capture",
       id: value.id,
       ...(value.sample === true ? { sample: true } : {}),
+      ...(value.sample === true && uuid(value.since)
+        ? { since: value.since }
+        : {}),
     };
 }

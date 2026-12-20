@@ -85,28 +85,41 @@ async function start(id: string, withAudio: boolean) {
 
 // Sample the same canvas before it is released. This avoids decoding a full
 // second copy of each shared tab frame in the desktop main process.
-function luminance(frame: HTMLCanvasElement) {
+function luminance(frame: HTMLCanvasElement, width = 160, height = 96) {
   const thumb = document.createElement("canvas");
-  thumb.width = 160;
-  thumb.height = 96;
+  thumb.width = width;
+  thumb.height = height;
   try {
     const ctx = thumb.getContext("2d", {
       alpha: false,
       willReadFrequently: true,
     })!;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(frame, 0, 0, 160, 96);
-    const pixels = ctx.getImageData(0, 0, 160, 96).data;
-    const gray = new Uint8Array(160 * 96);
+    ctx.drawImage(frame, 0, 0, width, height);
+    const pixels = ctx.getImageData(0, 0, width, height).data;
+    const gray = new Uint8Array(width * height);
     for (let i = 0; i < gray.length; i++) {
       const offset = i * 4;
       gray[i] =
         (pixels[offset]! + 2 * pixels[offset + 1]! + pixels[offset + 2]!) >> 2;
     }
-    return btoa(String.fromCharCode(...gray));
+    return gray;
   } finally {
     thumb.width = thumb.height = 0;
   }
+}
+
+// The last frame the app received, so a still view is not encoded again.
+let sent:
+  | { id: string; width: number; height: number; print: Uint8Array }
+  | undefined;
+
+// Only video noise counts as unchanged. A typed word or a moved pointer is a
+// new frame. The app decides separately whether it is a new slide.
+function unchanged(a: Uint8Array, b: Uint8Array) {
+  for (let i = 0; i < a.length; i++)
+    if (Math.abs(a[i]! - b[i]!) > 6) return false;
+  return true;
 }
 
 // A hidden offscreen document does not always receive compositor callbacks.
@@ -142,6 +155,7 @@ async function freshFrame(track: MediaStreamTrack, revision: number) {
 async function screenshot(
   id: string,
   sample: true | undefined,
+  since: string | undefined,
   crop: Crop | undefined,
 ) {
   const revision = ++generation;
@@ -192,13 +206,26 @@ async function screenshot(
           canvas.width,
           canvas.height,
         );
+      const print = sample ? luminance(canvas, 320, 192) : undefined;
+      const size = { width: canvas.width, height: canvas.height };
+      if (
+        print &&
+        since &&
+        sent?.id === since &&
+        sent.width === size.width &&
+        sent.height === size.height &&
+        unchanged(sent.print, print)
+      )
+        return post({ type: "unchanged", id });
       const jpeg = canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
       if (!jpeg || jpeg.length > 5_000_000) throw new Error();
+      const gray = sample ? luminance(canvas) : undefined;
+      sent = print ? { id, ...size, print } : undefined;
       post({
         type: "image",
         id,
         jpeg,
-        ...(sample ? { sample: luminance(canvas) } : {}),
+        ...(gray ? { sample: btoa(String.fromCharCode(...gray)) } : {}),
       });
     } catch {
       post({ type: "failed", id });
@@ -222,7 +249,12 @@ port.onMessage.addListener((raw) => {
       setPaused(message.paused);
       break;
     case "capture":
-      void screenshot(message.id, message.sample, message.crop).catch(stop);
+      void screenshot(
+        message.id,
+        message.sample,
+        message.since,
+        message.crop,
+      ).catch(stop);
       break;
     case "stop":
       stop();
