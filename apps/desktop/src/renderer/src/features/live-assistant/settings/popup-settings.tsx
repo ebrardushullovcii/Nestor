@@ -27,7 +27,7 @@ export function PopupSettings({
       />
       <ToggleSetting
         label="Keep all popups on top"
-        hint="Popups stay above the meeting window."
+        hint="Popups stay above the meeting window, also when it is full screen."
         checked={popup.alwaysOnTop}
         onChange={(alwaysOnTop) => save({ popup: { alwaysOnTop } })}
       />

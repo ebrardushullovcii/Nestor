@@ -36,7 +36,10 @@ export function createRegistry(deps: RegistryOptions) {
   }
   function open(bounds: Rectangle, kind: boolean | "toolbar") {
     const pinned = kind === true;
-    const window = createWindow(deps.currentDir, bounds, kind);
+    const window = createWindow(deps.currentDir, bounds, {
+      kind,
+      onTop: settings.alwaysOnTop,
+    });
     const id = window.webContents.id;
     const entry = { window, pinned, ready: false };
     entries.set(id, entry);
