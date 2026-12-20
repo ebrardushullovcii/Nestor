@@ -13,6 +13,7 @@ import { useState } from "react";
 import { PinButton, briefSnapshot, rolesSnapshot } from "../popup/pin-button";
 import { PrepQuestions } from "./prep-questions";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { SentApplication } from "./sent-application";
 
 type BriefProps = {
   brief: LiveInterviewBrief;
@@ -23,6 +24,14 @@ type BriefProps = {
   panel?: "role" | "company" | "roles";
 };
 type Run = (input: LivePrepare) => void;
+type Tab = "prep" | "role" | "sent" | "company" | "roles";
+const TABS: { value: Tab; label: string }[] = [
+  { value: "prep", label: "Prep chat" },
+  { value: "role", label: "Job brief" },
+  { value: "sent", label: "What you sent" },
+  { value: "company", label: "Company" },
+  { value: "roles", label: "Other roles" },
+];
 function JobFacts({ facts }: { facts: LiveJobFacts }) {
   return (
     <div className="grid gap-3 text-[13px] leading-5">
@@ -74,9 +83,7 @@ export function InterviewBrief({
   browse,
   full,
 }: BriefProps) {
-  const [tab, setSection] = useState<"prep" | "role" | "company" | "roles">(
-    "prep",
-  );
+  const [tab, setSection] = useState<Tab>("prep");
   const [error, setError] = useState(false);
   const run: Run = (request) => {
     setError(false);
@@ -102,18 +109,16 @@ export function InterviewBrief({
           className="call-tabs"
           value={tab}
           onValueChange={setSection}
-          options={[
-            { value: "prep", label: "Prep chat" },
-            { value: "role", label: "Job brief" },
-            { value: "company", label: "Company" },
-            { value: "roles", label: "Other roles" },
-          ]}
+          options={TABS}
         />
       ) : null}
       {error ? <p role="alert">Couldn’t update the brief. Try again.</p> : null}
       <div className="call-brief-body">
-        {section !== "prep" ? (
+        {section !== "prep" && section !== "sent" ? (
           <BriefTitle brief={brief} section={section} />
+        ) : null}
+        {section === "sent" ? (
+          <SentApplication jobId={brief.facts.job.id} />
         ) : null}
         <div hidden={section !== "role"}>
           <div className="grid min-w-0 gap-3">

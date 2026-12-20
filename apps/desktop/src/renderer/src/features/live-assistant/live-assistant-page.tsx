@@ -32,6 +32,7 @@ import {
   type CallWorkspace,
 } from "./state/use-call-workspace";
 import { useLiveStore } from "./state/live-store";
+import { useOpenRound } from "./state/use-open-round";
 
 type WorkspaceProps = {
   jobSettings: ReactNode;
@@ -118,6 +119,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
     snapshot.status === "ready" ? snapshot.view.historyVersion : 0,
   );
   const { tab, select, nav } = workspace;
+  useOpenRound(nav);
   const sidebar = useWorkspaceSidebar(
     "nestor.live-assistant.sidebar-collapsed",
     899,

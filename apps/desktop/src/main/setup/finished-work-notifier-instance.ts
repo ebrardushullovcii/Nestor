@@ -52,21 +52,28 @@ export function getFinishedWorkNotifier(): FinishedWorkNotifier {
         },
       };
     },
-    showNotification: (notice, onClick) => {
-      if (!Notification.isSupported()) return;
-      const icon =
-        process.platform === "darwin"
-          ? undefined
-          : resolveBrandIconPaths(app.getAppPath())?.appIcon;
-      const notification = new Notification({
-        title: notice.title,
-        body: notice.body,
-        silent: true,
-        ...(icon ? { icon } : {}),
-      });
-      notification.on("click", onClick);
-      notification.show();
-    },
+    showNotification: (notice, onClick) => showAppNotification(notice, onClick),
   });
   return notifier;
+}
+
+/** One system notification with the app's icon; `onClick` runs when clicked. */
+export function showAppNotification(
+  notice: { title: string; body: string },
+  onClick: () => void,
+  silent = true,
+): void {
+  if (!Notification.isSupported()) return;
+  const icon =
+    process.platform === "darwin"
+      ? undefined
+      : resolveBrandIconPaths(app.getAppPath())?.appIcon;
+  const notification = new Notification({
+    title: notice.title,
+    body: notice.body,
+    silent,
+    ...(icon ? { icon } : {}),
+  });
+  notification.on("click", onClick);
+  notification.show();
 }

@@ -26,6 +26,8 @@ export const LIVE_ASSISTANT_CHANNELS = {
   openPosting: "live-assistant:open-posting",
   installSpeechModel: "live-assistant:install-speech-model",
   listInterviews: "live-assistant:list-interviews",
+  sentApplication: "live-assistant:sent-application",
+  openRound: "live-assistant:open-round",
   searchJobs: "live-assistant:search-jobs",
   linkJob: "live-assistant:link-job",
   summarize: "live-assistant:summarize",

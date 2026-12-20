@@ -53,6 +53,7 @@ export function createLiveAssistantBridge(
 
   return {
     ...coachingBridge(call),
+    ...scheduleBridge(ipc, call),
     testModel: (task) => call(CHANNEL.testModel, task),
     cancelAudioTest: () => call(CHANNEL.cancelAudioTest),
     testAudio: (input) => call(CHANNEL.testAudio, input),
@@ -84,9 +85,6 @@ export function createLiveAssistantBridge(
     prepare: (input) => call(CHANNEL.prepare, input),
     openPosting: (url) => call(CHANNEL.openPosting, url),
     installSpeechModel: () => call(CHANNEL.installSpeechModel),
-    linkJob: (input) => call(CHANNEL.linkJob, input),
-    listInterviews: () => call(CHANNEL.listInterviews),
-    searchJobs: (input) => call(CHANNEL.searchJobs, input),
     summarize: (id) => call(CHANNEL.summarize, id),
     getState: () => call(CHANNEL.getState),
     onEvent(listener) {
@@ -118,6 +116,27 @@ export function createLiveAssistantBridge(
     addNote: (input) => call(CHANNEL.addNote, input),
     deleteSession: (sessionId) => call(CHANNEL.deleteSession, sessionId),
     exportSession: (input) => call(CHANNEL.exportSession, input),
+  };
+}
+
+/** The schedule, job links and what each application sent. */
+function scheduleBridge(
+  ipc: LiveIpc,
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): Pick<
+  DesktopLiveAssistantBridge,
+  | "linkJob"
+  | "listInterviews"
+  | "searchJobs"
+  | "sentApplication"
+  | "onOpenRound"
+> {
+  return {
+    linkJob: (input) => call(CHANNEL.linkJob, input),
+    listInterviews: () => call(CHANNEL.listInterviews),
+    searchJobs: (input) => call(CHANNEL.searchJobs, input),
+    sentApplication: (jobId) => call(CHANNEL.sentApplication, jobId),
+    onOpenRound: (listener) => listen(ipc, CHANNEL.openRound, listener),
   };
 }
 

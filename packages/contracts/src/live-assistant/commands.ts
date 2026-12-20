@@ -5,6 +5,8 @@ import type { LiveDiagnosticBridge } from "./diagnostics";
 import {
   LiveInterviewSchema,
   type LiveInterviewEntry,
+  type LiveRoundTarget,
+  type LiveSentApplication,
   type LivePrepare,
 } from "./interview";
 import { z } from "zod";
@@ -188,6 +190,8 @@ export interface DesktopLiveAssistantBridge
   openPosting(url: string): Promise<void>;
   linkJob(input: LiveLinkJob): Promise<void>;
   listInterviews(): Promise<LiveInterviewEntry[]>;
+  sentApplication(jobId: number): Promise<LiveSentApplication | null>;
+  onOpenRound(listener: (target: LiveRoundTarget) => void): () => void;
   searchJobs(
     input: LiveJobSearch,
   ): Promise<{ rows: LiveJobLink[]; nextCursor: string | null }>;

@@ -245,9 +245,11 @@ function loadLiveAssistantRoutes(): Promise<void> {
   return Promise.all([
     import("./live-assistant/ipc-routes"),
     import("./live-assistant/live-assistant-host"),
-  ]).then(([{ registerLiveAssistantRoutes }, hostModule]) => {
+    import("./live-assistant/round-reminders"),
+  ]).then(([{ registerLiveAssistantRoutes }, hostModule, reminders]) => {
     liveAssistantHost = hostModule;
     registerLiveAssistantRoutes(ipcMain, currentDir);
+    reminders.startLiveAssistantReminders(currentDir);
     recordStartupDiagnostic("Live Assistant routes registered");
   });
 }

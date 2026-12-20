@@ -1,0 +1,116 @@
+import {
+  LIVE_ASSISTANT_CHANNELS as CHANNEL,
+  LiveInterviewKey,
+  type LiveInterviewEntry,
+  type LiveRoundTarget,
+} from "@nestor/contracts";
+import {
+  getRegisteredMainWindow,
+  showAppNotification,
+} from "../setup/finished-work-notifier-instance";
+import { listInterviews } from "./job-context-port";
+import { getLiveAssistantHost } from "./live-assistant-host";
+
+/** Minutes before a round: one heads-up to prepare, one to join. */
+const LEADS = [15, 60] as const;
+const CHECK_MS = 60_000;
+
+interface Reminder {
+  entry: LiveInterviewEntry;
+  target: LiveRoundTarget;
+  key: string;
+  minutes: number;
+  title: string;
+  body: string;
+}
+
+function inWords(minutes: number) {
+  if (minutes >= 55) return "1 hour";
+  return minutes <= 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+/**
+ * Rounds that reached a reminder: the nearest lead the start is within. A
+ * round first seen 30 minutes out gets one reminder, not a late hour one.
+ */
+function dueReminders(
+  rounds: readonly LiveInterviewEntry[],
+  now: number,
+  sent: ReadonlySet<string>,
+): Reminder[] {
+  return rounds.flatMap((entry) => {
+    const { job, eventId, round, dueAt, place } = entry;
+    const start = dueAt ? Date.parse(dueAt) : NaN;
+    if (eventId === null || !(start > now)) return [];
+    const minutes = Math.ceil((start - now) / 60_000);
+    const lead = LEADS.find((value) => minutes <= value);
+    const key = `${eventId}:${start}:${lead}`;
+    if (!lead || sent.has(key)) return [];
+    const time = new Date(start).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    return [
+      {
+        entry,
+        target: { jobId: job.id, eventId },
+        key,
+        minutes,
+        title: `${job.company} interview in ${inWords(minutes)}`,
+        body: [round || "Interview", job.title, time, place]
+          .filter(Boolean)
+          .join(" · "),
+      },
+    ];
+  });
+}
+
+function openRound(target: LiveRoundTarget) {
+  const window = getRegisteredMainWindow();
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  window.webContents.send(CHANNEL.openRound, target);
+}
+
+/**
+ * Checks the schedule every minute while the app runs. `allowed` reads the
+ * person's setting and drops rounds already finished in Live Assistant; it
+ * runs only when a reminder is due, so an idle app opens nothing extra.
+ */
+function startReminderChecks(
+  allowed: (due: Reminder[]) => Reminder[],
+) {
+  const sent = new Set<string>();
+  const check = () => {
+    const due = dueReminders(listInterviews(), Date.now(), sent);
+    if (!due.length) return;
+    for (const reminder of due) {
+      sent.add(reminder.key);
+      // The hour heads-up is not owed once the 15-minute one went out.
+      sent.add(reminder.key.replace(/:15$/, ":60"));
+    }
+    for (const reminder of allowed(due))
+      showAppNotification(reminder, () => openRound(reminder.target), false);
+  };
+  const timer = setInterval(() => {
+    try {
+      check();
+    } catch {
+      // A busy or closing database skips one check; the next minute retries.
+    }
+  }, CHECK_MS);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
+/** Reminders for the app's schedule, honoring the Live Assistant setting. */
+export function startLiveAssistantReminders(currentDir: string) {
+  return startReminderChecks((due) => {
+    const { core } = getLiveAssistantHost(currentDir);
+    if (!core.getState().settings.interviewTools.reminders) return [];
+    const finished = core.completedRounds();
+    return due.filter(({ entry }) => !finished.has(LiveInterviewKey(entry)));
+  });
+}

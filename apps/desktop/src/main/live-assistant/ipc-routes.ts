@@ -29,6 +29,7 @@ import {
   LivePopupCommandSchema,
   LiveSendSuggestionInputSchema,
   LiveStartSessionInputSchema,
+  JobIdSchema,
   NonEmptyStringSchema,
 } from "@nestor/contracts";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
@@ -47,6 +48,7 @@ import { isWorkspace } from "./event-broadcast";
 import { readiness } from "./readiness";
 import { testModel } from "./answering/test-model";
 import { listInterviews, searchJobs } from "./job-context-port";
+import { readSentApplication, refreshed } from "./sent-application";
 
 type Handler = (
   host: LiveAssistantHost,
@@ -54,10 +56,13 @@ type Handler = (
   event: IpcMainInvokeEvent,
 ) => unknown;
 
-const HANDLERS: Record<Exclude<keyof typeof CHANNEL, "event">, Handler> = {
+type Routed = Exclude<keyof typeof CHANNEL, "event" | "openRound">;
+const HANDLERS: Record<Routed, Handler> = {
   readiness: (host) => readiness(host.core),
-  practice: (host, input) =>
-    host.core.practice(LivePracticeSchema.parse(input)),
+  practice: async (host, input) => {
+    const p = LivePracticeSchema.parse(input);
+    return host.core.practice(await refreshed(p, p.resume && p.jobId));
+  },
   draftEmail: (host, input) =>
     host.core.draftEmail(NonEmptyStringSchema.parse(input)),
   markPart: (host, input) =>
@@ -128,7 +133,10 @@ const HANDLERS: Record<Exclude<keyof typeof CHANNEL, "event">, Handler> = {
     await (await loadEmbeddedBrowser()).command(command);
   },
   installSpeechModel: (host) => host.installSpeechModel(),
-  linkJob: (host, input) => host.core.linkJob(LiveLinkJobSchema.parse(input)),
+  linkJob: async (host, input) => {
+    const link = LiveLinkJobSchema.parse(input);
+    return host.core.linkJob(await refreshed(link, link.jobId));
+  },
   listInterviews: (host) => {
     const completed = host.core.completedRounds();
     return listInterviews().filter(
@@ -136,6 +144,8 @@ const HANDLERS: Record<Exclude<keyof typeof CHANNEL, "event">, Handler> = {
     );
   },
   searchJobs: (_host, input) => searchJobs(LiveJobSearchSchema.parse(input)),
+  sentApplication: (_host, input) =>
+    readSentApplication(JobIdSchema.parse(input)),
   summarize: (host, input) =>
     host.core.summarize(NonEmptyStringSchema.parse(input)),
   getState: (host) => ({
@@ -150,8 +160,12 @@ const HANDLERS: Record<Exclude<keyof typeof CHANNEL, "event">, Handler> = {
     if (patch.questions?.recoverOverlap) await host.installOverlap();
     return host.core.updateSettings(patch);
   },
-  startSession: (host, input) =>
-    host.core.startSession(LiveStartSessionInputSchema.parse(input ?? {})),
+  startSession: async (host, input) => {
+    const start = LiveStartSessionInputSchema.parse(input ?? {});
+    return host.core.startSession(
+      await refreshed(start, start.includeResume && start.jobId),
+    );
+  },
   finishCapture: (host, input, event) =>
     host.broadcast.captureFinished(
       event.sender,

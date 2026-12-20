@@ -164,6 +164,8 @@ const InterviewToolsSchema = z.object({
     .default([]),
   closingQuestions: z.boolean().default(true),
   trackParts: z.boolean().default(true),
+  /** System notifications an hour and 15 minutes before a scheduled round. */
+  reminders: z.boolean().default(true),
 });
 
 export const LiveAssistantSettingsSchema = z.object({
