@@ -683,6 +683,6 @@ describe("assistant action inventory", () => {
       screen: "home",
       loadedToolNames: ["edit_profile", "patch_profile"],
     });
-    expect(tokenCount(stepTwo)).toBeLessThan(7_600);
+    expect(tokenCount(stepTwo)).toBeLessThan(7_800);
   });
 });

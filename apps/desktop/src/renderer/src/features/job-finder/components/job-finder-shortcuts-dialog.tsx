@@ -96,7 +96,15 @@ export function JobFinderShortcutsDialog(props: {
           These work while you are using Job Finder. None of them changes your
           profile, your resume, or an application.
         </p>
-        <ShortcutList groups={groups} />
+        <ShortcutList
+          // Room under the last row and a soft fade at the region's bottom
+          // edge (as in Activity): a row scrolling under the edge fades out
+          // instead of being sliced flat through its words at 1280×720, and
+          // at the end the last row sits whole above the fade (S6).
+          className="pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
+          groups={groups}
+          omitPlus={props.platform === "darwin"}
+        />
       </div>
     </div>,
     document.body,

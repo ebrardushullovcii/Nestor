@@ -26,7 +26,7 @@ function describeBrowser(browser: DesktopBrowserState | null): {
     case "needs_you":
       return {
         status: "Needs you",
-        tone: "active",
+        tone: "warning",
         detail: "A page is waiting for you in the browser.",
       };
     case "pausing":

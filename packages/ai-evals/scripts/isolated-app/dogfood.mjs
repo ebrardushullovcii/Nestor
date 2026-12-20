@@ -6,6 +6,7 @@
 // organized multi-state AI visual evidence bundles (`evidence-manifest.json`).
 // Exits non-zero (1) on ANY failing gate and writes `<out>/verdict.json` +
 // `<out>/report.md` (consumed by `pnpm desktop:install`).
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
@@ -49,6 +50,7 @@ import {
   DOGFOOD_STATUSES,
   captureFullVisualEvidence,
   captureOnboardingInitialEvidence,
+  captureRealProfileRestingEvidence,
   closeElectronAppSafely,
   collectPdfEvidenceBundle,
   runGateA_ActiveLoad,
@@ -339,6 +341,7 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
   mkdirSync(targetDir, { recursive: true });
   cpSync(sourceDir, targetDir, {
     recursive: true,
+    preserveTimestamps: true,
     filter: (source) => {
       const rel = source.slice(sourceDir.length);
       if (
@@ -382,9 +385,89 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
     }
   }
 
+  const clonePromotedShortlisted = [];
+  if (existsSync(dstSqlite)) {
+    try {
+      const cloneDb = new DatabaseSync(dstSqlite);
+      try {
+        const existingReadyShortlisted =
+          cloneDb
+            .prepare(
+              `SELECT count(*) AS n
+               FROM jobs j
+               JOIN resumes r ON r.job_id = j.id
+               WHERE j.stage IN ('shortlisted', 'resume')
+                 AND r.state = 'ready'
+                 AND r.draft_json IS NOT NULL
+                 AND length(r.draft_json) > 100`,
+            )
+            .get()?.n ?? 0;
+        if (Number(existingReadyShortlisted) < 3) {
+          // Promote up to 6 authentic existing drafted jobs from `found`/`hidden`
+          // (never touching `applied` or jobs with existing applications) inside
+          // this disposable clone so real-profile dogfood exercises populated
+          // Shortlisted views, Edit, Changes, Cover letter, and live switching.
+          const tailored = cloneDb
+            .prepare(
+              `SELECT r.job_id AS id, j.stage AS previousStage, r.level, j.company, j.title
+               FROM resumes r
+               JOIN jobs j ON j.id = r.job_id
+               WHERE j.stage IN ('found', 'hidden')
+                 AND r.state = 'ready'
+                 AND r.draft_json IS NOT NULL
+                 AND length(r.draft_json) > 100
+                 AND r.level IN ('tailored', 'light')
+                 AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
+               ORDER BY (j.stage = 'found') DESC, r.updated_at DESC
+               LIMIT 3`,
+            )
+            .all();
+          const remainingSlots = Math.max(3, 6 - tailored.length);
+          const aggressive = cloneDb
+            .prepare(
+              `SELECT r.job_id AS id, j.stage AS previousStage, r.level, j.company, j.title
+               FROM resumes r
+               JOIN jobs j ON j.id = r.job_id
+               WHERE j.stage IN ('found', 'hidden')
+                 AND r.state = 'ready'
+                 AND r.draft_json IS NOT NULL
+                 AND length(r.draft_json) > 100
+                 AND r.level = 'aggressive'
+                 AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
+               ORDER BY (j.stage = 'found') DESC, r.updated_at DESC
+               LIMIT ?`,
+            )
+            .all(remainingSlots);
+          const picks = [...tailored, ...aggressive].slice(0, 6);
+          if (picks.length > 0) {
+            const nowMs = Date.now();
+            const updateJob = cloneDb.prepare(
+              "UPDATE jobs SET stage = 'shortlisted', stage_at = ? WHERE id = ?",
+            );
+            for (const pick of picks) {
+              updateJob.run(nowMs, pick.id);
+              clonePromotedShortlisted.push({
+                id: pick.id,
+                company: pick.company,
+                title: pick.title,
+                level: pick.level,
+                previousStage: pick.previousStage,
+              });
+            }
+          }
+        }
+      } finally {
+        cloneDb.close();
+      }
+    } catch {
+      /* Non-fatal: leave clone DB untouched if schema differs */
+    }
+  }
+
   return {
     clonedFrom: sourceDir,
     dbBytes: existsSync(dstSqlite) ? statSync(dstSqlite).size : 0,
+    clonePromotedShortlisted,
   };
 }
 
@@ -862,7 +945,7 @@ async function startDelayProxy(
   };
 }
 
-function renderReportMarkdown(verdict) {
+export function renderReportMarkdown(verdict, { pdfs = [] } = {}) {
   const s = verdict.summary ?? summarizeGateStatuses(verdict.gates);
   const lines = [
     `# Nestor Dogfood Verdict — ${verdict.passed ? "PASS" : "FAIL"}`,
@@ -893,14 +976,123 @@ function renderReportMarkdown(verdict) {
       `| ${g.gate ?? "?"} | \`${g.id}\` | ${g.bugRef ?? ""} | ${formatStatusCell(g)} | ${String(g.threshold ?? "").replaceAll("|", "\\|")} | ${String(g.detail ?? "").replaceAll("|", "\\|")} |`,
     );
   }
+  const historicalPdfs = Array.isArray(pdfs)
+    ? pdfs.filter((p) => p && p.fresh === false)
+    : [];
+  const historicalWithFindings = historicalPdfs.filter(
+    (p) =>
+      (Array.isArray(p.hardFailures) && p.hardFailures.length > 0) ||
+      (Array.isArray(p.councilFlags) && p.councilFlags.length > 0) ||
+      (Array.isArray(p.ligatureSplits) && p.ligatureSplits.length > 0) ||
+      Boolean(p.extractionError),
+  );
+  if (historicalPdfs.length > 0) {
+    lines.push("");
+    lines.push("## Historical PDF Quality Notes (Pre-Existing, fresh: false)");
+    lines.push("");
+    lines.push(
+      `Inspected ${historicalPdfs.length} pre-existing app-generated PDF(s) already stored in the database before this run (\`fresh: false\`; informational, does not override this commit's Gate E verdict unless \`--live-ai\` generates fresh PDFs).`,
+    );
+    lines.push("");
+    if (historicalWithFindings.length === 0) {
+      lines.push(
+        `- 0 automated hard failures, ligature splits, or council flags across ${historicalPdfs.length} historical PDF(s) (historical pre-existing PDF, fresh: false).`,
+      );
+    } else {
+      for (const pdf of historicalWithFindings) {
+        const findingParts = [];
+        if (Array.isArray(pdf.hardFailures) && pdf.hardFailures.length > 0) {
+          findingParts.push(
+            `hardFailures=[${pdf.hardFailures.map((f) => `${f.rule}("${f.excerpt}")`).join(", ")}]`,
+          );
+        }
+        if (Array.isArray(pdf.ligatureSplits) && pdf.ligatureSplits.length > 0) {
+          findingParts.push(
+            `ligatureSplits=${pdf.ligatureSplits.length} (${pdf.ligatureSplits
+              .slice(0, 5)
+              .map((l) => `"${l.excerpt}"`)
+              .join(", ")})`,
+          );
+        }
+        if (Array.isArray(pdf.councilFlags) && pdf.councilFlags.length > 0) {
+          findingParts.push(
+            `councilFlags=[${pdf.councilFlags.map((f) => `${f.rule}("${f.excerpt}")`).join(", ")}]`,
+          );
+        }
+        if (pdf.extractionError) {
+          findingParts.push(`extractionError="${pdf.extractionError}"`);
+        }
+        lines.push(
+          `- \`${pdf.fileName ?? "resume.pdf"}\` (historical pre-existing PDF, fresh: false${pdf.modifiedAt ? `, modified ${String(pdf.modifiedAt).slice(0, 10)}` : ""}): ${findingParts.join("; ")}`,
+        );
+      }
+    }
+  }
   lines.push("");
   return lines.join("\n");
+}
+
+/**
+ * Scans `screenshotsDir` for any extra PNG files on disk (such as `gate-*.png`)
+ * not already present in `indexedScreenshots`, returning deterministic metadata
+ * so `evidence-manifest.json` transparently indexes 100% of captured PNGs.
+ */
+export function collectSupplementaryCaptures({
+  screenshotsDir,
+  outDir,
+  indexedScreenshots = [],
+}) {
+  if (!screenshotsDir || !existsSync(screenshotsDir)) return [];
+  const indexedPaths = new Set();
+  const indexedNames = new Set();
+  for (const shot of Array.isArray(indexedScreenshots) ? indexedScreenshots : []) {
+    if (!shot) continue;
+    if (shot.relativePath) {
+      indexedPaths.add(String(shot.relativePath).replaceAll("\\", "/"));
+    }
+    if (shot.absolutePath) {
+      indexedNames.add(path.basename(String(shot.absolutePath)));
+    } else if (shot.relativePath) {
+      indexedNames.add(path.basename(String(shot.relativePath)));
+    }
+  }
+  const pngFiles = readdirSync(screenshotsDir)
+    .filter((f) => f.toLowerCase().endsWith(".png"))
+    .sort((a, b) => a.localeCompare(b));
+  const supplementary = [];
+  for (const fileName of pngFiles) {
+    const absPath = path.join(screenshotsDir, fileName);
+    const relPath = path.relative(outDir, absPath).replaceAll("\\", "/");
+    if (indexedPaths.has(relPath) || indexedNames.has(fileName)) {
+      continue;
+    }
+    let bytes = 0;
+    let sha256 = null;
+    try {
+      const buf = readFileSync(absPath);
+      bytes = buf.length;
+      sha256 = createHash("sha256").update(buf).digest("hex");
+    } catch {
+      continue;
+    }
+    supplementary.push({
+      id: fileName.replace(/\.png$/i, ""),
+      fileName,
+      category: fileName.startsWith("gate-") ? "gate" : "supplementary",
+      relativePath: relPath,
+      absolutePath: absPath,
+      bytes,
+      sha256,
+    });
+  }
+  return supplementary;
 }
 
 function buildEvidenceManifest({
   verdict,
   outDir,
   screenshots,
+  screenshotsDir = path.join(outDir, "screenshots"),
   clipsDir,
   pdfs,
   seedInfo,
@@ -947,6 +1139,15 @@ function buildEvidenceManifest({
       interFrameMaxGapMs: metrics?.interFrameMaxGapMs ?? null,
       trailingGapMs: metrics?.trailingGapMs ?? null,
       maxGapMs: metrics?.maxGapMs ?? 0,
+      midScrollMaxGapMs: metrics?.midScrollMaxGapMs ?? null,
+      transitionMaxGapMs: metrics?.transitionMaxGapMs ?? null,
+      midScrollOver100msCount: metrics?.midScrollOver100msCount ?? null,
+      routeSwitchTelemetry: metrics?.routeSwitchTelemetry ?? null,
+      routeSwitchMaxClickToPaintMs:
+        metrics?.routeSwitchTelemetry?.maxClickToPaintMs ?? null,
+      inputEventsCount: Array.isArray(metrics?.inputEvents)
+        ? metrics.inputEvents.length
+        : (metrics?.inputEventsCount ?? null),
       stutterPct: metrics?.stutterPct ?? 0,
       perFrameGapsMs: metrics?.perFrameGapsMs ?? null,
       scrollMotionByScreen: metrics?.scrollMotionByScreen ?? [],
@@ -1055,6 +1256,11 @@ function buildEvidenceManifest({
         : null,
     },
     screenshots,
+    supplementaryCaptures: collectSupplementaryCaptures({
+      screenshotsDir,
+      outDir,
+      indexedScreenshots: screenshots,
+    }),
     clips,
     pdfs,
   };
@@ -1307,6 +1513,11 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     if (isRealData) {
       const cloned = cloneProfileDataDir(options.data, dataDir);
       dbBytes = cloned.dbBytes;
+      if (cloned.clonePromotedShortlisted?.length) {
+        seedInfo = {
+          clonePromotedShortlisted: cloned.clonePromotedShortlisted,
+        };
+      }
     } else if (preset === "fresh-start" || runStandaloneOnboarding) {
       seedInfo = await seedPresetWorkspace(dataDir, {
         preset: "fresh-start",
@@ -1445,6 +1656,21 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         .catch(() => {});
     }
 
+    // Capture clean resting real-profile screenshots BEFORE Gate A launches
+    // offline network-blocked Search stress so simulated offline site failures
+    // never overwrite the real profile's true resting DB state in the visual evidence pack.
+    let restingEvidenceScreenshots = [];
+    if (isRealData && collectVisualBundle && !runStandaloneOnboarding) {
+      restingEvidenceScreenshots = await captureRealProfileRestingEvidence({
+        app,
+        page,
+        outDir,
+        screenshotsDir,
+        areas: activeRunAreas,
+        dataDir,
+      }).catch(() => []);
+    }
+
     // Gate A — Active-Load Responsiveness, Memory, Focus, CLS & Dropdown Stability
     gates.push(
       ...(await runGateA_ActiveLoad({
@@ -1501,7 +1727,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
           .catch(() => {});
         await page.waitForTimeout(450);
       }
-      evidenceScreenshots = await captureFullVisualEvidence({
+      const postLoadEvidenceScreenshots = await captureFullVisualEvidence({
         app,
         page,
         outDir,
@@ -1510,7 +1736,12 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         areas: activeRunAreas,
         dataDir,
         initialOnboardingRecord: standaloneInitialOnboardingRecord,
+        capturePhase: isRealData ? "post_active_load_stress" : null,
       });
+      evidenceScreenshots = [
+        ...restingEvidenceScreenshots,
+        ...postLoadEvidenceScreenshots,
+      ];
     }
 
     // Gate D — 30fps Smoothness Video Clip (default ON for --full and --area; OFF for --quick or --no-video)
@@ -1596,6 +1827,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         dataDir,
         outDir,
         runStartedAtMs,
+        liveAi: Boolean(options.liveAi),
       }).catch(() => []);
     }
 
@@ -1859,13 +2091,18 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   const verdictPath = path.join(outDir, "verdict.json");
   const reportPath = path.join(outDir, "report.md");
   writeFileSync(verdictPath, JSON.stringify(verdict, null, 2), "utf8");
-  writeFileSync(reportPath, renderReportMarkdown(verdict), "utf8");
+  writeFileSync(
+    reportPath,
+    renderReportMarkdown(verdict, { pdfs: pdfEvidence }),
+    "utf8",
+  );
 
   if (manifestPath && councilBriefPath) {
     const manifest = buildEvidenceManifest({
       verdict,
       outDir,
       screenshots: evidenceScreenshots,
+      screenshotsDir,
       clipsDir,
       pdfs: pdfEvidence,
       seedInfo,

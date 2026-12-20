@@ -198,7 +198,7 @@ export function ResumeAddSectionControl(props: {
 
   if (!open) {
     return (
-      <div className="px-1 py-3" data-resume-add-section>
+      <div className="px-1 pt-3 pb-4" data-resume-add-section>
         <Button
           disabled={props.disabled}
           onClick={() => setOpen(true)}
@@ -215,7 +215,7 @@ export function ResumeAddSectionControl(props: {
 
   return (
     <div
-      className="grid min-w-0 gap-3 px-1 py-3"
+      className="grid min-w-0 gap-3 px-1 pt-3 pb-4"
       data-resume-add-section="open"
     >
       {missingStandard.length > 0 ? (

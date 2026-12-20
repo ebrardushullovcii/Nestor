@@ -18,6 +18,10 @@ export const unavailable: ApplicationNotice = {
   text: "Couldn’t read the latest status. Check Applications.",
 };
 
+/**
+ * Short status labels ("Application submitted", "Application skipped") carry
+ * no trailing period; full sentences ("Another step is waiting…") do.
+ */
 export function applicationOutcome(row: ApplicationRow): ApplicationNotice {
   switch (row.state) {
     case "running":
@@ -27,7 +31,7 @@ export function applicationOutcome(row: ApplicationRow): ApplicationNotice {
       return { text: "Submitting application…", pending: true };
     case "ready":
       if (isUnfilledDeclinedApplication(row))
-        return { text: "Application stopped." };
+        return { text: "Application stopped" };
       return row.error
         ? { text: applyFailureLine(row.error), review: true }
         : { text: "Ready to review", review: true };
@@ -44,10 +48,10 @@ export function applicationOutcome(row: ApplicationRow): ApplicationNotice {
     case "failed":
       return { text: applyFailureLine(row.error) };
     case "closed":
-      return { text: "Posting closed." };
+      return { text: "Posting closed" };
     case "skipped":
-      return { text: "Application skipped." };
+      return { text: "Application skipped" };
     case "stopped":
-      return { text: "Application stopped." };
+      return { text: "Application stopped" };
   }
 }

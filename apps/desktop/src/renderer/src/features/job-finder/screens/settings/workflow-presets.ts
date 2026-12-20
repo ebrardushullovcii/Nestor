@@ -41,10 +41,10 @@ export const WORKFLOW_PRESETS: readonly WorkflowPresetDefinition[] = [
   },
   {
     id: "curated_high_craft",
-    title: "Curated high-craft (review before sending)",
+    title: "Careful review (review before sending)",
     tagline: "Review every step",
     description:
-      "Focus on top matches, review each tailored resume diff in Shortlisted, and let Nestor fill forms for you to press Send.",
+      "Focus on top matches, review each tailored resume’s changes in Shortlisted, and let Nestor fill forms for you to press Send.",
     highlights: () => [
       "Fill in for me",
       `Strong (${JOB_FIT_BANDS.strong}+)`,

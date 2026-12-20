@@ -214,6 +214,14 @@ Before installing or calling a desktop build ready, run `pnpm dogfood --full --d
    - **Same-commit rule:** Every visual review, video audit, and persona report must explicitly cite the **exact target commit SHA** being verified. Earlier-commit reviews are invalid once any subsequent code change lands.
    - **No parked render defects:** Any blank strip, clipped control, collapsed row, low-contrast text, or missing paint noticed in screenshots or clips must be root-caused and turned into a general dogfood check — never downgraded to P2 polish. Note: for `live-assistant` findings, report defects clearly and coordinate with Vigan before editing Live Assistant source files.
 
+### Owner-facing progress & visual Before/After reports
+
+When presenting UI, UX, performance, or dogfood campaign results to the owner:
+
+1. **Write in plain everyday English.** Describe what actually looks, reads, or feels better from the user's point of view — not code internals. Leave out file paths, component names, gate IDs (`gate_c_*`), CSS tokens, and developer jargon unless the owner specifically asks for them.
+2. **Show Before/After visuals for UI changes.** Capture matching baseline ("Before") and post-fix ("After") screenshots of every meaningfully improved screen and present them visually inline (e.g., an interactive side-by-side + drag-slider HTML comparison via `html_preview` / `html_render` in T3, plus simple visual score/latency charts) rather than summarizing visual changes in dense tables or walls of text.
+3. **Be concise and honest about what remains.** Lead with 4–6 plain bullets of what changed for the user, show the Before/After showcase and council scores cleanly, and finish with any remaining open items or next decision needed. Keep raw manifests, council reports, and full technical logs in the campaign folder outside the repo.
+
 ### Capability-level automated dogfood invariants (`pnpm dogfood`)
 
 In addition to performance/freeze sensors, `pnpm dogfood` enforces 37 registered deterministic invariants (100% reconciled in `verdict.json` v3 and mapped with zero orphans across all 12 areas in `dogfood-areas.mjs`) across every screen, sub-tab (`Profile › Job sites`, `Profile › Work history/Files/Answers`, `Settings › Resumes/Applying/App & device`, `Shortlisted › Resume/Edit/Changes/Cover letter`, `Needs you › By application/All items/Saved answers`, `Applications › Board`, `Assistant`, shell overlays `⌘K`/`Activity`/`BrowserPeek`), and route round-trip:

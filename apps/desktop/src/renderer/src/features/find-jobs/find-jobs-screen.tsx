@@ -1,8 +1,10 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   JobSearchSettingsSchema,
   JOB_FIT_BANDS,
   SavedJobReviewSchema,
   PICKY_MIN_FIT,
+  type JobDetail,
   type JobFilterInput,
   type JobRow,
   type JobSearchSettings,
@@ -84,6 +86,8 @@ import { useAssistantContextSource } from "../job-finder/assistant/assistant-pro
 
 const TABS: readonly TriageStage[] = ["found", "shortlisted", "hidden"];
 const PRIORITIZE_FIT_WINDOW = 36;
+/** How long the open row stays out of view before "Show in list" appears. */
+const ACTIVE_ROW_LEFT_VIEW_DELAY_MS = 220;
 
 // Hold the cutoff fixed while paging, selecting all and acting on that selection.
 // Found's list filters never change the settings for a new search or Daily.
@@ -206,8 +210,11 @@ function SummaryPart(props: {
 // The gap is the separator's room (w-3.5). The 4px pad keeps a left-edge
 // link's focus outline inside the clip, while a leading dot (centred 7px out)
 // falls outside it.
+// One flowing line of parts: the counts, then the list's own toggles. They
+// share a line when it has room and wrap part by part when it does not; a
+// wrapped part's leading " · " falls outside the clip at the left edge.
 const SUMMARY_LINE_CLASS =
-  "-ml-1 flex flex-wrap gap-x-3.5 pl-1 [clip-path:inset(-8px_-8px_-8px_0)]";
+  "-ml-1 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 pl-1 [clip-path:inset(-8px_-8px_-8px_0)]";
 
 function readFloor(): FloorChoice {
   try {
@@ -266,6 +273,12 @@ export function FindJobsScreen() {
     filter: JobFilterInput["posted"];
   }>(() => ({ choice: remembered.choice, filter: postingWindow(remembered.choice) }));
   const [latestOnly, setLatestOnly] = useState(remembered.latestOnly);
+  const [companyFilter, setCompanyFilter] = useState<string | null>(null);
+  const clearCompanyFilter = useCallback(() => setCompanyFilter(null), []);
+  const handleFilterCompany = useCallback((company: string) => {
+    const trimmed = company.trim();
+    if (trimmed) setCompanyFilter(trimmed);
+  }, []);
   const clearDates = useCallback(() => {
     setLatestOnly(false);
     setPostingDate({ choice: "all", filter: undefined });
@@ -385,12 +398,13 @@ export function FindJobsScreen() {
   const filter = useMemo<JobFilterInput>(() => ({
     stage,
     text,
+    ...(companyFilter ? { company: companyFilter } : {}),
     ...(posted ? { posted } : {}),
     ...(searchId ? { searchId } : {}),
     ...(review ? { review } : {}),
     ...(sourceIds ? { sourceIds } : {}),
     minFit: stage === "found" ? floor : null,
-  }), [stage, text, posted, searchId, review, sourceIds, floor]);
+  }), [stage, text, companyFilter, posted, searchId, review, sourceIds, floor]);
   const filterKey = useMemo(() => JSON.stringify(filter), [filter]);
   const listFilter = useMemo(
     () => ({ ...filter, sort, ...(firstJobId ? { firstJobId } : {}) }),
@@ -425,7 +439,42 @@ export function FindJobsScreen() {
         .then((result) => result.total),
   });
   const visibility = useContext(KeptRouteVisibilityContext);
+  // The job the screen opened by itself (the list's first row), whether the
+  // person has since picked or used the open job (a row, its details), and
+  // whether the list is scrolled to its top.
+  const autoOpenedId = useRef<number | null>(null);
+  const personPicked = useRef(false);
+  const listAtTop = useRef(true);
   const visibleRows = useRef<readonly JobRow[]>([]);
+  const revealActiveRef = useRef<() => void>(null);
+  const [activeRowInView, setActiveRowInViewNow] = useState(true);
+  // "Show in list" waits until the open row has been out of view for a
+  // moment. A live rescore re-sorts the rows, and the window drawn for one
+  // or two frames can miss the open row while it stays on screen: flipping
+  // at once flashed the button for ~67ms (D2, D4). Back in view is at once.
+  const rowLeftViewTimer = useRef<number | undefined>(undefined);
+  const setActiveRowInView = useCallback((inView: boolean) => {
+    if (inView) {
+      if (rowLeftViewTimer.current !== undefined) {
+        window.clearTimeout(rowLeftViewTimer.current);
+        rowLeftViewTimer.current = undefined;
+      }
+      setActiveRowInViewNow(true);
+      return;
+    }
+    if (rowLeftViewTimer.current !== undefined) return;
+    rowLeftViewTimer.current = window.setTimeout(() => {
+      rowLeftViewTimer.current = undefined;
+      setActiveRowInViewNow(false);
+    }, ACTIVE_ROW_LEFT_VIEW_DELAY_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (rowLeftViewTimer.current !== undefined)
+        window.clearTimeout(rowLeftViewTimer.current);
+    },
+    [],
+  );
   const lastFitView = useRef("");
   // The list hook clears the previous query's rows in a layout effect.
   // Never send those outgoing review rows as the next normal viewport.
@@ -436,6 +485,8 @@ export function FindJobsScreen() {
   if (openFirst && !list.loading) {
     setOpenFirst(false);
     const first = list.rows[0]?.id ?? null;
+    autoOpenedId.current = first;
+    personPicked.current = false;
     if (first !== activeId) setActiveId(first);
   } else if (openFirst && list.holdExpired && activeId !== null) {
     // A slow read lets the held rows go: the open job goes with them.
@@ -445,10 +496,63 @@ export function FindJobsScreen() {
     !list.loading &&
     previousReview.current === review &&
     list.rows[0]
-  )
+  ) {
+    autoOpenedId.current = list.rows[0].id;
+    personPicked.current = false;
     setActiveId(list.rows[0].id);
+  } else if (
+    // The first job opened by itself (nobody picked it) stays the first
+    // row while a search or fit check re-sorts the list under a list still
+    // scrolled to its top. Otherwise the details showed a job that had
+    // sunk out of view, with no highlighted row on screen.
+    activeId !== null &&
+    activeId === autoOpenedId.current &&
+    !personPicked.current &&
+    listAtTop.current &&
+    !list.loading &&
+    !list.stale &&
+    previousReview.current === review &&
+    selection.ids.size === 0 &&
+    !selection.all &&
+    list.rows[0] &&
+    list.rows[0].id !== activeId &&
+    !visibility.isHidden()
+  ) {
+    autoOpenedId.current = list.rows[0].id;
+    setActiveId(list.rows[0].id);
+  }
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+  // A press or key on a row or in the details means the person is working
+  // with the open job: it no longer follows the list's first row.
+  useEffect(() => {
+    const root = screen.current;
+    if (!root) return undefined;
+    const onPersonInput = (event: Event) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest("[data-list-row-id], [data-detail-sheet-panel]")
+      )
+        personPicked.current = true;
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.hasAttribute("data-list-scroll-region")
+      )
+        listAtTop.current = target.scrollTop < 8;
+    };
+    root.addEventListener("pointerdown", onPersonInput, true);
+    root.addEventListener("keydown", onPersonInput, true);
+    root.addEventListener("scroll", onScroll, true);
+    return () => {
+      root.removeEventListener("pointerdown", onPersonInput, true);
+      root.removeEventListener("keydown", onPersonInput, true);
+      root.removeEventListener("scroll", onScroll, true);
+    };
+  }, []);
   const reportFitViewNow = useCallback((ids: number[]) => {
     const key = ids.join(",");
     if (key === lastFitView.current) return;
@@ -505,21 +609,27 @@ export function FindJobsScreen() {
   );
   const prioritizeVisible = useCallback(
     (rows: readonly JobRow[], defer = false) => {
+      // Visibility belongs to the list, including review and loading states
+      // where fit prioritization is suspended. The range excludes overscan.
+      visibleRows.current = rows;
+      const currentActiveId = activeIdRef.current;
+      if (rows.length > 0) {
+        setActiveRowInView(
+          currentActiveId === null || rows.some((row) => row.id === currentActiveId),
+        );
+      }
       if (review || previousReview.current || list.loading) {
-        visibleRows.current = [];
         reportFitView([], true);
         return;
       }
-      visibleRows.current = rows;
       if (visibility.isHidden()) return;
-      const currentActiveId = activeIdRef.current;
       const ids = rows
         .filter((row) => row.id !== currentActiveId)
         .map((row) => row.id);
       if (currentActiveId !== null) ids.unshift(currentActiveId);
       reportFitView(ids.slice(0, PRIORITIZE_FIT_WINDOW), !defer);
     },
-    [list.loading, reportFitView, review, visibility],
+    [list.loading, reportFitView, review, setActiveRowInView, visibility],
   );
   const handleVisibleRows = useCallback(
     (rows: readonly JobRow[]) =>
@@ -555,7 +665,7 @@ export function FindJobsScreen() {
     }
     setOpenFirst(false);
     setActiveId(pinned);
-  }, [stage, text, floor, review, sourceKey, posted, searchId, firstJobId]);
+  }, [stage, text, companyFilter, floor, review, sourceKey, posted, searchId, firstJobId]);
   // When the open job leaves this tab from outside the screen (the Assistant
   // moved it, or another window did), the one after it opens, or nothing when
   // the tab is empty, as a move on this screen does. A linked job that isn't
@@ -1045,7 +1155,10 @@ export function FindJobsScreen() {
     counts.found > 0;
   const fitSummary = useEmptyFitSummary(emptyFit, floor, list.rows);
   const fitReason = emptyFitReason(fitSummary, floor);
-  const filtered = text.trim() !== "" || (stage === "found" && floor !== null);
+  const filtered =
+    text.trim() !== "" ||
+    Boolean(companyFilter) ||
+    (stage === "found" && floor !== null);
   // Jobs that left Found (here, in the chat or on another screen) mean the
   // search has run; "No jobs yet" is only true when no stage has any.
   const sortedJobs =
@@ -1121,9 +1234,11 @@ export function FindJobsScreen() {
                           ]
               : filtered && list.total === 0
                 ? [
-                    text.trim() === "" && stage === "found" && floor !== null
-                      ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
-                      : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
+                    companyFilter
+                      ? `No ${STAGE_LABEL[stage].toLowerCase()} jobs at ${companyFilter}`
+                      : text.trim() === "" && stage === "found" && floor !== null
+                        ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
+                        : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
                     emptyFit ? fitReason.detail : null,
                   ]
                 : [
@@ -1154,7 +1269,7 @@ export function FindJobsScreen() {
           (status.fitChecking ?? 0) > 0 &&
           !status.fitWaitingOnApply ? (
             <Button onClick={resumePendingFit} size="sm" type="button">
-              Judge fit ({(status.fitChecking ?? 0).toLocaleString()})
+              Score {(status.fitChecking ?? 0).toLocaleString()}
             </Button>
           ) : null}
           {emptyFit && fitReason.unconfirmed ? (
@@ -1202,6 +1317,15 @@ export function FindJobsScreen() {
             >
               Clear date filters
             </Button>
+          ) : companyFilter && list.total === 0 ? (
+            <Button
+              onClick={clearCompanyFilter}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Show all employers
+            </Button>
           ) : text.trim() !== "" && list.total === 0 ? (
             <Button
               onClick={() => setText("")}
@@ -1236,7 +1360,9 @@ export function FindJobsScreen() {
   }, [
     changeReview,
     chooseFloor,
+    clearCompanyFilter,
     clearDates,
+    companyFilter,
     counts.found,
     counts[stage],
     dateFiltered,
@@ -1365,8 +1491,8 @@ export function FindJobsScreen() {
     const fitStatus =
       status.fitRunning === false && checkingFit + recheckingFit > 0
         ? status.fitWaitingOnApply
-          ? `${plural(checkingFit + recheckingFit, "job")} waiting for fit (Apply active)`
-          : `${plural(checkingFit + recheckingFit, "job")} waiting for fit`
+          ? `${plural(checkingFit + recheckingFit, "job")} waiting to be scored (Apply active)`
+          : `${plural(checkingFit + recheckingFit, "job")} waiting to be scored`
         : null;
     const hasLatestToggle =
       showDates && Boolean(status.search) && counts.found > 0;
@@ -1375,10 +1501,7 @@ export function FindJobsScreen() {
       hasLatestToggle || Boolean(review) || hasReviewToggle || fitStatus !== null;
     return (
       <span className={SUMMARY_LINE_CLASS}>
-        <span
-          className="flex basis-full min-w-0 flex-wrap items-center gap-x-3.5 gap-y-0.5 tabular-nums"
-          data-list-scope
-        >
+        <span className="contents tabular-nums" data-list-scope>
           {floorScope && floorScope.unscored > 0 ? (
             <>
               <span className="hidden @lg/listbar:contents">
@@ -1422,9 +1545,9 @@ export function FindJobsScreen() {
           ) : null}
         </span>
         {hasActionRow ? (
-          <span className="flex basis-full min-w-0 flex-wrap items-center gap-x-3.5 gap-y-0.5">
+          <span className="contents">
             {hasLatestToggle ? (
-              <SummaryPart className="shrink-0" first>
+              <SummaryPart className="shrink-0">
                 <Button
                   className="px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
                   data-find-jobs-latest
@@ -1443,7 +1566,7 @@ export function FindJobsScreen() {
             ) : null}
             {review ? (
               <>
-                <SummaryPart first={!hasLatestToggle}>
+                <SummaryPart>
                   {review === "new_good"
                     ? `Rose to ${JOB_FIT_BANDS.good}+`
                     : review === "changes"
@@ -1485,7 +1608,7 @@ export function FindJobsScreen() {
                 ) : null}
               </>
             ) : hasReviewToggle ? (
-              <SummaryPart className="shrink-0" first={!hasLatestToggle}>
+              <SummaryPart className="shrink-0">
                 <Button
                   className="px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
                   onClick={() => {
@@ -1505,10 +1628,7 @@ export function FindJobsScreen() {
               // Sized to its whole phrase (flex-auto, not flex-1's zero
               // basis): when it does not fit beside the toggles it wraps onto
               // its own line instead of shrinking to "Che…".
-              <SummaryPart
-                className="min-w-0 flex-auto"
-                first={!hasLatestToggle && !review && !hasReviewToggle}
-              >
+              <SummaryPart className="min-w-0 flex-auto">
                 <span className="block" role="status">
                   {fitStatus}
                 </span>
@@ -1574,9 +1694,92 @@ export function FindJobsScreen() {
     (value: TriageStage) => {
       leaveSources();
       setReview(undefined);
+      setCompanyFilter(null);
       setStage(value);
     },
     [leaveSources],
+  );
+  const [displayedJobId, setDisplayedJobId] = useState<number | null>(null);
+  const isRowInList = useCallback(
+    (id: number) => list.rows.some((row) => row.id === id),
+    [list.rows],
+  );
+  const visualActiveId =
+    activeId !== null && displayedJobId !== null && isRowInList(displayedJobId)
+      ? displayedJobId
+      : activeId;
+  const activeRow = useMemo(
+    () =>
+      activeId !== null
+        ? (list.rows.find((row) => row.id === activeId) ?? null)
+        : null,
+    [activeId, list.rows],
+  );
+  const [freshScores, setFreshScores] = useState<
+    ReadonlyMap<
+      number,
+      { fitScore: number | null; fitStale: boolean; fitSummary: string | null }
+    >
+  >(() => new Map());
+  const handleDetailLoaded = useCallback((loaded: JobDetail) => {
+    const nextScore = loaded.fit?.score ?? loaded.fitScore;
+    const nextStale = loaded.fitStale === true;
+    const nextSummary = loaded.fit?.summary ?? loaded.fitSummary ?? null;
+    setFreshScores((prev) => {
+      const cur = prev.get(loaded.id);
+      if (
+        cur &&
+        cur.fitScore === nextScore &&
+        cur.fitStale === nextStale &&
+        cur.fitSummary === nextSummary
+      )
+        return prev;
+      const next = new Map(prev);
+      if (next.size > 200) next.clear();
+      next.set(loaded.id, {
+        fitScore: nextScore,
+        fitStale: nextStale,
+        fitSummary: nextSummary,
+      });
+      return next;
+    });
+  }, []);
+  const handleHideCompany = useCallback(
+    async (company: string) => {
+      const trimmed = company.trim();
+      if (!trimmed) return;
+      const currentFilter = latest.current.filter;
+      try {
+        const result = await window.nestor.jobs.run("move_jobs", {
+          selection: {
+            filter: { ...currentFilter, stage: "found", company: trimmed },
+          },
+          to: "hidden",
+        });
+        if (result.moveId === null || result.moved === 0) {
+          void latest.current.list.refresh();
+          return;
+        }
+        const entry = {
+          moveId: result.moveId,
+          label: `Hid ${plural(result.moved, "job")} from ${trimmed}`,
+        };
+        undoStack.current = [...undoStack.current.slice(-19), entry];
+        showToast({
+          id: "find-jobs-move",
+          title: entry.label,
+          tone: "success",
+          action: { label: "Undo", onClick: () => void undo(entry) },
+        });
+        if (companyFilter?.toLowerCase() === trimmed.toLowerCase()) {
+          setCompanyFilter(null);
+        }
+        void latest.current.list.refresh();
+      } catch (error) {
+        showToast({ title: describe(error), tone: "warning" });
+      }
+    },
+    [companyFilter, showToast, undo, undoStack],
   );
   const handleDetailRescore = useCallback((id: number) => {
     previewSelected.current?.({ ids: [id] });
@@ -1601,15 +1804,34 @@ export function FindJobsScreen() {
     [],
   );
   const renderRow = useCallback(
-    (row: JobRow, state: Parameters<typeof FindJobsRow>[0] extends infer P ? Omit<P, "row" | "onActivate" | "onToggle"> : never) => (
-      <FindJobsRow
-        {...state}
-        onActivate={activate}
-        onToggle={toggle}
-        row={row}
-      />
-    ),
-    [activate, toggle],
+    (row: JobRow, state: Parameters<typeof FindJobsRow>[0] extends infer P ? Omit<P, "row" | "onActivate" | "onToggle"> : never) => {
+      const fresh = freshScores.get(row.id);
+      const syncedRow =
+        fresh &&
+        (fresh.fitScore !== row.fitScore ||
+          (row.fitStale === true && !fresh.fitStale))
+          ? {
+              ...row,
+              ...(row.previousFitScore !== undefined
+                ? {}
+                : row.fitScore !== null && fresh.fitScore !== row.fitScore
+                  ? { previousFitScore: row.fitScore }
+                  : {}),
+              fitScore: fresh.fitScore,
+              fitStale: fresh.fitStale,
+              fitSummary: fresh.fitSummary ?? row.fitSummary,
+            }
+          : row;
+      return (
+        <FindJobsRow
+          {...state}
+          onActivate={activate}
+          onToggle={toggle}
+          row={syncedRow}
+        />
+      );
+    },
+    [activate, freshScores, toggle],
   );
 
   // Isolate upper screen chrome and toolbar from `activeId` changes so `j`/`k`
@@ -1717,9 +1939,13 @@ export function FindJobsScreen() {
       },
     );
     return (
-      <div className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-2">
+      // One fixed 32px row: the tabs as tall as the 32px status actions
+      // (Shortlisted's compact tabs), so plain status text, Stop scoring and
+      // Retry scoring all sit on one centre line and the list below never
+      // moves as scoring starts and stops (K2, D4).
+      <div className="flex h-8 min-w-0 shrink-0 items-center gap-x-4">
         <SegmentedControl
-          className="shrink-0"
+          className="h-8 shrink-0"
           label="Which jobs"
           variant="tabs"
           onValueChange={handleStageChange}
@@ -1731,7 +1957,7 @@ export function FindJobsScreen() {
             // Stay on one crisp row beside the tabs at >=960px (never flip to a
             // second row mid-search and trigger CLS); compact recovery buttons
             // and short FitText candidates keep everything single-line.
-            className="mb-0.5 flex-1 flex-nowrap"
+            className="h-8 flex-1 flex-nowrap"
             error={searchError}
             noSites={siteTotal === 0}
             onDismissError={clearSearchError}
@@ -1778,29 +2004,31 @@ export function FindJobsScreen() {
     return (
       <>
         {review ? (
-          <Button
-            aria-label={`Re-score ${countText} selected ${selectedCount === 1 ? "job" : "jobs"}`}
-            disabled={counting}
-            onClick={() => {
-              const input = toSelectionInput(
-                latest.current.selection,
-                latest.current.filter,
-              );
-              if (input)
-                previewSelected.current?.(
-                  "ids" in input
-                    ? input
-                    : {
-                        ...input,
-                        filter: { ...input.filter, stage: "found" },
-                      },
+          <HintTip content="Preview the selected jobs and estimated cost before requesting fresh fit scores.">
+            <Button
+              aria-label={`Re-score ${countText} selected ${selectedCount === 1 ? "job" : "jobs"}`}
+              disabled={counting}
+              onClick={() => {
+                const input = toSelectionInput(
+                  latest.current.selection,
+                  latest.current.filter,
                 );
-            }}
-            size="toolbar"
-            type="button"
-          >
-            Re-score {countText}
-          </Button>
+                if (input)
+                  previewSelected.current?.(
+                    "ids" in input
+                      ? input
+                      : {
+                          ...input,
+                          filter: { ...input.filter, stage: "found" },
+                        },
+                  );
+              }}
+              size="toolbar"
+              type="button"
+            >
+              Re-score {countText}
+            </Button>
+          </HintTip>
         ) : null}
         {actions.map((action, index) => (
           <Button
@@ -1830,9 +2058,15 @@ export function FindJobsScreen() {
       !review &&
       list.countsKnown &&
       counts[stage] === 0 &&
-      !text.trim() ? null : (
+      !text.trim() &&
+      !companyFilter ? null : (
         <FindJobsToolbar
           review={review}
+          companyScope={
+            companyFilter
+              ? { company: companyFilter, clear: clearCompanyFilter }
+              : undefined
+          }
           postingDate={
             showDates
               ? {
@@ -1877,6 +2111,8 @@ export function FindJobsScreen() {
     [
       changeReview,
       chooseFloor,
+      clearCompanyFilter,
+      companyFilter,
       counts[stage],
       floor,
       shownFloor,
@@ -1896,9 +2132,10 @@ export function FindJobsScreen() {
 
   return (
     <div
-      // The same stable scrollbar lane as every other route, so the page's
-      // right edge does not jump between routes.
-      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
+      // The same stable scrollbar lane and 12px top clearance as every other
+      // route so top-row buttons stay clear of the shell header mask while
+      // tighter band gaps (6px) still show six whole rows at 1280×720.
+      className="flex h-full min-h-0 flex-col gap-1.5 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
       ref={screenRef}
     >
       {pageHeader}
@@ -1920,6 +2157,21 @@ export function FindJobsScreen() {
               sourceIds={sourceIds}
               reviewText={review ? text : undefined}
               onRescore={handleDetailRescore}
+              onDisplayedJobIdChange={setDisplayedJobId}
+              onLoadedJob={handleDetailLoaded}
+              fallbackRow={activeRow}
+              isRowInList={isRowInList}
+              onFilterCompany={handleFilterCompany}
+              onHideCompany={
+                stage === "found"
+                  ? (company) => void handleHideCompany(company)
+                  : undefined
+              }
+              onShowInList={
+                !activeRowInView && activeRow && visualActiveId === activeId
+                  ? () => revealActiveRef.current?.()
+                  : undefined
+              }
               actions={actions}
               jobId={activeId}
               bulkActive={selectedCount > 0}
@@ -1936,9 +2188,11 @@ export function FindJobsScreen() {
           <ListPane
             immediatePlaceholder={placeholderNow}
             onVisibleRows={handleVisibleRows}
-            activeId={activeId}
+            revealActiveRef={revealActiveRef}
+            activeId={visualActiveId}
             counting={counting}
             bulkActions={bulkActions}
+            compact
             empty={displayed.empty}
             fillStacked
             hasMore={list.nextCursor !== null}
@@ -1956,11 +2210,11 @@ export function FindJobsScreen() {
             selectedCount={selectedCount}
             selection={selection}
             summary={displayed.summary}
-            reserveSummaryLine={stage === "found" && !review}
             toolbar={listToolbar}
             total={matching}
             totalCapped={totalCapped}
-            estimatedRowHeight={72}
+            // A one-line title in a compact row: 6 + 20 + 2 + 20 + 6 + 1.
+            estimatedRowHeight={56}
             variableRowHeight
             windowed
           />

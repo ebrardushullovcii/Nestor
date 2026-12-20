@@ -1,4 +1,11 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { CreateAnswerPane } from "./create-answer-pane";
+import {
+  formatUncertainCheckedCue,
+  isUncertainRowAiChecked,
+  latestReceiptCheckAt,
+  summarizeBatchReceiptCheck,
+} from "./uncertain-send-helpers";
 import {
   Fragment,
   useCallback,
@@ -8,7 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronRight, Sparkles } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Sparkles } from "lucide-react";
 import {
   needsYouWorkload,
   normalizeEmployerKey,
@@ -20,7 +27,7 @@ import {
   type NeedsYouTask,
   type SavedFormAnswerSummary,
 } from "@nestor/contracts";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAssistantNeedsView } from "@renderer/features/job-lists/use-assistant-list-view";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
@@ -77,6 +84,7 @@ import { SiteProfileStepsNotice } from "./site-profile-steps";
 import {
   NeedsYouWorkbenchScreen,
   SavedAnswersLink,
+  VIEW_HINTS,
   workbenchWorkload,
   type NeedsYouView,
 } from "./needs-you-workbench-screen";
@@ -380,6 +388,111 @@ function useAnsweredQueues(
   }, [recipients, uncertain, ready]);
 }
 
+function SubmissionLink({ row }: { row: ApplicationRow }) {
+  const label =
+    [row.company, row.title].filter(Boolean).join(" · ") || "Application";
+  const lastWord = label.trimEnd().lastIndexOf(" ") + 1;
+  return (
+    <HintTip content="Open submission record in Applications">
+      <Link
+        className="group block min-h-6 w-fit max-w-full rounded-(--radius-small) py-0.5 text-sm font-medium wrap-break-word text-foreground underline-offset-2 hover:text-primary hover:underline focus-visible:text-primary focus-visible:underline focus-ring"
+        to={`/job-finder/applications?jobId=${row.jobId}`}
+      >
+        {label.slice(0, lastWord)}
+        {/* Move the final word and arrow together. A very long word can
+            still wrap inside the pair, with the arrow on its last line. */}
+        <span className="inline-flex max-w-full items-end gap-1 align-bottom">
+          <span className="min-w-0 wrap-anywhere group-hover:underline group-focus-visible:underline">
+            {label.slice(lastWord)}
+          </span>
+          <span aria-hidden className="inline-flex h-lh shrink-0 items-center">
+            <ArrowUpRight className="size-3.5 text-foreground-muted group-hover:text-primary group-focus-visible:text-primary" />
+          </span>
+        </span>
+      </Link>
+    </HintTip>
+  );
+}
+
+function UncertainCheckedCue({ id }: { id: number }) {
+  const cue = useRef<HTMLSpanElement>(null);
+  const [observedAt, setObservedAt] = useState<string>();
+  useEffect(() => {
+    const node = cue.current;
+    const read = window.nestor.jobFinder?.getApplicationDetails;
+    if (!node || !read) return;
+    // The list projects the note but omits the evidence date. Read the
+    // full record only for visible checked rows, never the entire queue.
+    let current = true;
+    const load = () => {
+      void read({ id })
+        .then((details) => {
+          if (current) setObservedAt(latestReceiptCheckAt(details));
+        })
+        .catch(() => {
+          // A missing record leaves the undated cue intact.
+        });
+    };
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver((entries, self) => {
+            if (!entries.some((entry) => entry.isIntersecting)) return;
+            self.disconnect();
+            load();
+          });
+    if (observer) observer.observe(node);
+    else load();
+    return () => {
+      current = false;
+      observer?.disconnect();
+    };
+  }, [id]);
+  return <span ref={cue}>{formatUncertainCheckedCue(observedAt)}</span>;
+}
+
+function ReceiptNote({ note, basis }: { note: string; basis: string | null }) {
+  const text = useRef<HTMLSpanElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const element = text.current;
+    if (!element || expanded) return;
+    const measure = () => {
+      if (element.clientWidth > 0)
+        setClipped(element.scrollHeight > element.clientHeight);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [note, expanded, basis]);
+  return (
+    <div className="flex min-w-0 items-end gap-2 text-xs text-foreground-soft">
+      <HintTip content={basis}>
+        <span
+          className={cn("min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]", !expanded && "line-clamp-2")}
+          ref={text}
+        >
+          {note}
+        </span>
+      </HintTip>
+      {clipped ? (
+        <Button
+          aria-expanded={expanded}
+          className="px-1"
+          onClick={() => setExpanded(!expanded)}
+          size="xs"
+          variant="link"
+        >
+          {expanded ? "Less" : "More"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function Workbench(
   props: NeedsViewProps & {
     byApplication: boolean;
@@ -394,9 +507,6 @@ function Workbench(
     ready.rows,
   );
   const { opening, openReady } = useOpenReady();
-  const navigate = useNavigate();
-  const review = (jobId: number) =>
-    void navigate(`/job-finder/applications?jobId=${jobId}`);
   const pending = ready.loading || uncertain.loading;
   const failed = ready.error || uncertain.error;
   const hasOpenWorkbenchWork = props.workbench.triage
@@ -412,6 +522,13 @@ function Workbench(
       followUp={{ ...props.followUp, recipients: queues.progress }}
       applicationCount={
         pending || failed ? null : ready.rows.length + uncertain.rows.length
+      }
+      readyCount={pending || failed ? null : ready.rows.length}
+      unconfirmedCount={pending || failed ? null : uncertain.rows.length}
+      applicationIds={
+        pending || failed
+          ? null
+          : [...ready.rows, ...uncertain.rows].map((row) => row.id)
       }
       onView={props.onView}
       applicationNeeds={
@@ -446,7 +563,6 @@ function Workbench(
                 compact={hasOpenWorkbenchWork}
                 rows={queues.uncertain}
                 answered={queues.shown}
-                onOpen={review}
                 onRefresh={() => void uncertain.refresh()}
                 onSettled={uncertain.remove}
               />
@@ -459,7 +575,8 @@ function Workbench(
               >
                 {/* The same heading role as Check uncertain sends (T2). */}
                 <h2 className="text-sm font-medium text-foreground">
-                  Ready to send · {ready.rows.length}
+                  Ready to send{" "}
+                  <CountFigure count={ready.rows.length} known slot="needs-you:ready" />
                 </h2>
                 <ul className="grid min-w-0 divide-y divide-(--surface-panel-border)">
                   {queues.ready.map((row) => (
@@ -472,9 +589,7 @@ function Workbench(
                       className="flex min-w-0 flex-wrap items-center gap-2 py-2"
                     >
                       <div className="min-w-0 flex-1 basis-52 text-sm [overflow-wrap:anywhere]">
-                        <p>
-                          {[row.company, row.title].filter(Boolean).join(" · ")}
-                        </p>
+                        <SubmissionLink row={row} />
                         {queues.shown.has(row.id) ? (
                           <p className="font-medium" role="status">
                             Ready to review
@@ -486,15 +601,6 @@ function Workbench(
                           </p>
                         ) : null}
                       </div>
-                      {/* One calm action per row: a list of ready sends must not
-                          stack a filled primary button on every line. */}
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => review(row.jobId)}
-                      >
-                        Review application
-                      </Button>
                       <Button
                         size="sm"
                         variant="outline"
@@ -520,13 +626,12 @@ function UncertainSendsCard(props: {
   compact?: boolean;
   rows: readonly ApplicationRow[];
   answered: ReadonlySet<number>;
-  onOpen: (jobId: number) => void;
   onSettled: (id: number) => void;
   onRefresh: () => void;
 }) {
   const { showToast } = useToast();
   // Each row tracks its own work. One shared busy flag locked every row,
-  // Open in Applications and Hide receipts while a single row was checked.
+  // navigation and Hide list while a single row was checked.
   // The value says which answer is being saved, so only that button spins.
   const [settlingIds, setSettlingIds] = useState<
     ReadonlyMap<number, boolean>
@@ -560,10 +665,6 @@ function UncertainSendsCard(props: {
     (total, row) => total + (row.uncertainSendCount ?? 1),
     0,
   );
-  const label =
-    sendCount === props.rows.length
-      ? sendCount
-      : `${sendCount} across ${plural(props.rows.length, "application", "applications")}`;
   const [expanded, setExpanded] = useState(false);
 
   async function settle(id: number, sent: boolean) {
@@ -584,11 +685,46 @@ function UncertainSendsCard(props: {
       const done = await resolve({ id, sent });
       if (done) {
         props.onSettled(id);
+        // Move focus cleanly to the next unresolved uncertain row instead of
+        // dropping focus to document.body after this row leaves the list.
+        window.requestAnimationFrame(() => {
+          const nextRowButton = document.querySelector<HTMLButtonElement>(
+            `[data-uncertain-list] [data-uncertain-application-id]:not([data-uncertain-application-id="${id}"]) button:not([disabled])`,
+          );
+          nextRowButton?.focus({ preventScroll: true });
+        });
         showToast({
           title: sent
             ? "Moved to Applied."
             : "Marked as not sent. Apply won't send it again by itself.",
           tone: "success",
+          ...(!sent && typeof window.nestor.jobFinder?.retryApplication === "function"
+            ? {
+                action: {
+                  label: "Apply again",
+                  onClick: () => {
+                    void window.nestor.jobFinder
+                      .retryApplication({ id })
+                      .then((queued) => {
+                        showToast(
+                          queued
+                            ? {
+                                title: "Queued to apply again.",
+                                description: "Follow its progress in Applications.",
+                              }
+                            : {
+                                title: "Could not queue a fresh attempt.",
+                                tone: "warning",
+                              },
+                        );
+                      })
+                      .catch((error: unknown) =>
+                        showToast(failureToast(error, "retry this application")),
+                      );
+                  },
+                },
+              }
+            : {}),
         });
       } else {
         showToast({
@@ -732,7 +868,7 @@ function UncertainSendsCard(props: {
     }
   }
 
-  async function checkAllWithAi() {
+  async function checkAllWithAi(onlyUnchecked = false) {
     const check = window.nestor.jobFinder?.checkUncertainSend;
     if (typeof check !== "function") {
       showToast({
@@ -742,7 +878,11 @@ function UncertainSendsCard(props: {
       return;
     }
     // Rows already being checked or marked on their own are left to finish.
-    const targets = props.rows.filter((row) => !inFlightRef.current.has(row.id));
+    const targets = props.rows.filter(
+      (row) =>
+        !inFlightRef.current.has(row.id) &&
+        (!onlyUnchecked || !isAiCheckedUnclear(row)),
+    );
     if (targets.length === 0) return;
     stopAllRef.current = false;
     setCheckingAll({ completed: 0, total: targets.length, stopping: false });
@@ -765,12 +905,12 @@ function UncertainSendsCard(props: {
         }
       }
       if (!mountedRef.current) return;
-      const parts = [
-        confirmedSent > 0 ? `${confirmedSent} sent` : null,
-        confirmedNotSent > 0 ? `${confirmedNotSent} not sent` : null,
-        stillUncertain > 0 ? `${stillUncertain} still uncertain` : null,
-        failed > 0 ? `${failed} couldn't be checked` : null,
-      ].filter(Boolean);
+      const parts = summarizeBatchReceiptCheck({
+        confirmedSent,
+        confirmedNotSent,
+        stillUncertain,
+        failed,
+      });
       showToast({
         title: stopAllRef.current
           ? `Stopped after checking ${completed} of ${targets.length} applications.`
@@ -787,34 +927,45 @@ function UncertainSendsCard(props: {
   }
 
   const isAiCheckedUnclear = (row: ApplicationRow) =>
-    checkedUncertainIds.has(row.id) ||
-    Boolean(findings[row.id]) ||
-    Boolean(row.receiptCheck && !row.receiptCheckInterruption);
+    isUncertainRowAiChecked(row, checkedUncertainIds, findings);
+  const unchecked = props.rows.filter((row) => !isAiCheckedUnclear(row));
+  const uncheckedCount = unchecked.length;
+  const remaining = unchecked.some((row) => (row.uncertainSendCount ?? 1) > 1)
+    ? `unconfirmed sends for the ${plural(uncheckedCount, "application", "applications")}`
+    : `the ${plural(uncheckedCount, "unconfirmed send", "unconfirmed sends")}`;
+  const checkAllHint = "Re-checks every unconfirmed send in this list, including ones already checked. Never resends.";
   const allAiCheckedUnclear =
-    props.rows.length > 0 && props.rows.every(isAiCheckedUnclear);
-  const showReceipts = !props.compact || expanded;
+    props.rows.length > 0 && uncheckedCount === 0;
+  const hasMixedCheckedState =
+    uncheckedCount > 0 && uncheckedCount < props.rows.length;
+  const showList = !props.compact || expanded;
   return (
     <section
       aria-label="Check uncertain sends"
       className={cn(
         "grid rounded-(--radius-panel) border border-(--surface-panel-border) px-3",
-        showReceipts ? "gap-2 py-2.5" : "py-2",
+        showList ? "gap-2 py-2.5" : "py-2",
       )}
+      data-needs-group="uncertain"
       data-needs-uncertain
-      data-needs-uncertain-compact={!showReceipts ? "true" : undefined}
+      data-needs-uncertain-compact={!showList ? "true" : undefined}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           className={
-            showReceipts
+            showList
               ? "grid min-w-0 flex-1 gap-0.5"
               : "flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5"
           }
         >
-          <h2 className="text-sm font-medium text-foreground">
-            Check uncertain sends ({label})
+          <h2 className="text-sm font-medium text-foreground tabular-nums">
+            Check uncertain sends{" "}
+            <CountFigure count={sendCount} known slot="needs-you:uncertain" />
+            {sendCount !== props.rows.length
+              ? ` across ${plural(props.rows.length, "application", "applications")}`
+              : null}
           </h2>
-          {showReceipts ? (
+          {showList ? (
             <p className="text-xs text-foreground-soft">
               Ask AI to look for a receipt, or mark what you verified. Each
               answer covers all unconfirmed sends for that application. Checking
@@ -828,15 +979,15 @@ function UncertainSendsCard(props: {
         </div>
         {props.compact ? (
           <Button
-            aria-expanded={showReceipts}
+            aria-expanded={showList}
             size="toolbar"
             variant="ghost"
             onClick={() => setExpanded(!expanded)}
           >
-            {showReceipts ? "Hide receipts" : "Show receipts"}
+            {showList ? "Hide list" : "Show list"}
           </Button>
         ) : null}
-        {checkingAll || (showReceipts && props.rows.length > 1) ? (
+        {checkingAll || (showList && props.rows.length > 1) ? (
           <div className="flex shrink-0 items-center gap-2">
             {checkingAll ? (
               <>
@@ -862,32 +1013,55 @@ function UncertainSendsCard(props: {
                   Stop
                 </Button>
               </>
+            ) : hasMixedCheckedState ? (
+              <>
+                <HintTip content={`Checks only ${remaining} AI hasn’t checked yet. Never resends.`}>
+                  <Button
+                    onClick={() => void checkAllWithAi(true)}
+                    size="toolbar"
+                    className="tabular-nums"
+                    variant="outline"
+                  >
+                    <Sparkles aria-hidden />
+                    {`Check remaining (${uncheckedCount.toLocaleString()})`}
+                  </Button>
+                </HintTip>
+                <HintTip content={checkAllHint}>
+                  <Button
+                    onClick={() => void checkAllWithAi(false)}
+                    size="toolbar"
+                    variant="ghost"
+                  >
+                    Check all
+                  </Button>
+                </HintTip>
+              </>
             ) : (
-              <Button
-                onClick={() => void checkAllWithAi()}
-                size="toolbar"
-                variant={allAiCheckedUnclear ? "ghost" : "outline"}
-              >
-                <Sparkles aria-hidden />
-                Check all with AI
-              </Button>
+              <HintTip content={allAiCheckedUnclear ? checkAllHint : "Checks every unconfirmed send in this list. Never resends."}>
+                <Button
+                  onClick={() => void checkAllWithAi(false)}
+                  size="toolbar"
+                  variant={allAiCheckedUnclear ? "ghost" : "outline"}
+                >
+                  <Sparkles aria-hidden />
+                  Check all with AI
+                </Button>
+              </HintTip>
             )}
           </div>
         ) : null}
       </div>
-      {showReceipts ? (
+      {showList ? (
       <ul
-        className="m-0 flex list-none flex-col divide-y divide-(--surface-panel-border) p-0"
+        className="m-0 flex list-none flex-col divide-y divide-(--surface-panel-border) border-t border-(--surface-panel-border) pt-2 p-0"
         data-uncertain-list
       >
         {props.rows.map((row) => {
-          const itemLabel = [row.company, row.title]
-            .filter(Boolean)
-            .join(" · ");
           const settlingSent = settlingIds.get(row.id);
           const rowChecking = checkingIds.has(row.id);
           const rowLocked = rowChecking || settlingSent !== undefined;
-          const finding = findings[row.id];
+          const note = findings[row.id] ||
+            (!row.receiptCheckInterruption ? row.receiptCheckNote : null);
           const aiAlreadyChecked = isAiCheckedUnclear(row);
           const checkDescription = unclearReceiptCheck(
             row.receiptCheck,
@@ -896,93 +1070,90 @@ function UncertainSendsCard(props: {
           return (
             <li
               key={row.id}
-              className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
+              className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 py-2 first:pt-0 last:pb-0"
               data-uncertain-application-id={row.id}
               data-answer-application={
                 props.answered.has(row.id) ? row.id : undefined
               }
             >
               <div className="grid min-w-0 gap-0.5">
-                <span
-                  className="break-words text-sm font-medium text-foreground"
-                  title={itemLabel}
-                >
-                  {itemLabel}
-                </span>
-                {row.uncertainSendCount ? (
-                  <span className="text-xs text-foreground-soft">
-                    {row.state === "closed"
-                      ? "Posting closed · "
-                      : row.state === "stopped"
-                        ? "Stopped · "
-                        : ""}
-                    {plural(
-                      row.uncertainSendCount,
-                      "unconfirmed send",
-                      "unconfirmed sends",
-                    )}
+                <SubmissionLink row={row} />
+                {row.uncertainSendCount || aiAlreadyChecked ? (
+                  <span className="text-xs text-foreground-soft tabular-nums">
+                    {row.uncertainSendCount ? (
+                      <>
+                        {row.state === "closed"
+                          ? "Posting closed · "
+                          : row.state === "stopped" ? "Stopped · " : ""}
+                        {plural(
+                          row.uncertainSendCount,
+                          "unconfirmed send",
+                          "unconfirmed sends",
+                        )}
+                        {aiAlreadyChecked ? " · " : null}
+                      </>
+                    ) : null}
+                    {aiAlreadyChecked ? (
+                      <UncertainCheckedCue id={row.id} key={row.updatedAt} />
+                    ) : null}
                   </span>
                 ) : null}
               </div>
-              {/* One button order and one button style on every row, top-
-                  aligned with the row's name, so the actions line up from
-                  row to row. A row the AI already checked keeps the same
-                  outlined Check with AI button; its note below says so. */}
               <div
-                className="flex min-w-0 flex-wrap items-center justify-end gap-1.5"
+                className="flex min-w-0 flex-wrap items-center justify-end gap-2"
                 data-uncertain-actions
               >
-                <Button
-                  data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
-                  disabled={rowLocked}
-                  onClick={() => void checkOneWithAi(row.id)}
-                  pending={rowChecking}
-                  size="toolbar"
-                  variant="outline"
+                <HintTip
+                  content={aiAlreadyChecked
+                    ? "Already checked · run receipt check again"
+                    : "Looks for a receipt on the posting and in your mailbox. Never resends."}
                 >
-                  <Sparkles aria-hidden />
-                  Check with AI
-                </Button>
-                <Button
-                  onClick={() => props.onOpen(row.jobId)}
-                  size="toolbar"
-                  variant="ghost"
-                >
-                  Open in Applications
-                </Button>
-                <Button
-                  disabled={rowLocked}
-                  onClick={() => void settle(row.id, true)}
-                  pending={settlingSent === true}
-                  size="toolbar"
-                  variant="outline"
-                >
-                  Sent
-                </Button>
-                <Button
-                  disabled={rowLocked}
-                  onClick={() => void settle(row.id, false)}
-                  pending={settlingSent === false}
-                  size="toolbar"
-                  variant="outline"
-                >
-                  Not sent
-                </Button>
+                  <Button
+                    className={cn(aiAlreadyChecked && "text-foreground-muted")}
+                    data-ai-check-demoted={aiAlreadyChecked ? "true" : undefined}
+                    disabled={rowLocked}
+                    onClick={() => void checkOneWithAi(row.id)}
+                    pending={rowChecking}
+                    size="toolbar"
+                    variant="ghost"
+                  >
+                    <Sparkles aria-hidden />
+                    Check with AI
+                  </Button>
+                </HintTip>
+                <div className="inline-flex h-8" role="group" aria-label="Mark all unconfirmed sends for this application">
+                  <HintTip content="Mark every unconfirmed send for this application as sent.">
+                    <Button
+                      className="rounded-r-none focus-visible:z-10"
+                      disabled={rowLocked}
+                      onClick={() => void settle(row.id, true)}
+                      pending={settlingSent === true}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      Sent
+                    </Button>
+                  </HintTip>
+                  <HintTip content="Mark every unconfirmed send for this application as not sent. Apply won’t retry automatically.">
+                    <Button
+                      className="rounded-l-none border-l-0"
+                      disabled={rowLocked}
+                      onClick={() => void settle(row.id, false)}
+                      pending={settlingSent === false}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      Not sent
+                    </Button>
+                  </HintTip>
+                </div>
               </div>
-              <div className="col-span-full grid min-w-0 gap-0.5 empty:hidden">
-                {checkDescription && !finding ? (
-                  <span className="text-xs text-foreground-soft">
+              <div className="col-span-full min-w-0 empty:hidden">
+                {note ? (
+                  <ReceiptNote basis={checkDescription} note={note} />
+                ) : checkDescription ? (
+                  <span className="text-xs text-foreground-soft [overflow-wrap:anywhere]">
                     {checkDescription}
-                  </span>
-                ) : null}
-                {row.receiptCheckNote && !finding && !row.receiptCheckInterruption ? (
-                  <span className="break-words text-xs text-foreground-soft">
-                    AI’s note: {row.receiptCheckNote}
-                  </span>
-                ) : null}
-                {finding ? (
-                  <span className="text-xs text-foreground-soft">
-                    {finding}
                   </span>
                 ) : null}
               </div>
@@ -998,7 +1169,7 @@ function UncertainSendsCard(props: {
 /** A group's heading row: what the group is, how many, and its one action. */
 function GroupHeader(props: {
   inList?: boolean;
-  label: string;
+  label: React.ReactNode;
   group: string;
   open?: boolean;
   onToggle?: () => void;
@@ -1905,7 +2076,7 @@ function NeedsYouList(
           <section aria-label="Ready for you to send" data-needs-group="ready">
             <GroupHeader
               group="ready"
-              label={`Ready to send · ${readyLabel}`}
+              label={<>Ready to send <CountFigure count={readyCount} known slot="needs-you:ready" /></>}
             />
             <ul className="m-0 grid list-none p-0">
               {visibleReadyRows.map((row) => (
@@ -2016,9 +2187,29 @@ function NeedsYouList(
                     />
                   </span>
                 ),
+                title: VIEW_HINTS.workbench,
                 ariaLabel: `Workbench ${countText(workbenchCount, allItemsKnown)}`,
               },
-              { value: "application" as const, label: "By application" },
+              {
+                value: "application" as const,
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    By application
+                    <CountFigure
+                      count={
+                        (workload.blocked ?? 0) + (applicationCount ?? 0)
+                      }
+                      known={allItemsKnown && workload.blocked !== null}
+                      slot="needs-you:application"
+                    />
+                  </span>
+                ),
+                title: VIEW_HINTS.application,
+                ariaLabel: `By application ${countText(
+                  (workload.blocked ?? 0) + (applicationCount ?? 0),
+                  allItemsKnown && workload.blocked !== null,
+                )}`,
+              },
               {
                 value: "tasks",
                 label: (
@@ -2031,6 +2222,7 @@ function NeedsYouList(
                     />
                   </span>
                 ),
+                title: VIEW_HINTS.list,
                 ariaLabel: `All items ${countText(allItems, allItemsKnown)}`,
               },
               // Saved answers live in Profile › Answers; an Assistant link
@@ -2070,7 +2262,6 @@ function NeedsYouList(
             <AnswerProgressRows
               {...progress}
               recipients={queues.progress}
-              compact={list.total > 0 || uncertainCount > 0 || standalone > 0}
               onDismiss={() => props.followUp.dismiss(queues.progress)}
               retained={props.followUp.retained}
             />
@@ -2090,9 +2281,6 @@ function NeedsYouList(
           {tab === "tasks" && uncertainCount > 0 ? (
             <UncertainSendsCard
               compact={showingSheet || searchParams.has("stepId") || list.total > 0}
-              onOpen={(jobId) =>
-                void navigateTo(`/job-finder/applications?jobId=${jobId}`)
-              }
               onRefresh={() => void uncertain.refresh()}
               onSettled={uncertain.remove}
               rows={queues.uncertain}
@@ -2523,7 +2711,7 @@ function NeedsYouList(
                     <GroupHeader
                       group="applications"
                       inList
-                      label={`Holding up applications (${list.total.toLocaleString()})`}
+                      label={<>Holding up applications <CountFigure count={list.total} known slot="needs-you:holding" /></>}
                     />
                   ) : null}
                   <ListRowFrame

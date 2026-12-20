@@ -244,6 +244,7 @@ export class EmbeddedBrowser {
   private backstage: BaseWindow | null = null;
   private browserSession: Session | null = null;
   private readonly pageMap = new Map<string, BrowserPage>();
+  private readonly closingTabs = new Set<string>();
   private readonly tabLifecycle = new TabLifecycle();
   private readonly pageListeners = new Set<(page: BrowserCdpPage) => void>();
   private stateListeners = new Set<(state: DesktopBrowserState) => void>();
@@ -588,6 +589,13 @@ export class EmbeddedBrowser {
     bounds: ViewRect,
     visible: boolean,
   ): void {
+    if (
+      this.closingTabs.has(page.id) ||
+      host.isDestroyed() ||
+      page.contents.isDestroyed()
+    ) {
+      return;
+    }
     const moving = page.host !== host;
     const boundsChanged =
       !page.lastBounds ||
@@ -598,26 +606,69 @@ export class EmbeddedBrowser {
     const visibilityChanged = page.lastVisible !== visible;
     if (!moving && !boundsChanged && !visibilityChanged) return;
     if (moving || (!visible && visibilityChanged)) {
-      page.view.setVisible(false);
+      try {
+        page.view.setVisible(false);
+      } catch {
+        /* Native view may already be torn down. */
+      }
       page.lastVisible = false;
     }
-    if (moving && page.host && !page.host.isDestroyed())
-      page.host.contentView.removeChildView(page.view);
+    if (moving && page.host) {
+      const previousHost = page.host;
+      page.host = null;
+      if (!previousHost.isDestroyed()) {
+        try {
+          previousHost.contentView.removeChildView(page.view);
+        } catch {
+          /* Native view or host may already be torn down. */
+        }
+      }
+    }
+    if (
+      this.closingTabs.has(page.id) ||
+      host.isDestroyed() ||
+      page.contents.isDestroyed()
+    ) {
+      return;
+    }
     if (moving || boundsChanged) {
-      page.view.setBounds(bounds);
-      page.lastBounds = { ...bounds };
+      try {
+        page.view.setBounds(bounds);
+        page.lastBounds = { ...bounds };
+      } catch {
+        page.host = null;
+        page.lastVisible = false;
+        return;
+      }
     }
     if (moving) {
-      page.host = host;
-      host.contentView.addChildView(page.view);
+      try {
+        host.contentView.addChildView(page.view);
+        page.host = host;
+      } catch {
+        page.host = null;
+        page.lastVisible = false;
+        if (page.contents.isDestroyed()) {
+          this.closingTabs.add(page.id);
+        }
+        return;
+      }
     }
     if (visible && host === this.window && !page.borderRadiusApplied) {
-      page.view.setBorderRadius?.(12);
-      page.borderRadiusApplied = true;
+      try {
+        page.view.setBorderRadius?.(12);
+        page.borderRadiusApplied = true;
+      } catch {
+        /* Ignore if native view was torn down mid-layout. */
+      }
     }
     if (visible && page.lastVisible !== true) {
-      page.view.setVisible(true);
-      page.lastVisible = true;
+      try {
+        page.view.setVisible(true);
+        page.lastVisible = true;
+      } catch {
+        page.lastVisible = false;
+      }
     }
   }
 
@@ -637,7 +688,13 @@ export class EmbeddedBrowser {
    */
   private placeBackgroundPage(page: BrowserPage): void {
     const window = this.window;
-    if (!window || window.isDestroyed() || page.contents.isDestroyed()) return;
+    if (
+      !window ||
+      window.isDestroyed() ||
+      this.closingTabs.has(page.id) ||
+      page.contents.isDestroyed()
+    )
+      return;
     const useBackstage =
       process.platform === "darwin" || process.platform === "win32";
     const { width, height } = this.lastUsableViewport;
@@ -2967,6 +3024,7 @@ export class EmbeddedBrowser {
       };
     });
     page.contents.once("destroyed", () => {
+      this.closingTabs.delete(page.id);
       boundSendFrames.clear();
       this.passwordManager?.forget(page.id);
       const idleTimer = this.automationIdleTimers.get(page.id);
@@ -3032,8 +3090,14 @@ export class EmbeddedBrowser {
       }
       if (wasParked && !this.closing)
         this.closeIdleFinishedTabs({ keepActive: true });
-      if (page.host && !page.host.isDestroyed())
-        page.host.contentView.removeChildView(view);
+      if (page.host && !page.host.isDestroyed()) {
+        try {
+          page.host.contentView.removeChildView(view);
+        } catch {
+          /* Native view or host may already be torn down. */
+        }
+      }
+      page.host = null;
       if (
         !this.closing &&
         ((this.memoryCleanupWaitingForCapacity && this.hasTabCapacity()) ||
@@ -3171,15 +3235,16 @@ export class EmbeddedBrowser {
     // A sign-in popup returns to its own form, even if another job opened later.
     const opener = openerId && this.pageMap.get(openerId);
     this.activeTabId =
-      opener && !opener.contents.isDestroyed()
+      opener && !this.closingTabs.has(opener.id) && !opener.contents.isDestroyed()
         ? opener.id
         : ([...this.pageMap.values()].findLast(
-            (page) => !page.contents.isDestroyed(),
+            (page) =>
+              !this.closingTabs.has(page.id) && !page.contents.isDestroyed(),
           )?.id ?? null);
   }
 
   private selectPage(id: string): void {
-    if (!this.pageMap.has(id)) return;
+    if (!this.pageMap.has(id) || this.closingTabs.has(id)) return;
     const previousTabId = this.activeTabId;
     this.activeTabId = id;
     if (this.viewport?.visible)
@@ -3201,7 +3266,11 @@ export class EmbeddedBrowser {
     options?: { scheduleIdleClose?: boolean },
   ): void {
     const page = this.pageMap.get(id);
-    if (!page || page.contents.isDestroyed()) return;
+    if (!page || this.closingTabs.has(id) || page.contents.isDestroyed()) {
+      this.closingTabs.delete(id);
+      return;
+    }
+    this.closingTabs.add(id);
     const idleTimer = this.automationIdleTimers.get(id);
     if (idleTimer) {
       clearTimeout(idleTimer);
@@ -3222,11 +3291,22 @@ export class EmbeddedBrowser {
       this.attentionTabId = null;
     }
     if (this.unboundSendNotice?.tabId === id) this.unboundSendNotice = null;
-    if (page.host && !page.host.isDestroyed()) {
-      page.view?.setVisible?.(false);
-      page.lastVisible = false;
-      page.host.contentView.removeChildView(page.view);
+    if (page.host) {
+      const host = page.host;
       page.host = null;
+      if (!host.isDestroyed()) {
+        try {
+          page.view?.setVisible?.(false);
+        } catch {
+          /* Native view may already be torn down. */
+        }
+        page.lastVisible = false;
+        try {
+          host.contentView.removeChildView(page.view);
+        } catch {
+          /* Native view or host may already be torn down. */
+        }
+      }
     }
     try {
       page.contents.stop?.();
@@ -3245,7 +3325,11 @@ export class EmbeddedBrowser {
         /* Best-effort detach before close. */
       }
     }
-    page.contents.close({ waitForBeforeUnload: false });
+    try {
+      page.contents.close({ waitForBeforeUnload: false });
+    } catch {
+      /* Contents may already have been destroyed natively. */
+    }
     if (options?.scheduleIdleClose !== false) {
       this.scheduleIdleAutomationClose();
     }
@@ -3394,14 +3478,14 @@ export class EmbeddedBrowser {
         ? bounds
         : null;
     const visiblePage =
-      visibleBounds && this.activeTabId
+      visibleBounds && this.activeTabId && !this.closingTabs.has(this.activeTabId)
         ? this.pageMap.get(this.activeTabId)
         : undefined;
     const { width, height } = this.lastUsableViewport;
     const backgroundBounds = { x: 0, y: 0, width, height };
     let backstage: BaseWindow | undefined;
     for (const page of this.pageMap.values()) {
-      if (page.contents.isDestroyed()) continue;
+      if (this.closingTabs.has(page.id) || page.contents.isDestroyed()) continue;
       if (page !== visiblePage) {
         // Keep the existing main-window host elsewhere so background pages
         // retain their capture surface even when their native views are hidden.
@@ -3416,7 +3500,12 @@ export class EmbeddedBrowser {
       this.syncTabLifecycle(page);
     }
     // Hide the previous view before showing the selected one.
-    if (visiblePage && visibleBounds && !visiblePage.contents.isDestroyed())
+    if (
+      visiblePage &&
+      visibleBounds &&
+      !this.closingTabs.has(visiblePage.id) &&
+      !visiblePage.contents.isDestroyed()
+    )
       this.placePage(visiblePage, window, visibleBounds, true);
   }
 
@@ -4147,7 +4236,10 @@ export class EmbeddedBrowser {
       // this returns; decide from the other tabs, so closing the last one
       // hides the panel instead of leaving the empty browser over the app.
       const othersOpen = [...this.pageMap.values()].some(
-        (page) => page.id !== command.tabId && !page.contents.isDestroyed(),
+        (page) =>
+          page.id !== command.tabId &&
+          !this.closingTabs.has(page.id) &&
+          !page.contents.isDestroyed(),
       );
       this.takeTabByPerson(command.tabId, false, true);
       this.closePage(command.tabId);
@@ -4422,18 +4514,18 @@ export class EmbeddedBrowser {
       } finally {
         this.applicationTabsClosed?.(null);
       }
-      if (this.backstage && !this.backstage.isDestroyed())
-        this.backstage.destroy();
-      this.backstage = null;
-      this.backstageUntilFocus = false;
       for (const id of [...this.pageMap.keys()]) {
         this.agentPresses.forget(id);
-        this.closePage(id);
+        this.closePage(id, { scheduleIdleClose: false });
       }
       this.pageMap.clear();
       this.tabLifecycle.clear();
       this.activeTabId = null;
       this.automationPlaceholderTabId = null;
+      if (this.backstage && !this.backstage.isDestroyed())
+        this.backstage.destroy();
+      this.backstage = null;
+      this.backstageUntilFocus = false;
       if (this.browserSession) {
         await this.browserSession.cookies.flushStore();
         // Workers must not outlive Close; cookies and site sign-in storage remain.
@@ -4476,6 +4568,7 @@ export class EmbeddedBrowser {
       this.discardedFormLabels.clear();
       this.releasedOwnedTabs.clear();
       this.focusEmulationSync.clear();
+      this.closingTabs.clear();
       this.tabLifecycle.clear();
       this.closePromise = null;
       this.emit();

@@ -367,48 +367,49 @@ export function RecommendedSourcesCard({
       <section
         aria-label="Suggested job sites"
         data-assistant-recommended-sources
-        className="grid min-w-0 gap-2 rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel-raised) p-3 text-sm"
+        className="grid min-w-0 gap-1 rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel-raised) p-3 text-sm"
       >
-        <p className="font-medium wrap-anywhere">{part.summary}</p>
-        <ReviewStorageWarning storage={draft.storage} />
-        <div className="flex flex-wrap items-center gap-1">
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              previews.stop();
-              setComparing(null);
-            }}
-          >
-            <ArrowLeft aria-hidden /> Back to sites
-          </Button>
-          {previews.waiting ? (
-            <Button size="sm" variant="outline" onClick={previews.stop}>
-              Stop checking
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                void previews.check(unchecked.length ? unchecked : comparing)
-              }
-            >
-              {unchecked.length ? "Continue checking" : "Check again"}
-            </Button>
-          )}
-        </div>
-        <p className="text-xs text-foreground-muted">
-          Save jobs to Found without adding sites to future searches.
+        <p className="line-clamp-1 font-medium" title={part.summary}>
+          {part.summary}
         </p>
+        <ReviewStorageWarning storage={draft.storage} />
         {notice && (
           <p className="text-xs wrap-anywhere" role="status">
             {notice}
           </p>
         )}
         <CheckedOpenings
+          siteActions={
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  previews.stop();
+                  setComparing(null);
+                }}
+              >
+                <ArrowLeft aria-hidden /> Back to sites
+              </Button>
+              {previews.waiting ? (
+                <Button size="xs" variant="outline" onClick={previews.stop}>
+                  Stop checking
+                </Button>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void previews.check(unchecked.length ? unchecked : comparing)
+                  }
+                >
+                  {unchecked.length ? "Continue checking" : "Check again"}
+                </Button>
+              )}
+            </div>
+          }
           onAsk={
             assistant
               ? (pairs) =>

@@ -35,9 +35,10 @@ export function ToggleField({
   return (
     <div
       className={cn(
-        // The switch sits at the end of the text's reading measure, not
-        // across a wide empty middle at the pane's far edge.
-        "grid min-w-0 grid-cols-[minmax(0,70ch)_auto] items-start justify-start gap-x-6 gap-y-1 border-t border-(--surface-panel-border) py-3 first:border-t-0 first:pt-0 last:pb-0",
+        // Matches `SettingsRow`: text capped at a 70ch reading measure,
+        // switch right-aligned to the end of `SETTINGS_MEASURE_CLASS` so every
+        // row in App & device, AI behavior, and Applying shares one right rail.
+        "grid min-w-0 grid-cols-[minmax(0,70ch)_auto] items-start justify-start gap-x-6 gap-y-1 border-t border-(--surface-panel-border) py-3 first:border-t-0 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,70ch)_minmax(0,1fr)]",
         disabled && "opacity-50",
         className,
       )}
@@ -66,7 +67,7 @@ export function ToggleField({
       <Switch
         aria-describedby={descriptionId}
         checked={checked}
-        className="mt-0.5"
+        className="mt-0.5 md:justify-self-end"
         disabled={disabled}
         id={switchId}
         onCheckedChange={onCheckedChange}

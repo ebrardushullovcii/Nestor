@@ -2,7 +2,7 @@ import {
   getResumeEntryFieldTargetId,
   getResumePreviewTargetContext,
 } from "@nestor/contracts";
-import { Minus, Plus } from "lucide-react";
+import { Minus, Moon, Plus } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -216,6 +216,16 @@ function useDesk(fitOnOpen = false) {
  * focus and keys still stay with the screen (⌘Enter still approves), and a
  * link in the resume never navigates the preview.
  */
+const DIM_PAPER_KEY = "nestor.resume-preview.dim-paper";
+
+function readDimPaper(): boolean {
+  try {
+    return window.localStorage.getItem(DIM_PAPER_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 export function ResumePaper(
   props: ({
     html: string;
@@ -232,9 +242,26 @@ export function ResumePaper(
     onSelectTarget?: ((target: ResumePreviewTarget) => void) | undefined;
     /** The field being edited, outlined on the page. */
     selectedTargetId?: string | null | undefined;
+    /**
+     * What the paper belongs to (a job). A new one starts at the top of
+     * page 1; edits to the same one keep the reading place.
+     */
+    scrollKey?: string | number | undefined;
   },
 ) {
   const { deskRef, zoom, setZoom, scale } = useDesk(props.fitOnOpen);
+  const [dimPaper, setDimPaper] = useState(readDimPaper);
+  const toggleDimPaper = () => {
+    setDimPaper((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem(DIM_PAPER_KEY, String(next));
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  };
   const note =
     props.note ??
     (props.onSelectTarget ? (
@@ -246,17 +273,32 @@ export function ResumePaper(
   const pages = Math.max(1, props.pageCount ?? 1);
   const height = PAGE_HEIGHT * pages;
   const percent = `${Math.round(scale * 100)}%`;
-  const onScroll = () => {
+  const readPage = () => {
     const node = deskRef.current;
-    if (!node || pages === 1) return;
+    if (!node || pages === 1) return 1;
     const middle = node.scrollTop + node.clientHeight / 2 - DESK_PADDING;
-    setPage(
-      Math.min(
-        pages,
-        Math.max(1, Math.floor(middle / (PAGE_HEIGHT * scale)) + 1),
-      ),
+    return Math.min(
+      pages,
+      Math.max(1, Math.floor(middle / (PAGE_HEIGHT * scale)) + 1),
     );
   };
+  const onScroll = () => setPage(readPage());
+  // Another job's paper starts at the top, and the indicator says page 1 in
+  // the same frame: never "Page 2 of 2" left over above page 1.
+  const scrollKey = props.scrollKey;
+  useLayoutEffect(() => {
+    const node = deskRef.current;
+    if (node && node.scrollTop !== 0) node.scrollTop = 0;
+    setPage(1);
+  }, [scrollKey, deskRef]);
+  // A new page, page count or zoom can move the paper under the desk (a
+  // shorter page clamps the scroll) before any scroll event says so: read
+  // the page again before paint.
+  const html = "html" in props ? props.html : null;
+  useLayoutEffect(() => {
+    // readPage reads only these and the desk node.
+    setPage(readPage());
+  }, [html, pages, scale]);
   const pageText =
     pages === 1
       ? "1 page"
@@ -337,11 +379,28 @@ export function ResumePaper(
           >
             <Plus aria-hidden />
           </Button>
+          <Button
+            aria-label={dimPaper ? "Brighten resume paper" : "Dim resume paper"}
+            aria-pressed={dimPaper}
+            className={dimPaper ? "bg-accent text-foreground" : undefined}
+            data-resume-dim-toggle
+            onClick={toggleDimPaper}
+            size="icon-xs"
+            title={
+              dimPaper
+                ? "Restore bright paper in dark mode"
+                : "Soften paper glare in dark mode"
+            }
+            type="button"
+            variant="ghost"
+          >
+            <Moon aria-hidden />
+          </Button>
         </div>
       </div>
       <div
         aria-label={`${props.label ?? "Resume"}, ${pages === 1 ? "1 page" : `${pages} pages`}, ${percent}. Plus and minus zoom, 0 fits the width, 1 is actual size.`}
-        className="min-h-0 flex-1 overflow-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        className="min-h-0 flex-1 overflow-auto outline-none will-change-scroll focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         data-resume-desk
         onKeyDown={onKeyDown}
         onScroll={onScroll}
@@ -353,12 +412,15 @@ export function ResumePaper(
         {/* Centred when it is smaller than the desk, scrolled when larger:
             the page never ends halfway down a blank well on one side. */}
         <div
-          className="mx-auto overflow-hidden rounded-(--radius-small) bg-white"
+          className="mx-auto overflow-hidden rounded-(--radius-small) bg-white transition-[filter] duration-(--duration-fast)"
           data-resume-paper
+          data-resume-paper-dimmed={dimPaper ? "true" : undefined}
           style={{
             boxShadow: "var(--resume-preview-shell-shadow)",
             height: height * scale,
             width: PAGE_WIDTH * scale,
+            transform: "translateZ(0)",
+            ...(dimPaper ? { filter: "brightness(0.88) contrast(0.96)" } : {}),
           }}
         >
           {"html" in props ? (
@@ -591,6 +653,8 @@ export function ResumePreview(props: {
   onSelectTarget?: ((target: ResumePreviewTarget) => void) | undefined;
   /** The field being edited, outlined on the page. */
   selectedTargetId?: string | null | undefined;
+  /** What the paper belongs to: a new one opens at the top of page 1. */
+  scrollKey?: string | number | undefined;
 }) {
   if (props.preview)
     return (
@@ -599,6 +663,7 @@ export function ResumePreview(props: {
         onSelectTarget={props.onSelectTarget}
         onStagedReady={props.onStagedReady}
         pageCount={props.preview.pageCount}
+        scrollKey={props.scrollKey}
         selectedTargetId={props.selectedTargetId}
         stagedHtml={props.stagedHtml}
         {...(props.label ? { label: props.label } : {})}

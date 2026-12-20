@@ -1,13 +1,33 @@
-import { runTraceEnabled, traceEvent } from "@nestor/core/run-trace";
-import { readFileSync } from "node:fs";
+import {
+  runTraceEnabled,
+  traceEvent,
+  traceSafe,
+} from "@nestor/core/run-trace";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  truncateSync,
+} from "node:fs";
+import path from "node:path";
 import type {
   Details as ChildProcessGoneDetails,
   Event,
   RenderProcessGoneDetails,
   WebContents,
 } from "electron";
+import {
+  getConfiguredDesktopUserDataDirectory,
+  resolveDesktopUserDataDirectory,
+} from "./user-data-directory";
+
+const MAIN_ERROR_LOG_FILENAME = "main-errors.log";
+const MAX_MAIN_ERROR_LOG_BYTES = 1024 * 1024;
 
 interface DesktopProcessEvents {
+  getPath?(name: "userData"): string;
   on(
     event: "render-process-gone",
     listener: (
@@ -27,6 +47,10 @@ interface MainProcessEvents {
   on(
     event: "uncaughtExceptionMonitor",
     listener: NodeJS.UncaughtExceptionListener,
+  ): void;
+  on(
+    event: "unhandledRejection",
+    listener: NodeJS.UnhandledRejectionListener,
   ): void;
   on(event: "exit", listener: NodeJS.ExitListener): void;
 }
@@ -50,19 +74,100 @@ function readBuildStamp(file: string) {
   }
 }
 
+function resolveMainErrorLogPath(
+  app: DesktopProcessEvents,
+  explicitPath?: string,
+): string | null {
+  if (explicitPath) return explicitPath;
+  try {
+    const dir = app.getPath
+      ? resolveDesktopUserDataDirectory(app as { getPath(name: "userData"): string })
+      : getConfiguredDesktopUserDataDirectory();
+    return dir ? path.join(dir, MAIN_ERROR_LOG_FILENAME) : null;
+  } catch {
+    const configured = getConfiguredDesktopUserDataDirectory();
+    return configured ? path.join(configured, MAIN_ERROR_LOG_FILENAME) : null;
+  }
+}
+
+function formatConciseRedactedError(error: unknown): string {
+  if (error instanceof Error) {
+    const safeName = String(traceSafe(error.name || "Error"));
+    const safeMessage = String(traceSafe(error.message || ""));
+    const firstFrames = (error.stack ?? "")
+      .split(/\r?\n/u)
+      .slice(1, 5)
+      .map((line) => String(traceSafe(line.trim())))
+      .filter(Boolean)
+      .join(" | ");
+    return firstFrames
+      ? `${safeName}: ${safeMessage} (${firstFrames})`
+      : `${safeName}: ${safeMessage}`;
+  }
+  const safe = traceSafe(error);
+  if (typeof safe === "string") return safe.replace(/[\r\n]+/gu, " ").trim();
+  try {
+    return JSON.stringify(safe);
+  } catch {
+    return String(safe);
+  }
+}
+
+function appendMainErrorLog(
+  app: DesktopProcessEvents,
+  pid: number,
+  origin: string,
+  error: unknown,
+  explicitPath?: string,
+): void {
+  const file = resolveMainErrorLogPath(app, explicitPath);
+  if (!file) return;
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    if (existsSync(file) && statSync(file).size > MAX_MAIN_ERROR_LOG_BYTES) {
+      truncateSync(file, 0);
+    }
+    const line = `${new Date().toISOString()} [pid=${pid}] [${origin}] ${formatConciseRedactedError(error)}\n`;
+    appendFileSync(file, line, "utf8");
+  } catch {
+    // Error logging must never throw inside an exception monitor.
+  }
+}
+
 export function registerDesktopProcessTrace(
   app: DesktopProcessEvents,
   buildStampFile: string,
   desktopProcess: MainProcessEvents = process,
+  options?: { errorLogFile?: string },
 ): void {
-  if (!runTraceEnabled()) return;
   const { pid } = desktopProcess;
+  const traced = runTraceEnabled();
+  desktopProcess.on("uncaughtExceptionMonitor", (error, origin) => {
+    appendMainErrorLog(app, pid, origin, error, options?.errorLogFile);
+    if (runTraceEnabled()) {
+      traceEvent("desktop_process_exception", { pid, error, origin });
+    }
+  });
+  desktopProcess.on("unhandledRejection", (reason) => {
+    appendMainErrorLog(
+      app,
+      pid,
+      "unhandledRejection",
+      reason,
+      options?.errorLogFile,
+    );
+    if (runTraceEnabled()) {
+      traceEvent("desktop_process_exception", {
+        pid,
+        error: reason,
+        origin: "unhandledRejection",
+      });
+    }
+  });
+  if (!traced) return;
   traceEvent("desktop_process_started", {
     pid,
     buildStamp: readBuildStamp(buildStampFile),
-  });
-  desktopProcess.on("uncaughtExceptionMonitor", (error, origin) => {
-    traceEvent("desktop_process_exception", { pid, error, origin });
   });
   desktopProcess.on("exit", (code) => {
     traceEvent("desktop_process_exit", { pid, code });

@@ -62,11 +62,12 @@ export function applicationHistoryUrls({ db, sql }: JobStore) {
   const details =
     sql(`SELECT execution_json, review_json FROM application_details
     WHERE application_id = ?`);
-  return (row: {
+  type HistoryUrlRow = {
     id: number;
     journal_revision: number;
     submission_outcome_json: string | null;
-  }) => {
+  };
+  const lookup = (row: HistoryUrlRow) => {
     const existing = entries.get(row.id);
     if (existing?.revision === row.journal_revision) return existing.urls;
     const work = details.get(row.id) as
@@ -80,6 +81,41 @@ export function applicationHistoryUrls({ db, sql }: JobStore) {
     entries.set(row.id, { revision: row.journal_revision, urls });
     return urls;
   };
+  lookup.prefetch = (rows: readonly HistoryUrlRow[]) => {
+    const missingById = new Map<number, HistoryUrlRow>();
+    for (const row of rows) {
+      const existing = entries.get(row.id);
+      if (existing?.revision === row.journal_revision) continue;
+      if (!missingById.has(row.id)) missingById.set(row.id, row);
+    }
+    if (missingById.size === 0) return;
+    const workById = new Map<
+      number,
+      { execution_json: string | null; review_json: string | null }
+    >();
+    const fetched = sql(
+      `SELECT application_id, execution_json, review_json
+       FROM application_details
+       WHERE application_id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify([...missingById.keys()])) as {
+      application_id: number;
+      execution_json: string | null;
+      review_json: string | null;
+    }[];
+    for (const item of fetched) {
+      workById.set(item.application_id, item);
+    }
+    for (const row of missingById.values()) {
+      const work = workById.get(row.id);
+      const urls = extractRecordedApplicationUrls({
+        executionJson: work?.execution_json,
+        reviewJson: work?.review_json,
+        outcomeJson: row.submission_outcome_json,
+      });
+      entries.set(row.id, { revision: row.journal_revision, urls });
+    }
+  };
+  return lookup;
 }
 
 type HistoryRow = CandidateApplicationHistory["applications"][number];

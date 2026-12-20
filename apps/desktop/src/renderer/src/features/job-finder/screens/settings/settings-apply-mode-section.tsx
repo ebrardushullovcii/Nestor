@@ -23,6 +23,19 @@ const SAVED_MODE_SENTENCE: Record<ApplicationApplyMode, string> = {
     "Saved. From now on Apply fills in and sends each application, and pauses only when it needs you.",
 };
 
+/** What each mode does, on hover or keyboard focus of its card. */
+const APPLY_MODE_HINT: Record<ApplicationApplyMode, string> = {
+  confirm_before_submit:
+    "Fill in for me: Apply fills each form and attaches your resume, then stops on the filled page so you review it and press Send.",
+  autonomous_submit:
+    "Send for me: Apply fills in and sends each application itself, and pauses only for something only you have (a missing fact, a sign-in, a step it couldn’t finish).",
+};
+
+const applyModeOptions = APPLY_MODE_OPTIONS.map((option) => ({
+  ...option,
+  hint: APPLY_MODE_HINT[option.id],
+}));
+
 /** Runs a save now, turning a synchronous throw into a rejected promise. */
 function startSave(save: () => void | Promise<void>): Promise<void> {
   try {
@@ -179,7 +192,7 @@ export function SettingsApplyModeSection(props: {
         className={SETTINGS_MEASURE_CLASS}
         disabled={isSaving || modeSaving}
         onChange={chooseMode}
-        options={APPLY_MODE_OPTIONS}
+        options={applyModeOptions}
         value={selectedMode}
       />
       {modeSave.message ? (
@@ -204,7 +217,12 @@ export function SettingsApplyModeSection(props: {
         you.
       </p>
 
-      <div className="grid gap-2 border-t border-(--surface-panel-border) pt-4">
+      <div
+        className={cn(
+          "grid gap-2 border-t border-(--surface-panel-border) pt-4",
+          SETTINGS_MEASURE_CLASS,
+        )}
+      >
         <div
           className={cn(
             "flex items-start justify-between gap-6",

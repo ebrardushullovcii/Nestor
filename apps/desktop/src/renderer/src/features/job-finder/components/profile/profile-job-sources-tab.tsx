@@ -11,6 +11,7 @@ import type {
 import { Button } from "@renderer/components/ui/button";
 import { FitText } from "@renderer/components/ui/fit-text";
 import { Input } from "@renderer/components/ui/input";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useToast } from "@renderer/components/ui/toast";
 import {
   EmptyPane,
@@ -23,13 +24,12 @@ import {
   stepSelectAll,
   toggleSelection,
   useListKeys,
+  useStoreList,
   type ListSelection,
 } from "@renderer/features/job-lists";
-import { useSitePage } from "@renderer/features/job-lists/use-site-page";
 import { useSiteDetail } from "@renderer/features/job-lists/use-site-detail";
 import { AddSites } from "@renderer/features/job-lists/add-sites";
 import { ListEmpty } from "@renderer/features/job-lists/list-empty";
-import { AskAssistantButton } from "../../assistant/ask-assistant-button";
 import { SourceLeadsButton } from "../source-leads";
 import { getJobFinderScrollBehavior } from "../../lib/job-finder-scroll-behavior";
 
@@ -80,12 +80,54 @@ function useRequestedSite(): { id: number; visit: string } | null {
     : null;
 }
 
-/** A source's health in a sentence-case word or two. */
-function describeHealth(health: string): string {
+/** A source's health in plain human words. Avoids showing "Healthy" when
+ * search guidance has not been verified yet so rows never contradict the
+ * unverified-sites summary bar above them. When most sites failed together
+ * (the same outage the summary bar asks to check the connection for), a
+ * failed site reads "Not reached" rather than a wall of "Failed". */
+function describeHealth(
+  health: string,
+  validated: boolean,
+  widespreadOutage = false,
+  enabled = true,
+): string | null {
   if (health === "unknown") return "Not searched yet";
+  if (health === "failed" && widespreadOutage) return "Not reached";
+  if (health === "healthy") return validated ? (enabled ? "Working" : "Healthy") : null;
   const words = health.replaceAll("_", " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+/** What a row's health word means, for its hover hint. */
+function describeHealthHint(
+  health: string,
+  widespreadOutage = false,
+): string | null {
+  if (health === "failed" && widespreadOutage)
+    return "Not reached: the last search couldn't load this site. Most of your sites failed together, which usually means the connection dropped. Check your connection, then check the sites again.";
+  switch (health) {
+    case "unknown":
+      return "Not searched yet: the next search reads this site for the first time.";
+    case "healthy":
+      return "Working: the last search read this site's jobs normally.";
+    case "failed":
+      return "Failed: the last search couldn't read this site. Open it to see why, then check it again.";
+    case "blocked":
+      return "Blocked: the site stopped the last search (for example a security check). Open it to see what it needs.";
+    case "needs_sign_in":
+      return "Needs sign in: sign in to this site in the Job Finder browser, then check it again.";
+    default:
+      return null;
+  }
+}
+
+const EMPTY_SITE_COUNTS: JobSitePage["counts"] = {
+  all: 0,
+  enabled: 0,
+  disabled: 0,
+  needs_attention: 0,
+  unchecked: 0,
+};
 import {
   describeSiteVerification,
   ProfileDiscoveryTargetRow,
@@ -94,7 +136,10 @@ import {
 } from "./profile-discovery-target-row";
 import { SiteIcon } from "../site-icon";
 import { StatusBadge } from "../status-badge";
-import { formatSiteYieldRowCandidates } from "./profile-site-yield-card";
+import {
+  describeSiteYieldSentHint,
+  formatSiteYieldRowCandidates,
+} from "./profile-site-yield-card";
 import {
   describeSiteProfile,
   siteSignedOutAt,
@@ -105,9 +150,31 @@ import {
  * and filter: an explicit pick can span pages, and "all" means every match
  * but the ones unticked.
  */
+type SiteListFilter =
+  | "all"
+  | "enabled"
+  | "disabled"
+  | "needs_attention"
+  | "unchecked";
+
+function parseRequestedSiteFilter(
+  value: string | null | undefined,
+): SiteListFilter | null {
+  if (
+    value === "all" ||
+    value === "enabled" ||
+    value === "disabled" ||
+    value === "needs_attention" ||
+    value === "unchecked"
+  ) {
+    return value;
+  }
+  return null;
+}
+
 export async function readSelectedSites(query: {
   text: string;
-  filter: "all" | "enabled" | "disabled" | "needs_attention";
+  filter: SiteListFilter;
   sort: JobSiteListSort;
   selection: ListSelection;
 }): Promise<SiteCheckTarget[]> {
@@ -143,17 +210,43 @@ export function ProfileJobSourcesTab(
 ) {
   const { showToast } = useToast();
   const [text, setText] = useState("");
-  const [filter, setFilter] = useState<
-    "all" | "enabled" | "disabled" | "needs_attention"
-  >(props.requestedFilter === "needs_attention" ? "needs_attention" : "all");
+  const [filter, setFilter] = useState<SiteListFilter>(
+    () => parseRequestedSiteFilter(props.requestedFilter) ?? "all",
+  );
+  useEffect(() => {
+    const requested = parseRequestedSiteFilter(props.requestedFilter);
+    if (requested) {
+      setFilter(requested);
+    }
+  }, [props.requestedFilter]);
   const [sort, setSort] = useState<JobSiteListSort>("label");
-  const list = useSitePage({ text, filter, sort, limit: 25 });
-  // Another page, search, filter or sort is another list, not rows leaving
-  // this one. Its rows are new once they arrive; until then the previous
-  // rows stay drawn as stale. Passed without this, every page turn kept the
-  // previous page's 25 rows folding away between the new ones, as blank
-  // strips that stayed blank while the window was not painting.
-  const requestKey = JSON.stringify([text, filter, sort, list.pageIndex]);
+  // One continuous list: more sites load as the person scrolls, and only
+  // the rows in view are drawn, so 100+ sites cost what 20 do.
+  const requestKey = JSON.stringify([text, filter, sort]);
+  const list = useStoreList<
+    JobSite,
+    JobSitePage["counts"],
+    Pick<JobSitePage, "selected" | "enabledTotal">
+  >({
+    key: requestKey,
+    holdKey: "job-sites",
+    pageSize: 50,
+    emptyCounts: EMPTY_SITE_COUNTS,
+    load: async ({ cursor, limit }) => {
+      const page = await window.nestor.jobs.run("list_sites", {
+        text,
+        filter,
+        ...(sort !== "label" ? { sort } : {}),
+        limit,
+        cursor,
+      });
+      return { ...page, totalCapped: false };
+    },
+    refreshOn: (change) => change.cause === "sites",
+  });
+  // Another search, filter or sort is another list, not rows leaving this
+  // one. Its rows are new once they arrive; until then the previous rows
+  // stay drawn as stale.
   const [shownList, setShownList] = useState({
     rows: list.rows,
     key: requestKey,
@@ -238,6 +331,11 @@ export function ProfileJobSourcesTab(
       setActiveId(list.rows[0]?.id ?? null);
   }, [activeId, list.loading, list.rows]);
   const selectedCount = countSelected(selection, list.total);
+  // The summary bar's outage rule (10+ enabled sites, 80%+ needing
+  // attention), read from the list's counts.
+  const widespreadOutage =
+    list.counts.enabled >= 10 &&
+    list.counts.needs_attention / list.counts.enabled >= 0.8;
   const [changing, setChanging] = useState<boolean | null>(null);
   useListKeys({
     rows: list.rows,
@@ -254,6 +352,7 @@ export function ProfileJobSourcesTab(
         ),
       ),
     clearSelection: () => setSelection(NO_SELECTION),
+    loadMore: () => void list.loadMore(),
   });
   const setEnabled = async (enabled: boolean) => {
     setChanging(enabled);
@@ -303,12 +402,9 @@ export function ProfileJobSourcesTab(
       setReadingSelection(false);
     }
   };
-  const findSitesPrompt = buildFindJobSitesStarterPrompt(
-    props.assistantStarterContext,
-  );
   return (
     <section
-      className="grid grid-cols-[minmax(0,1fr)] gap-4"
+      className="grid grid-cols-[minmax(0,1fr)] gap-2.5 pb-3"
       aria-label="Job sites"
     >
       <div className="relative flex min-w-0 flex-wrap items-start gap-2 [&>div:has(textarea)]:basis-full">
@@ -317,21 +413,16 @@ export function ProfileJobSourcesTab(
             setActiveId(id);
           }}
         />
-        <div className="flex flex-wrap items-center gap-2">
-          <SourceLeadsButton />
-          <AskAssistantButton
-            label="Find sites with Assistant"
-            prompt={findSitesPrompt}
-          />
-        </div>
+        <SourceLeadsButton />
       </div>
       {(list.error ?? detailError) ? (
         <p role="alert">{list.error ?? detailError}</p>
       ) : null}
-      {/* At 1280×720, keep the split tall enough for the detail header +
-          account card actions above the fold (~344px) while leaving room
-          inside the 720px viewport for the bottom Site pages pagination bar. */}
-      <div className="split:h-[clamp(21.5rem,calc(100dvh-23.5rem),39rem)]">
+      {/* At 1280×720, keep the split tall enough for 5+ list rows and the
+          detail header + account card actions above the fold. The list
+          scrolls on its own (no page bar), so the split takes that room
+          and keeps S6 bottom breathing room inside the tab. */}
+      <div className="split:h-[clamp(24rem,calc(100dvh-18.5rem),44rem)]">
         <ListDetailLayout
           detailId="profile-sites-list-detail"
           list={
@@ -340,15 +431,27 @@ export function ProfileJobSourcesTab(
               listKey={shownKey}
               noun="site"
               rows={list.rows}
-              stale={shownKey !== requestKey}
+              stale={shownKey !== requestKey || list.stale}
+              summary={
+                <span className="tabular-nums">
+                  {`${list.total.toLocaleString()} ${list.total === 1 ? "site" : "sites"}`}
+                  {filter === "all" &&
+                  list.total === list.counts.all &&
+                  list.total > list.counts.enabled
+                    ? ` · ${list.counts.enabled.toLocaleString()} enabled`
+                    : ""}
+                </span>
+              }
               total={list.total}
               totalCapped={false}
               loading={list.loading}
               // The tab's first read paints placeholder rows at once; a new
               // search or filter keeps the short wait.
-              immediatePlaceholder={!list.loaded}
-              hasMore={false}
-              onLoadMore={() => {}}
+              immediatePlaceholder={!list.countsKnown}
+              hasMore={list.nextCursor !== null}
+              onLoadMore={() => void list.loadMore()}
+              variableRowHeight
+              windowed
               activeId={activeId}
               selection={selection}
               selectedCount={selectedCount}
@@ -357,7 +460,7 @@ export function ProfileJobSourcesTab(
                 <>
                   <Input
                     aria-label="Find a site"
-                    className="min-w-0 flex-1"
+                    className="min-w-20 flex-1"
                     placeholder="Find a site"
                     size="toolbar"
                     value={text}
@@ -365,7 +468,7 @@ export function ProfileJobSourcesTab(
                   />
                   <select
                     aria-label="Site filter"
-                    className="h-8 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
+                    className="h-8 min-w-0 max-w-28 shrink rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
                     value={filter}
                     onChange={(event) =>
                       setFilter(event.target.value as typeof filter)
@@ -375,10 +478,11 @@ export function ProfileJobSourcesTab(
                     <option value="enabled">Enabled</option>
                     <option value="disabled">Disabled</option>
                     <option value="needs_attention">Needs attention</option>
+                    <option value="unchecked">Unchecked</option>
                   </select>
                   <select
                     aria-label="Site sort"
-                    className="h-8 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
+                    className="h-8 min-w-0 max-w-28 shrink rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
                     value={sort}
                     onChange={(event) =>
                       setSort(event.target.value as JobSiteListSort)
@@ -386,7 +490,7 @@ export function ProfileJobSourcesTab(
                   >
                     <option value="label">Name</option>
                     <option value="spend_desc">30d spend</option>
-                    <option value="fit65_desc">30d fit ≥ 65</option>
+                    <option value="fit65_desc">30d matches</option>
                   </select>
                 </>
               }
@@ -453,7 +557,15 @@ export function ProfileJobSourcesTab(
                   // "Signed out" already says what the sign-in health would.
                   siteSignedOutAt(row.siteProfile, row)
                     ? null
-                    : describeHealth(row.health);
+                    : (describeHealth(
+                        row.health,
+                        row.instructionStatus === "validated",
+                        widespreadOutage,
+                        row.enabled,
+                      ) ??
+                      (!siteProfile && !yieldLine && row.health === "healthy"
+                        ? "Searched"
+                        : null));
                 const prefixParts = [healthLabel, siteProfile].filter(
                   (part): part is string => Boolean(part),
                 );
@@ -479,24 +591,60 @@ export function ProfileJobSourcesTab(
                   ),
                 ];
                 const fullStatusLine = statusCandidates[0] ?? "";
-                const statusNode =
-                  statusCandidates.length > 1 ? (
-                    <FitText
-                      candidates={statusCandidates}
-                      className="text-inherit"
-                      keepShortest
-                      title={fullStatusLine}
-                    />
-                  ) : (
-                    fullStatusLine
-                  );
+                // The whole line (D3) and what its words mean.
+                const statusHint = [
+                  fullStatusLine ? `${fullStatusLine}.` : null,
+                  healthLabel
+                    ? describeHealthHint(row.health, widespreadOutage)
+                    : null,
+                  yieldCandidates.length > 0
+                    ? `Last ${yieldBySiteId[String(row.id)]?.windowDays ?? 30} days: the dollar figure is AI spend on this site, and good matches are its jobs scoring 65 or more.`
+                    : null,
+                  describeSiteYieldSentHint(yieldBySiteId[String(row.id)]),
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                const statusNode = fullStatusLine ? (
+                  <HintTip content={statusHint}>
+                    <span className="flex min-w-0 flex-1">
+                      {statusCandidates.length > 1 ? (
+                        <FitText
+                          candidates={statusCandidates}
+                          className="text-inherit"
+                          keepShortest
+                          title={null}
+                        />
+                      ) : (
+                        <span className="truncate">{fullStatusLine}</span>
+                      )}
+                    </span>
+                  </HintTip>
+                ) : (
+                  ""
+                );
+                const normalizedUrl = row.url
+                  .trim()
+                  .replace(/^https?:\/\//iu, "")
+                  .replace(/^www\./iu, "")
+                  .replace(/\/+$/u, "")
+                  .toLowerCase();
+                const normalizedLabel = row.label
+                  .trim()
+                  .replace(/^https?:\/\//iu, "")
+                  .replace(/^www\./iu, "")
+                  .replace(/\/+$/u, "")
+                  .toLowerCase();
+                const redundantUrl =
+                  normalizedUrl === normalizedLabel ||
+                  normalizedUrl === `${normalizedLabel}/jobs` &&
+                    normalizedLabel.includes("/");
                 return (
                   <ListRowFrame
                     {...state}
                     id={row.id}
                     title={row.label}
                     titleLead={<SiteIcon url={row.url} />}
-                    meta={row.url}
+                    meta={redundantUrl ? "" : row.url}
                     status={statusNode}
                     nameParts={{
                       badge: row.enabled ? "On" : "Off",
@@ -505,15 +653,27 @@ export function ProfileJobSourcesTab(
                     }}
                     trailing={
                       verification ? (
-                        <StatusBadge tone={verification.tone}>
-                          {verification.listLabel}
-                        </StatusBadge>
+                        <HintTip content={verification.hint}>
+                          <span className="inline-flex min-w-0">
+                            <StatusBadge tone={verification.tone}>
+                              {verification.listLabel}
+                            </StatusBadge>
+                          </span>
+                        </HintTip>
                       ) : undefined
                     }
                     badge={
-                      <span className="text-xs">
-                        {row.enabled ? "On" : "Off"}
-                      </span>
+                      <HintTip
+                        content={
+                          row.enabled
+                            ? "On: searches include this site. Select it and use Turn off to skip it."
+                            : "Off: searches skip this site. Select it and use Turn on to include it."
+                        }
+                      >
+                        <span className="text-xs">
+                          {row.enabled ? "On" : "Off"}
+                        </span>
+                      </HintTip>
                     }
                     onActivate={setActiveId}
                     onToggle={(id, shift) =>
@@ -578,39 +738,6 @@ export function ProfileJobSourcesTab(
           }
         />
       </div>
-      {list.total > 25 ? (
-        <nav
-          aria-label="Site pages"
-          className="flex items-center justify-between gap-3 pb-3"
-        >
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={list.pageIndex === 0 || list.loading}
-            onClick={() => {
-              setActiveId(null);
-              list.previous();
-            }}
-          >
-            Previous sites
-          </Button>
-          <span className="text-sm">
-            {list.pageIndex * 25 + 1}–{list.pageIndex * 25 + list.rows.length}{" "}
-            of {list.total}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!list.nextCursor || list.loading}
-            onClick={() => {
-              setActiveId(null);
-              list.next();
-            }}
-          >
-            Next sites
-          </Button>
-        </nav>
-      ) : null}
     </section>
   );
 }

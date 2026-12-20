@@ -216,18 +216,27 @@ export function PairedBrowserRow(props: {
         <span className="min-w-0 truncate text-(length:--text-body) font-medium text-foreground">
           {browser.name}
         </span>
+        <span aria-hidden="true" className="text-foreground-muted">
+          ·
+        </span>
         <span
           className={cn(
-            "text-(length:--text-small)",
+            "inline-flex items-center gap-1.5 text-(length:--text-small)",
             browser.connected
               ? "text-(--success-text)"
               : "text-foreground-soft",
           )}
         >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "size-1.5 rounded-full",
+              browser.connected ? "bg-(--success-text)" : "bg-foreground-muted",
+            )}
+          />
           {browser.connected ? "Open" : "Closed"}
         </span>
         {props.isPinned ? <Pill tone="positive">In use</Pill> : null}
-        {needsUpdate ? <Pill tone="warning">Reload needed</Pill> : null}
         <span className="ml-auto flex flex-wrap gap-1.5">
           {props.isPinned ? null : (
             <Button
@@ -312,7 +321,7 @@ export function ProfilePickerRow(props: {
         ) : (
           <select
             aria-labelledby={labelId}
-            className="h-9 w-64 max-w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small) text-foreground"
+            className="h-10 w-64 max-w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small) text-foreground"
             onChange={(event) => props.onChoose(event.target.value)}
             value={props.selected?.key ?? ""}
           >

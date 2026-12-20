@@ -1,5 +1,5 @@
 import { JOB_FINDER_SETTINGS_SECTIONS } from "@nestor/contracts";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   JOB_FINDER_ROUTE_PATHS,
@@ -16,7 +16,8 @@ import { FormSelect } from "../../components/form-select";
 import { ResumeThemePicker } from "../../components/resume-theme-picker";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
-import { SettingsRow } from "./settings-row";
+import { cn } from "@renderer/lib/cn";
+import { SETTINGS_MEASURE_CLASS, SettingsRow } from "./settings-row";
 import { SettingsWriteOnShortlist } from "./settings-write-on-shortlist";
 import { SettingsResumeLevel } from "./settings-resume-level";
 import {
@@ -94,6 +95,21 @@ export function SettingsApplicationDefaultsSection({
   useEffect(() => {
     setDraftResumeTemplateId(settings.resumeTemplateId);
   }, [settings.resumeTemplateId]);
+
+  const displayResumeTemplates = useMemo(
+    () =>
+      availableResumeTemplates.map((template) =>
+        template.visualTags?.some((tag) => tag === "Experienced professional")
+          ? {
+              ...template,
+              visualTags: template.visualTags.map((tag) =>
+                tag === "Experienced professional" ? "Experienced" : tag,
+              ),
+            }
+          : template,
+      ),
+    [availableResumeTemplates],
+  );
 
   const isSavePending = saveState.status === "saving";
   // Picks save at once; only a failed save is left outstanding to retry.
@@ -187,7 +203,10 @@ export function SettingsApplicationDefaultsSection({
 
       {onUpdateResumeApproach ? (
         <div
-          className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4"
+          className={cn(
+            "grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4",
+            SETTINGS_MEASURE_CLASS,
+          )}
           id={SETTINGS_RESUME_LEVEL_ANCHOR_ID}
           tabIndex={-1}
         >
@@ -219,11 +238,16 @@ export function SettingsApplicationDefaultsSection({
           labelledBy={resumeTemplateLabelId}
           onChange={pickResumeTemplate}
           selectedThemeId={draftResumeTemplateId}
-          themes={availableResumeTemplates}
+          themes={displayResumeTemplates}
         />
       </div>
 
-      <div className="grid min-w-0 border-t border-(--surface-panel-border) pt-4">
+      <div
+        className={cn(
+          "grid min-w-0 border-t border-(--surface-panel-border) pt-4",
+          SETTINGS_MEASURE_CLASS,
+        )}
+      >
         <SettingsRow
           control={
             <div className="w-64 max-w-full">

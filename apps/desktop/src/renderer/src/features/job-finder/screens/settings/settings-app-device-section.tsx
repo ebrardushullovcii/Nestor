@@ -5,6 +5,7 @@ import {
   type JobFinderSettings,
   type UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { ToggleField } from "../../components/toggle-field";
 import {
@@ -30,6 +31,53 @@ const appearanceThemeOptions: ReadonlyArray<{
   { label: "Dark", value: "dark" },
 ];
 
+const TEXT_SCALE_STORAGE_KEY = "nestor.job-finder.text-scale-percent.v1";
+const TEXT_SCALE_MIN = 80;
+const TEXT_SCALE_MAX = 150;
+const TEXT_SCALE_STEP = 10;
+
+function readInitialTextScalePercent(): number {
+  if (typeof window === "undefined") return 100;
+  try {
+    const raw = window.localStorage.getItem(TEXT_SCALE_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (
+        Number.isFinite(parsed) &&
+        parsed >= TEXT_SCALE_MIN &&
+        parsed <= TEXT_SCALE_MAX
+      ) {
+        return Math.round(parsed / TEXT_SCALE_STEP) * TEXT_SCALE_STEP;
+      }
+    }
+  } catch {
+    // Ignore restricted storage environments.
+  }
+  const computed = Number.parseFloat(
+    window.getComputedStyle(document.documentElement).fontSize,
+  );
+  if (Number.isFinite(computed) && computed > 0) {
+    const pct = Math.round((computed / 16) * 100);
+    if (pct >= TEXT_SCALE_MIN && pct <= TEXT_SCALE_MAX) return pct;
+  }
+  return 100;
+}
+
+function applyTextScalePercent(percent: number): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.style.fontSize =
+    percent === 100 ? "" : `${percent}%`;
+  try {
+    if (percent === 100) {
+      window.localStorage.removeItem(TEXT_SCALE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(TEXT_SCALE_STORAGE_KEY, String(percent));
+    }
+  } catch {
+    // Ignore restricted storage environments.
+  }
+}
+
 function zoomModifier(): string {
   return typeof navigator !== "undefined" && /mac/i.test(navigator.platform)
     ? "⌘"
@@ -38,13 +86,7 @@ function zoomModifier(): string {
 
 function zoomKeysSentence(): string {
   const mod = zoomModifier();
-  return `${mod} + and ${mod} − make text bigger or smaller; ${mod} 0 sets it back.`;
-}
-
-/** The three zoom combos as keycaps, for the row's control side. */
-function zoomKeycaps(): string[] {
-  const mod = zoomModifier();
-  return [`${mod} +`, `${mod} −`, `${mod} 0`];
+  return `Click − or + here, or press ${mod} +, ${mod} −, and ${mod} 0.`;
 }
 
 interface SettingsAppDeviceSectionProps {
@@ -74,6 +116,31 @@ export function SettingsAppDeviceSection({
   const [draftCollapseSideMenu, setDraftCollapseSideMenu] = useState(
     savedCollapseSideMenu,
   );
+  const [textScalePercent, setTextScalePercent] = useState<number>(() =>
+    readInitialTextScalePercent(),
+  );
+
+  useEffect(() => {
+    if (textScalePercent !== 100) {
+      applyTextScalePercent(textScalePercent);
+    }
+  }, [textScalePercent]);
+
+  const stepTextScale = (delta: number) => {
+    setTextScalePercent((current) => {
+      const next = Math.min(
+        TEXT_SCALE_MAX,
+        Math.max(TEXT_SCALE_MIN, current + delta),
+      );
+      applyTextScalePercent(next);
+      return next;
+    });
+  };
+
+  const resetTextScale = () => {
+    setTextScalePercent(100);
+    applyTextScalePercent(100);
+  };
 
   useEffect(() => {
     setSelectedTheme(settings.appearanceTheme);
@@ -231,16 +298,46 @@ export function SettingsAppDeviceSection({
         />
         <SettingsRow
           control={
-            <span className="flex items-center gap-1 text-(length:--text-small) text-foreground-soft">
-              {zoomKeycaps().map((keycap) => (
-                <kbd
-                  className="inline-flex min-w-7 items-center justify-center rounded-(--radius-small) border border-(--surface-panel-border) bg-(--input) px-1.5 py-0.5 text-(length:--text-tiny) font-medium text-foreground"
-                  key={keycap}
-                >
-                  {keycap}
-                </kbd>
-              ))}
-            </span>
+            <div
+              aria-label="Text size"
+              className="flex items-center gap-1.5"
+              data-settings-text-size-controls
+              role="group"
+            >
+              <Button
+                aria-label="Decrease text size"
+                disabled={textScalePercent <= TEXT_SCALE_MIN}
+                onClick={() => stepTextScale(-TEXT_SCALE_STEP)}
+                size="sm"
+                title={`Smaller text (${zoomModifier()} −)`}
+                type="button"
+                variant="outline"
+              >
+                −
+              </Button>
+              <Button
+                aria-label={`Reset text size to 100% (currently ${textScalePercent}%)`}
+                className="min-w-15 tabular-nums"
+                onClick={resetTextScale}
+                size="sm"
+                title={`Reset text size (${zoomModifier()} 0)`}
+                type="button"
+                variant="outline"
+              >
+                {textScalePercent}%
+              </Button>
+              <Button
+                aria-label="Increase text size"
+                disabled={textScalePercent >= TEXT_SCALE_MAX}
+                onClick={() => stepTextScale(TEXT_SCALE_STEP)}
+                size="sm"
+                title={`Larger text (${zoomModifier()} +)`}
+                type="button"
+                variant="outline"
+              >
+                +
+              </Button>
+            </div>
           }
           description={
             // The window has no menu bar on Windows, so the keys are named

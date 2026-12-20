@@ -33,10 +33,11 @@ export function createHostQueue(options: {
     if (timer) clearTimeout(timer);
     timer = null;
     const keys = [...hosts.keys()];
+    const maxActive = limit();
     let earliest = Infinity;
     for (
       let checked = 0;
-      active < limit() && checked < keys.length;
+      active < maxActive && checked < keys.length;
       checked++
     ) {
       const key = keys[(turn + checked) % keys.length]!;
@@ -44,7 +45,7 @@ export function createHostQueue(options: {
       while (
         host.entries.length &&
         host.active < options.perHost &&
-        active < limit()
+        active < maxActive
       ) {
         if (host.until > Date.now()) {
           earliest = Math.min(earliest, host.until);

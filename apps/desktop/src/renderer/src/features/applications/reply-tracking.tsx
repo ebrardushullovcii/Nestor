@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   TRACKER_STATUS_LABEL,
   type ReplyCheckOutcome,
@@ -13,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { cn } from "@renderer/lib/cn";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 
@@ -759,8 +761,24 @@ function PossibleMatches({ entries, busy, error, onRegisterCard, onSettle }: {
   );
 }
 
+function mailboxWarning(
+  status: ReplyCheckState["status"] | undefined,
+  availability: ReplyCheckState["availability"] | undefined,
+) {
+  if (availability === "signed_out")
+    return "Mailbox check paused — sign in under Browser to resume.";
+  if (availability === "ai_unavailable")
+    return "AI is unavailable. Check your AI connection in Settings.";
+  if (availability === "unavailable")
+    return "Mailbox unavailable. Check that you’re signed in under Browser.";
+  if (status === "failed" || status === "unavailable")
+    return "The last mailbox check couldn’t finish. Try Check replies again.";
+  return null;
+}
+
 export function ReplyTracking(props: {
   adjacent: boolean;
+  mailboxStatus?: ReplyCheckState["status"];
   updates: number;
   review?: boolean;
   reviewSource?: TrackerReplySource | undefined;
@@ -786,25 +804,42 @@ export function ReplyTracking(props: {
   };
   const review = props.reviewSource ?? (props.review ? "mailbox" : undefined);
   const [ownScope, setOwnScope] = useState<ChangeScope>(review ?? "all");
+  const hasAttention =
+    !props.review &&
+    (props.updates > 0 || Boolean(props.possibleMatches?.length));
+  // Updates can outlast a failed check. Keep them available for review,
+  // but give the mailbox problem priority on the trigger.
+  const warning = props.review ? null : mailboxWarning(props.mailboxStatus, props.mailboxAvailability);
   const name = props.review
     ? props.updates ? "Review changes" : "Review possible matches"
-    : "Reply tracking and changes";
+    : hasAttention
+      ? "Reply tracking — updates or possible matches to review"
+      : "Reply tracking and changes";
   return (
     <>
-      <Button
-        aria-haspopup="dialog"
-        aria-label={name}
-        title={name}
-        size={props.review ? "xs" : props.adjacent ? "icon-sm" : "toolbar"}
-        variant="outline"
-        onClick={() => setOpen(true)}
-        className={props.adjacent ? "-ml-px rounded-l-none" : undefined}
-      >
-        {props.review ? name : props.adjacent ? <ChevronDown aria-hidden /> : <><MailCheck aria-hidden />Reply tracking</>}
-        {!props.review && (props.updates > 0 || props.possibleMatches?.length) ? (
-          <span aria-hidden className="absolute -top-1 -right-1 size-2.5 rounded-full bg-primary-fill ring-2 ring-background" />
-        ) : null}
-      </Button>
+      <HintTip content={warning ?? (props.review ? name : hasAttention
+        ? "Review email updates and manage automatic reply checks"
+        : "Manage automatic reply checks and review changes")}>
+        <Button
+          aria-haspopup="dialog"
+          aria-label={name}
+          size={props.review ? "xs" : props.adjacent ? "icon-sm" : "toolbar"}
+          variant="outline"
+          onClick={() => setOpen(true)}
+          className={props.adjacent ? "-ml-px rounded-l-none" : undefined}
+        >
+          {props.review ? name : props.adjacent ? <ChevronDown aria-hidden /> : <><MailCheck aria-hidden />Reply tracking</>}
+          {warning || hasAttention ? (
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute -top-1 -right-1 size-2 rounded-full ring-2 ring-background",
+                warning ? "bg-(--warning-text)" : "bg-primary-fill",
+              )}
+            />
+          ) : null}
+        </Button>
+      </HintTip>
       {props.withDialog === false ? null : (
         <ReplyTrackingDialog
           open={open}

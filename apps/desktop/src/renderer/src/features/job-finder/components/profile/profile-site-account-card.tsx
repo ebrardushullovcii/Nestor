@@ -296,9 +296,7 @@ export function ProfileSiteAccountCard(props: {
       <Button
         type="button"
         size="compact"
-        variant={
-          running || personStepFirst || needsAiSettings ? "outline" : "primary"
-        }
+        variant="outline"
         disabled={running}
         pending={pending === "setup"}
         onClick={() => {
@@ -312,7 +310,7 @@ export function ProfileSiteAccountCard(props: {
     <Button
       type="button"
       size="compact"
-      variant={personStepFirst ? "primary" : "outline"}
+      variant="outline"
       pending={pending === "open"}
       onClick={() => {
         void open();
@@ -460,7 +458,7 @@ function OpenAiSettingsButton() {
     <Button
       type="button"
       size="compact"
-      variant="primary"
+      variant="secondary"
       onClick={() => {
         void navigate(JOB_FINDER_SETTINGS_AI_HREF);
       }}

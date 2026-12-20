@@ -5,7 +5,9 @@ import {
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 
+import { cn } from "@renderer/lib/cn";
 import { ToggleField } from "../../components/toggle-field";
+import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 
 /**
  * When a job's resume gets written: a switch that saves when flipped, like
@@ -42,7 +44,10 @@ export function SettingsWriteOnShortlist(props: {
   };
   return (
     <div
-      className="border-t border-(--surface-panel-border) pt-4"
+      className={cn(
+        "border-t border-(--surface-panel-border) pt-4",
+        SETTINGS_MEASURE_CLASS,
+      )}
       data-testid="settings-resume-writing"
     >
       <ToggleField

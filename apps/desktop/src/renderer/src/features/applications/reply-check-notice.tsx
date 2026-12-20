@@ -170,7 +170,7 @@ export function useReplyCheckNoticeRows(
     return rows;
   }
 
-  const message =
+  const fullMessage =
     ambiguous.length > 0
       ? ambiguous
           .map((entry) => `${entry.company}: ${entry.reason}`)
@@ -181,6 +181,28 @@ export function useReplyCheckNoticeRows(
           : state.possibleMatches?.length
             ? "Some replies could match more than one role."
             : "")}${earlier}`.trim();
+
+  // Keep the Applications top bar concise (one crisp sentence): when the
+  // check narrative is long and there are actionable updates or possible
+  // matches to review, lead with those counts and keep the full narrative on
+  // hover.
+  const possibleCount = state.possibleMatches?.length ?? 0;
+  const conciseParts = [
+    changedNow
+      ? `Updated ${state.updatedApplications} ${state.updatedApplications === 1 ? "application" : "applications"} from email`
+      : null,
+    possibleCount > 0
+      ? `Match ${possibleCount} ${possibleCount === 1 ? "reply" : "replies"} to the right role`
+      : null,
+    !changedNow && toReview > 0
+      ? `${toReview} earlier email ${toReview === 1 ? "update" : "updates"} to review`
+      : null,
+  ].filter(Boolean);
+  const useConcise =
+    ambiguous.length === 0 &&
+    conciseParts.length > 0 &&
+    fullMessage.length > 95;
+  const message = useConcise ? `${conciseParts.join(" · ")}.` : fullMessage;
 
   return [
     {
@@ -193,6 +215,7 @@ export function useReplyCheckNoticeRows(
         <AlertCircle aria-hidden className="size-3.5 shrink-0 text-(--warning-text)" />
       ),
       message,
+      ...(useConcise ? { messageTitle: fullMessage } : {}),
       actions: (
         <>
           {aiUnavailable ? aiSettings : null}

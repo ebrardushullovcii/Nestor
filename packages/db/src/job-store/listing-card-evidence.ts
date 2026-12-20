@@ -373,7 +373,8 @@ function storedListing(sql: Statements, id: number): StoredListing {
   ) as unknown as StoredListing;
 }
 
-interface StoredListingWithLock extends StoredListing {
+interface StoredListingWithLock extends Omit<StoredListing, "description"> {
+  has_description: number;
   listing_url: string;
   posted_at: number;
   card_age: string | null;
@@ -391,7 +392,8 @@ function storedListingWithLock(
 ): StoredListingWithLock | undefined {
   return sql(
     `SELECT j.id,j.title,j.company,j.location,j.work_modes,j.salary_text,j.apply_url,
-            d.description,d.seniority,d.employment_type,d.salary_min,d.salary_max,d.salary_currency,
+            CASE WHEN length(trim(coalesce(d.description, ''), ' ' || char(9, 10, 13))) > 0 THEN 1 ELSE 0 END AS has_description,
+            d.seniority,d.employment_type,d.salary_min,d.salary_max,d.salary_currency,
             coalesce(json_extract(d.facts_json,'$.fullListingRead'),0) AS full_read,
             j.url AS listing_url, j.posted_at,
             json_extract(d.facts_json,'$.postingDateEvidence.card.text') AS card_age,
@@ -436,7 +438,7 @@ function isLockedListingRow(
   if (row.stage === "hidden") {
     return row.hide_owner === null || row.hide_owner === "person";
   }
-  const complete = row.full_read === 1 && text(row.description).length > 0;
+  const complete = row.full_read === 1 && row.has_description === 1;
   if (!complete) return false;
   return (
     row.stage === "shortlisted" ||
@@ -660,18 +662,27 @@ export function prepareListingCards(
           posted_at: published,
           card_age: cardAge,
           detail_age: detailAge,
-          stage: _stage,
-          hide_owner: _hideOwner,
-          has_sent_app: _hasSentApp,
-          has_active_app: _hasActiveApp,
-          has_send_outcome: _hasSendOutcome,
-          ...row
         } = storedWithLock;
-        void _stage;
-        void _hideOwner;
-        void _hasSentApp;
-        void _hasActiveApp;
-        void _hasSendOutcome;
+        const descriptionRow = sql(
+          "SELECT description FROM job_details WHERE job_id=?",
+        ).get(match.job_id) as { description: string } | undefined;
+        // Preserve exact StoredListing property order so hash(row) matches storedListing().
+        const row: StoredListing = {
+          id: storedWithLock.id,
+          title: storedWithLock.title,
+          company: storedWithLock.company,
+          location: storedWithLock.location,
+          work_modes: storedWithLock.work_modes,
+          salary_text: storedWithLock.salary_text,
+          apply_url: storedWithLock.apply_url,
+          description: descriptionRow?.description ?? "",
+          seniority: storedWithLock.seniority,
+          employment_type: storedWithLock.employment_type,
+          salary_min: storedWithLock.salary_min,
+          salary_max: storedWithLock.salary_max,
+          salary_currency: storedWithLock.salary_currency,
+          full_read: storedWithLock.full_read,
+        };
         const recordFingerprint = hash(row);
         const dates = card.providerFacts?.facts?.postingDateEvidence;
         const publication = card.postedAt ?? card.providerFacts?.postedAt;

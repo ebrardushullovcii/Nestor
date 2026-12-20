@@ -310,6 +310,21 @@ export type CandidateAssetRestoreResult = z.infer<
   typeof CandidateAssetRestoreResultSchema
 >;
 
+export const CandidateAssetUpdateKindInputSchema = z.object({
+  assetId: NonEmptyStringSchema,
+  kind: CandidateAssetKindSchema,
+});
+export type CandidateAssetUpdateKindInput = z.infer<
+  typeof CandidateAssetUpdateKindInputSchema
+>;
+
+export const CandidateAssetUpdateKindResultSchema = z.object({
+  asset: CandidateAssetSchema,
+});
+export type CandidateAssetUpdateKindResult = z.infer<
+  typeof CandidateAssetUpdateKindResultSchema
+>;
+
 /** Opens a read-only copy of a saved file in the device's default app. */
 export const CandidateAssetOpenInputSchema = z.object({
   assetId: NonEmptyStringSchema,

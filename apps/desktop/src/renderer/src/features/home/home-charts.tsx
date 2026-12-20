@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   HOME_ACTIVITY_DAYS,
   HOME_RECENT_DAYS,
@@ -76,16 +77,18 @@ export function ActivityChart(props: {
       tabIndex={0}
     >
       <figcaption className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <span className="text-sm font-semibold text-(--text-headline)">
-          Sent per day
-        </span>
+        <HintTip content="The top bars count applications on the day sent. The lower bars count reply emails on the day received. Use the arrow keys to explore each day.">
+          <span tabIndex={0} className="rounded-(--radius-small) text-sm font-semibold text-(--text-headline) focus-ring">
+            Sent per day
+          </span>
+        </HintTip>
         <span
           className="text-xs text-foreground-soft"
           title="Each reply counts on the day it arrived, whenever its application was sent. One application can get more than one."
         >
           Last {windowDays} days · {totalSent.toLocaleString()} sent ·{" "}
           {totalReplies.toLocaleString()}{" "}
-          {totalReplies === 1 ? "reply" : "replies"} received
+          {totalReplies === 1 ? "reply email" : "reply emails"} logged
         </span>
         {outsideChart > 0 && windowDays < HOME_RECENT_DAYS ? (
           <span
@@ -95,7 +98,7 @@ export function ActivityChart(props: {
             {outsideChart.toLocaleString()} more{" "}
             {outsideChart === 1 ? "was" : "were"} sent{" "}
             {windowDays + 1}–{HOME_RECENT_DAYS} days ago: counted in the{" "}
-            {HOME_RECENT_DAYS}-day response rate, before this chart starts.
+            {HOME_RECENT_DAYS}-day answered share, before this chart starts.
           </span>
         ) : null}
       </figcaption>
@@ -113,7 +116,7 @@ export function ActivityChart(props: {
           pick={(day) => day.sent}
         />
         <div className="flex items-baseline justify-between text-xs text-foreground-soft">
-          <span>Replies</span>
+          <span>Reply emails logged</span>
         </div>
         <Columns
           days={days}
@@ -125,7 +128,8 @@ export function ActivityChart(props: {
         />
         <div className="relative h-4 text-xs text-foreground-muted">
           {days.map((day, index) =>
-            index % 7 === 0 || index === days.length - 1 ? (
+            index === days.length - 1 ||
+            (index % 7 === 0 && days.length - 1 - index >= 4) ? (
               <span
                 className={cn(
                   "absolute top-0 whitespace-nowrap tabular-nums",
@@ -145,16 +149,14 @@ export function ActivityChart(props: {
         </div>
       </div>
 
-      <p aria-live="polite" className="min-h-5 text-xs text-foreground-soft">
+      <p aria-live="polite" className="min-h-5 text-xs text-foreground-soft tabular-nums">
         {active ? (
           <>
             <span className="font-semibold text-(--text-headline)">
-              {active.sent.toLocaleString()} sent
-            </span>
-            {" · "}
-            {active.replies.toLocaleString()}{" "}
-            {active.replies === 1 ? "reply" : "replies"} ·{" "}
-            {formatDay(active.day)}
+              {active === days.at(-1) ? `Today (${formatDay(active.day)})` : formatDay(active.day)}:
+            </span>{" "}
+            {active.sent.toLocaleString()} sent · {active.replies.toLocaleString()}{" "}
+            {active.replies === 1 ? "reply" : "replies"}
           </>
         ) : (
           "Point at a day to see its numbers."
@@ -247,14 +249,8 @@ function Columns(props: {
 const STANDING: readonly {
   label: string;
   statuses: readonly TrackerStatus[];
-  /**
-   * One hue per stage, from the palette's chart tokens: waiting and closed
-   * are neutral (mid and light), heard back is indigo (no status hue), an
-   * offer is success green, and "Assessment or interview" carries both of
-   * its stages' marks, the board's violet and plum side by side (split by
-   * their counts in the bar, half and half in its legend dot), never one
-   * stage's colour for both.
-   */
+  /** The bar and its legend share one mark per row. */
+  breakdown?: (recent: Record<TrackerStatus, number>) => string;
   fill: string;
   /** A quiet fill below 3:1 on the card keeps a visible shape by its edge. */
   edge?: string;
@@ -266,15 +262,19 @@ const STANDING: readonly {
     statuses: ["applied"],
     fill: "var(--chart-waiting)",
   },
+  // Still at Heard back: answered, with no assessment, interview or
+  // decision yet (an answer that moved on is counted in its later row).
   {
-    label: "Heard back",
+    label: "Heard back, next step open",
     statuses: ["replied"],
     fill: "var(--chart-heard-back)",
   },
   {
     label: "Assessment or interview",
     statuses: ["assessment", "interview"],
-    fill: "linear-gradient(90deg, var(--chart-assessment) 50%, var(--chart-interview) 50%)",
+    fill: "var(--chart-assessment)",
+    breakdown: ({ assessment, interview }) =>
+      `${assessment.toLocaleString()} ${assessment === 1 ? "assessment" : "assessments"} · ${interview.toLocaleString()} ${interview === 1 ? "interview" : "interviews"}`,
   },
   { label: "Offer", statuses: ["offer"], fill: "var(--chart-offer)" },
   {
@@ -301,19 +301,7 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
       (sum, status) => sum + props.recent[status],
       0,
     );
-    // The merged stage's bar is split by how many are at each stage.
-    const assessmentShare =
-      group.statuses.length === 2 && group.statuses[0] === "assessment" && count
-        ? Math.round((props.recent.assessment / count) * 100)
-        : null;
-    return {
-      ...group,
-      count,
-      barFill:
-        assessmentShare === null
-          ? group.fill
-          : `linear-gradient(90deg, var(--chart-assessment) ${assessmentShare}%, var(--chart-interview) ${assessmentShare}%)`,
-    };
+    return { ...group, count, hint: group.breakdown?.(props.recent) };
   });
   const total = groups.reduce((sum, group) => sum + group.count, 0);
 
@@ -345,22 +333,22 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
               {groups
                 .filter((group) => group.count > 0)
                 .map((group, index, shown) => (
-                  <div
-                    className={cn(
-                      "min-w-1",
-                      index === 0 && "rounded-l-xs",
-                      index === shown.length - 1 && "rounded-r-xs",
-                    )}
-                    key={group.label}
-                    style={{
-                      flexGrow: group.count,
-                      background: group.barFill,
-                      ...(group.edge
-                        ? { boxShadow: `inset 0 0 0 1px ${group.edge}` }
-                        : {}),
-                    }}
-                    title={`${group.label}: ${group.count}`}
-                  />
+                  <HintTip key={group.label} content={group.hint ?? `${group.label}: ${group.count.toLocaleString()}`}>
+                    <div
+                      className={cn(
+                        "min-w-1",
+                        index === 0 && "rounded-l-xs",
+                        index === shown.length - 1 && "rounded-r-xs",
+                      )}
+                      style={{
+                        flexGrow: group.count,
+                        background: group.fill,
+                        ...(group.edge
+                          ? { boxShadow: `inset 0 0 0 1px ${group.edge}` }
+                          : {}),
+                      }}
+                    />
+                  </HintTip>
                 ))}
             </div>
           )}
@@ -378,19 +366,24 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
                     className="py-1 text-left font-normal text-(--text-headline)"
                     scope="row"
                   >
-                    <span className="flex items-center gap-2">
+                    <HintTip content={group.hint}>
                       <span
-                        aria-hidden
-                        className="size-3 shrink-0 rounded-full"
-                        style={{
-                          background: group.fill,
-                          ...(group.edge
-                            ? { boxShadow: `inset 0 0 0 1px ${group.edge}` }
-                            : {}),
-                        }}
-                      />
-                      {group.label}
-                    </span>
+                        className="flex items-center gap-2 rounded-(--radius-small) focus-ring"
+                        tabIndex={group.hint ? 0 : undefined}
+                      >
+                        <span
+                          aria-hidden
+                          className="size-3 shrink-0 rounded-full"
+                          style={{
+                            background: group.fill,
+                            ...(group.edge
+                              ? { boxShadow: `inset 0 0 0 1px ${group.edge}` }
+                              : {}),
+                          }}
+                        />
+                        {group.label}
+                      </span>
+                    </HintTip>
                   </th>
                   <td className="py-1 text-right font-semibold tabular-nums text-(--text-headline)">
                     {group.count.toLocaleString()}
@@ -409,33 +402,31 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
 }
 
 function SingleStandingBar(props: {
-  group: { label: string; fill: string; edge?: string };
+  group: { label: string; fill: string; edge?: string; hint: string | undefined };
   total: number;
 }) {
   const { group } = props;
-  // A split mark (the merged stage) tints and edges the bar in its first
-  // colour; its dot keeps both.
   // A hatched mark (withdrawn) uses its edge colour.
-  const solid = group.fill.includes("gradient(")
-    ? (group.edge ?? "var(--chart-assessment)")
-    : group.fill;
+  const solid = group.fill.includes("gradient(") && group.edge ? group.edge : group.fill;
   return (
-    <div
-      className="flex h-3 min-w-0 items-center gap-2 rounded-xs px-2 text-xs text-(--text-headline)"
-      data-standing-single
-      style={{
-        background: `color-mix(in srgb, ${solid} 16%, transparent)`,
-        boxShadow: `inset 0 0 0 1px ${group.edge ?? solid}`,
-      }}
-    >
-      <span
-        aria-hidden
-        className="size-2 shrink-0 rounded-full"
-        style={{ background: group.fill }}
-      />
-      {props.total === 1
-        ? `${group.label}: the 1 sent`
-        : `${group.label}: all ${props.total.toLocaleString()}`}
-    </div>
+    <HintTip content={group.hint}>
+      <div
+        className="flex h-3 min-w-0 items-center gap-2 rounded-xs px-2 text-xs text-(--text-headline)"
+        data-standing-single
+        style={{
+          background: `color-mix(in srgb, ${solid} 16%, transparent)`,
+          boxShadow: `inset 0 0 0 1px ${group.edge ?? solid}`,
+        }}
+      >
+        <span
+          aria-hidden
+          className="size-2 shrink-0 rounded-full"
+          style={{ background: group.fill }}
+        />
+        {props.total === 1
+          ? `${group.label}: the 1 sent`
+          : `${group.label}: all ${props.total.toLocaleString()}`}
+      </div>
+    </HintTip>
   );
 }

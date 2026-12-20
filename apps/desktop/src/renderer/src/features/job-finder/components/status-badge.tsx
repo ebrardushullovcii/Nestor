@@ -28,7 +28,8 @@ export function StatusBadge({
   const toneClassName = {
     active: "bg-(--info-surface) text-(--info-text)",
     critical: "bg-(--danger-surface) text-destructive",
-    muted: "bg-secondary text-muted-foreground",
+    muted:
+      "border border-(--surface-panel-border) bg-transparent text-muted-foreground",
     neutral: "bg-secondary text-foreground-soft",
     positive: "bg-(--success-surface) text-(--success-text)",
     warning: "bg-(--warning-surface) text-(--warning-text)",

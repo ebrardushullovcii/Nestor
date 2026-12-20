@@ -618,19 +618,19 @@ export function createApplicationStore(store: JobStore) {
       }
       const reviews = applicationSendReviews(sql);
       const historyUrls = applicationHistoryUrls(store);
-      const applications = (
-        sql(`SELECT ${COLUMNS}, j.url, j.apply_url, a.submission_outcome_json,
+      const appRecords = sql(`SELECT ${COLUMNS}, j.url, j.apply_url, a.submission_outcome_json,
           COALESCE(h.revision, 0) AS journal_revision
         FROM applications a
         JOIN jobs j ON j.id = a.job_id
         LEFT JOIN temp.history_journals h ON h.id = a.id
         ORDER BY a.id`).all() as (Row & {
-          url: string;
-          apply_url: string | null;
-          submission_outcome_json: string | null;
-          journal_revision: number;
-        })[]
-      ).map((record) => {
+        url: string;
+        apply_url: string | null;
+        submission_outcome_json: string | null;
+        journal_revision: number;
+      })[];
+      historyUrls.prefetch(appRecords);
+      const applications = appRecords.map((record) => {
         const safeUrl = sanitizeRecordedUrl(record.url) ?? "";
         const safeApplyUrl = record.apply_url
           ? (sanitizeRecordedUrl(record.apply_url) ?? null)
@@ -3463,9 +3463,17 @@ function buildFitCompanyApplicationHistoryMap(
     journal_revision: number;
   }[];
 
+  const matchingRows: Array<{ row: (typeof rows)[number]; name: string }> = [];
   for (const row of rows) {
     const name = normalizeEmployerKey(row.company);
     if (!matchesCompany(name)) continue;
+    matchingRows.push({ row, name });
+  }
+  if (matchingRows.length > 0) {
+    historyUrls.prefetch(matchingRows.map((entry) => entry.row));
+  }
+
+  for (const { row, name } of matchingRows) {
     const safeUrl = safePostingUrl(row.url);
     const safeApplyUrl = safeApplyPostingUrl(row.apply_url);
     const known = registerKnownUrls(row.job_id, safeUrl, safeApplyUrl);
@@ -3743,11 +3751,15 @@ function buildFitCompanyApplicationHistoryMap(
     Array<{ kind: string; title: string; body: string | null }>
   >();
   if (matchingTrackerRows.length > 0) {
+    const trackerJobIds = [...new Set(matchingTrackerRows.map((row) => row.job_id))];
     const allTrackerEvents = store
       .sql(
-        "SELECT job_id, kind, title, body FROM tracker_events ORDER BY at DESC, id DESC",
+        `SELECT job_id, kind, title, body
+         FROM tracker_events
+         WHERE job_id IN (SELECT value FROM json_each(?))
+         ORDER BY at DESC, id DESC`,
       )
-      .all() as {
+      .all(JSON.stringify(trackerJobIds)) as {
       job_id: number;
       kind: string;
       title: string;

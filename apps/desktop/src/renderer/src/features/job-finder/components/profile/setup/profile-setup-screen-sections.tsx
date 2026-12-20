@@ -697,7 +697,7 @@ export function ProfileSetupReviewQueueCard(props: {
         {shownItems.length === 0 ? null : (
           <ScrollArea className="min-h-0 flex-1">
             <div
-              className={`grid gap-3 pr-4 ${props.compact ? "md:grid-cols-2" : ""}`}
+              className={`grid gap-3 pr-4 ${props.compact && requiredItems.length > 1 ? "md:grid-cols-2" : ""}`}
             >
               {[requiredItems, optionalItems].map((items, groupIndex) => {
                 const cards = items.map((item) => {
@@ -768,24 +768,40 @@ export function ProfileSetupReviewQueueCard(props: {
                           ) : null}
                         </div>
                       </div>
-                      {item.status === "pending" && savedValue ? (
-                        <div className="mt-3 rounded-(--radius-field) border border-border/40 bg-background/70 p-3">
-                          <p className="text-(length:--text-tiny) text-muted-foreground">
-                            Currently saved
-                          </p>
-                          <p className="mt-2 text-sm text-foreground">
-                            {savedValue}
-                          </p>
-                        </div>
-                      ) : null}
-                      {item.status === "pending" && item.proposedValue ? (
-                        <div className="mt-3 rounded-(--radius-field) border border-dashed border-border/40 bg-background/70 p-3">
-                          <p className="text-(length:--text-tiny) text-muted-foreground">
-                            Suggested value
-                          </p>
-                          <p className="mt-2 text-sm text-foreground">
-                            {formatProfileSetupReviewValue(item.proposedValue)}
-                          </p>
+                      {item.status === "pending" &&
+                      (savedValue || item.proposedValue) ? (
+                        <div
+                          className={
+                            props.compact &&
+                            requiredItems.length <= 1 &&
+                            savedValue &&
+                            item.proposedValue
+                              ? "mt-3 grid gap-2.5 sm:grid-cols-2"
+                              : "mt-3 grid gap-2.5"
+                          }
+                        >
+                          {savedValue ? (
+                            <div className="rounded-(--radius-field) border border-border/40 bg-background/70 p-3">
+                              <p className="text-(length:--text-tiny) text-muted-foreground">
+                                Currently saved
+                              </p>
+                              <p className="mt-1.5 text-sm text-foreground">
+                                {savedValue}
+                              </p>
+                            </div>
+                          ) : null}
+                          {item.proposedValue ? (
+                            <div className="rounded-(--radius-field) border border-dashed border-border/40 bg-background/70 p-3">
+                              <p className="text-(length:--text-tiny) text-muted-foreground">
+                                Suggested value
+                              </p>
+                              <p className="mt-1.5 text-sm text-foreground">
+                                {formatProfileSetupReviewValue(
+                                  item.proposedValue,
+                                )}
+                              </p>
+                            </div>
+                          ) : null}
                         </div>
                       ) : null}
                       {(linkedCandidate?.conflictChoices?.length ?? 0) >= 2 ? (
@@ -901,7 +917,7 @@ export function ProfileSetupReviewQueueCard(props: {
                             onClick={() => props.onEditReviewItem(item)}
                             size="sm"
                             type="button"
-                            variant="secondary"
+                            variant="outline"
                           >
                             {editActionLabel}
                           </Button>
@@ -939,7 +955,7 @@ export function ProfileSetupReviewQueueCard(props: {
                               }
                               size="sm"
                               type="button"
-                              variant="secondary"
+                              variant="outline"
                             >
                               Clear current value
                             </Button>

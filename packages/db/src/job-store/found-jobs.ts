@@ -1122,50 +1122,55 @@ export function isApiEndpointPath(url: string): boolean {
   }
 }
 
-function collectAuthoritativeSendUrls(
-  source: RecordedApplicationUrlSource,
+type ParsedOutcomeJson = {
+  outcome?: string;
+  evidence?: { destination?: { origin?: string; safePath?: string } }[];
+};
+
+type ParsedExecutionJson = {
+  stepReceipts?: { kind?: string; url?: string | null }[];
+  replay?: { lastUrl?: string | null } | null;
+  blocker?: { url?: string | null } | null;
+};
+
+type ParsedReviewJson = {
+  pageUrl?: string | null;
+};
+
+function parseRecordedJsonObject<T>(raw: string | null | undefined): T | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as T) : null;
+  } catch {
+    // Ignore malformed legacy JSON.
+    return null;
+  }
+}
+
+function collectAuthoritativeSendUrlsFromParsed(
+  outcome: ParsedOutcomeJson | null,
+  execution: ParsedExecutionJson | null,
+  review: ParsedReviewJson | null,
 ): string[] {
   const authoritative: string[] = [];
-  if (source.outcomeJson) {
-    try {
-      const outcome = JSON.parse(source.outcomeJson) as {
-        outcome?: string;
-        evidence?: { destination?: { origin?: string; safePath?: string } }[];
-      };
-      if (outcome.outcome === "submitted") {
-        for (const entry of [...(outcome.evidence ?? [])].reverse()) {
-          const origin = entry.destination?.origin?.trim();
-          const safePath = entry.destination?.safePath?.trim();
-          if (origin && safePath) authoritative.push(`${origin}${safePath}`);
-        }
-      }
-    } catch {
-      // Ignore malformed legacy outcome JSON.
+  if (outcome?.outcome === "submitted" && Array.isArray(outcome.evidence)) {
+    for (let i = outcome.evidence.length - 1; i >= 0; i--) {
+      const entry = outcome.evidence[i];
+      const origin = entry?.destination?.origin?.trim();
+      const safePath = entry?.destination?.safePath?.trim();
+      if (origin && safePath) authoritative.push(`${origin}${safePath}`);
     }
   }
-  if (source.executionJson) {
-    try {
-      const execution = JSON.parse(source.executionJson) as {
-        stepReceipts?: { kind?: string; url?: string | null }[];
-      };
-      for (const step of [...(execution.stepReceipts ?? [])].reverse()) {
-        if (step.kind === "final" && typeof step.url === "string")
-          authoritative.push(step.url);
-      }
-    } catch {
-      // Ignore malformed legacy execution JSON.
+  if (Array.isArray(execution?.stepReceipts)) {
+    for (let i = execution.stepReceipts.length - 1; i >= 0; i--) {
+      const step = execution.stepReceipts[i];
+      if (step?.kind === "final" && typeof step.url === "string")
+        authoritative.push(step.url);
     }
   }
-  if (source.reviewJson) {
-    try {
-      const review = JSON.parse(source.reviewJson) as {
-        pageUrl?: string | null;
-      };
-      if (typeof review.pageUrl === "string")
-        authoritative.push(review.pageUrl);
-    } catch {
-      // Ignore malformed legacy review JSON.
-    }
+  if (typeof review?.pageUrl === "string") {
+    authoritative.push(review.pageUrl);
   }
   const seen = new Set<string>();
   const valid: string[] = [];
@@ -1180,6 +1185,11 @@ function collectAuthoritativeSendUrls(
   return valid;
 }
 
+function pickAuthoritativeSendUrl(candidates: readonly string[]): string | null {
+  if (!candidates.length) return null;
+  return candidates.find((url) => !isApiEndpointPath(url)) ?? candidates[0]!;
+}
+
 /**
  * Extracts the single authoritative send URL for a submitted application
  * (confirmed/submitted send_outcomes destination, final stepReceipt, or
@@ -1189,9 +1199,14 @@ function collectAuthoritativeSendUrls(
 export function extractAuthoritativeSendUrl(
   source: RecordedApplicationUrlSource,
 ): string | null {
-  const candidates = collectAuthoritativeSendUrls(source);
-  if (!candidates.length) return null;
-  return candidates.find((url) => !isApiEndpointPath(url)) ?? candidates[0]!;
+  const outcome = parseRecordedJsonObject<ParsedOutcomeJson>(source.outcomeJson);
+  const execution = parseRecordedJsonObject<ParsedExecutionJson>(
+    source.executionJson,
+  );
+  const review = parseRecordedJsonObject<ParsedReviewJson>(source.reviewJson);
+  return pickAuthoritativeSendUrl(
+    collectAuthoritativeSendUrlsFromParsed(outcome, execution, review),
+  );
 }
 
 /**
@@ -1202,41 +1217,40 @@ export function extractAuthoritativeSendUrl(
 export function extractRecordedApplicationUrls(
   source: RecordedApplicationUrlSource,
 ): string[] {
-  const authoritative = extractAuthoritativeSendUrl(source);
+  const outcome = parseRecordedJsonObject<ParsedOutcomeJson>(source.outcomeJson);
+  const execution = parseRecordedJsonObject<ParsedExecutionJson>(
+    source.executionJson,
+  );
+  const review = parseRecordedJsonObject<ParsedReviewJson>(source.reviewJson);
+  const authoritativeCandidates = collectAuthoritativeSendUrlsFromParsed(
+    outcome,
+    execution,
+    review,
+  );
+  const authoritative = pickAuthoritativeSendUrl(authoritativeCandidates);
   const candidates: string[] = authoritative ? [authoritative] : [];
-  candidates.push(...collectAuthoritativeSendUrls(source));
-  if (source.executionJson) {
-    try {
-      const execution = JSON.parse(source.executionJson) as {
-        stepReceipts?: { kind?: string; url?: string | null }[];
-        replay?: { lastUrl?: string | null } | null;
-        blocker?: { url?: string | null } | null;
-      };
-      if (typeof execution.replay?.lastUrl === "string" && execution.replay.lastUrl) {
-        candidates.push(execution.replay.lastUrl);
+  candidates.push(...authoritativeCandidates);
+  if (execution) {
+    if (
+      typeof execution.replay?.lastUrl === "string" &&
+      execution.replay.lastUrl
+    ) {
+      candidates.push(execution.replay.lastUrl);
+    }
+    if (typeof execution.blocker?.url === "string" && execution.blocker.url) {
+      candidates.push(execution.blocker.url);
+    }
+    if (Array.isArray(execution.stepReceipts)) {
+      for (const step of execution.stepReceipts) {
+        if (step?.kind !== "final" && step?.url) candidates.push(step.url);
       }
-      if (typeof execution.blocker?.url === "string" && execution.blocker.url) {
-        candidates.push(execution.blocker.url);
-      }
-      for (const step of execution.stepReceipts ?? []) {
-        if (step.kind !== "final" && step.url) candidates.push(step.url);
-      }
-    } catch {
-      // Ignore malformed legacy execution JSON.
     }
   }
-  if (source.outcomeJson) {
-    try {
-      const outcome = JSON.parse(source.outcomeJson) as {
-        evidence?: { destination?: { origin?: string; safePath?: string } }[];
-      };
-      for (const entry of outcome.evidence ?? []) {
-        const origin = entry.destination?.origin?.trim();
-        const safePath = entry.destination?.safePath?.trim();
-        if (origin && safePath) candidates.push(`${origin}${safePath}`);
-      }
-    } catch {
-      // Ignore malformed legacy outcome JSON.
+  if (Array.isArray(outcome?.evidence)) {
+    for (const entry of outcome.evidence) {
+      const origin = entry?.destination?.origin?.trim();
+      const safePath = entry?.destination?.safePath?.trim();
+      if (origin && safePath) candidates.push(`${origin}${safePath}`);
     }
   }
   const seen = new Set<string>();

@@ -90,7 +90,7 @@ const CAPABILITY_TABLE: Record<
     apiMode: "responses",
     tools: true,
     streaming: true,
-    contextWindowTokens: 196_000,
+    contextWindowTokens: 1_048_576,
     reservedOutputTokens: 12_000,
     images: true,
     continuation: "none",

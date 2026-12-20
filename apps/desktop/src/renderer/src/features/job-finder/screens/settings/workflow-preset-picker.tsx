@@ -1,7 +1,6 @@
 import type {
   DailyRunState,
   JobFinderSettings,
-  ResumeApproach,
   UpdateAiBehaviorInput,
   UpdateApplicationDefaultsInput,
   UpdateWorkspaceBehaviorInput,
@@ -49,9 +48,9 @@ export function WorkflowPresetPicker(props: {
   const [loadedSettings, setLoadedSettings] =
     useState<JobFinderSettings | null>(props.settings ?? null);
   const [dailyRun, setDailyRun] = useState<DailyRunState | null>(null);
-  const [currentApproach, setCurrentApproach] = useState<ResumeApproach | null>(
-    null,
-  );
+  const [tailoringMode, setTailoringMode] = useState<
+    "conservative" | "balanced" | "aggressive" | null
+  >(null);
   const [savingId, setSavingId] = useState<WorkflowPresetId | null>(null);
   const [feedback, setFeedback] = useState<SaveFeedback>({
     status: "idle",
@@ -60,18 +59,18 @@ export function WorkflowPresetPicker(props: {
 
   const hasSettingsProp = props.settings !== undefined;
   const effectiveSettings = hasSettingsProp ? props.settings! : loadedSettings;
-  const latestSettingsRef = useRef<JobFinderSettings | null>(effectiveSettings);
-  latestSettingsRef.current = effectiveSettings;
+  const currentApproach = resolveCurrentResumeApproach(
+    effectiveSettings,
+    tailoringMode,
+  );
   const mountedRef = useRef(true);
 
   const refreshAuxiliaryState = useCallback(async () => {
     const nestor = window.nestor as Partial<typeof window.nestor> | undefined;
-    let resolvedSettings = latestSettingsRef.current;
     if (!hasSettingsProp && nestor?.jobs?.run) {
       try {
         const nextSettings = await nestor.jobs.run("get_settings", {});
         if (mountedRef.current && nextSettings && typeof nextSettings === "object") {
-          resolvedSettings = nextSettings;
           setLoadedSettings(nextSettings);
         }
       } catch {
@@ -81,7 +80,7 @@ export function WorkflowPresetPicker(props: {
     if (nestor?.jobs?.run) {
       try {
         const goals = await nestor.jobs.run("get_profile_goals", {});
-        const tailoringMode =
+        const nextTailoringMode =
           goals &&
           typeof goals === "object" &&
           "tailoringMode" in goals &&
@@ -91,9 +90,7 @@ export function WorkflowPresetPicker(props: {
             ? goals.tailoringMode
             : null;
         if (mountedRef.current) {
-          setCurrentApproach(
-            resolveCurrentResumeApproach(resolvedSettings, tailoringMode),
-          );
+          setTailoringMode(nextTailoringMode);
         }
       } catch {
         // Ignore when goals bridge is unavailable.
@@ -216,8 +213,11 @@ export function WorkflowPresetPicker(props: {
         }
       }
 
-      if (patch.resumeApproach) {
-        setCurrentApproach(patch.resumeApproach);
+      if (
+        patch.resumeApproach &&
+        patch.resumeApproach !== "original_resume"
+      ) {
+        setTailoringMode(patch.resumeApproach);
       }
 
       // 4. Daily run schedule & fit defaults (never imposes an implicit send cap)
@@ -251,18 +251,33 @@ export function WorkflowPresetPicker(props: {
       className={cn(
         surface === "onboarding"
           ? "grid gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 p-4"
-          : "grid gap-3 border-b border-(--surface-panel-border) pb-4",
+          : cn(
+              "grid gap-3 border-b border-(--surface-panel-border) pb-4",
+              SETTINGS_MEASURE_CLASS,
+            ),
         props.className,
       )}
       data-workflow-presets={surface}
     >
       <div className="grid gap-1">
-        <h4
-          className="text-sm font-semibold text-foreground"
-          id={`workflow-presets-heading-${surface}`}
+        <div
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2",
+            surface === "settings" && SETTINGS_MEASURE_CLASS,
+          )}
         >
-          Starting setups
-        </h4>
+          <h4
+            className="text-sm font-semibold text-foreground"
+            id={`workflow-presets-heading-${surface}`}
+          >
+            Starting setups
+          </h4>
+          {activePreset === null && effectiveSettings && dailyRun ? (
+            <span className="text-xs text-foreground-muted">
+              Using custom settings
+            </span>
+          ) : null}
+        </div>
         <p className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft">
           Pick a 1-click starting setup to fill in your applying, Daily run, and
           tailoring settings. You can change any setting individually anytime.
@@ -285,10 +300,11 @@ export function WorkflowPresetPicker(props: {
               className={cn(
                 "group flex min-w-0 flex-col gap-2 rounded-(--radius-field) border px-3.5 py-3 text-left transition-[border-color,background-color,box-shadow] duration-(--duration-fast) ease-(--ease-standard) focus-ring disabled:cursor-not-allowed disabled:opacity-60",
                 isActive
-                  ? "border-primary bg-primary/5 shadow-xs"
+                  ? "border-primary bg-primary/10 ring-1 ring-primary"
                   : "border-(--control-border) bg-card/50 hover:border-(--control-border-hover) hover:bg-accent/50",
               )}
               data-workflow-preset={preset.id}
+              data-workflow-preset-active={isActive ? "true" : undefined}
               disabled={savingId !== null}
               key={preset.id}
               onClick={() => void applyPreset(preset.id)}
@@ -319,7 +335,11 @@ export function WorkflowPresetPicker(props: {
                 ) : null}
               </div>
               <p className="text-xs leading-5 text-foreground-soft">
-                {preset.description}
+                {preset.id === "apply_at_scale" &&
+                surface === "settings" &&
+                currentApproach === "aggressive"
+                  ? "Search daily, tailor resumes, and send strong and good matches. Aggressive drafts still need your approval before sending."
+                  : preset.description}
               </p>
               <div className="mt-auto flex flex-wrap gap-1 pt-0.5">
                 {preset.highlights(surface).map((item) => (

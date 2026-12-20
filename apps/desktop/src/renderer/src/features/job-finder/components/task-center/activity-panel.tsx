@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ActivityFeed, ActivityMove } from "@nestor/contracts";
 import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { StatusBadge } from "../status-badge";
@@ -38,6 +39,30 @@ function ActivityRow(props: {
   onOpen: (item: ActivityItem) => void;
 }) {
   const { item } = props;
+  if (item.postings) {
+    return (
+      <li>
+        <Disclosure
+          size="block"
+          summaryClassName="px-2 py-2 hover:bg-secondary"
+          summary={
+            <span className="grid min-w-0 gap-1 break-words">
+              <strong className="font-semibold text-foreground tabular-nums">{item.title}</strong>
+              <span className="text-(length:--text-small) font-normal text-foreground-soft">
+                {item.detail}
+              </span>
+            </span>
+          }
+        >
+          <ul className="grid divide-y divide-(--surface-panel-border) pl-4">
+            {item.postings.map((posting) => (
+              <ActivityRow key={posting.id} item={posting} onOpen={props.onOpen} />
+            ))}
+          </ul>
+        </Disclosure>
+      </li>
+    );
+  }
   return (
     <li>
       <button
@@ -192,7 +217,7 @@ export function ActivityPanel(props: {
     ) : (
       <ActivityPanelSkeleton />
     );
-  const { running, waiting, finished } = toActivityItems(props.feed, offline);
+  const { running, waiting, finished } = toActivityItems(props.feed, offline, clearedIds);
   const { moreQueuedApplications = 0, moreQueuedResumes = 0 } = props.feed;
   const waitingCount =
     waiting.length + moreQueuedApplications + moreQueuedResumes;
@@ -201,7 +226,9 @@ export function ActivityPanel(props: {
 
   function clearFinished() {
     const next = new Set(clearedIds);
-    for (const item of visibleFinished) next.add(item.id);
+    for (const item of visibleFinished) {
+      for (const entry of item.postings ?? [item]) next.add(entry.id);
+    }
     setClearedIds(next);
     try {
       window.localStorage.setItem(
@@ -214,7 +241,7 @@ export function ActivityPanel(props: {
   }
 
   return (
-    <div className="grid gap-4 pb-3">
+    <div className="grid gap-4">
       {props.feed.requestRejected ? (
         <p
           className="px-1 text-(length:--text-small) text-foreground-soft"

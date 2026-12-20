@@ -165,6 +165,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
     "id request_id attempt created_at purpose provider model reasoning_effort input_tokens cached_input_tokens output_tokens reasoning_tokens estimated_cost_usd search_id site_id job_id application_id status",
   ai_provider_settings:
     "id configured_in_app provider_id base_url api_mode model reasoning_effort stage_overrides_json updated_at",
+  job_store_maintenance_meta: "key value",
 };
 
 /** Every table but SQLite's own and the full-text indexes' shadow tables. */
@@ -798,7 +799,7 @@ it("reclassifies only legacy automated postedWithin-window hides to age_retentio
 });
 
 describe("legacy state startup reconciliation", () => {
-  it("repairs apply URLs on every open and protects canonical url and alias keys", () => {
+  it("repairs apply URLs on legacy open, skips redundant scans when stamped, and re-runs when the reconcile version changes", () => {
     withFile((file) => {
       const store = openJobStore(file);
       try {
@@ -842,11 +843,13 @@ describe("legacy state startup reconciliation", () => {
             { key: "url:board.example.test/jobs/1" },
             { key: "url:board.example.test/login" },
           ]);
-          // A later write must still be repaired, then stay repaired.
+          // When a future migration bumps/clears the reconcile stamp, a later
+          // write is reconciled again and then stays repaired.
           if (pass === 0)
             reopened.db.exec(`
               UPDATE jobs SET apply_url = 'http://board.example.test/jobs/1?not_found=1';
               INSERT INTO job_keys (key, job_id) VALUES ('alias:board.example.test/blog/1', 1);
+              UPDATE job_store_maintenance_meta SET value = '0' WHERE key = 'reconcile_legacy_version';
             `);
         } finally {
           reopened.close();

@@ -11,6 +11,7 @@ import {
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
 import { Input } from "@renderer/components/ui/input";
+import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { ProfileSectionHeader } from "@renderer/features/job-finder/components/profile/profile-section-header";
@@ -25,19 +26,24 @@ export const SAVED_ANSWERS_ROUTE = `/job-finder/actions?view=list&needs=${encode
 type FactField =
   | "applicationFacts.noticePeriod"
   | "applicationFacts.contractB2bPreference";
-const TEXT_FACTS: readonly { field: FactField; label: string; hint: string }[] =
-  [
-    {
-      field: "applicationFacts.noticePeriod",
-      label: "Notice period",
-      hint: "In your words, e.g. One month.",
-    },
-    {
-      field: "applicationFacts.contractB2bPreference",
-      label: "Contract or B2B work",
-      hint: "Whether and how you take contract work.",
-    },
-  ];
+const TEXT_FACTS: readonly {
+  field: FactField;
+  label: string;
+  hint: string;
+  multiline?: boolean;
+}[] = [
+  {
+    field: "applicationFacts.noticePeriod",
+    label: "Notice period",
+    hint: "In your words, e.g. One month.",
+  },
+  {
+    field: "applicationFacts.contractB2bPreference",
+    label: "Contract or B2B work",
+    hint: "Whether and how you take contract work.",
+    multiline: true,
+  },
+];
 const STANDING = "applicationFacts.standingFacts";
 
 function useProfileFacts() {
@@ -221,6 +227,7 @@ export function ProfileAnswersTab() {
             hint={fact.hint}
             key={fact.field}
             label={fact.label}
+            multiline={fact.multiline}
             onSave={(value) =>
               patch({ fields: { [fact.field]: value || null } })
             }
@@ -485,12 +492,13 @@ export function ProfileAnswersTab() {
   );
 }
 
-/** A one-line fact that saves on Enter or when the field is left. */
+/** A saved application fact that commits on Enter (one-line) or blur. */
 function FactInput(props: {
   label: string;
   hint: string;
   value: string;
   disabled: boolean;
+  multiline?: boolean | undefined;
   onSave: (value: string) => Promise<boolean>;
 }) {
   const [value, setValue] = useState(props.value);
@@ -516,20 +524,33 @@ function FactInput(props: {
   return (
     <label className="grid gap-1.5">
       <span className="text-sm font-medium">{props.label}</span>
-      <Input
-        disabled={props.disabled}
-        maxLength={2000}
-        onBlur={commit}
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            commit();
-          }
-        }}
-        placeholder={props.hint}
-        value={value}
-      />
+      {props.multiline ? (
+        <Textarea
+          className="min-h-20"
+          disabled={props.disabled}
+          maxLength={2000}
+          onBlur={commit}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder={props.hint}
+          rows={3}
+          value={value}
+        />
+      ) : (
+        <Input
+          disabled={props.disabled}
+          maxLength={2000}
+          onBlur={commit}
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit();
+            }
+          }}
+          placeholder={props.hint}
+          value={value}
+        />
+      )}
     </label>
   );
 }

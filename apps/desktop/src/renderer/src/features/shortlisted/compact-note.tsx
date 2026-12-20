@@ -253,9 +253,15 @@ function NoteStripLine(props: { items: readonly CompactNoteItem[] }) {
         <NoteDot tone={primary.tone ?? "neutral"} />
         {/* The cut sentence opens the rest too; the trigger is the keyboard
             way in, so this span stays out of the Tab order. */}
+        {/* The line never ends mid-word beside its own button ("Check the
+            assumpt… [Show assumptions]"): when the whole sentence does not
+            fit, its label (a complete phrase) stands alone and the rest
+            waits behind Show details. An invisible copy of the whole
+            sentence is what gets measured, so the choice never flips back
+            and forth. */}
         <span
           className={cn(
-            "min-w-0 flex-1 truncate",
+            "relative min-w-0 flex-1",
             expandable && "cursor-pointer",
           )}
           onClick={() => {
@@ -263,10 +269,27 @@ function NoteStripLine(props: { items: readonly CompactNoteItem[] }) {
             if (open) closePopover(false);
             else openPopover();
           }}
-          ref={textRef}
           title={fullPrimary}
         >
-          <NoteText item={primary} />
+          <span
+            aria-hidden="true"
+            className="invisible absolute inset-x-0 top-0 overflow-hidden whitespace-nowrap"
+            ref={textRef}
+          >
+            <NoteText item={primary} />
+          </span>
+          <span className="block truncate">
+            {overflowing && primary.label ? (
+              <>
+                <strong className="font-medium text-foreground">
+                  {primary.label}
+                </strong>
+                <span className="sr-only"> {primary.text}</span>
+              </>
+            ) : (
+              <NoteText item={primary} />
+            )}
+          </span>
         </span>
         {primary.action ? (
           <span className="inline-flex shrink-0 items-center gap-1">

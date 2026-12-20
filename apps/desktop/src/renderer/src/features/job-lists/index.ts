@@ -48,6 +48,9 @@ export { useListKeys, type ListKeys } from "./use-list-keys";
 export {
   STAGE_LABEL,
   describeAge,
+  describeDay,
+  describeFullDay,
+  describeScoredAt,
   describeEmployerPacing,
   describeFit,
   describeWhere,
